@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-18):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-19):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -14,7 +14,7 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 also a global pointer to a global mutex,
-locks on a mutex in a heap object,
+locks on a mutex in a heap object, also at an offset that is not a constant,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 glibc's union `sem_t` and `pthread_barrier_t`, and global unions,
 races through pointers to global arrays and structs and on an element
@@ -71,7 +71,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-18.
+**Last updated:** 2026-12-19.
 
 ## 1. Goal
 
@@ -255,8 +255,15 @@ Of the 9 runs in sv-benchmarks `eb5dbd4` that stopped at such a mutex
 `unreach-call` and `twostage_3-race` `no-data-race` are now FALSE, as
 expected, in under 5 s and 18 s, and the default times out on both;
 `twostage_3` `no-data-race` times out in both modes. The 6
-`per-thread-array-join-counter*` runs still stop: their mutex array has a
+`per-thread-array-join-counter*` runs stopped: their mutex array has a
 size that is not a constant.
+
+A lock may also name a heap mutex at an offset that is not a constant, as
+`&ms[i]` with `ms = malloc(n * sizeof(pthread_mutex_t))`. The lock events of
+a heap object's mutexes share one name and carry the offset, and the memory
+model pairs two of them only when their offsets are equal
+(`partial_order_{,race_,deadlock_}heap_mutex_index*`). A recursive or
+error-checking mutex at such an offset is still rejected.
 
 ### Phase 2 — properties (3–4 weeks)
 

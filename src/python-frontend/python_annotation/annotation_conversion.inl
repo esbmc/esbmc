@@ -2493,10 +2493,14 @@ std::string python_annotation<Json>::get_type_from_binary_expr(
       if (n["_type"] == "Constant")
         return get_type_from_constant(n) == "complex";
       // complex(...) constructor call
-      return n["_type"] == "Call" && n.contains("func") &&
-             n["func"].is_object() && n["func"].contains("_type") &&
-             n["func"]["_type"] == "Name" && n["func"].contains("id") &&
-             n["func"]["id"] == "complex";
+      if (
+        n["_type"] == "Call" && n.contains("func") && n["func"].is_object() &&
+        n["func"].contains("_type") && n["func"]["_type"] == "Name" &&
+        n["func"].contains("id") && n["func"]["id"] == "complex")
+        return true;
+      // A call into a module whose model returns complex, as cmath.exp(z)
+      // in `m * cmath.exp(1j * g)` (#12386).
+      return n["_type"] == "Call" && imported_call_type(n) == "complex";
     };
     if (operand_is_complex(lhs) || operand_is_complex(rhs))
       return "complex";
@@ -3864,6 +3868,25 @@ std::string python_annotation<Json>::random_choice_type(const Json &call)
            : "Any";
 }
 
+/// The return type that an imported module's model gives @p call, a call of
+/// one of its functions such as cmath.exp(z), or "" for any other call.
+template <class Json>
+std::string python_annotation<Json>::imported_call_type(const Json &call)
+{
+  const Json &func = call["func"];
+  if (
+    !module_manager_ || func.value("_type", "") != "Attribute" ||
+    !func.contains("value") || func["value"].value("_type", "") != "Name")
+    return "";
+  const std::string obj = func["value"]["id"].template get<std::string>();
+  auto module = module_manager_->get_module(obj);
+  if (!module)
+    module =
+      module_manager_->get_module(json_utils::get_object_alias(ast_, obj));
+  return module ? module->get_function(func.value("attr", "")).return_type_
+                : "";
+}
+
 template <class Json>
 std::string python_annotation<Json>::get_type_from_method(const Json &call)
 {
@@ -5080,6 +5103,16 @@ Json python_annotation<Json>::find_var_node_for_inference(
 {
   Json var_node =
     json_utils::find_var_decl(var_name, get_current_func_name(), ast_);
+
+  // A name the current function binds only by unpacking, such as the target
+  // of `for v, i, fp in rows:`, is typed by that unpacking (#12389).
+  if (var_node.empty() && !get_current_func_name().empty())
+  {
+    const Json func = json_utils::find_function_by_path(
+      ast_, json_utils::split_function_path(get_current_func_name()));
+    if (func.contains("body"))
+      var_node = find_annotated_assign(var_name, func["body"]);
+  }
 
   if (
     !has_annotation(var_node) &&
@@ -7703,11 +7736,12 @@ void python_annotation<Json>::annotate_class(Json &class_element)
       annotate_function(class_member);
     }
     // Process unannotated class attributes (e.g., species = "Homo sapiens");
-    // unpacking is left to the converter, as at module scope
+    // unpacking is left to the converter, as at module scope, and so is a
+    // store through an attribute such as `f.__doc__ = A.f.__doc__`, which
+    // declares no attribute of this class (#12382)
     else if (
       class_member["_type"] == "Assign" &&
-      class_member["targets"][0]["_type"] != "Tuple" &&
-      class_member["targets"][0]["_type"] != "List")
+      class_member["targets"][0]["_type"] == "Name")
     {
       std::string inferred_type;
 

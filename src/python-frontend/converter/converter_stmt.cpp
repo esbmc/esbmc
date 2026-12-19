@@ -10055,8 +10055,14 @@ exprt python_converter::chosen_branch_truthiness(
   const exprt &value,
   const locationt &location)
 {
-  const exprt then_cond = apply_string_truthiness(value.op1(), location);
-  const exprt else_cond = apply_string_truthiness(value.op2(), location);
+  // An Optional branch is read before the Any cast, which takes its address.
+  const auto branch_truth = [&](const exprt &branch) {
+    return type_utils::is_optional_struct(branch.type())
+             ? apply_bool_dunder(branch, location)
+             : apply_string_truthiness(branch, location);
+  };
+  const exprt then_cond = branch_truth(value.op1());
+  const exprt else_cond = branch_truth(value.op2());
   if (
     !then_cond.type().is_bool() || !else_cond.type().is_bool() ||
     (then_cond == value.op1() && else_cond == value.op2()))
@@ -10180,6 +10186,26 @@ exprt python_converter::apply_bool_dunder_for_not(
   return op == "Not" ? apply_bool_dunder(operand, location) : operand;
 }
 
+bool python_converter::is_always_true_instance(const exprt &value)
+{
+  if (has_side_effect(value) || !is_user_class_struct_type(value.type()))
+    return false;
+  const std::string cls = class_name_of(value.type());
+  return !find_dunder_method(cls, "__bool__") &&
+         !find_dunder_method(cls, "__len__");
+}
+
+exprt python_converter::optional_or_instance_truth(
+  const exprt &value,
+  const locationt &location)
+{
+  if (
+    type_utils::is_optional_struct(value.type()) ||
+    is_always_true_instance(value))
+    return apply_bool_dunder(value, location);
+  return value;
+}
+
 exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
 {
   if (is_untyped_nondet(cond))
@@ -10188,14 +10214,28 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
     return cond;
   }
 
+  // A mixed-type and/or value is an Any; its truth is read per operand.
+  if (cond.id() == "if" && !cond.type().is_bool())
+  {
+    const exprt truth = chosen_branch_truthiness(cond, location);
+    if (truth.is_not_nil())
+      return truth;
+  }
+
   // An optional is truthy when it holds a truthy value (#8016).
   if (type_utils::is_optional_struct(cond.type()))
   {
     const exprt base = materialize_optional(cond, nlohmann::json());
+    const exprt value = unwrap_optional_if_needed(base);
     return and_exprt(
       not_exprt(member_exprt(base, "is_none", bool_type())),
-      typecast_exprt(unwrap_optional_if_needed(base), bool_type()));
+      is_always_true_instance(value)
+        ? exprt(true_exprt())
+        : exprt(typecast_exprt(value, bool_type())));
   }
+
+  if (is_always_true_instance(cond))
+    return true_exprt();
 
   typet value_type = ns.follow(cond.type());
   if (value_type.is_pointer())
@@ -10660,7 +10700,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     if (type_handler_.is_tagged_scalar_type(value_expr.type()))
       return tagged_truthiness(value_expr, value_node);
 
-    exprt bool_expr = typecast_exprt(value_expr, bool_type());
+    exprt bool_expr = typecast_exprt(
+      optional_or_instance_truth(
+        value_expr, get_location_from_decl(value_node)),
+      bool_type());
     bool_expr.location() = get_location_from_decl(value_node);
     return bool_expr;
   };
@@ -10750,7 +10793,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
         return base_expr;
 
       exprt unary_expr("not", bool_type());
-      unary_expr.copy_to_operands(base_expr);
+      unary_expr.copy_to_operands(
+        optional_or_instance_truth(base_expr, location));
       return unary_expr;
     };
 
