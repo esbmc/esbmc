@@ -220,6 +220,17 @@ static std::vector<std::string> ctor_seeded_names(const nlohmann::json &stmt)
   return names;
 }
 
+/// Whether \p e is `a.b...` built from names alone, ending in `__doc__`.
+static bool is_docstring_read(const nlohmann::json &e)
+{
+  if (!e.is_object() || e.value("_type", "") != "Attribute")
+    return false;
+  const nlohmann::json *base = &e["value"];
+  while (base->value("_type", "") == "Attribute")
+    base = &(*base)["value"];
+  return e.value("attr", "") == "__doc__" && base->value("_type", "") == "Name";
+}
+
 static bool is_droppable_class_statement(const nlohmann::json &stmt)
 {
   const auto is_constant = [](const nlohmann::json &e) {
@@ -232,7 +243,17 @@ static bool is_droppable_class_statement(const nlohmann::json &stmt)
     return is_inert_async_def(stmt);
   if (kind == "Expr")
     return is_constant(stmt["value"]);
-  if (kind != "Assign" || !is_constant(stmt["value"]))
+  if (kind != "Assign")
+    return false;
+  // Docstrings are not modelled, so `f.__doc__ = A.f.__doc__` (#12382)
+  // changes nothing a program can observe.
+  if (
+    stmt["targets"].size() == 1 &&
+    stmt["targets"][0].value("_type", "") == "Attribute" &&
+    stmt["targets"][0].value("attr", "") == "__doc__" &&
+    (is_constant(stmt["value"]) || is_docstring_read(stmt["value"])))
+    return true;
+  if (!is_constant(stmt["value"]))
     return false;
   for (const auto &target : stmt["targets"])
     if (target.value("_type", "") != "Name")
