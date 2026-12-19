@@ -2842,7 +2842,8 @@ exprt string_handler::handle_int_conversion(
   // Handle int() with different argument types
 
   // If argument is already an integer type, return as is
-  if (type_utils::is_integer_type(arg.type()))
+  const type2tc arg_probe = python_expr::scalar_probe_type(arg.type());
+  if (is_signedbv_type(arg_probe) || is_unsignedbv_type(arg_probe))
   {
     return arg;
   }
