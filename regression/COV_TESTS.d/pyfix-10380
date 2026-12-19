@@ -1,2 +1,3 @@
 regression/python/github_10380_try_nameerror
 regression/python/github_10380_try_nameerror_fail
+regression/python/github_10380_try_stop_fail

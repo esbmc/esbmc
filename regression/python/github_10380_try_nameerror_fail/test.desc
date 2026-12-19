@@ -2,4 +2,4 @@ CORE
 main.py
 
 ^VERIFICATION FAILED$
-^  FAILED       \[global.assertion.1\]  line 10  assertion a == 2$
+^  FAILED       \[global.assertion.2\]             line 11  assertion a == 2$

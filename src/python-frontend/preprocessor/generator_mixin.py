@@ -1052,6 +1052,11 @@ class GeneratorMixin:
             var
             for var in scan.bindings if not self._consumers_in_order(var, scan, gen_defs)
         }
+        self._gen_dynamic = {
+            var
+            for var in self._gen_next_blacklist if self._consumers_in_order(var, scan, gen_defs, True)
+        }
+        self._gen_next_blacklist -= self._gen_dynamic
         self._record_param_bindings(node, gen_defs, scan)
 
     def _record_param_bindings(self, node, gen_defs, scan):
@@ -1068,6 +1073,7 @@ class GeneratorMixin:
             # Instances of one generator would share its parameters.
             if bindings is None or (bindings and instances[func_name] > 1):
                 self._gen_next_blacklist.add(n.targets[0].id)
+                self._gen_dynamic.discard(n.targets[0].id)
             else:
                 self._gen_param_bindings[n.targets[0].id] = bindings
 
@@ -1096,18 +1102,25 @@ class GeneratorMixin:
                     split.append(stmt)
                 stmts[:] = split
 
-    def _consumers_in_order(self, var, scan, gen_defs):
+    def _consumers_in_order(self, var, scan, gen_defs, dynamic=False):
+        """Whether every next(var) can be inlined at its place in the source.
+        With `dynamic`, the order of the calls is not required, only that no
+        yield of the generator sits in a loop: the calls then read a state
+        kept in `var`."""
         binds = scan.bindings[var]
         scope, ctx, func_name = binds[0]
         uses = scan.calls.get(var, [])
         _, yields = self._collect_yields(gen_defs[func_name].body)
         only_loop = len(yields) == 1 and yields[0][3]
+        if dynamic and any(y[3] for y in yields):
+            return False
         gen_scope = scan.scopes[scan.func_scope[func_name]]
         caller = scan.scopes[scope]
         return (len(binds) == 1 and scan.stores.get(var) == 1 and ctx == "linear"
-                and all(s == scope and kind is not None for s, _, kind in uses) and all(
+                and all(s == scope and kind is not None for s, _, kind in uses)
+                and (dynamic or all(
                     self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
-                    for i, (_, c, kind) in enumerate(uses))
+                    for i, (_, c, kind) in enumerate(uses)))
                 and not gen_scope["stored"] & caller["all"]
                 and not (caller["function"] and gen_scope["all"] & caller["stored"]))
 
@@ -1259,6 +1272,8 @@ class GeneratorMixin:
         Returns list of statements, or None if inlining is not possible.
         """
 
+        if gen_var in self._gen_dynamic:
+            return self._dynamic_next_call(targets, func_name, gen_var, template_node)
         outer_init, entry = self._resolve_next_yield(gen_var, func_name)
         if entry is None:
             return None
@@ -1283,6 +1298,34 @@ class GeneratorMixin:
             self.ensure_all_locations(stmt, template_node)
             ast.fix_missing_locations(stmt)
         return result
+
+    def _dynamic_next_call(self, targets, func_name, gen_var, template_node):
+        """Inline `x = next(g)` as a chain on the state kept in `g`: state k
+        runs the pre-statements, the k-th yield and its post-statements, and
+        moves to k + 1; the first state also runs the generator's setup.
+        Past the last yield the call raises StopIteration."""
+        outer_init, yields = self._collect_yields(self.generator_func_defs[func_name])
+        if not yields:
+            return None
+        chain = [self._build_stop_iteration_raise(template_node)]
+        for k in reversed(range(len(yields))):
+            pre_stmts, yield_val, post_stmts, _ = yields[k]
+            body = self._generator_setup(gen_var, outer_init) if k == 0 else []
+            body += [copy.deepcopy(s) for s in pre_stmts]
+            if targets is not None:
+                body.append(ast.Assign(targets=targets, value=copy.deepcopy(yield_val)))
+            body += [copy.deepcopy(s) for s in post_stmts]
+            body.append(
+                ast.Assign(targets=[ast.Name(id=gen_var, ctx=ast.Store())],
+                           value=ast.Constant(value=k + 1)))
+            test = ast.Compare(left=ast.Name(id=gen_var, ctx=ast.Load()),
+                               ops=[ast.Eq()],
+                               comparators=[ast.Constant(value=k)])
+            chain = [ast.If(test=test, body=body, orelse=chain)]
+        for stmt in chain:
+            self.ensure_all_locations(stmt, template_node)
+            ast.fix_missing_locations(stmt)
+        return chain
 
     def _lower_listcomp_in_expr(self, expr):
         """Lower all list comprehensions inside an expression node.
@@ -2494,7 +2537,7 @@ class GeneratorMixin:
             gen_var, func_name = info
             if func_name in self.early_return_generator_funcs:
                 continue
-            if gen_var in self.generator_emitted_init:
+            if gen_var in self.generator_emitted_init or gen_var in self._gen_dynamic:
                 continue
             body_stmts = self.generator_func_defs.get(func_name)
             if body_stmts is None:
