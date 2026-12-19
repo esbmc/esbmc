@@ -1423,6 +1423,16 @@ hold Kani contracts and harnesses (`mod verify`), which the ESBMC workflow
 evidence about the frontend, not a submission. Nothing was opened on
 verify-rust-std.
 
+### Challenge 17 (`slice`): first probe
+
+Probed 2026-12-19 on ESBMC master `fcd76e0a4c`, Rust `nightly-2026-05-01`,
+verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc main.rs` (Bitwuzla 0.9.0)
+and `--z3`, 60 s and a 6 GB address-space cap each. Challenge 17 is open and
+asks for unbounded proofs for a generic `T`; the crates of
+`scripts/vrs/ch17_harnesses.py` are bounded (slices of at most 4 and 8 bytes) and
+monomorphic. Status: in progress (this PR: admit `split_at_unchecked`,
+`split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut`).
+
 ### PRs
 
 | PR | Branch | Status |
