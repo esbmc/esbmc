@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --unwind 5
+^VERIFICATION FAILED$
+^  FAILED       \[main.assertion.3\]             line 25  acc unchanged$
