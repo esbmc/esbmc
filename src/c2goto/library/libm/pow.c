@@ -107,7 +107,15 @@ __ESBMC_HIDE:;
                          : ldexp(1.0, (xe - 1) * (int)y);
       return odd_int ? copysign(r, x) : r;
     }
-    return pow_by_squaring(signbit(y) ? 1.0 / x : x, fabs(y));
+    if (!signbit(y))
+      return pow_by_squaring(x, fabs(y));
+    /* x^|y| first, then one division: exact whenever x^|y| is exact. (1/x)^|y|
+     * accumulates the rounding of 1/x, e.g. (1/10)^2 != 0.01. Fall back when
+     * x^|y| over- or underflows but the reciprocal power does not. */
+    double p = pow_by_squaring(x, fabs(y));
+    if (!isinf(p) && p != 0.0)
+      return 1.0 / p;
+    return pow_by_squaring(1.0 / x, fabs(y));
   }
 
   double l = log(fabs(x));
