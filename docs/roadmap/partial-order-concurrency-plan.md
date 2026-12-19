@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-18):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-19):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -24,7 +24,8 @@ assumptions under `--deadlock-check`,
 extern pointers with no definition, such as glibc's `stdin`,
 pointer fields of a global struct, arrays of pointers, the address of a
 function without a body,
-string literals in a global pointer or a pointer field,
+string literals in a global pointer or a pointer field, the address of a
+global pointer,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
@@ -67,7 +68,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-18.
+**Last updated:** 2026-12-19.
 
 ## 1. Goal
 
@@ -520,7 +521,7 @@ times out on 28 and runs out of memory on `safe008_power.opt`; the default
 decides 45 (median 0.3 s). Both decide 26 and agree on all of them.
 Taking a global pointer's address in a global or static initialiser, which
 runs in `__ESBMC_main`, is rejected too; it had hidden a write through the
-address (#11234, `partial_order_reject_pointer_address_{init,static}`).
+address (#11234). Both are accepted now; see phase 5, item 4.
 
 `pthread_create` passes a thread argument other than NULL if it is a value,
 which the thread receives as it was at the spawn, or a global's address, which
@@ -1108,6 +1109,18 @@ a target like a global's address and records no event
 is right, in 1.5, 1.5 and 21.7 s against 3.8, 3.2 and 2.5 s for the default;
 `read_nvram_write_nvram-race` under `--data-races-check-only` reports its
 expected race in 41 s, where the default times out.
+
+A global pointer's address may be taken, as `insert(p, &A)` adds to a list
+whose head is the global `A`, also in an initialiser. A write through it
+records the pointer's new targets, as a write to the pointer by name does
+(`partial_order_pointer_address*`, `partial_order_race_pointer_address*`).
+`goblint-regression/28-race_reach_94-alloc_region_racing`, the one
+`unreach-call` task of sv-benchmarks `eb5dbd4` in the concurrency
+directories that stopped there, enters scope (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, the wrapper's options): `unreach-call` is FAILED
+in 4.8 s, as the default gives in 0.8 s, and `no-data-race` is SUCCESSFUL
+in 52 s, where the default at `--context-bound 3` times out at 120 s. Both
+are the expected verdicts.
 
 A global array may hold pointers, as elements or in its structs' fields.
 All of an array's elements share one name and one value set, as they do in

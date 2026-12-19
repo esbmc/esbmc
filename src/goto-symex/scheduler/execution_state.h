@@ -535,10 +535,8 @@ public:
 
   /** --partial-order: if \p lhs is, or is a field of, a shared global, add
    *  what each pointer it holds now points to to that pointer's targets. Aborts
-   * if that is not null, a global or a heap object. With \p fields_only, a
-   * plain pointer is skipped: one is written through a pointer only as a
-   * join's result, whose values the scope check already gathers. */
-  void collect_pointer_targets(const expr2tc &lhs, bool fields_only = false);
+   * if that is not null, a global or a heap object. */
+  void collect_pointer_targets(const expr2tc &lhs);
 
   /** --partial-order: whether \p e, at L0, is a global, a shared local or a
    *  shared heap object, whose accesses are events. */
