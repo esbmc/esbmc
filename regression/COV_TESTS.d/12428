@@ -1,2 +1,4 @@
+regression/esbmc/github_12428
+regression/esbmc/github_12428_fail
 regression/esbmc/github_12428_union_pad
 regression/esbmc/github_12428_union_pad_fail
