@@ -2994,19 +2994,22 @@ std::vector<size_t> block_order(const rust_functiont &input)
   const auto successors = [&](size_t block) {
     const auto &terminator = input.blocks.data[block].terminator;
     std::vector<size_t> next;
-    if (terminator.op == rust_opt::switch_)
+    switch (terminator.op)
     {
+    case rust_opt::switch_:
       for (size_t i = 0; i < terminator.targets.size; ++i)
         next.push_back(terminator.targets.data[i].target);
       next.push_back(terminator.otherwise);
+      break;
+    case rust_opt::return_:
+    case rust_opt::unreachable:
+    case rust_opt::panic:
+    case rust_opt::slice_index_fail:
+      break;
+    default:
+      if (terminator.target != SIZE_MAX)
+        next.push_back(terminator.target);
     }
-    else if (
-      terminator.op != rust_opt::return_ &&
-      terminator.op != rust_opt::unreachable &&
-      terminator.op != rust_opt::panic &&
-      terminator.op != rust_opt::slice_index_fail &&
-      terminator.target != SIZE_MAX)
-      next.push_back(terminator.target);
     return next;
   };
   const auto visit = [&](size_t block) {
