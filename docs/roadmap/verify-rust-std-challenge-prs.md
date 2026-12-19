@@ -1222,8 +1222,28 @@ fixtures that run to a verdict natively (10,000 or more inputs each, or all of
 them for 8-bit ones); for the 3 `_fail` fixtures that are UB without a panic or
 that panic at core's own precondition check (a different message), Miri
 reports undefined behaviour in each (out-of-bounds 65-byte copy, overlapping
-`copy_nonoverlapping`, 4-byte access at alignment 1). Kani not run
-(`github.com` refused), Bitwuzla not run, coverage unmeasured.
+`copy_nonoverlapping`, 4-byte access at alignment 1). Coverage unmeasured.
+**Re-validation 2026-12-19** (merge of master `ec630ad69`, Bitwuzla 0.9.0 built
+with CaDiCaL fetched by `git clone` of `rel-2.1.2`, since the tarball URL still
+returns 403; Z3 4.13.3; Kani 0.68.0; clang-format 23.1.8). `rust-frontend`
+suite: 814 of 814 under Bitwuzla; under Z3 813 of 814 within the README's 45 s
+cap, `string_from_pass` being the exception (correct verdict, 85-89 s with this
+PR, 58-61 s on master: the intrinsic makes Z3 about 1.45x slower there, which
+the cap does not exempt; Bitwuzla 3.3 s). Unit tests 975 of 975. Mutation
+against master's lowering (pre-PR binary, 30 s cap): `unsafe_copy_nonoverlapping_symbolic_pass` and
+`unsafe_copy_symbolic_align_fail` give no verdict; the other 5 fixtures keep
+their verdict, so they pin correctness, not speed. Dropping only the two
+`read_range_ends` calls flips none of the 7: symex's memcpy checks cover the
+same conditions on these inputs. Kani agrees on `unsafe_copy_symbolic_pass`,
+`unsafe_copy_symbolic_distance_pass` and `unsafe_copy_symbolic_result_fail`.
+Kani fails `unsafe_copy_nonoverlapping_symbolic_pass`
+(`dst[i] == i as u32 * 3`, `dst[i] == 1`, `buf[8] == 5`), including at
+`#[kani::unwind(300)]` and on a 4-element reduction (`copy_nonoverlapping` of
+`n <= 4` `u32`s, then `dst[i] == src[i]`); the same assertions hold in 13,843
+native runs and by inspection, and Kani proves the `u8` reduction, so this is
+Kani's model of a symbolic-count copy of a multi-byte pointee, not ESBMC's.
+Not resolved here.
+
 The memmove direction is not observable through symex's intrinsic (it reads
 both ranges before it assigns), so only the byte-loop fallback carries it; the
 fallback is exercised by the pre-existing `unsafe_copy_*` fixtures on
