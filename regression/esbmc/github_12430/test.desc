@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --check-vacuity --smt-symex-assume --z3
+^\s+UNKNOWN\s+\[f\.assertion\.1\]\s+line\s+3\s+pos \(vacuous discharge
+^VERIFICATION UNKNOWN$

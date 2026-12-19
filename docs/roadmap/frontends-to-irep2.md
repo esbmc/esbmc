@@ -6978,3 +6978,43 @@ runs of the same binary. Making the integer test always reject fails `irep2_rang
 hits the expansion limit) and `github_8199`; making it always accept fails `irep2_range_member_float{,_fail}` (a float would be
 lowered to the integer bounds check, so `1.5 in range(3)` would hold). Unit tests and the python label: see the PR. Not run:
 Bitwuzla (not built here), SV-COMP, coverage gate, clang-format 23.
+
+## 215. The listed-class index test reads the IREP2 type (2026-12-18)
+
+`listed_class_value` in `converter_compare.cpp` lowers `[A, B][i]` to a runtime class value only when `i` is an integer. It
+tested `type_utils::is_integer_type` on the legacy type; it now probes `python_expr::scalar_probe_type` and tests
+`is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 214 do. Same type ids, except that `migrate_type` maps a
+`c_enum` to `signedbv`; the Python frontend builds none. A bool index stays refused, as before (pinned by
+`irep2_listed_class_index_bool_unsupported`).
+
+Evidence, Z3 only: `--goto-functions-only` output of the 187 `regression/python` directories whose `main.py` contains `][`
+is identical before and after, apart from timings and the random temporary path in `__file__`. Making the test always reject
+fails `irep2_listed_class_index{,_fail}` and `github_9800_listed`; making it always accept fails
+`irep2_listed_class_index_bool_unsupported`. Not run: Bitwuzla, the full python label (the 187-directory subset only), SV-COMP,
+coverage gate, clang-format 23 (local is 18; the diff is clean under it).
+
+## 216. The bin, hex and oct operand test reads the IREP2 type (2026-12-19)
+
+`handle_base_conversion` in `function_call/str_conv.cpp` raises `TypeError` for a `bin`, `hex` or `oct` argument that is not
+an integer literal and is not integer-typed. It tested `type_utils::is_integer_type` on the legacy type; it now probes
+`python_expr::scalar_probe_type` and tests `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 215 do. Same type
+ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A float or bool operand is
+still refused with `TypeError`.
+
+Evidence, Z3 only: the unit suite (1067) and 80 python and esbmc tests matching base_conversion, bin, hex, oct and casting pass.
+Making the test always reject fails `irep2_base_conversion_operand`; making it always accept fails
+`irep2_base_conversion_float_operand_fail`. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label,
+SV-COMP, coverage gate, clang-format 23 (local is 18; the touched hunk is clean under it).
+
+## 217. The chr operand test reads the IREP2 type (2026-12-19)
+
+`handle_chr_conversion` in `string/string_handler.cpp` converts a float or bool `chr()` argument to an integer and refuses
+anything else. Its "already an integer" test used `type_utils::is_integer_type` on the legacy type; it now probes
+`python_expr::scalar_probe_type` and tests `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 216 do. Same type
+ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A str operand is still refused
+with `chr() argument must be an integer`.
+
+Evidence, Z3 only: making the test always reject fails `irep2_chr_operand` (an int operand is refused); making it always
+accept fails `irep2_chr_str_operand_fail` (a str operand is no longer refused). Unit tests and the chr/ord subset of the python
+label: see the PR. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18).

@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary --loop-invariant-check --loop-frame-rule --unwind 3 --no-unwinding-assertions
+^VERIFICATION FAILED$
+assigns compliance: main::1::s not in assigns clause
