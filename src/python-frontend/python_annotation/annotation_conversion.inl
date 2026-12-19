@@ -1033,8 +1033,9 @@ std::string python_annotation<Json>::get_call_type(const Json &arg)
     }
     catch (std::runtime_error &)
     {
-      // Function not found, return empty
-      return "";
+      // Function not found: complex(...) is then the builtin, so a dict
+      // literal holding one is typed dict[K, complex] as for `1 + 2j`.
+      return func_name == "complex" ? "complex" : "";
     }
   }
 
