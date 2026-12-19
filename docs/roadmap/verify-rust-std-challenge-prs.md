@@ -1735,6 +1735,7 @@ not `[1, 1, 1, 1]`), so a forward memcpy would read FAILED.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12550 | `vrs/unsafe-align-to` | this PR (draft until Bitwuzla is run): `<[T]>::align_to` and `align_to_mut` between integer types in the crate's unsafe code (Ch17); 5 fixtures, 874 of 874 `rust-frontend` fixtures under Z3 |
 | esbmc#12521 | `vrs/fix-12521-core-integer-copy` | this PR (fixes esbmc#12521): core's own `ptr::copy` and `copy_nonoverlapping` of integer pointees lowered through `__ESBMC_memmove`/`__ESBMC_memcpy` (Ch17 `copy_from_slice`, `rotate_left`, `rotate_right`, `copy_within`) |
 | esbmc#12524 | `vrs/ch16-iter-harnesses` | this PR: Ch16 (iterator adapters) measured with the native frontend (80 crates; 66 with the expected verdict under Bitwuzla, 59 under Z3 with plain BMC; 71 and 61 with `--incremental-bmc`; none wrong; all bounded), `scripts/vrs/ch16_harnesses.py`. No frontend change, no fixture |
 | esbmc#12501 | `vrs/fix-12500-rust-block-order` | draft (this PR, fixes esbmc#12500): reverse post-order block emission for functions with a loop, and `symex_realloc` copying integers of the same width and the other signedness; Ch1 (core transmuting methods) measured with the native frontend (76 crates, 37 with the expected verdict under Bitwuzla and Z3, none wrong, 39 rejected), `scripts/vrs/ch1_harnesses.py`. Blocked on the Z3 slowdown of five `Vec`/`String` fixtures (see the Ch1 section) |
@@ -1811,3 +1812,44 @@ for 8-bit ones); Kani not run. Unit tests 969 of 969.
 
 **Next increment by the ranking.** A bound for loops under a symbolic length
 (`binary_search_by`, `ptr_rotate`, `reverse`), then `align_to`.
+
+### Challenge 17: `align_to`, `align_to_mut` and `reverse` (esbmc#12550)
+
+Measured 2026-12-19 on ESBMC master `8790a0daa9` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18,
+`esbmc --z3 main.rs`, 60 s per crate, crates from
+`scripts/vrs/ch17_harnesses.py` (N = 4 and 8). **Z3 only: Bitwuzla could not be
+built here (the CaDiCaL archive from `github.com` returns HTTP 403), so the PR
+stays a draft.** CBMC was not run; "expected" is the challenge text's verdict.
+All results are bounded (slices of at most N bytes, `u8` to `u16`) and none
+solves the challenge.
+
+| Crates | Before | After |
+|---|---|---|
+| `align_to_{4,8}`, `align_to_mut_{4,8}` (expected SUCCESSFUL) | rejected: `unsupported Rust unsafe call` | 4 SUCCESSFUL, 0.7 to 0.9 s |
+| `reverse_{4,8}` (SUCCESSFUL), `reverse_fail_{4,8}` (FAILED), `--incremental-bmc` | plain BMC: no verdict (symbolic-length swap loop) | 4 of 4 as expected, 0.2 to 0.6 s (forward condition at k = 5 for N = 4) |
+
+Ch17 first-probe crates with the expected verdict per size: 44 of 61 before,
+46 of 61 after (`align_to`, `align_to_mut`); `reverse` gives its verdict with
+`--incremental-bmc`, which was not counted before.
+
+**What this PR changes in the frontend.** `align_to` and `align_to_mut` are
+admitted in the crate's `unsafe` code when every type argument is an integer
+type. Their contract is that the transmute of the aligned middle is valid, which
+holds for any bit pattern between integers and is not modelled for other types
+(`unsupported_align_to_bool` stays rejected). Core's body runs: `align_offset`,
+`split_at(_mut)_unchecked` and `from_raw_parts(_mut)` each keep their
+`assert_unsafe_precondition!`; GOTO excerpt (`unsafe_align_to_mut_pass`):
+`offset=rust::std::ptr::align_offset::<u8>(ptr, 4)` followed by
+`rust::std::slice::from_raw_parts_mut::precondition_check(_30, 4, 4, len)`.
+5 fixtures (2 pass, 2 `_fail`, 1 rejection). Mutations: with `driver.rs` from
+master the 4 verdict fixtures are rejected; dropping the integer restriction
+makes `unsupported_align_to_bool` SUCCESSFUL. The native oracle agrees on the 4
+verdict fixtures (10,000 or more replayed inputs). Kani not run. `rust-frontend`
+suite 874 of 874 under Z3 (Bitwuzla not built); unit tests 969 of 969;
+`rustfmt` clean; no C++ changed, so coverage and `clang-format` do not apply.
+
+**Next increment by the ranking.** `get_disjoint_unchecked_mut` (needs its own
+disjointness assertion, as core's body has none), `copy_from_slice` and the
+unsupported core calls of the Ch17 table (8 crates per size), then another
+challenge by shape.

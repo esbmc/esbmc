@@ -4015,6 +4015,12 @@ fn lower<'tcx>(
                         && args.first().is_some_and(|p| {
                             thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
                         }))
+                    // `align_to` and `align_to_mut` transmute the aligned middle
+                    // of the slice, which is sound for any bit pattern only
+                    // between integers (no padding, no invalid values).
+                    && !(matches!(tcx.item_name(id).as_str(), "align_to" | "align_to_mut")
+                        && tcx.crate_name(id.krate).as_str() == "core"
+                        && fn_args.types().all(|t| t.is_integral()))
                     && !slice_from_raw_parts(tcx, id)
                     // `as_ref` and `as_mut` of a sized pointee: the borrow in
                     // core's body is checked (`DerefCheck`). A `dyn` pointee is
