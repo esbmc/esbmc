@@ -18,7 +18,8 @@ limitations.
 | `f16`, `f128` | none | rejected | | `unsupported Rust local type` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
-| float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| float methods without an exactly specified result (`exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| `f32::sin`, `f64::sin`, `f32::cos`, `f64::cos` (core's `sinf32`, `sinf64`, `cosf32`, `cosf64` intrinsics, reached from std's inherent methods) | `rust_opt::float_enclosure`: `dst = if2t(isnan(x) \|\| isinf(x), NaN, if2t(x == 0, exact, nondet))` followed by `code_assume2t(!(finite && x != 0) \|\| -1 <= dst && dst <= 1)`; `exact` is `x` for sin (keeps the zero's sign) and 1 for cos | supported (this PR) | `float_sin_bound_pass`, `float_sin_zero_pass`, `float_cos_zero_pass`, `float_cos_zero_fail`, `float_sin_inf_fail`, `float_sin_negzero_fail` | Rust leaves the precision of sin and cos to the platform's libm, so the result is an enclosure, not a value: any value in [-1, 1] for a finite nonzero argument (every libm returns a faithfully rounded result, never beyond 1), NaN for a NaN or an infinity, exactly `x` for sin of a zero and exactly 1 for cos of a zero (IEEE 754-2019 9.2, true of glibc, musl and macOS libm). Every call draws an independent value, so `x.sin() == x.sin()` can fail spuriously. Kani's CBMC model is weaker at zero: it proves `cos(0) == 1` but not `sin(0) == 0`, so `float_sin_zero_pass` reads FAILED under Kani (the native run agrees with ESBMC). `float_sin_inf_fail` and `float_sin_negzero_fail` read SUCCESSFUL if an infinity is treated as finite or the sign of a zero is dropped; `float_sin_bound_pass` reads FAILED without the bound; `exp`, `ln`, `log*`, `powi`, `powf`, `tan` and the inverse functions stay rejected (`unsupported_float_exp`) |
 | `transmute` between plain integer data of equal size (integers, and arrays, tuples and structs of integers with no padding: `[u8; 4]` as `u32`, `u32` as `[u16; 2]`, `u8` as `i8`), and core's `to_{le,be,ne}_bytes` and `from_{le,be,ne}_bytes` built on it | `Op::Transmute`: the source's bytes are `typecast2t` to `u8` of `lshr2t` (little-endian, as the x86_64 host), regrouped by `shl2t`/`bitor2t` into the destination's integers, which `constant_array2t` and `constant_struct2t` collect | supported | `transmute_bytes_*`, `unsupported_transmute_padding` | the driver admits a pair only when both types hold nothing but integers, their layout size equals the sum of the integer sizes (no padding bytes to read) and neither has a niche; `bool`, `char`, floats (a NaN's bits do not survive the SMT float sort), enums, references and padded structs stay rejected as `transmute in the crate` |
 | `f32::to_bits`, `f64::to_bits`, `from_bits` (`transmute` between a float and the unsigned integer of its width) and the core methods built on them (`is_sign_negative`, `is_sign_positive`, `is_normal`, `is_subnormal`, `classify`, `%` on floats through `is_normal`) | `rust_opt::float_bits`: `from_bits` is `bitcast2t`; `to_bits` is `if2t(isnan(x), nondet, bitcast2t(x))` followed by `code_assume2t(!isnan(x) \|\| (bits & 0x7FFF..) > 0x7F80..)` | supported (this PR) | `float_bits_*`, `vec_macro_float_pass` | a NaN's bits are not fixed by the SMT float sort, so `to_bits` of a NaN is any NaN pattern (sign and payload free), which contains the bits of every hardware NaN; every read of a NaN is independent, so `x.is_sign_negative() == (x.to_bits() >> 31 == 1)` can fail spuriously for a NaN, and `from_bits(b).to_bits() == b` for a NaN `b`; no spurious pass |
 | float `%` (fmod) | `ieee_rem2t` (IEEE remainder) corrected toward zero with `ieee_add2t`/`ieee_sub2t` and `if2t` | supported (this PR) | `float_rem_pass`, `float_rem_fail`, `float_rem_mixed_sign_fail`, `float_rem_special_pass` | fmod is exact, so the correction is exact. Raw `ieee_rem2t` rounds the quotient to nearest and would make `-5.0 % 3.0` 1.0 instead of -2.0, so the mixed-sign fixtures read SUCCESSFUL under that mistake. NaN, infinite and zero operands follow `ieee_rem2t`; a zero result keeps the dividend's sign. Replaces `unsupported_float_rem`; Kani not run |
@@ -3384,3 +3385,56 @@ pointer is core's dangling constant) now lowers; `unsupported_string_new` and
 - Oracle gap found: comparing a raw pointer to a live object with `==` or `!=`
   against any pointer to another object (or a constant address) fails the
   same-object check, although Rust defines the result.
+
+## Float `sin` and `cos` increment
+
+`f32::sin`, `f64::sin`, `f32::cos` and `f64::cos` were rejected at core's
+`sinf32`/`cosf32` intrinsics (`unsupported Rust call ... in std code`). The
+driver now maps the four intrinsics to `rust_opt::float_enclosure` (variant 0
+sin, 1 cos); the C++ side assigns the result from `if2t` and an assumption
+(see the matrix row). No irep2 extension and no shared code. Because libm's
+precision is unspecified, the result is an enclosure; each call draws an
+independent value.
+
+- Fixtures: `float_sin_bound_pass`, `float_sin_zero_pass`, `float_cos_zero_pass`
+  (new), `float_cos_zero_fail`, `float_sin_inf_fail`, `float_sin_negzero_fail`
+  (new), `unsupported_float_exp` (new, replaces `unsupported_float_sin`, which
+  became `float_sin_bound_pass`). Z3 (Bitwuzla could not be built: the CaDiCaL
+  download is refused with 403, so Bitwuzla was not run): 849/849 Rust
+  fixtures pass under Z3 with the bundled ctest registration.
+- GOTO (`float_cos_zero_fail`, `--goto-functions-only`):
+  `IF isnan(self) || isinf(self) THEN GOTO 3`, `IF !(self == 0.000000f) THEN GOTO 1`,
+  `ASSUME !(!(isnan(self) || isinf(self)) && !(self == 0.000000f)) || -1.000000f <= _0 && _0 <= 1.000000f`.
+- Native oracle (Z3): 7/7 agree (`float_sin_bound_pass` 10361 runs,
+  `float_sin_zero_pass` and `float_cos_zero_pass` 10015 and 10019 runs, the three
+  `_fail` fixtures panic at ESBMC's line with its message). Kani 0.68.0: 6/7
+  agree; `float_sin_zero_pass` fails under Kani because its model of `sin`
+  does not give `sin(+-0.0) == +-0.0` (Kani incomplete, ESBMC agrees with
+  the native run).
+- Mutation (copies, rebuilt, restored): dropping the bound assumption turns
+  `float_sin_bound_pass` FAILED; treating an infinity as finite turns
+  `float_sin_inf_fail` SUCCESSFUL; cos of a zero returning the zero turns
+  `float_cos_zero_pass` FAILED and `float_cos_zero_fail` SUCCESSFUL; sin of
+  `-0.0` returning `+0.0` turns `float_sin_zero_pass` FAILED and
+  `float_sin_negzero_fail` SUCCESSFUL.
+- Kani harnesses `tests/kani/Intrinsics/Math/Trigonometry` (`cosf32`, `cosf64`,
+  `sinf32`, `sinf64`: 8 harnesses, Z3): 8/8 (100%) match Kani's expected
+  verdict; master rejected all 8.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), conversion only (`--goto-functions-only`, 30 s,
+  4 at a time, Z3), master `949e5008d` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 277 (34.7%) | 285 (35.7%) |
+| rejected by the frontend | 89 (11.1%) | 81 (10.1%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+- Remaining frontend rejections by first diagnostic (81): local types 27,
+  calls 12, constants 10, expressions 5, unsize coercions 5, transmutes in the
+  crate 4, float math in `Intrinsics/Math/Arith` 13 (`exp`, `exp2`, `log`,
+  `log2`, `log10`, `powi` 2 each, `powf` 1), `fn` pointer comparison 2,
+  unsafe calls 2, `Box<dyn>` with drop glue 1. Next candidates: `powi`,
+  `exp`/`log` enclosures (13 harnesses; their asserted tolerances need a
+  tight enclosure), thread-local and `extern` statics (10 constants).
+- Limitation: coverage of the added C++ lines unmeasured.
