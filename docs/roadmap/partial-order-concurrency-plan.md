@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-18):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-19):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -21,6 +21,7 @@ condition variable and rwlock attributes, `thrd_current`,
 assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
+user functions whose names start as a thread call's do,
 extern pointers with no definition, such as glibc's `stdin`,
 pointer fields of a global struct, arrays of pointers, the address of a
 function without a body,
@@ -67,7 +68,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-18.
+**Last updated:** 2026-12-19.
 
 ## 1. Goal
 
@@ -1125,6 +1126,15 @@ expected FALSE, and both modes miss them: `lists_racing` spawns its threads
 after a 256-iteration loop, so no bound here reaches them, and
 `workstealqueue_mutex-1` times out in both modes at `--unwind 6` and 12
 (90 s). The other 6 stop at a struct that holds an array of mutexes.
+
+A user function whose name starts as a thread call's does, as
+`pthread-protocols/monitor-semaphore`'s `sem_wait_permit`, is an ordinary
+call; it was rejected as an unsupported `sem_` call. A user function named
+`pthread_*` stays rejected, since symex matches those names by prefix
+(`partial_order_{,race_}user_sync_prefix*`,
+`partial_order_reject_user_pthread_prefix`). The task enters scope and
+times out at 120 s in both modes (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, `--data-races-check-only`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

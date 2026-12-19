@@ -499,7 +499,7 @@ private:
 
   bool check_call(const code_function_call2t &call) const
   {
-    const std::string name = pthread_name(call);
+    const std::string name = sync_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
     if (!check_deadlock_call(name))
@@ -567,6 +567,21 @@ private:
       return true;
     auto it = functions->function_map.find(to_symbol2t(call.function).thename);
     return it != functions->function_map.end() && it->second.body_available;
+  }
+
+  /// The thread API \p call names, or "" for a user function that only shares
+  /// a prefix with one, as sem_wait_permit does. Symex matches pthread_ names
+  /// by prefix, so a user function named so is still a sync call.
+  std::string sync_name(const code_function_call2t &call) const
+  {
+    const std::string name = pthread_name(call);
+    if (name.starts_with("pthread_") || !is_symbol2t(call.function))
+      return name;
+    auto it = functions->function_map.find(to_symbol2t(call.function).thename);
+    return it != functions->function_map.end() &&
+               is_partial_order_user_function(it->first, it->second)
+             ? ""
+             : name;
   }
 
   bool check_thread_args(
