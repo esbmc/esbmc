@@ -3000,7 +3000,12 @@ std::vector<size_t> block_order(const rust_functiont &input)
         next.push_back(terminator.targets.data[i].target);
       next.push_back(terminator.otherwise);
     }
-    else if (terminator.target != SIZE_MAX)
+    else if (
+      terminator.op != rust_opt::return_ &&
+      terminator.op != rust_opt::unreachable &&
+      terminator.op != rust_opt::panic &&
+      terminator.op != rust_opt::slice_index_fail &&
+      terminator.target != SIZE_MAX)
       next.push_back(terminator.target);
     return next;
   };
