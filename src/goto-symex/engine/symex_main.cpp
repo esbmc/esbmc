@@ -203,7 +203,9 @@ void goto_symext::assertion(
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
 {
-  if (options.get_bool_option("smt-symex-assume"))
+  // A path the solver kills skips later calls, so --check-vacuity would see
+  // none of their claims (#12430).
+  if (options.get_bool_option("smt-symex-assume") && !check_vacuity)
   {
     // Do nothing if the assumption is already true
     if (is_true(assumption))
