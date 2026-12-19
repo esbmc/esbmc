@@ -639,7 +639,7 @@ class CoreVisitorsMixin:
             self.instance_class_map[target_id] = node.value.func.id
             if node.value.func.id in self.generator_funcs:
                 self.generator_vars[target_id] = node.value.func.id
-                sentinel = ast.Constant(value=True)
+                sentinel = ast.Constant(value=0 if target_id in self._gen_dynamic else True)
                 ast.copy_location(sentinel, node.value)
                 node.value = sentinel
 

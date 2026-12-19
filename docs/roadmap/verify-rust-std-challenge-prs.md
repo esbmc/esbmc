@@ -976,6 +976,22 @@ agrees on the 7 it was run on (`float_i128_cast_fail`, `float_i128_saturate_fail
 called on a value that cannot be represented). Symbolic 128-bit conversions cost
 Z3 up to 18 s, so the symbolic fixtures hold one property each.
 
+### Challenge 1 (core transmutation): first probe
+
+Probed 2026-12-19 on ESBMC master `2906734cb`, Rust `nightly-2026-05-01`,
+verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18, `esbmc main.rs` (Bitwuzla
+0.9.0, built here with CaDiCaL cloned through git) and `esbmc main.rs --z3`
+(Z3 4.13.3), 4 jobs, 120 s and a 6 GB address-space cap each.
+`scripts/vrs/ch1_harnesses.py` writes 31 crates for the stable functions of the
+challenge's table (`char::from_u32`, `from_u32_unchecked`, `from_digit`,
+`<char as Step>` through char ranges, `Chars::next`, `next_back`, `str::as_bytes`,
+`as_bytes_mut`, `make_ascii_*case`, `Layout::from_size_align` and
+`from_size_align_unchecked`, `align_to`, `align_to_mut`, `Ipv6Addr::new` and
+`segments`, `mem::transmute` between integers, arrays, `bool`, `char`,
+`Option<NonZero>`, `Ordering`, `MaybeUninit`). No code is copied from core.
+CBMC was not run; "expected" is the contract's verdict. These are not Kani's
+`proof_for_contract` harnesses. Status: in progress (this PR).
+
 ### Next increment by the ranking
 
 -13. Ch13 after esbmc#12482 (38 of 46 crates): the extern `strlen` behind `CStr::from_ptr` and `Bytes::count` (a checked byte loop, as `write_bytes` is lowered), the call-site precondition of `from_bytes_with_nul_unchecked`, `CloneToUninit`, and `CStr::to_str` of nondeterministic bytes (memory). Next unmeasured by shape: Ch1 (transmutation).
