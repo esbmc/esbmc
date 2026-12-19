@@ -2162,7 +2162,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   if (lhs.type().is_array() && !rhs.type().is_array())
   {
     // LHS is array, RHS is single char - promote RHS to string array
-    if (type_utils::is_integer_type(rhs.type()))
+    const type2tc rhs_probe = python_expr::scalar_probe_type(rhs.type());
+    if (is_signedbv_type(rhs_probe) || is_unsignedbv_type(rhs_probe))
     {
       typet string_type = type_handler_.build_array(char_type(), 2);
       exprt str_array = gen_zero(string_type);
@@ -2174,7 +2175,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   else if (!lhs.type().is_array() && rhs.type().is_array())
   {
     // RHS is array, LHS is single char - promote LHS to string array
-    if (type_utils::is_integer_type(lhs.type()))
+    const type2tc lhs_probe = python_expr::scalar_probe_type(lhs.type());
+    if (is_signedbv_type(lhs_probe) || is_unsignedbv_type(lhs_probe))
     {
       // Extract index/dereference to avoid nested dereferences
       exprt lhs_value = lhs;
