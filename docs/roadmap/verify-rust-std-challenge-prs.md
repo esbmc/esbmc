@@ -1173,6 +1173,7 @@ these harnesses are evidence, not a submission.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12500 | `vrs/fix-12500-rust-block-order` | in progress (this PR, fixes esbmc#12500): the frontend emits MIR blocks in reverse post-order, so a join block numbered below its arms no longer becomes a backward jump that symbolic execution unwinds without end (`make_ascii_lowercase` on two nondet bytes ran out of memory). Ch1 (core transmuting methods) measured with the native frontend |
 | esbmc#12477 | `vrs/ch7-atomic-int128` | this PR: Ch7 (atomic types) measured with the native frontend (268 crates; 268 with the expected verdict under Bitwuzla and Z3, none wrong, none rejected), `scripts/vrs/ch7_harnesses.py`. No frontend change, no fixture; `AtomicU128`/`AtomicI128` do not exist on the x86_64 Linux target |
 | esbmc#12471 | `vrs/ch11-numeric-harnesses` | this PR: Ch11 (`core::num` unsafe integer methods) measured with the native frontend (138 crates; 134 of 138 with the expected verdict under Bitwuzla, 137 of 138 under Z3, none wrong), `scripts/vrs/ch11_harnesses.py`; `unchecked_neg` admitted and `widening_mul`/`carrying_mul` lowered through core's `carrying_mul_add` fallback body. 6 fixtures |
 | esbmc#12462 | `vrs/float-128bit-cast` | this PR: `as` between `f32`/`f64` and `i128`/`u128`, and `to_int_unchecked` to a 128-bit target, no longer rejected (Ch14: 318 to 337 of 337 crates with the expected verdict under Bitwuzla and Z3). 19 fixtures replace 2 `unsupported_*` ones: 781 of 781 `rust-frontend` fixtures pass under both solvers |
