@@ -6191,41 +6191,6 @@ void clang_c_convertert::set_location(
   last_loc_valid = true;
 }
 
-const clang::Decl *
-clang_c_convertert::get_DeclContext_from_Stmt(const clang::Stmt &stmt)
-{
-  auto parents = ASTContext->getParents(stmt);
-  auto it = parents.begin();
-  if (it == parents.end())
-    return nullptr;
-
-  const clang::Decl *aDecl = it->get<clang::Decl>();
-  if (aDecl)
-    return aDecl;
-
-  const clang::Stmt *aStmt = it->get<clang::Stmt>();
-  if (aStmt)
-    return get_DeclContext_from_Stmt(*aStmt);
-
-  return nullptr;
-}
-
-const clang::Decl *
-clang_c_convertert::get_top_FunctionDecl_from_Stmt(const clang::Stmt &stmt)
-{
-  const clang::Decl *decl = get_DeclContext_from_Stmt(stmt);
-  if (decl)
-  {
-    if (decl->isFunctionOrFunctionTemplate())
-      return decl;
-
-    if (decl->getNonClosureContext()->isFunctionOrFunctionTemplate())
-      return decl->getNonClosureContext();
-  }
-
-  return nullptr;
-}
-
 bool clang_c_convertert::process_record_layout_attributes(
   const clang::RecordDecl &rd,
   typet &t) const
