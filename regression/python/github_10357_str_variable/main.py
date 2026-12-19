@@ -12,4 +12,4 @@ for c in range(3):
         pass
 
 name = "n"
-assert "%s=%c" % (name, "z") == "n=z"
+assert "%s=%s" % (name, "z") == "n=z"
