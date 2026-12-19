@@ -38,7 +38,7 @@ checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
-functions without exported MIR, polymorphic recursion, diverging user
+functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,

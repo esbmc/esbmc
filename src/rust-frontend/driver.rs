@@ -1192,6 +1192,9 @@ fn calls_pointer<'tcx>(tcx: TyCtxt<'tcx>, func: Ty<'tcx>) -> bool {
 const METADATA: usize = usize::MAX;
 // The target of a call that never returns.
 const NO_TARGET: usize = usize::MAX;
+// Instances of one definition allowed on a call chain before it is taken as
+// polymorphic recursion.
+const MAX_SAME_DEF_DEPTH: usize = 8;
 // `assert_eq!` passes an `AssertKind` and an `Option<fmt::Arguments>` to
 // `assert_failed`, and `format_args!` builds `fmt::Argument`s into an
 // `fmt::Arguments` for `panic_fmt`; they only shape the panic message.
@@ -2256,10 +2259,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
         // A new instance of a function on its own call chain may instantiate
         // without bound, and rustc's collector only rejects that at codegen.
+        // Finite chains (`Option<Option<T>>`'s `==`) are lowered up to
+        // MAX_SAME_DEF_DEPTH instances of one definition on the chain.
         // Drop glue shims share a def, and rustc's drop check (E0320) rejects
         // a type whose drop glue nests ever deeper types.
         let drop_glue = matches!(callee.def, ty::InstanceKind::DropGlue(..));
         let mut caller = Some(self.index);
+        let mut same_def = 0;
         while let (None, Some(i), false) = (known, caller, drop_glue) {
             // A dyn call and a method it dispatches to share a def.
             let virtual_call = |f: ty::Instance<'_>| matches!(f.def, ty::InstanceKind::Virtual(..));
@@ -2267,7 +2273,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && !virtual_call(ids[i].0)
                 && !virtual_call(callee)
             {
-                return self.fail(span, "polymorphic recursion");
+                same_def += 1;
+                if same_def >= MAX_SAME_DEF_DEPTH {
+                    return self.fail(span, "polymorphic recursion");
+                }
             }
             caller = (i != 0).then(|| ids[i].1);
         }

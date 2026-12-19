@@ -36,7 +36,7 @@ limitations.
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | calls to `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn is lowered (generic ones per instance, see below); `self`, `&self`, `&mut self` are ordinary parameters |
 | calls to generic crate-local functions (type, const and lifetime parameters), methods of generic impls, trait default methods, associated consts of a generic `T` | one function symbol per `ty::Instance`, lowered from its MIR instantiated with the instance's arguments; called through `code_function_call2t` like a non-generic fn; a `Drop` of a type without drop glue is a `code_goto2t` | supported | `generic_*`, `trait_default_*` | each instance is typed after substitution (`head::<i8>` returns a signed char, `generic_fn_fail`); trait calls inside a generic body resolve per instance (`generic_bound_pass`); drop flags are kept as ordinary locals |
-| polymorphic recursion | none | rejected | `unsupported_generic_recursion` | `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
+| polymorphic recursion | none | finite chains supported (this PR), unbounded rejected | `generic_chain_*`, `nested_option_eq_*`, `unsupported_generic_recursion`, `unsupported_generic_chain_depth` | up to 8 instances of one definition on a discovery chain are lowered (`Option<Option<T>> ==`, `Wrap<Wrap<T>>::depth`); the ninth is `polymorphic recursion`, so `f::<T>` calling `f::<(T, T)>` is still rejected, now at depth 8 |
 | calls that never return (`-> !` functions, functions returning an empty enum), direct and through a `fn` pointer | `code_function_call2t` with no result, then `code_assume2t(false)`; the MIR call has no return block, the FFI target is `SIZE_MAX` | supported | `diverging_call_*`, `diverging_fn_pointer_*`, `empty_enum_return_*` | the callee's own panic or assertion is checked as in any call; the statements after the call are unreachable, as Rust has no return edge |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | thin raw pointers (`*const T`, `*mut T` to sized `T`) as locals and fields; casts between them (`PtrToPtr`) and transmutes to `usize`; `&raw const`/`&raw mut` of any place; raw slice and `str` pointers (`len`, cast to their data pointer, unsized from `*mut [T; N]`) | `pointer_type2t`, as a reference (a raw slice pointer is the slice struct); `&raw` is `address_of2t`; casts are `typecast2t` (to `usize`: the object's address; from a raw slice pointer: its `data` member) | supported | `box_*`, `raw_pointer_*` | dereferencing one in the crate needs `unsafe` (`unsafe_raw_deref_*`); `NonNull`'s pattern type `*const T is !null` is its base type |
@@ -1553,9 +1553,9 @@ changed line were each reported as disagreements.
   Generic code is lowered only where every call resolves to a crate-local
   body or a core body with exported MIR: any new instance of a function
   already on its discovery chain
-  (polymorphic recursion, but also finite cases) are rejected. The check
-  compares definitions, so two calls into the same core function through
-  different instances on one chain are also rejected.
+  (polymorphic recursion) is rejected once 8 instances of its definition are
+  on the chain. The check compares definitions, so a chain that nests
+  deeper than 8 is rejected even when it is finite.
 - No limit bounds the size of instance argument types: a chain of distinct
   generic functions each wrapping its argument in a pair grows type names
   exponentially and can exhaust memory before any rejection.
@@ -3194,3 +3194,53 @@ coercions 5, transmutes in the crate 4 (`&[u8]` to a DST struct, layout
 randomisation), polymorphic recursion 3 (`Option` in core), `fn` pointer
 comparison 2, unsafe calls 2. Next candidates: `Option` polymorphic recursion
 in core (`option.rs:2440`), thread-local constants.
+
+## Bounded generic recursion increment
+
+The driver rejected any new instance of a function whose definition was
+already on the discovery chain, which also rejected finite chains such as
+`<Option<Option<T>> as PartialEq>::eq` calling `<Option<T>>::eq`, or a trait
+impl `impl<T: Depth> Depth for Wrap<T>` calling `self.0.depth()`.
+`function_index` now counts the instances of the callee's definition on the
+chain and rejects the eighth (`MAX_SAME_DEF_DEPTH`); each instance is lowered
+as before. An unbounded chain (`nest(n, (x, x))`) is still rejected, at depth 8.
+No irep2 extension, no shared code.
+
+- Fixtures: `nested_option_eq_{pass,fail}`, `generic_chain_{pass,fail}`,
+  `unsupported_generic_chain_depth` (nine nested `Wrap`s);
+  `unsupported_generic_recursion` is unchanged. 798/798 Rust fixtures pass under
+  Z3. Bitwuzla was not built (no LLVM 22 or Bitwuzla dependencies reachable
+  here: LLVM 18 and Z3 only), so the default-solver column was not run.
+- GOTO (`generic_chain_pass`, `--goto-functions-only`):
+  `rust::<Wrap<Wrap<Wrap<u8>>> as Depth>::depth` has
+  `FUNCTION_CALL: _2=rust::<Wrap<Wrap<u8>> as Depth>::depth(_3)` after
+  `ASSIGN _3=&self->0`, then `overflow("+", _2, 1)` with
+  `ASSERT !_4_overflow // attempt to add with overflow`.
+- Native oracle: 4/4 agree (both pass fixtures exhaustive, 256 runs, all
+  feasible; both `_fail` fixtures panic at ESBMC's line with its message, with
+  Z3 and default counterexamples). Kani 0.68.0: 4/4 agree.
+- Mutation (copy, rebuilt, restored): `MAX_SAME_DEF_DEPTH = 1` (the previous
+  behaviour) makes the four verdict fixtures fail with `polymorphic recursion`.
+- Soundness: a chain is either lowered in full or rejected; no instance is
+  skipped. Type names of a rejected chain grow before rejection (see the
+  limitation above), bounded now by 8 levels.
+- Kani suite (`oracle/adapt_kani.py` adaptation, Kani checkout of 2026-12-19,
+  799 harnesses), conversion only (`--goto-functions-only`, 60 s, 4 at a
+  time), master `353500c21` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 269 (33.7%) | 272 (34.0%) |
+| rejected by the frontend | 97 (12.1%) | 94 (11.8%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+Gains: `Enum/niche_start_u128/check_unsigned_niche_near_u128_max` and
+`Uninit/delayed_ub_cross_crate_ctor/{check_ctor_as_fn_value,
+check_ctor_as_fn_value_with_target}`; all three verify SUCCESSFUL under Z3
+(the only solver built), as Kani expects (3/3 agree). Master's 97 first
+diagnostics: calls 33 (float `exp`/`log`/`sin`/`cos`/`pow`, kept rejected, 22;
+`format!`, `Vec::extend`, `sort_by_key`, `PathBuf`), local types 27, constants
+13, expressions 7, unsize coercions 5, transmutes in the crate 4,
+polymorphic recursion 3 (now 0), `fn` pointer comparison 2, unsafe calls 2.
+Next candidates: local types (27: coroutines, `dyn Any`/`Debug`, `Rc`, DST
+structs), thread-local and `extern` static constants (13).
