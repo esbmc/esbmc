@@ -550,8 +550,16 @@ exprt python_math::handle_power_symbolic(exprt base, exprt exp)
   // The guards read the base three times, so a call or nondet keeps pow().
   expr2tc x;
   migrate_expr(double_base, x);
-  if (try_resolve_constant_double(double_exp) == 0.5 && !contains_sideeffect(x))
+  const std::optional<double> exponent =
+    try_resolve_constant_double(double_exp);
+  if (exponent == 0.5 && !contains_sideeffect(x))
     return sqrt_for_half_power(x);
+
+  // pow() squares an integral exponent of 2 exactly, so x * x is the same
+  // value without the solver unfolding the model (#12324).
+  if (exponent == 2.0 && !contains_sideeffect(x))
+    return migrate_expr_back(ieee_mul2tc(
+      x->type, x, x, symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode")));
 
   // Create the function call.
   // Always return double result: Python power with float operands returns float
