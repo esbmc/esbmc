@@ -6992,3 +6992,16 @@ is identical before and after, apart from timings and the random temporary path 
 fails `irep2_listed_class_index{,_fail}` and `github_9800_listed`; making it always accept fails
 `irep2_listed_class_index_bool_unsupported`. Not run: Bitwuzla, the full python label (the 187-directory subset only), SV-COMP,
 coverage gate, clang-format 23 (local is 18; the diff is clean under it).
+
+## 216. The bin, hex and oct operand test reads the IREP2 type (2026-12-19)
+
+`handle_base_conversion` in `function_call/str_conv.cpp` raises `TypeError` for a `bin`, `hex` or `oct` argument that is not
+an integer literal and is not integer-typed. It tested `type_utils::is_integer_type` on the legacy type; it now probes
+`python_expr::scalar_probe_type` and tests `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 215 do. Same type
+ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A float or bool operand is
+still refused with `TypeError`.
+
+Evidence, Z3 only: the unit suite (1067) and 80 python and esbmc tests matching base_conversion, bin, hex, oct and casting pass.
+Making the test always reject fails `irep2_base_conversion_operand`; making it always accept fails
+`irep2_base_conversion_float_operand`. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label,
+SV-COMP, coverage gate, clang-format 23 (local is 18; the touched hunk is clean under it).

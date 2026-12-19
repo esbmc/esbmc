@@ -618,7 +618,10 @@ exprt function_call_expr::handle_base_conversion(
     try
     {
       exprt operand_expr = converter_.get_expr(arg);
-      if (!type_utils::is_integer_type(operand_expr.type()))
+      const type2tc operand_probe =
+        python_expr::scalar_probe_type(operand_expr.type());
+      if (
+        !is_signedbv_type(operand_probe) && !is_unsignedbv_type(operand_probe))
         return converter_.get_exception_handler().gen_exception_raise(
           "TypeError", func_name + "() argument must be an integer");
 
