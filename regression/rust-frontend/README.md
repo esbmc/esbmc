@@ -13,7 +13,7 @@ scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
 core's iterator adaptors), string slices (`&str` literals, `len`, `as_bytes`,
-`bytes`, `chars`), thin raw pointer comparisons by address, constant
+`bytes`, `chars`), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address, constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
 (`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
@@ -32,13 +32,13 @@ crate-local traits and `Fn`/`FnMut`/`FnOnce` on types without drop glue (dynamic
 (`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
 `malloc`, `realloc` and `free` and never fails), `String` (`String::from(&str)`, `to_owned`, `to_string`, `len`, `as_str`, `push`, `push_str`, `pop`, `==` with `&str`, drop; `<[T]>::to_vec`), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-`transmute` and `to_`/`from_{le,be,ne}_bytes` between integers and arrays, tuples and structs of integers without padding, `unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `ptr as usize`, null raw pointers (`ptr::null`, `null_mut`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
+`transmute` and `to_`/`from_{le,be,ne}_bytes` between integers and arrays, tuples and structs of integers without padding, `unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `ptr as usize`, `usize as *const T`, null raw pointers (`ptr::null`, `null_mut`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
-functions without exported MIR, polymorphic recursion, diverging user
+functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
