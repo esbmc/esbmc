@@ -25,6 +25,7 @@ condition variable and rwlock attributes, `thrd_current`,
 assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
+user functions whose names start as a thread call's do,
 extern pointers with no definition, such as glibc's `stdin`,
 pointer fields of a global struct, arrays of pointers, the address of a
 function without a body,
@@ -1215,6 +1216,15 @@ index, and the array is not data (`partial_order_struct_field_mutex_array*`,
 `partial_order_struct_field_cond_array*`,
 `partial_order_race_struct_field_mutex_array*`). The 6 tasks above that
 stopped at such a struct were not measured with this change.
+
+A user function whose name starts as a thread call's does, as
+`pthread-protocols/monitor-semaphore`'s `sem_wait_permit`, is an ordinary
+call; it was rejected as an unsupported `sem_` call. A user function named
+`pthread_*` stays rejected, since symex matches those names by prefix
+(`partial_order_{,race_}user_sync_prefix*`,
+`partial_order_reject_user_pthread_prefix`). The task enters scope and
+times out at 120 s in both modes (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, `--data-races-check-only`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
