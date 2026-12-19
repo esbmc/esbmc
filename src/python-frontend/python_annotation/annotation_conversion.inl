@@ -5081,6 +5081,16 @@ Json python_annotation<Json>::find_var_node_for_inference(
   Json var_node =
     json_utils::find_var_decl(var_name, get_current_func_name(), ast_);
 
+  // A name the current function binds only by unpacking, such as the target
+  // of `for v, i, fp in rows:`, is typed by that unpacking (#12389).
+  if (var_node.empty() && !get_current_func_name().empty())
+  {
+    const Json func = json_utils::find_function_by_path(
+      ast_, json_utils::split_function_path(get_current_func_name()));
+    if (func.contains("body"))
+      var_node = find_annotated_assign(var_name, func["body"]);
+  }
+
   if (
     !has_annotation(var_node) &&
     (var_node.empty() ||
