@@ -2769,12 +2769,31 @@ bool execution_statet::heap_mutex_parts(
   const expr2tc &mutex,
   std::vector<std::pair<expr2tc, expr2tc>> &parts)
 {
-  // The solver cannot take the address of a dereference, as in &ms[i].
-  const expr2tc pointer =
-    is_address_of2t(mutex) && is_dereference2t(to_address_of2t(mutex).ptr_obj)
-      ? typecast2tc(
-          mutex->type, to_dereference2t(to_address_of2t(mutex).ptr_obj).value)
-      : mutex;
+  // The solver cannot take the address of a dereference, as in &ms[i] or
+  // &s->m, so the pointer is rebuilt as the dereferenced one plus the byte
+  // offset of the part.
+  expr2tc pointer = mutex;
+  if (is_address_of2t(mutex))
+  {
+    const expr2tc &part = to_address_of2t(mutex).ptr_obj;
+    expr2tc base = part;
+    while (is_member2t(base) || is_index2t(base))
+      base = is_member2t(base) ? to_member2t(base).source_value
+                               : to_index2t(base).source_value;
+    if (is_dereference2t(base))
+    {
+      const type2tc bytes = pointer_type2tc(get_uint8_type());
+      pointer = typecast2tc(
+        mutex->type,
+        add2tc(
+          bytes,
+          typecast2tc(bytes, to_dereference2t(base).value),
+          typecast2tc(
+            get_int_type(config.ansi_c.address_width),
+            compute_pointer_offset(part, &ns))));
+      simplify(pointer);
+    }
+  }
   expr2tc ptr = pointer;
   cur_state->top().level1.rename(ptr);
   value_setst::valuest objects;
