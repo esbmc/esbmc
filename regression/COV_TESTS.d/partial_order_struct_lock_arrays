@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_race_struct_field_mutex_array
+regression/esbmc-unix/partial_order_race_struct_field_mutex_array_fail
+regression/esbmc-unix/partial_order_struct_field_cond_array
+regression/esbmc-unix/partial_order_struct_field_cond_array_fail
+regression/esbmc-unix/partial_order_struct_field_mutex_array
+regression/esbmc-unix/partial_order_struct_field_mutex_array_fail

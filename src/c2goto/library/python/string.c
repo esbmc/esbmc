@@ -2116,6 +2116,14 @@ __ESBMC_HIDE:;
   return __python_emit_reversed(dst, digits, n, sizeof digits);
 }
 
+// |v| as an unsigned value. The cast sees only a non-negative operand, so
+// --ir folds it; -(unsigned long long)v stays symbolic there and the digit
+// loops over it never reach a constant bound.
+static unsigned long long __python_magnitude(long long v)
+{
+  return v < 0 ? (unsigned long long)(-(v + 1)) + 1 : (unsigned long long)v;
+}
+
 // Python int -> str. Matches str(int) for any 64-bit signed integer:
 // decimal digits, leading '-' for negatives, NUL-terminated.
 // Buffer fits the widest case: "-9223372036854775808" + NUL = 21 bytes.
@@ -2133,8 +2141,7 @@ __ESBMC_HIDE:;
 
   // Use unsigned magnitude so INT64_MIN is representable without overflow.
   int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
+  unsigned long long mag = __python_magnitude(v);
 
   size_t pos = 0;
   if (negative)
@@ -2150,8 +2157,7 @@ char *__python_decimal_with_width(long long v, size_t width, char fill)
 {
 __ESBMC_HIDE:;
   int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
+  unsigned long long mag = __python_magnitude(v);
   char digits[20];
   size_t n = __python_emit_decimal(digits, mag);
   size_t len = n + negative;
@@ -2186,8 +2192,7 @@ __ESBMC_HIDE:;
   char *buffer = __ESBMC_alloca(width + 68);
 
   int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
+  unsigned long long mag = __python_magnitude(v);
   unsigned long long mask = (1ULL << shift) - 1;
   // A concrete bound for a symbolic mag: 64, 22 or 16 digits.
   size_t cap = (64 + shift - 1) / shift;
