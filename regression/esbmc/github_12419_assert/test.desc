@@ -1,0 +1,5 @@
+CORE
+main.c
+--smt-during-symex --smt-symex-assert
+^VERIFICATION SUCCESSFUL$
+(?s)\A(?!.*unable to check this expression)

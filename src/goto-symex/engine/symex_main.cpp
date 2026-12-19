@@ -60,9 +60,8 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   }
   catch (runtime_encoded_equationt::dual_unsat_exception &e)
   {
-    log_error(
-      "This solver was unable to check this expression. Please try it with "
-      "another solver");
+    // The path assumptions contradict each other: the claim is on a dead
+    // path, so encode it as usual instead of blaming the solver.
   }
   return false;
 }
@@ -203,7 +202,9 @@ void goto_symext::assertion(
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
 {
-  if (options.get_bool_option("smt-symex-assume"))
+  // A path the solver kills skips later calls, so --check-vacuity would see
+  // none of their claims (#12430).
+  if (options.get_bool_option("smt-symex-assume") && !check_vacuity)
   {
     // Do nothing if the assumption is already true
     if (is_true(assumption))
