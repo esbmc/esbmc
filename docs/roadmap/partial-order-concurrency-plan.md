@@ -14,7 +14,8 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 also a global pointer to a global mutex,
-locks on a mutex in a heap object, also at an offset that is not a constant,
+locks on a mutex in a heap object, also at an offset that is not a constant
+or a field of a struct a pointer points to,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 glibc's union `sem_t` and `pthread_barrier_t`, and global unions,
 races through pointers to global arrays and structs and on an element
@@ -264,6 +265,18 @@ a heap object's mutexes share one name and carry the offset, and the memory
 model pairs two of them only when their offsets are equal
 (`partial_order_{,race_,deadlock_}heap_mutex_index*`). A recursive or
 error-checking mutex at such an offset is still rejected.
+
+A lock on a field of a heap struct a pointer points to, as `&s->mutex` with
+`s` from `container_of`, aborted symex, since the value set of `&s->mutex`
+is unknown; the lock now looks up `s` and adds the field's byte offset
+(`partial_order_{,race_}heap_mutex_member*`). The 2 runs that stopped there,
+`goblint-regression/06-symbeq_{14,15}` `no-data-race` (sv-benchmarks
+`eb5dbd4`, Z3 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`), are now
+SUCCESSFUL, as expected, in 1.4 and 0.8 s; the default at `--context-bound
+3` gives the same. On `partial_order_heap_mutex_member_fail` and
+`partial_order_heap_mutex_member_field_fail` the default reports no
+violation, also with `--no-por`, though it finds the lost update when the
+struct is a global; `--partial-order` finds it.
 
 ### Phase 2 — properties (3–4 weeks)
 
