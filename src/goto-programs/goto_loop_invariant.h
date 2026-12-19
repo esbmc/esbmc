@@ -170,12 +170,19 @@ protected:
     const locationt &loc,
     goto_programt &dest) const;
 
+  /// Havoc what a loop contract's assigns clause names.
+  void havoc_declared(
+    const std::vector<expr2tc> &targets,
+    const locationt &loc,
+    goto_programt &dest) const;
+
   void insert_havoc_and_assume_before_condition(
     goto_programt::targett loop_head,
     const loopst &loop,
     const std::vector<expr2tc> &invariants,
     const std::vector<expr2tc> &loop_assigns,
-    const goto_programt &side_effects);
+    const goto_programt &side_effects,
+    bool declared);
 
   // Insert inductive step verification and loop termination
   // (prepends side_effects before the ASSERT)

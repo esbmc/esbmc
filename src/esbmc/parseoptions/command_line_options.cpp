@@ -650,6 +650,16 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   if (cmdline.isset("compact-trace"))
     options.set_option("no-slice", true);
 
+  if (cmdline.isset("loop-declared-assigns"))
+  {
+    if (cmdline.isset("loop-frame-rule"))
+    {
+      log_error("--loop-declared-assigns does not support --loop-frame-rule");
+      exit(1);
+    }
+    options.set_option("loop-write-check", true);
+  }
+
   if (
     cmdline.isset("smt-thread-guard") || cmdline.isset("smt-symex-guard") ||
     cmdline.isset("smt-symex-assert") || cmdline.isset("smt-symex-assume"))
