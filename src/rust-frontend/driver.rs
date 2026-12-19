@@ -1095,6 +1095,18 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
+// A copy in a `core` body between raw pointers to integers is one `memcpy` or
+// `memmove`, so it is modelled without a loop. alloc's growth of a `Vec`
+// copies a symbolic size from another alignment and stays unmodelled.
+fn core_integer_copy<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    src: &Ty<'tcx>,
+    dst: &Ty<'tcx>,
+) -> bool {
+    let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
+    tcx.crate_name(body.source.def_id().krate).as_str() == "core" && integer(src) && integer(dst)
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
@@ -3508,7 +3520,13 @@ fn lower<'tcx>(
                         // are not.
                         let modelled = string_helper(tcx, body.source.def_id())
                             || tcx.def_path_str(body.source.def_id())
-                                == "std::vec::Vec::<T, A>::append_elements";
+                                == "std::vec::Vec::<T, A>::append_elements"
+                            || core_integer_copy(
+                                tcx,
+                                body,
+                                &copy.src.ty(&body.local_decls, tcx),
+                                &copy.dst.ty(&body.local_decls, tcx),
+                            );
                         let mut operands = vec![ctx.operand(&copy.count)?];
                         if modelled {
                             let index = ctx
@@ -4179,16 +4197,23 @@ fn lower<'tcx>(
                     // `ptr::copy_nonoverlapping` and `ptr::copy` called from the
                     // crate's `unsafe` code are lowered in place, with the
                     // non-overlap check (`copy` allows overlap) and a
-                    // per-element copy that symex checks. core's own copies (a
-                    // `Vec` growing with another alignment) keep the unmodelled
-                    // statement: a modelled copy there leaves a path only the
-                    // solver can rule out.
+                    // per-element copy that symex checks. core's own copies of
+                    // integers are lowered the same way (one memcpy or memmove);
+                    // other pointees (a `Vec` growing with another alignment)
+                    // keep the unmodelled statement: a modelled loop there
+                    // leaves a path only the solver can rule out.
                     ("core", _, [src, dst, count], Some(target))
-                        if ctx.user_unsafe
+                        if (ctx.user_unsafe
                             && !term
                                 .source_info
                                 .span
                                 .in_external_macro(tcx.sess.source_map())
+                            || core_integer_copy(
+                                tcx,
+                                body,
+                                &src.node.ty(&body.local_decls, tcx),
+                                &dst.node.ty(&body.local_decls, tcx),
+                            ))
                             && matches!(
                                 tcx.item_name(id).as_str(),
                                 "copy_nonoverlapping" | "copy"

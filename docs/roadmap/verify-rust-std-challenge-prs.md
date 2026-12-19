@@ -1649,10 +1649,51 @@ submission.
 `select_unpredictable` (`binary_search_by`), `align_to`, and a bound for
 `reverse`'s symbolic-length loop.
 
+### Challenge 17: core's own integer copies (esbmc#12521)
+
+Measured 2026-12-19 on ESBMC master `949e5008d` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18,
+`esbmc --z3 main.rs`, 60 s per crate, one crate at a time, crates from
+`scripts/vrs/ch17_harnesses.py` (N = 4 and 8). **Z3 only: Bitwuzla could not be
+built in this container (the CaDiCaL archive download from `github.com` returns
+HTTP 403), so the Bitwuzla column is empty and the PR stays a draft.** Every
+result is bounded and monomorphic (`u8`); none solves the challenge.
+
+`ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees are now lowered
+in `core` bodies as well (before: only in the crate's `unsafe` code), through
+the single `__ESBMC_memcpy`/`__ESBMC_memmove` call of esbmc#12486, after the
+non-overlap assert and the first and last element reads. Pointees that are not
+integers, and bodies outside `core` (alloc's `Vec` growth copies a symbolic
+size from another alignment: `vec_grow_pass` does not terminate if it is
+lowered), keep the unmodelled statement.
+
+| Crates (Ch17) | Expected | Before (esbmc#12521) | After (Z3) |
+|---|---|---|---|
+| `copy_from_slice_{4,8}` | SUCCESSFUL | FAILED (false alarm: `copy_nonoverlapping is not modelled`) | 2 SUCCESSFUL, 0.2 and 0.3 s |
+| `copy_from_slice_fail_{4,8}` | FAILED | FAILED, for the wrong reason | 2 FAILED (length mismatch), 0.1 s |
+| `copy_within_{4,8}` | SUCCESSFUL | rejected (`unsupported Rust call`, `ptr/mod.rs:642`) | 2 SUCCESSFUL, 0.3 and 1.2 s |
+| `copy_within_fail_{4,8}` | FAILED | rejected | 2 FAILED, 0.1 and 0.2 s |
+| `rotate_left_*`, `rotate_right_*` (8 incl. `_fail`) | as named | rejected (same call) | no verdict in 60 s: the body reaches `ptr_rotate` with a symbolic `mid` and slice length and the unwinding does not finish |
+
+8 of the 16 crates have the expected verdict (before: 0 with a correct reason);
+none gives the opposite verdict and the other 8 have no verdict. The `rotate_*` crates are the next stopping construct: a bound for
+`ptr_rotate`'s loops under a symbolic length.
+
+Fixtures: 10 `core_integer_*` (`copy_from_slice`, `rotate_left`, `rotate_right`,
+`copy_within`; pass, `_fail`, panic cases): 20 of 20 under the default solver
+and `--z3` (both resolved to Z3 here) and the whole `rust-frontend` suite
+passes (853 of 853 fixtures; run with `--z3`, 3 jobs, 120 s). Mutation: with
+`driver.rs` from master, 9 of the 10 fail (the length-mismatch one panics
+before the copy and passes either way). The native oracle agrees on all 10
+(inputs replayed; Kani not run). `copy_within_pass` asserts memmove semantics
+on overlapping ranges (`[1, 2, 3, 4].copy_within(0..3, 1)` is `[1, 1, 2, 3]`,
+not `[1, 1, 1, 1]`), so a forward memcpy would read FAILED.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12521 | `vrs/fix-12521-core-integer-copy` | this PR (fixes esbmc#12521): core's own `ptr::copy` and `copy_nonoverlapping` of integer pointees lowered through `__ESBMC_memmove`/`__ESBMC_memcpy` (Ch17 `copy_from_slice`, `rotate_left`, `rotate_right`, `copy_within`) |
 | esbmc#12524 | `vrs/ch16-iter-harnesses` | this PR: Ch16 (iterator adapters) measured with the native frontend (80 crates; 66 with the expected verdict under Bitwuzla, 59 under Z3 with plain BMC; 71 and 61 with `--incremental-bmc`; none wrong; all bounded), `scripts/vrs/ch16_harnesses.py`. No frontend change, no fixture |
 | esbmc#12501 | `vrs/fix-12500-rust-block-order` | draft (this PR, fixes esbmc#12500): reverse post-order block emission for functions with a loop, and `symex_realloc` copying integers of the same width and the other signedness; Ch1 (core transmuting methods) measured with the native frontend (76 crates, 37 with the expected verdict under Bitwuzla and Z3, none wrong, 39 rejected), `scripts/vrs/ch1_harnesses.py`. Blocked on the Z3 slowdown of five `Vec`/`String` fixtures (see the Ch1 section) |
 | esbmc#12486 | `vrs/copy-memcpy-intrinsic` | this PR: `ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees lowered to `__ESBMC_memmove`/`__ESBMC_memcpy` after first and last element checks, so a symbolic count needs no unwinding; 7 fixtures. Ch2 `copy_*` crates unchanged (symbolic offsets) |
