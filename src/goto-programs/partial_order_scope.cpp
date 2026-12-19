@@ -317,7 +317,7 @@ expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
   if (!is_address_of2t(a))
     return expr2tc();
   const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
-  if (!is_symbol2t(obj) || !is_partial_order_type(obj->type, true))
+  if (!is_symbol2t(obj) || !is_partial_order_global_type(obj->type))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
   return symbol && !symbol->static_lifetime ? obj : expr2tc();
@@ -336,9 +336,9 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
         f(to_code_function_call2t(instruction.code));
 }
 
-/// The locals and parameters whose address may reach a thread argument. A
-/// function may copy the address through other locals or receive it through
-/// a parameter before passing it to pthread_create.
+/// The locals and parameters whose address may reach a thread argument or a
+/// shared global pointer. A function may copy the address through other
+/// locals or receive it through a parameter before passing it on.
 class thread_arg_flowt
 {
 public:
@@ -352,6 +352,13 @@ public:
     each_thread_create(
       goto_functions, [this](const code_function_call2t &call) {
         reach(call.operands.back());
+      });
+    each_pointer_assignment(
+      goto_functions,
+      ns,
+      [this](const irep_idt &, const expr2tc &value, const locationt &) {
+        if (!is_nil_expr(value) && !is_code_function_call2t(value))
+          reach(value);
       });
     while (changed)
     {
@@ -374,6 +381,8 @@ private:
 
   void reach(const expr2tc &e)
   {
+    if (is_nil_expr(e))
+      return;
     const expr2tc local = shared_local_of(ns, e);
     if (!is_nil_expr(local))
     {
@@ -403,7 +412,11 @@ private:
     {
       const code_assign2t &assign = to_code_assign2t(instruction.code);
       const expr2tc root = root_of_part(assign.target);
-      if (is_symbol2t(root) && carriers.count(to_symbol2t(root).thename))
+      // A pointer stored in a shared local is read by the threads it is
+      // shared with, so the address it holds is shared too.
+      if (
+        is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
+                              shared.count(to_symbol2t(root).thename)))
         reach(assign.source);
       return;
     }
@@ -791,22 +804,27 @@ private:
 
 bool is_mutex_type(const type2tc &t)
 {
-  const std::string name =
-    is_struct_type(t)  ? to_struct_type(t).name.as_string()
-    : is_union_type(t) ? to_union_type(t).name.as_string()
-                       : "";
+  const std::string name = is_struct_type(t) || is_union_type(t)
+                             ? struct_union_name(t).as_string()
+                             : "";
   return name.find("pthread_mutex_t") != std::string::npos ||
          name.find("pthread_spinlock_t") != std::string::npos ||
          name.find("pthread_rwlock_t") != std::string::npos;
+}
+
+/// glibc's pthread_cond_t is a union, the operational model's a struct.
+static bool is_cond_type(const type2tc &t)
+{
+  return (is_struct_type(t) || is_union_type(t)) &&
+         struct_union_name(t).as_string().find("pthread_cond_t") !=
+           std::string::npos;
 }
 
 static bool is_lock_type(const type2tc &t)
 {
   if (is_array_type(t))
     return is_lock_type(to_array_type(t).subtype);
-  return is_mutex_type(t) ||
-         (is_struct_type(t) && to_struct_type(t).name.as_string().find(
-                                 "pthread_cond_t") != std::string::npos);
+  return is_mutex_type(t) || is_cond_type(t);
 }
 
 bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)

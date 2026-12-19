@@ -1995,6 +1995,15 @@ void python_converter::process_forward_reference(
   if (annotation.is_null())
     return;
 
+  // Optional[Bar] names Bar too (#12383).
+  if (
+    annotation["_type"] == "Subscript" &&
+    annotation["value"].value("id", "") == "Optional")
+  {
+    process_forward_reference(annotation["slice"], target_block);
+    return;
+  }
+
   std::string referenced_class;
 
   // Process string form of forward reference: 'Bar'

@@ -999,24 +999,16 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
     var_decl["annotation"]["id"] == "dict" && var_decl.contains("value") &&
     var_decl["value"]["_type"] == "Call")
   {
-    const auto &call_node = var_decl["value"];
-    if (call_node["func"]["_type"] == "Name")
+    // Find the function or method definition to get its return annotation
+    const nlohmann::json func_def = converter_.called_def(var_decl["value"]);
+    if (
+      !func_def.empty() && func_def.contains("returns") &&
+      !func_def["returns"].is_null())
     {
-      std::string func_name = call_node["func"]["id"].get<std::string>();
-
-      // Find the function definition to get its return type annotation
-      nlohmann::json func_def = json_utils::try_find_function(
-        converter_.get_ast_json()["body"], func_name);
-
-      if (
-        !func_def.empty() && func_def.contains("returns") &&
-        !func_def["returns"].is_null())
-      {
-        // Extract the value type from the function's return annotation
-        typet result = get_dict_value_type_from_annotation(func_def["returns"]);
-        if (!result.is_nil())
-          return result;
-      }
+      // Extract the value type from the function's return annotation
+      typet result = get_dict_value_type_from_annotation(func_def["returns"]);
+      if (!result.is_nil())
+        return result;
     }
   }
 
