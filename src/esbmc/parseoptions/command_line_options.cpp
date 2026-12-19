@@ -465,6 +465,16 @@ set_loop_invariant_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("base-case", true);
   }
 
+  if (cmdline.isset("loop-declared-assigns"))
+  {
+    if (cmdline.isset("loop-frame-rule"))
+    {
+      log_error("--loop-declared-assigns does not support --loop-frame-rule");
+      exit(1);
+    }
+    options.set_option("loop-write-check", true);
+  }
+
   if (cmdline.isset("no-vacuity-check"))
     options.set_option("check-vacuity", false);
   else if (
@@ -649,16 +659,6 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   if (cmdline.isset("compact-trace"))
     options.set_option("no-slice", true);
-
-  if (cmdline.isset("loop-declared-assigns"))
-  {
-    if (cmdline.isset("loop-frame-rule"))
-    {
-      log_error("--loop-declared-assigns does not support --loop-frame-rule");
-      exit(1);
-    }
-    options.set_option("loop-write-check", true);
-  }
 
   if (
     cmdline.isset("smt-thread-guard") || cmdline.isset("smt-symex-guard") ||
