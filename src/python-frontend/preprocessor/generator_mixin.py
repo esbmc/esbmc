@@ -1054,7 +1054,7 @@ class GeneratorMixin:
         }
         self._gen_dynamic = {
             var
-            for var in self._gen_next_blacklist if self._consumers_in_order(var, scan, gen_defs, True)
+            for var in self._gen_next_blacklist if self._consumers_on_state(var, scan, gen_defs)
         }
         self._gen_next_blacklist -= self._gen_dynamic
         self._record_param_bindings(node, gen_defs, scan)
@@ -1102,26 +1102,33 @@ class GeneratorMixin:
                     split.append(stmt)
                 stmts[:] = split
 
-    def _consumers_in_order(self, var, scan, gen_defs, dynamic=False):
-        """Whether every next(var) can be inlined at its place in the source.
-        With `dynamic`, the order of the calls is not required, only that no
-        yield of the generator sits in a loop: the calls then read a state
-        kept in `var`."""
+    def _consumers_in_order(self, var, scan, gen_defs):
+        """Whether every next(var) can be inlined at its place in the source."""
+        uses = scan.calls.get(var, [])
+        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        only_loop = len(yields) == 1 and yields[0][3]
+        return self._consumers_fit(var, scan, gen_defs) and all(
+            self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
+            for i, (_, c, kind) in enumerate(uses))
+
+    def _consumers_on_state(self, var, scan, gen_defs):
+        """Whether every next(var) can read a state kept in var, which does
+        not depend on their order but needs every yield outside a loop."""
+        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        return not any(y[3] for y in yields) and self._consumers_fit(var, scan, gen_defs)
+
+    def _consumers_fit(self, var, scan, gen_defs):
+        """var is bound once in straight-line code, every next(var) is the
+        whole value of a statement in that scope, and the generator and the
+        caller share no name."""
         binds = scan.bindings[var]
         scope, ctx, func_name = binds[0]
         uses = scan.calls.get(var, [])
-        _, yields = self._collect_yields(gen_defs[func_name].body)
-        only_loop = len(yields) == 1 and yields[0][3]
-        if dynamic and any(y[3] for y in yields):
-            return False
         gen_scope = scan.scopes[scan.func_scope[func_name]]
         caller = scan.scopes[scope]
         return (len(binds) == 1 and scan.stores.get(var) == 1 and ctx == "linear"
-                and all(s == scope and kind is not None for s, _, kind in uses)
-                and (dynamic or all(
-                    self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
-                    for i, (_, c, kind) in enumerate(uses)))
-                and not gen_scope["stored"] & caller["all"]
+                and all(s == scope and kind is not None
+                        for s, _, kind in uses) and not gen_scope["stored"] & caller["all"]
                 and not (caller["function"] and gen_scope["all"] & caller["stored"]))
 
     @staticmethod
@@ -1305,8 +1312,6 @@ class GeneratorMixin:
         moves to k + 1; the first state also runs the generator's setup.
         Past the last yield the call raises StopIteration."""
         outer_init, yields = self._collect_yields(self.generator_func_defs[func_name])
-        if not yields:
-            return None
         chain = [self._build_stop_iteration_raise(template_node)]
         for k in reversed(range(len(yields))):
             pre_stmts, yield_val, post_stmts, _ = yields[k]

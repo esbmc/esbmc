@@ -1,5 +1,4 @@
-# Each iteration consumes a different yield, which one inlined copy cannot
-# follow.
+# Each iteration reads the generator state, so each takes the next yield.
 def gen():
     yield 1
     yield 2
