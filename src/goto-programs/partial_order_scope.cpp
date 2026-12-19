@@ -310,7 +310,9 @@ void each_pointer_assignment(
     }
 }
 
-/// A local or parameter whose address \p arg, a thread argument, is, or nil.
+/// A local, parameter or `__thread` global whose address \p arg, a thread
+/// argument, is, or nil. Symex names each by its level-1 instance, which
+/// holds the thread that owns it.
 expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
 {
   const expr2tc a = strip_typecasts(arg);
@@ -320,7 +322,9 @@ expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
   if (!is_symbol2t(obj) || !is_partial_order_global_type(obj->type))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
-  return symbol && !symbol->static_lifetime ? obj : expr2tc();
+  return symbol && (!symbol->static_lifetime || symbol->is_thread_local)
+           ? obj
+           : expr2tc();
 }
 
 /// Calls \p f on each pthread_create in \p goto_functions.
