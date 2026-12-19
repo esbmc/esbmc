@@ -11,6 +11,7 @@ thread arguments that reach a local through a local pointer or a parameter,
 global pointers to a local of any function or thread,
 global pointers and thread arguments that point to a `__thread` global,
 shared locals with pointer fields and glibc's union `pthread_cond_t`,
+heap objects with pointer fields,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
@@ -977,6 +978,15 @@ heap objects on each pass so the names match. A heap object a spawned
 thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
+A heap object may hold pointers, as a list node does: its pointer fields
+are tracked as a global struct's are, and a read before any write to one
+keeps its thread's own value set. A call's result stored in a shared
+pointer, as `q.tail = fifo_node_init(...)`, may leave another of its
+pointer fields unset (`partial_order_{,race_}heap_pointer_field*`,
+`partial_order_call_result_pointer_field*`). The two `pthread-divine`
+`divinefifo*` `no-data-race` runs (sv-benchmarks `eb5dbd4`, `--64 --unwind
+3 --no-unwinding-assertions`, Z3 4.8.12) enter scope; `--partial-order`
+runs out of memory on both, and `--context-bound 3` times out at 120 s.
 
 Done, item 4, fourth part: a thread argument may be a pointer. At the spawn,
 symex reads its value set: a heap object main allocates becomes an event
