@@ -7005,3 +7005,16 @@ Evidence, Z3 only: the unit suite (1067) and 80 python and esbmc tests matching 
 Making the test always reject fails `irep2_base_conversion_operand`; making it always accept fails
 `irep2_base_conversion_float_operand_fail`. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label,
 SV-COMP, coverage gate, clang-format 23 (local is 18; the touched hunk is clean under it).
+
+## 217. The chr operand test reads the IREP2 type (2026-12-19)
+
+`handle_chr_conversion` in `string/string_handler.cpp` converts a float or bool `chr()` argument to an integer and refuses
+anything else. Its "already an integer" test used `type_utils::is_integer_type` on the legacy type; it now probes
+`python_expr::scalar_probe_type` and tests `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 216 do. Same type
+ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A str operand is still refused
+with `chr() argument must be an integer`.
+
+Evidence, Z3 only: making the test always reject fails `irep2_chr_operand` (an int operand is refused); making it always
+accept fails `irep2_chr_str_operand_fail` (a str operand is no longer refused). Unit tests and the chr/ord subset of the python
+label: see the PR. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18).
