@@ -1107,7 +1107,7 @@ class GeneratorMixin:
         uses = scan.calls.get(var, [])
         yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
         only_loop = len(yields) == 1 and yields[0][3]
-        return self._consumers_fit(var, scan, gen_defs) and all(
+        return self._consumers_fit(var, scan) and all(
             self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
             for i, (_, c, kind) in enumerate(uses))
 
@@ -1115,9 +1115,9 @@ class GeneratorMixin:
         """Whether every next(var) can read a state kept in var, which does
         not depend on their order but needs every yield outside a loop."""
         yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
-        return not any(y[3] for y in yields) and self._consumers_fit(var, scan, gen_defs)
+        return not any(y[3] for y in yields) and self._consumers_fit(var, scan)
 
-    def _consumers_fit(self, var, scan, gen_defs):
+    def _consumers_fit(self, var, scan):
         """var is bound once in straight-line code, every next(var) is the
         whole value of a statement in that scope, and the generator and the
         caller share no name."""
