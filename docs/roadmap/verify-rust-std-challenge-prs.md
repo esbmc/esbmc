@@ -978,6 +978,8 @@ Z3 up to 18 s, so the symbolic fixtures hold one property each.
 
 ### Next increment by the ranking
 
+-13. Ch13 after esbmc#12482 (38 of 46 crates): the extern `strlen` behind `CStr::from_ptr` and `Bytes::count` (a checked byte loop, as `write_bytes` is lowered), the call-site precondition of `from_bytes_with_nul_unchecked`, `CloneToUninit`, and `CStr::to_str` of nondeterministic bytes (memory). Next unmeasured by shape: Ch1 (transmutation).
+
 -12. Ch7 after this PR (268 of 268, no frontend gap on x86_64): `AtomicPtr` `compare_exchange` and `fetch_*` (rejected); weak-memory orderings need threads. Next unmeasured by shape: Ch13 (`CStr`), then Ch1 (transmutation).
 
 -11. Ch11 after esbmc#12471 (134 of 138 Bitwuzla, 137 of 138 Z3): the five solver-cost crates (a multiplier-equivalence miter; a different specification or `--ir`-style encoding is a solver question, not a frontend one); `f16` and `f128` `to_int_unchecked`. Next unmeasured by shape: Ch1 (transmutation), Ch13 (`CStr`), Ch7 (atomics).
@@ -1169,10 +1171,81 @@ live in `core::sync::atomic` and `core::intrinsics`, run through the ESBMC
 workflow on goto-binaries (`--binary`), not through the native frontend, so
 these harnesses are evidence, not a submission.
 
+### Challenge 13 (`CStr`): harnesses measured
+
+Measured 2026-12-18 on ESBMC master `490cc39b1` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64,
+`esbmc main.rs` (Bitwuzla 0.9.0) and `esbmc main.rs --z3` (Z3 4.13.3), 2 jobs
+at a time, 120 s and 6 GB of address space each. Challenge 13 is open (no
+solution merged), and its text allows bounded harnesses ("Harnesses may be
+bounded"). Chosen because the criteria are byte-slice code (9 safe methods, 3
+unsafe functions, 2 trait impls) and `core` already carries Kani harnesses for
+it (`library/core/src/ffi/c_str.rs`, `mod verify`). `scripts/vrs/ch13_harnesses.py`
+writes 46 crates: for arrays of N = 4 and 8 nondeterministic bytes and a slice
+of nondeterministic length 0..=N, each method is checked against a safe-Rust
+specification of the invariant ("the last byte is the only nul"), plus a `_fail`
+crate that states a wrong property. No code is copied from core. CBMC and Kani
+were not run: "expected" is the challenge text's verdict. **Every result is
+bounded** (slices of at most 8 bytes); it is not a proof for slices of any
+length.
+
+First stopping construct on `CStr::from_bytes_with_nul`: `unsupported Rust local
+type` (`c_str.rs:416`): `&CStr` points to a struct whose only field is
+`[c_char]`.
+
+| Group (crates) | Expected | Before this PR | Bitwuzla | Z3 |
+|---|---|---|---|---|
+| `from_bytes_with_nul`, `from_bytes_until_nul`, `invariant`, `count_bytes`, `is_empty`, `to_bytes`, `to_bytes_with_nul`, `bytes`, `as_ptr`, `Index<RangeFrom>` (20) | SUCCESSFUL | 0 rejected: local type of `&CStr` | 20 SUCCESSFUL, 0.1 to 0.4 s | 20 SUCCESSFUL, 0.1 to 0.4 s |
+| the same methods with a wrong property, `_fail` (18) | FAILED | 0 rejected | 18 FAILED | 18 FAILED |
+| `to_str` pass and `_fail` (4) | SUCCESSFUL / FAILED | 0 rejected | 4 out of memory (6 GB cap, 50 to 70 s) | 4 out of memory |
+| `from_bytes_with_nul_unchecked` (2) | SUCCESSFUL | 0 rejected | 2 rejected: `unsupported Rust unsafe call` | 2 rejected |
+| `from_ptr` (2) | SUCCESSFUL | 0 rejected | 2 rejected: extern `strlen` (`c_str.rs:767`) | 2 rejected |
+
+38 of 46 crates (82.6%) have the expected verdict under both solvers; none has
+the opposite verdict. Before this PR every crate stopped at the same local type: it was checked on `from_bytes_with_nul` and `from_bytes_until_nul`, which every crate calls, and the 46 were not re-run on the old binary. `--incremental-bmc` does not
+rescue `to_str`: `str::from_utf8` of one array of two nondeterministic bytes
+finishes (3.4 s), `CStr::to_str` of the same bytes does not in 100 s.
+
+Not covered: `CloneToUninit for CStr` and the safety contracts as such (Kani's
+`#[requires]`/`#[ensures]` became assertions in the harness); `CStr::bytes().count()`
+and `len` (extern `strlen`); `c"..."` literals (`unsupported Rust constant`).
+
+**Harness note.** A loop bounded by a slice's symbolic length does not
+terminate under symbolic execution (the unwinder cannot decide `i < len`), and
+`Bytes::next` over nondeterministic bytes unrolls until `k` overflows. The
+specification helpers loop to the constant N and test `i < len` inside; the
+`bytes` crates index `s[k]`, whose bounds check ends the path. Without that,
+`while let Some(x) = it.next() { k += 1 }` runs out of memory. `--unwind` is
+not accepted by the Rust frontend.
+
+**What this PR changes in the frontend.** A struct whose only field is a slice
+(`CStr`, `OsStr`, `Path`) has that slice's type, and a `Field` projection of it
+is the identity; a raw slice pointer cast (`*const [u8]` as `*const CStr` or
+`*const [i8]`) keeps `len` and casts `data` (it was rejected as an
+`unsupported Rust expression`); `cstr_bytes` is an allowed feature. A `str`
+newtype and `*const str` casts stay rejected. `--goto-functions-only` of
+`Wrapper::new(b: &[u8]) -> &Wrapper` shows
+`_3={ .data=(unsigned char *)_4.data, .len=_4.len }`, and the `[u8]` struct tag
+for `Wrapper`.
+
+**Why `from_bytes_with_nul_unchecked` is not admitted.** Its safety condition
+(nul-terminated, no interior nul) is checked in core by `assert!`s on the
+`const` branch of `const_eval_select` and by a `debug_assert!` on the runtime
+branch, which core compiles out, so the frontend lowers a body with no check:
+`unsafe { from_bytes_with_nul_unchecked(&[1, 2]) }` would read SUCCESSFUL. It
+stays rejected until the precondition is asserted at the call site.
+
+**What a submission would need.** The challenge is open. Its `core` sources already
+hold Kani contracts and harnesses (`mod verify`), which the ESBMC workflow
+(`scripts/run-esbmc.sh`) checks on goto-binaries; these native crates are
+evidence about the frontend, not a submission. Nothing was opened on
+verify-rust-std.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12482 | `vrs/ch13-cstr-slice-newtype` | this PR: `&CStr` and single-field slice newtypes lowered, Ch13 measured (38 of 46 crates with the expected verdict under Bitwuzla and Z3, none wrong, all bounded), `scripts/vrs/ch13_harnesses.py`. 14 fixtures |
 | esbmc#12477 | `vrs/ch7-atomic-int128` | this PR: Ch7 (atomic types) measured with the native frontend (268 crates; 268 with the expected verdict under Bitwuzla and Z3, none wrong, none rejected), `scripts/vrs/ch7_harnesses.py`. No frontend change, no fixture; `AtomicU128`/`AtomicI128` do not exist on the x86_64 Linux target |
 | esbmc#12471 | `vrs/ch11-numeric-harnesses` | this PR: Ch11 (`core::num` unsafe integer methods) measured with the native frontend (138 crates; 134 of 138 with the expected verdict under Bitwuzla, 137 of 138 under Z3, none wrong), `scripts/vrs/ch11_harnesses.py`; `unchecked_neg` admitted and `widening_mul`/`carrying_mul` lowered through core's `carrying_mul_add` fallback body. 6 fixtures |
 | esbmc#12462 | `vrs/float-128bit-cast` | this PR: `as` between `f32`/`f64` and `i128`/`u128`, and `to_int_unchecked` to a 128-bit target, no longer rejected (Ch14: 318 to 337 of 337 crates with the expected verdict under Bitwuzla and Z3). 19 fixtures replace 2 `unsupported_*` ones: 781 of 781 `rust-frontend` fixtures pass under both solvers |
