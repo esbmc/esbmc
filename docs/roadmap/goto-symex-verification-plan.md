@@ -14092,6 +14092,31 @@ cost from the solver's, the later labels (`floats`, `floats-regression`),
 Bitwuzla, SV-COMP, the `slice` and `interval-guard` parity jobs. Next run: time
 one of the 14 (`gcse`) with the third step's per-`check()` timing, else WI-4.
 
+### M9 (WI-6, eighth step) — 2026-12-19, `floats` and `floats-regression` under the equivalence check: no violation
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only (no Bitwuzla, no Boolector), Ubuntu 24.04, LLVM 18, 4 cores, master
+`5e0c30363`. The fourth step left the two float labels undone. `ctest -j4 -L
+'^(floats|floats-regression)/$'` with `ESBMC_REGRESS_TIMEOUT_MAX=900`, cut at
+the 10-minute cap: 230 of 231 tests finished, 211 pass, 16 skip, 3 fail. **No
+test reports `simplifier changed the meaning of an expression`**, so no new
+unsound fold.
+
+- The 3 failures take 0.1 s each and name a solver this build lacks:
+  `floats/fp2bv_quiet_nan` (`--bitwuzla`) and
+  `floats-regression/nn-{logistic,tanh}_5_unsafe` (`--boolector`).
+- `floats-regression/nn-log_3_unsafe` was still running at the cap. Run alone
+  with the same binary and a 500 s limit it reached "Solving with solver Z3"
+  after 0.002 s of encoding and was killed in the solver, with no violation
+  printed. Its sibling `nn-log_0_safe` takes 117 s, the slowest test that
+  finished. So the slow part is the solve, as for `gcse` (fifth step), not the
+  check. No run without the check was made.
+- The next slowest finished tests are `trunc_nondet_2` 37 s, `Float4_1` 28 s and
+  `Float25` 24 s.
+
+Not done: `nn-log_3_unsafe` to a verdict, Bitwuzla, SV-COMP, the `slice` and
+`interval-guard` parity jobs. Next run: WI-4 or the parity jobs.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -14108,6 +14133,7 @@ not the point. What matters is the ratio when the size doubles: about 2 is
 linear, about 4 is quadratic. Assignment counts are deterministic and
 solver-independent; they are quoted wherever they settle the question. The
 probes and commands are in §16.6.
+
 
 ### 16.1 The claim, item by item
 

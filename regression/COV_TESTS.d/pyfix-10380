@@ -1,0 +1,5 @@
+regression/python/github_10380_try_nameerror
+regression/python/github_10380_try_nameerror_fail
+regression/python/github_10380_try_stop_fail
+regression/python/generator_next_under_branch_state_fail
+regression/python/generator_next_in_loop_two_yields_fail

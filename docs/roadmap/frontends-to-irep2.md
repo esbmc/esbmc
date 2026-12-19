@@ -7005,3 +7005,29 @@ Evidence, Z3 only: the unit suite (1067) and 80 python and esbmc tests matching 
 Making the test always reject fails `irep2_base_conversion_operand`; making it always accept fails
 `irep2_base_conversion_float_operand_fail`. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label,
 SV-COMP, coverage gate, clang-format 23 (local is 18; the touched hunk is clean under it).
+
+## 217. The chr operand test reads the IREP2 type (2026-12-19)
+
+`handle_chr_conversion` in `string/string_handler.cpp` converts a float or bool `chr()` argument to an integer and refuses
+anything else. Its "already an integer" test used `type_utils::is_integer_type` on the legacy type; it now probes
+`python_expr::scalar_probe_type` and tests `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 216 do. Same type
+ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A str operand is still refused
+with `chr() argument must be an integer`.
+
+Evidence, Z3 only: making the test always reject fails `irep2_chr_operand` (an int operand is refused); making it always
+accept fails `irep2_chr_str_operand_fail` (a str operand is no longer refused). Unit tests and the chr/ord subset of the python
+label: see the PR. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18).
+
+## 218. The call-number kind reads the IREP2 return type (2026-12-19)
+
+`python_converter::call_number_kind` in `converter/converter_expr.cpp` answers "int" or "float" for a call whose callee's
+converted definition returns a number. It tested the legacy `return_type()` with `is_floatbv`, `type_utils::is_integer_type`
+and `is_bool`; it now reads `ret_type` of the migrated callee type and tests `is_floatbv_type`, `is_bv_type` and
+`is_bool_type`. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: making the float test never match, or the integer test never match, changes `github_9936_from_import_refused`
+from the "int or a float depending on the path" refusal to `VERIFICATION FAILED`, so the existing 9936 tests pin both
+branches and no new test was added. The bool branch is not observable: removing it leaves `github_9936_*` and a bool/int
+and a bool/float mix of imported functions unchanged, so it is not pinned. Unit suite 1067/1067 and `github_9936_*` and `github_10700_*` 13/13 pass. Not run: Bitwuzla, a before/after
+`--goto-functions-only` diff, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
