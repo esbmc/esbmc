@@ -452,14 +452,16 @@ inner_back_edges_to_head(goto_programt &body, const loopst &loop)
   return edges;
 }
 
-/// A call to __ESBMC_loop_region_begin or _end, which symex reads to bound the
-/// abstract iteration of loop \p id.
+/// Under --loop-write-check, a call to __ESBMC_loop_region_begin or _end, which
+/// symex reads to bound the abstract iteration of loop \p id.
 static void add_region_marker(
   goto_programt &dest,
   const char *name,
   unsigned id,
   const locationt &loc)
 {
+  if (!config.options.get_bool_option("loop-write-check"))
+    return;
   goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
   t->code = code_function_call2tc(
     expr2tc(),
@@ -1023,9 +1025,8 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
 
   goto_programt dest;
 
-  if (config.options.get_bool_option("loop-write-check"))
-    add_region_marker(
-      dest, "c:@F@__ESBMC_loop_region_begin", region_id, loop_head->location);
+  add_region_marker(
+    dest, "c:@F@__ESBMC_loop_region_begin", region_id, loop_head->location);
 
   auto const &loop_vars = loop.get_modified_loop_vars();
 
@@ -1273,9 +1274,8 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
 
   goto_programt dest;
 
-  if (config.options.get_bool_option("loop-write-check"))
-    add_region_marker(
-      dest, "c:@F@__ESBMC_loop_region_end", region_id, loop_exit->location);
+  add_region_marker(
+    dest, "c:@F@__ESBMC_loop_region_end", region_id, loop_exit->location);
 
   // 1. Emit side-effect instructions (post-iteration values).
   append_side_effects(dest, side_effects);
