@@ -2089,3 +2089,10 @@ not run. `rustfmt` clean; `clang-format` clean; coverage unmeasured.
 `get_disjoint_unchecked_mut` (needs core's overlap rule asserted), `rotate_*`
 (`ptr_rotate` under a symbolic length) and the other unsupported core calls of
 the Ch17 table, then another challenge by shape.
+
+### Challenge 8 (SmallSort): `sort13_optimal`, `small_sort_general_with_scratch`, `small_sort_network`
+
+Status: in progress (this PR). Chosen by the ranking in "Challenge 8
+(SmallSort): harnesses measured" (next increment): these three functions are
+the ones of `smallsort.rs` not yet measured natively. Results will be bounded
+(small arrays, `u8`/`u32`) and monomorphic; none solves the challenge.
