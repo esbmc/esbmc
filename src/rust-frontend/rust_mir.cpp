@@ -568,6 +568,7 @@ private:
     size_t type);
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
+  void distinct_indices(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1711,6 +1712,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::valid_range:
     valid_range(object);
     return;
+  case rust_opt::distinct_indices:
+    distinct_indices(object);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -2817,6 +2821,28 @@ void convertert::valid_range(const rust_statementt &object)
   if (is_empty_type(element) || type_byte_size(element).is_zero())
     return;
   read_range_ends(data, len, location(object.line));
+}
+
+// `get_disjoint_unchecked_mut(indices)` in the crate's unsafe code: the
+// indices must be pairwise distinct, or two `&mut` alias one element.
+void convertert::distinct_indices(const rust_statementt &object)
+{
+  const expr2tc indices = operand(object.lhs).first;
+  if (!is_array_type(indices->type))
+    invalid("distinct_indices operand");
+  const array_type2t &array = to_array_type(indices->type);
+  if (!is_constant_int2t(array.array_size))
+    invalid("distinct_indices of an array of unknown length");
+  const uint64_t length = to_constant_int2t(array.array_size).as_ulong();
+  const auto element = [&](uint64_t i) {
+    return index2tc(
+      array.subtype, indices, constant_int2tc(size_type2(), BigInt(i)));
+  };
+  auto loc = location(object.line);
+  loc.comment("get_disjoint_unchecked_mut: indices overlap");
+  for (uint64_t i = 0; i < length; ++i)
+    for (uint64_t j = i + 1; j < length; ++j)
+      body.push_back(code_assert2tc(notequal2tc(element(i), element(j)), loc));
 }
 
 // `__ESBMC_memset` sets the range in one assignment when symex can; otherwise

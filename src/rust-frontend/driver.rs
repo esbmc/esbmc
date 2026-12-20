@@ -172,6 +172,7 @@ enum Op {
     IntToPtr = 96,
     FloatEnclosure = 97,
     Zero = 98,
+    DistinctIndices = 99,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1094,6 +1095,19 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         .and_then(|pointee| tcx.layout_of(env.as_query_input(pointee)).ok())
         .is_some_and(|layout| layout.is_zst())
 }
+
+// `<[T]>::get_disjoint_unchecked_mut::<usize, N>`: the index type is the
+// second type argument, after the element type.
+fn is_get_disjoint_unchecked_mut<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    id: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    tcx.crate_name(id.krate).as_str() == "core"
+        && tcx.item_name(id).as_str() == "get_disjoint_unchecked_mut"
+        && args.types().nth(1) == Some(tcx.types.usize)
+}
+
 // `copy_to`, `copy_from` and their `_nonoverlapping` forms on a raw pointer
 // or a `NonNull` of a sized pointee: whether the copy may overlap, and whether
 // the receiver is the source.
@@ -4021,6 +4035,10 @@ fn lower<'tcx>(
                     && !(matches!(tcx.item_name(id).as_str(), "align_to" | "align_to_mut")
                         && tcx.crate_name(id.krate).as_str() == "core"
                         && fn_args.types().all(|t| t.is_integral()))
+                    // `get_disjoint_unchecked_mut` of `usize` indices: core's body
+                    // checks each index is in bounds; the call asserts they are
+                    // pairwise distinct (`DistinctIndices` below).
+                    && !(is_get_disjoint_unchecked_mut(tcx, id, fn_args))
                     && !slice_from_raw_parts(tcx, id)
                     // `as_ref` and `as_mut` of a sized pointee: the borrow in
                     // core's body is checked (`DerefCheck`). A `dyn` pointee is
@@ -4102,6 +4120,27 @@ fn lower<'tcx>(
                             line,
                             lhs: ctx.operand(&data.node)?,
                             rhs: ctx.operand(&len.node)?,
+                            ..Default::default()
+                        });
+                    }
+                }
+                // `get_disjoint_unchecked_mut` in the crate's `unsafe` code: two
+                // `&mut` to one element are undefined behaviour, so the indices
+                // must be pairwise distinct. Core's body does not check it.
+                if let [_, indices] = &args[..] {
+                    if ctx.user_unsafe
+                        && !term
+                            .source_info
+                            .span
+                            .in_external_macro(tcx.sess.source_map())
+                        && is_get_disjoint_unchecked_mut(tcx, id, fn_args)
+                    {
+                        let indices = ctx.operand(&indices.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::DistinctIndices,
+                            line,
+                            lhs: indices,
                             ..Default::default()
                         });
                     }
