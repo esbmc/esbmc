@@ -1035,6 +1035,41 @@ exprt python_converter::guard_none_conversion(
     });
 }
 
+/// A class constructor call standing as an and/or operand of an assignment to
+/// a reference, built into a heap object of its own. The pointer is declared
+/// in boolop_statement_block_, before the operation, so it outlives every
+/// operand's block. Converted against the target itself, the call built into
+/// the target while the operand read an unconstructed temporary. Nil for any
+/// other operand.
+exprt python_converter::constructed_boolop_operand(
+  const nlohmann::json &operand)
+{
+  exprt *const target = current_lhs;
+  code_blockt *const outer = boolop_statement_block_;
+  if (
+    !outer || !current_block || !target || !target->type().is_pointer() ||
+    !type_handler_.is_constructor_call(operand))
+    return nil_exprt();
+  const typet class_type =
+    type_handler_.get_typet(operand["func"].value("id", ""));
+  if (!is_user_class_struct_type(class_type))
+    return nil_exprt();
+
+  symbolt &tmp = create_tmp_symbol(
+    operand, "$boolop_object$", gen_pointer_type(class_type), exprt());
+  exprt object = symbol_expr(tmp);
+  code_declt decl(object);
+  decl.location() = get_location_from_decl(operand);
+  outer->copy_to_operands(decl);
+
+  current_lhs = &object;
+  const exprt call = get_value_expr(operand);
+  current_lhs = target;
+  if (call.is_code())
+    current_block->copy_to_operands(call);
+  return object;
+}
+
 /// Converts one and/or operand. An operand after the first runs only when the
 /// earlier ones did not decide the result, so the statements its conversion
 /// plants (an exception guard, a hoisted temporary) go into its own block in
@@ -1051,7 +1086,9 @@ exprt python_converter::get_boolop_operand(
     current_block = &effects.back();
     in_operand_effects_block_ = true;
   }
-  exprt operand_expr = get_value_expr(operand);
+  exprt operand_expr = constructed_boolop_operand(operand);
+  if (operand_expr.is_nil())
+    operand_expr = get_value_expr(operand);
   // A later operand that raises (#9838) is its raise statement, run only
   // where the operand is evaluated.
   const exprt *raised = python_frontend::raised_condition(operand_expr);
@@ -1361,10 +1398,18 @@ exprt python_converter::convert_boolop_operands(
   const bool old_is_converting_rhs = std::exchange(is_converting_rhs, true);
   const bool old_in_lazy_operand = in_lazy_operand_;
   exprt raised = nil_exprt();
+  code_blockt *const old_statement_block = boolop_statement_block_;
+  code_blockt *const statement_block =
+    in_operand_effects_block_ ? boolop_statement_block_ : current_block;
+  // A nested and/or evaluated lazily plants its later operands' statements
+  // unguarded (lower_short_circuit_boolop): no object is built for those.
+  const bool guards_operands = can_emit_runtime_guard();
 
   // Iterate over operands of logical operations (and/or)
   for (const auto &operand : element["values"])
   {
+    boolop_statement_block_ =
+      effects.empty() || guards_operands ? statement_block : nullptr;
     exprt operand_expr = get_boolop_operand(operand, effects);
     const exprt *raise = python_frontend::raised_condition(operand_expr);
     if (raise && effects.size() == 1)
@@ -1384,6 +1429,7 @@ exprt python_converter::convert_boolop_operands(
   // Restore the original flag state
   is_converting_rhs = old_is_converting_rhs;
   in_lazy_operand_ = old_in_lazy_operand;
+  boolop_statement_block_ = old_statement_block;
   return raised;
 }
 

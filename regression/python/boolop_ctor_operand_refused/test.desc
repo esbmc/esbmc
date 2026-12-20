@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^ERROR: an and/or .* is not supported$
+^ERROR: CONVERSION ERROR$
