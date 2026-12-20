@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-19):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-20):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -68,6 +68,7 @@ a callee, and a join on a thread that ends returns. A thread's argument
 may be a value or a global's address, and a thread id may be stored in and
 read from a global, also by a thread spawned after its joiner. A join may read the value its thread ends with, also a
 pointer to a global or a heap object.
+A global that no code changes after its initialiser is not an event.
 Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
@@ -82,7 +83,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-19.
+**Last updated:** 2026-12-20.
 
 ## 1. Goal
 
@@ -499,6 +500,16 @@ The 7 disagreements are the 6 semantic differences above and
 `11_bluetooth`. `--partial-order` times out on `03_wronglock_01`, which the
 default decides in 1.7 s, still runs out of memory on `03_microbenchmark`,
 and decides `02_phase_02` in 0.3 s, where the default times out.
+
+A global of number type that no code assigns after its initialiser, and
+whose address no code takes, is not an event: every thread reads its initial
+value, and symex propagates it as the default does. `03_wronglock_01`
+bounds its spawn and join loops by two such globals, so each read was a
+fresh value and symex unwound the loops without end
+(`partial_order_constant_global*`). On `esbmc-unix{,2}` (Z3 4.8.12, 8 s
+each, 2026-12-20), `03_wronglock_01` and `04_bzip2smp_01` are now FAILED,
+as expected, in 0.6 and 2.7 s, where they timed out; no other verdict
+changes, and the 482 tests decided before take 319 s against 332 s.
 
 `--partial-order` runs under `--incremental-bmc` and `--falsification`: each
 bound is one `--partial-order` run, and the forward condition proves the

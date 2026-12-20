@@ -39,6 +39,14 @@ std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
 
+/// The user globals of number type that no code changes after __ESBMC_main
+/// assigns their initialisers: none assigns them elsewhere or takes their
+/// address. Every thread reads the initial value, so they are not events and
+/// symex propagates them, as a loop bound needs.
+std::set<irep_idt> partial_order_constant_globals(
+  const goto_functionst &goto_functions,
+  const namespacet &ns);
+
 /// Whether user code in \p goto_functions calls pthread_cancel.
 bool partial_order_cancels(const goto_functionst &goto_functions);
 
