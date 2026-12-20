@@ -2212,3 +2212,10 @@ goto-binaries, so these are evidence on copies, not a submission.
 `[T; N]` to `[MaybeUninit<T>; N]` transmute, then `assume_init_read` and the
 iterator's `Drop`), which blocks 12 of the 28 crates; then a strategy for the
 symbolic-length insertion loop that is not plain BMC.
+
+### Native frontend: `[T; N]` to `[MaybeUninit<T>; N]` transmute (esbmc#12589)
+
+Status: in progress (this PR, `vrs/array-maybeuninit-transmute`). Chosen as the
+"next increment" of the Challenge 8 section above: it is the first stopping
+construct of 12 of the 28 crates of that run
+(`small_sort_general_with_scratch`, `for offset in [0, len_div_2]`).
