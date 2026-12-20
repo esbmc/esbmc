@@ -111,6 +111,7 @@ public:
   exprt format_fstring_part(const nlohmann::json &value);
 
   exprt build_nondet_string_fallback(const locationt &location);
+  exprt untyped_to_string(const exprt &value, const locationt &location);
 
   /// A bounded, NUL-terminated str of nondet content, as nondet_str() gives.
   exprt build_nondet_string(const locationt &location);
@@ -1011,9 +1012,6 @@ private:
     const std::vector<unsigned char> &chars,
     const typet &type);
 
-  /// A one-character str holding the char `expr`.
-  exprt char_to_string(const exprt &expr);
-
   exprt constant_to_string(const exprt &expr);
 
   exprt pointer_to_string(const exprt &expr);
@@ -1064,6 +1062,9 @@ private:
     int precision);
 
 public:
+  /// A one-character str holding the char `expr`.
+  exprt char_to_string(const exprt &expr);
+
   /**
    * @brief Render a constant double as CPython's str()/repr() would: the
    *        shortest decimal string that reads back as the same double.

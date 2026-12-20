@@ -3209,12 +3209,42 @@ exprt python_converter::refused_erased_float(
     typecast_exprt(operand, type_handler_.get_typet("int", 0)), float_type);
 }
 
-// A None operand outside `str % None`, which is formatting, not arithmetic.
+// `x + s` with s a str and x a value whose type was lost: CPython raises
+// TypeError unless x is a str, which symex decides from what x points to.
+void python_converter::guard_untyped_str_concat(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  const bool lhs_untyped = lhs.type() == any_type();
+  if (
+    op != "Add" || !current_block || lhs_untyped == (rhs.type() == any_type()))
+    return;
+  const exprt &value = lhs_untyped ? lhs : rhs;
+  const exprt &other = lhs_untyped ? rhs : lhs;
+  if (!value.is_symbol() || get_python_type_category(other.type()) != "string")
+    return;
+  expr2tc value2, str2;
+  migrate_expr(value, value2);
+  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  emit_guarded_raise(
+    migrate_expr_back(not2tc(isinstance2tc(value2, str2))),
+    "TypeError",
+    "can only concatenate str to str",
+    get_location_from_decl(element));
+}
+
+// A None operand outside `str % None`, which is formatting, not arithmetic,
+// and outside `None in xs`, which searches xs for None.
 static bool
 is_none_arithmetic(const std::string &op, const exprt &lhs, const exprt &rhs)
 {
-  return (lhs.type() == none_type() || rhs.type() == none_type()) &&
-         !(op == "Mod" && type_utils::is_string_type(lhs.type()));
+  if (rhs.type() == none_type())
+    return true;
+  return lhs.type() == none_type() &&
+         !(op == "Mod" && type_utils::is_string_type(lhs.type())) &&
+         op != "In" && op != "NotIn";
 }
 
 static void reject_opaque_array_operator(
@@ -3350,6 +3380,7 @@ exprt python_converter::get_binary_operator_expr(
     return optional_result;
 
   guard_none_typed_container(op, rhs, element);
+  guard_untyped_str_concat(op, lhs, rhs, element);
 
   if (is_none_arithmetic(op, lhs, rhs))
   {

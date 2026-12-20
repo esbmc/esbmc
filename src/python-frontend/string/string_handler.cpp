@@ -663,6 +663,8 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
+  if (type == none_type())
+    return converter_.get_string_builder().build_string_literal("None");
   const type2tc probe = python_expr::scalar_probe_type(type);
   if (
     is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
@@ -921,6 +923,30 @@ exprt string_handler::build_nondet_string(const locationt &location)
   exprt first_elem =
     build_index(symbol_expr(nondet_str_symbol), from_integer(0, size_type()));
   return build_address_of(first_elem);
+}
+
+/// str() of a value whose type was lost: the value itself where it is a str,
+/// "None" where it is None, and any string otherwise.
+exprt string_handler::untyped_to_string(
+  const exprt &value,
+  const locationt &location)
+{
+  expr2tc value2, str2;
+  migrate_expr(value, value2);
+  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
+  const exprt none_str = bind_string_to_tmp(
+    converter_.get_string_builder().build_string_literal("None"),
+    "$none_str$",
+    location);
+  const exprt other = build_nondet_string_fallback(location);
+  return if_exprt(
+    is_str,
+    build_typecast(value, gen_pointer_type(char_type())),
+    if_exprt(
+      equality_exprt(value, gen_zero(value.type())),
+      get_array_base_address(none_str),
+      other));
 }
 
 exprt string_handler::build_nondet_string_fallback(const locationt &location)
@@ -2567,7 +2593,7 @@ static bool resolve_join_iterable(
          seq.contains("elts");
 }
 
-static bool is_name_binop_or_split_call(const nlohmann::json &arg)
+static bool is_runtime_list_iterable(const nlohmann::json &arg)
 {
   const std::string type = arg.value("_type", "");
   if (type == "Name" || type == "BinOp")
@@ -2575,6 +2601,11 @@ static bool is_name_binop_or_split_call(const nlohmann::json &arg)
   if (type != "Call" || !arg.contains("func"))
     return false;
   const auto &func = arg["func"];
+  if (func.value("_type", "") == "Name")
+  {
+    const std::string name = func.value("id", "");
+    return name == "reversed" || name == "sorted" || name == "list";
+  }
   return func.value("_type", "") == "Attribute" &&
          func.value("attr", "") == "split";
 }
@@ -4189,11 +4220,26 @@ exprt string_handler::join_unfoldable_iterable(
   // A list built at run time, such as s.split(" ") on a symbolic s, is read
   // by the runtime join model rather than left nondet.
   const nlohmann::json &list_arg = call_json["args"][0];
-  if (is_name_binop_or_split_call(list_arg))
+  exprt list_expr = is_runtime_list_iterable(list_arg)
+                      ? converter_.get_expr(list_arg)
+                      : nil_exprt();
+  if (list_expr.type() == type_handler_.get_list_type())
   {
-    exprt list_expr = converter_.get_expr(list_arg);
-    if (list_expr.type() == type_handler_.get_list_type())
-      return string_builder_->build_runtime_str_join_call(separator, list_expr);
+    // get_expr gives a call such as reversed(xs) as a statement; its result
+    // must be bound before the join model can read it.
+    if (list_expr.is_function_call())
+    {
+      symbolt &tmp = converter_.create_tmp_symbol(
+        call_json, "$join_iterable$", list_expr.type(), exprt());
+      code_declt decl(symbol_expr(tmp));
+      decl.location() = converter_.get_location_from_decl(call_json);
+      converter_.add_instruction(decl);
+      code_function_callt call = to_code_function_call(to_code(list_expr));
+      call.lhs() = symbol_expr(tmp);
+      converter_.add_instruction(call);
+      list_expr = symbol_expr(tmp);
+    }
+    return string_builder_->build_runtime_str_join_call(separator, list_expr);
   }
 
   // Iterable arg isn't a literal `List` and couldn't be folded (e.g.

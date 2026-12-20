@@ -290,11 +290,13 @@ exprt python_list::build_list_at_call(
 
 // The mixed-numeric read dereferences the element three times (type_id,
 // float_idx, value), so bind the __ESBMC_list_at result to a temp first and
-// evaluate the access once instead of three times on the hot path. A contract
-// clause cannot hold the temp, so it reads the element three times instead.
+// evaluate the access once instead of three times on the hot path. Where no
+// statement may be emitted (a contract clause, or the discarded type probe of
+// an assignment, whose index is not yet bounds-checked) it reads the element
+// three times instead.
 exprt python_list::bind_list_element(const exprt &list_at_call)
 {
-  if (converter_.in_contract_clause())
+  if (!converter_.safe_to_emit_side_effecting_statement())
     return list_at_call;
 
   const locationt loc = converter_.get_location_from_decl(list_value_);
@@ -2232,7 +2234,8 @@ exprt python_list::emit_ll_temp(
 // np.eye/np.full can bind list objects; only numeric storage is strided.
 static bool is_numeric_storage(const typet &elem_type)
 {
-  return is_number(elem_type) || elem_type.is_bool() ||
+  return is_number(elem_type) ||
+         is_bool_type(python_expr::scalar_probe_type(elem_type)) ||
          is_complex_type(elem_type);
 }
 
@@ -5257,7 +5260,9 @@ void python_list::raise_on_float_index(
   const nlohmann::json &node,
   const std::string &message)
 {
-  if (!index.type().is_floatbv() || !converter_.can_emit_operand_statement())
+  if (
+    !is_floatbv_type(python_expr::scalar_probe_type(index.type())) ||
+    !converter_.can_emit_operand_statement())
     return;
   const namespacet ns(converter_.symbol_table());
   const typet &type = ns.follow(array.type());
@@ -6283,6 +6288,12 @@ exprt python_list::extract_pyobject_value(
   // Extract value from PyObject: (*pyobject_expr).value
   exprt obj_value =
     build_deref_member(pyobject_expr, "value", pointer_typet(empty_typet()));
+
+  // No element type (a bare `tuple` annotation): reading a void object has
+  // no meaning, and fails in symex when the object has no bytes (an empty
+  // tuple). Keep the reference as an Any.
+  if (elem_type.is_empty())
+    return obj_value;
 
   // Element whose static type was erased to any_type() (void*): this happens
   // when a dict/list crosses into an *unannotated* parameter, where keys()/

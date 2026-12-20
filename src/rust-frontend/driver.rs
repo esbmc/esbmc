@@ -1046,11 +1046,22 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
 }
-// An item of `alloc::rc`, or a method of a trait impl for one of its types:
-// `Rc` and `Weak` methods and the `RcInnerPtr` methods that touch the counts.
+// An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
+// of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods
+// that touch the counts.
 fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    let in_rc = |def: DefId| tcx.def_path_str(def).starts_with("std::rc::");
+    let in_rc = |def: DefId| {
+        let path = tcx.def_path_str(def);
+        path.starts_with("std::rc::") || path.starts_with("std::sync::")
+    };
+    // `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange,
+    // which may fail spuriously without bound.
+    let retries = matches!(
+        tcx.opt_item_name(def).as_ref().map(|n| n.as_str()),
+        Some("downgrade" | "upgrade")
+    ) && tcx.def_path_str(def).starts_with("std::sync::");
     tcx.crate_name(def.krate).as_str() == "alloc"
+        && !retries
         && (in_rc(def)
             || tcx.impl_of_assoc(def).is_some_and(|i| {
                 matches!(
@@ -1189,6 +1200,44 @@ fn holds_unit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
                 .any(|field| holds_unit(tcx, field.ty(tcx, args), depth + 1)),
             _ => false,
         }
+}
+
+// A type that is or contains a `()` as a tuple, array or struct member. The
+// frontend gives `()` one byte (a union's `()` field is omitted).
+fn holds_unit_member<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    depth > 8
+        || t.is_unit()
+        || match t.kind() {
+            ty::Tuple(elements) => elements
+                .iter()
+                .any(|e| holds_unit_member(tcx, e, depth + 1)),
+            ty::Array(element, _) => holds_unit_member(tcx, *element, depth + 1),
+            ty::Adt(def, args) if !def.is_union() => def
+                .all_fields()
+                .any(|field| holds_unit_member(tcx, field.ty(tcx, args), depth + 1)),
+            _ => false,
+        }
+}
+
+// A raw pointer cast between pointees of different types where either holds a
+// `()`. The frontend gives `()` one byte, so the
+// object behind the pointer is larger than Rust's, and an access through the
+// new type could pass a bounds check Rust's layout fails (esbmc#12622).
+fn zst_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let element = |t: Ty<'tcx>| match t.kind() {
+        ty::RawPtr(inner, _) if inner.is_slice() => inner.sequence_element_type(tcx),
+        ty::RawPtr(inner, _) => *inner,
+        _ => t,
+    };
+    let (from, to) = (element(from), element(to));
+    // The alignment check rustc inserts at a dereference casts to `*const ()`
+    // and takes the address; a `()` pointee reads no byte.
+    from != to
+        && !to.is_unit()
+        && from.is_sized(tcx, env)
+        && to.is_sized(tcx, env)
+        && (holds_unit_member(tcx, from, 0) || holds_unit_member(tcx, to, 0))
 }
 
 // `<[T]>::get_disjoint_unchecked_mut::<I, N>`: the index type `I` is the
@@ -2654,6 +2703,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && o.ty(&self.body.local_decls, self.tcx) != *to)
         {
             return self.fail(span, "transmute in the crate");
+        }
+        if let Rvalue::Cast(CastKind::PtrToPtr | CastKind::Transmute, o, to) = rv {
+            let from = o.ty(&self.body.local_decls, self.tcx);
+            if matches!(from.kind(), ty::RawPtr(..))
+                && matches!(to.kind(), ty::RawPtr(..))
+                && zst_layout_cast(self.tcx, from, *to)
+            {
+                return self.fail(span, "raw pointer cast of a type that holds a ()");
+            }
         }
         match rv {
             Rvalue::Use(o) => {
@@ -5285,6 +5343,14 @@ fn lower<'tcx>(
                         projection.extend(BOX_POINTER);
                         t.op = Op::Free;
                         t.arg = ctx.slot(local, projection);
+                        t.target = target.as_usize();
+                    }
+                    // `hint::spin_loop` ends in the x86 `pause` instruction, a
+                    // scheduling hint with no effect on the program state.
+                    ("core", _, [], Some(target))
+                        if tcx.is_foreign_item(id) && tcx.item_name(id).as_str() == "pause" =>
+                    {
+                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     // A process abort ends the run abnormally, so a path that
