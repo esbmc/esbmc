@@ -8,7 +8,8 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
-global pointers to a local of any function or thread,
+global pointers to a local of any function or thread, also stored
+through a pointer in a callee,
 global pointers and thread arguments that point to a `__thread` global,
 shared locals with pointer fields and glibc's union `pthread_cond_t`,
 heap objects with pointer fields,
@@ -1273,6 +1274,17 @@ call; it was rejected as an unsupported `sem_` call. A user function named
 `partial_order_reject_user_pthread_prefix`). The task enters scope and
 times out at 120 s in both modes (Z3 4.8.12, `--32 --unwind 3
 --no-unwinding-assertions`, `--data-races-check-only`).
+
+A local whose address is stored through a pointer, as a callee's `*slot = p`
+or libvsync's `q->buf[i] = v` does, is shared too: the analysis that finds
+the locals a thread may reach now follows such a store, which may land in a
+shared global (`partial_order_{,race_}deref_pointer_store*`). This was the
+last scope rejection on a scan of `Concurrency.set` (sv-benchmarks `eb5dbd4`,
+Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`, 8 s; 303 `weaver` runs
+were not reached):
+`libvsync/bounded_mpmc_check_full` now enters scope, and neither mode decides
+it (ILP32, 5 GB, 60 s): `--partial-order` runs out of memory in the solver,
+and the default at `--context-bound 3` times out.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

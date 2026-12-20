@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_deref_pointer_store
+regression/esbmc-unix/partial_order_deref_pointer_store_fail
+regression/esbmc-unix/partial_order_race_deref_pointer_store
+regression/esbmc-unix/partial_order_race_deref_pointer_store_fail
