@@ -3768,15 +3768,19 @@ bool function_call_expr::receiver_class_defines_method(
   return converter_.class_defines_method(cls, method_name);
 }
 
-/// `b.set()` or `b.type()` where b's class defines the method: the builtin
-/// of that name must not claim the call.
-bool function_call_expr::is_user_method_named_like_builtin() const
+/// `b.set()` or `b.type()` where b's class defines the method, or `float(x)`
+/// in a module that defines `float`: the builtin of that name must not claim
+/// the call. A model's calls keep the builtin.
+bool function_call_expr::is_user_def_named_like_builtin() const
 {
   const std::string &name = function_id_.get_function();
-  return call_["func"]["_type"] == "Attribute" &&
-         (type_utils::is_builtin_type(name) ||
-          type_utils::is_consensus_type(name)) &&
-         receiver_class_defines_method(name);
+  if (
+    !type_utils::is_builtin_type(name) && !type_utils::is_consensus_type(name))
+    return false;
+  if (call_["func"]["_type"] == "Attribute")
+    return receiver_class_defines_method(name);
+  return function_id_.get_filename() == converter_.python_file() &&
+         !try_find_function(converter_.ast()["body"], name).empty();
 }
 
 bool function_call_expr::receiver_is_literal() const
@@ -5960,7 +5964,7 @@ exprt function_call_expr::get()
     return *raise;
   if (std::optional<exprt> number = try_int_of_numpy_scalar())
     return *number;
-  if (is_user_method_named_like_builtin())
+  if (is_user_def_named_like_builtin())
     return handle_general_function_call();
 
   // Use dispatch table to handle special function types
