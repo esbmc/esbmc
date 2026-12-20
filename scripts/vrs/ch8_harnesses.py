@@ -10,7 +10,12 @@ core. Each crate carries verbatim copies of `swap_if_less`, `insert_tail`,
 commit, with these edits only:
   * `pub(crate)` and `pub` become `pub`; `const fn` is kept;
   * `intrinsics::abort_immediate()` becomes `panic!("abort")`;
+  * `intrinsics::assume(c)` becomes `hint::assert_unchecked(c)`, the stable
+    form with the same safety condition;
   * `hint::select_unpredictable` stays a path into core;
+  * `FreezeMarker` (core's private auto trait for `Freeze` types) is a local
+    trait implemented for every type, so the `T: FreezeMarker` bounds hold for
+    the integer types used here;
   * the module's `use` line is replaced by the one below.
 A copy is not the standard library.
 
@@ -31,7 +36,9 @@ SIZES = [4, 8]
 TYPES = ["u8", "u32"]
 
 USES = ("use core::mem::{self, ManuallyDrop};\n"
-        "use core::{hint, ptr};\n")
+        "use core::{hint, ptr, slice};\n"
+        "pub trait FreezeMarker {}\n"
+        "impl<T> FreezeMarker for T {}\n")
 
 
 def cut(src, header):
@@ -55,13 +62,21 @@ def library(src):
         cut(src, "pub fn insertion_sort_shift_left<T, F"),
         cut(src, "pub unsafe fn sort4_stable<T, F"),
         cut(src, "pub(crate) const fn has_efficient_in_place_swap<T>"),
+        cut(src, "fn sort9_optimal<T, F>"),
+        cut(src, "unsafe fn sort8_stable<T: FreezeMarker"),
+        cut(src, "unsafe fn merge_up<T, F"),
+        cut(src, "unsafe fn merge_down<T, F"),
+        cut(src, "unsafe fn bidirectional_merge<T: FreezeMarker"),
+        cut(src, "fn panic_on_ord_violation()"),
     ]
     text = "\n\n".join(parts)
     text = text.replace("pub(crate) const fn", "pub const fn")
     text = text.replace("unsafe fn swap_if_less", "pub unsafe fn swap_if_less")
     text = text.replace("unsafe fn insert_tail", "pub unsafe fn insert_tail")
+    text = re.sub(r"^(unsafe fn|fn) ", r"pub \1 ", text, flags=re.M)
     text = text.replace("pub pub", "pub")
     text = text.replace("intrinsics::abort_immediate()", 'panic!("abort")')
+    text = text.replace("intrinsics::assume(", "hint::assert_unchecked(")
     text = text.replace("size_of::<T>()", "mem::size_of::<T>()")
     return text
 
@@ -97,9 +112,12 @@ def crates(lib, n, t):
     def add(name, body, extra=""):
         out[f"{name}_{t}_{n}"] = crate(lib, n, t, body, extra)
 
+    # The low nibble tags the input position (elements with equal keys stay
+    # distinguishable, and a permutation is a bit set): the result must be
+    # ordered by key, stable, and contain every tag once.
+    elems = ", ".join(f"(esbmc::any_{t}() & !15) | {i}" for i in range(n))
     sorted_perm = f"""
-    let mut v: [{t}; {n}] = [{a}];
-    let orig = v;
+    let mut v: [{t}; {n}] = [{elems}];
     let len = esbmc::any_usize();
     esbmc::assume(len <= {n});
     let offset = esbmc::any_usize();
@@ -107,26 +125,30 @@ def crates(lib, n, t):
     let mut i = 1;
     while i < {n} {{
         if i < offset {{
-            esbmc::assume(v[i - 1] <= v[i]);
+            esbmc::assume((v[i - 1] >> 4) <= (v[i] >> 4));
         }}
         i += 1;
     }}
-    let orig = v;
-    insertion_sort_shift_left(&mut v[..len], offset, &mut |a: &{t}, b: &{t}| a < b);
+    insertion_sort_shift_left(&mut v[..len], offset, &mut |a: &{t}, b: &{t}| (*a >> 4) < (*b >> 4));
     let mut i = 1;
     while i < {n} {{
         if i < len {{
-            assert!(v[i - 1] <= v[i]);
+            assert!((v[i - 1] >> 4) <= (v[i] >> 4));
+            if (v[i - 1] >> 4) == (v[i] >> 4) {{
+                assert!((v[i - 1] & 15) < (v[i] & 15));
+            }}
         }}
         i += 1;
     }}
+    let mut seen = 0u32;
     let mut i = 0;
     while i < {n} {{
         if i < len {{
-            assert!(count(&v, len, orig[i]) == count(&orig, len, orig[i]));
+            seen |= 1 << (v[i] & 15);
         }}
         i += 1;
     }}
+    assert!(seen == (1u32 << len) - 1);
 """
     add("insertion_sort_shift_left", sorted_perm)
     add("insertion_sort_shift_left_offset0_fail", f"""
@@ -235,6 +257,58 @@ def crates(lib, n, t):
     return out
 
 
+def extra(lib, t):
+    out = {}
+
+    def add(name, body):
+        out[f"{name}_{t}"] = crate(lib, 9, t, body)
+
+    def tagged(n):
+        # The low nibble tags the input position, so elements with equal keys
+        # (the high bits) stay distinguishable and a permutation is checked by
+        # a bit set, without a quadratic count.
+        elems = ", ".join(f"(esbmc::any_{t}() & !15) | {i}" for i in range(n))
+        return f"    let mut v: [{t}; {n}] = [{elems}];\n"
+
+    less = f"&mut |a: &{t}, b: &{t}| (*a >> 4) < (*b >> 4)"
+
+    def check(n, stable):
+        tie = ("        if (dst[i] >> 4) == (dst[i + 1] >> 4) {\n"
+               "            assert!((dst[i] & 15) < (dst[i + 1] & 15));\n"
+               "        }\n") if stable else ""
+        return (f"    let mut i = 0;\n    while i < {n - 1} {{\n"
+                "        assert!((dst[i] >> 4) <= (dst[i + 1] >> 4));\n"
+                f"{tie}        i += 1;\n    }}\n"
+                "    let mut seen = 0u32;\n    let mut i = 0;\n"
+                f"    while i < {n} {{\n        seen |= 1 << (dst[i] & 15);\n"
+                f"        i += 1;\n    }}\n    assert!(seen == {(1 << n) - 1});\n")
+
+    add("sort9_optimal", tagged(9) + f"""    sort9_optimal(&mut v[..], {less});
+    let dst = v;
+""" + check(9, False))
+    add("sort9_optimal_short_fail", tagged(8) + f"    sort9_optimal(&mut v[..], {less});\n")
+    add("sort8_stable", tagged(8) + f"""    let mut scratch = [0 as {t}; 8];
+    let mut dst = [0 as {t}; 8];
+    unsafe {{
+        sort8_stable(v.as_mut_ptr(), dst.as_mut_ptr(), scratch.as_mut_ptr(), {less});
+    }}
+""" + check(8, True))
+    add("sort8_stable_short_dst_fail", tagged(8) + f"""    let mut scratch = [0 as {t}; 8];
+    let mut dst = [0 as {t}; 7];
+    unsafe {{
+        sort8_stable(v.as_mut_ptr(), dst.as_mut_ptr(), scratch.as_mut_ptr(), {less});
+    }}
+""")
+    add("sort8_stable_wrong_order_fail", tagged(8) + f"""    let mut scratch = [0 as {t}; 8];
+    let mut dst = [0 as {t}; 8];
+    unsafe {{
+        sort8_stable(v.as_mut_ptr(), dst.as_mut_ptr(), scratch.as_mut_ptr(), {less});
+    }}
+    assert!((dst[0] >> 4) >= (dst[1] >> 4));
+""")
+    return out
+
+
 def main():
     src = Path(sys.argv[1]).read_text()
     out = Path(sys.argv[2])
@@ -245,6 +319,11 @@ def main():
                 d = out / name
                 d.mkdir(parents=True, exist_ok=True)
                 (d / "main.rs").write_text(text)
+    for t in TYPES:
+        for name, text in extra(lib, t).items():
+            d = out / name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "main.rs").write_text(text)
     d = out / "has_efficient_in_place_swap"
     d.mkdir(parents=True, exist_ok=True)
     (d / "main.rs").write_text(USES + "\n" + lib + """
