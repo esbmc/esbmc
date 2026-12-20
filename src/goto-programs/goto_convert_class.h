@@ -22,6 +22,10 @@ public:
   /// Returns true iff @p expr is a direct reference to a C11 _Atomic variable.
   static bool is_atomic_symbol(const exprt &expr, const namespacet &ns);
 
+  /// Returns true iff @p expr is a C11 _Atomic variable, or an element, field
+  /// or pointee of _Atomic type, or lies in an _Atomic object.
+  static bool is_atomic_lvalue(const exprt &expr, const namespacet &ns);
+
   /// Returns true iff @p expr contains a direct read of any C11 _Atomic
   /// variable (does not recurse into address_of). Shared with the IREP2-native
   /// body dispatcher so it gates an assignment exactly as convert_assign does.

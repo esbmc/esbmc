@@ -1,6 +1,6 @@
 /* #10990: a compound assignment to a narrow element or pointee assigns to
- * (int)a[i] or (int)*p. It is not atomic, so one increment may be lost, but
- * neither is dropped as a write. */
+ * (int)a[i] or (int)*p. Neither is dropped as a write, and each is atomic
+ * (#12412), so no increment is lost. */
 #include <pthread.h>
 #include <assert.h>
 _Atomic char a[2];
@@ -20,6 +20,6 @@ int main()
   pthread_create(&y, 0, t, 0);
   pthread_join(x, 0);
   pthread_join(y, 0);
-  assert(a[1] >= 1 && s >= 1);
+  assert(a[1] == 2 && s == 2);
   return 0;
 }

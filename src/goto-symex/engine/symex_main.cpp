@@ -306,6 +306,16 @@ void goto_symext::propagate_assume_equality(const expr2tc &the_assumption)
     cur_state->assignment(rhs, lhs);
 }
 
+void goto_symext::record_assumed_condition(const expr2tc &condition)
+{
+  // Only the newest few are read, and each is compared against the guard.
+  constexpr size_t max_recorded = 8;
+  auto &recorded = cur_state->assumed_conditions;
+  if (recorded.size() >= max_recorded)
+    recorded.erase(recorded.begin());
+  recorded.push_back({cur_state->guard.guard_list, condition});
+}
+
 void goto_symext::assume(const expr2tc &the_assumption)
 {
   expr2tc assumption = the_assumption;
@@ -330,6 +340,7 @@ void goto_symext::assume(const expr2tc &the_assumption)
     return;
   }
 
+  record_assumed_condition(assumption);
   cur_state->guard.guard_expr(assumption);
   guard_by_interleaving(assumption);
 

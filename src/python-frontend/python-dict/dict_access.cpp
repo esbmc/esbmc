@@ -577,7 +577,7 @@ exprt python_dict_handler::handle_dict_subscript(
 
   if (!is_dict_type(converter_.name_space().follow(resolved_type)))
   {
-    exprt struct_value = read_struct_value(obj_value, resolved_type);
+    exprt struct_value = read_struct_value(obj_value, resolved_type, true);
     if (!struct_value.is_nil())
       return struct_value;
   }
@@ -592,18 +592,22 @@ exprt python_dict_handler::handle_dict_subscript(
 
 exprt python_dict_handler::read_struct_value(
   const exprt &obj_value,
-  const typet &type)
+  const typet &type,
+  bool as_reference)
 {
   const typet underlying = converter_.name_space().follow(type);
   if (!underlying.is_struct())
     return nil_exprt();
 
   const pointer_typet ref_type(underlying);
+  const bool by_reference = converter_.is_heap_migrated_class_type(underlying);
   exprt object =
-    converter_.is_heap_migrated_class_type(underlying)
+    by_reference
       ? build_dereference(
           build_typecast(obj_value, gen_pointer_type(ref_type)), ref_type)
       : build_typecast(obj_value, ref_type);
+  if (by_reference && as_reference)
+    return object;
   exprt result = build_dereference(object, underlying);
   result.type() = underlying;
   return result;
