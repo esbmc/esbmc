@@ -529,6 +529,18 @@ expr2tc goto_symext::materialise_old_snapshot(
   return place;
 }
 
+static bool contains_dereference(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_dereference2t(e))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&found](const expr2tc &op) { found = found || contains_dereference(op); });
+  return found;
+}
+
 void goto_symext::symex_assign(
   const expr2tc &code_assign,
   const bool hidden,
@@ -552,6 +564,7 @@ void goto_symext::symex_assign(
   }
 
   expr2tc original_lhs = code.target;
+  const bool through_pointer = contains_dereference(original_lhs);
   expr2tc lhs = split_rewrite(code.target);
   expr2tc rhs = split_read(code.source, code.target);
 
@@ -601,7 +614,10 @@ void goto_symext::symex_assign(
   }
 
   guard2tc g(guard); // NOT the state guard!
+  const bool saved_through_pointer = writing_through_pointer;
+  writing_through_pointer = through_pointer;
   symex_assign_target(lhs, original_lhs, rhs, g, hidden_ssa);
+  writing_through_pointer = saved_through_pointer;
 
   if (validate_witness && is_symbol2t(original_lhs))
   {
@@ -736,7 +752,12 @@ void goto_symext::symex_assign_symbol(
   {
     havoc_entry = lhs;
     cur_state->rename(havoc_entry);
+    note_loop_havoc(lhs, guard);
   }
+  else if (in_loop_havoc_call)
+    note_loop_havoc(lhs, guard);
+  else if (writing_through_pointer)
+    check_loop_write(lhs, guard);
 
   expr2tc renamed_lhs = lhs;
   cur_state->rename_type(renamed_lhs);
@@ -1777,4 +1798,105 @@ void goto_symext::replace_nondet(expr2tc &expr)
         replace_nondet(e);
     });
   }
+}
+void goto_symext::intrinsic_loop_region_begin(const code_function_call2t &call)
+{
+  assert(call.operands.size() == 1);
+  if (cur_state->guard.is_false() || !is_constant_int2t(call.operands[0]))
+    return;
+
+  const BigInt id = to_constant_int2t(call.operands[0]).value;
+  unsigned end = 0;
+  for (auto it = cur_state->source.pc; !it->is_end_function(); ++it)
+  {
+    if (!it->is_function_call())
+      continue;
+    const code_function_call2t &c = to_code_function_call2t(it->code);
+    if (
+      is_symbol2t(c.function) &&
+      to_symbol2t(c.function).thename == "c:@F@__ESBMC_loop_region_end" &&
+      c.operands.size() == 1 && is_constant_int2t(c.operands[0]) &&
+      to_constant_int2t(c.operands[0]).value == id)
+      end = std::max(end, it->location_number);
+  }
+
+  const size_t depth = cur_state->call_stack.size() - 1;
+  while (!loop_write_regions.empty() &&
+         loop_write_regions.back().depth >= depth)
+    loop_write_regions.pop_back();
+  if (!end)
+    return;
+
+  loop_write_regions.push_back(
+    {static_cast<unsigned>(id.to_uint64()),
+     depth,
+     cur_state->top().function_identifier,
+     cur_state->source.pc->location_number,
+     end,
+     {}});
+}
+
+const goto_symext::loop_write_regiont *
+goto_symext::active_loop_write_region() const
+{
+  const auto &stack = cur_state->call_stack;
+  for (auto it = loop_write_regions.rbegin(); it != loop_write_regions.rend();
+       ++it)
+  {
+    if (it->depth >= stack.size())
+      continue;
+    if (stack[it->depth].function_identifier != it->function)
+      continue;
+    // A callee is in the region when its call is.
+    const unsigned at =
+      it->depth + 1 == stack.size()
+        ? cur_state->source.pc->location_number
+        : stack[it->depth + 1].calling_location.pc->location_number;
+    if (at >= it->begin && at <= it->end)
+      return &*it;
+  }
+  return nullptr;
+}
+
+void goto_symext::note_loop_havoc(const expr2tc &l1_sym, const guard2tc &guard)
+{
+  if (
+    loop_write_regions.empty() || !is_symbol2t(l1_sym) ||
+    !config.options.get_bool_option("loop-write-check"))
+    return;
+  loop_write_regiont &region = loop_write_regions.back();
+  if (region.depth + 1 != cur_state->call_stack.size())
+    return;
+  expr2tc under = guard.as_expr();
+  cur_state->rename(under);
+  expr2tc &entry =
+    region.covered[renaming::level2t::name_record(to_symbol2t(l1_sym))];
+  entry = is_nil_expr(entry) ? under : or2tc(entry, under);
+}
+
+void goto_symext::check_loop_write(const expr2tc &l1_sym, const guard2tc &guard)
+{
+  if (
+    !config.options.get_bool_option("loop-write-check") ||
+    !is_symbol2t(l1_sym) || cur_state->guard.is_false())
+    return;
+  const loop_write_regiont *region = active_loop_write_region();
+  if (!region)
+    return;
+
+  const renaming::level2t::name_record name(to_symbol2t(l1_sym));
+  const auto cover = region->covered.find(name);
+
+  const auto &stack = cur_state->call_stack;
+  for (size_t k = region->depth + 1; k < stack.size(); ++k)
+    if (stack[k].local_variables.count(name))
+      return;
+
+  expr2tc written = guard.as_expr();
+  cur_state->rename(written);
+  claim(
+    cover == region->covered.end() ? not2tc(written)
+                                   : or2tc(not2tc(written), cover->second),
+    "loop write containment: a write through a pointer reaches storage the "
+    "loop-head havoc did not cover");
 }

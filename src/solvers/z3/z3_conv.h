@@ -47,6 +47,7 @@ public:
 
   tvt get_bool(smt_astt a) override;
   BigInt get_bv(smt_astt a, bool is_signed) override;
+  bool has_bv_value(smt_astt a) override;
   ieee_floatt get_fpbv(smt_astt a) override;
   bool
   get_rational(smt_astt a, BigInt &numerator, BigInt &denominator) override;
