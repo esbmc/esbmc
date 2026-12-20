@@ -332,38 +332,22 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
 
     reject_untyped_isinstance(value);
 
-    if (is_struct_type(value))
-    {
-      // Check if this is a tuple by examining the tag
-      if (is_nil_expr(expect_type))
-      {
-        // find tuple type
-        const struct_type2t &struct_type = to_struct_type(value->type);
-        if (struct_type.name.as_string().find("tag-tuple") == 0)
-          expr = gen_true_expr();
-        else
-          expr = gen_false_expr();
-
-        return;
-      }
-
-      // Check sub class
-      if (same_class(expect_type->type, value->type, ns))
-        expr = gen_true_expr();
-      else if (
-        is_struct_type(expect_type->type) &&
-        is_subclass_of(expect_type->type, value->type, ns))
-        expr = gen_true_expr();
-      else
-        expr = gen_false_expr();
-
-      return;
-    }
-
     // A nil expected type asks for a tuple, which only a struct can be.
     if (is_nil_expr(expect_type))
     {
-      expr = gen_false_expr();
+      expr = constant_bool2tc(
+        is_struct_type(value) &&
+        to_struct_type(value->type).name.as_string().starts_with("tag-tuple"));
+      return;
+    }
+
+    if (is_struct_type(value))
+    {
+      // Check sub class
+      expr = constant_bool2tc(
+        same_class(expect_type->type, value->type, ns) ||
+        (is_struct_type(expect_type->type) &&
+         is_subclass_of(expect_type->type, value->type, ns)));
       return;
     }
 
@@ -389,12 +373,10 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
     else
       t = value->type;
 
-    if (is_python_scalar_instance(t, expect_type->type, ns))
-      expr = gen_true_expr();
-    else
-      expr = gen_false_expr();
+    expr =
+      constant_bool2tc(is_python_scalar_instance(t, expect_type->type, ns));
 
-    if (!is_nil_expr(expect_type) && is_array_type(expect_type->type))
+    if (is_array_type(expect_type->type))
     {
       // In the memory model, an array of size 1 is simplified to a single
       // element Therefore, here we specifically check whether the subtypes of
