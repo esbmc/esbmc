@@ -2288,10 +2288,27 @@ smaller N, then loop bounds as in Ch17. Not a frontend construct.
 
 ### Native frontend: byte offsets on `()`-sized pointees (esbmc#12258)
 
-Status: in progress (this PR, `vrs/fix-12258-zst-byte-offset`). Chosen by the
-priority rule of the scheduled task: a wrong verdict (false proof) outranks a
-missing feature. Reproduced 2026-12-20 on ESBMC master `b838b789d` (Z3 4.13.3,
-Linux x86_64, Bitwuzla not built: CaDiCaL download from `github.com` refused):
-`[(); 8]` with `p.byte_add(1)` gives SUCCESSFUL (Miri: UB, the allocation has
-size 0), and so does `[(u8, ()); 4]` read as `*const u8` with `byte_add(5)`
-(Rust size 4, ESBMC size 8). Cause: the frontend gives `()` one byte.
+Status: done in this PR (`vrs/fix-12258-zst-byte-offset`, esbmc#12621), draft
+until the Bitwuzla column is run. Chosen by the rule that a wrong verdict (false
+proof) outranks a missing feature.
+
+Measured 2026-12-20 on ESBMC master `b838b789d` plus this PR (Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Z3 4.13.3 only: Bitwuzla was not built, its
+CaDiCaL download from `github.com` is refused).
+
+| Program | Before (`--z3`) | After | Miri |
+|---|---|---|---|
+| `[(); 8]`, `p.add(3).byte_add(1)` (esbmc#12258) | SUCCESSFUL | rejected: `unsupported Rust unsafe call` | UB (allocation of size 0) |
+| `[(7u8, ()); 4]` as `*const (u8, ())`, `byte_add(5)` | SUCCESSFUL | rejected, same diagnostic | UB |
+| `[(7u8, ()); 4]` as `*const u8`, `add(5)` and read (esbmc#12622) | SUCCESSFUL | SUCCESSFUL (unchanged) | UB (4 bytes) |
+
+The first two were false proofs. The driver now admits `byte_add`, `byte_sub`,
+`byte_offset` and `byte_offset_from` in the crate's unsafe code only when no
+type argument is, or contains (tuple, array, struct, enum or union field,
+depth 8), a zero-sized type; every other use is rejected. This is a rejection,
+not the verdict FAILED: lowering `()` as zero-sized is esbmc#12622, the third
+row, which a type-based guard cannot see (the pointer is cast to `*const u8`).
+Fixtures `unsupported_unsafe_byte_add_{zst,unit_field}`; the six `unsafe_byte_*`
+fixtures and the rest of `regression/rust-frontend` are unchanged. Mutation
+(guard always admits) makes both new fixtures fail under both solvers. Kani
+not run.

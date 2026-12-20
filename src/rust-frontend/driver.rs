@@ -1148,6 +1148,34 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         .is_some_and(|layout| layout.is_zst())
 }
 
+// `byte_add`, `byte_sub`, `byte_offset` and `byte_offset_from` of core.
+fn byte_offset_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    tcx.crate_name(id.krate).as_str() == "core"
+        && matches!(
+            tcx.item_name(id).as_str(),
+            "byte_add" | "byte_sub" | "byte_offset" | "byte_offset_from"
+        )
+}
+
+// A type that is or contains `()` or another zero-sized type. The frontend
+// gives `()` one byte, so such an object is larger than Rust's and a byte
+// offset past its end would pass the bounds check (esbmc#12258).
+fn holds_unit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    depth > 8
+        || tcx
+            .layout_of(env.as_query_input(t))
+            .map_or(true, |layout| layout.is_zst())
+        || match t.kind() {
+            ty::Tuple(elements) => elements.iter().any(|e| holds_unit(tcx, e, depth + 1)),
+            ty::Array(element, _) => holds_unit(tcx, *element, depth + 1),
+            ty::Adt(def, args) => def
+                .all_fields()
+                .any(|field| holds_unit(tcx, field.ty(tcx, args), depth + 1)),
+            _ => false,
+        }
+}
+
 // `<[T]>::get_disjoint_unchecked_mut::<I, N>`: the index type `I` is the
 // second type argument, after the element type. `usize` is 0, `Range<usize>`
 // 1 and `RangeInclusive<usize>` 2.
@@ -4268,10 +4296,6 @@ fn lower<'tcx>(
                             | "sub"
                             | "offset"
                             | "offset_from"
-                            | "byte_add"
-                            | "byte_sub"
-                            | "byte_offset"
-                            | "byte_offset_from"
                             | "read"
                             | "write"
                             | "read_unaligned"
@@ -4299,6 +4323,8 @@ fn lower<'tcx>(
                         && args.first().is_some_and(|p| {
                             thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
                         }))
+                    && !(byte_offset_method(tcx, id)
+                        && !fn_args.types().any(|t| holds_unit(tcx, t, 0)))
                     // `align_to` and `align_to_mut` transmute the aligned middle
                     // of the slice, which is sound for any bit pattern only
                     // between integers (no padding, no invalid values).
