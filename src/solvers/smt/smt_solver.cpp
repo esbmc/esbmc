@@ -351,6 +351,9 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(int_mode_fp_bits_of, [this](const auto &kv) {
     return kv.second.second >= ctx_level;
   });
+  std::erase_if(int_mode_fp_constants, [this](const auto &c) {
+    return c.level >= ctx_level;
+  });
   std::erase_if(
     flattened, [this](const auto &kv) { return kv.second.level >= ctx_level; });
   for (auto &[value, flattens] : flattened_values)
@@ -2311,6 +2314,7 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
         // predicate if any backend ever memoises real constants by value.
         // Mirrors the NaN branch below, which mints mk_fresh(...) for the
         // same reason.
+        int_mode_note_fp_constant(mk_smt_real("0"), thereal.value);
         if (ir_ieee && thereal.value.get_sign())
         {
           smt_astt neg_zero_ast =
@@ -2356,7 +2360,9 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
         result = integer2string(frac) + "/" + integer2string(power(2, -exp));
       if (thereal.value.get_sign())
         result = "-" + result;
-      return mk_smt_real(result);
+      smt_astt finite = mk_smt_real(result);
+      int_mode_note_fp_constant(finite, thereal.value);
+      return finite;
     }
 
     unsigned int fraction_width = to_floatbv_type(thereal.type).fraction;
