@@ -321,6 +321,15 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
       return;
     }
 
+    // An untyped operand whose only object is NULL is None, as above.
+    if (
+      is_null_object2t(value) &&
+      (is_nil_expr(expect_type) || !is_pointer_type(expect_type->type)))
+    {
+      expr = gen_false_expr();
+      return;
+    }
+
     reject_untyped_isinstance(value);
 
     if (is_struct_type(value))
@@ -348,6 +357,13 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
       else
         expr = gen_false_expr();
 
+      return;
+    }
+
+    // A nil expected type asks for a tuple, which only a struct can be.
+    if (is_nil_expr(expect_type))
+    {
+      expr = gen_false_expr();
       return;
     }
 
