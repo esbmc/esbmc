@@ -35,10 +35,14 @@ from pathlib import Path
 SIZES = [4, 8]
 TYPES = ["u8", "u32"]
 
-USES = ("use core::mem::{self, ManuallyDrop};\n"
+USES = ("use core::mem::{self, ManuallyDrop, MaybeUninit};\n"
         "use core::{hint, ptr, slice};\n"
         "pub trait FreezeMarker {}\n"
-        "impl<T> FreezeMarker for T {}\n")
+        "impl<T> FreezeMarker for T {}\n"
+        "const SMALL_SORT_GENERAL_THRESHOLD: usize = 32;\n"
+        "pub const SMALL_SORT_GENERAL_SCRATCH_LEN: usize = SMALL_SORT_GENERAL_THRESHOLD + 16;\n"
+        "const SMALL_SORT_NETWORK_THRESHOLD: usize = 32;\n"
+        "const SMALL_SORT_NETWORK_SCRATCH_LEN: usize = SMALL_SORT_NETWORK_THRESHOLD;\n")
 
 
 def cut(src, header):
@@ -68,6 +72,9 @@ def library(src):
         cut(src, "unsafe fn merge_down<T, F"),
         cut(src, "unsafe fn bidirectional_merge<T: FreezeMarker"),
         cut(src, "fn panic_on_ord_violation()"),
+        cut(src, "fn sort13_optimal<T, F>"),
+        cut(src, "fn small_sort_general_with_scratch<T: FreezeMarker"),
+        cut(src, "fn small_sort_network<T, F>"),
     ]
     text = "\n\n".join(parts)
     text = text.replace("pub(crate) const fn", "pub const fn")
@@ -309,6 +316,69 @@ def extra(lib, t):
     return out
 
 
+def extra2(lib, t):
+    """sort13_optimal, small_sort_general_with_scratch, small_sort_network."""
+    out = {}
+
+    def tagged(n, bits):
+        elems = ", ".join(f"(esbmc::any_{t}() & !{(1 << bits) - 1}) | {i}"
+                          for i in range(n))
+        return f"    let mut v: [{t}; {n}] = [{elems}];\n"
+
+    def less(bits):
+        return f"&mut |a: &{t}, b: &{t}| (*a >> {bits}) < (*b >> {bits})"
+
+    def check(n, bits, stable):
+        m = (1 << bits) - 1
+        tie = (f"            if (v[i] >> {bits}) == (v[i + 1] >> {bits}) {{\n"
+               f"                assert!((v[i] & {m}) < (v[i + 1] & {m}));\n"
+               "            }\n") if stable else ""
+        return (f"    let mut i = 0;\n    while i + 1 < {n} {{\n"
+                "        if i + 1 < len {\n"
+                f"            assert!((v[i] >> {bits}) <= (v[i + 1] >> {bits}));\n"
+                f"{tie}        }}\n        i += 1;\n    }}\n"
+                "    let mut seen = 0u32;\n    let mut i = 0;\n"
+                f"    while i < {n} {{\n        if i < len {{\n"
+                f"            seen |= 1 << (v[i] & {m});\n        }}\n"
+                "        i += 1;\n    }\n"
+                "    assert!(seen == (1u32 << len) - 1);\n")
+
+    def add(name, n, body):
+        out[f"{name}_{t}_{n}"] = crate(lib, n, body)
+
+    bits = 4
+    lenv = lambda n: (f"    let len = esbmc::any_usize();\n"
+                      f"    esbmc::assume(len <= {n});\n")
+    add("sort13_optimal", 13, tagged(13, bits) + "    let len = 13;\n" +
+        f"    sort13_optimal(&mut v[..], {less(bits)});\n" + check(13, bits, False))
+    add("sort13_optimal_short_fail", 13, tagged(12, bits) +
+        f"    sort13_optimal(&mut v[..], {less(bits)});\n")
+    add("sort13_optimal_wrong_order_fail", 13, tagged(13, bits) +
+        f"    sort13_optimal(&mut v[..], {less(bits)});\n"
+        f"    assert!((v[0] >> {bits}) >= (v[1] >> {bits}));\n")
+    for n in (8, 16):
+        scratch = f"    let mut scratch = [MaybeUninit::<{t}>::uninit(); {n + 16}];\n"
+        add("small_sort_general", n, tagged(n, bits) + lenv(n) + scratch +
+            f"    small_sort_general_with_scratch(&mut v[..len], &mut scratch[..len + 16], {less(bits)});\n" +
+            check(n, bits, True))
+        add("small_sort_general_short_scratch_fail", n, tagged(n, bits) + lenv(n) +
+            "    esbmc::assume(len >= 2);\n" + scratch +
+            f"    small_sort_general_with_scratch(&mut v[..len], &mut scratch[..len + 15], {less(bits)});\n")
+        add("small_sort_general_wrong_order_fail", n, tagged(n, bits) + lenv(n) +
+            "    esbmc::assume(len >= 2);\n" + scratch +
+            f"    small_sort_general_with_scratch(&mut v[..len], &mut scratch[..len + 16], {less(bits)});\n"
+            f"    assert!((v[0] >> {bits}) >= (v[1] >> {bits}) && (v[0] >> {bits}) != (v[1] >> {bits}));\n")
+    nets = [(8, 4), (13, 4)] if t == "u8" else [(8, 4), (13, 4), (20, 5)]
+    for n, b in nets:
+        add("small_sort_network", n, tagged(n, b) + lenv(n) +
+            f"    small_sort_network(&mut v[..len], {less(b)});\n" + check(n, b, False))
+        add("small_sort_network_wrong_order_fail", n, tagged(n, b) + lenv(n) +
+            "    esbmc::assume(len >= 2);\n"
+            f"    small_sort_network(&mut v[..len], {less(b)});\n"
+            f"    assert!((v[0] >> {b}) > (v[1] >> {b}));\n")
+    return out
+
+
 def main():
     src = Path(sys.argv[1]).read_text(encoding="utf-8")
     out = Path(sys.argv[2])
@@ -321,6 +391,11 @@ def main():
                 (d / "main.rs").write_text(text, encoding="utf-8")
     for t in TYPES:
         for name, text in extra(lib, t).items():
+            d = out / name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "main.rs").write_text(text, encoding="utf-8")
+    for t in TYPES:
+        for name, text in extra2(lib, t).items():
             d = out / name
             d.mkdir(parents=True, exist_ok=True)
             (d / "main.rs").write_text(text, encoding="utf-8")

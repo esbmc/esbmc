@@ -44,6 +44,8 @@ size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
 merged, and the fix for an `_Atomic` increment through a pointer (#12412)
 in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
+A read through `memcpy`, `memmove`, `memcmp` or `memchr` is an event (§4,
+phase 4).
 The removal of #11284's encoding (part of the SV-COMP wrapper's PR) is in
 review. Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
 verdict differs from the default's (§4, phase 4).
@@ -504,6 +506,15 @@ The 7 disagreements are the 6 semantic differences above and
 default decides in 1.7 s, still runs out of memory on `03_microbenchmark`,
 and decides `02_phase_02` in 0.3 s, where the default times out.
 
+Rerun on master `7b4fa9868` (Z3 4.8.12, 8 s each, 2026-12-20), both modes
+decide 472 tests and disagree on 15. Four were missed violations, the
+`por_local_{memcpy,memmove,memcmp,memchr}_read_fail` tests: symex runs these
+calls as intrinsics that read through a pointer argument, so the read had no
+event and took main's last value. Fixed: the targets of the pointers each
+intrinsic reads are read whole, as events (`partial_order_intrinsic_read*`).
+Their `SUCCESSFUL` counterparts now fail as `por_local_mutex` does, on a
+worker's access to main's local after main returns, which the default does
+not report.
 A global of number type that no code assigns after its initialiser, and
 whose address no code takes, is not an event: every thread reads its initial
 value, and symex propagates it as the default does. `03_wronglock_01`
