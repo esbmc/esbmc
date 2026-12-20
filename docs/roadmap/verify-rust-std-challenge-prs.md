@@ -2240,3 +2240,10 @@ and a slice tail), which the slice-newtype representation (one field) does not
 cover. Next increment by the ranking: that struct-tail unsizing, then `next`'s
 `get_unchecked(..).assume_init_read()` and the iterator's `Drop`.
 Kani not run. Not a solution to any challenge: these are copies, bounded.
+
+### Native frontend: struct-tail unsizing of `array::IntoIter` (esbmc#12599)
+
+Status: in progress (this PR, `vrs/array-into-iter-tail-unsize`). Chosen as the
+"next increment by the ranking" of the section above: the first stopping
+construct of the 12 `small_sort_general_with_scratch` crates of Challenge 8 and
+of every `for x in [a, b]` loop.
