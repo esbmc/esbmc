@@ -2917,8 +2917,9 @@ static bool is_in_bounds_constant_index(const exprt &expr)
 // object is read through its reference.
 static bool is_read_ahead_type(const typet &type)
 {
-  return type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
-         type.is_bool() || type.is_pointer() ||
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_signedbv_type(probe) || is_unsignedbv_type(probe) ||
+         is_floatbv_type(probe) || is_bool_type(probe) || type.is_pointer() ||
          type_utils::is_string_type(type);
 }
 
