@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-19):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-20):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -8,7 +8,8 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
-global pointers to a local of any function or thread,
+global pointers to a local of any function or thread, also stored
+through a pointer in a callee,
 global pointers and thread arguments that point to a `__thread` global,
 shared locals with pointer fields and glibc's union `pthread_cond_t`,
 heap objects with pointer fields,
@@ -21,6 +22,7 @@ recursive and error-checking ones included,
 or a field of a struct a pointer points to,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 glibc's union `sem_t` and `pthread_barrier_t`, and global unions,
+races on union members, `_Atomic` ones included,
 races through pointers to global arrays and structs and on an element
 whose index is read through a pointer,
 `pthread_mutex_destroy` under `--lock-order-check`,
@@ -41,6 +43,8 @@ field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
 merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
+Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
+verdict differs from the default's (§4, phase 4).
 Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -64,6 +68,7 @@ a callee, and a join on a thread that ends returns. A thread's argument
 may be a value or a global's address, and a thread id may be stored in and
 read from a global, also by a thread spawned after its joiner. A join may read the value its thread ends with, also a
 pointer to a global or a heap object.
+A global that no code changes after its initialiser is not an event.
 Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
@@ -78,7 +83,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-19.
+**Last updated:** 2026-12-20.
 
 ## 1. Goal
 
@@ -433,6 +438,15 @@ the `11_time_var_mutex` fix, and 4 false data races on an `atomic_uint`
 excludes. Fixed: the race check skips an object whose type is `_Atomic`
 (`partial_order_atomic_object_race*`).
 
+An access to a union member named the whole union, so two accesses to an
+`_Atomic` member raced, as on `pthread-atomic-qualifier/atomic-qual-union-member`
+(sv-benchmarks `eb5dbd4`), and so did a struct field next to a union field.
+Fixed: the member stays in the access, and two members of one union overlap
+(`partial_order_race_atomic_union_member*`, `partial_order_union_member_value*`).
+Of the 2021 `unreach-call` and `no-data-race` runs of `Concurrency.set`
+(Z3 4.13.3, `--unwind 3 --no-unwinding-assertions`), master decides 1100 in
+10 s; rerun at 20 s with the fix, that task's verdict is the only change.
+
 Clocks were 32-bit bitvectors. They now have the fewest bits that hold one
 value per event and a stop time above them all. With Z3 (one core,
 2026-11-27), the §2 counter with an atomic section takes 0.2, 0.2, 0.5 and
@@ -486,6 +500,16 @@ The 7 disagreements are the 6 semantic differences above and
 `11_bluetooth`. `--partial-order` times out on `03_wronglock_01`, which the
 default decides in 1.7 s, still runs out of memory on `03_microbenchmark`,
 and decides `02_phase_02` in 0.3 s, where the default times out.
+
+A global of number type that no code assigns after its initialiser, and
+whose address no code takes, is not an event: every thread reads its initial
+value, and symex propagates it as the default does. `03_wronglock_01`
+bounds its spawn and join loops by two such globals, so each read was a
+fresh value and symex unwound the loops without end
+(`partial_order_constant_global*`). On `esbmc-unix{,2}` (Z3 4.8.12, 8 s
+each, 2026-12-20), `03_wronglock_01` and `04_bzip2smp_01` are now FAILED,
+as expected, in 0.6 and 2.7 s, where they timed out; no other verdict
+changes, and the 482 tests decided before take 319 s against 332 s.
 
 `--partial-order` runs under `--incremental-bmc` and `--falsification`: each
 bound is one `--partial-order` run, and the forward condition proves the
@@ -1263,6 +1287,28 @@ call; it was rejected as an unsupported `sem_` call. A user function named
 `partial_order_reject_user_pthread_prefix`). The task enters scope and
 times out at 120 s in both modes (Z3 4.8.12, `--32 --unwind 3
 --no-unwinding-assertions`, `--data-races-check-only`).
+
+The 362 `unreach-call` and `no-data-race` runs of the 194 `weaver` and
+`weaver-mutants` tasks, which the last `Concurrency.set` scan did not
+reach, all enter scope (sv-benchmarks `eb5dbd4`, Z3 4.13.3, `--32 --unwind
+3 --no-unwinding-assertions`, the wrapper's check flags, 8 s, 2026-12-19).
+On `unreach-call`, `--partial-order` decides 112 of 185 (median 1.1 s) and
+the default at `--context-bound 3` decides 45 (median 1.7 s), all 45 among
+the 112 and with the same verdicts. Its 9 wrong TRUEs are tasks whose
+violation the bound cuts off: the default gives the same answer on the 6
+`chl-*` ones it decides and, at 60 s, on 2 of the other 3. On `no-data-race`,
+with `--data-races-check-only --no-assertions`, it proves 62 of the 176
+race-free runs and times out on the rest, including the one racy run.
+A local whose address is stored through a pointer, as a callee's `*slot = p`
+or libvsync's `q->buf[i] = v` does, is shared too: the analysis that finds
+the locals a thread may reach now follows such a store, which may land in a
+shared global (`partial_order_{,race_}deref_pointer_store*`). This was the
+last scope rejection on a scan of `Concurrency.set` (sv-benchmarks `eb5dbd4`,
+Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`, 8 s; 303 `weaver` runs
+were not reached):
+`libvsync/bounded_mpmc_check_full` now enters scope, and neither mode decides
+it (ILP32, 5 GB, 60 s): `--partial-order` runs out of memory in the solver,
+and the default at `--context-bound 3` times out.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

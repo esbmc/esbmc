@@ -96,7 +96,7 @@ fn count<T: PartialEq + Copy>(s: &[T; {n}], len: usize, x: T) -> usize {
 """
 
 
-def crate(lib, n, t, body, extra=""):
+def crate(lib, n, body, extra=""):
     return (f"{USES}\n{lib}\n{COUNT.replace('{n}', str(n))}\n{extra}\n"
             f"fn main() {{\n{body}}}\n")
 
@@ -110,7 +110,7 @@ def crates(lib, n, t):
     a = arr(n, t)
 
     def add(name, body, extra=""):
-        out[f"{name}_{t}_{n}"] = crate(lib, n, t, body, extra)
+        out[f"{name}_{t}_{n}"] = crate(lib, n, body, extra)
 
     # The low nibble tags the input position (elements with equal keys stay
     # distinguishable, and a permutation is a bit set): the result must be
@@ -261,7 +261,7 @@ def extra(lib, t):
     out = {}
 
     def add(name, body):
-        out[f"{name}_{t}"] = crate(lib, 9, t, body)
+        out[f"{name}_{t}"] = crate(lib, 9, body)
 
     def tagged(n):
         # The low nibble tags the input position, so elements with equal keys
@@ -310,7 +310,7 @@ def extra(lib, t):
 
 
 def main():
-    src = Path(sys.argv[1]).read_text()
+    src = Path(sys.argv[1]).read_text(encoding="utf-8")
     out = Path(sys.argv[2])
     lib = library(src)
     for t in TYPES:
@@ -318,12 +318,12 @@ def main():
             for name, text in crates(lib, n, t).items():
                 d = out / name
                 d.mkdir(parents=True, exist_ok=True)
-                (d / "main.rs").write_text(text)
+                (d / "main.rs").write_text(text, encoding="utf-8")
     for t in TYPES:
         for name, text in extra(lib, t).items():
             d = out / name
             d.mkdir(parents=True, exist_ok=True)
-            (d / "main.rs").write_text(text)
+            (d / "main.rs").write_text(text, encoding="utf-8")
     d = out / "has_efficient_in_place_swap"
     d.mkdir(parents=True, exist_ok=True)
     (d / "main.rs").write_text(USES + "\n" + lib + """
@@ -336,7 +336,7 @@ fn main() {
     assert!(!has_efficient_in_place_swap::<[u8; 9]>());
     assert!(!has_efficient_in_place_swap::<(u64, u64)>());
 }
-""")
+""", encoding="utf-8")
 
 
 if __name__ == "__main__":
