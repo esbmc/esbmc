@@ -42,8 +42,8 @@ and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
-merged, and the fix for an `_Atomic` increment through a pointer (#12412)
-in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
+merged, and so is the fix for an `_Atomic` increment through a pointer
+(#12412); the result of `pthread_detach` is in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
 A read through `memcpy`, `memmove`, `memcmp` or `memchr` is an event (§4,
 phase 4).
 Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
@@ -707,8 +707,8 @@ The C11 `<threads.h>` calls are accepted where their operational model
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
 `mtx_*` and `cnd_*` calls, and `call_once`, `mtx_recursive` included
 (`partial_order_c11_*`, `partial_order_reject_c11_*`). `thrd_detach` runs
-`pthread_detach`'s model, and its result is rejected as that call's is
-(`partial_order_c11_detach*`, `partial_order_reject_c11_detach_result`). `--deadlock-check`
+`pthread_detach`'s model, and its result follows that call's
+(`partial_order_c11_detach*`). `--deadlock-check`
 accepts them too, since symex turns the model's `pthread_mutex_lock` and
 `pthread_join` into events whatever the frontend renames them to, but
 rejects `mtx_timedlock`, whose model may wait forever where the call would
@@ -779,10 +779,17 @@ returns `EDEADLK` and an unlock by a thread that does not hold it returns
 (`partial_order_errorcheck_*`, `partial_order_deadlock_errorcheck*`).
 
 `pthread_detach` runs its operational model, so detaching a thread twice
-fails, whichever thread detaches first. Its result is rejected: the model
-returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
-that symex renames in its own thread order (`partial_order_detach*`,
-`partial_order_reject_detach_result`).
+fails, whichever thread detaches first. The model returns `ESRCH` for a
+thread that has ended, which it read from bookkeeping that symex renames in
+its own thread order, so its result was rejected. Each thread now writes a
+hidden ended flag at its spawn and at its end, as events, and symex sets the
+model's entry to that flag, read as an event, before the model runs; a
+thread that halts at a bound never ends (`partial_order_detach_result*`,
+`partial_order_c11_detach_result*`). The 7 `esbmc-unix2/01_pthread6{6..9}`
+and `01_pthread7{0,1,2}` tests that the scope check rejected for it enter
+scope (Z3 4.8.12, 60 s): 6 get the expected verdict, as the default does,
+and `01_pthread67`, whose loops are bounded by a shared global, does not
+end its unwinding.
 
 `pthread_key_create`, `pthread_getspecific` and `pthread_setspecific`, and
 C11's `tss_create`, `tss_get` and `tss_set`, run their operational model.
