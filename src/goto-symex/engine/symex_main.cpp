@@ -1111,11 +1111,23 @@ void goto_symext::run_intrinsic(
     return;
   }
 
+  if (symname == "c:@F@__ESBMC_loop_region_begin")
+  {
+    intrinsic_loop_region_begin(func_call);
+    return;
+  }
+
+  if (symname == "c:@F@__ESBMC_loop_region_end")
+    return;
+
   // Also __ESBMC_havoc_object_unchecked and __ESBMC_havoc_target, which only
   // the CBMC reader emits.
   if (has_prefix(symname, "c:@F@__ESBMC_havoc_"))
   {
+    // The pc has stepped past the call that carries the flag.
+    in_loop_havoc_call = std::prev(cur_state->source.pc)->loop_invariant_havoc;
     intrinsic_havoc(func_call, symname);
+    in_loop_havoc_call = false;
     return;
   }
 

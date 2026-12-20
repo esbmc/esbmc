@@ -587,6 +587,11 @@ const struct group_opt_templ all_cmd_options[] = {
     {"multi-fail-fast",
      boost::program_options::value<int>()->value_name("n"),
      "Stop after first n VCC violations in multi-property mode"},
+    {"loop-write-check",
+     NULL,
+     "Check that a write through a pointer in a loop checked against its\n"
+     "invariant lands in storage the loop-head havoc covered (needs\n"
+     "--loop-invariant-check)"},
     {"multi-stop-at-violation",
      NULL,
      "End a k-step strategy at the first k with a violated property, after\n"

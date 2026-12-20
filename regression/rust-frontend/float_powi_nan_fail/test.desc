@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: !x.powi\(3\).is_nan\(\)
+^VERIFICATION FAILED$
