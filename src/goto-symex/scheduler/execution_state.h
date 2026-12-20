@@ -1126,6 +1126,8 @@ protected:
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
+  /** --partial-order: the globals no code changes after initialisation. */
+  std::set<irep_idt> constant_globals;
   /** --partial-order: whether the program calls pthread_cancel. */
   bool cancels = false;
   /** --partial-order: how many locks have a choice to wait forever. */

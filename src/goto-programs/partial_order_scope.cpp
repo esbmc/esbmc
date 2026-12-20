@@ -5,6 +5,8 @@
 #include <util/message/message.h>
 
 #include <algorithm>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -937,6 +939,48 @@ std::set<irep_idt> partial_order_shared_locals(
   const namespacet &ns)
 {
   return thread_arg_flowt(goto_functions, ns).locals();
+}
+
+std::set<irep_idt> partial_order_constant_globals(
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
+{
+  std::set<irep_idt> read, changed;
+  std::function<void(const expr2tc &, bool)> walk =
+    [&](const expr2tc &e, bool address_taken) {
+      if (is_nil_expr(e))
+        return;
+      if (
+        is_symbol2t(e) && is_number_type(e->type) &&
+        is_partial_order_global(ns, to_symbol2t(e).thename))
+        (address_taken ? changed : read).insert(to_symbol2t(e).thename);
+      address_taken = address_taken || is_address_of2t(e);
+      e->foreach_operand([&](const expr2tc &op) { walk(op, address_taken); });
+    };
+  for (const auto &[name, fn] : goto_functions.function_map)
+    for (const auto &instruction : fn.body.instructions)
+    {
+      walk(instruction.guard, false);
+      walk(instruction.code, false);
+      expr2tc lhs;
+      if (instruction.is_assign())
+        lhs = to_code_assign2t(instruction.code).target;
+      else if (instruction.is_function_call())
+        lhs = to_code_function_call2t(instruction.code).ret;
+      // __ESBMC_main assigns the initialisers before it calls main.
+      if (
+        name != goto_functions.main_id() && !is_nil_expr(lhs) &&
+        is_symbol2t(strip_typecasts(lhs)))
+        changed.insert(to_symbol2t(strip_typecasts(lhs)).thename);
+    }
+  std::set<irep_idt> constants;
+  std::set_difference(
+    read.begin(),
+    read.end(),
+    changed.begin(),
+    changed.end(),
+    std::inserter(constants, constants.end()));
+  return constants;
 }
 
 bool partial_order_cancels(const goto_functionst &goto_functions)
