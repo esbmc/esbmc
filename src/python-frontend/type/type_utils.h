@@ -250,7 +250,7 @@ public:
   static bool is_optional_scalar(const typet &t)
   {
     return t == long_long_int_type() || t == long_long_uint_type() ||
-           t == double_type() || t == bool_type();
+           t == double_type() || t == bool_type() || is_complex_type(t);
   }
 
   // The Optional<T> struct type_handler::build_optional_type makes.
