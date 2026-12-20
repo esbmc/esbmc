@@ -2234,7 +2234,8 @@ exprt python_list::emit_ll_temp(
 // np.eye/np.full can bind list objects; only numeric storage is strided.
 static bool is_numeric_storage(const typet &elem_type)
 {
-  return is_number(elem_type) || elem_type.is_bool() ||
+  return is_number(elem_type) ||
+         is_bool_type(python_expr::scalar_probe_type(elem_type)) ||
          is_complex_type(elem_type);
 }
 
@@ -5259,7 +5260,9 @@ void python_list::raise_on_float_index(
   const nlohmann::json &node,
   const std::string &message)
 {
-  if (!index.type().is_floatbv() || !converter_.can_emit_operand_statement())
+  if (
+    !is_floatbv_type(python_expr::scalar_probe_type(index.type())) ||
+    !converter_.can_emit_operand_statement())
     return;
   const namespacet ns(converter_.symbol_table());
   const typet &type = ns.follow(array.type());

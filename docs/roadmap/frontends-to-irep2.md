@@ -7163,3 +7163,20 @@ and the pointer-valued names of `unpack_temp_`/`compvar` temporaries (68 of them
 finished in the time cap pass except `heapq_import`, `heapq_kheapsort_reduced` and `sorted4_fail`, which need Bitwuzla
 (not built here). Unit tests 1071/1071. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23
 (local is 18; the changed lines are clean under it).
+
+## 228. The float-index guard and two storage tests read the IREP2 type (2026-12-20)
+
+`python_list::raise_on_float_index` (the `TypeError` for a float list index or slice bound, #12349), the `elem_type.is_bool()`
+arm of `is_numeric_storage` (`list_access.cpp`) and `declares_body_return_type` (`python_lambda.cpp`) tested the legacy type for
+float, bool, signed and unsigned integers. They now probe `python_expr::scalar_probe_type` and test `is_floatbv_type`,
+`is_bool_type`, `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 227 do. Same type ids, except that `migrate_type`
+maps a `c_enum` to `signedbv`; the Python frontend builds none. The pointer, struct and string tests stay on the legacy type.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 815 `regression/python` directories whose `main.py` contains `lambda`,
+`eye` or `full`, or whose name contains `float`, `index` or `slice` is identical to master's, apart from timings, `__file__`,
+`unpack`, `compvar` and temporary paths. Making the float-index test never match flips `irep2_list_float_index_fail` and
+`irep2_list_float_slice_fail` to `VERIFICATION SUCCESSFUL`; `irep2_list_int_index` is the control. Making the
+`declares_body_return_type` scalar tests never match fails `github_7745_int_return`; its bool arm and the `is_numeric_storage`
+bool arm are pinned by the GOTO diff only. Unit tests 1071/1071; `check_python_tests.sh` passes. `list-slice-step-reverse`
+needs Bitwuzla (not built here) and `dynamic_type_scalar_tag_list_slice_fail` does not finish in 250 s on master either. Not run:
+Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).
