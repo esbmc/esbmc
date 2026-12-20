@@ -91,7 +91,7 @@ limitations.
 | `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
 | `Box<dyn Trait>` on crate-local traits whose concrete types have no drop glue: `Box<T>` to `Box<dyn Trait>` coercion (also in generic code), dynamic calls through the box (`&`/`&mut` receivers, supertrait and default methods, generic impls), `&*b`, boxes as parameters, results, in `match` arms and loops, drop, also by the drop glue of an `Option` or struct holding the box (`box_dyn_nested_*`) | the raw `*const dyn Trait` a box holds is the existing dyn `struct_type2t` `{void *data; u64 vtable}`; the coercion projects both boxes to that pointer and assigns `constant_struct2t`(`typecast2t` of the `*const T`, the tag), as `&dyn` coercions do; calls reuse the dyn dispatcher; a drop is `code_free2t` of `data` | supported | `box_dyn_*`, `unsupported_box_dyn`, `unsupported_box_dyn_generic` | the drop runs no drop glue, so a concrete type with drop glue is rejected at the coercion (`unsupported Rust Box<dyn> of a type with drop glue`); the check runs on the monomorphised body, so generic coercions are covered; a dispatch that ignored the tag fails `box_dyn_dispatch_fail`, a missing free fails `box_dyn_leak_pass` under `--memory-leak-check` |
 | `Box<dyn Trait>` of a type with drop glue, `Box<dyn>` of core/std traits other than `Fn`/`FnMut`, `Box<[T]>` from anything but an array coercion (`into_boxed_slice`, `Box::from`) | none | rejected | `unsupported_box_dyn`, `unsupported_box_dyn_generic`, `unsupported_box_slice` | `Box<dyn> of a type with drop glue` / `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
-| `Vec` of elements with drop glue, `vec![x; n]` of elements with drop glue or whose `Clone` is not core's `Copy` shim, `Vec::iter`/`extend`/`sort` and other methods, `String`, `Rc`, drops whose glue reaches std or alloc code, drops of `dyn` values | none | rejected | | `unsupported Rust local type` before any drop; a drop of a `dyn` value is rejected as `unsupported Rust drop`, which no program reaches while `Box<dyn>` is rejected |
+| `Vec` of elements with drop glue, `vec![x; n]` of elements with drop glue or whose `Clone` is not core's `Copy` shim, `Vec::iter`/`extend`/`sort` and other methods, `String`, drops whose glue reaches std or alloc code, drops of `dyn` values | none | rejected | | `unsupported Rust local type` before any drop; a drop of a `dyn` value is rejected as `unsupported Rust drop`, which no program reaches while `Box<dyn>` is rejected |
 | drops of values with drop glue: `Option<Box<T>>`, `Box<Box<T>>`, tuples, structs, enums and arrays holding boxes, user `Drop` impls (also through generic code and `mem::drop`), drops on reassignment and of partly moved values | a `Drop` terminator on a type with drop glue is a `code_function_call2t` of rustc's `drop_in_place::<T>` shim (`InstanceKind::DropGlue`, lowered from `instance_mir` like any instance) on a fresh `*mut T` built with `address_of2t`; inside it, `<Box<T> as Drop>::drop` is `code_free2t` of the box's pointer after the shim has dropped the contents, and an array's glue unsizes `*mut [T; N]` to `*mut [T]` (the existing `{data, len}` struct) and loops over it | supported | `drop_glue_leak_*`, `drop_impl_*`, `drop_order_fail` | the shims come from rustc's drop elaboration, so drop order (locals in reverse, fields in declaration order), drop flags and enum variants follow rustc (`drop_order_fail`); every box is freed exactly once (`drop_glue_leak_pass` under `--memory-leak-check`, `drop_glue_leak_fail`); a destructor's assertions are checked (`drop_impl_fail`); a shim is core code, lowered once per crate drop site and reporting that line, while a crate `Drop::drop` reports its own lines |
 | single-threaded atomics: `AtomicBool`, `AtomicU8`-`AtomicU64`, `AtomicI8`-`AtomicI64`, `AtomicUsize`, `AtomicIsize` locals and references to them: `new`, `into_inner`, `get_mut`, `load`, `store`, `swap`, `fetch_add`/`sub`/`and`/`or`/`xor`/`nand`/`max`/`min`, `compare_exchange`, `compare_exchange_weak`, `fence`; `AtomicPtr` `load`/`store`/`swap` | core's MIR down to its `atomic_*` intrinsics, each a `dereference2t` read into the result then a store: `add2t`/`sub2t` (wrapping), `bitand2t`/`bitor2t`/`bitxor2t`, `bitnot2t` of the and, an `if2t` of `>`/`<` for max/min and of `old == expected` for compare-exchange, whose weak form also ands a nondet `bool`; `Atomic::new` writes the innermost field of `UnsafeCell<AlignN<T>>` | supported | `atomic_*` | with threads rejected every ordering behaves as `SeqCst` and fences do nothing; invalid orderings panic as core does (`atomic_load_order_fail`); a weak compare-exchange may fail spuriously, as Rust allows (`atomic_cas_weak_fail`) |
 | `AtomicPtr` compare-exchange and arithmetic, thread-locals, `extern` statics, threads, `Arc`, `Mutex` | none | rejected | `unsupported_atomic_ptr_cas` | `unsupported Rust atomic operation`: comparing pointers needs their addresses; thread-local and `extern` statics are `unsupported Rust constant`; std calls are rejected elsewhere |
@@ -165,6 +165,7 @@ limitations.
 | `str::from_utf8` and other `const fn` of core that export only their const-evaluation MIR | core's `mir_for_ctfe` body in place of the optimized MIR; `FakeRead`, `PlaceMention` and `ConstEvalCounter` statements are no-ops | supported (this PR) | `str_from_utf8_*`, `unsupported_str_from_utf8_mut` | const-evaluation MIR is the unoptimized body of the same function; bounds, overflow and unreachable claims lower as for optimized MIR; a construct the lowering does not handle inside such a body is rejected; `run_utf8_validation` over two or more ASCII bytes does not terminate without `--incremental-bmc` (unbounded unwinding), so the fixtures pin that flag |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 | `mem::zeroed::<T>()` called from the crate's `unsafe` code, for a `T` whose all-zero bit pattern is valid (integers, `bool`, `char`, floats, thin raw pointers and raw slice pointers, and arrays, tuples and structs of them) | call-site lowering: the new `rust_opt::zero` terminator assigns `gen_zero(dst->type, true)` (`constant_int2t`, `constant_floatbv2t`, `NULL` pointer, `constant_struct2t`, `constant_array_of2t`); the driver admits only types for which `zero_valid` holds, including a layout check that rejects a struct with a restricted scalar range (`NonZero`, `NonNull`) | supported (this PR) | `unsafe_zeroed_*`, `unsupported_zeroed_*` | core's `assert_zero_valid` is replaced by the driver's check: a `T` that may not be all-zero (references, `Box`, `NonZero`, `NonNull`, `fn` pointers, `dyn` pointers, enums, unions) stays rejected as `unsupported Rust unsafe call`. Padding bytes of a struct are zero too |
+| `Rc<T>` and `rc::Weak<T>` of a sized `T` (including `T` with drop glue: `Box`, `Rc`, user `Drop`): `Rc::new`, `clone`, `strong_count`, `weak_count`, `ptr_eq` of one allocation, `Deref`, `downgrade`, `upgrade`, `get_mut`, `try_unwrap`, drop and the free on the last strong and weak drop; `Rc<Cell<_>>`, `Rc<RefCell<_>>` | alloc's `std::rc` bodies (and trait impls for its types) lowered from MIR like core's, over `NonNull`, `Cell` and the existing `Box` allocation model; core's `drop_in_place` of a sized pointee with drop glue is a call of rustc's drop-glue shim on the pointer; `intrinsics::abort` (a count overflow in `inc_strong`) is `Op::Panic` `abort` | supported (this PR) | `rc_*`, `unsupported_rc_dyn`, `unsupported_rc_make_mut` | the counts are real fields, so a dropped clone, a forgotten `Rc` (leak check) and a missing last free are all visible; `Rc<dyn Trait>` and `Rc::make_mut` are rejected; `Rc::ptr_eq` of two different allocations fails the existing different-object pointer comparison assertion |
 
 ## Kani suite
 
@@ -3661,3 +3662,72 @@ static path already existed). A call of an `extern` function made rustc abort
   modelled as a nondet result. Coverage of the added C++ lines is not
   applicable (no C++ changed).
 
+## `Rc<T>` increment
+
+alloc's `std::rc` module is lowered from its MIR, as `Vec` is: `lowerable`
+admits any alloc item whose path is in `std::rc` and the methods of trait
+impls for `Rc`, `Weak` and `RcInner` (`rc_item`). `Rc::new` is `Box::new` plus
+`Cell` counts, so no allocation code is new. Two driver additions let the
+bodies convert: `intrinsics::abort` (reached by `inc_strong` when the strong
+count wrapped to zero) is `Op::Panic` with message `abort`, so a path that
+aborts fails the property; and core's `drop_in_place` of a sized pointee with
+drop glue (`Rc::drop_slow` dropping its value) calls rustc's drop-glue shim on
+the pointer, which the `Drop` terminator already did. No C++ and no irep2
+change.
+
+- Fixtures (new, 18): `rc_clone_drop_pass`, `rc_count_fail`, `rc_drop_count_fail`
+  (passes if the drop were ignored), `rc_value_fail`, `rc_cell_shared_{pass,fail}`,
+  `rc_refcell_pass`, `rc_leak_fail` (`mem::forget`, `--memory-leak-check`),
+  `rc_try_unwrap_{pass,fail}`, `rc_weak_{pass,fail}`, `rc_drop_glue_pass`,
+  `rc_user_drop_{pass,fail}`, `rc_nested_pass`, `unsupported_rc_dyn`,
+  `unsupported_rc_make_mut`.
+- Rust fixtures: 935/935 under Bitwuzla and 935/935 under Z3 (917 before).
+- Native oracle: 16/16 new fixtures agree (every 8-bit input where there is a
+  nondet value; each `_fail` panics at ESBMC's line with its message; the leak
+  fixture is a LeakSanitizer report). Kani 0.68.0: 15/15 agree (`rc_leak_fail` is
+  not given to Kani). An earlier `rc_try_unwrap_fail` unwrapped an `Err`:
+  Kani fails there too but reports a placeholder message for the runtime-formatted
+  `Debug`, so the fixture asserts `is_ok()` instead.
+- GOTO (`rc_drop_count_fail`, `--goto-functions-only`): `Rc::drop` is
+  `val = strong - 1; strong = val; IF strong == 0 THEN drop_slow`; `inc_strong`
+  keeps core's `ASSERT cond // assumption of intrinsics::assume violated` for
+  `strong != 0` and ends in `IF val == 0 THEN ASSERT 0 // abort`; the free is
+  `OTHER FREE(ptr.pointer)` in `Global::deallocate`.
+- Mutation: dropping `rc_item` from `lowerable` rejects 11 of the 12
+  first-round `rc_` fixtures (the 12th, `rc_leak_fail`, needs only `Rc::new`).
+  Before the glue call was added, `rc_drop_glue_pass`, `rc_user_drop_*` and
+  `rc_nested_pass` stopped at `unsupported Rust call ... drop_in_place`
+  (`unsupported_rc_drop_glue` in the first round of this PR). The `abort`
+  mapping is not pinned by a fixture: a count of zero is unreachable from safe
+  code, so only the GOTO excerpt above covers it.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-20, 799
+  harnesses, 317 dropped, conversion only: `--goto-functions-only`, Z3, 30 s),
+  master `b838b789d` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 290 (36.3%) | 291 (36.4%) |
+| rejected by the frontend | 81 (10.1%) | 80 (10.0%) |
+| rejected by rustc | 428 (53.6%) | 428 (53.6%) |
+
+  New: `Drop/drop_after_mutating_refcell` (`Rc<RefCell<T>>` with a `Drop` impl
+  writing a `static mut`): verifies SUCCESSFUL, Kani 0.68.0 verifies it too.
+  The other Kani `Rc` users are `Rc<dyn Trait>`, `Rc<[T]>` coercions and
+  `Arbitrary` (`rc_arc.rs`), which stay rejected.
+- Frontend rejections on master by first diagnostic (81, printed by a scratch
+  driver): calls 23 (11 are float `exp`/`log`/`powf`, rejected on purpose; the
+  rest `fmt::format` 2, `Path::new`, `PathBuf::new`, `Rc::new` (this PR),
+  `slice::join`, `sort_by_key`, `str::parse` of a float, `Clone::clone`,
+  `drop_in_place`), `extern` function calls 8, local types 28 (a union with
+  padding 5, raw pointers to a custom DST 5, `dyn`, `Rc`, `Arc` and `Box<dyn>`
+  of std traits about 13, a coroutine), constants 5, transmutes in the crate 4,
+  expressions 4, invalid MIR 3, unsize coercions 2, `fn` pointer comparison 2,
+  unsafe call 1, `Box<dyn>` with drop glue 1.
+- Limitations: `Rc<dyn Trait>` (local type) and `Rc::make_mut` are rejected
+  (fixtures); `Rc<[T]>`, `Rc<str>`, `Rc::from`, `Rc::new_cyclic`,
+  `Rc::into_raw`/`from_raw` and `Arc` have no fixture and were not tried.
+  `Rc::ptr_eq` of two different allocations fails the existing
+  different-object pointer comparison assertion (a false failure, not an
+  unsound pass). The abort mapping has no fixture. Coverage of added C++
+  lines: not applicable (no C++ changed).
+- Next run: `Arc` (same bodies over atomics), then `Rc<dyn Trait>`.

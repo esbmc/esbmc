@@ -840,6 +840,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .and_then(|m| tcx.trait_of_assoc(m))
                         .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t))
                         || vec_method(tcx, def)
+                        || rc_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -1044,6 +1045,19 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             tcx.def_kind(tcx.parent(def)),
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
+}
+// An item of `alloc::rc`, or a method of a trait impl for one of its types:
+// `Rc` and `Weak` methods and the `RcInnerPtr` methods that touch the counts.
+fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let in_rc = |def: DefId| tcx.def_path_str(def).starts_with("std::rc::");
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && (in_rc(def)
+            || tcx.impl_of_assoc(def).is_some_and(|i| {
+                matches!(
+                    tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                    ty::Adt(adt, _) if in_rc(adt.did())
+                )
+            }))
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
 // and pointer casts, except the growth and the free that the driver replaces.
@@ -4879,6 +4893,34 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // core's `drop_in_place` of a sized pointee with drop glue
+                    // (`Rc::drop_slow` dropping its value) runs the glue on the
+                    // pointer.
+                    ("core", _, [pointer], Some(target))
+                        if tcx.item_name(id).as_str() == "drop_in_place"
+                            && thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                                .is_some_and(|pointee| {
+                                    matches!(
+                                        ty::Instance::resolve_drop_in_place(tcx, pointee).def,
+                                        ty::InstanceKind::DropGlue(_, Some(_))
+                                    )
+                                }) =>
+                    {
+                        let span = term.source_info.span;
+                        let pointee = thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                            .ok_or_else(|| "drop_in_place of a non-pointer".to_string())?;
+                        let unit = ctx
+                            .temp(tcx.types.unit, 0)
+                            .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                        call_args.push(ctx.raw_pointer(&pointer.node)?);
+                        t.op = Op::Call;
+                        t.dst = ctx.slot(unit, vec![]);
+                        t.callee = ctx.function_index(
+                            ty::Instance::resolve_drop_in_place(tcx, pointee),
+                            span,
+                        )?;
+                        t.target = target.as_usize();
+                    }
                     // `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` in the crate's
                     // `unsafe` code (core inlines `ptr::swap` into the last): the
                     // pointees are exchanged through a scratch local, as core's body
@@ -5244,6 +5286,12 @@ fn lower<'tcx>(
                         t.op = Op::Free;
                         t.arg = ctx.slot(local, projection);
                         t.target = target.as_usize();
+                    }
+                    // A process abort ends the run abnormally, so a path that
+                    // reaches one is reported as a failure.
+                    ("core", "std::intrinsics::abort", [], None) => {
+                        t.op = Op::Panic;
+                        message = "abort".into();
                     }
                     // The allocation models below never fail, so the only
                     // error left to report is a capacity overflow.
