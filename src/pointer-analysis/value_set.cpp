@@ -1342,6 +1342,21 @@ void value_sett::get_byte_stitching_value_set(
     const byte_extract2t &ref = to_byte_extract2t(expr);
     // XXX XXX XXX this knackers offsets
     get_value_set_rec_cached(ref.source_value, dest, suffix, original_type);
+
+    /* A byte of a pointer held in an aggregate, as Kani reads a &str
+     * constant out of its static allocation byte by byte (#12633), is keyed
+     * under the path of the pointer member it lies in. */
+    if (!is_constant_int2t(ref.source_offset))
+      return;
+    const BigInt byte = to_constant_int2t(ref.source_offset).value;
+    const BigInt pointer_bytes = config.ansi_c.pointer_width() / 8;
+    const type2tc any_pointer = pointer_type2tc(get_empty_type());
+    for (BigInt start = byte - pointer_bytes + 1; start <= byte; ++start)
+      if (!start.is_negative())
+        for (const std::string &path : member_paths_at_offset(
+               ref.source_value->type, start, any_pointer, ns, true))
+          get_value_set_rec_cached(
+            ref.source_value, dest, path + suffix, original_type);
     return;
   }
 
