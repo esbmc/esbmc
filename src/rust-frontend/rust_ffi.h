@@ -37,7 +37,11 @@ enum class rust_typet : uint32_t
   u128 = 22,
   i128 = 23,
   // A union with fields: its members overlap from offset 0.
-  union_ = 24
+  union_ = 24,
+  // A struct whose last field is a slice (`PolymorphicIter<[MaybeUninit<T>]>`).
+  // It and a reference to it are a struct of one pointer per sized field and
+  // the tail slice.
+  tail_struct = 25
 };
 
 enum class rust_opt : uint32_t
@@ -207,7 +211,10 @@ enum class rust_opt : uint32_t
   distinct_indices = 99,
   // lhs, an array of T (variant 0) or of MaybeUninit<T> (1), as the array of
   // the other: each element is wrapped in, or read out of, its `value`.
-  maybe_uninit_array = 100
+  maybe_uninit_array = 100,
+  // lhs, a reference to a struct ending in an array, as a reference to the
+  // struct ending in the slice of that array (tail_struct).
+  unsize_tail_struct = 101
 };
 
 template <typename T>

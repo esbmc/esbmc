@@ -69,6 +69,7 @@ enum Type {
     U128 = 22,
     I128 = 23,
     Union = 24,
+    TailStruct = 25,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -174,6 +175,7 @@ enum Op {
     Zero = 98,
     DistinctIndices = 99,
     MaybeUninitArray = 100,
+    UnsizeTailStruct = 101,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -624,9 +626,9 @@ impl<'tcx> Types<'tcx> {
             }
             // A field naming an associated type (`Atomic<T>`'s
             // `UnsafeCell<T::Storage>`) is normalized to its instance's type.
-            ty::Adt(def, args) if def.is_struct() => (
-                Type::Struct,
-                def.non_enum_variant()
+            ty::Adt(def, args) if def.is_struct() => {
+                let fields: Vec<(String, Ty<'tcx>)> = def
+                    .non_enum_variant()
                     .fields
                     .iter()
                     .map(|f| {
@@ -637,8 +639,10 @@ impl<'tcx> Types<'tcx> {
                         );
                         Some((f.name.to_string(), field.ok()?))
                     })
-                    .collect::<Option<_>>()?,
-            ),
+                    .collect::<Option<_>>()?;
+                let tail = fields.last().is_some_and(|(_, f)| f.is_slice());
+                (if tail { Type::TailStruct } else { Type::Struct }, fields)
+            }
             _ => return None,
         };
         let mut info = TypeInfo {
@@ -926,6 +930,33 @@ fn slice_newtype<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         )
         .ok()?;
     (field.is_slice() || field.is_str()).then_some(field)
+}
+// The type of the last field of the struct `t`.
+fn last_field<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    if !def.is_struct() {
+        return None;
+    }
+    tcx.try_normalize_erasing_regions(
+        ty::TypingEnv::fully_monomorphized(),
+        ty::Unnormalized::new(def.non_enum_variant().fields.iter().last()?.ty(tcx, args)),
+    )
+    .ok()
+}
+// Whether `from` and `to` are one struct whose last field is an array in `from`
+// and the slice of its element type in `to` (`PolymorphicIter<[T; N]>` and
+// `PolymorphicIter<[T]>`).
+fn tail_unsize<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    match (from.kind(), to.kind()) {
+        (ty::Adt(f, _), ty::Adt(t, _)) if f == t => {}
+        _ => return false,
+    }
+    matches!(
+        (last_field(tcx, from).map(|t| t.kind()), last_field(tcx, to).map(|t| t.kind())),
+        (Some(ty::Array(a, _)), Some(ty::Slice(b))) if a == b
+    )
 }
 // `mem::zeroed::<T>()`.
 fn mem_zeroed(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -2885,6 +2916,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ) =>
             {
                 s.op = Op::Unsize;
+                s.lhs = self.operand(o)?;
+            }
+            // `&mut PolymorphicIter<[T; N]>` to `&mut PolymorphicIter<[T]>`
+            // (`array::IntoIter::unsize_mut`) points each sized field and the
+            // tail array at the original object.
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                o,
+                to,
+            ) if matches!(
+                (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                (ty::Ref(_, from, _), ty::Ref(_, to, _)) if tail_unsize(self.tcx, *from, *to)
+            ) =>
+            {
+                s.op = Op::UnsizeTailStruct;
                 s.lhs = self.operand(o)?;
             }
             // `Box<[T; N]>` to `Box<[T]>` (`vec![..]`) converts the box's
