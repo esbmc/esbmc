@@ -2382,3 +2382,15 @@ and `unsupported_vec_into_iter_zst` fail. Native oracle agrees on
 fixture is undefined behaviour that does not panic natively, and Kani reports
 SUCCESSFUL for it (it does not flag the read), so neither confirms it; Miri
 does. Unit tests were not built (no C++ changed); coverage unmeasured.
+
+### Challenge 20 (char `str::pattern`): harnesses measured
+
+Status: in progress (this PR, `vrs/ch20-char-searcher-harnesses`). Chosen by
+evidence: Ch20 and Ch21 are the only unmeasured challenges that are `core`-only
+with no `alloc`; Ch21 needs substring searchers (`TwoWaySearcher`, `memchr`
+word reads) and Ch20 needs the char searchers (`CharSearcher`,
+`MultiCharEqSearcher` and its array, slice and predicate wrappers), whose
+bodies are byte scans and `char_indices`. The harness list comes from
+verify-rust-std PRs #537, #620, #722 and #740 (fetched as `pull/N/head` on
+verify-rust-std `d515b96d0bfd`). Ch22's open PR (esbmc#12632) measures `str`
+iterators; this one does not touch them. The measurement follows.
