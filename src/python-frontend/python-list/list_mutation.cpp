@@ -133,8 +133,11 @@ list_elem_info python_list::get_list_element_info(
   // A function is stored by its address; storing the code symbol itself
   // aborts with "got invalid code for function" (#6640, #8371). A call comes
   // back as a call statement, which the temp cannot hold (#4699, #8891).
-  const exprt elem =
+  exprt elem =
     decay_function_to_pointer(to_value_expr(raw_elem, converter_.name_space()));
+  // Indexing a str gives a char here, but in Python it is a one-character str.
+  if (elem.type() == char_type())
+    elem = converter_.get_string_handler().char_to_string(elem);
   const type_handler type_handler_ = converter_.get_type_handler();
   reject_tagged_element(type_handler_, elem);
   locationt location = converter_.get_location_from_decl(op);
@@ -174,7 +177,6 @@ list_elem_info python_list::get_list_element_info(
   // Calculate element size in bytes
   exprt elem_size;
 
-  typet list_type = converter_.get_type_handler().get_list_type();
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
   if (const type2tc sym_type = migrate_symbol_type(elem_symbol);
@@ -182,13 +184,6 @@ list_elem_info python_list::get_list_element_info(
       to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
   {
     elem_size = from_integer(BigInt(0), size_type());
-  }
-  // For list pointers (PyListObj*), use pointer size
-  else if (migrate_symbol_type(elem_symbol) == migrate_type(list_type))
-  {
-    // This is a pointer to PyListObj: use pointer size
-    const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
-    elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
   }
   // Handle struct types (such as dictionaries and user-defined classes).
   // The element type may be a symbol_typet reference (e.g. "tag-A") rather
@@ -221,7 +216,8 @@ list_elem_info python_list::get_list_element_info(
 
     elem_size = from_integer(total_size, size_type());
   }
-  // For non-char, non-bool pointer types (e.g., Optional[T] stored as T*):
+  // For non-char, non-bool pointer types (e.g., a list held as PyListObj*, or
+  // Optional[T] stored as T*):
   // pointer_typet has no width() attribute, so we must use pointer_width here
   // rather than falling to the generic else branch which calls width().
   else if (

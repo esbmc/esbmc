@@ -2324,6 +2324,11 @@ private:
     const std::string &op,
     exprt &rhs,
     const nlohmann::json &element);
+  void guard_untyped_str_concat(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
   exprt handle_membership_operator(
     exprt &lhs,
     exprt &rhs,
@@ -2961,6 +2966,8 @@ private:
     codet &target_block);
   void
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
+  void
+  reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   bool needs_fresh_numpy_array_slot(
     const exprt &lhs,
     const exprt &rhs,
