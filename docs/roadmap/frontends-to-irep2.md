@@ -7127,3 +7127,22 @@ category test never match fails `class_copy_str_mixed_fail`, `cross_type_eq_byte
 `cross_type_eq_float_bytes` and `github_10289_char_operand_typeerror`. 473 regression tests matching those name patterns pass
 Unit tests 1071/1071. (The `dynamic_type*`, `dict_splat*` and `list_eq` ones are excluded: they do not finish in 60 s on master either). Not run:
 Bitwuzla, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 225. The read-ahead and closure-cell type tests read the IREP2 type (2026-12-20)
+
+`is_read_ahead_type` (`converter_binop.cpp`), which decides whether `snapshot_left_operand` copies the left operand before a
+right operand that may rebind it, and `is_cell_type` (`converter_funcdef.cpp`), which decides whether a closure's free
+variable becomes a cell, tested the legacy type for bool, signed and unsigned integers, floats and (in `is_cell_type`) fixed-point
+types. Both now probe `python_expr::scalar_probe_type` and test `is_bool_type`, `is_signedbv_type`, `is_unsignedbv_type`,
+`is_floatbv_type` and `is_fixedbv_type`, as entries 193 to 224 do. Same type ids, except that `migrate_type` maps a `c_enum` to
+`signedbv`; the Python frontend builds none. The pointer, `void`, code and string tests stay on the legacy type.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 367 `regression/python` directories whose `main.py` contains
+`nonlocal`, `lambda` or a binary operator whose right operand is a call is identical to master's, apart from timings, `__file__`,
+`unpack`, `compvar` and temporary paths. Making the `is_read_ahead_type` scalar tests never match fails
+`chained_compare_rebind_order_{fail,success}`, `github_10559_lambda_param_shadows` and `github_10559_returned_lambda_copies`.
+Making the `is_cell_type` scalar tests never match fails `github_12207`, `github_12207_own_value_fail` and
+`github_8410_lambda_capture`. Unit tests 1071/1071. `complex_pow_float_exponent` (THOROUGH, `--fp2bv`) is killed for memory
+in this container with and without the change. Only part of the 367 tests ran against the unmutated binary inside the time cap,
+and none failed apart from that one. Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate,
+clang-format 23 (local is 18; the changed lines are clean under it).

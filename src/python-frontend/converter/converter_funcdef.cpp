@@ -257,8 +257,10 @@ bool only_called_in_frame(
 /// such as a decorator's (#8419); it carries no such metadata.
 bool is_cell_type(const typet &type)
 {
-  return type.is_bool() || type.is_signedbv() || type.is_unsignedbv() ||
-         type.is_floatbv() || type.is_fixedbv() ||
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_bool_type(probe) || is_signedbv_type(probe) ||
+         is_unsignedbv_type(probe) || is_floatbv_type(probe) ||
+         is_fixedbv_type(probe) ||
          (type.is_pointer() &&
           (type.subtype().is_code() || type.subtype().is_empty())) ||
          type_utils::is_string_type(type);
