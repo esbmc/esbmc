@@ -185,6 +185,10 @@ public:
   void for_each_path_condition(
     const std::function<void(const expr2tc &)> &visit) const;
 
+  /** Remember that \p condition holds from here on, wherever the current
+   *  path guard is a prefix of the path guard then. */
+  void record_assumed_condition(const expr2tc &condition);
+
   /** The branch conditions of the path guard as simplifier assumptions. */
   simplify_assumptions::sourcet path_conditions() const
   {

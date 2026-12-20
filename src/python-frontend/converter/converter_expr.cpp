@@ -605,13 +605,23 @@ exprt python_converter::get_named_expr(const nlohmann::json &element)
 
   return get_expr(target);
 }
-/// Node kinds whose value an attribute access may be applied to directly, as
-/// opposed to a plain name. Each converts to an object that
+/// Whether an attribute access reads off the value \p node produces: an
+/// expression, or a name read through that is bound to an Optional struct, as
+/// `v = d.get(k)` binds. Each converts to an object that
 /// resolve_member_on_base can look a member up on.
-static bool is_attribute_base_expression(const nlohmann::json &node_type)
+bool python_converter::is_attribute_base_expression(const nlohmann::json &node)
 {
-  return node_type == "Subscript" || node_type == "Call" ||
-         node_type == "BinOp" || node_type == "UnaryOp";
+  const std::string type = node.value("_type", "");
+  if (
+    type == "Subscript" || type == "Call" || type == "BinOp" ||
+    type == "UnaryOp")
+    return true;
+  if (type != "Name" || is_converting_lhs)
+    return false;
+  symbol_id sid = create_symbol_id();
+  sid.set_object(node["id"].get<std::string>());
+  const symbolt *symbol = find_symbol(sid.to_string());
+  return symbol && type_utils::is_optional_struct(symbol->get_type());
 }
 
 /// The symbol `__ESBMC_return_value` names inside an `__ESBMC_ensures` clause,
@@ -3266,6 +3276,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             tag.rfind("tag-Optional_", 0) == 0 &&
             opt_st.has_component("value") && !opt_st.has_component(attr_name))
           {
+            guard_attribute_on_none(base_expr, attr_name, base_node);
             const typet &inner_raw = opt_st.get_component("value").type();
             // V.3: build the (optional) dereference of the base directly in
             // IREP2 instead of staging a legacy "dereference" node and
@@ -3453,11 +3464,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         throw std::runtime_error(
           fmt::format("Cannot resolve nested attribute: {}", attr_name));
       }
-      else if (element["value"]["_type"] == "Name")
-      {
-        var_name = element["value"]["id"].get<std::string>();
-      }
-      else if (is_attribute_base_expression(element["value"]["_type"]))
+      else if (is_attribute_base_expression(element["value"]))
       {
         // Attribute access on the value an expression produces rather than on
         // a name: `d[key].attr`, `C().attr`, `(a + b).attr`, `(-a).attr`. A
@@ -3482,6 +3489,10 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             "Cannot resolve attribute '{}' on {} result",
             attr_name,
             element["value"]["_type"].get<std::string>()));
+      }
+      else if (element["value"]["_type"] == "Name")
+      {
+        var_name = element["value"]["id"].get<std::string>();
       }
       else
       {

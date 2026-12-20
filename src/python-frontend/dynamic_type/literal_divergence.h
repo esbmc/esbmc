@@ -1077,7 +1077,13 @@ inline void collect_number_leaves(
       std::vector<nlohmann::json> returns;
       json_utils::collect_return_values((*def)["body"], returns);
       for (const nlohmann::json &ret : returns)
-        collect_number_leaves(ret, module_body, expanding, leaves);
+      {
+        const auto param = parameter_kind(*def, ret);
+        if (param && (*param == "num" || *param == "float"))
+          leaves.push_back({*param == "num" ? "int" : *param, ret, true});
+        else
+          collect_number_leaves(ret, module_body, expanding, leaves);
+      }
       expanding.pop_back();
       return;
     }

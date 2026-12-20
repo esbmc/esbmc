@@ -266,14 +266,18 @@ static nlohmann::json stored_value_annotation(
   }
   if (type != "Call" || rhs["func"].value("_type", "") != "Name")
     return nlohmann::json();
-  const nlohmann::json def =
-    json_utils::try_find_function(ast["body"], rhs["func"].value("id", ""));
-  return def.is_object() ? def.value("returns", nlohmann::json())
-                         : nlohmann::json();
+  const std::string callee = rhs["func"].value("id", "");
+  const nlohmann::json def = json_utils::try_find_function(ast["body"], callee);
+  if (def.is_object())
+    return def.value("returns", nlohmann::json());
+  // The builtin complex(...) is typed complex, as its name annotates.
+  return callee == "complex" && !json_utils::is_class(callee, ast)
+           ? rhs["func"]
+           : nlohmann::json();
 }
 
-/// The scalar type the annotation `node` names: `int`, `float`, `bool` or
-/// `str`, else empty.
+/// The scalar type the annotation `node` names: `int`, `float`, `bool`,
+/// `str` or `complex`, else empty.
 static typet
 scalar_annotation_type(const nlohmann::json &node, type_handler &handler)
 {
@@ -282,7 +286,7 @@ scalar_annotation_type(const nlohmann::json &node, type_handler &handler)
                            : "";
   if (id == "bool")
     return bool_type();
-  if (id == "int" || id == "float")
+  if (id == "int" || id == "float" || id == "complex")
     return handler.get_typet(id, 0);
   if (id == "str")
     return gen_pointer_type(char_type());
@@ -297,7 +301,8 @@ static std::string annotated_kind(const nlohmann::json &node)
     {"bool", "boolean"},
     {"int", "number"},
     {"float", "number"},
-    {"str", "string"}};
+    {"str", "string"},
+    {"complex", "complex"}};
   const auto it = kinds.find(
     node.is_object() && node.value("_type", "") == "Name" ? node.value("id", "")
                                                           : "");

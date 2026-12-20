@@ -42,7 +42,8 @@ and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
-merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
+merged, and the fix for an `_Atomic` increment through a pointer (#12412)
+in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
 A read through `memcpy`, `memmove`, `memcmp` or `memchr` is an event (§4,
 phase 4).
 Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
@@ -874,6 +875,17 @@ that the scope check rejected for a barrier call (33 runs, Z3 4.8.12,
 every verdict right (median 1.6 s, against 0.7 s for the default on the 29
 both decide); one stops at a global pointer and one times out. The default
 times out on 3, and `--partial-order` decides 2 of them, in 2.0 and 12.7 s.
+
+Fixed: an increment, decrement or compound assignment of an `_Atomic`
+element, field or pointee, as `A[i]++` with `_Atomic int *A`, was a
+separate read and write, so `--partial-order` could lose one thread's
+update; the frontend wrapped the read-modify-write in an atomic section only
+for an `_Atomic` variable (C11 6.5.2.4p2, 6.5.16.2p3). It now wraps every
+`_Atomic` lvalue, read from the symbol table as the race check reads it
+(`partial_order_atomic_rmw_deref*`). `weaver/popl20-min-max-inc-dec`
+(#12412, `--32 --unwind 2` and 3 `--no-unwinding-assertions`, Z3 4.13.3)
+was FAILED and is now SUCCESSFUL, as expected, in 15 and 48 s; the default,
+also at `--context-bound 3`, times out at 120 s.
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 
