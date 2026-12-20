@@ -13,7 +13,7 @@ scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
 core's iterator adaptors), string slices (`&str` literals, `len`, `as_bytes`,
-`bytes`, `chars`), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address, constant
+`bytes`, `chars`, range slicing, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address, constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
 (`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
@@ -40,7 +40,7 @@ and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` argumen
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
 functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls,
-`str` range slicing, `str` comparison, `fn`
+`str` comparison, `fn`
 pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
 slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `mem::zeroed` (of types whose all-zero pattern is valid), `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` (not on a pointee that is or holds a `()`), `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut`, `align_to` and `align_to_mut` between integer types, `get_disjoint_unchecked_mut` of `usize`, `Range<usize>` and `RangeInclusive<usize>` indices, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr`, `f32::to_int_unchecked` and `f64::to_int_unchecked` (targets of at most 64 bits) and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg`, and other uses of
