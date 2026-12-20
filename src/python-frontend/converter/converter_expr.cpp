@@ -3085,6 +3085,80 @@ exprt python_converter::get_function_name(const nlohmann::json &value)
   return nil_exprt();
 }
 
+/// Whether the class \p name is a builtin exception or derives from one.
+static bool
+is_exception_class(const std::string &name, const nlohmann::json &ast)
+{
+  if (type_utils::is_python_exceptions(name))
+    return true;
+  const nlohmann::json cls = json_utils::find_class(ast["body"], name);
+  if (!cls.is_object())
+    return false;
+  for (const auto &base : cls.value("bases", nlohmann::json::array()))
+    if (
+      base.value("_type", "") == "Name" &&
+      is_exception_class(base["id"].get<std::string>(), ast))
+      return true;
+  return false;
+}
+
+/// Whether \p node names a variable bound once in its scope, by
+/// `name = E("...")` for a builtin exception E and one string argument.
+bool python_converter::bound_to_exception_of_one_string(
+  const nlohmann::json &node) const
+{
+  if (node.value("_type", "") != "Name")
+    return false;
+  const std::string var = node["id"].get<std::string>();
+  const nlohmann::json function = json_utils::find_function_by_path(
+    *ast_json, json_utils::split_function_path(current_func_name_));
+  const nlohmann::json &scope =
+    function.is_object() && json_utils::count_name_bindings(function, var)
+      ? function
+      : *ast_json;
+  const nlohmann::json decl =
+    json_utils::find_var_decl(var, current_func_name_, *ast_json);
+  const nlohmann::json *value = json_utils::plain_assigned_value(decl, var);
+  if (
+    json_utils::count_name_bindings(scope, var) != 1 || !value ||
+    value->value("_type", "") != "Call" ||
+    !type_utils::is_python_exceptions((*value)["func"].value("id", "")) ||
+    (*value)["args"].size() != 1 || !(*value)["keywords"].empty())
+    return false;
+  const nlohmann::json &arg = (*value)["args"][0];
+  return arg.value("_type", "") == "JoinedStr" ||
+         (arg.value("_type", "") == "Constant" && arg["value"].is_string());
+}
+
+/// Reading \p element, `obj.attr` for an attribute the class \p class_name
+/// does not define: AttributeError, except for `args` on an exception. The
+/// model keeps only an exception's message, which gives `args` only for one
+/// built from one string (#12543); any other `args` read is refused.
+exprt python_converter::read_undefined_attribute(
+  const nlohmann::json &element,
+  const std::string &class_name,
+  const std::string &attr_name)
+{
+  if (attr_name != "args" || !is_exception_class(class_name, *ast_json))
+    return get_exception_handler().gen_exception_raise(
+      "AttributeError",
+      "'" + class_name + "' object has no attribute '" + attr_name + "'");
+  if (
+    !type_utils::is_python_exceptions(class_name) ||
+    !bound_to_exception_of_one_string(element["value"]))
+    throw std::runtime_error(
+      "Reading an exception's args is supported only on a name bound once to "
+      "a builtin exception built from one string");
+  nlohmann::json message = element;
+  message["attr"] = "message";
+  nlohmann::json args = {
+    {"_type", "Tuple"},
+    {"elts", nlohmann::json::array({message})},
+    {"ctx", {{"_type", "Load"}}}};
+  copy_location_fields_from_decl(element, args);
+  return get_expr(args);
+}
+
 // `module.member` for an imported module, unless a local binding shadows the
 // module name (e.g. a parameter named `node` when `from node import Node` is
 // in scope): Python's scoping rules give the local precedence. Nil otherwise.
@@ -4084,10 +4158,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             // aborting conversion.
             reject_method_value(
               extract_class_name_from_tag(obj_type_name), attr_name);
-            expr = get_exception_handler().gen_exception_raise(
-              "AttributeError",
-              "'" + extract_class_name_from_tag(obj_type_name) +
-                "' object has no attribute '" + attr_name + "'");
+            expr = read_undefined_attribute(
+              element, extract_class_name_from_tag(obj_type_name), attr_name);
           }
         }
         else
