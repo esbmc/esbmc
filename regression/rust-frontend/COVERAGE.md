@@ -20,6 +20,7 @@ limitations.
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
 | float methods without an exactly specified result (`exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
 | `f32::sin`, `f64::sin`, `f32::cos`, `f64::cos` (core's `sinf32`, `sinf64`, `cosf32`, `cosf64` intrinsics, reached from std's inherent methods) | `rust_opt::float_enclosure`: `dst = if2t(isnan(x) \|\| isinf(x), NaN, if2t(x == 0, exact, nondet))` followed by `code_assume2t(!(finite && x != 0) \|\| -1 <= dst && dst <= 1)`; `exact` is `x` for sin (keeps the zero's sign) and 1 for cos | supported (this PR) | `float_sin_bound_pass`, `float_sin_zero_pass`, `float_cos_zero_pass`, `float_cos_zero_fail`, `float_sin_inf_fail`, `float_sin_negzero_fail` | Rust leaves the precision of sin and cos to the platform's libm, so the result is an enclosure, not a value: any value in [-1, 1] for a finite nonzero argument (every libm returns a faithfully rounded result, never beyond 1), NaN for a NaN or an infinity, exactly `x` for sin of a zero and exactly 1 for cos of a zero (IEEE 754-2019 9.2, true of glibc, musl and macOS libm). Every call draws an independent value, so `x.sin() == x.sin()` can fail spuriously. Kani's CBMC model is weaker at zero: it proves `cos(0) == 1` but not `sin(0) == 0`, so `float_sin_zero_pass` reads FAILED under Kani (the native run agrees with ESBMC). `float_sin_inf_fail` and `float_sin_negzero_fail` read SUCCESSFUL if an infinity is treated as finite or the sign of a zero is dropped; `float_sin_bound_pass` reads FAILED without the bound; `exp`, `ln`, `log*`, `powi`, `powf`, `tan` and the inverse functions stay rejected (`unsupported_float_exp`) |
+| `f32::powi`, `f64::powi` (core's `powif32`, `powif64` intrinsics, reached from the inherent methods) | `rust_opt::float_enclosure` variant 2 (`lhs` the base, `rhs` the `i32` exponent): `dst = if2t(n == 0, 1, if2t(isnan(x), NaN, nondet))` and `code_assume2t(n == 0 \|\| isnan(x) \|\| (!isnan(dst) && ((n & 1) != 0 ? signbit(dst) == signbit(x) : !signbit(dst))))` | supported (this PR) | `float_powi_even_pass`, `float_powi_zero_pass`, `float_powi_odd_sign_pass`, `float_powi_odd_sign_fail`, `float_powi_even_zero_fail`, `float_powi_nan_fail` | Rust leaves the precision of `powi` to the platform, so the result is an enclosure: 1 for the exponent 0 (any base, NaN included), NaN for a NaN base, otherwise any non-NaN value with the base's sign bit for an odd exponent and a clear sign bit for an even one (zeros and infinities included: `(-0.0).powi(3)` is `-0.0` or `-inf`, `(-inf).powi(2)` is `+inf`). No magnitude is claimed, so `x.powi(2) == x * x` and `x.powi(2) >= x` stay unprovable. Each call draws an independent value. `float_powi_odd_sign_fail` reads SUCCESSFUL if the sign rule over-constrains the result, `float_powi_even_pass` and `float_powi_odd_sign_pass` read FAILED without it; `exp`, `ln`, `log*`, `powf`, `tan` and the inverse functions stay rejected (`unsupported_float_exp`) |
 | `transmute` between plain integer data of equal size (integers, and arrays, tuples and structs of integers with no padding: `[u8; 4]` as `u32`, `u32` as `[u16; 2]`, `u8` as `i8`), and core's `to_{le,be,ne}_bytes` and `from_{le,be,ne}_bytes` built on it | `Op::Transmute`: the source's bytes are `typecast2t` to `u8` of `lshr2t` (little-endian, as the x86_64 host), regrouped by `shl2t`/`bitor2t` into the destination's integers, which `constant_array2t` and `constant_struct2t` collect | supported | `transmute_bytes_*`, `unsupported_transmute_padding` | the driver admits a pair only when both types hold nothing but integers, their layout size equals the sum of the integer sizes (no padding bytes to read) and neither has a niche; `bool`, `char`, floats (a NaN's bits do not survive the SMT float sort), enums, references and padded structs stay rejected as `transmute in the crate` |
 | `f32::to_bits`, `f64::to_bits`, `from_bits` (`transmute` between a float and the unsigned integer of its width) and the core methods built on them (`is_sign_negative`, `is_sign_positive`, `is_normal`, `is_subnormal`, `classify`, `%` on floats through `is_normal`) | `rust_opt::float_bits`: `from_bits` is `bitcast2t`; `to_bits` is `if2t(isnan(x), nondet, bitcast2t(x))` followed by `code_assume2t(!isnan(x) \|\| (bits & 0x7FFF..) > 0x7F80..)` | supported (this PR) | `float_bits_*`, `vec_macro_float_pass` | a NaN's bits are not fixed by the SMT float sort, so `to_bits` of a NaN is any NaN pattern (sign and payload free), which contains the bits of every hardware NaN; every read of a NaN is independent, so `x.is_sign_negative() == (x.to_bits() >> 31 == 1)` can fail spuriously for a NaN, and `from_bits(b).to_bits() == b` for a NaN `b`; no spurious pass |
 | float `%` (fmod) | `ieee_rem2t` (IEEE remainder) corrected toward zero with `ieee_add2t`/`ieee_sub2t` and `if2t` | supported (this PR) | `float_rem_pass`, `float_rem_fail`, `float_rem_mixed_sign_fail`, `float_rem_special_pass` | fmod is exact, so the correction is exact. Raw `ieee_rem2t` rounds the quotient to nearest and would make `-5.0 % 3.0` 1.0 instead of -2.0, so the mixed-sign fixtures read SUCCESSFUL under that mistake. NaN, infinite and zero operands follow `ieee_rem2t`; a zero result keeps the dividend's sign. Replaces `unsupported_float_rem`; Kani not run |
@@ -3442,6 +3443,59 @@ independent value.
   `exp`/`log` enclosures (13 harnesses; their asserted tolerances need a
   tight enclosure), thread-local and `extern` statics (10 constants).
 - Limitation: coverage of the added C++ lines unmeasured.
+
+## Float `powi` increment
+
+`f32::powi` and `f64::powi` were rejected at core's `powif32`/`powif64`
+intrinsics (`unsupported Rust call ... in std code`). The driver now maps them
+to `rust_opt::float_enclosure` variant 2 with the exponent as the second
+operand; the C++ side assigns the result and assumes the sign rule of the
+matrix row. No irep2 extension and no shared code (`if2t`, `isnan2t`,
+`signbit2t`, `bitand2t`, nondet, assume). The oracle gained the marker
+`esbmc-oracle: enclosure draws` for a `_fail` fixture whose counterexample
+holds the nondet results of enclosures after its inputs.
+
+- Fixtures: the six in the matrix row (all new). Z3 (Bitwuzla could not be
+  built: the CaDiCaL download is refused, so Bitwuzla was not run): 885/885
+  Rust fixtures pass under Z3 through ctest.
+- GOTO (`float_powi_odd_sign_fail`, `--goto-functions-only`):
+  `IF !(n == 0) THEN GOTO 1`, `ASSIGN tmp$2=1.000000`, `IF !(isnan(x)) THEN GOTO 2`,
+  `ASSIGN tmp$1=+NAN`, `ASSUME n == 0 || isnan(x) || !(isnan(_0)) && ((n & 1) != 0 ? (_Bool)(signbit(_0)) == (_Bool)(signbit(x)) : !((_Bool)(signbit(_0))))`.
+- Native oracle (Z3): 6/6 agree (`float_powi_even_pass` 24415 runs,
+  `float_powi_zero_pass` 10361, `float_powi_odd_sign_pass` 10325; the three
+  `_fail` fixtures panic at ESBMC's line with its message). Kani 0.68.0: 4/6
+  agree (`float_powi_zero_pass` and the three `_fail` fixtures); on
+  `float_powi_even_pass` and `float_powi_odd_sign_pass` Kani reports FAILED
+  where the native runs never panic: its model of `powi` gives no sign for an
+  unbounded base (its own harness bounds `x` to a normal value of
+  magnitude 1e-153 to 1.34e154, and then `x.powi(2).is_sign_positive()` is
+  proved), so Kani is incomplete there and ESBMC agrees with the native runs.
+- Mutation (copies, rebuilt, restored): dropping the sign rule turns
+  `float_powi_even_pass` and `float_powi_odd_sign_pass` FAILED; a NaN base
+  not giving NaN turns the same two FAILED; the exponent 0 not giving 1
+  turns `float_powi_even_pass` and `float_powi_zero_pass` FAILED; an odd
+  exponent treated as even turns `float_powi_odd_sign_pass` FAILED.
+- Kani harnesses `Intrinsics/Math/Arith/powi.rs` (2): 2/2 match Kani's
+  expected verdict (SUCCESSFUL, also under Kani 0.68.0); master rejected both.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), conversion only (`--goto-functions-only`, 60 s,
+  4 at a time, Z3), master `7b4fa9868` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 287 (35.9%) | 289 (36.2%) |
+| rejected by the frontend | 79 (9.9%) | 77 (9.6%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+- Remaining frontend rejections by first diagnostic (77): local types 27,
+  calls 23 (float `exp`, `exp2`, `log`, `log2`, `log10` 10 and `powf` 1,
+  which assert tolerances that need a tight enclosure), constants 9
+  (thread-locals 2, `extern` statics 3), unsize coercions 5, expressions 5,
+  transmutes in the crate 4, `fn` pointer comparison 2, unsafe calls 1,
+  `Box<dyn>` with drop glue 1.
+- Unit tests (`ctest -LE regression`): 969/969.
+- Limitation: coverage of the added C++ lines unmeasured; clang-format 18
+  was used (23 is required); Bitwuzla not run.
 
 ## `mem::zeroed` increment
 
