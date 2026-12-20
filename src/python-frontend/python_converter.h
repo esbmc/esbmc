@@ -4049,8 +4049,11 @@ private:
 
   static std::string op_to_dunder(const std::string &op);
   static std::string op_to_rdunder(const std::string &op);
-  /// Rewrite @p cond into a call to its class's __bool__ when there is one.
+  /// Rewrite @p cond into its class's __bool__, or else __len__() != 0, when
+  /// it has one.
   exprt apply_bool_dunder(exprt cond, const locationt &location);
+  symbolt *truth_dunder(const std::string &class_name);
+  exprt dunder_result_truth(const exprt &result, const locationt &location);
   /// An instance held by value whose class defines neither __bool__ nor
   /// __len__, so it is always true.
   bool is_always_true_instance(const exprt &value);

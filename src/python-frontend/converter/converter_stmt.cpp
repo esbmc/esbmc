@@ -10248,7 +10248,7 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
   if (class_name.empty())
     return cond;
 
-  symbolt *bool_method = find_dunder_method(class_name, "__bool__");
+  symbolt *bool_method = truth_dunder(class_name);
   if (!bool_method)
     return cond;
 
@@ -10267,7 +10267,7 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
 
   exprt result = store_call_result(bool_call, location, "cond_bool");
   result.location() = location;
-  return result;
+  return dunder_result_truth(result, location);
 }
 
 /// Type the arms of `T if c else None` (or the mirror) in place and return the

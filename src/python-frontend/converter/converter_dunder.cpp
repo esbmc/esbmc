@@ -1046,7 +1046,8 @@ exprt python_converter::dispatch_unary_dunder_operator(
     return nil_exprt();
 
   std::string class_name = extract_class_name_from_tag(tag);
-  symbolt *method = find_dunder_method(class_name, it->second);
+  symbolt *method = op == "bool" ? truth_dunder(class_name)
+                                 : find_dunder_method(class_name, it->second);
   if (!method)
     return nil_exprt();
 
@@ -1056,5 +1057,26 @@ exprt python_converter::dispatch_unary_dunder_operator(
   exprt call = build_call_expr(
     *method, method_type.return_type(), {dunder_ref_arg(operand)});
   call.location() = loc;
-  return call;
+  return op == "bool" ? dunder_result_truth(call, loc) : call;
+}
+
+/// The method Python reads an instance's truth from: its class's __bool__,
+/// or else its __len__. Null when the class defines neither.
+symbolt *python_converter::truth_dunder(const std::string &class_name)
+{
+  symbolt *method = find_dunder_method(class_name, "__bool__");
+  return method ? method : find_dunder_method(class_name, "__len__");
+}
+
+/// The truth of @p result, what truth_dunder's method returned: a __bool__
+/// result as it is, a __len__ result when it is not 0.
+exprt python_converter::dunder_result_truth(
+  const exprt &result,
+  const locationt &location)
+{
+  if (result.type().is_bool())
+    return result;
+  const exprt size =
+    result.is_symbol() ? result : store_call_result(result, location, "len");
+  return not_exprt(equality_exprt(size, gen_zero(size.type())));
 }
