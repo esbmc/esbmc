@@ -41,6 +41,8 @@ field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
 merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
+A read through `memcpy`, `memmove`, `memcmp` or `memchr` is an event (§4,
+phase 4).
 Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -486,6 +488,16 @@ The 7 disagreements are the 6 semantic differences above and
 `11_bluetooth`. `--partial-order` times out on `03_wronglock_01`, which the
 default decides in 1.7 s, still runs out of memory on `03_microbenchmark`,
 and decides `02_phase_02` in 0.3 s, where the default times out.
+
+Rerun on master `7b4fa9868` (Z3 4.8.12, 8 s each, 2026-12-20), both modes
+decide 472 tests and disagree on 15. Four were missed violations, the
+`por_local_{memcpy,memmove,memcmp,memchr}_read_fail` tests: symex runs these
+calls as intrinsics that read through a pointer argument, so the read had no
+event and took main's last value. Fixed: the targets of the pointers each
+intrinsic reads are read whole, as events (`partial_order_intrinsic_read*`).
+Their `SUCCESSFUL` counterparts now fail as `por_local_mutex` does, on a
+worker's access to main's local after main returns, which the default does
+not report.
 
 `--partial-order` runs under `--incremental-bmc` and `--falsification`: each
 bound is one `--partial-order` run, and the forward condition proves the
