@@ -200,7 +200,9 @@ enum class rust_opt : uint32_t
   float_enclosure = 97,
   // dst is the all-zero value of its type. The driver passes only types whose
   // all-zero bit pattern is valid.
-  zero = 98
+  zero = 98,
+  // lhs, an array of usize: the elements must be pairwise distinct. Asserted.
+  distinct_indices = 99
 };
 
 template <typename T>

@@ -532,9 +532,14 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   // the loop dropped unsolved (issue #7478). Leave the loop for the unwinder
   // rather than report a proof we did not make. The base case above is checked
   // against the concrete pre-loop state and needs no havoc, so it still stands.
+  // A loop whose clause was lifted havocs what the clause names, and the
+  // containment check holds its writes to that.
+  const bool declared =
+    config.options.get_bool_option("loop-declared-assigns") &&
+    !loop_assigns.empty();
   const char *uncovered = nullptr;
   if (
-    loop.writes_through_pointer() &&
+    !declared && loop.writes_through_pointer() &&
     (loop.pointer_array_write_unresolvable() || !pointees_havocable(loop)))
     uncovered = "the loop writes through a pointer the havoc cannot cover";
   else if (past_head_entry)
@@ -554,7 +559,12 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 
   // 2. Insert HAVOC and ASSUME at the loop head, ahead of the guard
   insert_havoc_and_assume_before_condition(
-    std::prev(after_head), loop, invariants, loop_assigns, side_effects);
+    std::prev(after_head),
+    loop,
+    invariants,
+    loop_assigns,
+    side_effects,
+    declared ? &loop_assigns : nullptr);
 
   // 3. Insert inductive step verification and loop termination
   for (const goto_programt::targett back_edge : back_edges)
@@ -990,8 +1000,11 @@ bool goto_loop_invariantt::pointees_havocable(const loopst &loop) const
 void goto_loop_invariantt::havoc_pointees(
   const loopst &loop,
   const locationt &loc,
-  goto_programt &dest) const
+  goto_programt &dest,
+  const std::vector<expr2tc> *declared) const
 {
+  if (declared)
+    return havoc_declared(*declared, loc, dest);
   const expr2tc havoc_object = havoc_object_function();
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
   for (const expr2tc &ptr : loop.get_pointer_array_write_ptrs())
@@ -1007,12 +1020,52 @@ void goto_loop_invariantt::havoc_pointees(
   }
 }
 
+/// Havocs what a loop contract's assigns clause names: a range as the object
+/// its pointer reaches, which --loop-write-check holds the body's writes to
+/// (whole objects, as the havoc is), anything else as the lvalue it is.
+void goto_loop_invariantt::havoc_declared(
+  const std::vector<expr2tc> &targets,
+  const locationt &loc,
+  goto_programt &dest) const
+{
+  const expr2tc havoc_object = symbol2tc(
+    code_type2tc(
+      std::vector<type2tc>{pointer_type2tc(get_empty_type())},
+      get_empty_type(),
+      std::vector<irep_idt>{"ptr"},
+      false),
+    "c:@F@__ESBMC_havoc_object_unchecked");
+  for (const expr2tc &target : targets)
+  {
+    goto_programt::targett t;
+    if (is_sideeffect2t(target))
+    {
+      t = dest.add_instruction(FUNCTION_CALL);
+      t->code = code_function_call2tc(
+        expr2tc(),
+        havoc_object,
+        std::vector<expr2tc>{typecast2tc(
+          pointer_type2tc(get_empty_type()),
+          to_sideeffect2t(target).arguments.front())});
+    }
+    else
+    {
+      t = dest.add_instruction(ASSIGN);
+      t->code = code_assign2tc(target, gen_nondet(target->type));
+    }
+    t->location = loc;
+    t->location.comment("loop invariant havoc");
+    t->loop_invariant_havoc = true;
+  }
+}
+
 void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   goto_programt::targett loop_head,
   const loopst &loop,
   const std::vector<expr2tc> &invariants,
   const std::vector<expr2tc> &loop_assigns,
-  const goto_programt &side_effects)
+  const goto_programt &side_effects,
+  const std::vector<expr2tc> *declared)
 {
   // The havoc models an arbitrary iteration, so it belongs at the loop head,
   // where the base case and the inductive step already anchor the invariant --
@@ -1051,7 +1104,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // Before Step 2: a pointer the loop reassigns is havoc'd there, and writing
   // through it afterwards would reach an arbitrary object rather than the
   // storage this loop writes.
-  havoc_pointees(loop, loop_head->location, dest);
+  havoc_pointees(loop, loop_head->location, dest, declared);
 
   // =========================================================
   // Step 2: Standard Havoc — assign nondet to all modified variables

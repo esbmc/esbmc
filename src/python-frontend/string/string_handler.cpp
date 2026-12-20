@@ -442,8 +442,10 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_literal(elem) || type.is_bool() || type.is_floatbv() ||
-         (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_none_literal(elem) || is_bool_type(probe) ||
+         is_floatbv_type(probe) ||
+         (is_bv_type(probe) && !type_utils::is_char_type(type));
 }
 
 bool is_nonempty_constants(const nlohmann::json &elements)
