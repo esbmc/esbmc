@@ -1600,6 +1600,100 @@ bool __ESBMC_list_contains(
   return false;
 }
 
+// Reads a stored int, bool or float as Python compares numbers: as an
+// integer, or as a double when *is_float is set. Returns false for any other
+// kind of value.
+static inline bool __ESBMC_read_number(
+  const void *value,
+  size_t type_id,
+  size_t size,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id,
+  int64_t *as_int,
+  double *as_float,
+  bool *is_float)
+{
+  if (size != 8)
+    return false;
+  *is_float = type_id == float_id;
+  if (*is_float)
+    *as_float = *(const double *)value;
+  else if (type_id == int_id || type_id == bool_id)
+    *as_int = *(const int64_t *)value;
+  else
+    return false;
+  return true;
+}
+
+// `item in l` for an int, bool or float item: 1 in [1.0] and True in [1] hold
+// in Python, so a number matches an element of another numeric type. An int
+// equals a float only when the float is that exact integer.
+bool __ESBMC_list_contains_number(
+  const PyListObject *l,
+  const void *item,
+  size_t item_type_id,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id)
+{
+  if (!l || !item)
+    return false;
+  int64_t item_int = 0, elem_int = 0;
+  double item_float = 0, elem_float = 0;
+  bool item_is_float = false, elem_is_float = false;
+  if (!__ESBMC_read_number(
+        item,
+        item_type_id,
+        8,
+        int_id,
+        float_id,
+        bool_id,
+        &item_int,
+        &item_float,
+        &item_is_float))
+    return false;
+
+  size_t i = 0;
+  while (i < l->size)
+  {
+    const PyObject *elem = &l->items[i];
+    ++i;
+    if (!__ESBMC_read_number(
+          elem->value,
+          elem->type_id,
+          elem->size,
+          int_id,
+          float_id,
+          bool_id,
+          &elem_int,
+          &elem_float,
+          &elem_is_float))
+      continue;
+    if (item_is_float && elem_is_float)
+    {
+      if (item_float == elem_float)
+        return true;
+    }
+    else if (!item_is_float && !elem_is_float)
+    {
+      if (item_int == elem_int)
+        return true;
+    }
+    else
+    {
+      const double f = item_is_float ? item_float : elem_float;
+      const int64_t n = item_is_float ? elem_int : item_int;
+      // 2^63 bounds the doubles an int64 can equal; the cast is then exact.
+      if (
+        f >= -9223372036854775808.0 && f < 9223372036854775808.0 &&
+        (double)(int64_t)f == f && (int64_t)f == n)
+        return true;
+    }
+  }
+  return false;
+}
+
 // `item in l` for a list-valued item: an element matches when it is a list
 // equal to item, not when its stored pointer bytes match (#9960).
 bool __ESBMC_list_contains_list(

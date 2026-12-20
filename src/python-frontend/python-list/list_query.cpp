@@ -874,6 +874,56 @@ exprt python_list::contains_list(const exprt &item, const exprt &list)
   return build_symbol(ret);
 }
 
+exprt python_list::contains_number(const exprt &item, const exprt &list)
+{
+  const symbolt *func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains_number");
+  assert(func);
+  const locationt loc = converter_.get_location_from_decl(list_value_);
+
+  // A bool is stored as an int, the width list_push gives it.
+  const typet value_type =
+    item.type() == double_type() ? double_type() : long_long_int_type();
+  symbolt &value =
+    converter_.create_tmp_symbol(list_value_, "$in_item$", value_type, exprt());
+  code_declt decl(build_symbol(value));
+  decl.location() = loc;
+  converter_.add_instruction(decl);
+  code_assignt assign(build_symbol(value), build_typecast(item, value_type));
+  assign.location() = loc;
+  converter_.add_instruction(assign);
+
+  symbolt &ret = converter_.create_tmp_symbol(
+    list_value_,
+    "contains_tmp",
+    bool_type(),
+    migrate_expr_back(gen_false_expr()));
+  converter_.add_instruction(code_declt(build_symbol(ret)));
+
+  const type_handler &th = converter_.get_type_handler();
+  auto hash_of = [&th](const typet &t) {
+    constant_exprt id(size_type());
+    id.set_value(integer2binary(
+      std::hash<std::string>{}(th.type_to_string(t)),
+      config.ansi_c.address_width));
+    return id;
+  };
+  code_function_callt call;
+  call.function() = build_symbol(*func);
+  call.lhs() = build_symbol(ret);
+  call.arguments() = {
+    list,
+    build_address_of(build_symbol(value)),
+    hash_of(value_type),
+    hash_of(long_long_int_type()),
+    hash_of(double_type()),
+    hash_of(bool_type())};
+  call.type() = bool_type();
+  call.location() = loc;
+  converter_.add_instruction(call);
+  return build_symbol(ret);
+}
+
 void python_list::refuse_skipped_eq(
   const exprt &list,
   const exprt &item,
@@ -894,6 +944,11 @@ exprt python_list::contains(const exprt &item, const exprt &list)
 {
   refuse_skipped_eq(
     list, item, "'in'", converter_.get_location_from_decl(list_value_));
+
+  if (
+    item.type() == long_long_int_type() || item.type() == double_type() ||
+    item.type() == bool_type())
+    return contains_number(item, list);
 
   // Get type and size information for the item
   list_elem_info item_info = get_list_element_info(list_value_, item);

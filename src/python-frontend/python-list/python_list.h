@@ -633,6 +633,10 @@ public:
     const exprt &list) const;
   exprt contains_list(const exprt &item, const exprt &list);
 
+  /// `item in list` for an int, bool or float item, which equals an element
+  /// of another numeric type with the same value (1 in [1.0]).
+  exprt contains_number(const exprt &item, const exprt &list);
+
   std::optional<exprt> repeat_variable_list(
     const nlohmann::json &left_node,
     const nlohmann::json &right_node,
