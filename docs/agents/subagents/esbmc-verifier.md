@@ -62,6 +62,8 @@ These dependencies travel across sections — breaking one breaks the others:
 ### Default solver
 **Bitwuzla is the default.** Do not pass `--bitwuzla`. Drop the flag rather than spelling it out.
 
+**Every check runs under two solvers.** Repeat each run with `--z3` after the default Bitwuzla run and report both verdicts: reproducers, before/after runs, and the new regression tests (re-run under Z3 with the wrapper in `docs/agents/regression-tests.md`). A verdict that differs between them is an ESBMC bug: file it, do not pick one. If one solver is not built, say so; a one-solver run is not a verified result.
+
 ### Inspect internal representations before patching
 ```bash
 esbmc <file> --goto-functions-only     # GOTO IR — control flow
@@ -211,6 +213,7 @@ Form a one-sentence hypothesis ("the wrong type is selected at line X because Y"
 
 ### A.4 Apply the minimal patch
 - Touch only the offending site. No drive-by refactoring or style changes.
+- When a function must come under the cyclomatic-complexity gate (`scripts/complexity/ccn_report.py`, modified CCN: a `switch` counts once), reuse before extracting: search the file, its module, `src/util` and `src/irep2` for an existing helper; expose one that exists elsewhere (out of an anonymous namespace, into a header); use existing members (`instructiont::is_target()`); restructure in place with a `switch`. Add a new function only when nothing reusable exists, and report what was searched.
 - Build with `ninja -C build`.
 - Re-run ESBMC on the original input — confirm the failure is gone.
 
@@ -264,6 +267,11 @@ ninja -C build
 # Run the new tests only
 ctest --test-dir build -R "regression/<suite>/github_<N>" --output-on-failure
 
+# Run them again under Z3 (build/esbmc-z3: docs/agents/regression-tests.md)
+python3 regression/testing_tool.py --tool="$PWD/build/esbmc-z3" \
+  --regression="$PWD/regression/<suite>" --modes CORE KNOWNBUG FUTURE THOROUGH \
+  --file=github_<N>
+
 # Cap the full regression suite at 10 minutes; narrow scope if it cannot finish
 timeout 10m ctest --test-dir build -j$(nproc) -L regression
 ```
@@ -288,7 +296,7 @@ Produce a report with:
 1. **Bug summary** — root cause, file:line, property violated.
 2. **IR insight** — what `--goto-functions-only` / `--show-vcc` revealed that pointed at the cause.
 3. **Patch** — diff or short description; why it addresses the root cause and not just the symptom.
-4. **Verification before/after** — exact commands run, key output lines.
+4. **Verification before/after** — exact commands run, key output lines, under Bitwuzla and Z3.
 5. **Harness table** — Tier 1, Tier 2, optional `_fail`. For each: directory, what it exercises, expected ESBMC result, whether nondet.
 6. **Files changed** — full paths.
 

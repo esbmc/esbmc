@@ -175,7 +175,8 @@ exprt python_list::build_list_at_call(
   // and an unreachable IndexError guard on every loop iteration that indexes
   // a list this way -- each one otherwise becomes its own extra symbolic-
   // execution step purely to prove what the index's type already guarantees.
-  const bool index_may_be_negative = !index.type().is_unsignedbv();
+  const bool index_may_be_negative =
+    !is_unsignedbv_type(migrate_type(index.type()));
 
   // A contract clause lowers to one ASSUME/ASSERT, which can hold neither the
   // size call nor the IndexError branch below (#7629). An index out of range
@@ -400,6 +401,21 @@ exprt python_list::index(const exprt &array, const nlohmann::json &slice_node)
     {
       converter_.reject_unsafe_numpy_string_slice(list_value_["value"]);
       return numpy_string_slice_copy(array, slice_node);
+    }
+    // Only a name or a literal bound is converted here: converting a call
+    // twice would repeat its side effects.
+    for (const char *key : {"lower", "upper", "step"})
+    {
+      const nlohmann::json &bound = slice_node.value(key, nlohmann::json());
+      if (
+        bound.is_object() &&
+        (bound["_type"] == "Name" || bound["_type"] == "Constant"))
+        raise_on_float_index(
+          array,
+          converter_.get_expr(bound),
+          bound,
+          "slice indices must be integers or None or have an __index__ "
+          "method");
     }
     return handle_range_slice(array, slice_node);
   }
@@ -1008,17 +1024,19 @@ slice_step_info once_bound_slice_step(
 }
 
 // The char pointer __python_str_slice reads: a str pointer, or a str held in
-// an array whose step is only known at run time. nullopt otherwise.
+// an array whose step is only known at run time, or any array when the slice
+// counts code points. nullopt otherwise.
 std::optional<exprt> str_slice_model_operand(
   const exprt &array,
   const typet &type,
-  bool constant_step)
+  bool constant_step,
+  bool by_codepoint)
 {
   if (!type_utils::is_char_storage(type.subtype()))
     return std::nullopt;
   if (type.is_pointer())
     return array;
-  if (constant_step || !type.is_array())
+  if ((constant_step && !by_codepoint) || !type.is_array())
     return std::nullopt;
   return build_address_of(
     build_index(array, gen_zero(size_type()), type.subtype()));
@@ -1874,14 +1892,16 @@ exprt python_list::remove_function_calls_recursive(
   return res;
 }
 
-const symbolt &python_list::get_str_slice_sym()
+const symbolt &python_list::get_str_slice_sym(bool by_codepoint)
 {
-  const std::string id = "c:@F@__python_str_slice";
+  const std::string name =
+    by_codepoint ? "__python_str_slice_cp" : "__python_str_slice";
+  const std::string id = "c:@F@" + name;
   symbolt *sym = converter_.symbol_table().find_symbol(id);
   if (!sym)
   {
     symbolt new_symbol;
-    new_symbol.name = "__python_str_slice";
+    new_symbol.name = name;
     new_symbol.id = id;
     new_symbol.mode = "C";
     new_symbol.is_extern = true;
@@ -3060,9 +3080,10 @@ python_list::build_trace_reduction(const exprt &array, long long k)
   // wrapping/truncating), while a float or already-default-width-or-wider
   // int element type keeps its own type.
   typet accumulator_type = shape->elem_type;
+  const type2tc accumulator_t2 = scalar_probe_type(accumulator_type);
   if (
-    accumulator_type.is_bool() ||
-    ((accumulator_type.is_signedbv() || accumulator_type.is_unsignedbv()) &&
+    is_bool_type(accumulator_t2) ||
+    ((is_signedbv_type(accumulator_t2) || is_unsignedbv_type(accumulator_t2)) &&
      bv_width(accumulator_type) < bv_width(long_long_int_type())))
     accumulator_type = long_long_int_type();
 
@@ -3343,7 +3364,7 @@ exprt python_list::str_slice_step(
   if (literal_step)
     return from_integer(step_val, ll_type);
   exprt step = converter_.get_expr(slice_node["step"]);
-  if (!step.type().is_signedbv())
+  if (!is_signedbv_type(migrate_type(step.type())))
   {
     refuse_nonconstant_step(slice_node, false);
     return from_integer(step_val, ll_type);
@@ -3645,6 +3666,34 @@ bool python_list::is_runtime_numpy_slice(
                            converter_.ns.follow(elem_type).is_array());
 }
 
+// A mixed int/float literal stores every element as a float, so a slice of it
+// must read them as floats too.
+static typet
+source_numeric_type(const element_type_registry &registry, const exprt &array)
+{
+  return array.is_symbol()
+           ? registry.numeric_element_type(array.identifier().as_string())
+           : typet();
+}
+
+static typet prefer_float(const typet &source_numeric, const typet &element)
+{
+  return is_floatbv_type(scalar_probe_type(source_numeric)) ? source_numeric
+                                                            : element;
+}
+
+static void record_float_slice_type(
+  element_type_registry &registry,
+  const exprt &array,
+  const std::string &sliced_id)
+{
+  if (registry.size(sliced_id) != 0)
+    return;
+  const typet source_numeric = source_numeric_type(registry, array);
+  if (is_floatbv_type(scalar_probe_type(source_numeric)))
+    registry.record(sliced_id, std::string(), source_numeric);
+}
+
 exprt python_list::handle_range_slice(
   const exprt &array,
   const nlohmann::json &slice_node)
@@ -3699,11 +3748,12 @@ exprt python_list::handle_range_slice(
     // For pointer types (function parameters), delegate to __python_str_slice
     // which uses __ESBMC_alloca and survives function returns. It also takes a
     // step only known at run time.
+    const bool by_codepoint = converter_.has_non_ascii_str_literal();
     if (
-      std::optional<exprt> str =
-        str_slice_model_operand(array, resolved_array_type, step_info.literal))
+      std::optional<exprt> str = str_slice_model_operand(
+        array, resolved_array_type, step_info.literal, by_codepoint))
     {
-      const symbolt &slice_func_ref = get_str_slice_sym();
+      const symbolt &slice_func_ref = get_str_slice_sym(by_codepoint);
 
       // Extract start/end bounds from slice node
       auto get_bound_expr =
@@ -4061,19 +4111,19 @@ exprt python_list::handle_range_slice(
     //   - missing bound → step-direction default
     //   - present bound → val (signed); if val < 0 add size at runtime so the
     //     fix also covers non-literal negative bounds like xs[5:b:-1].
-    exprt resolved;
-    if (!slice_node.contains(name) || slice_node[name].is_null())
-    {
-      if (negative_step)
-        resolved = is_upper ? from_integer(-1, signed_t)
-                            : signed_sub(size_signed, one_s);
-      else
-        resolved = is_upper ? size_signed : zero_s;
-    }
+    //   - an Optional[int] bound holding None → the same default (#12348)
+    exprt missing;
+    if (negative_step)
+      missing =
+        is_upper ? from_integer(-1, signed_t) : signed_sub(size_signed, one_s);
     else
+      missing = is_upper ? size_signed : zero_s;
+    exprt resolved = missing;
+    if (slice_node.contains(name) && !slice_node[name].is_null())
     {
+      exprt is_none;
       exprt val_signed =
-        build_typecast(converter_.get_expr(slice_node[name]), signed_t);
+        build_typecast(slice_bound_value(slice_node[name], is_none), signed_t);
       exprt size_plus_val = signed_add(size_signed, val_signed);
       // val < 0 ? size + val : val  (V.3: built in IREP2).
       expr2tc val2, spv2;
@@ -4081,6 +4131,8 @@ exprt python_list::handle_range_slice(
       migrate_expr(size_plus_val, spv2);
       resolved = migrate_expr_back(
         if2tc(signed_t2, lessthan2tc(val2, gen_zero(signed_t2)), spv2, val2));
+      // is_none is false, and folds away, for a bound that is not Optional.
+      resolved = if_exprt(is_none, missing, resolved);
     }
 
     // Step 2: clamp to the CPython-defined window for this step direction.
@@ -4240,6 +4292,7 @@ exprt python_list::handle_range_slice(
       const size_t end =
         has_upper ? std::min(upper_bound, elts_size) : elts_size;
 
+      const typet source_numeric = source_numeric_type(elem_types(), array);
       for (size_t i = begin; i < end; ++i)
       {
         exprt element = decay_function_to_pointer(
@@ -4261,7 +4314,7 @@ exprt python_list::handle_range_slice(
         elem_types().record(
           sliced_list.id.as_string(),
           element.identifier().as_string(),
-          element.type());
+          prefer_float(source_numeric, element.type()));
       }
     }
   }
@@ -4274,6 +4327,8 @@ exprt python_list::handle_range_slice(
   copy_dict_view_elem_types(array, sliced_id);
 
   copy_list_of_dict_view_elem_types(array, sliced_id);
+
+  record_float_slice_type(elem_types(), array, sliced_id);
 
   if (elem_types().size(sliced_id) == 0)
   {
@@ -4300,6 +4355,26 @@ exprt python_list::handle_range_slice(
   }
 
   return build_symbol(sliced_list);
+}
+
+/// Slice-assignment bound \p name of \p slice_node as a \p type value, and in
+/// \p present the int flag the list model takes for it: 0 for a missing bound
+/// or an Optional[int] bound holding None (#12348).
+exprt python_list::slice_assign_bound(
+  const nlohmann::json &slice_node,
+  const char *name,
+  const typet &type,
+  exprt &present)
+{
+  present = from_integer(0, int_type());
+  if (!slice_node.contains(name) || slice_node[name].is_null())
+    return from_integer(0, type);
+  exprt is_none;
+  exprt e = slice_bound_value(slice_node[name], is_none);
+  e = remove_function_calls_recursive(e, slice_node);
+  present = is_none.is_false() ? from_integer(1, int_type())
+                               : typecast_exprt(not_exprt(is_none), int_type());
+  return build_typecast(e, type);
 }
 
 void python_list::handle_slice_assignment(
@@ -4375,17 +4450,9 @@ void python_list::handle_slice_assignment(
       if (rev_fn)
       {
         const typet i64r = signedbv_typet(64);
-        auto rev_bound = [&](const char *name, bool &present) -> exprt {
-          present = slice_node.contains(name) && !slice_node[name].is_null();
-          if (!present)
-            return from_integer(0, i64r);
-          exprt e = converter_.get_expr(slice_node[name]);
-          e = remove_function_calls_recursive(e, slice_node);
-          return build_typecast(e, i64r);
-        };
-        bool rlo = false, rup = false;
-        exprt rlower = rev_bound("lower", rlo);
-        exprt rupper = rev_bound("upper", rup);
+        exprt rlo, rup;
+        exprt rlower = slice_assign_bound(slice_node, "lower", i64r, rlo);
+        exprt rupper = slice_assign_bound(slice_node, "upper", i64r, rup);
 
         exprt rev_call = build_call_expr(
           *rev_fn,
@@ -4393,9 +4460,9 @@ void python_list::handle_slice_assignment(
           {list_expr.type().is_pointer() ? list_expr
                                          : build_address_of(list_expr),
            rlower,
-           from_integer(rlo ? 1 : 0, int_type()),
+           rlo,
            rupper,
-           from_integer(rup ? 1 : 0, int_type())});
+           rup});
         rev_call.location() = location;
         converter_.add_instruction(
           converter_.convert_expression_to_code(rev_call));
@@ -4450,17 +4517,9 @@ void python_list::handle_slice_assignment(
       "List slice assignment requires a list right-hand side");
 
   const typet i64 = signedbv_typet(64);
-  auto bound_expr = [&](const char *name, bool &present) -> exprt {
-    present = slice_node.contains(name) && !slice_node[name].is_null();
-    if (!present)
-      return from_integer(0, i64);
-    exprt e = converter_.get_expr(slice_node[name]);
-    e = remove_function_calls_recursive(e, slice_node);
-    return build_typecast(e, i64);
-  };
-  bool has_lower = false, has_upper = false;
-  exprt lower = bound_expr("lower", has_lower);
-  exprt upper = bound_expr("upper", has_upper);
+  exprt has_lower, has_upper;
+  exprt lower = slice_assign_bound(slice_node, "lower", i64, has_lower);
+  exprt upper = slice_assign_bound(slice_node, "upper", i64, has_upper);
 
   const symbolt *fn =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_slice_assign");
@@ -4551,9 +4610,9 @@ void python_list::handle_slice_assignment(
     bool_type(),
     {list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr),
      lower,
-     from_integer(has_lower ? 1 : 0, int_type()),
+     has_lower,
      upper,
-     from_integer(has_upper ? 1 : 0, int_type()),
+     has_upper,
      from_integer(step_val, i64),
      rhs.type().is_pointer() ? rhs : build_address_of(rhs),
      list_type_id,
@@ -4587,7 +4646,7 @@ void python_list::handle_subscript_assign_none(
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
-    if (size_func && !idx_expr.type().is_unsignedbv())
+    if (size_func && !is_unsignedbv_type(migrate_type(idx_expr.type())))
     {
       symbolt &size_var = converter_.create_tmp_symbol(
         slice_node, "$list_size$", size_type(), gen_zero(size_type()));
@@ -4771,8 +4830,18 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   size_t index,
   typet &elem_type)
 {
-  // Check for nested list access
-  if (array.type() == converter_.get_type_handler().get_list_type())
+  const typet list_type = converter_.get_type_handler().get_list_type();
+  if (array.type() != list_type)
+    return std::nullopt;
+
+  // A list attribute annotated list[list[T]] takes T from its annotation:
+  // every instance-attribute list shares the empty identifier, so the record
+  // under it may be another attribute's.
+  const typet annotated_inner = nested_attribute_elem_type(array);
+  std::string elem_id;
+  if (annotated_inner != typet())
+    elem_type = list_type;
+  else
   {
     if (const auto *recorded = recorded_elem_types(array))
     {
@@ -4827,7 +4896,30 @@ std::optional<exprt> python_list::resolve_nested_list_element(
             converter_.in_rhs_type_probe_)
             return inner_ptr;
 
-          const locationt loc = converter_.get_location_from_decl(list_value_);
+  // Nested-list element.  The recorded elem_id names the inner-list
+  // symbol, but assign_from copies that id verbatim across a
+  // function-return boundary (Q = build()), where it is a *callee*
+  // frame local — returning build_symbol(elem_id) would reference a
+  // symbol that is never assigned in the caller's symex frame, so its
+  // value is nondet (float_buf OOB / wrong value, #5103/#5102).
+  //
+  // Instead, read the inner list pointer at runtime from `array`
+  // (valid in every scope: list_at returns the stored pointer, so
+  // aliasing/mutation semantics are preserved), bind it to a fresh
+  // caller-scope symbol, and give that symbol the inner element types
+  // so deeper subscripts (Q[i][j]) still resolve int/float.
+  exprt list_at_call = build_list_at_call(array, pos_expr, list_value_, true);
+  exprt inner_ptr = extract_pyobject_value(list_at_call, elem_type);
+
+  // As a store target the subscript must stay an lvalue into the
+  // slot: binding it to the temporary below sends `xs[0] = xs[1]`
+  // into a dead local and leaves xs untouched, so len(xs[0]) keeps
+  // answering the overwritten element's length (#7360). Reads
+  // nested inside a target still take the temp path. A type probe
+  // skips the IndexError guard, so a temp read there would run
+  // unguarded ahead of the real build (#9909).
+  if (converter_.is_store_target(list_value_) || converter_.in_rhs_type_probe_)
+    return inner_ptr;
 
           symbolt &inner_sym = converter_.create_tmp_symbol(
             list_value_, "$nested_list$", elem_type, exprt());
@@ -4836,51 +4928,84 @@ std::optional<exprt> python_list::resolve_nested_list_element(
           inner_decl.location() = loc;
           converter_.add_instruction(inner_decl);
 
-          code_assignt inner_assign(build_symbol(inner_sym), inner_ptr);
-          inner_assign.location() = loc;
-          converter_.add_instruction(inner_assign);
+  symbolt &inner_sym = converter_.create_tmp_symbol(
+    list_value_, "$nested_list$", elem_type, exprt());
+  code_declt inner_decl(build_symbol(inner_sym));
+  inner_decl.location() = loc;
+  converter_.add_instruction(inner_decl);
 
-          elem_types().assign_from(elem_id, inner_sym.id.as_string());
-          return build_symbol(inner_sym);
-        }
-      }
-    }
-  }
-  return std::nullopt;
+  code_assignt inner_assign(build_symbol(inner_sym), inner_ptr);
+  inner_assign.location() = loc;
+  converter_.add_instruction(inner_assign);
+
+  if (annotated_inner != typet())
+    elem_types().assign(inner_sym.id.as_string(), annotated_inner);
+  else
+    elem_types().assign_from(elem_id, inner_sym.id.as_string());
+  return build_symbol(inner_sym);
 }
 
-typet python_list::attribute_elem_type(const exprt &array) const
+nlohmann::json python_list::attribute_annotation(const exprt &array) const
 {
   if (array.id() != "member")
-    return typet();
+    return nlohmann::json();
   const member_exprt &member = to_member_expr(array);
   const typet &object_type = converter_.ns.follow(member.struct_op().type());
   if (!object_type.is_struct())
-    return typet();
+    return nlohmann::json();
 
   const auto mro = converter_.class_mro(converter_.extract_class_name_from_tag(
     to_struct_type(object_type).tag().as_string()));
   if (!mro)
-    return typet();
+    return nlohmann::json();
   const std::string attr = member.get_component_name().as_string();
   for (const std::string &cls : *mro)
   {
-    nlohmann::json decl;
-    decl["annotation"] =
+    nlohmann::json annotation =
       json_utils::find_attr_annotation(*converter_.sole_binding(cls), attr);
-    if (decl["annotation"].empty())
-      continue;
-    // A bare `list`, as the annotation pass writes, names no element type,
-    // and a nested list's inner element types live only in the type map.
-    const typet elem_type =
-      decl["annotation"].value("_type", "") == "Subscript"
-        ? get_elem_type_from_annotation(decl, converter_.get_type_handler())
-        : typet();
-    return elem_type == converter_.get_type_handler().get_list_type()
-             ? typet()
-             : elem_type;
+    if (!annotation.empty())
+      return annotation;
   }
-  return typet();
+  return nlohmann::json();
+}
+
+typet python_list::attribute_elem_type(const exprt &array) const
+{
+  return annotation_elem_type(attribute_annotation(array));
+}
+
+typet python_list::annotation_elem_type(const nlohmann::json &annotation) const
+{
+  nlohmann::json decl;
+  decl["annotation"] = annotation;
+  // A bare `list`, as the annotation pass writes, names no element type,
+  // and a nested list's inner element types live only in the type map.
+  const typet elem_type =
+    decl["annotation"].is_object() &&
+        decl["annotation"].value("_type", "") == "Subscript"
+      ? get_elem_type_from_annotation(decl, converter_.get_type_handler())
+      : typet();
+  return elem_type == converter_.get_type_handler().get_list_type() ? typet()
+                                                                    : elem_type;
+}
+
+typet python_list::nested_attribute_elem_type(const exprt &array) const
+{
+  const nlohmann::json annotation = attribute_annotation(array);
+  const std::string base =
+    annotation.is_object() && annotation.value("_type", "") == "Subscript"
+      ? annotation["value"].value("id", "")
+      : "";
+  if (base != "list" && base != "List")
+    return typet();
+  nlohmann::json inner;
+  inner["annotation"] = annotation["slice"];
+  if (inner["annotation"].value("_type", "") != "Subscript")
+    return typet();
+  const typet elem_type =
+    get_elem_type_from_annotation(inner, converter_.get_type_handler());
+  return elem_type == converter_.get_type_handler().get_list_type() ? typet()
+                                                                    : elem_type;
 }
 
 const element_type_registry::entries *
@@ -4910,11 +5035,27 @@ typet python_list::unrecorded_base_elem_type()
   if (base.contains("id") && base["id"].is_string())
     return get_elem_type_from_annotation(
       json_utils::get_var_value(
-        base["id"], converter_.current_function_name(), converter_.ast()),
+        base["id"], converter_.current_ast_scope(), converter_.ast()),
       converter_.get_type_handler());
 
   // An inline call, as in g()[0], declares it in g's return annotation.
   return infer_elem_type_from_call_return(base, converter_);
+}
+
+/// Whether @p value records each element's type: a literal, or a literal
+/// repeated by a constant count.
+static bool records_each_element(const nlohmann::json &value)
+{
+  if (!value.is_object())
+    return false;
+  if (value.contains("elts"))
+    return true;
+  const auto is_int = [](const nlohmann::json &n) {
+    return n.value("_type", "") == "Constant" && n["value"].is_number_integer();
+  };
+  return value.value("_type", "") == "BinOp" &&
+         value["op"].value("_type", "") == "Mult" &&
+         (is_int(value["left"]) || is_int(value["right"]));
 }
 
 /// The list's recorded element type when it is a tagged scalar and the index is
@@ -4929,8 +5070,8 @@ typet python_list::tagged_elem_type_or(
   // A constant index into a literal-backed list already read its own
   // element's type; into anything else it fell back to one type.
   const bool literal_backed =
-    list_node.is_object() && list_node.contains("value") &&
-    list_node["value"].is_object() && list_node["value"].contains("elts");
+    list_node.is_object() &&
+    records_each_element(list_node.value("value", nlohmann::json()));
   if (
     !array.is_symbol() ||
     (constant_index &&
@@ -4963,7 +5104,7 @@ typet python_list::recorded_tuple_type_or(
   const auto &members = to_struct_type(recorded).components();
   const bool has_bool = std::any_of(
     members.begin(), members.end(), [](const struct_typet::componentt &c) {
-      return c.type().is_bool();
+      return is_bool_type(python_expr::scalar_probe_type(c.type()));
     });
   return has_bool ? fallback : recorded;
 }
@@ -5088,7 +5229,10 @@ void python_list::normalize_index_access_position(
     // For char* (string parameters), skip compile-time normalization: the size
     // is not known statically, so normalization happens at runtime in the
     // char* indexing block below.
-    else if (array_size_negative_index_target(array, list_node))
+    else if (
+      array_size_negative_index_target(array, list_node) &&
+      !(type_utils::is_char_storage(array.type().subtype()) &&
+        converter_.has_non_ascii_str_literal()))
     {
       BigInt v = binary2integer(pos_expr.op0().value().c_str(), true);
       v *= -1;
@@ -5141,6 +5285,49 @@ exprt python_list::index_value(
   return converter_.unwrap_optional_if_needed(optional);
 }
 
+/// CPython raises TypeError for a float index or slice bound of a list or a
+/// str (#12349). numpy raises IndexError instead, so its arrays are left out.
+void python_list::raise_on_float_index(
+  const exprt &array,
+  const exprt &index,
+  const nlohmann::json &node,
+  const std::string &message)
+{
+  if (!index.type().is_floatbv() || !converter_.can_emit_operand_statement())
+    return;
+  const namespacet ns(converter_.symbol_table());
+  const typet &type = ns.follow(array.type());
+  const bool is_list =
+    type == ns.follow(converter_.get_type_handler().get_list_type());
+  const bool is_str = (type.is_array() || type.is_pointer()) &&
+                      type_utils::is_char_storage(type.subtype());
+  if (is_list || is_str)
+    converter_.emit_guarded_raise(
+      true_exprt(),
+      "TypeError",
+      message,
+      converter_.get_location_from_decl(node));
+}
+
+// A constant `xs * n` records every element. Past the recorded ones, `xs * n`
+// reads index 0, which misreads a mixed int/float repetition (open defect).
+// `xs + ys` records each operand's element, so it keeps the index (#10491).
+static size_t recorded_type_index(
+  const nlohmann::json &list_node,
+  size_t index,
+  size_t recorded)
+{
+  if (index < recorded)
+    return index;
+  const bool repetition = !list_node.is_null() && list_node.contains("value") &&
+                          list_node["value"].is_object() &&
+                          list_node["value"].contains("_type") &&
+                          list_node["value"]["_type"] == "BinOp" &&
+                          list_node["value"].contains("op") &&
+                          list_node["value"]["op"]["_type"] == "Mult";
+  return repetition ? 0 : index;
+}
+
 exprt python_list::handle_index_access(
   const exprt &array,
   const nlohmann::json &slice_node)
@@ -5156,11 +5343,16 @@ exprt python_list::handle_index_access(
   {
     list_node = json_utils::find_var_decl(
       list_value_["value"]["id"],
-      converter_.current_function_name(),
+      converter_.current_ast_scope(),
       converter_.ast());
   }
 
   exprt pos_expr = index_value(converter_.get_expr(slice_node), slice_node);
+  raise_on_float_index(
+    array,
+    pos_expr,
+    slice_node,
+    "indices must be integers or slices, not float");
   size_t index = 0;
 
   // Validate index type
@@ -5226,12 +5418,7 @@ exprt python_list::handle_index_access(
       else
       {
         size_t type_index =
-          (!list_node.is_null() && list_node.contains("value") &&
-           list_node["value"].is_object() &&
-           list_node["value"].contains("_type") &&
-           list_node["value"]["_type"] == "BinOp")
-            ? 0
-            : index;
+          recorded_type_index(list_node, index, recorded->size());
 
         if (type_index < recorded->size())
           elem_type = (*recorded)[type_index].second;
@@ -5524,8 +5711,7 @@ exprt python_list::handle_index_access(
 
           const size_t list_size = list_node["value"]["elts"].size();
           const bool out_of_bounds =
-            (!negative_index && index_abs >= list_size) ||
-            (negative_index && index_abs > list_size);
+            negative_index ? (index_abs > list_size) : (index_abs >= list_size);
 
           if (out_of_bounds)
           {
@@ -5591,8 +5777,7 @@ exprt python_list::handle_index_access(
         {
           const size_t list_size = list_node["value"]["elts"].size();
           const bool out_of_bounds =
-            (!negative_index && index_abs >= list_size) ||
-            (negative_index && index_abs > list_size);
+            negative_index ? (index_abs > list_size) : (index_abs >= list_size);
           if (out_of_bounds)
           {
             const locationt l = converter_.get_location_from_decl(list_value_);
@@ -5714,7 +5899,8 @@ exprt python_list::handle_index_access(
     // would reinterpret those int payloads as float garbage (math.dist with
     // integer coordinates returned ~0). The type_id dispatch promotes int
     // payloads correctly, so widen the dispatch to every float read.
-    const bool dispatch_numeric = mixed_numeric || elem_type.is_floatbv();
+    const bool dispatch_numeric =
+      dispatches_numeric_read(array, elem_type, mixed_numeric);
 
     // A heap-migrated user-class instance is stored in a list as a `Class*`
     // pointer: the push path records a pointer-sized element (type_size 8), not
@@ -5744,12 +5930,21 @@ exprt python_list::handle_index_access(
   {
     const typet ll_type = signedbv_typet(64);
     const locationt loc = converter_.get_location_from_decl(list_value_);
+    const bool by_codepoint = converter_.has_non_ascii_str_literal();
+    const exprt text =
+      converter_.get_string_handler().get_array_base_address(array);
 
     // Logical string length excludes the null terminator
-    const exprt str_len = build_sub(
-      build_typecast(to_array_type(resolved_array_type).size(), ll_type),
-      from_integer(1, ll_type),
-      ll_type);
+    const exprt str_len =
+      by_codepoint
+        ? build_typecast(
+            build_call_expr(
+              irep_idt("c:@F@__python_str_codepoint_len"), size_type(), {text}),
+            ll_type)
+        : build_sub(
+            build_typecast(to_array_type(resolved_array_type).size(), ll_type),
+            from_integer(1, ll_type),
+            ll_type);
 
     symbolt &idx_sym = converter_.create_tmp_symbol(
       list_value_, "$str_idx$", ll_type, gen_zero(ll_type));
@@ -5780,7 +5975,14 @@ exprt python_list::handle_index_access(
     code_ifthenelset guard;
     guard.cond() = build_or(is_negative, build_greater_equal(idx, str_len));
     guard.then_case() = throw_code;
-    converter_.add_instruction(guard);
+    if (!list_value_.value("esbmc_in_bounds", false))
+      converter_.add_instruction(guard);
+
+    if (by_codepoint)
+      return build_call_expr(
+        irep_idt("c:@F@__python_str_codepoint_at"),
+        gen_pointer_type(char_type()),
+        {text, idx});
 
     // Tag with #cpp_type==char so downstream consumers (notably
     // python_converter::get_python_type_category) can distinguish a 1-char
@@ -5801,8 +6003,9 @@ exprt python_list::handle_index_access(
     locationt loc = converter_.get_location_from_decl(list_value_);
 
     // --- 1. strlen(array) → len_sym ---
-    const symbolt *strlen_sym =
-      converter_.symbol_table().find_symbol("c:@F@strlen");
+    const bool by_codepoint = converter_.has_non_ascii_str_literal();
+    const symbolt *strlen_sym = converter_.symbol_table().find_symbol(
+      by_codepoint ? "c:@F@__python_str_codepoint_len" : "c:@F@strlen");
     if (!strlen_sym)
       throw std::runtime_error("strlen not found in symbol table");
 
@@ -5872,11 +6075,19 @@ exprt python_list::handle_index_access(
     oob_guard.then_case() = throw_code;
     oob_guard.location() = loc;
     oob_guard.location().property("skipped");
-    converter_.add_instruction(oob_guard);
+    // A lowered for-loop over a str reads below its code-point length, which
+    // never exceeds its byte length (#10259).
+    if (!list_value_.value("esbmc_in_bounds", false))
+      converter_.add_instruction(oob_guard);
 
     // --- 5. __python_str_slice(array, idx, idx+1, 1) ---
     // idx is now a normalized, in-bounds positive index; the slice helper
     // produces a fresh alloca'd single-char null-terminated string.
+    if (by_codepoint)
+      return build_call_expr(
+        irep_idt("c:@F@__python_str_codepoint_at"),
+        gen_pointer_type(char_type()),
+        {array, build_symbol(idx_sym)});
     exprt end_expr =
       build_add(build_symbol(idx_sym), from_integer(1, ll_type), ll_type);
 
@@ -5972,6 +6183,67 @@ exprt python_list::guard_bytes_param_index(
   return idx;
 }
 
+bool python_list::dispatches_numeric_read(
+  const exprt &array,
+  const typet &elem_type,
+  bool mixed_numeric)
+{
+  if (mixed_numeric || is_floatbv_type(scalar_probe_type(elem_type)))
+    return true;
+  // The other way round, a list[int] parameter can receive a mixed int/float
+  // literal, whose ints construction promoted to double (#10970). Only a
+  // read: a store target must stay an lvalue, and a contract clause cannot
+  // take the assertion the read adds.
+  if (
+    converter_.is_store_target(list_value_) || converter_.in_contract_clause())
+    return false;
+  const symbolt *list_sym =
+    array.is_symbol()
+      ? converter_.symbol_table().find_symbol(array.identifier())
+      : nullptr;
+  return elem_type == long_long_int_type() && list_sym &&
+         list_sym->is_parameter &&
+         unrecorded_base_elem_type() == long_long_int_type();
+}
+
+exprt python_list::int_or_whole_float_element(
+  const exprt &pyobject_expr,
+  const typet &int_type)
+{
+  auto member_of = [&](const char *field, const typet &ftype) -> exprt {
+    return build_deref_member(pyobject_expr, field, ftype);
+  };
+  const symbolt *fbuf_sym =
+    converter_.symbol_table().find_symbol("c:list.c@__ESBMC_float_buf");
+  assert(fbuf_sym && "could not find __ESBMC_float_buf symbol");
+  const exprt float_val = build_index(
+    build_symbol(*fbuf_sym),
+    member_of("float_idx", size_type()),
+    double_type());
+  const size_t float_type_id = std::hash<std::string>{}(
+    converter_.get_type_handler().type_to_string(double_type()));
+  const exprt is_float = build_equal(
+    member_of("type_id", size_type()),
+    from_integer(float_type_id, size_type()));
+  const exprt as_int = build_typecast(float_val, int_type);
+
+  code_assertt whole{or_exprt(
+    not_exprt(is_float),
+    build_equal(build_typecast(as_int, double_type()), float_val))};
+  whole.location() = converter_.get_location_from_decl(list_value_);
+  whole.location().user_provided(true);
+  whole.location().comment(
+    "Unsupported: a float element read through a list[int] annotation");
+  converter_.add_instruction(whole);
+
+  const exprt int_val = build_dereference(
+    build_typecast(
+      member_of("value", pointer_typet(empty_typet())),
+      pointer_typet(int_type)),
+    int_type);
+  return build_if(is_float, as_int, int_val);
+}
+
 exprt python_list::extract_pyobject_value(
   const exprt &pyobject_expr,
   const typet &elem_type,
@@ -5983,7 +6255,7 @@ exprt python_list::extract_pyobject_value(
   // size_t (no sort mismatch in BV mode), and float_buf is a typed global
   // double array (real-sorted in --ir mode), so the array read gives the
   // correct real value.
-  if (elem_type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(elem_type)))
   {
     // Helper: build (*pyobject_expr).field for a given field/type.
     auto member_of = [&](const char *field, const typet &ftype) -> exprt {
@@ -6032,6 +6304,9 @@ exprt python_list::extract_pyobject_value(
       equality2tc(tid2, from_integer(float_type_id, migrate_type(size_type())));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
   }
+
+  if (mixed_numeric && elem_type == long_long_int_type())
+    return int_or_whole_float_element(pyobject_expr, elem_type);
 
   // A tagged-scalar element (a variable that was itself dynamically typed
   // before being stored) already IS a PyObject header with its own

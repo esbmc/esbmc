@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_once
+regression/esbmc-unix/partial_order_once_fail
+regression/esbmc-unix/partial_order_once_race
+regression/esbmc-unix/partial_order_once_race_fail
+regression/esbmc-unix/partial_order_reject_deadlock_once

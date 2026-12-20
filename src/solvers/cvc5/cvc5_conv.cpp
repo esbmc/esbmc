@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <util/lang/c_types.h>
 #include <util/arith/mp_arith.h>
+#include <util/arith/arith_tools.h>
 #include <cvc5_conv.h>
 
 #define new_ast new_solver_ast<cvc5_smt_ast>
@@ -30,6 +31,8 @@ cvc5_convt::cvc5_convt(const namespacet &ns, const optionst &options)
   slv.setOption("produce-assertions", "true");
   if (options.get_bool_option("smt-assumptions"))
     slv.setOption("incremental", "true");
+  if (options.get_bool_option("smt-unsat-assumptions"))
+    slv.setOption("produce-unsat-assumptions", "true");
 }
 
 smt_resultt cvc5_convt::dec_solve()
@@ -54,12 +57,22 @@ smt_resultt cvc5_convt::dec_solve_assuming(const ast_vec &assumptions)
   for (smt_astt a : assumptions)
     terms.push_back(to_solver_smt_ast<cvc5_smt_ast>(a)->a);
 
+  unsat_assumption_ids.clear();
   cvc5::Result r = slv.checkSatAssuming(terms);
   if (r.isSat())
     return P_SATISFIABLE;
   if (r.isUnknown())
     return P_ERROR;
+  if (slv.getOption("produce-unsat-assumptions") == "true")
+    for (const cvc5::Term &t : slv.getUnsatAssumptions())
+      unsat_assumption_ids.insert(t.getId());
   return P_UNSATISFIABLE;
+}
+
+bool cvc5_convt::is_unsat_assumption(smt_astt a)
+{
+  return unsat_assumption_ids.count(
+    to_solver_smt_ast<cvc5_smt_ast>(a)->a.getId());
 }
 
 tvt cvc5_convt::get_bool(smt_astt a)
@@ -117,10 +130,9 @@ expr2tc cvc5_convt::get_array_elem(
   auto const *carray = to_solver_smt_ast<cvc5_smt_ast>(array);
   size_t orig_w = array->sort->get_domain_width();
 
-  smt_astt tmpast = mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
-  auto const *tmpa = to_solver_smt_ast<cvc5_smt_ast>(tmpast);
-  cvc5::Term e = slv.mkTerm(cvc5::Kind::SELECT, {carray->a, tmpa->a});
-  delete tmpast;
+  auto const *idx = to_solver_smt_ast<cvc5_smt_ast>(
+    mk_smt_bv(BigInt(index), mk_bv_sort(orig_w)));
+  cvc5::Term e = slv.mkTerm(cvc5::Kind::SELECT, {carray->a, idx->a});
 
   return get_by_ast(subtype, new_ast(e, convert_sort(subtype)));
 }
@@ -272,7 +284,7 @@ smt_astt cvc5_convt::mk_real2int(smt_astt a)
   assert(a->sort->id == SMT_SORT_REAL);
   return new_ast(
     slv.mkTerm(cvc5::Kind::TO_INTEGER, {to_solver_smt_ast<cvc5_smt_ast>(a)->a}),
-    a->sort);
+    mk_int_sort());
 }
 
 smt_astt cvc5_convt::mk_int2real(smt_astt a)
@@ -280,7 +292,7 @@ smt_astt cvc5_convt::mk_int2real(smt_astt a)
   assert(a->sort->id == SMT_SORT_INT);
   return new_ast(
     slv.mkTerm(cvc5::Kind::TO_REAL, {to_solver_smt_ast<cvc5_smt_ast>(a)->a}),
-    a->sort);
+    mk_real_sort());
 }
 
 smt_astt cvc5_convt::mk_isint(smt_astt a)
@@ -288,7 +300,7 @@ smt_astt cvc5_convt::mk_isint(smt_astt a)
   assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
   return new_ast(
     slv.mkTerm(cvc5::Kind::IS_INTEGER, {to_solver_smt_ast<cvc5_smt_ast>(a)->a}),
-    a->sort);
+    boolean_sort);
 }
 
 smt_astt
@@ -772,8 +784,47 @@ smt_astt cvc5_convt::mk_bvnot(smt_astt a)
     a->sort);
 }
 
+smt_astt cvc5_convt::mk_int_bitop(smt_astt a, smt_astt b, cvc5::Kind bvkind)
+{
+  // Exact two's complement while both operands fit in the width; beyond it
+  // the result is left unconstrained (an over-approximation).
+  constexpr uint32_t width = 576;
+  const cvc5::Term x = to_solver_smt_ast<cvc5_smt_ast>(a)->a;
+  const cvc5::Term y = to_solver_smt_ast<cvc5_smt_ast>(b)->a;
+  const cvc5::Term two = slv.mkInteger(2);
+  const cvc5::Term full =
+    slv.mkTerm(cvc5::Kind::POW, {two, slv.mkInteger(width)});
+  const cvc5::Term half =
+    slv.mkTerm(cvc5::Kind::POW, {two, slv.mkInteger(width - 1)});
+  const cvc5::Term neg_half = slv.mkTerm(cvc5::Kind::NEG, {half});
+  auto fits = [&](const cvc5::Term &e) {
+    return slv.mkTerm(
+      cvc5::Kind::AND,
+      {slv.mkTerm(cvc5::Kind::GEQ, {e, neg_half}),
+       slv.mkTerm(cvc5::Kind::LT, {e, half})});
+  };
+  const cvc5::Op to_bv = slv.mkOp(cvc5::Kind::INT_TO_BITVECTOR, {width});
+  const cvc5::Term bv =
+    slv.mkTerm(bvkind, {slv.mkTerm(to_bv, {x}), slv.mkTerm(to_bv, {y})});
+  const cvc5::Term nat = slv.mkTerm(cvc5::Kind::BITVECTOR_TO_NAT, {bv});
+  const cvc5::Term exact = slv.mkTerm(
+    cvc5::Kind::ITE,
+    {slv.mkTerm(cvc5::Kind::GEQ, {nat, half}),
+     slv.mkTerm(cvc5::Kind::SUB, {nat, full}),
+     nat});
+  const cvc5::Term unknown =
+    slv.mkConst(slv.getIntegerSort(), mk_fresh_name("cvc5_convt::int_bitop"));
+  return new_ast(
+    slv.mkTerm(
+      cvc5::Kind::ITE,
+      {slv.mkTerm(cvc5::Kind::AND, {fits(x), fits(y)}), exact, unknown}),
+    mk_int_sort());
+}
+
 smt_astt cvc5_convt::mk_bvxor(smt_astt a, smt_astt b)
 {
+  if (int_encoding)
+    return mk_int_bitop(a, b, cvc5::Kind::BITVECTOR_XOR);
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
   assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
   assert(a->sort->get_data_width() == b->sort->get_data_width());
@@ -787,6 +838,8 @@ smt_astt cvc5_convt::mk_bvxor(smt_astt a, smt_astt b)
 
 smt_astt cvc5_convt::mk_bvor(smt_astt a, smt_astt b)
 {
+  if (int_encoding)
+    return mk_int_bitop(a, b, cvc5::Kind::BITVECTOR_OR);
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
   assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
   assert(a->sort->get_data_width() == b->sort->get_data_width());
@@ -800,6 +853,8 @@ smt_astt cvc5_convt::mk_bvor(smt_astt a, smt_astt b)
 
 smt_astt cvc5_convt::mk_bvand(smt_astt a, smt_astt b)
 {
+  if (int_encoding)
+    return mk_int_bitop(a, b, cvc5::Kind::BITVECTOR_AND);
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
   assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
   assert(a->sort->get_data_width() == b->sort->get_data_width());
@@ -1026,10 +1081,34 @@ smt_astt cvc5_convt::mk_smt_int(const BigInt &theint)
   return new_ast(e, mk_int_sort());
 }
 
+/** `str` with a decimal exponent ("1.5e-3") as the fraction CVC5 reads. */
+static std::string exact_fraction(const std::string &str)
+{
+  const size_t e = str.find_first_of("eE");
+  if (e == std::string::npos)
+    return str;
+
+  std::string digits = str.substr(0, e);
+  const bool negative = digits.starts_with('-');
+  if (negative)
+    digits.erase(0, 1);
+  long scale = std::stol(str.substr(e + 1));
+  if (const size_t dot = digits.find('.'); dot != std::string::npos)
+  {
+    scale -= digits.size() - dot - 1;
+    digits.erase(dot, 1);
+  }
+  const BigInt ten_power = power(10, std::labs(scale));
+  const std::string sign = negative ? "-" : "";
+  if (scale >= 0)
+    return sign + integer2string(string2integer(digits) * ten_power);
+  return sign + digits + "/" + integer2string(ten_power);
+}
+
 smt_astt cvc5_convt::mk_smt_real(const std::string &str)
 {
   smt_sortt s = mk_real_sort();
-  return new_ast(slv.mkReal(str), s);
+  return new_ast(slv.mkReal(exact_fraction(str)), s);
 }
 
 smt_astt cvc5_convt::mk_smt_fpbv(const ieee_floatt &thereal)

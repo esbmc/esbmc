@@ -1,4 +1,10 @@
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <iostream> /* std::cout */
+#include <limits>
+#include <tuple>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <z3_conv.h>
 
 #define new_ast new_solver_ast<z3_smt_ast>
@@ -7,6 +13,42 @@ static void error_handler(Z3_context c, Z3_error_code e)
 {
   log_error("Z3 error {} encountered", Z3_get_error_msg(c, e));
   abort();
+}
+
+// A --z3-opt name=value, typed the way Z3 reads the parameter: true or false,
+// an unsigned integer, a decimal, or otherwise a symbol (#1262).
+static void set_user_param(z3::params &p, const std::string &kv)
+{
+  const std::size_t eq = kv.find('=');
+  if (eq == 0 || eq == std::string::npos)
+  {
+    log_error("--z3-opt expects name=value, got \"{}\"", kv);
+    abort();
+  }
+  const std::string name = kv.substr(0, eq);
+  const std::string value = kv.substr(eq + 1);
+  const bool digits =
+    !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+      return std::isdigit(static_cast<unsigned char>(c));
+    });
+  char *end = nullptr;
+  const double real = std::strtod(value.c_str(), &end);
+  if (value == "true" || value == "false")
+    p.set(name.c_str(), value == "true");
+  else if (digits)
+  {
+    const unsigned long long n = std::strtoull(value.c_str(), nullptr, 10);
+    if (n > std::numeric_limits<unsigned>::max())
+    {
+      log_error("--z3-opt {}: {} is out of range", name, value);
+      abort();
+    }
+    p.set(name.c_str(), static_cast<unsigned>(n));
+  }
+  else if (!value.empty() && *end == '\0')
+    p.set(name.c_str(), real);
+  else
+    p.set(name.c_str(), value.c_str());
 }
 
 smt_solver_baset *create_new_z3_solver(
@@ -18,25 +60,8 @@ smt_solver_baset *create_new_z3_solver(
 {
   std::string z3_file = options.get_option("z3-debug-dump-file");
   if (options.get_bool_option("z3-debug"))
-  {
     // Generate Z3 API file
     Z3_open_log(z3_file.empty() ? "z3.log" : z3_file.c_str());
-
-    // Add Type checker
-    z3::config().set("stats", "true");
-
-    // Add typecheck
-    z3::config().set("type_check", "true");
-    z3::config().set("well_sorted_check", "true");
-
-    // SMT2 Compliant
-    z3::config().set("smtlib2_compliant", "true");
-  }
-
-  if (
-    options.get_bool_option("--smt-formula-only") ||
-    options.get_bool_option("--smt-formula-too"))
-    z3::config().set("smtlib2_compliant", "true");
 
   z3_convt *conv = new z3_convt(ns, options);
   *tuple_api = static_cast<tuple_iface *>(conv);
@@ -45,21 +70,46 @@ smt_solver_baset *create_new_z3_solver(
   return conv;
 }
 
+/// The context parameters the options ask for. A context reads its config
+/// only while it is built, so \p cfg may be a temporary.
+static z3::config &context_config(z3::config &&cfg, const optionst &options)
+{
+  const bool debug = options.get_bool_option("z3-debug");
+  if (debug)
+  {
+    cfg.set("type_check", true);
+    cfg.set("well_sorted_check", true);
+  }
+  if (
+    debug || options.get_bool_option("smt-formula-only") ||
+    options.get_bool_option("smt-formula-too"))
+    cfg.set("smtlib2_compliant", true);
+  return static_cast<z3::config &>(cfg);
+}
+
 z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   : smt_solver_baset(_ns, _options),
     array_iface(true, true),
     fp_convt(this),
-    z3_ctx(),
-    /* `smt` is incomplete for nonlinear real arithmetic, which the
-     * integer/real encoding (--ir) produces from a float multiplication, and
-     * the relevancy=0 below makes it give up rather than grind: it reports
-     * "incomplete (theory arithmetic)", which reaches the user as "SMT solver
-     * failed" with no verdict. Fall back to the complete NRA procedure, which
-     * declines any goal outside QF_NRA and leaves the result unknown exactly
-     * as before. */
+    z3_ctx(context_config(z3::config(), _options)),
+    /* A goal in pure bit-vector logic goes to the `qfbv` tactic: the lazy
+     * bit-blasting of `smt` does not finish on a widening multiplication
+     * overflow check (builtin_overflow_generic). Otherwise `smt` is incomplete
+     * for nonlinear real arithmetic, which the integer/real encoding (--ir)
+     * produces from a float multiplication, and the relevancy=0 below makes it
+     * give up rather than grind: it reports "incomplete (theory arithmetic)",
+     * which reaches the user as "SMT solver failed" with no verdict. Fall back
+     * to the complete NRA procedure, which declines any goal outside QF_NRA and
+     * leaves the result unknown exactly as before. */
     solver((z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
             z3::tactic(z3_ctx, "simplify") &
-            (z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat")))
+            z3::tactic(
+              z3_ctx,
+              Z3_tactic_cond(
+                z3_ctx,
+                z3::probe(z3_ctx, "is-qfbv"),
+                z3::tactic(z3_ctx, "qfbv"),
+                z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
              .mk_solver())
 {
   if (_options.get_bool_option("smt-assumptions"))
@@ -68,6 +118,12 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   p.set("relevancy", 0U);
   p.set("model", true);
   p.set("proof", false);
+  auto user = _options.option_values.find("z3-opt");
+  if (user != _options.option_values.end())
+    for (const std::string &kv : user->second)
+      set_user_param(p, kv);
+  // Z3 checks the parameters when the solver first runs, so a name or value
+  // it rejects reaches error_handler.
   solver.set(p);
   Z3_set_ast_print_mode(z3_ctx, Z3_PRINT_SMTLIB2_COMPLIANT);
   Z3_set_error_handler(z3_ctx, error_handler);
@@ -91,9 +147,24 @@ void z3_convt::pop_ctx()
   smt_solver_baset::pop_ctx();
 }
 
+/// Under --z3-debug, write the formula about to be solved to the file
+/// --z3-debug-smt-file names (log.smt2 by default).
+void z3_convt::dump_debug_smt()
+{
+  if (!options.get_bool_option("z3-debug"))
+    return;
+  const std::string &name = options.get_option("z3-debug-smt-file");
+  std::ofstream out(name.empty() ? "log.smt2" : name);
+  if (out)
+    print_smt_formulae(out);
+  else
+    log_error("Failed to open the Z3 SMT file: {}", name);
+}
+
 smt_resultt z3_convt::dec_solve()
 {
   pre_solve();
+  dump_debug_smt();
 
   z3::check_result result = solver.check();
 
@@ -110,17 +181,28 @@ smt_resultt z3_convt::dec_solve()
 smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)
 {
   pre_solve();
+  dump_debug_smt();
 
   z3::expr_vector terms(z3_ctx);
   for (smt_astt a : assumptions)
     terms.push_back(to_solver_smt_ast<z3_smt_ast>(a)->a);
 
+  unsat_core_ids.clear();
   z3::check_result result = solver.check(terms);
   if (result == z3::sat)
     return P_SATISFIABLE;
   if (result == z3::unsat)
+  {
+    for (const z3::expr &e : solver.unsat_core())
+      unsat_core_ids.insert(e.id());
     return P_UNSATISFIABLE;
+  }
   return P_ERROR;
+}
+
+bool z3_convt::is_unsat_assumption(smt_astt a)
+{
+  return unsat_core_ids.count(to_solver_smt_ast<z3_smt_ast>(a)->a.id());
 }
 
 void z3_convt::assert_ast_in_solver(smt_astt a)
@@ -254,10 +336,19 @@ smt_astt z3_convt::overflow_arith(const expr2tc &expr)
   const expr2tc &op1 = *overflow.operand->get_sub_expr(0);
   const expr2tc &op2 = *overflow.operand->get_sub_expr(1);
 
+  // Before 4.8.15, Z3 folds bvsmul_no_overflow on numerals as if they were
+  // unsigned, so -3 * 5 overflows (Z3 commit 2551631, Z3 issue #5797).
+  static const bool z3_folds_smul_correctly = [] {
+    unsigned major, minor, build, revision;
+    Z3_get_version(&major, &minor, &build, &revision);
+    return std::tie(major, minor, build) >= std::make_tuple(4u, 8u, 15u);
+  }();
+
   // Z3's predicates avoid the generic check's double-width multiplier (#9222).
   if (
     int_encoding || !is_mul2t(overflow.operand) || !is_bv_type(op1) ||
-    op1->type != op2->type)
+    op1->type != op2->type ||
+    (is_signedbv_type(op1) && !z3_folds_smul_correctly))
     return smt_solver_baset::overflow_arith(expr);
 
   const z3::expr &a = to_solver_smt_ast<z3_smt_ast>(convert_ast(op1))->a;
@@ -431,6 +522,28 @@ smt_astt z3_convt::mk_bvneg(smt_astt a)
   return new_ast((-to_solver_smt_ast<z3_smt_ast>(a)->a), a->sort);
 }
 
+smt_astt z3_convt::mk_int_bitop(
+  smt_astt a,
+  smt_astt b,
+  z3::expr (*op)(const z3::expr &, const z3::expr &))
+{
+  // Two's complement on Int is exact while both operands fit in the width;
+  // beyond it the result is left unconstrained (an over-approximation).
+  constexpr unsigned width = 576;
+  const z3::expr &x = to_solver_smt_ast<z3_smt_ast>(a)->a;
+  const z3::expr &y = to_solver_smt_ast<z3_smt_ast>(b)->a;
+  z3::expr bound = z3_ctx.int_val(1);
+  for (unsigned i = 1; i < width; ++i)
+    bound = bound * 2;
+  bound = bound.simplify();
+  auto fits = [&](const z3::expr &e) { return e >= -bound && e < bound; };
+  z3::expr exact =
+    z3::bv2int(op(z3::int2bv(width, x), z3::int2bv(width, y)), true);
+  z3::expr unknown =
+    z3_ctx.int_const(mk_fresh_name("z3_convt::int_bitop").c_str());
+  return new_ast(z3::ite(fits(x) && fits(y), exact, unknown), mk_int_sort());
+}
+
 smt_astt z3_convt::mk_bvnot(smt_astt a)
 {
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -440,21 +553,8 @@ smt_astt z3_convt::mk_bvnot(smt_astt a)
 smt_astt z3_convt::mk_bvxor(smt_astt a, smt_astt b)
 {
   if (int_encoding)
-  {
-    assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
-    z3::expr a_expr = to_solver_smt_ast<z3_smt_ast>(a)->a;
-    z3::expr b_expr = to_solver_smt_ast<z3_smt_ast>(b)->a;
-    // Get the signedbv bit-width
-    size_t bit_width = signed_size_type2()->get_width();
-    // Convert integers to bit-vectors
-    z3::expr a_bv = z3::int2bv(bit_width, a_expr);
-    z3::expr b_bv = z3::int2bv(bit_width, b_expr);
-    // Perform bitwise XOR using the correct syntax
-    z3::expr xor_bv = a_bv ^ b_bv; // Equivalent to mk_bvxor
-    // Convert result back to integer
-    z3::expr int_xor = z3::bv2int(xor_bv, true); // 'true' = signed conversion
-    return new_ast(int_xor, mk_int_sort());
-  }
+    return mk_int_bitop(
+      a, b, [](const z3::expr &x, const z3::expr &y) { return x ^ y; });
   else
   {
     assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -470,21 +570,8 @@ smt_astt z3_convt::mk_bvxor(smt_astt a, smt_astt b)
 smt_astt z3_convt::mk_bvor(smt_astt a, smt_astt b)
 {
   if (int_encoding)
-  {
-    assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
-    z3::expr a_expr = to_solver_smt_ast<z3_smt_ast>(a)->a;
-    z3::expr b_expr = to_solver_smt_ast<z3_smt_ast>(b)->a;
-    // Get the signedbv bit-width
-    size_t bit_width = signed_size_type2()->get_width();
-    // Convert integers to bit-vectors
-    z3::expr a_bv = z3::int2bv(bit_width, a_expr);
-    z3::expr b_bv = z3::int2bv(bit_width, b_expr);
-    // Perform bitwise OR operation
-    z3::expr or_bv = a_bv | b_bv; // Equivalent to mk_bvor
-    // Convert result back to integer
-    z3::expr int_or = z3::bv2int(or_bv, true); // 'true' = signed conversion
-    return new_ast(int_or, mk_int_sort());
-  }
+    return mk_int_bitop(
+      a, b, [](const z3::expr &x, const z3::expr &y) { return x | y; });
   else
   {
     assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -500,21 +587,8 @@ smt_astt z3_convt::mk_bvor(smt_astt a, smt_astt b)
 smt_astt z3_convt::mk_bvand(smt_astt a, smt_astt b)
 {
   if (int_encoding)
-  {
-    assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
-    z3::expr a_expr = to_solver_smt_ast<z3_smt_ast>(a)->a;
-    z3::expr b_expr = to_solver_smt_ast<z3_smt_ast>(b)->a;
-    // Get the signed bit-width
-    size_t bit_width = signed_size_type2()->get_width();
-    // Convert integers to bit-vectors
-    z3::expr a_bv = z3::int2bv(bit_width, a_expr);
-    z3::expr b_bv = z3::int2bv(bit_width, b_expr);
-    // Perform bitwise AND operation
-    z3::expr and_bv = a_bv & b_bv; // Equivalent to mk_bvand
-    // Convert result back to integer
-    z3::expr int_and = z3::bv2int(and_bv, true); // 'true' = signed conversion
-    return new_ast(int_and, mk_int_sort());
-  }
+    return mk_int_bitop(
+      a, b, [](const z3::expr &x, const z3::expr &y) { return x & y; });
   else
   {
     assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -1125,7 +1199,8 @@ smt_astt z3_convt::tuple_create(const expr2tc &structdef)
   // Populate tuple with members of that struct
   z3::expr_vector args(z3_ctx);
   for (std::size_t i = 0; i < member_types.size(); ++i)
-    args.push_back(to_solver_smt_ast<z3_smt_ast>(convert_ast(members[i]))->a);
+    args.push_back(
+      to_solver_smt_ast<z3_smt_ast>(ir_ieee_api->stored(members[i]))->a);
 
   // Create tuple itself, return to caller. This is a lump of data, we don't
   // need to bind it to a name or symbol.
@@ -1323,6 +1398,12 @@ tvt z3_convt::get_bool(smt_astt a)
     log_debug("solver", "Z3 returned no boolean value; term is unevaluatable");
     return tvt(tvt::TV_UNKNOWN);
   }
+}
+
+bool z3_convt::has_bv_value(smt_astt a)
+{
+  const z3_smt_ast *za = to_solver_smt_ast<z3_smt_ast>(a);
+  return solver.get_model().eval(za->a, true).is_numeral();
 }
 
 BigInt z3_convt::get_bv(smt_astt a, bool is_signed)

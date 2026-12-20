@@ -1,0 +1,5 @@
+CORE
+b.cpp
+main.cpp
+\A(?![\s\S]*-Wodr)
+^VERIFICATION SUCCESSFUL$

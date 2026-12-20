@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --check-vacuity --max-k-step 5
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*Vacuous discharge)[\s\S]*\Z

@@ -622,7 +622,8 @@ exprt python_dict_handler::create_dict_from_literal(
     // it always intercepts the throw and falls back to the integer path.
     try
     {
-      if (!type_handler_.get_typet(value_node).is_floatbv())
+      if (!is_floatbv_type(
+            scalar_probe_type(type_handler_.get_typet(value_node))))
       {
         all_values_float = false;
         break;
@@ -643,6 +644,8 @@ exprt python_dict_handler::create_dict_from_literal(
   for (size_t i = 0; i < keys.size(); ++i)
   {
     exprt key_expr = converter_.get_expr(keys[i]);
+    converter_.refuse_skipped_hash(
+      key_expr.type(), "set or dict hashing", location);
 
     const std::string key_elem_id = materialize_tuple_key(key_expr, element);
 

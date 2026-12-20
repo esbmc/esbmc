@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary --loop-invariant-check --loop-declared-assigns --unwind 6
+^\s+PASSED\s+\[main\.assertion\.3\]\s+line\s+15\s+loop write containment
+^VERIFICATION SUCCESSFUL$

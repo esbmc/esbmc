@@ -3,11 +3,14 @@ title: "Integer vs. Bit-Vector Encoding"
 ---
 
 ESBMC encodes arithmetic as bit-precise bit-vectors by default. The `--ir`
-option switches to an integer/real (`Int`/`Real` sort) encoding instead. The two
-encodings expose a tradeoff: integer encoding can refute some assertions far
-faster, while bit-vector encoding is the only one that captures fixed-width
-overflow. The examples below illustrate both sides of that tradeoff and a manual
-workflow for combining them.
+option switches to an integer/real (`Int`/`Real` sort) encoding instead. The
+integer encoding has no width, which can make solving cheaper, but only the
+bit-vector encoding captures fixed-width overflow, so a `VERIFICATION
+SUCCESSFUL` under `--ir` is not a proof for the C program. What each encoding
+models is described under
+[Integer and real encodings](/docs/theory/smt-formula-generation#ir). The
+examples below show both sides of that tradeoff and a manual workflow for
+combining them.
 
 ## Example 1: Checking the Pythagorean Theorem
 
@@ -18,9 +21,9 @@ mathematics:
 #include <assert.h>
 
 int main() {
-  _BitInt(100000) a = nondet_int();
-  _BitInt(100000) b = nondet_int();
-  _BitInt(100000) c = nondet_int();
+  _BitInt(128) a = nondet_int();
+  _BitInt(128) b = nondet_int();
+  _BitInt(128) c = nondet_int();
 
   __ESBMC_assume(a > 0 && b > 0 && c > 0);
 
@@ -28,20 +31,17 @@ int main() {
 }
 ```
 
-This program verifies whether the values of `a`, `b`, and `c` satisfy the
-equation: `a^2 + b^2 = c^2`.
-
-If we use bit-vector encoding, most state-of-the-art SMT solvers struggle to
-find a counterexample that refutes this assertion due to the large integers
-(i.e., \_BitInt(100000)). However, if we use integer encoding, the solver can
-quickly find a counterexample, as shown below:
+This program checks whether the values of `a`, `b`, and `c` satisfy the
+equation `a^2 + b^2 = c^2`. Under `--ir` (which selects Z3), the solver returns
+small integers as a counterexample:
 
 ```
 [Counterexample]
 
+
 State 1 file example1.c line 4 column 3 function main thread 0
 ----------------------------------------------------
-  a = 1
+  a = 2
 
 State 2 file example1.c line 5 column 3 function main thread 0
 ----------------------------------------------------
@@ -49,37 +49,31 @@ State 2 file example1.c line 5 column 3 function main thread 0
 
 State 3 file example1.c line 6 column 3 function main thread 0
 ----------------------------------------------------
-  c = 2
+  c = 3
 
-State 4 file example1.c line 10 column 3 function main thread 0
+State 5 file example1.c line 10 column 3 function main thread 0
 ----------------------------------------------------
 Violated property:
   file example1.c line 10 column 3 function main
   assertion (a * a) + (b * b) == (c * c)
-  a * a + b * b == c * c
-
+...
 
 VERIFICATION FAILED
 ```
 
-We can produce an executable test case to confirm this assertion violation as
-follows:
-
-```
-$ clang example1-test.c -o example1-test
-$ ./example1-test
-example1-test: example1-test.c:9: int main(): Assertion `(a * a) + (b * b) == (c * c)' failed.
-Aborted (core dumped)
-```
+The default bit-vector encoding also refutes the assertion in under a second
+here, with Bitwuzla (`a = b = c = 2147483647`) and with Z3 (`a = b = 32`,
+`c = 1073741827`): the operands are 128-bit values, the widest `_BitInt` the C
+frontend accepts in this build (wider ones are rejected with `signed _BitInt of
+bit sizes greater than 128 not supported`).
 
 ## Key Takeaways:
 
-- Bit-vector encoding makes it harder for SMT solvers to find counterexamples
-  due to the bit-precise arithmetic at large bit-widths.
-- Integer encoding allows solvers to quickly refute the assertion by finding a
-  simple counterexample (e.g., a = 1, b = 1, c = 2).
-- This demonstrates the impact of encoding choices on the efficiency of
-  SMT-based verification tools.
+- Both encodings refute this assertion; the integer encoding's counterexample
+  uses small values that are easy to read and to turn into a test case.
+- The cost of bit-vector arithmetic depends on the operand width, while the
+  integer encoding has none; which encoding is faster depends on the program
+  and the solver.
 
 ## Example 2: Handling Overflow in Integer Addition
 
@@ -124,8 +118,11 @@ Violated property:
 VERIFICATION FAILED
 ```
 
-While integer encoding proves the program is safe, overflow issues require
-explicit checks. To prevent overflow, we must add assertion as follows:
+The integer encoding reports `VERIFICATION SUCCESSFUL` for the same program,
+because `a + b` cannot overflow an unbounded integer. That verdict is wrong for
+C. Under `--ir`, `--overflow-check` adds the overflow claims back and reports
+`arithmetic overflow on add` with `a = 2147483647`, `b = 1`. The same check can
+also be written as an explicit assertion:
 
 ```C
 #include <assert.h>
@@ -202,10 +199,10 @@ Aborted (core dumped)
 
 ## Key Observations:
 
-- Bit-vector encoding can detect overflow, but may require additional explicit
-  checks to handle cases such as integer overflow.
-- The integer encoding efficiently verifies the correctness of the program once
-  overflow checks are introduced, ensuring safe behavior.
+- Bit-vector encoding detects the overflow directly.
+- The integer encoding misses it unless overflow is checked, by
+  `--overflow-check` or by explicit assertions; it does not model unsigned
+  wrap-around at all.
 
 ## A Manual Refinement Workflow
 

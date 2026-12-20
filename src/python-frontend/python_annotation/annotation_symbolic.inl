@@ -36,6 +36,28 @@ bool python_annotation<Json>::are_all_user_classes(
   return true;
 }
 
+// Whether a parameter annotated `type` may be retyped from its call sites: a
+// bare container, whose element type they give, or a class the program
+// subclasses. Python does not enforce annotations, so `def run(a: A)` called
+// with a B must run B's overrides (#10304).
+template <class Json>
+bool python_annotation<Json>::is_refinable_annotation(
+  const std::string &type) const
+{
+  if (type == "list" || type == "dict" || type == "set")
+    return true;
+  if (!json_utils::is_class(type, ast_))
+    return false;
+  for (const Json &stmt : ast_["body"])
+    if (
+      stmt.value("_type", std::string()) == "ClassDef" &&
+      stmt.contains("bases"))
+      for (const Json &base : stmt["bases"])
+        if (base.value("id", std::string()) == type)
+          return true;
+  return false;
+}
+
 // Lists whose element types differ between call sites, e.g. list[str] and
 // list[int]: no one annotation types the parameter (#9545).
 template <class Json>
@@ -52,14 +74,15 @@ bool python_annotation<Json>::are_scalar_list_types(
 // Whether call sites passing `types` get a copy of the function per type.
 // Besides user classes, a parameter given an int at one call and a float at
 // another gets one: widening it to float gives the int call a float result,
-// which then fails isinstance(..., int) (#8627).
+// which then fails isinstance(..., int) (#8627). So does one given a bool and
+// an int or float, as in f(0.5) and f(False).
 template <class Json>
 bool python_annotation<Json>::are_specializable_types(
   const std::vector<std::string> &types) const
 {
   if (are_all_user_classes(types) || are_scalar_list_types(types))
     return true;
-  bool has_int = false, has_float = false, has_str = false;
+  bool has_int = false, has_float = false, has_str = false, has_bool = false;
   for (const auto &t : types)
   {
     if (t != "int" && t != "float" && t != "str" && t != "bool")
@@ -67,10 +90,14 @@ bool python_annotation<Json>::are_specializable_types(
     has_int |= t == "int";
     has_float |= t == "float";
     has_str |= t == "str";
+    has_bool |= t == "bool";
   }
-  // A str among numbers would otherwise leave the parameter void *, which a
-  // str comparison then dereferences as a pointer (#9284, #8314).
-  return (has_int && has_float) || (has_str && (has_int || has_float));
+  // A str or a bool among numbers would otherwise leave the parameter void *,
+  // which a str comparison then dereferences as a pointer (#9284, #8314), and
+  // a float model parameter such as math.radians's reads through its address,
+  // dropping any fraction.
+  return (has_int && has_float) ||
+         ((has_str || has_bool) && (has_int || has_float));
 }
 
 // Whether `func_name` already has a specialization pending that covers

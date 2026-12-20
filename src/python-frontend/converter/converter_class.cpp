@@ -1,5 +1,6 @@
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/model_path.h>
 #include <python-frontend/class/python_class_builder.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/string/string_builder.h>
@@ -14,6 +15,7 @@
 #include <util/lang/python_types.h>
 #include <util/irep/std_code.h>
 
+#include <array>
 #include <functional>
 #include <set>
 #include <unordered_map>
@@ -26,7 +28,7 @@ exprt python_converter::make_enum_member_struct_expr(
 {
   // Get the struct type for the enum class (e.g. tag-TrafficLight)
   const symbolt *type_sym = symbol_table_.find_symbol("tag-" + class_name);
-  if (!type_sym || !type_sym->get_type().is_struct())
+  if (!type_sym || !is_struct_type(migrate_symbol_type(*type_sym)))
   {
     log_error("Enum class '{}' has no struct type in symbol table", class_name);
     abort();
@@ -220,31 +222,6 @@ bool python_converter::is_instance_attribute(
   return false;
 }
 
-// Appends what each plain assignment to `name` under `node` assigns, outside
-// nested scopes. A binding these miss is still counted by count_name_bindings,
-// which then forces the fallback.
-static void collect_assigned_values(
-  const nlohmann::json &node,
-  const std::string &name,
-  std::vector<const nlohmann::json *> &values)
-{
-  if (node.is_object())
-  {
-    const std::string kind = node.value("_type", "");
-    if (
-      kind == "FunctionDef" || kind == "AsyncFunctionDef" ||
-      kind == "ClassDef" || kind == "Lambda")
-      return;
-    if (
-      const nlohmann::json *value =
-        json_utils::plain_assigned_value(node, name))
-      values.push_back(value);
-  }
-  for (const auto &child : node)
-    if (child.is_structured())
-      collect_assigned_values(child, name, values);
-}
-
 // `value`, or every value assigned to the local it names when plain
 // assignments are all of that local's bindings in `method` (#9073).
 static std::vector<const nlohmann::json *>
@@ -254,7 +231,8 @@ assigned_values(const nlohmann::json &value, const nlohmann::json &method)
     return {&value};
   const std::string name = value["id"].get<std::string>();
   std::vector<const nlohmann::json *> values;
-  collect_assigned_values(method["body"], name, values);
+  json_utils::collect_plain_assigned_values(
+    method["body"], name, values, /*stop_at_nested_scopes=*/true);
   if (
     values.empty() ||
     values.size() != json_utils::count_name_bindings(method, name))
@@ -268,6 +246,16 @@ typet python_converter::shared_tuple_struct(
   const std::unordered_map<std::string, nlohmann::json> &param_annotations)
 {
   const auto values = assigned_values(value, method);
+  // `self.pos = pos` with `pos: tuple[int, int]`, as the annotator also
+  // writes from the call sites, and never rebound: the parameter's shape.
+  const auto param = value.is_object()
+                       ? param_annotations.find(value.value("id", ""))
+                       : param_annotations.end();
+  if (values.front() == &value && param != param_annotations.end())
+  {
+    const typet type = get_type_from_annotation(param->second, value);
+    return tuple_handler_->is_tuple_type(type) ? type : empty_typet();
+  }
   const typet shape =
     infer_tuple_struct_from_value(*values.front(), param_annotations);
   for (auto it = std::next(values.begin()); it != values.end(); ++it)
@@ -313,6 +301,54 @@ static bool rebinds_class_attribute(
   return false;
 }
 
+// Whether some statement under @p node stores `x.attr` through a name other
+// than `self` and @p class_name.
+static bool stores_attribute_outside(
+  const nlohmann::json &node,
+  const std::string &class_name,
+  const std::string &attr_name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "Attribute" &&
+    node.value("attr", "") == attr_name && node.contains("ctx") &&
+    node["ctx"].value("_type", "") != "Load")
+  {
+    const std::string receiver = node["value"].value("id", "");
+    if (receiver != "self" && receiver != class_name)
+      return true;
+  }
+  for (const auto &child : node)
+    if (
+      child.is_structured() &&
+      stores_attribute_outside(child, class_name, attr_name))
+      return true;
+  return false;
+}
+
+// The class attributes of @p class_node that code outside the class stores on
+// an instance. An instance that skipped the store reads the class attribute as
+// it is then, not as the constructor seeded it, so each needs a presence flag
+// (#8267).
+std::vector<std::string> python_converter::outside_stored_class_attrs(
+  const nlohmann::json &class_node) const
+{
+  const std::string class_name = class_node.value("name", "");
+  std::vector<std::string> attrs;
+  for (const auto &stmt : class_node["body"])
+  {
+    const std::string attr = stmt.value("_type", "") == "AnnAssign"
+                               ? stmt["target"].value("id", "")
+                               : "";
+    if (
+      !attr.empty() &&
+      (!seeds_class_attributes(class_node) ||
+       rebinds_class_attribute(*ast_json, class_name, attr)) &&
+      stores_attribute_outside(*ast_json, class_name, attr))
+      attrs.push_back(attr);
+  }
+  return attrs;
+}
+
 void python_converter::reject_maybe_unset_instance_attr(
   bool instance_written,
   const symbolt &symbol,
@@ -337,6 +373,11 @@ void python_converter::reject_maybe_unset_instance_attr(
   class_sid.set_object(attr_name);
   if (!symbol_table_.find_symbol(class_sid.to_string()))
     return;
+  const symbolt *tag = symbol_table_.find_symbol(obj_type_name);
+  if (
+    tag && tag->get_type().is_struct() &&
+    to_struct_type(tag->get_type()).has_component(attr_name + "$set"))
+    return;
 
   // The generated constructor seeds the field with the class body's value,
   // which is right until something rebinds the class attribute.
@@ -354,11 +395,7 @@ void python_converter::reject_maybe_unset_instance_attr(
     attr_name + "'");
 }
 
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 static bool is_load(const nlohmann::json &node)
 {
@@ -613,7 +650,8 @@ called_function(const code_function_callt &call, const contextt &symbols)
   const symbolt *callee = call.function().is_symbol()
                             ? symbols.find_symbol(call.function().identifier())
                             : nullptr;
-  return callee && callee->get_type().is_code() ? callee : nullptr;
+  return callee && is_code_type(migrate_symbol_type(*callee)) ? callee
+                                                              : nullptr;
 }
 
 /// The call's first argument with its casts stripped, or nil.
@@ -757,7 +795,7 @@ void python_converter::refuse_misaligned_self_calls() const
       refuse_misaligned_self_call(*call, ns);
   };
   symbol_table_.foreach_operand_in_order([&](const symbolt &s) {
-    if (s.get_type().is_code())
+    if (is_code_type(migrate_symbol_type(s)))
       visit(s.get_value());
   });
 }
@@ -841,27 +879,28 @@ typet python_converter::ctor_param_attr_type(
            : self_ctor_arg_type(module_bodies, class_name, param_idx);
 }
 
+/// Normalise Assign / AnnAssign into a (target, value) pair. Returns
+/// nullptrs for stmts we don't handle.
+static std::pair<const nlohmann::json *, const nlohmann::json *>
+tgt_val(const nlohmann::json &stmt)
+{
+  if (!stmt.is_object() || !stmt.contains("value"))
+    return {nullptr, nullptr};
+  const std::string &k = stmt.value("_type", "");
+  if (
+    k == "Assign" && stmt.contains("targets") && stmt["targets"].is_array() &&
+    !stmt["targets"].empty())
+    return {&stmt["targets"][0], &stmt["value"]};
+  if (k == "AnnAssign" && stmt.contains("target"))
+    return {&stmt["target"], &stmt["value"]};
+  return {nullptr, nullptr};
+}
+
 typet python_converter::infer_attr_type_from_usage(
   const std::string &class_name,
   const std::string &attr_name)
 {
   const auto &module_body = (*ast_json)["body"];
-
-  // Normalise Assign / AnnAssign into a (target, value) pair. Returns
-  // nullptrs for stmts we don't handle.
-  auto tgt_val = [](const nlohmann::json &stmt)
-    -> std::pair<const nlohmann::json *, const nlohmann::json *> {
-    if (!stmt.is_object() || !stmt.contains("value"))
-      return {nullptr, nullptr};
-    const std::string &k = stmt.value("_type", "");
-    if (
-      k == "Assign" && stmt.contains("targets") && stmt["targets"].is_array() &&
-      !stmt["targets"].empty())
-      return {&stmt["targets"][0], &stmt["value"]};
-    if (k == "AnnAssign" && stmt.contains("target"))
-      return {&stmt["target"], &stmt["value"]};
-    return {nullptr, nullptr};
-  };
 
   // Predicate: a typet produced by the helpers below is "unset" if it was
   // default-constructed (empty id) or explicitly nil. Either form means
@@ -920,7 +959,6 @@ typet python_converter::infer_attr_type_from_usage(
       }
     }
   };
-  populate_var_map(module_body);
 
   // Resolve a class name to a pointer-to-struct type. Uses symbol_typet so
   // the struct is resolved lazily via ns.follow() at use time — capturing
@@ -936,6 +974,9 @@ typet python_converter::infer_attr_type_from_usage(
     if (!rhs.is_object())
       return typet();
     const std::string k = rhs.value("_type", "");
+    const typet array_type = numpy_call_type(rhs);
+    if (!unset(array_type))
+      return array_type;
     if (
       k == "Call" && rhs["func"].is_object() &&
       rhs["func"].value("_type", "") == "Name" && rhs["func"].contains("id"))
@@ -962,11 +1003,8 @@ typet python_converter::infer_attr_type_from_usage(
     {
       auto [t, v] = tgt_val(stmt);
       if (
-        !t || !v || !t->is_object() || t->value("_type", "") != "Attribute" ||
-        t->value("attr", "") != attr_name || !t->contains("value") ||
-        !(*t)["value"].is_object() ||
-        (*t)["value"].value("_type", "") != "Name" ||
-        !(*t)["value"].contains("id") ||
+        !t || !v || !json_utils::is_attribute_named(*t, attr_name) ||
+        !json_utils::is_name((*t)["value"]) ||
         !base_ok((*t)["value"]["id"].get<std::string>()))
         continue;
       typet r = infer_rhs(*v);
@@ -980,14 +1018,31 @@ typet python_converter::infer_attr_type_from_usage(
     return first;
   };
 
-  // Preferred: module-level `<var>.<attr> = <rhs>` where <var> is a known
-  // instance of class_name (handles `n1.next = n2` after `n1 = Node(1)`).
-  typet t = scan(module_body, [&](const std::string &name) {
+  auto is_instance = [&](const std::string &name) {
     auto it = var_to_class.find(name);
     return it != var_to_class.end() && it->second == class_name;
-  });
-  if (!unset(t))
-    return t;
+  };
+
+  // Preferred: module-level `<var>.<attr> = <rhs>` where <var> is a known
+  // instance of class_name (handles `n1.next = n2` after `n1 = Node(1)`), in
+  // this module, then in the entry module, which sets the attributes of an
+  // imported class such as an operational model's (`clf.coef_ =
+  // np.array(...)`). A store is probed in its own module, where its names
+  // resolve.
+  const std::array<const nlohmann::json *, 2> store_modules{
+    ast_json, entry_ast_ != ast_json ? entry_ast_ : nullptr};
+  for (const nlohmann::json *module : store_modules)
+  {
+    if (!module)
+      continue;
+    const typet t = with_ast(module, [&]() {
+      populate_var_map((*module)["body"]);
+      return scan((*module)["body"], is_instance);
+    });
+    if (!unset(t))
+      return t;
+  }
+  populate_var_map(module_body);
 
   // Cross-module inference sources. A class and the code that constructs it can
   // live in different modules: e.g. `Node` is defined in node.py while the
@@ -1082,11 +1137,8 @@ typet python_converter::infer_attr_type_from_usage(
       {
         auto [t, v] = tgt_val(stmt);
         if (
-          !t || !v || !t->is_object() || t->value("_type", "") != "Attribute" ||
-          t->value("attr", "") != attr_name || !t->contains("value") ||
-          !(*t)["value"].is_object() ||
-          (*t)["value"].value("_type", "") != "Name" ||
-          (*t)["value"].value("id", "") != "self")
+          !t || !v || !json_utils::is_attribute_named(*t, attr_name) ||
+          !json_utils::is_name((*t)["value"], "self"))
           continue;
         if (
           v->is_object() && v->value("_type", "") == "Name" &&
@@ -1171,25 +1223,31 @@ typet python_converter::infer_attr_type_from_usage(
   // unified across all functions so conflicting assignments collapse to
   // any_type() — same soundness rule as the module/method scans. Runs last
   // because it rebuilds var_to_class, which the fallbacks above still rely on.
+  // As for the module-level stores, the entry module's functions are scanned
+  // too, in that module: they set an imported class's attributes.
   {
     typet fn_unified;
-    for (const auto &fn : module_body)
+    for (const nlohmann::json *module : store_modules)
     {
-      if (
-        !fn.is_object() || fn.value("_type", "") != "FunctionDef" ||
-        !fn.contains("body") || !fn["body"].is_array())
+      if (!module)
         continue;
-      populate_var_map(fn["body"]);
-      typet r = scan(fn["body"], [&](const std::string &name) {
-        auto it = var_to_class.find(name);
-        return it != var_to_class.end() && it->second == class_name;
-      });
-      if (unset(r))
-        continue;
-      if (unset(fn_unified))
-        fn_unified = r;
-      else if (fn_unified != r)
-        return typet();
+      for (const auto &fn : (*module)["body"])
+      {
+        if (
+          !fn.is_object() || fn.value("_type", "") != "FunctionDef" ||
+          !fn.contains("body") || !fn["body"].is_array())
+          continue;
+        const typet r = with_ast(module, [&]() {
+          populate_var_map(fn["body"]);
+          return scan(fn["body"], is_instance);
+        });
+        if (unset(r))
+          continue;
+        if (unset(fn_unified))
+          fn_unified = r;
+        else if (fn_unified != r)
+          return typet();
+      }
     }
     if (!unset(fn_unified))
       return fn_unified;
@@ -1221,11 +1279,7 @@ python_converter::reachable_module_bodies() const
 
 namespace
 {
-bool is_attribute_named(const nlohmann::json &n, const std::string &attr_name)
-{
-  return n.is_object() && n.value("_type", "") == "Attribute" &&
-         n.value("attr", "") == attr_name;
-}
+using json_utils::is_attribute_named;
 
 /// The value `n` stores into an attribute named `attr_name`, if `n` is a
 /// single-target assignment to one; nullptr otherwise.
@@ -1364,6 +1418,11 @@ typet python_converter::none_attribute_type(const std::string &attr_name) const
     none_flagged_attributes_.insert(attr_name);
     return any_type();
   }
+  if (found.scalar.empty() && model_path::in_sklearn_model(current_python_file))
+    throw std::runtime_error(
+      "'" + current_class_name_ + "." + attr_name +
+      "' is never set by the program: the scikit-learn models take a fitted "
+      "estimator's parameters from the program");
   return found.scalar.empty() ? none_type()
                               : type_handler_.build_optional_type(
                                   type_handler_.get_typet(found.scalar));
@@ -1416,6 +1475,39 @@ typet python_converter::any_attribute_type(
            : from_usage;
 }
 
+/// The Optional[V] that @p value, a `d.get(k)` without a default, reads when
+/// `d` is a parameter annotated `dict[K, V]` with a scalar V: the struct
+/// handle_dict_get builds, so the attribute keeps its None flag (#10831).
+/// @p fallback otherwise.
+typet python_converter::dict_get_optional_type(
+  const nlohmann::json &value,
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations,
+  const typet &fallback) const
+{
+  if (
+    !value.is_object() || value.value("_type", "") != "Call" ||
+    value["func"].value("_type", "") != "Attribute" ||
+    value["func"].value("attr", "") != "get" || value["args"].size() != 1 ||
+    !value["keywords"].empty() ||
+    value["func"]["value"].value("_type", "") != "Name")
+    return fallback;
+  const auto param =
+    param_annotations.find(value["func"]["value"].value("id", ""));
+  if (
+    param == param_annotations.end() ||
+    param->second.value("_type", "") != "Subscript" ||
+    param->second["value"].value("id", "") != "dict")
+    return fallback;
+  const typet held =
+    dict_handler_->get_dict_value_type_from_annotation(param->second);
+  const type2tc held2 = migrate_type(held);
+  if (
+    !is_signedbv_type(held2) && !is_floatbv_type(held2) &&
+    !is_bool_type(held2))
+    return fallback;
+  return type_handler_.build_optional_type(held);
+}
+
 /// Whether @p value, stored by method @p func_node, is built only from
 /// dynamically-typed operands: tagged attributes of @p clazz and unannotated
 /// parameters that call sites tag.
@@ -1455,9 +1547,10 @@ typet python_converter::self_attribute_type(
 {
   const nlohmann::json &base = node["value"];
   const struct_typet *owner = &clazz;
+  typet held;
   if (base.value("_type", "") == "Attribute")
   {
-    typet held = ns.follow(self_attribute_type(base, clazz));
+    held = ns.follow(self_attribute_type(base, clazz));
     if (held.is_pointer())
       held = ns.follow(held.subtype());
     if (!held.is_struct())
@@ -1544,6 +1637,38 @@ typet python_converter::unannotated_attribute_type(
            : fallback;
 }
 
+/// The array type a NumPy call over literals yields, or nil. The annotation
+/// pass types a NumPy array as a list, which cannot hold the array the call
+/// builds. A call that reads a name is not probed: the class is built outside
+/// the scope the name resolves in.
+typet python_converter::numpy_call_type(const nlohmann::json &value)
+{
+  if (
+    !is_numpy_module_call(value) ||
+    json_utils::contains_name(value.value("args", nlohmann::json())) ||
+    json_utils::contains_name(value.value("keywords", nlohmann::json())))
+    return typet();
+  const exprt probe = probe_expr(value);
+  const bool is_array =
+    !python_frontend::contains_cpp_throw(probe) && probe.type().is_array();
+  return is_array ? probe.type() : typet();
+}
+
+/// The array type of `self.<attr> = np.<call>(...)`, setting @p attr; nil for
+/// any other statement.
+typet python_converter::numpy_self_store_type(
+  const nlohmann::json &stmt,
+  std::string &attr)
+{
+  const auto [target, value] = tgt_val(stmt);
+  if (
+    !target || target->value("_type", "") != "Attribute" ||
+    !json_utils::is_name((*target)["value"], "self"))
+    return typet();
+  attr = target->value("attr", "");
+  return numpy_call_type(*value);
+}
+
 void python_converter::get_attributes_from_self(
   const nlohmann::json &func_node,
   struct_typet &clazz)
@@ -1555,6 +1680,8 @@ void python_converter::get_attributes_from_self(
   const std::unordered_set<std::string> dynamic_type_attrs =
     dynamic_type_handler_.detect_dynamic_type_attributes(current_class_name_);
   auto push_attr_component = [&](const std::string &attr_name, typet type) {
+    if (clazz.has_component(attr_name))
+      return;
     if (dynamic_type_attrs.count(attr_name))
       type = type_handler_.get_tagged_object_type();
     struct_typet::componentt comp =
@@ -1588,6 +1715,14 @@ void python_converter::get_attributes_from_self(
 
   for (const auto &stmt : method_body)
   {
+    std::string numpy_attr;
+    const typet array_type = numpy_self_store_type(stmt, numpy_attr);
+    if (array_type != typet())
+    {
+      push_attr_component(numpy_attr, array_type);
+      continue;
+    }
+
     if (
       stmt.contains("_type") && stmt["_type"] == "AnnAssign" &&
       stmt.contains("target") && stmt["target"].is_object() &&
@@ -1643,8 +1778,7 @@ void python_converter::get_attributes_from_self(
             attr_name);
           continue;
         }
-        if (!clazz.has_component(attr_name))
-          push_attr_component(attr_name, type);
+        push_attr_component(attr_name, type);
         continue;
       }
       else
@@ -1794,8 +1928,7 @@ void python_converter::get_attributes_from_self(
         }
       }
 
-      if (!clazz.has_component(attr_name))
-        push_attr_component(attr_name, type);
+      push_attr_component(attr_name, type);
     }
     else if (
       stmt.contains("_type") && stmt["_type"] == "Assign" &&
@@ -1809,14 +1942,49 @@ void python_converter::get_attributes_from_self(
       stmt["targets"][0]["value"]["id"] == "self")
     {
       // A member is initialized with something that might be not annotated
-      typet type =
-        unannotated_attribute_type(stmt["value"], func_node, clazz, any_type());
+      const typet type = dict_get_optional_type(
+        stmt["value"],
+        param_annotations,
+        unannotated_attribute_type(
+          stmt["value"], func_node, clazz, any_type()));
       const std::string &attr_name = stmt["targets"][0]["attr"];
 
-      if (!clazz.has_component(attr_name))
-        push_attr_component(attr_name, type);
+      push_attr_component(attr_name, type);
     }
   }
+
+  // A store under a branch or loop otherwise takes its member type from the
+  // first store converted, which cannot hold a tagged value (#11148).
+  std::function<void(const nlohmann::json &)> tag_nested_stores =
+    [&](const nlohmann::json &node) {
+      const std::string kind = node.value("_type", "");
+      if (kind == "FunctionDef" || kind == "ClassDef" || kind == "Lambda")
+        return;
+      const bool untyped_store =
+        (kind == "Assign" && node["targets"].size() == 1) ||
+        (kind == "AnnAssign" && node["annotation"].value("id", "") == "Any");
+      if (untyped_store && node["value"].is_object())
+      {
+        const nlohmann::json &target =
+          kind == "Assign" ? node["targets"][0] : node["target"];
+        const std::string attr = target.value("attr", "");
+        if (
+          target.value("_type", "") == "Attribute" &&
+          target["value"].value("id", "") == "self" &&
+          type_handler_.is_tagged_scalar_type(unannotated_attribute_type(
+            node["value"], func_node, clazz, any_type())))
+          push_attr_component(attr, type_handler_.get_tagged_object_type());
+      }
+      for (const auto &child : node)
+        if (child.is_object())
+          tag_nested_stores(child);
+        else if (child.is_array())
+          for (const auto &item : child)
+            if (item.is_object())
+              tag_nested_stores(item);
+    };
+  for (const auto &stmt : method_body)
+    tag_nested_stores(stmt);
 }
 
 // Process forward reference
@@ -1826,6 +1994,15 @@ void python_converter::process_forward_reference(
 {
   if (annotation.is_null())
     return;
+
+  // Optional[Bar] names Bar too (#12383).
+  if (
+    annotation["_type"] == "Subscript" &&
+    annotation["value"].value("id", "") == "Optional")
+  {
+    process_forward_reference(annotation["slice"], target_block);
+    return;
+  }
 
   std::string referenced_class;
 

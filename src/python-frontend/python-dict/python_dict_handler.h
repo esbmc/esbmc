@@ -423,13 +423,20 @@ public:
    */
   typet resolve_expected_type_for_dict_subscript(const exprt &dict_expr);
 
+  typet nested_literal_value_type(const nlohmann::json &subscript);
+
   /**
    * @brief Read a struct value of type @p type from a dict item's value
    * pointer @p obj_value. A class instance is stored by reference, as a list
-   * stores it (#7685); any other struct is stored by value.
+   * stores it (#7685); any other struct is stored by value. With
+   * @p as_reference, an instance is read as that reference, as a list read
+   * gives it, so a name bound to it shares the instance.
    * @return The value, or nil when @p type is not a struct
    */
-  exprt read_struct_value(const exprt &obj_value, const typet &type);
+  exprt read_struct_value(
+    const exprt &obj_value,
+    const typet &type,
+    bool as_reference = false);
 
   /// The value type a dict literal not bound to an annotated name takes, such
   /// as one passed straight to an annotated parameter (#8016).
@@ -753,22 +760,6 @@ private:
    * @return A unique hash value for this specific dict type
    */
   static size_t generate_nested_dict_type_hash(const typet &dict_type);
-
-  /**
-   * @brief Safely cast void* through pointer_type to dict pointer type
-   * Performs the multi-step casting required to convert stored pointer
-   * values back to typed dict pointers.
-   * @param node AST node for context
-   * @param obj_value The void* value from storage
-   * @param target_ptr_type The target pointer type
-   * @param location Source location
-   * @return Expression of target_ptr_type
-   */
-  exprt safe_cast_to_dict_pointer(
-    const nlohmann::json &node,
-    const exprt &obj_value,
-    const typet &target_ptr_type,
-    const locationt &location);
 
   /**
    * @brief Store a nested dictionary value in the values list

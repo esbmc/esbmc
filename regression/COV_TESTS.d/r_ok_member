@@ -1,0 +1,3 @@
+regression/goto-transcoder/cbmc_r_ok_member
+regression/goto-transcoder/cbmc_r_ok_member_fail
+regression/goto-transcoder/cbmc_contract_assigns_field

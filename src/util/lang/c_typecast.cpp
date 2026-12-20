@@ -312,9 +312,9 @@ c_typecastt::c_typet c_typecastt::rank_integer(unsigned width, bool is_signed)
   // implicit_typecast_arithmetic widen it, moving the overflow boundary
   // --overflow-check tests (#7363). The #extint marker cannot gate this
   // instead: migrate_type rebuilds signedbv from width alone (migrate.cpp), so
-  // the expr2tc overload cannot see it and the two copies would diverge. That
-  // is also why a _BitInt narrower than int, indistinguishable from a
-  // bit-field, still promotes.
+  // the expr2tc overload cannot see it and the two copies would diverge. A
+  // _BitInt narrower than int is indistinguishable from a bit-field here, so
+  // clang_c_adjust keeps it unpromoted instead.
   if (width == config.ansi_c.long_int_width)
     return is_signed ? LONG : ULONG;
   if (width == config.ansi_c.long_long_int_width)
@@ -780,14 +780,6 @@ void c_typecastt::implicit_typecast_followed(
     errors.emplace_back("implicit conversion not permitted");
   else if (src_type != dest_type)
     do_typecast(expr, dest_type);
-}
-
-/// IREP2 form of is_lvalue_or_rvalue_reference (std_types.cpp), kept local
-/// until a second caller wants it.
-static bool is_reference_type(const type2tc &type)
-{
-  return is_pointer_type(type) &&
-         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
 }
 
 /// IREP2 form of take_reference_address; see the irept copy for why a

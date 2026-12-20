@@ -1,0 +1,4 @@
+CORE
+cbmc_posix_memalign.goto
+--binary
+^VERIFICATION SUCCESSFUL$

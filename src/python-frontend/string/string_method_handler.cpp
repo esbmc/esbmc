@@ -86,7 +86,7 @@ static void guard_symbolic_padding_width(
     throw std::runtime_error(message);
 
   const exprt no_padding =
-    width_arg.type().is_signedbv() || width_arg.type().is_unsignedbv()
+    is_bv_type(migrate_type(width_arg.type()))
       ? build_less_equal(
           width_arg, from_integer(unpadded_width, width_arg.type()))
       : not_exprt(true_exprt());
@@ -547,6 +547,29 @@ static std::optional<exprt> fold_constant_replace(
   return converter.get_string_builder().build_string_literal(folded);
 }
 
+// __python_str_replace takes a C int, where a negative count replaces every
+// occurrence, as in Python. A count above INT_MAX is clamped rather than
+// truncated: it already exceeds the number of occurrences.
+static exprt symbolic_replace_count(const exprt &count)
+{
+  const typet &t = count.type();
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (
+    !is_signedbv_type(probe) && !is_unsignedbv_type(probe) &&
+    !is_bool_type(probe))
+    throw std::runtime_error(
+      "replace() count must be an int, got '" + t.id_string() + "'");
+  const typet wide = long_long_int_type();
+  const exprt n = typecast_exprt(count, wide);
+  return if_exprt(
+    binary_relation_exprt(n, ">", from_integer(INT_MAX, wide)),
+    from_integer(INT_MAX, int_type()),
+    if_exprt(
+      binary_relation_exprt(n, "<", from_integer(0, wide)),
+      from_integer(-1, int_type()),
+      typecast_exprt(n, int_type())));
+}
+
 std::optional<exprt> dispatch_replace_method(
   string_handler &self,
   const std::string &method_name,
@@ -592,11 +615,14 @@ std::optional<exprt> dispatch_replace_method(
   exprt count_expr = from_integer(-1, int_type());
   if (count_node != nullptr)
   {
-    const long long count_value = required_constant_int_arg(
-      *count_node,
-      "replace() only supports constant count in minimal support",
-      converter);
-    count_expr = from_integer(count_value, int_type());
+    long long count_value = 0;
+    count_expr = json_utils::extract_constant_integer(
+                   *count_node,
+                   converter.get_current_func_name(),
+                   converter.get_ast_json(),
+                   count_value)
+                   ? from_integer(count_value, int_type())
+                   : symbolic_replace_count(converter.get_expr(*count_node));
   }
 
   return self.handle_string_replace(
@@ -1372,7 +1398,7 @@ std::optional<exprt> dispatch_spacing_and_padding_methods(
 
     exprt obj_expr = get_receiver_expr();
     locationt loc = get_location();
-    if (obj_expr.type().is_unsignedbv() || obj_expr.type().is_signedbv())
+    if (is_bv_type(migrate_type(obj_expr.type())))
       return self.handle_char_isspace(obj_expr, loc);
     return self.handle_string_isspace(obj_expr, loc);
   }
@@ -1596,8 +1622,7 @@ exprt string_handler::build_affix_tuple_match(
     {
       if (!it->is_constant())
         return false;
-      BigInt val =
-        binary2integer(it->value().as_string(), it->type().is_signedbv());
+      BigInt val = constant_int_value(*it);
       if (val == 0)
         return true;
       out += static_cast<char>(val.to_int64());
@@ -1790,7 +1815,7 @@ exprt string_handler::handle_string_isdigit(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version
     symbolt *isdigit_symbol =
@@ -1831,7 +1856,7 @@ exprt string_handler::handle_string_isascii(
   const exprt &string_obj,
   const locationt &location)
 {
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     exprt byte = typecast_exprt(string_obj, unsignedbv_typet(8));
     exprt result("<", bool_type());
@@ -1859,7 +1884,7 @@ exprt string_handler::handle_string_isalpha(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version (not C's isalpha)
     symbolt *isalpha_symbol =
@@ -1981,8 +2006,7 @@ exprt string_handler::handle_string_lstrip(
       if (chars_arg.is_nil())
       {
         auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = constant_int_value(ch);
           char c = static_cast<char>(char_val.to_int64());
           return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
                  c == '\r';
@@ -2011,13 +2035,11 @@ exprt string_handler::handle_string_lstrip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt cv = constant_int_value(ch);
           char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
+            BigInt sv = constant_int_value(sc);
             if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
@@ -2156,8 +2178,7 @@ exprt string_handler::handle_string_strip(
       if (chars_arg.is_nil())
       {
         auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = constant_int_value(ch);
           char c = static_cast<char>(char_val.to_int64());
           return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
                  c == '\r';
@@ -2189,13 +2210,11 @@ exprt string_handler::handle_string_strip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt cv = constant_int_value(ch);
           char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
+            BigInt sv = constant_int_value(sc);
             if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
@@ -2313,8 +2332,7 @@ exprt string_handler::handle_string_rstrip(
       if (chars_arg.is_nil())
       {
         auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = constant_int_value(ch);
           char c = static_cast<char>(char_val.to_int64());
           return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
                  c == '\r';
@@ -2343,13 +2361,11 @@ exprt string_handler::handle_string_rstrip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt cv = constant_int_value(ch);
           char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
+            BigInt sv = constant_int_value(sc);
             if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
@@ -2433,7 +2449,7 @@ exprt string_handler::handle_string_islower(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version
     symbolt *islower_symbol =
@@ -2471,7 +2487,7 @@ exprt string_handler::handle_string_lower(
   const locationt &location)
 {
   // For single characters, handle directly
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     symbolt *lower_symbol =
       find_cached_c_function_symbol("c:@F@__python_char_lower");
@@ -2508,7 +2524,7 @@ exprt string_handler::handle_string_upper(
   const locationt &location)
 {
   // For single characters, handle directly
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     symbolt *upper_symbol =
       find_cached_c_function_symbol("c:@F@__python_char_upper");
@@ -2748,6 +2764,14 @@ exprt string_handler::handle_string_rindex_range(
   return build_string_index_result(call, rfind_expr, location);
 }
 
+static bool are_literal_strings(const exprt &a, const exprt &b, const exprt &c)
+{
+  const auto is_literal = [](const exprt &e) {
+    return e.is_constant() && e.type().is_array();
+  };
+  return is_literal(a) && is_literal(b) && is_literal(c);
+}
+
 exprt string_handler::handle_string_replace(
   const exprt &string_obj,
   const exprt &old_arg,
@@ -2771,8 +2795,7 @@ exprt string_handler::handle_string_replace(
   int64_t max_replacements = -1; // -1 means replace all
   if (count_arg.is_constant())
   {
-    BigInt count_val = binary2integer(
-      count_arg.value().as_string(), count_arg.type().is_signedbv());
+    BigInt count_val = constant_int_value(count_arg);
     max_replacements = count_val.to_int64();
 
     // count=0 means no replacements
@@ -2780,11 +2803,9 @@ exprt string_handler::handle_string_replace(
       return str_expr;
   }
 
-  auto is_literal = [](const exprt &e) {
-    return e.is_constant() && e.type().is_array();
-  };
-
-  if (is_literal(str_expr) && is_literal(old_expr) && is_literal(new_expr))
+  if (
+    count_arg.is_constant() &&
+    are_literal_strings(str_expr, old_expr, new_expr))
   {
     const std::string src_str = extract_string_from_array_operands(str_expr);
     const std::string old_str = extract_string_from_array_operands(old_expr);

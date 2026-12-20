@@ -1,0 +1,5 @@
+CORE
+cbmc_kani_forall_tuple_fail.goto
+--binary --function _RNvCs4Ow2ZaT97DN_7q2_fail30quantifier_tuple_of_reads_fail --ignore-property-class reachability_check --ignore-property-class cover
+^ *FAILED +\[[^]]*assertion\.1\] +line +9 .*assertion failed: ordered$
+^VERIFICATION FAILED$

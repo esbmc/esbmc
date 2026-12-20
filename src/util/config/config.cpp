@@ -7,14 +7,6 @@
 
 configt config;
 
-assert_db &get_ssa_caching_db()
-{
-  // thread_local so each worker in --k-induction-parallel keeps its own
-  // cache. The main thread also gets one for sequential runs.
-  thread_local assert_db db;
-  return db;
-}
-
 void configt::ansi_ct::set_data_model(enum data_model dm)
 {
   auto next = [m = static_cast<uint64_t>(dm)]() mutable {
@@ -118,6 +110,19 @@ std::string configt::triple::to_string() const
   return arch + "-" + vendor + "-" + os + (flavor.empty() ? "" : "-" + flavor);
 }
 
+/// The -f flags for the frontend: the -f values, then --funsigned-char and
+/// --fms-extensions as -f unsigned-char and -f ms-extensions.
+static std::list<std::string> frontend_forces(const cmdlinet &cmdline)
+{
+  std::list<std::string> forces;
+  if (cmdline.isset("force"))
+    forces = cmdline.get_values("force");
+  for (const char *flag : {"unsigned-char", "ms-extensions"})
+    if (cmdline.isset(("f" + std::string(flag)).c_str()))
+      forces.emplace_back(flag);
+  return forces;
+}
+
 bool configt::set(const cmdlinet &cmdline)
 {
   // Every positional argument, i.e. all input files. options["input-file"] only
@@ -148,8 +153,7 @@ bool configt::set(const cmdlinet &cmdline)
   if (cmdline.isset("idirafter"))
     ansi_c.idirafter_paths = cmdline.get_values("idirafter");
 
-  if (cmdline.isset("force"))
-    ansi_c.forces = cmdline.get_values("force");
+  ansi_c.forces = frontend_forces(cmdline);
 
   if (cmdline.isset("warning"))
     for (const std::string &w : cmdline.get_values("warning"))

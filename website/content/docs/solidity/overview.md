@@ -29,7 +29,7 @@ contract.solast (JSON AST)
    ▼  (2) AST normalisation & multi-file merge
 clean AST
    │
-   ▼  (3) AST → IRep2 (type/expr/decl converters)
+   ▼  (3) AST → symbol table (type/expr/decl converters)
 symbol table
    │
    ▼  (4) harness generation
@@ -57,9 +57,9 @@ esbmc --sol contract.sol contract.solast --contract MyContract
 
 The frontend strips JSON-null fields (which different solc versions emit inconsistently) and merges multi-file imports into a single AST.
 
-### 3. AST → IRep2
+### 3. AST → symbol table
 
-The cleaned AST is traversed and each contract, function, type, and expression is mapped to ESBMC's typed internal representation (IRep2). State variables become module-level symbols; functions become first-class methods; `mapping`, dynamic arrays, and structs lower to operational models in `src/c2goto/library/solidity/`.
+The cleaned AST is traversed and each contract, function, type, and expression is mapped to ESBMC's typed internal representation (`exprt`/`typet` symbols, as the C frontend produces). State variables become module-level symbols; functions become first-class methods; `mapping`, dynamic arrays, and structs lower to operational models in `src/c2goto/library/solidity/`.
 
 ### 4. Harness Generation
 
@@ -84,4 +84,4 @@ This explores every reachable contract state across every possible sequence of p
 
 Once the GOTO program is built, ESBMC's backend runs symbolic execution to produce SSA (static single-assignment) form, encodes the result as a first-order SMT formula, and discharges it with an SMT solver.
 
-The default solver for Solidity is **Bitwuzla**. Pass `--bitwuzla`, `--z3`, or `--cvc5` to pick a specific backend.
+The default solver for Solidity is **Bitwuzla** when the build includes it. Otherwise ESBMC falls back to CVC5, then Boolector, then Z3; under `--k-induction`, `--incremental-bmc` and `--falsification` it uses ESBMC's general default order instead (Bitwuzla, Boolector, Z3, ...). Pass `--bitwuzla`, `--z3`, or `--cvc5` to pick a specific backend.

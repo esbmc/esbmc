@@ -1,4 +1,3 @@
-
 if(ENABLE_SOLIDITY_FRONTEND)
   # we have set minimium LLVM version to 11
   if(LLVM_VERSION_MAJOR STREQUAL "14" OR LLVM_VERSION_MAJOR STREQUAL "15")
@@ -19,8 +18,16 @@ if(ENABLE_LD_FRONTEND)
   set(LD_FRONTEND_TARGETS ldfrontend)
 endif()
 
+if(ENABLE_RUST_FRONTEND)
+  set(RUST_FRONTEND_TARGETS rustfrontend)
+endif()
+
 if(ENABLE_GOTO_CONTRACTOR)
   set(GOTO_CONTRACTOR_TARGETS gotocontractor)
+endif()
+
+if(ENABLE_LLM)
+  set(LLM_TARGETS llm llm_goto)
 endif()
 
 if(ENABLE_JIMPLE_FRONTEND)
@@ -64,25 +71,32 @@ add_library(esbmc-driver
     parseoptions/property_monitors.cpp
     parseoptions/ts_strategy.cpp
     bmc.cpp property_report.cpp ranking_synthesis.cpp non_termination.cpp show_vcc.cpp options.cpp)
+if(ENABLE_LLM)
+  target_sources(esbmc-driver PRIVATE llm_invariant_synthesis.cpp)
+endif()
 target_include_directories(esbmc-driver
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(esbmc-driver PUBLIC
                             esbmc_common
                             ${OLD_FRONTEND_TARGETS} ${SOLIDITY_FRONTEND_TARGETS} ${PYTHON_FRONTEND_TARGETS}
-                            ${LD_FRONTEND_TARGETS}
+                            ${LD_FRONTEND_TARGETS} ${RUST_FRONTEND_TARGETS}
                             ${GOTO_CONTRACTOR_TARGETS} ${JIMPLE_FRONTEND_TARGETS}
                             clangcfrontend clangcppfrontend symex langapi transition-system-extraction transition-system-engines
-                            solvers clibs gotoalgorithms cache ESBMC::boost goto2c goto2lean ${OS_INCLUDE_LIBS}
+                            solvers clibs gotoalgorithms cache ESBMC::boost goto2c goto2lean ${LLM_TARGETS} ${OS_INCLUDE_LIBS}
                             nlohmann_json::nlohmann_json)
 
 add_executable(esbmc main.cpp globals.cpp ${CMAKE_CURRENT_BINARY_DIR}/buildidobj.c)
 target_link_libraries(esbmc PRIVATE esbmc-driver)
+if(ENABLE_RUST_FRONTEND)
+  target_compile_definitions(esbmc PRIVATE ENABLE_RUST_FRONTEND)
+endif()
 if(MSVC)
   # Windows counterpart of the large stack main.cpp asks for elsewhere: its
   # default is 1MB, so deeply nested expressions overflow sooner still. The
   # reserve is address space, committed on demand.
   target_link_options(esbmc PRIVATE /STACK:536870912)
+  target_sources(esbmc PRIVATE esbmc.manifest)
 endif()
 # mimalloc (when ENABLE_MIMALLOC resolved to a target): MI_OVERRIDE makes it
 # replace the global allocator for the whole executable, speeding the

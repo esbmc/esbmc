@@ -1,0 +1,6 @@
+CORE
+main.c
+--unwind 1 --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[f\.assertion\.1\] +line +8 +recursion unwinding assertion$
+^  PASSED +\[main\.assertion\.1\] +line +15 +f\(n\) == n$

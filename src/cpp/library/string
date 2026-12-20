@@ -6,6 +6,7 @@
 #include "OM_compiler_defs.h" // OM_NOEXCEPT
 #include "char_traits.h"
 #include "iterator_tags.h"
+#include "iterator"
 #include "string_view"
 #include "cstring"
 #include "cstdio"
@@ -57,12 +58,16 @@ public:
     char *ptr;
     char *it_str;
     int pos;
+    /* The owning string's _size, NULL for an iterator built from a bare
+     * pointer; operator* tests pos against it. */
+    const int *live;
 
     iterator(const iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
       it_str = i.it_str;
+      live = i.live;
     }
 
     iterator()
@@ -70,6 +75,7 @@ public:
       ptr = NULL;
       pos = 0;
       it_str = NULL;
+      live = NULL;
     }
 
     iterator(char *p_pointer)
@@ -77,12 +83,14 @@ public:
       ptr = p_pointer;
       pos = 0;
       it_str = p_pointer;
+      live = NULL;
     }
 
     iterator &operator=(const const_iterator &right)
     {
       this->ptr = right.ptr;
       this->pos = right.pos;
+      this->live = right.live;
       return *this;
     }
 
@@ -91,17 +99,27 @@ public:
       this->ptr = right.ptr;
       this->pos = right.pos;
       this->it_str = right.it_str;
+      this->live = right.live;
       return *this;
     }
 
     char *operator->()
     {
+      check_live();
       return ptr;
     }
 
     char &operator*()
     {
+      check_live();
       return *ptr;
+    }
+
+    void check_live() const
+    {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && pos < *live),
+        "Dereference of an invalid string iterator");
     }
 
     CC_DIAGNOSTIC_PUSH()
@@ -113,6 +131,7 @@ public:
       buffer.ptr = ptr - sizeof(char) * n;
       buffer.pos = pos - n;
       buffer.it_str = it_str;
+      buffer.live = live;
       __ESBMC_assert(buffer.pos >= 0, "underflow");
       return buffer;
     }
@@ -123,6 +142,7 @@ public:
       buffer.ptr = ptr + sizeof(char) * n;
       buffer.pos = pos + n;
       buffer.it_str = it_str;
+      buffer.live = live;
       return buffer;
     }
 
@@ -269,38 +289,52 @@ public:
 
     char *ptr;
     int pos;
+    const int *live;
 
     const_iterator(const iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
+      live = i.live;
     }
 
     const_iterator(const const_iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
+      live = i.live;
     }
 
     const_iterator()
     {
       ptr = NULL;
+      live = NULL;
     }
 
     //This creates an iterator that points to the value pointed to by p_pointer.
     const_iterator(char *p_pointer)
     {
       ptr = p_pointer;
+      live = NULL;
     }
 
     char *operator->()
     { //operator returns memo address ptr
+      check_live();
       return ptr;
     }
 
     char &operator*()
     {
+      check_live();
       return *ptr;
+    }
+
+    void check_live() const
+    {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && pos < *live),
+        "Dereference of an invalid string iterator");
     }
 
     CC_DIAGNOSTIC_PUSH()
@@ -312,6 +346,7 @@ public:
       const_iterator buffer;
       buffer.ptr = ptr - sizeof(char) * n;
       buffer.pos = pos - n;
+      buffer.live = live;
       return buffer;
     }
 
@@ -320,6 +355,7 @@ public:
       const_iterator buffer;
       buffer.ptr = ptr + sizeof(char) * n;
       buffer.pos = pos + n;
+      buffer.live = live;
       return buffer;
     }
 
@@ -420,6 +456,7 @@ public:
     {
       ptr = i.ptr;
       pos = i.pos;
+      live = i.live;
     }
 
     //operator adds n positions on ptr address, and returns its address value
@@ -1010,8 +1047,10 @@ public:
 
   basic_string<CharT, Traits, Alloc>::iterator begin() const
   {
-    return basic_string<CharT, Traits, Alloc>::iterator(
+    basic_string<CharT, Traits, Alloc>::iterator begin(
       const_cast<char *>(this->str));
+    begin.live = &this->_size;
+    return begin;
   }
 
   basic_string<CharT, Traits, Alloc>::iterator end() const
@@ -1025,7 +1064,20 @@ public:
       const_cast<char *>(this->str));
     end.ptr = const_cast<char *>(this->str) + len;
     end.pos = len;
+    end.live = &this->_size;
     return end;
+  }
+
+  typedef ::std::reverse_iterator<iterator> reverse_iterator;
+
+  reverse_iterator rbegin() const
+  {
+    return reverse_iterator(end());
+  }
+
+  reverse_iterator rend() const
+  {
+    return reverse_iterator(begin());
   }
   template <class T>
   basic_string<CharT, Traits, Alloc> &assign(T first, T last)

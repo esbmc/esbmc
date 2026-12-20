@@ -19,6 +19,11 @@ inline bool in_models(const std::string &path)
   return normalised(path).find("/models/") != std::string::npos;
 }
 
+inline bool in_sklearn_model(const std::string &path)
+{
+  return normalised(path).find("/models/sklearn/") != std::string::npos;
+}
+
 // Whether `path` is the model file `file`, e.g. "numpy.py".
 inline bool is_model(const std::string &path, const std::string &file)
 {

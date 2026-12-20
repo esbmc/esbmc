@@ -726,6 +726,24 @@ TEST_CASE(
       from_integer(2, signed_char_type()),
       int_type());
   }
+  SECTION("unsigned long and long long promote to unsigned long long")
+  {
+    // C17 6.3.1.8: long long cannot represent every unsigned long value on
+    // LP64, so the result is the unsigned type of the signed operand (#7362).
+    require_arith_result(
+      ns,
+      symbol_exprt("u", long_uint_type()),
+      symbol_exprt("l", long_long_int_type()),
+      long_long_uint_type());
+  }
+  SECTION("unsigned int and long promote to long on LP64")
+  {
+    require_arith_result(
+      ns,
+      symbol_exprt("u", uint_type()),
+      symbol_exprt("l", long_int_type()),
+      long_int_type());
+  }
   SECTION("long long and __int128 promote to __int128")
   {
     require_arith_result(

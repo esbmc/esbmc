@@ -472,6 +472,10 @@ esbmc_dargs += "--no-align-check --k-step 2 --unlimited-k-steps "
 # <https://github.com/esbmc/esbmc/pull/1190#issuecomment-1637047028>
 esbmc_dargs += "--no-vla-size-check "
 
+# Summarise counting loops over arrays, including loops that only assert, so
+# k-induction needs no unwinding of them (#10563).
+esbmc_dargs += "--summarize-array-loops "
+
 
 def check_if_benchmark_contains_pthread(benchmark):
   # A call, not a declaration: goblint-coreutils declare pthread_create
@@ -560,6 +564,9 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     command_line += "--no-pointer-check --no-bounds-check --overflow-check --no-assertions --no-fp-conversion-check --no-fp-overflow-check "
   elif prop == Property.memory:
     command_line += "--memory-leak-check --no-reachable-memory-leak --no-assertions "
+    # Forming an out-of-range &a[i] is undefined but dereferences nothing, so
+    # it is not a valid-deref violation (#10787).
+    command_line += "--no-pointer-arith-check "
     # It seems SV-COMP doesn't want to check for memleaks on abort()
     # see also <https://github.com/esbmc/esbmc/issues/1259>
     command_line += "--no-abnormal-memory-leak "
@@ -570,6 +577,10 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
   elif prop == Property.reach:
     command_line += "--enable-unreachability-intrinsic "
     command_line += "--no-pointer-check --interval-analysis --no-bounds-check "
+    # Interval arithmetic with widening keeps a counter's bounds through the
+    # k-induction havoc, e.g. j >= 0 for `for (int j = 0; j < N; j++)`.
+    command_line += ("--interval-analysis-arithmetic --interval-analysis-extrapolate "
+                     "--interval-analysis-extrapolate-under-approximate ")
     if not keep_loops:
       command_line += "--goto-unwind --unlimited-goto-unwind "
   elif prop == Property.datarace:
@@ -1091,7 +1102,29 @@ def has_invariants(witness_path):
     return re.search(r"\binvariant\b", f.read()) is not None
 
 
+# --static-race-check proves race freedom before any unwinding, so a loop with
+# no fixed bound does not stop it (#11325); unknown goes on to BMC. Only the
+# whole line counts: an unknown answer quotes file names. The flags are the
+# ones it was measured with, since dargs rewrite the GOTO program first.
+STATIC_RACE_FREE = re.compile(r"^Static race check: no data race$", re.MULTILINE)
+STATIC_RACE_TIMEOUT = 120
+
+
+def statically_race_free(prop, arch, benchmark, witness_path):
+  """Whether --static-race-check proves a no-data-race task race-free. The
+  property takes no correctness witness, so a TRUE needs none; a witness to
+  validate goes to BMC."""
+  if prop != Property.datarace or witness_path:
+    return False
+  cmd_line = f"{esbmc_path}--sv-comp {benchmark} --{arch} --static-race-check"
+  output = run(cmd_line, STATIC_RACE_TIMEOUT).decode()
+  return STATIC_RACE_FREE.search(output) is not None
+
+
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode):
+  if statically_race_free(prop, arch, benchmark, witness_path):
+    return Result.success
+
   if witness_path and validate_mode == "violation":
     strat = "incr"
 
@@ -1185,6 +1218,25 @@ def at_violation_bound(esbmc_command_line, search_flags, the_output):
     search_flags, "--unwind " + bounds[-1] + " --no-unwinding-assertions ")
 
 
+def refuted_by_integer_encoding(esbmc_command_line, prop, benchmark, started, search_flags):
+  """The violation a --ir re-run of a proved task finds, when a CPython replay
+  of its counterexample confirms it, else None. The first run draws ints from
+  64 bits, so its proof says nothing about larger inputs (#11078)."""
+  budget = min(IR_RERUN_TIMEOUT, TOTAL_BUDGET - (time.monotonic() - started))
+  if budget < MIN_RERUN_BUDGET or not replay_possible(benchmark):
+    return None
+  ir_command_line = esbmc_command_line + "--ir --z3 "
+  output = run(ir_command_line, budget).decode()
+  res = parse_result(output, prop)
+  if res != Result.fail_python:
+    return None
+  ir_command_line = at_violation_bound(ir_command_line, search_flags, output)
+  if confirmed_by_cpython(ir_command_line, prop, benchmark, time.monotonic() - started, started):
+    print("CPython replay of the --ir counterexample refutes the proof")
+    return res
+  return None
+
+
 def verify_python(esbmc_command_line, prop, benchmark, started, search_flags):
   """One run of a Python task. A FALSE stays FALSE when replaying ESBMC's
   counterexample in CPython ends with the property's exception, or else when a
@@ -1192,6 +1244,9 @@ def verify_python(esbmc_command_line, prop, benchmark, started, search_flags):
   output = run(esbmc_command_line)
   elapsed = time.monotonic() - started
   res = parse_result(output.decode(), prop)
+  if res == Result.success:
+    return refuted_by_integer_encoding(esbmc_command_line, prop, benchmark, started,
+                                       search_flags) or res
   if res != Result.fail_python:
     return res
   esbmc_command_line = at_violation_bound(esbmc_command_line, search_flags, output.decode())
@@ -1225,6 +1280,8 @@ MAX_ECHO = 1000000
 # Unlike SV-COMP, Test-Comp runs assume allocation succeeds.
 testcomp_dargs = "--sv-comp --no-div-by-zero-check --force-malloc-success --state-hashing --add-symex-value-sets "
 testcomp_dargs += "--no-align-check --k-step 2 --floatbv --unlimited-k-steps --no-vla-size-check "
+# Test vectors from loop summaries are not validated yet (#10563).
+testcomp_dargs += "--no-summarize-array-loops "
 
 
 def is_testcomp_run(coverage, property_file_content):
@@ -1280,10 +1337,15 @@ def testcomp_command_line(strat, goal, arch, benchmark, coverage):
   else:
     command_line += "--base-k-step 5 --enable-unreachability-intrinsic "
     command_line += "--generate-testcase "
+    # A test case supplies only nondet return values, and the program stops at
+    # an invalid dereference: a path through one, or through a read of an
+    # uninitialised local, has no reproducing test, so it is cut (#10318,
+    # #10317).
+    command_line += "--conv-assert-to-assume --uninitialised-vars-check "
     if concurrency:
-      command_line += "--no-pointer-check --no-bounds-check "
+      command_line += "--no-bounds-check "
     else:
-      command_line += "--no-pointer-check --interval-analysis --no-bounds-check --error-label ERROR --goto-unwind --unlimited-goto-unwind "
+      command_line += "--interval-analysis --no-bounds-check --error-label ERROR --goto-unwind --unlimited-goto-unwind "
 
   # Concurrency only works with incremental BMC. Test-Comp keeps
   # --max-inductive-step 8; strategy_flags() uses SV-COMP's 3.

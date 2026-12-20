@@ -1,0 +1,4 @@
+CORE
+cbmc_vla_pointer.goto
+--binary
+^VERIFICATION SUCCESSFUL$

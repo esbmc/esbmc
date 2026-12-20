@@ -146,11 +146,6 @@ public:
     return (typet &)(find(s_type));
   }
 
-  inline bool is_identifier_set() const
-  {
-    return (get(a_identifier) != "");
-  }
-
   inline const irep_idt &identifier() const
   {
     return get(a_identifier);
@@ -236,19 +231,9 @@ public:
     return get(a_event);
   }
 
-  inline const irept &event_irep() const
-  {
-    return find(a_event);
-  }
-
   inline const irep_idt &literal() const
   {
     return get(a_literal);
-  }
-
-  inline const irep_idt &loopid() const
-  {
-    return get(a_loopid);
   }
 
   inline const irep_idt &mode() const
@@ -426,11 +411,6 @@ public:
     return find(s_decl_ident);
   }
 
-  inline bool is_decl_ident_set() const
-  {
-    return (get(s_decl_ident) != "");
-  }
-
   inline const irept &elements() const
   {
     return find(s_elements);
@@ -520,11 +500,6 @@ public:
   inline bool ellipsis() const
   {
     return get_bool(a_ellipsis);
-  }
-
-  inline bool explict() const
-  {
-    return get_bool(a_explicit);
   }
 
   inline bool file_local() const
@@ -790,11 +765,6 @@ public:
   inline void cmt_constant(bool val)
   {
     set(a_cmt_constant, val);
-  }
-
-  inline void cmt_active(const irep_idt val)
-  {
-    set(a_cmt_active, val);
   }
 
   inline void base_name(const irep_idt val)
@@ -1157,14 +1127,6 @@ public:
   {
     return id() == id_member;
   }
-  inline bool is_not() const
-  {
-    return id() == id_not;
-  }
-  inline bool is_notequal() const
-  {
-    return id() == id_notequal;
-  }
   inline bool is_pointer() const
   {
     return id() == id_pointer;
@@ -1290,7 +1252,7 @@ public:
   static const irep_idt a_lvalue, a_reference, a_static_lifetime, a_theorem;
   static const irep_idt a_cmt_unsigned, a_user_provided, a_cmt_volatile;
   static const irep_idt a_zero_initializer, a_restricted, a_flavor;
-  static const irep_idt a_cmt_active, a_code, a_component;
+  static const irep_idt a_code, a_component;
   static const irep_idt a_end_location, a_guard, a_label, a_lhs, a_location;
   static const irep_idt a_object_type, a_cmt_size, a_cmt, a_type_id;
   static const irep_idt a_cmt_type;

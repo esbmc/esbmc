@@ -2,6 +2,7 @@
 #define _ESBMC_SOLVERS_CVC_CVC5_CONV_H_
 
 #include <solvers/smt/smt_solver.h>
+#include <unordered_set>
 #include <cvc5/cvc5.h>
 
 class cvc5_smt_ast : public solver_smt_ast<cvc5::Term>
@@ -23,6 +24,7 @@ public:
 
   smt_resultt dec_solve() override;
   smt_resultt dec_solve_assuming(const ast_vec &assumptions) override;
+  bool is_unsat_assumption(smt_astt a) override;
   bool supports_assumptions() const override
   {
     return true;
@@ -58,6 +60,7 @@ public:
   smt_astt mk_neg(smt_astt a) override;
   smt_astt mk_bvneg(smt_astt a) override;
   smt_astt mk_bvnot(smt_astt a) override;
+  smt_astt mk_int_bitop(smt_astt a, smt_astt b, cvc5::Kind bvkind);
   smt_astt mk_bvxor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvand(smt_astt a, smt_astt b) override;
@@ -173,6 +176,7 @@ public:
   unsigned int to_bv_counter;
 
   cvc5::Solver slv;
+  std::unordered_set<uint64_t> unsat_assumption_ids;
 
   symtabt symtable;
 

@@ -58,7 +58,9 @@ an arbitrary value (subject to the `requires` constraint) and then check that
 
 {{< callout type="info" >}} Always pair `--enforce-contract func` with
 `--function func`. Without it, ESBMC follows the call chain from `main`, which
-limits the range of inputs the function is tested against. {{< /callout >}}
+limits the range of inputs the function is tested against. If `main` never
+calls `func`, nothing is checked: the run generates no verification
+conditions and reports `VERIFICATION SUCCESSFUL`. {{< /callout >}}
 
 ### Referring to the return value
 
@@ -74,6 +76,10 @@ int add_one(int n) {
     return n + 1;
 }
 ```
+
+In C++ `__ESBMC_return_value` has the function's return type, so an `ensures`
+can compare a returned pointer (`__ESBMC_return_value == &g`) or read a member
+of a returned struct (`__ESBMC_return_value.x`).
 
 ### Capturing the value at entry: `__ESBMC_old`
 
@@ -154,12 +160,25 @@ stronger guarantees.
 | ------------------------------------------- | ---------------------------------- |
 | `__ESBMC_assigns(x)`                        | A scalar variable or global        |
 | `__ESBMC_assigns(p->field)`                 | A field via pointer                |
+| `__ESBMC_assigns(p->m.f)`                   | A sub-member of a field; the other sub-members of `p->m` stay checked ([#11945](https://github.com/esbmc/esbmc/pull/11945)) |
 | `__ESBMC_assigns(*p)`                       | Whatever a pointer points to       |
 | `__ESBMC_assigns(arr[i])`                   | A single array element             |
 | `__ESBMC_assigns(arr)`                      | Every element of the array         |
 | `__ESBMC_assigns(p->sub->field)`            | A path through more than one pointer, rooted at a parameter |
 | `__ESBMC_assigns(x, y, z)`                  | Multiple targets (up to 6)         |
-| `__ESBMC_assigns()` or `__ESBMC_assigns(0)` | Nothing — declares a pure function |
+| `__ESBMC_assigns()`                         | Nothing: declares a pure function |
+
+More than six targets are rejected, as a parse error or with `Function call to
+non-intrinsic prefixed with __ESBMC`, depending on the arguments.
+`__ESBMC_assigns(0)` is a parse error, since the macro takes the address of
+each target.
+
+For a `void *` parameter `p`, `__ESBMC_assigns(p)` makes
+`--replace-call-with-contract` havoc the object the argument points to at the
+call, whether the argument is a converted typed pointer (`wipe(&x)`) or a
+`void *` variable (`wipe(v)`)
+([#11816](https://github.com/esbmc/esbmc/pull/11816),
+[#11822](https://github.com/esbmc/esbmc/pull/11822)).
 
 An index in an assigns target is read **in the pre-state**: `__ESBMC_assigns(buf[head], head)`
 grants the element `head` denoted on entry, so the ring-buffer idiom that writes
@@ -174,9 +193,9 @@ any pointer parameters. This is sound but imprecise: callers will see all
 globals as arbitrary values after the call, which may produce spurious failures.
 Adding an `assigns` clause — even a coarse one — limits the disruption.
 
-In **enforce mode**, assigns compliance checking is still active. ESBMC
-snapshots all reachable globals before the call and asserts they are unchanged
-after, except for those listed.
+In **enforce mode**, there is no frame to check: the function may modify
+anything, and a write to any global passes. Frame checking starts once the
+function declares a clause, including an empty `__ESBMC_assigns()`.
 
 ## Two modes: enforce and replace
 
@@ -220,6 +239,12 @@ frame, the result is `VERIFICATION SUCCESSFUL`. Otherwise, ESBMC reports a
 counterexample showing which input values and which execution path caused a
 violation.
 
+Loops in the body are unwound as in any BMC run. A loop whose bound depends on
+an input needs `--unwind` (without it, symbolic execution keeps unrolling), and
+the result covers every path only if the unwinding assertions, checked by
+default, pass. To avoid unrolling a loop, give it an invariant and use
+`--loop-invariant-check` (see [Loop Invariants](/docs/loop-invariants)).
+
 ### Replace — "trust the promise, skip the body"
 
 ```bash
@@ -245,8 +270,7 @@ the concrete body. If they are not, tighten the `ensures` clause or narrow the
 
 ### Using both together
 
-The real power comes from combining the two modes. Enforce one function while
-replacing its callees:
+The two modes combine: enforce one function while replacing its callees.
 
 ```bash
 esbmc file.c --enforce-contract caller \
@@ -268,6 +292,10 @@ parse_message → parse_header → validate_tag
 Each function is annotated with a contract. The verification proceeds bottom-up:
 leaf functions first, then their callers, then `main`.
 
+Each pointer parameter states its extent with `__ESBMC_is_fresh`, which also
+implies it is non-null; without that, the entry harness of Step 1 below reports
+the first dereference as out of bounds.
+
 ```c
 typedef unsigned char u8;
 typedef unsigned int  u32;
@@ -287,12 +315,14 @@ int validate_tag(u8 tag)
 int parse_header(const u8 *buf, u32 buf_len,
                  u32 *hdr_len, u32 *payload_len)
 {
-    __ESBMC_requires(buf != NULL && hdr_len != NULL && payload_len != NULL);
     __ESBMC_requires(buf_len > 0);
+    __ESBMC_requires(__ESBMC_is_fresh(buf, buf_len));
+    __ESBMC_requires(__ESBMC_is_fresh(hdr_len, sizeof(u32)));
+    __ESBMC_requires(__ESBMC_is_fresh(payload_len, sizeof(u32)));
     __ESBMC_assigns(*hdr_len, *payload_len);
     __ESBMC_ensures(__ESBMC_return_value == 0 || __ESBMC_return_value == -1);
     __ESBMC_ensures(__ESBMC_return_value != 0 || *hdr_len == 2);
-    __ESBMC_ensures(__ESBMC_return_value != 0 || *payload_len <= 125);
+    __ESBMC_ensures(__ESBMC_return_value != 0 || *payload_len <= 127);
     __ESBMC_ensures(__ESBMC_return_value != 0 || *hdr_len + *payload_len <= buf_len);
 
     if (buf_len < 2) return -1;
@@ -308,8 +338,9 @@ int parse_header(const u8 *buf, u32 buf_len,
 /* Top: parse a complete message */
 int parse_message(const u8 *buf, u32 len, u32 *consumed)
 {
-    __ESBMC_requires(buf != NULL && consumed != NULL);
     __ESBMC_requires(len > 0 && len <= 128);
+    __ESBMC_requires(__ESBMC_is_fresh(buf, len));
+    __ESBMC_requires(__ESBMC_is_fresh(consumed, sizeof(u32)));
     __ESBMC_assigns(*consumed);
     __ESBMC_ensures(__ESBMC_return_value == 0 || __ESBMC_return_value == -1);
     __ESBMC_ensures(__ESBMC_return_value != 0 || (*consumed > 0 && *consumed <= len));
@@ -336,8 +367,8 @@ int main(void) {
 
 **Step 1 — Verify each function in isolation.**
 
-Start at the leaves. Each call uses `--replace-call-with-contract "*"` so that
-only the target function's body is unrolled:
+Start at the leaves. Each run replaces the target's callees with their
+contracts, so that only the target function's body is unrolled:
 
 ```bash
 # No callees — verify the leaf directly
@@ -442,8 +473,8 @@ For properties over all elements of an array, use `__ESBMC_forall` or
 int find_min(int *a, int n)
 {
     int i;
-    __ESBMC_requires(a != NULL);
     __ESBMC_requires(n > 0 && n <= N);
+    __ESBMC_requires(__ESBMC_is_fresh(a, N * sizeof(int)));
     __ESBMC_requires(
         __ESBMC_forall(&i, !(i >= 0 && i < n) || (a[i] >= -100 && a[i] <= 100))
     );
@@ -458,16 +489,16 @@ int find_min(int *a, int n)
 ```
 
 The `__ESBMC_forall(&i, body)` reads: "for all values of `i`, `body` holds." The
-variable must be declared in scope and passed by address.
-
-{{< callout type="warning" >}} `__ESBMC_forall` and `__ESBMC_exists` require a
-solver that supports quantifiers. Use `--z3`:
+variable must be declared in scope and passed by address. The loop bound `n`
+is an input, so the run needs an `--unwind` that covers `N`:
 
 ```bash
-esbmc file.c --enforce-contract find_min --function find_min --z3
+esbmc file.c --enforce-contract find_min --function find_min --unwind 11
 ```
 
-{{< /callout >}}
+{{< callout type="warning" >}} `__ESBMC_forall` and `__ESBMC_exists` require a
+solver that supports quantifiers: Bitwuzla (the default), Z3 or CVC5, and not
+Boolector or the other backends. {{< /callout >}}
 
 ## Memory freshness: `__ESBMC_is_fresh`
 
@@ -568,58 +599,6 @@ every function that has at least one contract clause, whether annotated or not.
 `--enforce-all-contracts` and `--replace-all-contracts` match only annotated
 functions.
 
-## Contracts in Python
-
-The Python frontend lowers `__ESBMC_requires` / `__ESBMC_ensures` clauses too,
-so `--enforce-contract` and `--replace-call-with-contract` work on Python
-functions:
-
-```python
-def double(x: int) -> int:
-    __ESBMC_requires(x > 0)
-    __ESBMC_ensures(__ESBMC_return_value > x)
-    return 2 * x
-```
-
-```bash
-esbmc main.py --enforce-contract double
-```
-
-`__ESBMC_return_value` takes its type from the function's return annotation.
-Clauses are inert under a plain BMC run, exactly as in C.
-
-A clause the lowering cannot express is rejected with a diagnostic naming the
-clause and line — a function call or subscript inside the condition, a
-reference whose type cannot be determined, `__ESBMC_return_value` inside
-`requires` or on a function annotated `-> None` — rather than being silently
-dropped. `__ESBMC_old` and the quantified forms are not yet available in
-Python.
-
-`__ESBMC_assigns(...)` declares the frame as in C. A target must be a
-module-level global or an attribute; a local or a parameter is rejected. An
-empty `__ESBMC_assigns()` declares that the function writes nothing. Under
-`--replace-call-with-contract` only the listed targets are havocked, and under
-`--enforce-contract` a write outside the frame is reported
-([#8753](https://github.com/esbmc/esbmc/pull/8753)):
-
-```python
-g: int = 0
-
-def pure(n: int) -> int:
-    __ESBMC_requires(n > 0)
-    __ESBMC_assigns()
-    __ESBMC_ensures(__ESBMC_return_value == n)
-    return n
-
-def main() -> None:
-    global g
-    g = 5
-    v: int = pure(3)
-    assert g == 5 and v == 3   # holds with --replace-call-with-contract pure
-
-main()
-```
-
 ## Quick reference
 
 | Construct                       | Where                  | Purpose                               |
@@ -632,8 +611,8 @@ main()
 | `__ESBMC_is_fresh(ptr, size)`   | `requires` / `ensures` | Memory freshness                      |
 | `__ESBMC_stack_used`            | `requires` / `ensures` | Cumulative recursive-frame stack, bits |
 | `__ESBMC_frame_size`            | `requires` / `ensures` | This function's frame size, bits       |
-| `__ESBMC_forall(&var, body)`    | `requires` / `ensures` | Universal quantifier (needs `--z3`)   |
-| `__ESBMC_exists(&var, body)`    | `requires` / `ensures` | Existential quantifier (needs `--z3`) |
+| `__ESBMC_forall(&var, body)`    | `requires` / `ensures` | Universal quantifier (needs a quantifier-capable solver) |
+| `__ESBMC_exists(&var, body)`    | `requires` / `ensures` | Existential quantifier (needs a quantifier-capable solver) |
 | `__ESBMC_loop_invariant(cond)`  | Before loop            | Loop invariant                        |
 | `__ESBMC_loop_assigns(v1, ...)` | Before loop            | Loop modification frame               |
 | `__ESBMC_contract`              | Function attribute     | Marks function for bulk processing    |
@@ -663,22 +642,28 @@ at all.
 `__ESBMC_is_fresh(EXPR, n)` likewise rejects a non-pointer `EXPR` rather than
 lowering into an incoherent allocation.
 
-## Python contracts
+## Contracts in Python
 
 Contracts work on Python functions too. The clauses are written as ordinary
 calls at the top of the function body, with no import and no declaration:
 
 ```python
 def double(x: int) -> int:
-    __ESBMC_requires(x > 0)
+    __ESBMC_requires(x > 0 and x < 1000)
     __ESBMC_ensures(__ESBMC_return_value > x)
     return 2 * x
 ```
 
 ```
-$ esbmc double.py --enforce-contract double
+$ esbmc double.py --enforce-contract double --function double
 VERIFICATION SUCCESSFUL
 ```
+
+As in C, pair `--enforce-contract` with `--function` (or call the function from
+the module): a run that never reaches the function checks nothing and reports
+`VERIFICATION SUCCESSFUL`. The upper bound on `x` matters because `int` is a
+64-bit bit-vector by default; with `x > 0` alone, `2 * x` wraps and the
+`ensures` fails (see [Python limitations](/docs/python/limitations)).
 
 Both modes work, and the diagnostics name the clause that failed:
 
@@ -688,8 +673,10 @@ Violated property:
   return_value > x
 ```
 
-Methods are addressed by their bare name, or by a full symbol ID when the name
-is ambiguous:
+`__ESBMC_return_value` takes its type from the return annotation. Methods are
+addressed by their bare name, or by a full symbol ID when the name is
+ambiguous. `--function` rejects a method that is not a `@staticmethod`, so
+enforce such a method through a call site:
 
 ```python
 class Counter:
@@ -697,6 +684,9 @@ class Counter:
         __ESBMC_requires(k > 0)
         __ESBMC_ensures(__ESBMC_return_value > 0)
         return k
+
+c = Counter()
+c.add(nondet_int())
 ```
 
 ```
@@ -743,6 +733,33 @@ ERROR: __ESBMC_old at line 3 takes 'l', which is not an int, float or bool;
 `__ESBMC_old` in a `requires` is likewise rejected — a precondition already
 speaks about the pre-state.
 
+### `__ESBMC_assigns`
+
+`__ESBMC_assigns(...)` declares the frame as in C. A target must be a
+module-level global or an attribute; a local or a parameter is rejected. An
+empty `__ESBMC_assigns()` declares that the function writes nothing. Under
+`--replace-call-with-contract` only the listed targets are havocked, and under
+`--enforce-contract` a write outside the frame is reported
+([#8753](https://github.com/esbmc/esbmc/pull/8753)):
+
+```python
+g: int = 0
+
+def pure(n: int) -> int:
+    __ESBMC_requires(n > 0)
+    __ESBMC_assigns()
+    __ESBMC_ensures(__ESBMC_return_value == n)
+    return n
+
+def main() -> None:
+    global g
+    g = 5
+    v: int = pure(3)
+    assert g == 5 and v == 3   # holds with --replace-call-with-contract pure
+
+main()
+```
+
 ### A clause must be a pure expression
 
 A clause is lowered into a single assumption or assertion, so it has to survive
@@ -751,19 +768,24 @@ and the reason rather than verified as something else:
 
 | Written | Rejected because |
 | --- | --- |
-| `__ESBMC_requires(len(l) > 0)` | a call binds to a temporary local to the body, leaving the clause over a free symbol |
-| `__ESBMC_ensures(__ESBMC_return_value == l[0])` | a subscript expands into a bounds-check branch, collapsing the clause to a constant |
+| `__ESBMC_requires(sum(l) > 0)` | a call binds to a temporary local to the body, leaving the clause over a free symbol |
+| `__ESBMC_ensures(__ESBMC_return_value == l[i])` | a subscript with a variable index expands into a bounds-check branch, collapsing the clause to a constant |
 | `__ESBMC_requires(o > 0)` where `o` has no inferable type | an untyped parameter is a `void *`, so the comparison is on a pointer |
+
+Over a `list` parameter, `len(l)` and a subscript with a constant index, such
+as `l[1]` or `l[-1]`, are admitted: they lower to direct reads of the list
+object ([#8767](https://github.com/esbmc/esbmc/pull/8767)). `len` of a `str`
+is still rejected as a call.
 
 ```
 ERROR: __ESBMC_requires clause at line 2 contains a function call; a contract
 clause must be a pure expression
 ```
 
-The call restriction is the one users hit first, and it is a general contract
-defect rather than a Python one
-([#6941](https://github.com/esbmc/esbmc/issues/6941)): the same clause in C is
-silently mis-verified instead of rejected.
+The call restriction is the one users hit first, and it is not specific to
+Python ([#6941](https://github.com/esbmc/esbmc/issues/6941)): in C, a clause
+that calls a function stops the run with `a contract clause calls '<function>',
+whose result the clause cannot name outside the function body`.
 
 Note that the restriction is on the **clause**, not on the signature. A `list`
 or `str` parameter is fine as long as the clause itself is pure:
@@ -777,7 +799,8 @@ def take(l: list, n: int) -> int:
 
 An unannotated parameter is likewise fine when the frontend infers its type
 from a call site; it is rejected only when the type really could not be
-determined.
+determined. `__ESBMC_return_value` is rejected in a `requires` and on a
+function annotated `-> None`.
 
 ### What Python supports today
 
@@ -788,11 +811,11 @@ determined.
 | `and`, `or`, `not` in a clause | supported |
 | `--enforce-contract` / `--replace-call-with-contract` | supported |
 | parameters annotated `int`, `float`, `bool` | supported |
-| `list`, `str`, class instances, unannotated parameters | supported when the clause does not mention them |
+| `list`, `str`, class instances, unannotated parameters | supported when the clause does not mention them, except `len(l)` and `l[k]` with a constant `k` over a `list` |
 | methods | supported |
 | globals in a clause | supported |
 | `__ESBMC_old` | supported over `int`, `float` and `bool`, in `ensures` only; not needed for parameters (above) |
-| `__ESBMC_assigns` | not supported |
+| `__ESBMC_assigns` | supported over module-level globals and attributes (above) |
 | `__ESBMC_is_fresh` | not supported |
 | `__ESBMC_forall` / `__ESBMC_exists` | not supported |
 | `--enforce-all-contracts` / `--replace-all-contracts` | not supported, no Python equivalent of the `__ESBMC_contract` attribute |
@@ -800,15 +823,10 @@ determined.
 Every unsupported construct reports what it is rather than failing obscurely:
 
 ```
-ERROR: __ESBMC_assigns at line 5 is not supported in Python contracts yet
+ERROR: __ESBMC_requires clause at line 2 contains a function call; a contract
+clause must be a pure expression (__ESBMC_is_fresh is not supported by the
+Python frontend yet)
 ```
-
-Each construct that is rejected has a `FUTURE` regression test stating the
-verdict it should produce once implemented, so the test flips from passing to
-"consider reclassifying" the moment support lands.
-`--enforce-all-contracts` has no such test: it needs a Python surface for the
-`__ESBMC_contract` marker, and until that is chosen there is no source file
-whose verdict would change.
 
 Without a contract flag the clauses state nothing and are dropped, so an
 annotated file verifies exactly as it did before it was annotated.
@@ -881,15 +899,5 @@ to `o->x` is caught. It does not extend through the inner pointer — a write to
 snapshot at. A path rooted at a *global* pointer (`__ESBMC_assigns(g->sub->a)`)
 still generates no verification conditions at all.
 
-**A `requires` over a global is evaluated at program start under enforce.** The
-enforce harness begins where every global still holds its static initialiser, so
-`__ESBMC_requires(other == 1)` on a global that `main` sets to `1` before the
-call cannot be satisfied there: the precondition lowers to a false assumption,
-the body is never reached, and the run reports `VERIFICATION SUCCESSFUL` over
-zero verification conditions. Parameters are unaffected, being nondeterministic,
-so state the precondition over a parameter where the choice exists
-([#7356](https://github.com/esbmc/esbmc/issues/7356)).
-
-**Quantifiers require Z3.** `__ESBMC_forall` and `__ESBMC_exists` are not
-supported by Boolector or other backends. Pass `--z3` when using quantified
-conditions.
+**Quantifiers need a solver that supports them**; see [Quantified
+conditions](#quantified-conditions).

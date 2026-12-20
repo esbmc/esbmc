@@ -27,6 +27,17 @@ def _bounds(typecode: str) -> tuple[int, int]:
     raise ValueError("bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, f or d)")
 
 
+def _slice_index(i: int, n: int) -> int:
+    """A slice bound clamped to [0, n] as Python clamps it."""
+    if i < 0:
+        i = i + n
+        if i < 0:
+            return 0
+    if i > n:
+        return n
+    return i
+
+
 class array:
 
     def __init__(self, typecode: str, initializer: list[int] = None) -> None:
@@ -61,6 +72,30 @@ class array:
     def __setitem__(self, i: int, v: int) -> None:
         self._check(v)
         self.items[i] = v
+
+    # a[lo:hi] and a[lo:hi] = b; the frontend routes a step-less slice here.
+    def __getitem_slice__(self, lo: int, hi: int) -> "array":
+        result: array = array(self.typecode)
+        n: int = len(self.items)
+        start: int = _slice_index(lo, n)
+        for i in range(start, max(start, _slice_index(hi, n))):
+            result.items.append(self.items[i])
+        return result
+
+    def __setitem_slice__(self, lo: int, hi: int, v: "array") -> None:
+        if v.typecode != self.typecode:
+            raise TypeError("bad argument type for built-in operation")
+        n: int = len(self.items)
+        start: int = _slice_index(lo, n)
+        stop: int = max(start, _slice_index(hi, n))
+        items: list[int] = []
+        for i in range(start):
+            items.append(self.items[i])
+        for x in v.items:
+            items.append(x)
+        for i in range(stop, n):
+            items.append(self.items[i])
+        self.items = items
 
     def __mul__(self, n: int) -> "array":
         result: array = array(self.typecode)
@@ -97,6 +132,27 @@ class _double_array:
 
     def __setitem__(self, i: int, v: float) -> None:
         self.items[i] = float(v)
+
+    def __getitem_slice__(self, lo: int, hi: int) -> "_double_array":
+        result: _double_array = _double_array(self.typecode)
+        n: int = len(self.items)
+        start: int = _slice_index(lo, n)
+        for i in range(start, max(start, _slice_index(hi, n))):
+            result.items.append(self.items[i])
+        return result
+
+    def __setitem_slice__(self, lo: int, hi: int, v: "_double_array") -> None:
+        n: int = len(self.items)
+        start: int = _slice_index(lo, n)
+        stop: int = max(start, _slice_index(hi, n))
+        items: list[float] = []
+        for i in range(start):
+            items.append(self.items[i])
+        for x in v.items:
+            items.append(x)
+        for i in range(stop, n):
+            items.append(self.items[i])
+        self.items = items
 
     def __mul__(self, n: int) -> "_double_array":
         result: _double_array = _double_array(self.typecode)

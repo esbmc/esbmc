@@ -84,11 +84,23 @@ lvalue_legacy_type(const expr2tc &e, const namespacet &ns, bool &atomic)
   return t;
 }
 
-static bool accesses_atomic_object(const expr2tc &access, const namespacet &ns)
+bool accesses_atomic_object(const expr2tc &access, const namespacet &ns)
 {
   bool atomic = false;
   lvalue_legacy_type(access, ns, atomic);
   return atomic;
+}
+
+bool call_runs_body(const expr2tc &code, const namespacet &ns)
+{
+  const code_function_call2t &call = to_code_function_call2t(code);
+  if (!is_symbol2t(call.function))
+    return true;
+  // k-induction calls __ESBMC_havoc_object, which has no symbol when the
+  // library that declares it is not linked (--no-library, a build without the
+  // 32-bit library).
+  const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
+  return callee && !callee->get_value().is_nil();
 }
 
 void rw_sett::compute(const expr2tc &expr)
@@ -149,8 +161,9 @@ void rw_sett::compute(const expr2tc &expr)
     // function. If not, we need to check these args.
     if (is_symbol2t(code.function))
     {
-      const symbolt *symbol = ns.lookup(to_symbol2t(code.function).thename);
-      if (symbol->get_value().is_nil() || symbol->name == "__VERIFIER_assert")
+      if (
+        !call_runs_body(expr, ns) ||
+        to_symbol2t(code.function).thename == "c:@F@__VERIFIER_assert")
         for (const expr2tc &arg : code.operands)
         {
           if (is_address_of2t(arg))
@@ -195,6 +208,19 @@ static std::vector<expr2tc> ieee_value_operands(const expr2tc &expr)
   if (is_ieee_sqrt2t(expr))
     return {to_ieee_sqrt2t(expr).value};
   return {};
+}
+
+static expr2tc
+replace_subexpr(const expr2tc &e, const expr2tc &from, const expr2tc &to)
+{
+  if (is_nil_expr(e))
+    return e;
+  if (e == from)
+    return to;
+  expr2tc copy = e;
+  copy->Foreach_operand(
+    [&](expr2tc &op) { op = replace_subexpr(op, from, to); });
+  return copy;
 }
 
 void rw_sett::read_write_rec(
@@ -298,13 +324,31 @@ void rw_sett::read_write_rec(
   }
   else if (is_address_of2t(expr))
   {
-    // Taking an address neither reads nor writes the pointee.
+    // Taking an address neither reads nor writes the pointee, but forming
+    // `&p->m` or `&a[i]` still reads `p` and `i` (C11 6.5.3.2p3).
+    expr2tc obj = to_address_of2t(expr).ptr_obj;
+    while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
+    {
+      if (is_member2t(obj))
+        obj = to_member2t(obj).source_value;
+      else if (is_index2t(obj))
+      {
+        read_rec(to_index2t(obj).index, guard, original_expr);
+        obj = to_index2t(obj).source_value;
+      }
+      else
+        obj = to_typecast2t(obj).from;
+    }
+    if (is_dereference2t(obj))
+      read_rec(to_dereference2t(obj).value, guard, original_expr);
   }
   else if (is_if2t(expr))
   {
     const if2t &if_expr = to_if2t(expr);
-    read_rec(if_expr.cond, guard, original_expr);
+    read_rec(if_expr.cond, guard, expr2tc());
 
+    // Each branch is accessed through the enclosing selectors, so the
+    // accessed object is original_expr with the conditional replaced by it.
     guard2tc true_guard(guard);
     true_guard.add(if_expr.cond);
     read_write_rec(
@@ -313,7 +357,7 @@ void rw_sett::read_write_rec(
       w,
       suffix,
       true_guard,
-      original_expr,
+      replace_subexpr(original_expr, expr, if_expr.true_value),
       dereferenced);
 
     guard2tc false_guard(guard);
@@ -324,7 +368,7 @@ void rw_sett::read_write_rec(
       w,
       suffix,
       false_guard,
-      original_expr,
+      replace_subexpr(original_expr, expr, if_expr.false_value),
       dereferenced);
   }
   else if (is_typecast2t(expr) || is_nearbyint2t(expr))

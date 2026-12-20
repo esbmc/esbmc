@@ -1,0 +1,4 @@
+CORE
+main.py
+
+a decorator this program defines on a method, nested function or class is not supported

@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 400 --no-unwinding-assertions --smt-formula-only
+^Symex completed in: [0-9.]+s \(5616 assignments\)$
+^Generated 1 VCC\(s\), 1 remaining after simplification \(2402 assignments\)$

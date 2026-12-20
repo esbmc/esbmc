@@ -1224,6 +1224,20 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+// There is no clock to compare abstime against, so the timeout may come at
+// any time. The mutex is held on return in either case (POSIX
+// pthread_cond_timedwait).
+int pthread_cond_timedwait(
+  pthread_cond_t *__restrict cond,
+  pthread_mutex_t *__restrict mutex,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_cond_wait(cond, mutex);
+}
+
 /************************ key mainpulation routines ***********************/
 
 // The pthread_key_create() function shall create a thread-specific
@@ -1319,7 +1333,13 @@ __ESBMC_HIDE:;
     __ESBMC_atomic_end();
   }
   else
+  {
+    // Atomic so that --data-races-check --partial-order, which takes an
+    // atomic section's accesses not to race, sees no race on once_control.
+    __ESBMC_atomic_begin();
     __ESBMC_assume(*once_control == __ESBMC_ONCE_DONE);
+    __ESBMC_atomic_end();
+  }
 
   return 0;
 }

@@ -301,6 +301,31 @@ template <class... T>
 using index_sequence_for = make_index_sequence<sizeof...(T)>;
 #endif
 
+#if __cplusplus >= 201703L
+// [utility.syn]: in-place construction tags.
+struct in_place_t
+{
+  explicit in_place_t() = default;
+};
+inline constexpr in_place_t in_place{};
+
+template <class T>
+struct in_place_type_t
+{
+  explicit in_place_type_t() = default;
+};
+template <class T>
+inline constexpr in_place_type_t<T> in_place_type{};
+
+template <size_t I>
+struct in_place_index_t
+{
+  explicit in_place_index_t() = default;
+};
+template <size_t I>
+inline constexpr in_place_index_t<I> in_place_index{};
+#endif
+
 #if __cplusplus >= 202302L
 // Reaching this is undefined behaviour, which is what __ESBMC_unreachable()
 // already models: it claims the path is dead, reported under
@@ -338,6 +363,46 @@ template <typename T1, typename T2>
 struct tuple_element<1, pair<T1, T2>>
 {
   typedef T2 type;
+};
+
+// [tuple.helper]: cv-qualified types forward to the unqualified one. The alias
+// drops the specialisation when T has no tuple_size, so a `const auto [a, b]`
+// binding of an ordinary struct still decomposes member-wise.
+template <typename T, std::size_t = tuple_size<T>::value>
+using __enable_if_has_tuple_size = T;
+
+template <typename T>
+struct tuple_size<const __enable_if_has_tuple_size<T>> : tuple_size<T>
+{
+};
+
+template <typename T>
+struct tuple_size<volatile __enable_if_has_tuple_size<T>> : tuple_size<T>
+{
+};
+
+template <typename T>
+struct tuple_size<const volatile __enable_if_has_tuple_size<T>>
+  : tuple_size<T>
+{
+};
+
+template <std::size_t I, typename T>
+struct tuple_element<I, const T>
+{
+  typedef const typename tuple_element<I, T>::type type;
+};
+
+template <std::size_t I, typename T>
+struct tuple_element<I, volatile T>
+{
+  typedef volatile typename tuple_element<I, T>::type type;
+};
+
+template <std::size_t I, typename T>
+struct tuple_element<I, const volatile T>
+{
+  typedef const volatile typename tuple_element<I, T>::type type;
 };
 
 // Index dispatch, so get() selects the member by specialisation rather than

@@ -1,0 +1,5 @@
+CORE
+main.c
+--claim 2
+^VERIFICATION FAILED$
+\[main\.array-bounds-violated\.2\]

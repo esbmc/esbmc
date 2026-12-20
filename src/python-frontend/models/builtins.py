@@ -270,14 +270,27 @@ def sum(iterable: list[int], start: int = 0) -> int:
 
 
 def sum_float(iterable: list[float], start: float = 0.0) -> float:
-    """Return start plus the sum of all elements in an iterable of floats."""
+    """Return start plus the sum of all elements in an iterable of floats.
+
+    Neumaier summation, as CPython >= 3.12 does (#9407)."""
     result: float = start
+    compensation: float = 0.0
     i: int = 0
     length: int = len(iterable)
     while i < length:
         element: float = iterable[i]
-        result = result + element
+        total: float = result + element
+        result_mag: float = result if result >= 0.0 else -result
+        element_mag: float = element if element >= 0.0 else -element
+        if result_mag >= element_mag:
+            compensation = compensation + ((result - total) + element)
+        else:
+            compensation = compensation + ((element - total) + result)
+        result = total
         i = i + 1
+    # An infinite or NaN compensation would turn an overflowed sum into NaN.
+    if compensation != 0.0 and compensation - compensation == 0.0:
+        result = result + compensation
     return result
 
 

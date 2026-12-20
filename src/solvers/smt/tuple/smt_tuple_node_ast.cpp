@@ -104,8 +104,14 @@ void tuple_node_smt_ast::assign(smt_solver_baset *ctx, smt_astt sym) const
   const_cast<tuple_node_smt_ast *>(this)->make_free(ctx);
 
   tuple_node_smt_astt target = to_tuple_node_ast(sym);
-  assert(
-    target->elements.size() == 0 && "tuple smt assign with elems populated");
+
+  // A symbol used before its defining assignment, as in the order constraints
+  // --partial-order prepends, already has elements that formulas refer to.
+  if (!target->elements.empty())
+  {
+    ctx->assert_ast(eq(ctx, sym));
+    return;
+  }
 
   tuple_node_smt_ast *destination = const_cast<tuple_node_smt_ast *>(target);
 
@@ -139,7 +145,14 @@ smt_astt tuple_node_smt_ast::eq(smt_solver_baset *ctx, smt_astt other) const
   smt_solver_baset::ast_vec eqs;
   eqs.reserve(members.size());
 
-  assert(sort->get_tuple_type() == other->sort->get_tuple_type());
+#ifndef NDEBUG
+  // A constant struct in a tuple array keeps its pointer fields' type, which
+  // the array's own sort lowers to pointer_struct; both project alike.
+  type2tc t1 = sort->get_tuple_type(), t2 = other->sort->get_tuple_type();
+  ctx->rewrite_ptrs_to_structs(t1);
+  ctx->rewrite_ptrs_to_structs(t2);
+  assert(t1 == t2);
+#endif
 
   // Iterate through each field and encode an equality.
   for (unsigned int i = 0; i < members.size(); i++)

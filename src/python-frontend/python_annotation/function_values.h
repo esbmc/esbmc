@@ -96,7 +96,9 @@ private:
     std::vector<valuet> &values);
   bool returned_values(
     const std::vector<candidate> &callees,
-    std::vector<valuet> &values);
+    std::vector<valuet> &values,
+    const nlohmann::json &call,
+    const chaint &chain);
   bool imported_function(
     const nlohmann::json &module,
     const nlohmann::json &import_from,

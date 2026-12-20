@@ -62,7 +62,7 @@ static bool base_has_virtual_destructor(const type2tc &t, const namespacet &ns)
     return false;
 
   const symbolt *sym = ns.lookup("tag-" + id2string(tag));
-  if (sym == nullptr || sym->get_type().id() != "struct")
+  if (sym == nullptr || !is_struct_type(migrate_symbol_type(*sym)))
     return false;
 
   const struct_typet::componentt *dtor =
@@ -196,6 +196,8 @@ void goto_symext::copy_single_element(
 {
   expr2tc old_elem =
     old_is_array ? index2tc(elem_type, old_base_array, idx) : old_base_array;
+  if (old_elem->type != new_elem_type)
+    old_elem = typecast2tc(new_elem_type, old_elem);
   expr2tc new_elem = index2tc(new_elem_type, new_array, idx);
 
   cur_state->rename(old_elem);
@@ -340,9 +342,13 @@ void goto_symext::copy_old_objects(
     bool old_is_array;
     analyze_old_object(
       item.object, old_elem_type, old_base_array, old_is_array);
-    // The new object takes the first object's element type; an object of
-    // another element type is not copied, leaving the new contents nondet.
-    if (old_elem_type != elem_type)
+    // The new object takes the first object's element type. An integer of the
+    // same width and the other signedness is copied through a cast; an object
+    // of any other element type is not copied, leaving the new contents nondet.
+    if (
+      old_elem_type != elem_type &&
+      !(is_bv_type(old_elem_type) && is_bv_type(elem_type) &&
+        old_elem_type->get_width() == elem_type->get_width()))
       continue;
 
     guard2tc copy_guard = guard;
@@ -350,9 +356,9 @@ void goto_symext::copy_old_objects(
     copy_memory_content(
       old_base_array,
       new_array,
-      calculate_old_element_count(old_base_array, elem_type, old_is_array),
+      calculate_old_element_count(old_base_array, old_elem_type, old_is_array),
       new_elem_count,
-      elem_type,
+      old_elem_type,
       old_is_array,
       copy_guard);
   }
@@ -568,12 +574,12 @@ expr2tc goto_symext::symex_mem_inf(
   type2tc rhs_type;
   expr2tc rhs_ptr_obj;
 
-  type2tc subtype = migrate_type(symbol.get_type().subtype());
+  type2tc subtype = to_array_type(new_type).subtype;
   expr2tc sym = symbol2tc(new_type, symbol.id);
   expr2tc idx_val = gen_long(size_type2(), 0L);
   expr2tc idx = index2tc(subtype, sym, idx_val);
   do_simplify(idx);
-  rhs_type = migrate_type(symbol.get_type().subtype());
+  rhs_type = to_array_type(new_type).subtype;
   rhs_ptr_obj = idx;
 
   expr2tc rhs_addrof = address_of2tc(rhs_type, rhs_ptr_obj);
@@ -823,12 +829,12 @@ expr2tc goto_symext::symex_mem(
   }
   else
   {
-    type2tc subtype = migrate_type(symbol.get_type().subtype());
+    type2tc subtype = to_array_type(new_type).subtype;
     expr2tc sym = symbol2tc(new_type, symbol.id);
     expr2tc idx_val = gen_long(size->type, 0L);
     expr2tc idx = index2tc(subtype, sym, idx_val);
     do_simplify(idx);
-    rhs_type = migrate_type(symbol.get_type().subtype());
+    rhs_type = to_array_type(new_type).subtype;
     rhs_ptr_obj = idx;
   }
 

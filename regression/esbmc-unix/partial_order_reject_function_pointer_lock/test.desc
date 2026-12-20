@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support taking the address of pthread_mutex_lock
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

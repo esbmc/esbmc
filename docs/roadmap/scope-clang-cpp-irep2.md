@@ -19,32 +19,46 @@ in the order written, and several numbers repeat (two §3.1–§3.17 series, two
 §7 series). Source comments cite these numbers, so they are not renumbered;
 a citation of §3.14, §3.15, §3.17, §7.2 or §7.4 may mean either copy.
 
-**§8.5's "every row agrees" no longer holds.** #7984 (merged 2026-09-25, after
-the census) added lazy initialisation of a dynamic local static, and the flag
-path does not reproduce it. Five of its seven tests diverge under the flag:
+**§8.5's "every row agrees" held again for #7984's tests (2026-12-01).**
+`has_dynamic_local_init` opted out under the flag on the belief that the
+adjuster drops the declaration's marker. The marker is now the `$init_guard`
+symbol, which the round trip keeps, so the opt-out only made the flag path hoist
+the initializer into `__ESBMC_main` (eager initialisation, a false SUCCESSFUL
+for `static_local_dynamic_init_fail`). With the opt-out removed, all thirteen
+`static_local_*` tests agree with legacy under the flag; the
+`irep2_static_local_*` tests pin four of them under the flag. A whole-corpus
+census has not been rerun.
 
-| test | expected | under the flag |
-|---|---|---|
-| `static_local_dynamic_init_fail` | FAILED | **SUCCESSFUL** (false proof) |
-| `static_local_ctor_once` | SUCCESSFUL | FAILED |
-| `static_local_dynamic_init` | SUCCESSFUL | FAILED |
-| `static_local_init_throw` | SUCCESSFUL | FAILED |
-| `static_local_trivial_copy` | SUCCESSFUL | FAILED |
-
-`cxx14_elided_copy_static` (#8041) agrees on verdict, but under the flag
-`s=make(7)` moves into `__ESBMC_main` with no `s$init_guard`. A census of the
-corpus as it stands now has not been run.
+**Corpus re-census (2026-12-01, Z3 4.8.12, `regression/esbmc-cpp/cpp`, CORE rows
+without a pinned flag).** Ten rows differ between legacy and the flag. Four were
+`github_11179_addr_of_{ref_call,operator_index}{,_fail}`: `adjust_address_of` did
+not dereference a reference-typed operand as `clang_c_adjust` does, so `&at(a)`
+took the address of the call's temporary; both `_fail` rows gave a false
+SUCCESSFUL. Fixed, pinned by `irep2_addr_of_{ref_call,operator_index}{,_fail}`.
+`reference_member_temporary{,_fail}` agree again (2026-12-02): `adjust_struct`
+returned early when a literal needed no new pad, leaving an outer literal typed
+with the converter's unpadded inline copy of a nested padded struct, so a member
+after it was read at the wrong position (pinned by `irep2_nested_padded_literal{,_fail}`
+and `irep2_reference_member_temporary{,_fail}`).
+`github_11183_addr_of_mixed_cond` was a false FAILED: `adjust_address_of` did not
+distribute over a conditional, so `&(c ? a : elem(2))` took the address of a
+reference-typed `if` whose lvalue arm was the cast `(int &)a`, a NULL pointer
+at the dereference. Fixed, pinned by `irep2_addr_of_mixed_cond{,_fail}`.
+Still diverging: `user_placement_new`
+(SUCCESSFUL on legacy, FAILED under the flag),
+`github_7797_regex` (`Unexpected type in int/ptr typecast`), and
+`array_unique_ptr_hash_id{,_fail}` (a Z3 4.8.12 assertion under the flag, not
+investigated). Other directories of `regression/esbmc-cpp` were not run.
 
 Still open:
 
-- the static-local divergence above, then a re-census;
+- the `user_placement_new` divergence, the regex abort and the Z3 assertion;
 - the `need_vptr_init` write, which needs a design decision (§13);
 - making the flag the default, which needs an SV-COMP run (§8.5);
-- the converter's B-1;
-- `adjust_cpp_pseudo_destructor_call` in `clang_cpp_adjust_expr.cpp`, the dead
-  legacy arm §3.15 names as a clean-up.
+- the converter's B-1.
 
-Done although the text below lists it as next: the §4 "no hop-off flag" note,
+Done although the text below lists it as next: the deletion of
+`adjust_cpp_pseudo_destructor_call` (§3.15), the §4 "no hop-off flag" note,
 §6's items 6 and 7 (§7.7, §7.8), and all four items of the first §7.2.
 #7719, #7724 and #7726 were closed unmerged; their content landed in #7742.
 
@@ -1215,11 +1229,13 @@ coverage the legacy arm had. Note the shape is a plain `CallExpr`, not a
 builds a member call for it. Reducing it in the member-call case, which is where
 it looks like it belongs, fires never.
 
-`clang_cpp_adjust::adjust_cpp_pseudo_destructor_call` is now unreachable --
-instrumented, it fires 0 times across all five tests that exercise the construct
--- and is left in place. Deleting it is a branch removal, which owes a C-Dead
-proof this slice has not run; it is a cleanup candidate, not a loose end in the
-migration.
+`clang_cpp_adjust::adjust_cpp_pseudo_destructor_call` became unreachable --
+instrumented, it fired 0 times across all five tests that exercise the construct
+-- and has since been deleted together with the
+`adjust_side_effect_function_call` override that only dispatched to it. The
+converter's reduction is now the only path: with it disabled, the
+`destructors/pseudo-destructor*` tests abort with `migrate expr failed:
+cpp-pseudo-destructor` instead of reaching a verdict.
 
 ### 3.16 The reference arm, and why the six-suite number was not the whole story
 

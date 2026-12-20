@@ -1,5 +1,7 @@
 #include <python-frontend/type/element_type_registry.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 
 #include <util/lang/c_types.h>
 
@@ -17,7 +19,13 @@ bool is_string_type(const typet &t)
 
 bool is_integer_type(const typet &t)
 {
-  return t.is_signedbv() || t.is_unsignedbv();
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  return is_signedbv_type(probe) || is_unsignedbv_type(probe);
+}
+
+bool is_float_type(const typet &t)
+{
+  return is_floatbv_type(python_expr::scalar_probe_type(t));
 }
 } // namespace
 
@@ -188,7 +196,7 @@ bool element_type_registry::has_mixed_numeric(
   bool has_int = false, has_float = false;
   for (const entry &elem : *e)
   {
-    if (elem.second.is_floatbv())
+    if (is_float_type(elem.second))
       has_float = true;
     else if (is_integer_type(elem.second))
       has_int = true;
@@ -203,19 +211,25 @@ bool element_type_registry::mixes_str_and_number(
   const entries *e = find(id, slot);
   if (!e)
     return false;
+  std::vector<typet> types;
+  for (const entry &elem : *e)
+    types.push_back(elem.second);
+  return mixes_str_and_number(types);
+}
+
+bool element_type_registry::mixes_str_and_number(
+  const std::vector<typet> &types)
+{
   auto is_str = [](const typet &t) {
     return (t.is_array() || t.is_pointer()) && t.subtype() == char_type();
   };
   auto is_number = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
-           t.is_bool();
+    const type2tc probe = python_expr::scalar_probe_type(t);
+    return is_signedbv_type(probe) || is_unsignedbv_type(probe) ||
+           is_floatbv_type(probe) || is_bool_type(probe);
   };
-  auto any = [&](auto pred) {
-    return std::any_of(e->begin(), e->end(), [&](const entry &elem) {
-      return pred(elem.second);
-    });
-  };
-  return any(is_str) && any(is_number);
+  return std::any_of(types.begin(), types.end(), is_str) &&
+         std::any_of(types.begin(), types.end(), is_number);
 }
 
 bool element_type_registry::same_element_types(
@@ -283,7 +297,7 @@ typet element_type_registry::numeric_element_type(
   bool has_float = false;
   for (const entry &elem : *e)
   {
-    if (elem.second.is_floatbv())
+    if (is_float_type(elem.second))
       has_float = true;
     else if (!is_integer_type(elem.second))
       return typet(); // non-numeric element: not a numeric list
@@ -309,7 +323,7 @@ typet element_type_registry::homogeneous_element_type(
   const typet elem_type = e->front().second;
 
   bool has_int = is_integer_type(elem_type);
-  bool has_float = elem_type.is_floatbv();
+  bool has_float = is_float_type(elem_type);
 
   for (size_t i = 1; i < e->size(); i++)
   {
@@ -319,7 +333,7 @@ typet element_type_registry::homogeneous_element_type(
     if (is_string_type(elem_type) && is_string_type(current_elem_type))
       continue;
 
-    if (current_elem_type.is_floatbv())
+    if (is_float_type(current_elem_type))
       has_float = true;
     else if (is_integer_type(current_elem_type))
       has_int = true;
@@ -328,8 +342,8 @@ typet element_type_registry::homogeneous_element_type(
     // Any other mismatch — including different-width or signed/unsigned
     // integers — is an error.
     const bool int_float_mix =
-      (elem_type.is_floatbv() && is_integer_type(current_elem_type)) ||
-      (is_integer_type(elem_type) && current_elem_type.is_floatbv());
+      (is_float_type(elem_type) && is_integer_type(current_elem_type)) ||
+      (is_integer_type(elem_type) && is_float_type(current_elem_type));
     if (elem_type != current_elem_type && !int_float_mix)
     {
       throw std::runtime_error(
@@ -378,7 +392,7 @@ void element_type_registry::type_flags(
   for (size_t k = 0; e && k < e->size(); ++k)
   {
     const typet &elem_type = (*e)[k].second;
-    if (elem_type.is_floatbv())
+    if (is_float_type(elem_type))
     {
       if (!has_float)
       {

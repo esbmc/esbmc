@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --unwind 8
+^\s+UNKNOWN\s+\[main\.assertion\.\d+\]\s+line\s+24\s+buf\[1\] is never written
+^VERIFICATION UNKNOWN$

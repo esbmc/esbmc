@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --data-races-check --no-assertions
+^VERIFICATION SUCCESSFUL$

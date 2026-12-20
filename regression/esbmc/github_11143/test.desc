@@ -1,0 +1,5 @@
+CORE
+main.c
+--generate-json-report
+^VERIFICATION FAILED$
+CHECK_JSON report.json $[0].id == "1"

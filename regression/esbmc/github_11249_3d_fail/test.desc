@@ -1,0 +1,6 @@
+CORE
+main.c
+--all-witnesses --z3 --max-witnesses 2
+\[Counterexamples - 1 witnesses\]
+\{ \{ \{ 0, 1, 2 \}, \{ 10, 11, 12 \} \}, \{ \{ 100, 101, 102 \}, \{ 110, 111, 112 \} \} \}
+^VERIFICATION FAILED$

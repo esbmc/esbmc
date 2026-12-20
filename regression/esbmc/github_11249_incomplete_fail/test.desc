@@ -1,0 +1,6 @@
+CORE
+main.c
+--all-witnesses --z3 --max-witnesses 1 --no-bounds-check
+^WARNING: the model value of .*\[1\]\.a is incomplete: the rest is shown as zero
+\[Counterexamples - 1 witnesses\]
+^VERIFICATION FAILED$

@@ -1,6 +1,7 @@
 #include <functional>
 #include <goto-programs/remove_exceptions.h>
 #include <goto-programs/exception_typeid.h>
+#include <goto-programs/destructor.h>
 #include <goto-programs/exception_globals.h>
 #include <goto-programs/goto_functions.h>
 
@@ -283,6 +284,8 @@ public:
       if (fn.second.body_available)
         lower_ip(fn.second, fn.first);
 
+    destroy_caught_objects(goto_functions);
+
     // The globals are created after the frontend builds __ESBMC_main's static
     // initialisation, so seed them at entry; otherwise symex does not track the
     // cross-frame writes that carry an exception out of a callee.
@@ -345,11 +348,16 @@ public:
     return false;
   }
 
-  /// True if any function directly calls the named function symbol.
-  static bool program_calls(const goto_functionst &gf, const irep_idt &callee)
+  /// True if any function directly calls the named function symbol; with
+  /// `reachable`, any function reachable from the entry.
+  static bool program_calls(
+    const goto_functionst &gf,
+    const irep_idt &callee,
+    const std::set<irep_idt> *reachable = nullptr)
   {
     for (const auto &fn : gf.function_map)
-      if (fn.second.body_available)
+      if (
+        fn.second.body_available && (!reachable || reachable->count(fn.first)))
         for (const auto &ins : fn.second.body.instructions)
           if (ins.type == FUNCTION_CALL)
           {
@@ -425,11 +433,9 @@ public:
   {
     auto front = body.instructions.begin();
     auto seed = [&](const expr2tc &g) {
-      expr2tc zero;
-      migrate_expr(gen_zero(migrate_type_back(g->type)), zero);
       auto n = body.insert(front);
       n->make_assignment();
-      n->code = code_assign2tc(g, zero);
+      n->code = code_assign2tc(g, gen_zero(g->type));
       if (front != body.instructions.end())
       {
         n->location = front->location;
@@ -440,6 +446,8 @@ public:
     seed(type_id);
     seed(value);
     seed(terminate_reason);
+    for (const expr2tc &count : handler_counts_)
+      seed(count);
     body.update();
   }
 
@@ -471,6 +479,30 @@ private:
   // it silently.
   bool thread_entry_unresolved = false;
   unsigned storage_counter = 0;
+  unsigned unwind_save_counter = 0;
+  // Every exception-object slot make_exception_storage created, with the
+  // exception id of the type thrown into it.
+  struct exception_slott
+  {
+    expr2tc object;
+    irep_idt type;
+    // Whether the slot holds the thrown object itself rather than a bitwise
+    // copy of one that is destroyed or lives on elsewhere.
+    bool owned;
+  };
+  std::vector<exception_slott> storage_;
+  // Each handler's caught marker: the landing's binding of it, and the type
+  // the handler catches.
+  struct caught_markert
+  {
+    goto_programt *body;
+    goto_programt::targett bind;
+    irep_idt type;
+  };
+  std::map<irep_idt, caught_markert> caught_markers_;
+  // Per-slot count of the handlers active for the object in it, seeded at
+  // entry.
+  std::vector<expr2tc> handler_counts_;
   // Dynamic types of every real (operand-carrying) throw in the program, in
   // first-seen order. Used to partition the entry-epilogue uncaught-exception
   // property by type so the verdict names the escaping exception. This is the
@@ -631,7 +663,7 @@ private:
   {
     const symbolt *s = ns.lookup(irep_idt(id));
     assert(s && "exception-state globals must be created before lowering");
-    return symbol2tc(migrate_type(s->get_type()), s->id);
+    return symbol2tc(migrate_symbol_type(*s), s->id);
   }
 
   /// Assignment code stepping the per-thread uncaught-exception count: +1 at a
@@ -701,7 +733,10 @@ private:
   /// outlives the throwing frame (the imperative path's symex_throw::thrown_obj
   /// analogue). One slot per throw site; a single exception is in flight at a
   /// time, so reuse across non-recursive throws is safe.
-  expr2tc make_exception_storage(const type2tc &obj_type)
+  expr2tc make_exception_storage(
+    const type2tc &obj_type,
+    const irep_idt &exception_id,
+    bool owned = false)
   {
     const std::string id =
       "c:@__ESBMC_exc_obj$" + std::to_string(storage_counter++);
@@ -717,7 +752,9 @@ private:
     sym.file_local = false;
     sym.is_thread_local = true;
     context.move_symbol_to_context(sym);
-    return symbol2tc(obj_type, irep_idt(id));
+    storage_.push_back(
+      {symbol2tc(obj_type, irep_idt(id)), exception_id, owned});
+    return storage_.back().object;
   }
 
   // ---- bad_cast lowering -------------------------------------------------
@@ -740,7 +777,7 @@ private:
     std::vector<irep_idt> exception_list;
     const std::string tag = id2string(sym->id);
     exception_list.emplace_back(tag.substr(4)); // strip "tag-"
-    if (sym->get_type().id() == "struct")
+    if (is_struct_type(migrate_symbol_type(*sym)))
     {
       const struct_typet &st = to_struct_type(sym->get_type());
       const exprt &bases = static_cast<const exprt &>(st.find("bases"));
@@ -751,7 +788,8 @@ private:
 
     // A static slot holds the thrown bad_cast object (its state is irrelevant —
     // only its type identity and address matter to the handler).
-    expr2tc operand = make_exception_storage(migrate_symbol_type(*sym));
+    expr2tc operand =
+      make_exception_storage(migrate_symbol_type(*sym), exception_list.front());
     return code_cpp_throw2tc(operand, exception_list);
   }
 
@@ -991,8 +1029,8 @@ private:
           // throw can match, so its guard is simply false (a dead handler).
           if (!is_code_decl2t(tgt->code))
             return unsupported("an unsupported handler shape");
-          auto bind = std::next(tgt);
-          if (bind == end || !is_code_assign2t(bind->code))
+          auto bind = binding_of(tgt, end);
+          if (bind == end || !binds_catch_parameter(*tgt, *bind))
             return unsupported(
               "a value catch without a copy binding (e.g. catching "
               "std::bad_exception by value)");
@@ -1363,7 +1401,7 @@ private:
       if (!dsym)
         continue;
       std::optional<BigInt> off =
-        direct_base_offset(migrate_type(dsym->get_type()), target_tag);
+        direct_base_offset(migrate_symbol_type(*dsym), target_tag);
       if (!off || *off == 0)
         continue;
       expr2tc rebased = typecast2tc(
@@ -1418,8 +1456,7 @@ private:
         irep_idt("virtual_table::" + vptr_class + "@" + id2string(object_tag)));
       if (!vtable)
         continue;
-      const expr2tc table =
-        symbol2tc(migrate_type(vtable->get_type()), vtable->id);
+      const expr2tc table = symbol2tc(migrate_symbol_type(*vtable), vtable->id);
       auto assign = body.insert(std::next(after));
       assign->make_assignment();
       assign->code = code_assign2tc(
@@ -1453,7 +1490,7 @@ private:
       if (!dsym)
         continue;
       std::optional<BigInt> off =
-        direct_base_offset(migrate_type(dsym->get_type()), target_tag);
+        direct_base_offset(migrate_symbol_type(*dsym), target_tag);
       if (!off || *off == 0)
         continue;
       expr2tc rebased = if2tc(
@@ -1470,6 +1507,241 @@ private:
         result);
     }
     return result;
+  }
+
+  /// Whether `bind` binds the parameter a handler declares at `decl`: an
+  /// assignment, or the `C(&c, &c)` call the frontend emits for a value catch
+  /// whose class has a non-trivial copy constructor.
+  static bool binds_catch_parameter(
+    const goto_programt::instructiont &decl,
+    const goto_programt::instructiont &bind)
+  {
+    if (is_code_assign2t(bind.code))
+      return true;
+    if (!is_code_function_call2t(bind.code))
+      return false;
+    const irep_idt &var = to_code_decl2t(decl.code).value;
+    const code_function_call2t &call = to_code_function_call2t(bind.code);
+    auto names_var = [&var](expr2tc e) {
+      while (is_typecast2t(e))
+        e = to_typecast2t(e).from;
+      return is_address_of2t(e) && is_symbol2t(to_address_of2t(e).ptr_obj) &&
+             to_symbol2t(to_address_of2t(e).ptr_obj).thename == var;
+    };
+    return call.operands.size() >= 2 && names_var(call.operands[0]) &&
+           names_var(call.operands[1]);
+  }
+
+  /// Whether `it` declares a caught marker or gives one its nondet value.
+  static bool is_caught_marker_setup(goto_programt::const_targett it)
+  {
+    if (it->is_decl())
+      return exception_globals::is_caught_marker(
+        to_code_decl2t(it->code).value);
+    if (!it->is_assign())
+      return false;
+    const expr2tc &target = to_code_assign2t(it->code).target;
+    return is_symbol2t(target) &&
+           exception_globals::is_caught_marker(to_symbol2t(target).thename);
+  }
+
+  /// The instruction binding the parameter a typed handler declares at
+  /// `decl`, past the caught marker convert_cpp_handler declares after it.
+  static goto_programt::targett
+  binding_of(goto_programt::targett decl, goto_programt::const_targett end)
+  {
+    auto bind = std::next(decl);
+    while (bind != end && is_caught_marker_setup(bind))
+      ++bind;
+    return bind;
+  }
+
+  /// Point the handler's caught marker, which convert_cpp_handler declares
+  /// after the parameter's DECL, at the exception object.
+  void bind_caught_marker(
+    goto_programt &body,
+    goto_programt::targett decl,
+    const irep_idt &handler_type)
+  {
+    // mark_decl_as_non_det may have put the parameter's nondet value first.
+    if (decl != body.instructions.end() && decl->is_assign())
+      ++decl;
+    if (
+      decl == body.instructions.end() || !decl->is_decl() ||
+      !exception_globals::is_caught_marker(to_code_decl2t(decl->code).value))
+      return;
+    const code_decl2t &d = to_code_decl2t(decl->code);
+    const expr2tc marker = symbol2tc(d.type, d.value);
+    auto pos = std::next(decl);
+    if (
+      pos != body.instructions.end() && pos->is_assign() &&
+      to_code_assign2t(pos->code).target == marker)
+      ++pos;
+    auto bind = body.insert(pos);
+    bind->make_assignment();
+    bind->code = code_assign2tc(marker, typecast2tc(d.type, value));
+    bind->location = decl->location;
+    bind->function = decl->function;
+    caught_markers_[d.value] = {&body, bind, handler_type};
+  }
+
+  /// A slot holding objects of a class with a destructor: that destructor's
+  /// call on the slot, and the count of handlers active for its object.
+  struct destructible_slott
+  {
+    expr2tc object;
+    irep_idt type;
+    expr2tc call;
+    expr2tc handlers;
+  };
+
+  std::vector<destructible_slott> destructible_slots()
+  {
+    std::vector<destructible_slott> slots;
+    for (const exception_slott &slot : storage_)
+    {
+      code_function_callt dtor;
+      if (
+        !slot.owned ||
+        !get_destructor(ns, migrate_type_back(slot.object->type), dtor))
+        continue;
+      dtor.arguments().push_back(
+        address_of_exprt(migrate_expr_back(slot.object)));
+      expr2tc call;
+      migrate_expr(dtor, call);
+
+      symbolt sym;
+      sym.id = "c:@__ESBMC_exc_handlers$" + std::to_string(slots.size());
+      sym.name = sym.id;
+      sym.mode = "C";
+      sym.set_type(size_type());
+      sym.set_value(gen_zero(size_type()));
+      sym.lvalue = true;
+      sym.static_lifetime = true;
+      sym.is_thread_local = true;
+      context.move_symbol_to_context(sym);
+      handler_counts_.push_back(symbol2tc(size_type2(), sym.id));
+      slots.push_back({slot.object, slot.type, call, handler_counts_.back()});
+    }
+    return slots;
+  }
+
+  /// Destroy each exception object when the last handler active for it exits
+  /// other than by propagating it ([except.throw]/4). Each landing counts its
+  /// handler in, each exit through a caught marker's DEAD counts it out. A
+  /// `throw;` (DEAD tagged #rethrow) or a callee's exception (#exception_exit)
+  /// propagates the object exactly when it is the one in flight.
+  void destroy_caught_objects(goto_functionst &goto_functions)
+  {
+    // An exception_ptr can keep the object past its handler; leave it alive.
+    if (
+      caught_markers_.empty() || program_calls(
+                                   goto_functions,
+                                   "c:@F@__ESBMC_current_exception_raw",
+                                   &entry_reachable_))
+      return;
+    const std::vector<destructible_slott> slots = destructible_slots();
+    if (slots.empty())
+      return;
+
+    for (const auto &[name, marker] : caught_markers_)
+      for (const destructible_slott &slot : slots)
+        if (catches_slot(marker.type, slot))
+        {
+          const expr2tc m = to_code_assign2t(marker.bind->code).target;
+          const expr2tc one = constant_int2tc(slot.handlers->type, BigInt(1));
+          auto at = std::next(marker.bind);
+          guarded(
+            *marker.body,
+            at,
+            notequal2tc(m, address_in(m, slot)),
+            code_assign2tc(
+              slot.handlers, add2tc(slot.handlers->type, slot.handlers, one)));
+        }
+
+    for (auto &fn : goto_functions.function_map)
+    {
+      goto_programt &body = fn.second.body;
+      const std::size_t size = body.instructions.size();
+      for (auto it = body.instructions.begin(); it != body.instructions.end();
+           ++it)
+        if (it->type == DEAD)
+          destroy_at_exit(body, it, slots);
+      if (body.instructions.size() != size)
+        body.update();
+    }
+  }
+
+  bool catches_slot(const irep_idt &handler, const destructible_slott &slot)
+  {
+    return handler == ellipsis_id || registry.is_subtype(slot.type, handler);
+  }
+
+  static expr2tc address_in(const expr2tc &marker, const destructible_slott &s)
+  {
+    return typecast2tc(marker->type, address_of2tc(s.object->type, s.object));
+  }
+
+  /// Insert `IF skip GOTO after; code; after: SKIP` before `at`.
+  static void guarded(
+    goto_programt &body,
+    goto_programt::targett at,
+    const expr2tc &skip,
+    const expr2tc &code)
+  {
+    auto after = body.insert(at);
+    auto ins = body.insert(after);
+    auto test = body.insert(ins);
+    for (auto t : {test, ins, after})
+    {
+      t->location = at->location;
+      t->function = at->function;
+    }
+    test->make_goto(after, skip);
+    test->location.property("skipped");
+    if (is_code_function_call2t(code))
+      ins->make_function_call(code);
+    else
+      ins->make_assignment();
+    ins->code = code;
+    after->make_skip();
+  }
+
+  void destroy_at_exit(
+    goto_programt &body,
+    goto_programt::targett dead,
+    const std::vector<destructible_slott> &slots)
+  {
+    auto marker = caught_markers_.find(to_code_dead2t(dead->code).value);
+    if (marker == caught_markers_.end())
+      return;
+    const expr2tc m = to_code_assign2t(marker->second.bind->code).target;
+    const bool propagating = dead->location.get_bool("#rethrow") ||
+                             dead->location.get_bool("#exception_exit");
+    const expr2tc kept = propagating
+                           ? equality2tc(typecast2tc(m->type, value), m)
+                           : gen_false_expr();
+    for (const destructible_slott &slot : slots)
+    {
+      if (!catches_slot(marker->second.type, slot))
+        continue;
+      const expr2tc other = notequal2tc(m, address_in(m, slot));
+      const expr2tc one = constant_int2tc(slot.handlers->type, BigInt(1));
+      guarded(
+        body,
+        dead,
+        other,
+        code_assign2tc(
+          slot.handlers, sub2tc(slot.handlers->type, slot.handlers, one)));
+      guarded(
+        body,
+        dead,
+        or2tc(
+          or2tc(
+            other, notequal2tc(slot.handlers, gen_zero(slot.handlers->type))),
+          kept),
+        slot.call);
+    }
   }
 
   /// Insert `__ESBMC_exc_thrown = false` before a handler and rewrite its
@@ -1497,9 +1769,31 @@ private:
     // of a bare `throw;` (otherwise it landed after the rethrow, leaving the
     // handled stack empty so the re-raise found no exception -- #6297).
     auto before_body = landing;
-    if (h.type != ellipsis_id)
+    const auto end = body.instructions.end();
+    bind_caught_marker(
+      body, h.type == ellipsis_id ? h.target : std::next(h.target), h.type);
+    auto bind = h.type == ellipsis_id ? end : binding_of(h.target, end);
+    if (bind != end && is_code_function_call2t(bind->code))
     {
-      auto bind = std::next(h.target);
+      // catch (C c) with a non-trivial copy constructor: the frontend emits
+      // C(&c, &c), whose source stands for the exception object. The handler
+      // is not active until c is built, so an exception from the copy calls
+      // std::terminate ([except.handle]/15, [except.terminate]/1), as one
+      // escaping a destructor during unwinding does.
+      bind->location = h.target->location;
+      bind->location.set("#during_unwind", true);
+      bind->location.set(
+        "#terminate_comment",
+        "exception escaped the copy of a catch parameter");
+      code_function_call2t &call = to_code_function_call2t(bind->code);
+      const type2tc &var_type = to_code_decl2t(h.target->code).type;
+      call.operands[1] = typecast2tc(
+        call.operands[1]->type,
+        catch_object_pointer(pointer_type2tc(var_type), h.type));
+      before_body = bind;
+    }
+    else if (bind != end)
+    {
       const expr2tc &var = to_code_assign2t(bind->code).target;
       // A reference catch `catch (T &)` binds the address: var (a T*) = value.
       // A value catch `catch (T)` and a pointer catch `catch (T*)` both copy
@@ -1561,6 +1855,12 @@ private:
       p->make_function_call(pop);
       p->location = r.after_try->location;
       p->function = r.after_try->function;
+      // A handler leaves by jumping to after_try; the try's own exit, the
+      // GOTO after its CATCH-pop, must not pop.
+      for (auto it = std::next(r.pop, 2); it != p; ++it)
+        for (auto &target : it->targets)
+          if (target == r.after_try)
+            target = p;
     }
   }
 
@@ -1942,7 +2242,8 @@ private:
 
     bad_exception_name_ =
       irep_idt(id2string(sym->id).substr(4)); // strip "tag-"
-    bad_exception_obj_ = make_exception_storage(migrate_symbol_type(*sym));
+    bad_exception_obj_ =
+      make_exception_storage(migrate_symbol_type(*sym), bad_exception_name_);
     return bad_exception_obj_;
   }
 
@@ -2029,7 +2330,10 @@ private:
       // Copy the thrown object into a stable static slot, then point the global
       // at the copy — the operand is a temporary whose frame may be gone by the
       // time a handler (possibly in a caller) reads it.
-      expr2tc storage = make_exception_storage(throw_ref.operand->type);
+      expr2tc storage = make_exception_storage(
+        throw_ref.operand->type,
+        throw_ref.exception_list.front(),
+        thr->location.get_bool("#owns_operand"));
       auto a_copy = add();
       a_copy->make_assignment();
       a_copy->code = code_assign2tc(storage, throw_ref.operand);
@@ -2066,14 +2370,18 @@ private:
     // calls std::terminate ([except.terminate]p1.4).
     if (call->location.get_bool("#during_unwind"))
     {
+      const std::string comment =
+        id2string(call->location.get("#terminate_comment"));
       call->location.remove("#during_unwind");
+      call->location.remove("#terminate_comment");
       emit_terminate(
         body,
         after,
         not2tc(thrown),
         call->location,
         call->function,
-        exception_globals::terminate_reason_unwinding);
+        exception_globals::terminate_reason_unwinding,
+        comment);
       return;
     }
     const irept unwind = call->location.find("#exception_unwind");
@@ -2099,21 +2407,58 @@ private:
     auto clear = add();
     clear->make_assignment();
     clear->code = code_assign2tc(thrown, gen_false_expr());
+    // A destructor run here may throw and catch internally, which overwrites
+    // the in-flight exception's state.
+    std::vector<std::pair<expr2tc, expr2tc>> saved;
+    for (const expr2tc &global : {type_id, value, site})
+    {
+      const expr2tc local = unwind_save_slot(call->function, global->type);
+      auto decl = add();
+      decl->make_decl();
+      decl->code = code_decl2tc(local->type, to_symbol2t(local).thename);
+      auto save = add();
+      save->make_assignment();
+      save->code = code_assign2tc(local, global);
+      saved.emplace_back(global, local);
+    }
     for (const irept &entry : unwind.get_sub())
     {
       expr2tc code;
       migrate_expr(static_cast<const exprt &>(entry), code);
       auto t = add();
       if (is_code_dead2t(code))
+      {
         t->make_dead();
+        t->location.set("#exception_exit", true);
+      }
       else
         t->make_function_call(code);
       t->code = code;
+    }
+    for (const auto &[global, local] : saved)
+    {
+      auto restore = add();
+      restore->make_assignment();
+      restore->code = code_assign2tc(global, local);
     }
     auto set = add();
     set->make_assignment();
     set->code = code_assign2tc(thrown, gen_true_expr());
     add()->make_goto(dest);
+  }
+
+  expr2tc unwind_save_slot(const irep_idt &function, const type2tc &type)
+  {
+    const std::string id = id2string(function) + "::$tmp::__ESBMC_exc_saved$" +
+                           std::to_string(unwind_save_counter++);
+    symbolt sym;
+    sym.id = id;
+    sym.name = id;
+    sym.mode = "C";
+    sym.set_type(migrate_type_back(type));
+    sym.lvalue = true;
+    context.move_symbol_to_context(sym);
+    return symbol2tc(type, irep_idt(id));
   }
 };
 } // namespace

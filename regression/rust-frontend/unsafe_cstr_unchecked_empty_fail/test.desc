@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  from_bytes_with_nul_unchecked: input was not nul-terminated$
+^VERIFICATION FAILED$

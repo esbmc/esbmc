@@ -11,7 +11,7 @@
 > function-block bodies, REAL/analog process variables, and an optional
 > scan-watchdog all now lower to GOTO IR and verify end-to-end (see §10). The
 > suite under `regression/ld/` has grown to 115 CTest cases, plus 11 for the
-> `ld-verify` runner, and CI now actually runs them. All four curated
+> `ld-verify` runner; CI does not run them (§10, CI status). All four curated
 > benchmarks have validated verdicts and are wired as regression tests. The WP1
 > SOS specification exists as `docs/safe-ld-sos-semantics.md`; its independent
 > M1 review is still outstanding.
@@ -584,7 +584,7 @@ all 20 programs pass semantic review; spec reviewed against IEC 61508 §7.
 | T2.1 Parser & Semantic Analyser | PLCopen XML parser; AST; type checker; SOS consistency check | M3 (Month 6): parser handles all WP1 SOS constructs | skeleton landed (#5280); extended with user-FB-body and REAL/analog parsing (#5620) |
 | T2.2 GOTO IR Generator & Property Encoder | LdIR; `ld_converter` (irep2); YAML parser; property encoder (`code_assertt`) | M4 (Month 9): IR generator correct on all benchmark programs | boolean subset + timers/counters/`response` all lower and verify (#5289); ST→`codet` FB-body translator + numeric↔Boolean coercion (#5620); graphical resolver now models FB blocks, edge contacts, parallel-path OR and network feedback; all four benchmark verdicts validated (§10) |
 | T2.3 ESBMC Integration & ld-verify | `ld_languaget`; CMake wiring; ld-verify CLI; JSON report | M5 (Month 12): end-to-end pipeline ready | `--ld-props` wired + JSON report (#5289); `ld-verify` runner implemented, driving `esbmc` (#5294); `--ld-fault-injection`, `--ld-sound-mode`, `--ld-scan-watchdog`/`--ld-scan-budget` driver flags added (#5294, #5620) |
-| T2.4 Test Suite (TDD, >90% coverage) | Unit tests per component; integration tests; fault-injection tests | tracked per task; coverage measured with gcov | 3 unit suites + 37 driver regression tests (incl. fault-injection, user-FB, watchdog, REAL arithmetic) + 10 `ld-verify` runner tests, all run by CI; line-coverage target not yet measured |
+| T2.4 Test Suite (TDD, >90% coverage) | Unit tests per component; integration tests; fault-injection tests | tracked per task; coverage measured with gcov | 3 unit suites + 37 driver regression tests (incl. fault-injection, user-FB, watchdog, REAL arithmetic) + 10 `ld-verify` runner tests, run by hand, not by CI; line-coverage target not yet measured |
 
 **Success criteria (WP2):**
 - **Correctness:** ≥95% of benchmark programs translated to GOTO IR with semantic
@@ -650,7 +650,7 @@ Each pipeline stage has a dedicated unit-test suite under `unit/ld-frontend/`:
 ### Integration Tests
 
 Full `ld-verify` end-to-end tests for every benchmark program, with expected verdict
-checked by CTest. Added to the ESBMC CI matrix alongside the existing regression suites.
+checked by CTest. CI does not run them (§10, CI status).
 
 ### Fault Injection Validation (WP1 gate)
 
@@ -825,18 +825,13 @@ GOTO IR and verify under both k-induction and bounded BMC.
 
 ### CI status
 
-`.github/workflows/ci-pull-request.yml` carries two LD jobs, gated by its
-`changes` job on `src/ld-frontend/`, `tools/ld-verify/`, `regression/ld/`,
-`unit/ld-frontend/` or `src/esbmc/options.cpp`:
-
-- `regression-ld` builds with `BUILD_TESTING=On` / `ENABLE_REGRESSION=On` and
-  runs `regression/ld/` (115 cases), the `ld-verify` runner suite (11 cases) and
-  the three LD unit binaries.
-- `build-linux-amd64` builds the release binary, smoke-tests that it advertises
-  `--ld-props`, and publishes it as an artifact.
-
-The main PR matrix still does not enable `ENABLE_LD_FRONTEND`, so this workflow
-is the only gate on the front-end.
+No workflow enables `ENABLE_LD_FRONTEND`, so nothing in CI builds the front-end
+or runs its tests. A change to `src/ld-frontend/`, `tools/ld-verify/`,
+`regression/ld/` or `unit/ld-frontend/` needs a local build with
+`-DENABLE_LD_FRONTEND=On -DENABLE_Z3=On -DDOWNLOAD_DEPENDENCIES=On
+-DBUILD_TESTING=On -DENABLE_REGRESSION=On`, then, in the build directory,
+`ctest -L '^ld/'`, `ctest -L ld-verify` and the unit binaries
+`unit/ld-frontend/ld_{parser,property,ir_gen}_test`.
 
 ### Known limitations / not yet validated
 

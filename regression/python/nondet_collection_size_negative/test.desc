@@ -1,0 +1,4 @@
+CORE
+main.py
+--nondet-collection-size -1
+must not be negative

@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 6 --no-unwinding-assertions
+^ *FAILED +\[global\.assertion\.[0-9]+\] +line +3 +assertion
+^VERIFICATION FAILED$

@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property --loop-invariant-check --incremental-bmc
+^\s+PASSED\s+\[task\.assertion\.3\]\s+line\s+15\s+post 0$
+^\s+PASSED\s+\[main\.assertion\.4\]\s+line\s+35\s+end$
+^VERIFICATION SUCCESSFUL$

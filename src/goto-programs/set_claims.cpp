@@ -1,4 +1,5 @@
 #include <goto-programs/set_claims.h>
+#include <goto-programs/property_verdict.h>
 #include <util/base/i2string.h>
 
 void convert_claims(
@@ -21,7 +22,17 @@ void set_claims(
       count++;
 
       if (claims.find(count) == claims.end())
+      {
+        const std::string description =
+          id2string(instruction.location.comment());
+        goto_functionst::unselected_claims.emplace(
+          property_key(instruction, description),
+          property_resultt{
+            property_verdictt::NotChecked,
+            "",
+            property_location(instruction, description)});
         instruction.make_skip();
+      }
     }
   }
 }

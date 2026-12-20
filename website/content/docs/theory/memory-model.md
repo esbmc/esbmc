@@ -21,8 +21,8 @@ Two intrinsics expose the two components and are used internally throughout the
 encoding:
 
 ```c
-unsigned __ESBMC_POINTER_OBJECT(const void *p);  // which object p points at
-signed   __ESBMC_POINTER_OFFSET(const void *p);  // byte offset into that object
+__UINTPTR_TYPE__ __ESBMC_POINTER_OBJECT(const void *p);  // which object p points at
+__PTRDIFF_TYPE__ __ESBMC_POINTER_OFFSET(const void *p);  // byte offset into that object
 ```
 
 Pointer arithmetic moves the offset while keeping the object fixed, so
@@ -34,7 +34,8 @@ its offset lies within the size of its object.
 
 Heap allocation (`malloc`, `calloc`, `realloc`, C++ `new`) creates a fresh
 dynamic object. ESBMC tracks each object's allocation state in internal
-bookkeeping (the `__ESBMC_alloc` map and the `__ESBMC_is_dynamic` predicate),
+bookkeeping (the `__ESBMC_alloc`, `__ESBMC_is_dynamic` and
+`__ESBMC_alloc_size` arrays, indexed by object),
 so it knows at every program point whether an object is live, already freed, or
 never allocated. `free`/`delete` mark the object deallocated; a later access
 through a pointer to it is then a use-after-free.
@@ -78,21 +79,21 @@ already-freed pointer ("invalid pointer freed", double free), and freeing
 non-dynamic storage.
 
 A write or a `free` through a pointer the value set cannot resolve exhaustively
-now fails when the pointer is none of the recorded targets, `NULL` included.
-Previously `invalid_pointer(p)` answered from the integer-to-pointer
-reconstruction, which enumerates only the objects registered so far, so a real
-object outside the value set passed the check while symex sent the write to a
-failed symbol and ran the `free` checks only for value-set targets — freed
-globals, stack objects and heap interiors were missed the same way
-([#7773](https://github.com/esbmc/esbmc/pull/7773)). Freeing the start of a live
-allocation stays valid.
+fails when the pointer is none of the recorded targets, `NULL` included. An
+invalid write, or a `free` of a global, a stack object or the interior of a
+heap block, is therefore reported even when the value set missed its target
+([#7773](https://github.com/esbmc/esbmc/pull/7773)). Freeing the start of a
+live allocation stays valid.
 
 The alignment check reads the **object's base alignment** rather than assuming
 the base carries the access width, so a pointer laundered out of a packed struct
 no longer reads as aligned ([#7707](https://github.com/esbmc/esbmc/issues/7707)).
 Where the base is below the access width the claim is decided on the whole
 address instead of the offset, so a program that constrains its own object still
-discharges it.
+discharges it. A load or store of a whole struct or union is checked against the
+record's own alignment rather than its width; records aligned to one byte are
+not checked ([#11040](https://github.com/esbmc/esbmc/pull/11040)). A struct or
+union stored into, or loaded from, a packed object is not yet checked.
 
 A flexible array member has size zero, as C17 6.7.2.1p18 requires. It was typed
 as a one-element array, which gave the struct storage it does not have: assigning

@@ -13,6 +13,8 @@ of its function or a read of a name bound in an `if` that was not taken.
 
 import ast
 import builtins
+
+from preprocessor.module_call_reach import CallReach
 # pylint: disable=too-many-return-statements,too-few-public-methods
 
 _NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp,
@@ -136,6 +138,13 @@ def _head_exprs(stmt):
     return []
 
 
+def _evaluated_parts(stmt):
+    """The parts of `stmt` that run on reaching it, before any nested block."""
+    if isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
+        return [e for e in _head_exprs(stmt) if e]
+    return [] if isinstance(stmt, ast.Try) else [stmt]
+
+
 def _meet(states):
     """Intersect the reachable states; None when none is reachable."""
     reachable = [state for state in states if state is not None]
@@ -148,6 +157,7 @@ class _Analysis:
     def __init__(self, candidates):
         self.candidates = candidates
         self.unsafe_reads = {}
+        self.unbound_at = []
 
     def flow(self, stmts, bound):
         """Return the names bound after `stmts`, or None if the end is unreachable."""
@@ -162,6 +172,8 @@ class _Analysis:
             unsafe = (reads & self.candidates) - bound
             if unsafe:
                 self.unsafe_reads[id(stmt)] = unsafe
+            if self.candidates - bound:
+                self.unbound_at.append((stmt, self.candidates - bound))
             bound = self._effect(stmt, bound)
         return bound
 
@@ -348,11 +360,50 @@ def _guard_module(module):
     analysis = _Analysis(candidates)
     analysis.flow(module.body, set())
     flagged = set().union(*analysis.unsafe_reads.values())
+    flagged |= _guard_called_functions(module, analysis.unbound_at)
     if not flagged:
         return checked
     body = _Rewriter(flagged, analysis.unsafe_reads, _global_error).rewrite(module.body)
     module.body = _located([_flag_assign(name, False) for name in sorted(flagged)], body[0]) + body
     return checked
+
+
+def _globals_read(func, names):
+    """The `names` that `func` reads as globals."""
+    local = set()
+    for node in _own_scope_nodes(func):
+        local |= _untracked_names(node)
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            local.add(node.id)
+    args = func.args
+    local.update(a.arg for a in args.posonlyargs + args.args + args.kwonlyargs)
+    local.update(a.arg for a in (args.vararg, args.kwarg) if a)
+    return names - local
+
+
+def _guard_called_functions(module, unbound_at):
+    """Raise NameError where a function reads a global that a module-level
+    statement may call it before binding (#11588); return the globals guarded.
+    A function cannot bind them, so all its reads see one state."""
+    if not unbound_at:
+        return set()
+    reach = CallReach(module)
+    unbound_in = {}
+    for stmt, unbound in unbound_at:
+        for func in reach.reached(_evaluated_parts(stmt), stmt):
+            unbound_in.setdefault(func, set()).update(unbound)
+    guarded_all = set()
+    for func in reach.functions:
+        names = _globals_read(func, unbound_in.get(id(func), set()))
+        if not names:
+            continue
+        analysis = _Analysis(names)
+        analysis.flow(func.body, set())
+        guarded = set().union(*analysis.unsafe_reads.values())
+        if guarded:
+            func.body = _Rewriter(guarded, analysis.unsafe_reads, _global_error).rewrite(func.body)
+            guarded_all |= guarded
+    return guarded_all
 
 
 def guard_unbound_locals(module):

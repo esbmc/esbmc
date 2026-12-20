@@ -15,8 +15,10 @@ sudo apt update
 sudo apt install esbmc
 ```
 
-This method is recommended for general users and supports Ubuntu 22.04 (Jammy)
-and 24.04 (Noble).
+This method is recommended for general users and supports Ubuntu 24.04 (Noble).
+The PPA no longer updates Ubuntu 22.04 (Jammy); its last package there is ESBMC
+8.3.0. The packaging dropped Jammy because ESBMC uses C++23 `std::unreachable`,
+which Jammy's GCC 11 does not provide.
 
 ## Homebrew (macOS and Linux)
 
@@ -24,7 +26,8 @@ and 24.04 (Noble).
 brew install esbmc
 ```
 
-This installs `esbmc` together with its bundled SMT solvers (Z3, Bitwuzla).
+This installs `esbmc` together with the Z3 and Bitwuzla SMT solvers, which the
+formula depends on.
 
 ## GitHub Release
 
@@ -32,11 +35,13 @@ You can also download the latest binary for Linux, Windows or macOS from the
 [releases page](https://github.com/esbmc/esbmc/releases), then save and unzip it
 on your disk.
 
-Once unzipped, read the license before running ESBMC. The distribution is split
-into two directories:
+Once unzipped, read the license before running ESBMC. The archive unpacks into a
+`release` directory with a `README` and three subdirectories:
 
-- `bin`: the static ESBMC binary;
-- `license`: the ESBMC, Z3 and Boolector licenses.
+- `bin`: the ESBMC binary (on Windows, `esbmc.exe` and `libz3.dll`);
+- `include`: `esbmc.h`, which gives user-facing names to ESBMC's verification
+  intrinsics for hand-written harnesses;
+- `license`: the ESBMC, Z3, Boolector and Boost licenses.
 
 If you want to use other SMT solvers (e.g. MathSAT, Yices, CVC4), check out the
 ESBMC [source code](https://github.com/esbmc/esbmc) and follow the

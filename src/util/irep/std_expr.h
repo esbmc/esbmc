@@ -42,18 +42,6 @@ public:
   }
 };
 
-extern inline const transt &to_trans(const exprt &expr)
-{
-  assert(expr.id() == exprt::trans && expr.operands().size() == 3);
-  return static_cast<const transt &>(expr);
-}
-
-extern inline transt &to_trans(exprt &expr)
-{
-  assert(expr.id() == exprt::trans && expr.operands().size() == 3);
-  return static_cast<transt &>(expr);
-}
-
 class symbol_exprt : public exprt
 {
 public:
@@ -303,18 +291,6 @@ public:
   }
 };
 
-extern inline const equality_exprt &to_equality_expr(const exprt &expr)
-{
-  assert(expr.id() == exprt::equality && expr.operands().size() == 2);
-  return static_cast<const equality_exprt &>(expr);
-}
-
-extern inline equality_exprt &to_equality_expr(exprt &expr)
-{
-  assert(expr.id() == exprt::equality && expr.operands().size() == 2);
-  return static_cast<equality_exprt &>(expr);
-}
-
 class index_exprt : public exprt
 {
 public:
@@ -466,11 +442,6 @@ public:
   inline void set_component_name(const irep_idt &component_name)
   {
     set(exprt::a_comp_name, component_name);
-  }
-
-  inline void set_component_number(unsigned component_number)
-  {
-    set(exprt::a_comp_name, component_number);
   }
 };
 
@@ -932,18 +903,6 @@ public:
     return op2();
   }
 };
-
-extern inline const with_exprt &to_with_expr(const exprt &expr)
-{
-  assert(expr.id() == exprt::with && expr.operands().size() == 3);
-  return static_cast<const with_exprt &>(expr);
-}
-
-extern inline with_exprt &to_with_expr(exprt &expr)
-{
-  assert(expr.id() == exprt::with && expr.operands().size() == 3);
-  return static_cast<with_exprt &>(expr);
-}
 
 class member_exprt : public exprt
 {

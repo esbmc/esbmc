@@ -51,8 +51,12 @@ query.
 
 Function contracts are an *over-approximation*: replacing a call with its
 contract admits any behaviour the postcondition permits, which may be more than
-the concrete body produces. This is sound for proofs but, like any
-abstraction, can yield spurious counterexamples if a contract is too weak —
+the concrete body produces. This is sound for proofs only when each replaced
+contract is itself enforced, and an enforce run is a bounded model checking run
+of the body, so loops in it must be fully unwound or summarised by loop
+invariants for its `VERIFICATION SUCCESSFUL` to cover every execution. Like any
+abstraction, replacement can yield spurious counterexamples if a contract is
+too weak;
 tightening the `ensures`/`assigns` clauses recovers precision. (The how-to
 guide's *Replace mode is an over-approximation* note covers this in practice.)
 

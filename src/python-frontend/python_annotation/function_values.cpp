@@ -21,10 +21,7 @@ bool is_load(const json &name)
   return name.contains("ctx") && kind(name["ctx"]) == "Load";
 }
 
-bool is_name(const json &node, const std::string &id)
-{
-  return kind(node) == "Name" && node.value("id", "") == id;
-}
+using json_utils::is_name;
 
 /// Whether a node of this kind opens a scope for its `body`.
 bool is_scope(const std::string &k)
@@ -91,19 +88,7 @@ bool contains(const json &node, const json *target)
   return false;
 }
 
-/// Whether any string in `node` is `name`: an identifier, attribute or
-/// import of it, or a string naming it.
-bool mentions(const json &node, const std::string &name)
-{
-  if (node.is_string())
-    return node.get_ref<const std::string &>() == name;
-  if (!node.is_structured())
-    return false;
-  for (const json &child : node)
-    if (mentions(child, name))
-      return true;
-  return false;
-}
+using json_utils::mentions;
 
 /// How many loads of `name` there are under `node`, and how many of them
 /// are the `field` of a node of kind `parent`.
@@ -548,7 +533,7 @@ bool function_values::resolve(
   {
     std::vector<candidate> callees;
     ok = resolve(expr["func"], chain, callees, depth + 1) &&
-         returned_values(callees, values);
+         returned_values(callees, values, expr, chain);
   }
   if (!ok)
     return false;
@@ -747,9 +732,39 @@ bool function_values::element_values(
   return true;
 }
 
+/// The argument `call` passes for the positional parameter `value` of `def`
+/// names, when `def` never rebinds it; else null.
+static const json *
+passed_argument(const json &def, const json &value, const json &call)
+{
+  if (kind(value) != "Name" || !call["keywords"].empty())
+    return nullptr;
+  const std::string id = value.value("id", "");
+  bindingst b;
+  scan(def["body"], id, b);
+  if (b.any() || b.global)
+    return nullptr;
+  std::size_t index = 0;
+  for (const char *key : {"posonlyargs", "args"})
+    for (const json &arg : def["args"][key])
+    {
+      if (arg.value("arg", "") == id)
+      {
+        const json &args = call["args"];
+        return index < args.size() && kind(args[index]) != "Starred"
+                 ? &args[index]
+                 : nullptr;
+      }
+      ++index;
+    }
+  return nullptr;
+}
+
 bool function_values::returned_values(
   const std::vector<candidate> &callees,
-  std::vector<valuet> &values)
+  std::vector<valuet> &values,
+  const json &call,
+  const chaint &chain)
 {
   for (const candidate &callee : callees)
   {
@@ -759,8 +774,12 @@ bool function_values::returned_values(
       !def["decorator_list"].empty() || !always_returns(def["body"]) ||
       !collect_returns(def["body"], returned))
       return false;
+    // A def returning its parameter returns this call's argument (#8961).
     for (const json *value : returned)
-      values.emplace_back(value, chaint{callee.module, callee.def});
+      if (const json *argument = passed_argument(def, *value, call))
+        values.emplace_back(argument, chain);
+      else
+        values.emplace_back(value, chaint{callee.module, callee.def});
   }
   return true;
 }

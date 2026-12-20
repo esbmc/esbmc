@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 6 function rust::main
+  dereference failure: Incorrect alignment when accessing data object
+^VERIFICATION FAILED$

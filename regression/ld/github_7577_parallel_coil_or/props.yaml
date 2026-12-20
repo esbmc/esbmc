@@ -1,0 +1,5 @@
+properties:
+  - id: P1
+    kind: invariant
+    expression: "(!A || Y) && (!B || Y) && (!Y || A || B)"
+    description: "A coil fed by two parallel contacts is their OR"

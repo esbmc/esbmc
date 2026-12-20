@@ -122,6 +122,13 @@ bool is_unstatable_shape(const expr2tc &expr)
   if (is_overflow2t(expr))
     return true;
 
+  // Past its extent a lambda array is unconstrained in the solver, while the
+  // simplifier reads the body there; the bounds claims decide such a read, not
+  // the rewrite. The solver's witness is an out-of-range index, and finding it
+  // took over 85 s at extent 250 (array_loop_summary_*).
+  if (is_index2t(expr) && is_array_lambda2t(to_index2t(expr).source_value))
+    return true;
+
   if (!convertible_rounding_mode(expr))
     return true;
 
@@ -131,7 +138,7 @@ bool is_unstatable_shape(const expr2tc &expr)
   if (is_constant_fixedbv2t(expr) && expr->type->get_width() > 64)
     return true;
 
-  // Byte ops over an aggregate. convert_byte_extract() asserts outright on an
+  // Byte ops over an aggregate. convert_byte_extract() reads an
   // array source, and over a struct the simplifier reasons about members while
   // conversion reasons about a flat bitvector -- the two disagree on shapes
   // this check cannot arbitrate. The pipeline lowers aggregates before
@@ -406,7 +413,45 @@ void simplification_equivalence_checkert::drop_solver()
   solvers.erase(std::this_thread::get_id());
 }
 
+std::size_t simplification_equivalence_checkert::pair_hasht::operator()(
+  const std::pair<expr2tc, expr2tc> &p) const
+{
+  return irep2_hash()(p.first) * 31 + irep2_hash()(p.second);
+}
+
 simplification_equivalencet simplification_equivalence_checkert::check(
+  const expr2tc &before,
+  const expr2tc &after,
+  std::string *witness)
+{
+  if (is_nil_expr(before) || is_nil_expr(after))
+    return decide(before, after, witness);
+  const std::pair<expr2tc, expr2tc> key{before, after};
+  {
+    std::lock_guard<std::mutex> lock(verdicts_mutex);
+    if (auto it = verdicts.find(key); it != verdicts.end())
+    {
+      if (it->second.first == simplification_equivalencet::equivalent)
+        ++simplification_check_stats::proved;
+      if (witness)
+        *witness = it->second.second;
+      return it->second.first;
+    }
+  }
+
+  std::string found;
+  const simplification_equivalencet verdict = decide(before, after, &found);
+  if (verdict != simplification_equivalencet::skipped)
+  {
+    std::lock_guard<std::mutex> lock(verdicts_mutex);
+    verdicts.emplace(key, std::make_pair(verdict, found));
+  }
+  if (witness)
+    *witness = found;
+  return verdict;
+}
+
+simplification_equivalencet simplification_equivalence_checkert::decide(
   const expr2tc &before,
   const expr2tc &after,
   std::string *witness)

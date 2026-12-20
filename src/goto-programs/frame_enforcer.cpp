@@ -68,14 +68,6 @@ expr2tc frame_enforcert::frame_baseline(
   return entry.snapshot_sym;
 }
 
-static const expr2tc &strip_typecasts(const expr2tc &e)
-{
-  const expr2tc *leaf = &e;
-  while (is_typecast2t(*leaf))
-    leaf = &to_typecast2t(*leaf).from;
-  return *leaf;
-}
-
 // The parameter a path is rooted at, and the field of *that* parameter the path
 // goes through: `o->sub->a` is rooted at `o` through `sub`. Recording that much
 // lets the per-field check hold every other field of `*o` unchanged, which is
@@ -149,34 +141,34 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
         irep_idt struct_name = to_symbol2t(mem.source_value).thename;
         result.struct_field_targets[struct_name].insert(mem.member);
       }
-      else if (is_dereference2t(mem.source_value))
-      {
-        // ptr->field: member2t(dereference2t(ptr_sym), field)
-        // Record for per-field pointer compliance checking.
-        const dereference2t &deref = to_dereference2t(mem.source_value);
-        if (is_symbol2t(deref.value))
-        {
-          irep_idt ptr_name = to_symbol2t(deref.value).thename;
-          result.ptr_field_targets[ptr_name].insert(mem.member);
-        }
-        else
-        {
-          // A path through more than one pointer, e.g. `o->sub->a`. Record the
-          // parameter it is rooted at and the field it enters, so the per-field
-          // check still holds every other field of that parameter unchanged.
-          // Left in direct_targets it matched no snapshot and no obligation was
-          // generated at all, so a body writing outside its frame verified
-          // (#7055).
-          irep_idt root_ptr, root_field;
-          if (root_pointer_field(target, root_ptr, root_field))
-            result.ptr_field_targets[root_ptr].insert(root_field);
-          else
-            result.direct_targets.push_back(target);
-        }
-      }
       else
       {
-        result.direct_targets.push_back(target);
+        // ptr->a.b names member path {a, b} of *ptr; the per-field check
+        // keeps every member off the listed paths unchanged (#11939).
+        std::vector<irep_idt> path{mem.member};
+        expr2tc inner = target;
+        while (is_member2t(strip_typecasts(to_member2t(inner).source_value)))
+        {
+          inner = strip_typecasts(to_member2t(inner).source_value);
+          path.insert(path.begin(), to_member2t(inner).member);
+        }
+        const expr2tc &src = strip_typecasts(to_member2t(inner).source_value);
+        const expr2tc ptr = is_dereference2t(src)
+                              ? strip_typecasts(to_dereference2t(src).value)
+                              : expr2tc();
+        irep_idt root_ptr, root_field;
+        if (ptr && is_symbol2t(ptr))
+          result.ptr_field_targets[to_symbol2t(ptr).thename].insert(path);
+        // A path through more than one pointer, e.g. `o->sub->a`. Record the
+        // parameter it is rooted at and the field it enters, so the per-field
+        // check still holds every other field of that parameter unchanged.
+        // Left in direct_targets it matched no snapshot and no obligation was
+        // generated at all, so a body writing outside its frame verified
+        // (#7055).
+        else if (root_pointer_field(inner, root_ptr, root_field))
+          result.ptr_field_targets[root_ptr].insert({root_field});
+        else
+          result.direct_targets.push_back(target);
       }
     }
     else
@@ -536,7 +528,7 @@ frame_enforcert::collect_global_variables(const contextt &context)
 
   context.foreach_operand([&globals](const symbolt &s) {
     // Skip functions, types, and non-lvalue symbols
-    if (s.get_type().is_code() || s.is_type || !s.lvalue)
+    if (is_code_type(migrate_symbol_type(s)) || s.is_type || !s.lvalue)
       return;
 
     // Only process static lifetime variables (globals and static locals).
@@ -563,51 +555,6 @@ frame_enforcert::collect_global_variables(const contextt &context)
   });
 
   return globals;
-}
-
-void frame_enforcert::patch_old_snapshot_assigns(goto_programt &prog) const
-{
-  if (active_snapshots.empty())
-    return;
-
-  for (auto &instr : prog.instructions)
-  {
-    if (!instr.is_assign())
-      continue;
-
-    const code_assign2t &assign = to_code_assign2t(instr.code);
-
-    // Check RHS is an old_snapshot side effect
-    if (!is_sideeffect2t(assign.source))
-      continue;
-    const sideeffect2t &effect = to_sideeffect2t(assign.source);
-    if (effect.kind != sideeffect2t::allockind::old_snapshot)
-      continue;
-
-    // The operand of old_snapshot is the original variable
-    const expr2tc &operand = effect.operand;
-
-    // Find matching snapshot entry by symbol identifier
-    for (const auto &entry : active_snapshots)
-    {
-      if (!is_symbol2t(operand) || !is_symbol2t(entry.original_expr))
-        continue;
-      if (
-        to_symbol2t(operand).thename !=
-        to_symbol2t(entry.original_expr).thename)
-        continue;
-
-      // Replace RHS with (void*)&snapshot_sym
-      // address_of2tc(T, snap) produces type T*; typecast to lhs type (void*)
-      expr2tc addr =
-        address_of2tc(entry.snapshot_sym->type, entry.snapshot_sym);
-      expr2tc patched_rhs = (addr->type != assign.target->type)
-                              ? typecast2tc(assign.target->type, addr)
-                              : addr;
-      instr.code = code_assign2tc(assign.target, patched_rhs);
-      break;
-    }
-  }
 }
 
 expr2tc frame_enforcert::in_pre_state(const expr2tc &expr) const

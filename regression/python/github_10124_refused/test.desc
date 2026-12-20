@@ -1,4 +1,0 @@
-CORE
-main.py
-
-^ERROR: .*main\.py:22:4: unsupported: this call may be .*which return different types

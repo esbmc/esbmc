@@ -1,0 +1,5 @@
+CORE
+main.rs
+--k-induction --max-k-step 4 --validate-correctness-witness --witness wrong.yml
+Rust does not support option validate-correctness-witness
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

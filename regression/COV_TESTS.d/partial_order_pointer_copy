@@ -1,0 +1,7 @@
+regression/esbmc-unix/partial_order_pointer_copy
+regression/esbmc-unix/partial_order_pointer_copy_fail
+regression/esbmc-unix/partial_order_pointer_copy_chain
+regression/esbmc-unix/partial_order_pointer_copy_chain_fail
+regression/esbmc-unix/partial_order_pointer_copy_offset
+regression/esbmc-unix/partial_order_pointer_copy_offset_fail
+regression/esbmc-unix/partial_order_reject_pointer_smt_during_symex

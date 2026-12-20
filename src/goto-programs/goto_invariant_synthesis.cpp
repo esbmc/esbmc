@@ -173,8 +173,10 @@ bool is_constant_one(const expr2tc &expr)
 
 /// True when a LOOP_INVARIANT already sits in the window goto_loop_invariant's
 /// extractor searches -- the extractor's own constant, so the two agree by
-/// construction. Both invariants would be folded into one conjunction, so
-/// adding a guess next to a user-written one risks failing the user's proof.
+/// construction (the extractor also steps over k-induction's instructions,
+/// but synthesis adds nothing after k-induction). Both invariants would be
+/// folded into one conjunction, so adding a guess next to a user-written one
+/// risks failing the user's proof.
 bool has_user_invariant(
   const goto_programt::targett &head,
   const goto_programt::targett &begin)
@@ -189,7 +191,8 @@ bool has_user_invariant(
     // runs after some have already been inserted.
     if (
       it->is_loop_invariant() &&
-      it->location.property().as_string() != kSynthesisedInvariantProperty)
+      it->invariant_owner !=
+        goto_programt::instructiont::invariant_ownert::synthesis)
       return true;
     if (breaks_straight_line(it))
       return false;
@@ -829,9 +832,8 @@ void emit_invariant(
   inv.type = LOOP_INVARIANT;
   inv.location = head->location;
   inv.function = head->function;
-  // Claim ownership: the extractor accepts this marker only for the loop head
-  // it sits immediately before. See kSynthesisedInvariantProperty.
-  inv.location.property(kSynthesisedInvariantProperty);
+  inv.invariant_owner =
+    goto_programt::instructiont::invariant_ownert::synthesis;
 
   inv.add_loop_invariant(build_bound_invariant(shape, cond));
   for (const auto &acc : shape.accumulators)

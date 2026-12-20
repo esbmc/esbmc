@@ -1,13 +1,33 @@
+#include <algorithm>
 #include <solvers/smt/smt_solver.h>
 #include <util/expr/type_byte_size.h>
+
+/* The pointer whose address byte @p data reads at a constant offset, or nil. */
+static expr2tc pointer_byte_source(
+  const byte_extract2t &data,
+  const expr2tc &source,
+  const expr2tc &offs,
+  unsigned src_width)
+{
+  const expr2tc &from = is_typecast2t(source)  ? to_typecast2t(source).from
+                        : is_bitcast2t(source) ? to_bitcast2t(source).from
+                                               : source;
+  if (
+    !is_pointer_type(from) || data.big_endian || !is_constant_int2t(offs) ||
+    data.type->get_width() != config.ansi_c.char_width ||
+    from->type->get_width() != src_width)
+    return expr2tc();
+  const BigInt &i = to_constant_int2t(offs).value;
+  if (i.is_negative() || i >= src_width / config.ansi_c.char_width)
+    return expr2tc();
+  return from;
+}
 
 smt_astt smt_solver_baset::convert_byte_extract(const expr2tc &expr)
 {
   const byte_extract2t &data = to_byte_extract2t(expr);
   expr2tc source = data.source_value;
   expr2tc offs = data.source_offset;
-
-  assert(!is_array_type(source));
 
   unsigned int src_width = source->type->get_width();
 
@@ -20,10 +40,62 @@ smt_astt smt_solver_baset::convert_byte_extract(const expr2tc &expr)
     return mk_smt_symbol("out_of_bounds_byte_extract", s);
   }
 
-  if (int_encoding)
-    return convert_byte_extract_int_mode(data, source, offs, src_width);
-  else
+  if (!int_encoding)
     return convert_byte_extract_bv_mode(data, source, offs, src_width);
+
+  if (
+    const expr2tc ptr = pointer_byte_source(data, source, offs, src_width);
+    !is_nil_expr(ptr))
+    return pointer_address_bytes_of(ptr, src_width)
+      .bytes[to_constant_int2t(offs).value.to_uint64()];
+  return convert_byte_extract_int_mode(data, source, offs, src_width);
+}
+
+/* Reading a whole object as another type of its width, as Kani's transmutes
+ * do (#11023), keeps every bit, and a pointer keeps its provenance. Nil when
+ * @p data reads only part of its source. */
+static expr2tc whole_object_read(const byte_extract2t &data, unsigned src_width)
+{
+  const expr2tc &source = data.source_value;
+  if (
+    !is_constant_int2t(data.source_offset) ||
+    !to_constant_int2t(data.source_offset).value.is_zero() ||
+    data.type->get_width() != src_width)
+    return expr2tc();
+  return data.type == source->type ? source : bitcast2tc(data.type, source);
+}
+
+/* An address is an unbounded Int, so its bytes by div and mod are a nonlinear
+ * problem per byte, and an address outside [0, 2^width) does not read back
+ * from them. A pointer split into bytes gets fresh variables in [0, 256) with
+ * address == sum(byte_i * 256^i) instead: linear, and an address that is
+ * stored is one of the bit-vector range, as in bit-vector mode. Objects whose
+ * addresses are never stored stay unbounded. */
+const smt_solver_baset::pointer_address_bytest &
+smt_solver_baset::pointer_address_bytes_of(const expr2tc &ptr, unsigned width)
+{
+  smt_astt address = convert_ast(typecast2tc(get_uint_type(width), ptr));
+  pointer_address_bytest &entry = pointer_address_bytes[address];
+  if (!entry.bytes.empty())
+    return entry;
+
+  entry.level = ctx_level;
+  const BigInt byte_range = BigInt::power2(config.ansi_c.char_width);
+  smt_astt zero = mk_smt_int(BigInt(0));
+  smt_astt sum = nullptr;
+  BigInt scale = 1;
+  for (unsigned i = 0; i < width / config.ansi_c.char_width; i++)
+  {
+    smt_astt byte = mk_fresh(mk_int_sort(), "ptr_address_byte::", nullptr);
+    assert_ast(mk_le(zero, byte));
+    assert_ast(mk_lt(byte, mk_smt_int(byte_range)));
+    smt_astt term = mk_mul(byte, mk_smt_int(scale));
+    sum = sum ? mk_add(sum, term) : term;
+    scale = scale * byte_range;
+    entry.bytes.push_back(byte);
+  }
+  assert_ast(mk_eq(address, sum));
+  return entry;
 }
 
 smt_astt smt_solver_baset::convert_byte_extract_int_mode(
@@ -32,12 +104,16 @@ smt_astt smt_solver_baset::convert_byte_extract_int_mode(
   expr2tc offs,
   unsigned int src_width)
 {
-  // Convert source to integer representation if needed
-  if (!is_number_type(source->type))
-  {
-    // For non-numeric types, we need to interpret them as mathematical integers
-    source = typecast2tc(get_uint_type(src_width), source);
-  }
+  if (
+    const expr2tc whole = whole_object_read(data, src_width);
+    !is_nil_expr(whole))
+    return convert_ast(whole);
+
+  // A typecast would take an aggregate's value, which has none (#11014).
+  if (is_structure_type(source) || is_array_type(source))
+    source = bitcast2tc(get_uint_type(src_width), source);
+  else if (is_floatbv_type(source))
+    source = bitcast2tc(get_uint_type(src_width), source);
 
   // Ensure we work with integer types only in int_encoding mode
   type2tc target_type = get_uint_type(src_width);
@@ -245,10 +321,83 @@ smt_solver_baset::create_int_right_shift(expr2tc source, expr2tc shift_amount)
   return result;
 }
 
+static bool has_only_integer_members(const type2tc &type, const namespacet &ns)
+{
+  if (!is_struct_type(type) || !is_flat_integer_struct(type, ns))
+    return false;
+  const std::vector<type2tc> &members = to_struct_type(type).members;
+  return std::none_of(members.begin(), members.end(), [](const type2tc &m) {
+    return is_pointer_type(m);
+  });
+}
+
+/* The byte lies in exactly one member, so each member takes its own byte
+ * update under a constant range test on the offset. That costs one
+ * member-wide update per member instead of a mask and shift over the whole
+ * struct (plan §16 Q5). Pointer members are left to the bit-level path, which
+ * tracks a pointer's stored bits (#9227). */
+static expr2tc
+byte_update_by_member(const expr2tc &source, const byte_update2t &data)
+{
+  const expr2tc &offs = data.source_offset;
+  const struct_type2t &st = to_struct_type(source->type);
+  std::vector<expr2tc> members;
+  members.reserve(st.members.size());
+  BigInt start = 0;
+  for (size_t i = 0; i < st.members.size(); i++)
+  {
+    const type2tc &type = st.members[i];
+    expr2tc member = member2tc(type, source, st.member_names[i]);
+    const BigInt end = start + type->get_width() / config.ansi_c.char_width;
+    expr2tc in_member = and2tc(
+      greaterthanequal2tc(offs, constant_int2tc(offs->type, start)),
+      lessthan2tc(offs, constant_int2tc(offs->type, end)));
+    simplify(in_member);
+    if (!is_false(in_member))
+      member = if2tc(
+        type,
+        in_member,
+        byte_update2tc(
+          type,
+          member,
+          sub2tc(offs->type, offs, constant_int2tc(offs->type, start)),
+          data.update_value,
+          data.big_endian),
+        member);
+    members.push_back(member);
+    start = end;
+  }
+  return constant_struct2tc(source->type, std::move(members));
+}
+
+/* Nil unless @p data writes a byte of a struct of integer members through the
+ * struct's bit-level view, the shape symex builds for a byte store. */
+static expr2tc
+struct_byte_update_by_member(const byte_update2t &data, const namespacet &ns)
+{
+  // flatten_to_bitvector orders members by the target's byte order.
+  if (
+    data.big_endian != lowest_address_high() ||
+    data.update_value->type->get_width() != config.ansi_c.char_width)
+    return expr2tc();
+
+  if (!is_bitcast2t(data.source_value))
+    return expr2tc();
+  const expr2tc &from = to_bitcast2t(data.source_value).from;
+  if (
+    from->type->get_width() != data.type->get_width() ||
+    !has_only_integer_members(from->type, ns))
+    return expr2tc();
+  return bitcast2tc(data.type, byte_update_by_member(from, data));
+}
+
 smt_astt smt_solver_baset::convert_byte_update(const expr2tc &expr)
 {
   const byte_update2t &data = to_byte_update2t(expr);
   assert(data.type == data.source_value->type);
+
+  if (expr2tc by_member = struct_byte_update_by_member(data, ns))
+    return convert_ast(by_member);
 
   if (is_array_type(data.type))
   {
@@ -298,7 +447,11 @@ smt_solver_baset::convert_byte_update_int_mode(const byte_update2t &data)
   // Use consistent integer type for all operations
   type2tc target_type = get_uint_type(src_width);
 
-  if (!is_number_type(source->type) || !is_bv_type(source->type))
+  // A typecast would take an aggregate's value, which has none (#11014).
+  const bool aggregate = is_structure_type(source) || is_array_type(source);
+  if (aggregate)
+    source = bitcast2tc(target_type, source);
+  else if (!is_number_type(source->type) || !is_bv_type(source->type))
   {
     source = typecast2tc(target_type, source);
     need_type_conversion_back = true;
@@ -322,7 +475,9 @@ smt_solver_baset::convert_byte_update_int_mode(const byte_update2t &data)
     data, source, offs, update_value, src_width);
 
   // Convert back to original type if we converted from non-numeric
-  if (need_type_conversion_back)
+  if (aggregate)
+    result = bitcast2tc(original_source_type, result);
+  else if (need_type_conversion_back)
     result = typecast2tc(original_source_type, result);
 
   return convert_ast(result);
@@ -425,24 +580,26 @@ expr2tc byte_update_bit_offset(const byte_update2t &data)
 }
 
 smt_astt
+smt_solver_baset::convert_byte_update_as_bits(const byte_update2t &data)
+{
+  // This is a pointer or a bool, or something. We don't want to handle
+  // casting of it in convert_byte_update_bv_mode, so wrap it up as a
+  // bitvector and re-apply.
+  type2tc bit_type = get_uint_type(data.type->get_width());
+  expr2tc src_obj = bitcast2tc(bit_type, data.source_value);
+  expr2tc new_update = byte_update2tc(
+    bit_type, src_obj, data.source_offset, data.update_value, data.big_endian);
+  if (step_stored && *step_stored == data)
+    stored_pointer_bits[step_stored_at] = {convert_ast(new_update), ctx_level};
+  expr2tc cast_back = bitcast2tc(data.type, new_update);
+  return convert_ast(cast_back);
+}
+
+smt_astt
 smt_solver_baset::convert_byte_update_bv_mode(const byte_update2t &data)
 {
   if (!is_bv_type(data.type) && !is_fixedbv_type(data.type))
-  {
-    // This is a pointer or a bool, or something. We don't want to handle
-    // casting of it in the body of this function, so wrap it up as a bitvector
-    // and re-apply.
-    type2tc bit_type = get_uint_type(data.type->get_width());
-    expr2tc src_obj = bitcast2tc(bit_type, data.source_value);
-    expr2tc new_update = byte_update2tc(
-      bit_type,
-      src_obj,
-      data.source_offset,
-      data.update_value,
-      data.big_endian);
-    expr2tc cast_back = bitcast2tc(data.type, new_update);
-    return convert_ast(cast_back);
-  }
+    return convert_byte_update_as_bits(data);
 
   if (!is_constant_int2t(data.source_offset))
   {

@@ -37,7 +37,7 @@ static bool class_has_method(
   {
     const symbolt *method = ns.lookup(
       "py:" + cls->module.as_string() + "@C@" + class_name + "@F@" + name);
-    if (method && method->get_type().is_code())
+    if (method && is_code_type(migrate_symbol_type(*method)))
       return true;
   }
   forall_irep (base, cls->get_type().find("bases").get_sub())

@@ -18,7 +18,7 @@ ESBMC obtains solvers in two ways, and the pin location differs:
 | Solver | How obtained | Version pinned in |
 |---|---|---|
 | Bitwuzla, Boolector, Yices, CVC4 | built from source (CPM / git) | `GIT_TAG` in `src/solvers/<solver>/CMakeLists.txt` |
-| Z3, CVC5, MathSAT | prebuilt archive download | `DEFAULT_<S>_URL` / `DEFAULT_<S>_NAME` in `scripts/cmake/Options.cmake` |
+| Z3, CVC5, MathSAT | prebuilt archive download | `DEFAULT_<S>_URL` / `DEFAULT_<S>_NAME` (MathSAT: `MATHSAT_URL` / `MATHSAT_NAME`) in `scripts/cmake/Options.cmake` |
 
 In **both** cases there is also a compatibility floor:
 `set(<Solver>_MIN_VERSION "x.y.z")` at the top of
@@ -54,7 +54,7 @@ specify. So you usually do not touch `.github/workflows/*` for a version bump.
 
 ### C. Common to both
 
-3. **Update `BUILDING.md`.** Change the documented version so manual installers
+3. **Update the [Build Guide](/docs/development/building).** Change the documented version so manual installers
    match what `DOWNLOAD_DEPENDENCIES` fetches.
 
 4. **Reconcile API changes — the step that actually breaks.** If the solver
@@ -98,6 +98,6 @@ ninja -C build
   default options, and occasionally `check-sat` results on hard instances; treat a
   regression diff as signal, and pin/adjust solver options in the backend rather
   than working around it in tests.
-- **Keep `BUILDING.md` and the CMake pin in lockstep** — they are the two places a
+- **Keep the [Build Guide](/docs/development/building) and the CMake pin in lockstep** — they are the two places a
   user vs. the automated build read the version from, and drift between them
   produces "works in CI, fails locally" reports.

@@ -1,0 +1,5 @@
+CORE
+counter.ld
+--ld-props props.yaml --ts-pdr
+^Solution found by PDR
+^VERIFICATION SUCCESSFUL$

@@ -1,0 +1,4 @@
+CORE
+main.py
+--python-all-model-functions --goto-functions-only
+^gamma \(.*math\.py@F@gamma\):$

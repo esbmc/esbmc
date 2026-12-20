@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property --cex-output out.cex
+^VERIFICATION FAILED$
+CHECK_FILE base-k0-0-out.cex contains saw two
+CHECK_FILE base-k0-1-out.cex contains saw one

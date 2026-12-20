@@ -48,11 +48,17 @@ struct complex_eigen_system
 
 // Singular values in descending order with unit left and right singular
 // vectors u[k] and v[k]: min(m, n) of each for the reduced factors, and m
-// and n for the full ones.
+// and n for the full ones. The first `rank` singular values are above
+// rounding; the vectors past them only complete an orthonormal basis, and
+// LAPACK may return any other basis of the space they span, of which
+// u_rest and v_rest are one (m - rank and n - rank vectors, even for the
+// reduced factors).
 struct singular_system
 {
   std::vector<double> sigma;
   matrix u, v;
+  std::size_t rank;
+  matrix u_rest, v_rest;
 };
 
 // Throws a "TypeError: numpy.linalg.<function> ..." diagnostic when the
@@ -60,19 +66,74 @@ struct singular_system
 // (and, for eig, the eigenvectors).
 eigen_system real_eigen_system(const std::string &function, const matrix &m);
 
+// The eigenvalues of a symmetric matrix, ascending, each repeated as often
+// as its multiplicity.
+std::vector<double> symmetric_eigenvalues(const matrix &m);
+
+// symmetric_eigenvalues with orthonormal eigenvectors, vectors[k] belonging
+// to values[k].
+struct symmetric_system
+{
+  std::vector<double> values;
+  matrix vectors;
+};
+
+symmetric_system symmetric_eigen_system(const matrix &m);
+
 // Whether every eigenvalue of `m` is real (up to the separation the dense
 // routes need to tell a complex pair from a repeated real eigenvalue).
 bool has_real_spectrum(const matrix &m);
+
+// Disjoint squares, each holding exactly as many of LAPACK's eigenvalues as
+// of the computed ones, so multiplicities hold however defective or close the
+// eigenvalues are: the k-th computed eigenvalue's square is centred on
+// centers[k] with half-width radius[k], and computed eigenvalues in the same
+// square share it. Throws, as real_eigen_system does, when no grouping of
+// the eigenvalues can be certified.
+struct eigenvalue_squares
+{
+  std::vector<std::complex<double>> centers;
+  std::vector<double> radius;
+};
+
+eigenvalue_squares
+eigenvalue_squares_of(const std::string &function, const matrix &m);
+
+// The unit eigenvectors LAPACK may return for the eigenvalue of m in the k-th
+// of `squares`, as real vectors of their parts (the real parts, then the
+// imaginary ones): each part within `radius` of a combination of `basis`,
+// whose coefficients are within 1 + 1e-12 and have a 2-norm between
+// `coefficient_norm` and 1 + 1e-12. The basis spans a subspace with room for
+// every vector of a cluster, however dependent.
+struct eigenvector_space
+{
+  matrix basis;
+  double radius;
+  double coefficient_norm;
+};
+
+eigenvector_space eigenvector_space_of(
+  const matrix &m,
+  const eigenvalue_squares &squares,
+  std::size_t k);
 
 // Throws, as real_eigen_system does, when the spectrum is too close to
 // repeated to bound it.
 complex_eigen_system
 complex_eigen_system_of(const std::string &function, const matrix &m);
 
+using complex_matrix = std::vector<std::vector<std::complex<double>>>;
+
+// The eigenvalues of a complex matrix, in no particular order and with no
+// conjugate pairs, each with candidates[k] as complex_eigen_system_of gives
+// them for a complex eigenvalue. Throws as complex_eigen_system_of does.
+complex_eigen_system complex_input_eigen_system(
+  const std::string &function,
+  const complex_matrix &m);
+
 // The singular values only, which any rounding keeps well conditioned.
 std::vector<double> singular_values_of(const matrix &m);
 
-// Throws when the factors cannot be checked against m, or when the full
-// factors would need a basis of a null space LAPACK may rotate freely.
+// Throws when the factors cannot be checked against m.
 singular_system singular_system_of(const matrix &m, bool full = true);
 } // namespace dense_spectrum

@@ -41,6 +41,59 @@ __ESBMC_HIDE:;
   return max_len;
 }
 
+// len() of a str: the scan stops at the end of the object holding it, so a
+// str whose NUL position is symbolic, such as str(n) for a symbolic n, has a
+// bounded scan when its object size is concrete (#10395). With no NUL in the
+// object the read past it fails the check strlen's read would, and the path
+// ends there instead of scanning on.
+size_t __python_str_len(const char *s)
+{
+__ESBMC_HIDE:;
+  size_t room = __ESBMC_get_object_size(s) - (size_t)__ESBMC_POINTER_OFFSET(s);
+  for (size_t i = 0; i < room; ++i)
+    if (s[i] == '\0')
+      return i;
+  char past = s[room];
+  (void)past;
+  __ESBMC_assume(0);
+  return room;
+}
+
+// strcmp for str comparisons, with the scan stopped at the end of the smaller
+// object as __python_str_len's is, so comparing two strs whose NUL positions
+// are symbolic, such as a slice of str(n) and str(n), ends when one's object
+// has a concrete size (#10395). The rooms are read before any branch, which
+// keeps them concrete.
+int __python_str_cmp(const char *a, const char *b)
+{
+__ESBMC_HIDE:;
+  const size_t room_a =
+    __ESBMC_get_object_size(a) - (size_t)__ESBMC_POINTER_OFFSET(a);
+  const size_t room_b =
+    __ESBMC_get_object_size(b) - (size_t)__ESBMC_POINTER_OFFSET(b);
+  const unsigned char *s1 = (const unsigned char *)a;
+  const unsigned char *s2 = (const unsigned char *)b;
+  size_t i = 0;
+  unsigned char c1, c2;
+  // strcmp's loop, whose exit symex already folds when one side's NUL is
+  // concrete.
+  do
+  {
+    if (i >= room_a || i >= room_b)
+    {
+      char past = i >= room_a ? a[i] : b[i];
+      (void)past;
+      __ESBMC_assume(0);
+    }
+    c1 = s1[i];
+    c2 = s2[i];
+    ++i;
+    if (c1 == '\0')
+      return c1 - c2;
+  } while (c1 == c2);
+  return c1 - c2;
+}
+
 // Python string isalpha - handles ASCII and common two-byte UTF-8 Latin
 // letters.
 _Bool __python_str_isalpha(const char *s)
@@ -142,6 +195,21 @@ __ESBMC_HIDE:;
     s++;
   }
   return 1;
+}
+
+// Python len() of a str - its code points, which are the UTF-8 bytes that are
+// not continuation bytes (0b10xxxxxx).
+size_t __python_str_codepoint_len(const char *s)
+{
+__ESBMC_HIDE:;
+  size_t len = 0;
+  while (*s)
+  {
+    if (((unsigned char)*s & 0xC0) != 0x80)
+      len++;
+    s++;
+  }
+  return len;
 }
 
 // Python string isalnum - true iff the string is non-empty and every
@@ -578,37 +646,45 @@ __ESBMC_HIDE:;
   return c;
 }
 
-// Python string lower - converts all characters to lowercase
-char *__python_str_lower(const char *s)
+// Case mapping of a 2-byte UTF-8 code point (Latin-1 Supplement, Greek and
+// Cyrillic); every mapping keeps the encoding length. A row maps the lowercase
+// range [lo, hi] to uppercase by subtracting delta; both is 0 where the
+// reverse direction is not a mapping (the sigma, whose lowercase depends on its
+// position in the word, and the micro sign, which lowercases to a Greek mu).
+// The rows are summed without branches so a symbolic string needs no extra
+// unwinding.
+#define __PYTHON_CASE_ROWS(ROW)                                                \
+  ROW(0xE0, 0xF6, 0x20, 1)                                                     \
+  ROW(0xF8, 0xFE, 0x20, 1)                                                     \
+  ROW(0xFF, 0xFF, -0x79, 1)                                                    \
+  ROW(0xB5, 0xB5, -0x2E7, 0)                                                   \
+  ROW(0x3B1, 0x3C1, 0x20, 1)                                                   \
+  ROW(0x3C2, 0x3C2, 0x1F, 0)                                                   \
+  ROW(0x3C3, 0x3C3, 0x20, 0)                                                   \
+  ROW(0x3C4, 0x3CB, 0x20, 1)                                                   \
+  ROW(0x3AC, 0x3AC, 0x26, 1)                                                   \
+  ROW(0x3AD, 0x3AF, 0x25, 1)                                                   \
+  ROW(0x3CC, 0x3CC, 0x40, 1)                                                   \
+  ROW(0x3CD, 0x3CE, 0x3F, 1)                                                   \
+  ROW(0x430, 0x44F, 0x20, 1)                                                   \
+  ROW(0x450, 0x45F, 0x50, 1)
+
+static int __python_cp_case(int cp, _Bool to_upper)
 {
 __ESBMC_HIDE:;
-  if (!s)
-    return (char *)s;
-
-  char *buffer = __ESBMC_alloca(256);
-
-  size_t i = 0;
-  while (i < 255 && s[i])
-  {
-    if (s[i] >= 'A' && s[i] <= 'Z')
-      buffer[i] = s[i] + ('a' - 'A');
-    else
-      buffer[i] = s[i];
-    i++;
-  }
-
-  if (s[i] != '\0')
-  {
-    __ESBMC_assert(0, "String too long for lower() - exceeds 255 characters");
-  }
-
-  buffer[i] = '\0';
-
-  return buffer;
+  int delta = 0;
+#define __PYTHON_UPPER_ROW(lo, hi, d, both)                                    \
+  delta += (d) * (to_upper & (cp >= (lo)) & (cp <= (hi)));
+#define __PYTHON_LOWER_ROW(lo, hi, d, both)                                    \
+  delta += (d) * (!to_upper & (both) & (cp >= (lo) - (d)) & (cp <= (hi) - (d)));
+  __PYTHON_CASE_ROWS(__PYTHON_UPPER_ROW)
+  __PYTHON_CASE_ROWS(__PYTHON_LOWER_ROW)
+  return to_upper ? cp - delta : cp + delta;
 }
 
-// Python string upper - converts all characters to uppercase
-char *__python_str_upper(const char *s)
+// Python string lower and upper - map every character, bounded to 255 bytes
+// of result. A 2-byte sequence is decoded, mapped and re-encoded in place.
+static char *__python_str_case(const char *s, _Bool to_upper)
 {
 __ESBMC_HIDE:;
   if (!s)
@@ -620,28 +696,58 @@ __ESBMC_HIDE:;
   int j = 0;
   while (j < 254 && s[i])
   {
-    /* Handle ß (UTF-8: 0xC3 0x9F) -> "SS" */
-    if ((unsigned char)s[i] == 0xC3 && (unsigned char)s[i + 1] == 0x9F)
+    unsigned char c = (unsigned char)s[i];
+    if (to_upper && c == 0xC3 && (unsigned char)s[i + 1] == 0x9F)
     {
+      /* ß -> "SS" */
       buffer[j++] = 'S';
       buffer[j++] = 'S';
       i += 2;
     }
-    else if (s[i] >= 'a' && s[i] <= 'z')
+    else if ((c & 0xE0) == 0xC0 && ((unsigned char)s[i + 1] & 0xC0) == 0x80)
     {
-      buffer[j++] = s[i] - ('a' - 'A');
+      int cp = ((c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F);
+      cp = __python_cp_case(cp, to_upper);
+      buffer[j++] = (char)(0xC0 | (cp >> 6));
+      buffer[j++] = (char)(0x80 | (cp & 0x3F));
+      i += 2;
+    }
+    else if (to_upper && c >= 'a' && c <= 'z')
+    {
+      buffer[j++] = c - ('a' - 'A');
+      i++;
+    }
+    else if (!to_upper && c >= 'A' && c <= 'Z')
+    {
+      buffer[j++] = c + ('a' - 'A');
       i++;
     }
     else
     {
-      buffer[j++] = s[i];
+      buffer[j++] = c;
       i++;
     }
   }
 
+  if (j >= 254 && s[i] != '\0')
+    __ESBMC_assert(
+      0, "String too long for lower()/upper() - exceeds 255 bytes");
+
   buffer[j] = '\0';
 
   return buffer;
+}
+
+char *__python_str_lower(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_str_case(s, 0);
+}
+
+char *__python_str_upper(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_str_case(s, 1);
 }
 
 // Python string swapcase - returns a new string with ASCII lowercase
@@ -1590,7 +1696,7 @@ __ESBMC_HIDE:;
 // the UTF-8 that __python_chr produces. Byte-wise slicing can leave a lead
 // byte without its continuation bytes, so decoding stops at the first byte
 // that is not one; the NUL terminator never is, which keeps reads in bounds.
-int __python_ord(const char *s)
+long long __python_ord(const char *s)
 {
 __ESBMC_HIDE:;
   const unsigned char *u = (const unsigned char *)s;
@@ -1733,6 +1839,85 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
+char *__python_int_to_str(long long v);
+char *__python_bool_to_str(_Bool b);
+char *__python_float_to_str(double v);
+
+// Appends `s` to `out` at `*pos`, keeping the last byte for the NUL; false
+// when it does not fit.
+static _Bool
+__python_repr_append(char *out, size_t *pos, size_t cap, const char *s)
+{
+__ESBMC_HIDE:;
+  for (size_t k = 0; s[k]; k++)
+  {
+    if (*pos + 1 >= cap)
+      return 0;
+    out[(*pos)++] = s[k];
+  }
+  return 1;
+}
+
+// An unconstrained str in a buffer of `size` bytes.
+static char *__python_unknown_str(size_t size)
+{
+__ESBMC_HIDE:;
+  char *s = __ESBMC_alloca(size);
+  s[size - 1] = '\0';
+  return s;
+}
+
+// Python repr() of a list, which str() of a list also is: each element's
+// repr, separated by ", ", in brackets, or in parentheses for a list built by
+// tuple(x). An element of any other type (None, a nested list, an object, an
+// int wider than 64 bits), or a result longer than the buffer, gives the
+// unconstrained string of `unknown_size` bytes a nondet str has.
+char *__python_list_repr(
+  const struct __ESBMC_PyListObj *l,
+  size_t int_type_id,
+  size_t float_type_id,
+  size_t bool_type_id,
+  size_t str_type_id,
+  size_t unknown_size)
+{
+__ESBMC_HIDE:;
+  const size_t cap = 512;
+  char *out = __ESBMC_alloca(cap);
+  size_t pos = 0;
+  const _Bool tuple = l->is_tuple;
+  out[pos++] = tuple ? '(' : '[';
+  for (size_t i = 0; i < l->size; i++)
+  {
+    if (i > 0 && !__python_repr_append(out, &pos, cap, ", "))
+      return __python_unknown_str(unknown_size);
+    const char *s;
+    if (!l->items)
+      s = __python_int_to_str(l->slot[i].v);
+    else
+    {
+      const PyObject *o = &l->items[i];
+      if (o->type_id == str_type_id)
+        s = __python_str_repr((const char *)o->value);
+      else if (o->type_id == bool_type_id)
+        s = __python_bool_to_str(*(const _Bool *)o->value);
+      else if (o->type_id == int_type_id && o->size == sizeof(long long))
+        s = __python_int_to_str(*(const long long *)o->value);
+      else if (o->type_id == float_type_id && o->size == sizeof(double))
+        s = __python_float_to_str(*(const double *)o->value);
+      else
+        return __python_unknown_str(unknown_size);
+    }
+    if (!__python_repr_append(out, &pos, cap, s))
+      return __python_unknown_str(unknown_size);
+  }
+  if (tuple && l->size == 1 && !__python_repr_append(out, &pos, cap, ","))
+    return __python_unknown_str(unknown_size);
+  if (!__python_repr_append(out, &pos, cap, tuple ? ")" : "]"))
+    return __python_unknown_str(unknown_size);
+  out[pos] = '\0';
+  return out;
+}
+
 // Python string repetition - repeats a string count times
 char *__python_str_repeat(const char *s, long long count)
 {
@@ -1784,6 +1969,11 @@ char *__python_str_slice(
   long long step)
 {
 __ESBMC_HIDE:;
+  // The copy below takes result_len <= len bytes, fewer than are left in the
+  // object, so this bounds it when len is symbolic (#10395). It is read before
+  // any branch, which keeps it concrete when the object's size is.
+  const size_t room =
+    __ESBMC_get_object_size(s) - (size_t)__ESBMC_POINTER_OFFSET(s);
   if (!s)
     return (char *)0;
 
@@ -1822,7 +2012,7 @@ __ESBMC_HIDE:;
 
   long long src_idx = start;
   size_t dst_idx = 0;
-  while (dst_idx < (size_t)result_len)
+  while (dst_idx < (size_t)result_len && dst_idx < room)
   {
     buffer[dst_idx] = s[src_idx];
     src_idx += step;
@@ -1831,6 +2021,73 @@ __ESBMC_HIDE:;
 
   buffer[dst_idx] = '\0';
   return buffer;
+}
+
+// s[start:end:step] of a str, with the bounds counted in code points like
+// len() and s[i]. __python_str_slice counts bytes.
+char *__python_str_slice_cp(
+  const char *s,
+  long long start,
+  long long end,
+  long long step)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return (char *)0;
+
+  long long len = (long long)__python_str_codepoint_len(s);
+  if (start < 0)
+    start += len;
+  if (start < 0)
+    start = (step > 0) ? 0 : -1;
+  if (start > len)
+    start = (step > 0) ? len : len - 1;
+
+  if (end < 0)
+    end += len;
+  if (end < 0)
+    end = (step > 0) ? 0 : -1;
+  if (end > len)
+    end = len;
+
+  long long result_len = 0;
+  if (step > 0 && end > start)
+    result_len = (end - start + step - 1) / step;
+  else if (step < 0 && start > end)
+    result_len = (start - end + (-step) - 1) / (-step);
+
+  char *buffer = __ESBMC_alloca(strlen(s) + 1);
+  size_t dst = 0;
+  for (long long i = 0; i < result_len; ++i)
+  {
+    long long want = start + i * step;
+    size_t src = 0;
+    long long seen = -1;
+    for (; s[src]; ++src)
+      if (((unsigned char)s[src] & 0xC0) != 0x80 && ++seen == want)
+        break;
+    buffer[dst++] = s[src++];
+    while (s[src] && ((unsigned char)s[src] & 0xC0) == 0x80)
+      buffer[dst++] = s[src++];
+  }
+  buffer[dst] = '\0';
+  return buffer;
+}
+
+// s[i] of a str, for 0 <= i < __python_str_codepoint_len(s): the UTF-8 bytes
+// of its i-th code point.
+char *__python_str_codepoint_at(const char *s, long long i)
+{
+__ESBMC_HIDE:;
+  long long start = 0;
+  long long seen = -1;
+  for (; s[start]; ++start)
+    if (((unsigned char)s[start] & 0xC0) != 0x80 && ++seen == i)
+      break;
+  long long end = start + 1;
+  while (s[end] && ((unsigned char)s[end] & 0xC0) == 0x80)
+    ++end;
+  return __python_str_slice(s, start, end, 1);
 }
 
 // Write digits[0, n) to dst in reverse and return n. n <= cap, and the
@@ -1859,6 +2116,14 @@ __ESBMC_HIDE:;
   return __python_emit_reversed(dst, digits, n, sizeof digits);
 }
 
+// |v| as an unsigned value. The cast sees only a non-negative operand, so
+// --ir folds it; -(unsigned long long)v stays symbolic there and the digit
+// loops over it never reach a constant bound.
+static unsigned long long __python_magnitude(long long v)
+{
+  return v < 0 ? (unsigned long long)(-(v + 1)) + 1 : (unsigned long long)v;
+}
+
 // Python int -> str. Matches str(int) for any 64-bit signed integer:
 // decimal digits, leading '-' for negatives, NUL-terminated.
 // Buffer fits the widest case: "-9223372036854775808" + NUL = 21 bytes.
@@ -1876,8 +2141,7 @@ __ESBMC_HIDE:;
 
   // Use unsigned magnitude so INT64_MIN is representable without overflow.
   int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
+  unsigned long long mag = __python_magnitude(v);
 
   size_t pos = 0;
   if (negative)
@@ -1889,109 +2153,101 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
-// Python bin(int) -> str. Matches the canonical "0b" prefix; emits "-0b…"
-// for negatives. Buffer holds the widest case: '-' + "0b" + 64 binary
-// digits + NUL = 68 bytes.
-char *__python_int_to_bin(long long v)
+char *__python_decimal_with_width(long long v, size_t width, char fill)
 {
 __ESBMC_HIDE:;
-  char *buffer = __ESBMC_alloca(68);
+  int negative = v < 0;
+  unsigned long long mag = __python_magnitude(v);
+  char digits[20];
+  size_t n = __python_emit_decimal(digits, mag);
+  size_t len = n + negative;
+  size_t pad = width > len ? width - len : 0;
+  char *buffer = __ESBMC_alloca(width + sizeof digits + 2);
+
+  size_t prefix = negative && fill == '0';
+  for (size_t i = 0; i < width && i < pad; ++i)
+    buffer[prefix + i] = fill;
+  if (negative)
+    buffer[prefix ? 0 : pad] = '-';
+  for (size_t i = 0; i < sizeof digits && i < n; ++i)
+    buffer[pad + negative + i] = digits[i];
+  buffer[pad + len] = '\0';
+  return buffer;
+}
+
+// The digits of v in base 2^shift (1, 3 or 4), after a '-' for a negative v
+// and "0<prefix>" when prefix is not NUL: bin, oct and hex when prefix is
+// 'b', 'o' or 'x', format(v, "b"/"o"/"x"/"X") when it is NUL. The text is
+// padded on the left to width with fill, after the '-' for a '0' fill. The
+// buffer holds '-' + "0b" + 64 binary digits + NUL = 68 bytes, plus width.
+char *__python_int_to_base(
+  long long v,
+  int shift,
+  char prefix,
+  _Bool upper,
+  size_t width,
+  char fill)
+{
+__ESBMC_HIDE:;
+  char *buffer = __ESBMC_alloca(width + 68);
 
   int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
+  unsigned long long mag = __python_magnitude(v);
+  unsigned long long mask = (1ULL << shift) - 1;
+  // A concrete bound for a symbolic mag: 64, 22 or 16 digits.
+  size_t cap = (64 + shift - 1) / shift;
 
-  // Write binary digits right-to-left.
+  // Write the digits right-to-left.
   char digits[64];
   size_t n = 0;
   if (mag == 0)
     digits[n++] = '0';
   else
-    for (; n < 64 && mag != 0; ++n)
+    for (; n < cap && mag != 0; ++n)
     {
-      digits[n] = (char)('0' + (mag & 1U));
-      mag >>= 1U;
+      unsigned d = (unsigned)(mag & mask);
+      digits[n] = (char)(d < 10 ? '0' + d : (upper ? 'A' : 'a') + (d - 10));
+      mag >>= shift;
     }
 
+  size_t len = negative + (prefix ? 2 : 0) + n;
+  size_t pad = width > len ? width - len : 0;
   size_t pos = 0;
-  if (negative)
+  if (negative && fill == '0')
     buffer[pos++] = '-';
-  buffer[pos++] = '0';
-  buffer[pos++] = 'b';
+  for (size_t i = 0; i < width && i < pad; ++i)
+    buffer[pos + i] = fill;
+  pos += pad;
+  if (negative && fill != '0')
+    buffer[pos++] = '-';
+  if (prefix)
+  {
+    buffer[pos++] = '0';
+    buffer[pos++] = prefix;
+  }
 
-  pos += __python_emit_reversed(buffer + pos, digits, n, sizeof digits);
+  pos += __python_emit_reversed(buffer + pos, digits, n, cap);
 
   buffer[pos] = '\0';
   return buffer;
 }
 
-// Python hex(int) -> str. "0x" prefix, lowercase digits (Python convention).
-// Buffer width: '-' + "0x" + 16 hex digits + NUL = 20 bytes.
+char *__python_int_to_bin(long long v)
+{
+__ESBMC_HIDE:;
+  return __python_int_to_base(v, 1, 'b', 0, 0, ' ');
+}
+
 char *__python_int_to_hex(long long v)
 {
 __ESBMC_HIDE:;
-  char *buffer = __ESBMC_alloca(20);
-
-  int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
-
-  char digits[16];
-  size_t n = 0;
-  if (mag == 0)
-    digits[n++] = '0';
-  else
-    for (; n < 16 && mag != 0; ++n)
-    {
-      unsigned d = (unsigned)(mag & 0xFU);
-      digits[n] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
-      mag >>= 4U;
-    }
-
-  size_t pos = 0;
-  if (negative)
-    buffer[pos++] = '-';
-  buffer[pos++] = '0';
-  buffer[pos++] = 'x';
-
-  pos += __python_emit_reversed(buffer + pos, digits, n, sizeof digits);
-
-  buffer[pos] = '\0';
-  return buffer;
+  return __python_int_to_base(v, 4, 'x', 0, 0, ' ');
 }
 
-// Python oct(int) -> str. "0o" prefix. Buffer width: '-' + "0o" + 22 octal
-// digits + NUL = 26 bytes.
 char *__python_int_to_oct(long long v)
 {
 __ESBMC_HIDE:;
-  char *buffer = __ESBMC_alloca(26);
-
-  int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
-
-  char digits[22];
-  size_t n = 0;
-  if (mag == 0)
-    digits[n++] = '0';
-  else
-    for (; n < 22 && mag != 0; ++n)
-    {
-      digits[n] = (char)('0' + (unsigned)(mag & 7U));
-      mag >>= 3U;
-    }
-
-  size_t pos = 0;
-  if (negative)
-    buffer[pos++] = '-';
-  buffer[pos++] = '0';
-  buffer[pos++] = 'o';
-
-  pos += __python_emit_reversed(buffer + pos, digits, n, sizeof digits);
-
-  buffer[pos] = '\0';
-  return buffer;
+  return __python_int_to_base(v, 3, 'o', 0, 0, ' ');
 }
 
 // Python bool -> str. Returns "True" / "False" with the usual capitalisation.

@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+uncaught exception: TypeError
+\A(?![\s\S]*invalid pointer)

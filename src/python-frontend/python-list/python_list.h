@@ -815,6 +815,19 @@ public:
     bool mixed_numeric = false,
     bool string_safe = false);
 
+  /// Whether an element read of \p array dispatches on the stored type_id:
+  /// a float read, a mixed int/float list, or a list[int] parameter.
+  bool dispatches_numeric_read(
+    const exprt &array,
+    const typet &elem_type,
+    bool mixed_numeric);
+
+  /// An int read of an element that may be stored as a float: a whole float
+  /// reads as the int it equals, and any other float is refused by an
+  /// assertion, since an int cannot hold it.
+  exprt
+  int_or_whole_float_element(const exprt &pyobject_expr, const typet &int_type);
+
   /**
    * @brief Infer the element type of a list literal AST node, accounting for
    * the int->float promotion applied at construction.
@@ -857,15 +870,6 @@ public:
     const nlohmann::json &element);
 
   /**
-   * @brief Build a list copy operation
-   * @param list The list symbol to copy from
-   * @param element The AST node for location information
-   * @return Expression representing the copied list
-   */
-  exprt
-  build_copy_list_call(const symbolt &list, const nlohmann::json &element);
-
-  /**
    * @brief Emit a __ESBMC_list_copy_shallow call producing a shallow copy of
    * src_list (Python copy semantics: scalar elements get independent buffers,
    * nested containers stay shared). Used by tuple(list), which must snapshot
@@ -874,8 +878,11 @@ public:
    * @param element  AST node used for location info and temp naming
    * @return Symbol expression of the copied list
    */
-  exprt
-  build_shallow_copy_call(const exprt &src_list, const nlohmann::json &element);
+  /// With @p model "__ESBMC_list_reversed", the copy is reversed().
+  exprt build_shallow_copy_call(
+    const exprt &src_list,
+    const nlohmann::json &element,
+    const std::string &model = "__ESBMC_list_copy_shallow_sz");
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -976,6 +983,18 @@ public:
   /// instance-attribute list @p array with; empty when unannotated or nested.
   typet attribute_elem_type(const exprt &array) const;
 
+  /// The element type an attribute @p annotation names; empty when it names
+  /// none or a nested list.
+  typet annotation_elem_type(const nlohmann::json &annotation) const;
+
+  /// The inner element type T of an instance-attribute list @p array that a
+  /// program class annotates list[list[T]]; empty otherwise.
+  typet nested_attribute_elem_type(const exprt &array) const;
+
+  /// The annotation that a program class in the object's MRO gives the
+  /// instance attribute @p array; null when it has none.
+  nlohmann::json attribute_annotation(const exprt &array) const;
+
   /// The type map's record of @p array, or nullptr when it has none or is an
   /// annotated instance attribute.
   const element_type_registry::entries *
@@ -1052,6 +1071,23 @@ public:
     codet &target_block);
 
 private:
+  /// @p list_at, an element of list @p list_id. When @p list_id holds a
+  /// guessed element type, held in a temporary asserted to be of it.
+  exprt checked_element(
+    const exprt &list_at,
+    const std::string &list_id,
+    const locationt &loc,
+    codet &target_block);
+
+  /// `in`, count(), index() and remove() call __eq__ on the items they
+  /// compare, and a set's lookup calls __hash__ first; the models compare
+  /// without them.
+  void refuse_skipped_eq(
+    const exprt &list,
+    const exprt &item,
+    const std::string &operation,
+    const locationt &loc);
+
   // Helpers of the typed-list lowerings in typed_list.cpp.
   typet typed_int_type() const;
   exprt typed_int_type_id() const;
@@ -1070,6 +1106,15 @@ private:
   exprt typed_dict_slot(const std::vector<exprt> &args);
   long long typed_slice_step(const nlohmann::json &slice);
   std::vector<exprt> typed_slice_bounds(const nlohmann::json &slice);
+  /// The value of slice bound \p node. For an Optional[int] bound this is
+  /// its payload, and \p is_none is set to whether it holds None; for any
+  /// other bound it is false.
+  exprt slice_bound_value(const nlohmann::json &node, exprt &is_none);
+  exprt slice_assign_bound(
+    const nlohmann::json &slice_node,
+    const char *name,
+    const typet &type,
+    exprt &present);
   code_function_callt
   typed_push(const nlohmann::json &node, const exprt &list, const exprt &value);
   exprt typed_copy_call(
@@ -1335,6 +1380,11 @@ private:
   exprt
   handle_index_access(const exprt &array, const nlohmann::json &slice_node);
   exprt index_value(const exprt &index, const nlohmann::json &slice_node);
+  void raise_on_float_index(
+    const exprt &array,
+    const exprt &index,
+    const nlohmann::json &node,
+    const std::string &message);
 
   // True when `array` is a 2-D+ numpy array parameter's decayed pointer
   // symbol (register_function_argument's row-pointer decay), i.e. one whose
@@ -1393,9 +1443,10 @@ private:
     unsigned axis,
     const nlohmann::json &element);
 
-  // Returns (registering if absent) the __python_str_slice symbol:
+  // Returns (registering if absent) the __python_str_slice symbol, or
+  // __python_str_slice_cp when by_codepoint:
   //   char* __python_str_slice(const char*, long long, long long, long long)
-  const symbolt &get_str_slice_sym();
+  const symbolt &get_str_slice_sym(bool by_codepoint = false);
 
   exprt remove_function_calls_recursive(exprt &e, const nlohmann::json &node);
 

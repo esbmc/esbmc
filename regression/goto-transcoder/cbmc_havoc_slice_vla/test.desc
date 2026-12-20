@@ -1,0 +1,4 @@
+CORE
+cbmc_havoc_slice_vla.goto
+--binary --unwind 5
+^VERIFICATION SUCCESSFUL$

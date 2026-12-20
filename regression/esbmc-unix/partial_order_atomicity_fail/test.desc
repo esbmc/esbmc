@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --atomicity-check
+^VERIFICATION FAILED$
+atomicity violation

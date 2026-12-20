@@ -1,4 +1,5 @@
 #include "python_list_internal.h"
+#include <util/irep/migrate.h>
 
 using namespace python_expr;
 
@@ -78,6 +79,60 @@ static std::string container_spelling(const nlohmann::json &slice)
   if (base == "Optional" && slice["slice"].contains("id"))
     return base + "[" + slice["slice"]["id"].get<std::string>() + "]";
   return base;
+}
+
+nlohmann::json
+subscript_annotation(const nlohmann::json &ann, const nlohmann::json &subscript)
+{
+  if (
+    !ann.is_object() || ann.value("_type", "") != "Subscript" ||
+    !ann.contains("slice"))
+    return nlohmann::json();
+  const nlohmann::json &slice = ann["slice"];
+  const std::string base = ann["value"].value("id", "");
+  if ((base != "tuple" && base != "Tuple") || !slice.contains("elts"))
+    return slice;
+  const nlohmann::json &elts = slice["elts"];
+  // tuple[T, ...]
+  if (
+    elts.size() == 2 && elts[1].value("_type", "") == "Constant" &&
+    elts[1].contains("value") && elts[1]["value"].is_null())
+    return elts[0];
+  const nlohmann::json &index = subscript.value("slice", nlohmann::json());
+  if (
+    index.value("_type", "") != "Constant" ||
+    !index["value"].is_number_integer())
+    return nlohmann::json();
+  const long i = index["value"].get<long>();
+  return i >= 0 && static_cast<size_t>(i) < elts.size() ? elts[i]
+                                                        : nlohmann::json();
+}
+
+nlohmann::json
+value_annotation(const nlohmann::json &value, python_converter &converter)
+{
+  std::vector<const nlohmann::json *> subscripts;
+  const nlohmann::json *base = &value;
+  while (base->value("_type", "") == "Subscript")
+  {
+    subscripts.push_back(base);
+    base = &(*base)["value"];
+  }
+  if (!base->contains("id") || !(*base)["id"].is_string())
+    return nlohmann::json();
+  const nlohmann::json decl = json_utils::find_var_decl(
+    (*base)["id"].get<std::string>(),
+    converter.current_function_name(),
+    converter.ast());
+  if (decl.is_null() || !decl.contains("annotation"))
+    return nlohmann::json();
+  // Peel one layer per Subscript node, innermost first.
+  nlohmann::json annotation = decl["annotation"];
+  for (auto it = subscripts.rbegin();
+       it != subscripts.rend() && !annotation.is_null();
+       ++it)
+    annotation = subscript_annotation(annotation, **it);
+  return annotation;
 }
 
 // Extract element type from annotation
@@ -253,7 +308,7 @@ static typet function_element_type(
     return fallback;
   const symbolt *func = converter.find_symbol(
     symbol_id(converter.python_file(), "", elem.value("id", "")).to_string());
-  if (!func || !func->get_type().is_code())
+  if (!func || !is_code_type(migrate_symbol_type(*func)))
     return fallback;
   return pointer_typet(func->get_type());
 }
@@ -304,7 +359,7 @@ typet python_list::literal_or_bound_element_type(
         ? converter_.find_symbol(
             converter_.resolve_name_symbol_id(elem.value("id", "")))
         : nullptr;
-    if (!bound || bound->get_type().is_code())
+    if (!bound || is_code_type(migrate_symbol_type(*bound)))
       throw;
     return bound->get_type();
   }
@@ -334,10 +389,10 @@ typet python_list::infer_literal_element_type(
     bool has_int = false, has_float = false;
     for (const auto &e : list_literal["elts"])
     {
-      const typet t = element_type(e);
-      if (t.is_floatbv())
+      const type2tc t = scalar_probe_type(element_type(e));
+      if (is_floatbv_type(t))
         has_float = true;
-      else if (t.is_signedbv() || t.is_unsignedbv() || t.is_bool())
+      else if (is_signedbv_type(t) || is_unsignedbv_type(t) || is_bool_type(t))
         has_int = true;
     }
     if (has_int && has_float)

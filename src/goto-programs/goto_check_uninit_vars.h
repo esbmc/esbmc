@@ -38,13 +38,23 @@
 class goto_check_uninit_vars : public goto_functions_algorithm
 {
 public:
-  explicit goto_check_uninit_vars(contextt &context)
-    : goto_functions_algorithm(true), context(context)
+  /** With @p as_assumption, a read of an uninitialised variable cuts the
+   *  path instead of failing a claim (--conv-assert-to-assume). */
+  explicit goto_check_uninit_vars(contextt &context, bool as_assumption = false)
+    : goto_functions_algorithm(true),
+      context(context),
+      as_assumption(as_assumption)
   {
   }
 
 protected:
   contextt &context;
+  bool as_assumption;
+
+  goto_program_instruction_typet claim_kind() const
+  {
+    return as_assumption ? ASSUME : ASSERT;
+  }
 
   bool runOnFunction(std::pair<const irep_idt, goto_functiont> &F) override;
 };

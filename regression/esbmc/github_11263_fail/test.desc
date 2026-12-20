@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 2 --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] +line +17 +first element untouched$

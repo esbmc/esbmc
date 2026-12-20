@@ -13,6 +13,7 @@
 #include <python-frontend/math/python_round.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/model_path.h>
 #include <python-frontend/lambda/python_lambda.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/string/string_builder.h>
@@ -113,11 +114,11 @@ exprt function_call_expr::handle_input() const
     max_str_length,
     converter_.get_location_from_decl(call_));
 
-  exprt term_pos =
-    build_index(build_symbol(input_sym), build_symbol(len_sym), char_type());
-  code_assignt term_assign(term_pos, from_integer(0, char_type()));
-  term_assign.location() = converter_.get_location_from_decl(call_);
-  converter_.add_instruction(term_assign);
+  converter_.get_string_handler().assume_nul_at(
+    build_symbol(input_sym),
+    build_symbol(len_sym),
+    max_str_length,
+    converter_.get_location_from_decl(call_));
   converter_.get_string_handler().assume_no_nul_before(
     build_symbol(input_sym),
     build_symbol(len_sym),
@@ -290,7 +291,24 @@ bool function_call_expr::is_class_object_operand(
 }
 
 /// A name bound an int on one path and a float on another has one static C
-/// type, so isinstance would answer from that type on every path (#8417).
+/// type, so isinstance() and type() would answer from that type on every path
+/// (#8417).
+void function_call_expr::refuse_on_path_dependent_number(
+  const nlohmann::json &obj_arg,
+  const std::string &builtin) const
+{
+  if (obj_arg.value("_type", "") != "Name")
+    return;
+  if (
+    dynamic_type_detail::is_path_dependent_number(
+      converter_.scope_numeric_bindings(
+        obj_arg["id"].get<std::string>(), obj_arg.value("lineno", 0), true)))
+    throw std::runtime_error(
+      builtin + "() on '" + obj_arg["id"].get<std::string>() +
+      "', which holds an int or a float depending on the path, is not "
+      "supported");
+}
+
 void function_call_expr::refuse_isinstance_on_path_dependent_number(
   const nlohmann::json &obj_arg,
   const std::vector<nlohmann::json> &types) const
@@ -300,16 +318,23 @@ void function_call_expr::refuse_isinstance_on_path_dependent_number(
       const std::string id = t.value("id", "");
       return id == "int" || id == "float" || id == "bool";
     });
-  if (!asks_number || obj_arg.value("_type", "") != "Name")
-    return;
+  if (asks_number)
+    refuse_on_path_dependent_number(obj_arg, "isinstance");
+}
+
+/// scikit-learn predicts NumPy integers, which are not int, but the model
+/// returns them as int.
+void function_call_expr::refuse_int_check_with_sklearn(
+  const std::string &builtin,
+  bool checks_int) const
+{
   if (
-    dynamic_type_detail::is_path_dependent_number(
-      converter_.scope_numeric_bindings(
-        obj_arg["id"].get<std::string>(), obj_arg.value("lineno", 0), true)))
+    checks_int && converter_.imports_sklearn() &&
+    !model_path::in_models(converter_.python_file()))
     throw std::runtime_error(
-      "isinstance() on '" + obj_arg["id"].get<std::string>() +
-      "', which holds an int or a float depending on the path, is not "
-      "supported");
+      builtin +
+      "() of an int in a program that uses scikit-learn is not supported: "
+      "its predictions are NumPy integers, which are not int");
 }
 
 /// Plants an assertion that the SV-COMP wrapper reads as Unknown, or stops the
@@ -345,15 +370,18 @@ void function_call_expr::refuse_abs_unless(const exprt &representable) const
   converter_.add_instruction(code_assumet(representable));
 }
 
-/// abs() of an int literal. abs(-9223372036854775808) arrives as the stripped
-/// literal 9223372036854775808, which no int of the encoding holds: that is
-/// refused, and the refusal ends the path, so the 0 returned is never read.
+/// abs() of an int literal. abs(-9223372036854775808) arrives as the literal
+/// 9223372036854775808, or as -9223372036854775808 once the parser folds the
+/// minus (#12218); no int of the encoding holds its abs(), so it is refused,
+/// and the refusal ends the path, so the 0 returned is never read.
 nlohmann::json
 function_call_expr::abs_of_int_literal(const nlohmann::json &value) const
 {
-  if (
-    value.is_number_unsigned() && value.get<unsigned long long>() >
-                                    static_cast<unsigned long long>(LLONG_MAX))
+  const bool smallest = value.is_number_unsigned()
+                          ? value.get<unsigned long long>() >
+                              static_cast<unsigned long long>(LLONG_MAX)
+                          : value.get<long long>() == LLONG_MIN;
+  if (smallest)
   {
     // Not the constant false, which CFG cleanup reads as the end of the
     // function and so drops the assume.
@@ -427,7 +455,7 @@ bool function_call_expr::is_symbolic_int_power(const nlohmann::json &node) const
     right.value("_type", "") == "Name" ? bound_value(right) : right;
   const nlohmann::json &literal =
     exponent.value("_type", "") == "UnaryOp" ? exponent["operand"] : exponent;
-  return (left_type.is_signedbv() || left_type.is_unsignedbv()) &&
+  return is_bv_type(python_expr::scalar_probe_type(left_type)) &&
          !(literal.value("_type", "") == "Constant" &&
            literal["value"].is_number_integer());
 }
@@ -439,7 +467,7 @@ void function_call_expr::refuse_type_of_symbolic_int_power(
   const nlohmann::json &arg,
   const exprt &value) const
 {
-  if (!value.type().is_floatbv())
+  if (!is_floatbv_type(python_expr::scalar_probe_type(value.type())))
     return;
   const nlohmann::json node =
     arg.value("_type", "") == "Name" ? bound_value(arg) : arg;
@@ -775,6 +803,11 @@ exprt function_call_expr::handle_isinstance() const
   std::vector<nlohmann::json> types;
   collect_classinfo(args[1], types);
   refuse_isinstance_on_path_dependent_number(obj_arg, types);
+  refuse_int_check_with_sklearn(
+    "isinstance",
+    std::any_of(types.begin(), types.end(), [](const nlohmann::json &t) {
+      return t.value("id", "") == "int";
+    }));
   refuse_isinstance_on_guessed_return(obj_arg, types);
   refuse_type_of_symbolic_int_power(obj_arg, obj_expr);
 
@@ -1589,6 +1622,9 @@ exprt function_call_expr::handle_type_call() const
 
   exprt arg_expr = converter_.get_expr(args[0]);
   refuse_type_of_symbolic_int_power(args[0], arg_expr);
+  refuse_on_path_dependent_number(args[0], "type");
+  refuse_int_check_with_sklearn(
+    "type", is_signedbv_type(python_expr::scalar_probe_type(arg_expr.type())));
   if (python_converter::is_class_object(arg_expr))
     return converter_.make_class_object("type");
   const std::string instance_class = exact_instance_class(args[0], arg_expr);
@@ -1992,8 +2028,9 @@ exprt function_call_expr::handle_pow() const
   // requires all three operands to be integers.
   exprt mod = converter_.get_expr(args[2]);
   if (
-    base.type().is_floatbv() || exp.type().is_floatbv() ||
-    mod.type().is_floatbv())
+    is_floatbv_type(python_expr::scalar_probe_type(base.type())) ||
+    is_floatbv_type(python_expr::scalar_probe_type(exp.type())) ||
+    is_floatbv_type(python_expr::scalar_probe_type(mod.type())))
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",
       "pow() 3rd argument not allowed unless all arguments are integers");
@@ -2007,9 +2044,13 @@ exprt function_call_expr::handle_pow() const
   // (a negated literal such as -2 is a unary-minus expression, not a constant).
   std::function<std::optional<BigInt>(const exprt &)> as_int =
     [&](const exprt &e) -> std::optional<BigInt> {
-    if (e.is_constant() && type_utils::is_integer_type(e.type()))
-      return binary2integer(
-        to_constant_expr(e).get_value().as_string(), e.type().is_signedbv());
+    if (e.is_constant())
+    {
+      const type2tc probe = python_expr::scalar_probe_type(e.type());
+      if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
+        return binary2integer(
+          to_constant_expr(e).get_value().as_string(), is_signedbv_type(probe));
+    }
     if ((e.id() == "unary-" || e.id() == "-") && e.operands().size() == 1)
       if (auto v = as_int(e.operands()[0]))
         return -*v;
@@ -2066,7 +2107,7 @@ exprt function_call_expr::handle_abs(nlohmann::json &arg) const
     // (abs(True) == 1, abs(False) == 0). Cast before building the abs node so
     // its `>= 0` comparison does not mix a bool and a signed-bitvector sort
     // (which trips a solver sort assertion).
-    if (operand.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(operand.type())))
       operand = build_typecast(operand, type_handler_.get_typet("int", 0));
     exprt dunder_result = converter_.dispatch_unary_dunder_operator(
       "abs", operand, converter_.get_location_from_decl(call_));
@@ -2807,7 +2848,8 @@ namespace
 {
 bool is_int_like(const typet &t)
 {
-  return t.is_signedbv() || t.is_unsignedbv() || t.is_bool();
+  const type2tc t2 = python_expr::scalar_probe_type(t);
+  return is_bv_type(t2) || is_bool_type(t2);
 }
 
 // An int or float constant, compared exactly as CPython compares them.
@@ -2874,7 +2916,9 @@ std::optional<exprt> select_mixed_int_float(
   const std::vector<exprt> &exprs,
   const std::string &func_name)
 {
-  const auto is_float = [](const exprt &e) { return e.type().is_floatbv(); };
+  const auto is_float = [](const exprt &e) {
+    return is_floatbv_type(python_expr::scalar_probe_type(e.type()));
+  };
   const auto is_int = [](const exprt &e) { return is_int_like(e.type()); };
   if (
     std::none_of(exprs.begin(), exprs.end(), is_float) ||
@@ -2967,6 +3011,7 @@ exprt function_call_expr::handle_min_max(
 
         if (components.empty())
           throw std::runtime_error(func_name + "() arg is an empty sequence");
+        refuse_skipped_ordering(struct_type);
 
         // Start with first element: result = t.element_0
         exprt result =
@@ -3026,10 +3071,10 @@ exprt function_call_expr::handle_min_max(
 
   // With a key= keyword the comparison is on key(x), not the operands
   // themselves, so non-numeric operands (e.g. max(s1, s2, key=len)) are
-  // legitimate. handle_min_max does not yet apply the key here (it is dropped,
-  // matching the pre-existing single-iterable fallback), but we must not reject
-  // these calls outright: doing so aborts conversion of any branch containing
-  // such a call even when that branch is unreachable.
+  // legitimate. Only key=len over str operands is applied here; any other key
+  // is dropped, matching the pre-existing single-iterable fallback, but we
+  // must not reject these calls outright: doing so aborts conversion of any
+  // branch containing such a call even when that branch is unreachable.
   bool has_key_kwarg = false;
   if (call_.contains("keywords"))
     for (const auto &kw : call_["keywords"])
@@ -3038,6 +3083,9 @@ exprt function_call_expr::handle_min_max(
         has_key_kwarg = true;
         break;
       }
+  if (has_key_kwarg)
+    if (std::optional<exprt> selected = select_by_len_key(exprs, comparison_op))
+      return *selected;
 
   // The comparison chain below lowers to arithmetic </> over the operands,
   // which is only meaningful for numeric (and bool) values. Over strings,
@@ -3089,6 +3137,73 @@ exprt function_call_expr::handle_min_max(
   return migrate_expr_back(result2);
 }
 
+/// The preprocessor packs min/max(a, b, key=len) into a list, but not when an
+/// operand is a call, whose result type it cannot infer; such operands reach
+/// here as str pointers. Each operand and its length are evaluated once into a
+/// temporary, in CPython's order, and the first operand with the least or
+/// greatest length wins. nullopt when the key is not the builtin len or an
+/// operand is not a str pointer.
+std::optional<exprt> function_call_expr::select_by_len_key(
+  const std::vector<exprt> &exprs,
+  irep_idt comparison_op) const
+{
+  const auto &keywords = call_["keywords"];
+  const auto key = std::find_if(
+    keywords.begin(), keywords.end(), [](const nlohmann::json &kw) {
+      return kw.value("arg", "") == "key";
+    });
+  const nlohmann::json &key_fn = (*key)["value"];
+  const bool is_builtin_len =
+    key_fn.value("_type", "") == "Name" && key_fn.value("id", "") == "len" &&
+    try_find_function(converter_.ast()["body"], "len").empty();
+  // A str folded to a constant is a char array: take its first element's
+  // address, so that every operand is a str pointer of one type.
+  std::vector<exprt> strs;
+  for (const exprt &e : exprs)
+    strs.push_back(
+      e.type().is_array()
+        ? build_address_of(build_index(e, from_integer(0, size_type())))
+        : e);
+  const auto is_str_pointer = [&](const exprt &e) {
+    return e.type().is_pointer() &&
+           type_utils::is_char_storage(e.type().subtype()) &&
+           base_type_eq(e.type(), strs[0].type(), converter_.ns);
+  };
+  if (
+    !is_builtin_len || !converter_.current_block ||
+    !std::all_of(strs.begin(), strs.end(), is_str_pointer))
+    return std::nullopt;
+
+  const locationt location = converter_.get_location_from_decl(call_);
+  const auto to_tmp = [&](const exprt &value) {
+    symbolt &tmp =
+      converter_.create_tmp_symbol(call_, "$min_max$", value.type(), exprt());
+    code_declt decl(build_symbol(tmp));
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    code_assignt assign(build_symbol(tmp), value);
+    assign.location() = location;
+    converter_.add_instruction(assign);
+    return build_symbol(tmp);
+  };
+  std::vector<exprt> values, lengths;
+  for (const exprt &e : strs)
+    values.push_back(to_tmp(e));
+  for (const exprt &v : values)
+    lengths.push_back(
+      to_tmp(converter_.get_string_handler().codepoint_length(v)));
+
+  exprt best = values[0], best_length = lengths[0];
+  for (size_t i = 1; i < values.size(); ++i)
+  {
+    exprt better(comparison_op, bool_type());
+    better.copy_to_operands(lengths[i], best_length);
+    best = if_exprt(better, values[i], best);
+    best_length = if_exprt(better, lengths[i], best_length);
+  }
+  return best;
+}
+
 void function_call_expr::refuse_int_lambda_min_max(
   std::vector<exprt> &exprs,
   const typet &result_type,
@@ -3096,7 +3211,7 @@ void function_call_expr::refuse_int_lambda_min_max(
 {
   if (
     !converter_.current_block || !converter_.is_lambda_result(call_) ||
-    !result_type.is_floatbv() ||
+    !is_floatbv_type(python_expr::scalar_probe_type(result_type)) ||
     std::none_of(exprs.begin(), exprs.end(), [](const exprt &e) {
       return is_int_like(e.type());
     }))
@@ -3121,8 +3236,8 @@ void function_call_expr::refuse_int_lambda_min_max(
 
   // handle_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
-  expr2tc best2,
-    returns_float2 = constant_bool2tc(exprs[0].type().is_floatbv());
+  expr2tc best2, returns_float2 = constant_bool2tc(is_floatbv_type(
+                   python_expr::scalar_probe_type(exprs[0].type())));
   migrate_expr(build_typecast(exprs[0], result_type), best2);
   for (size_t i = 1; i < exprs.size(); ++i)
   {
@@ -3135,7 +3250,8 @@ void function_call_expr::refuse_int_lambda_min_max(
     returns_float2 = if2tc(
       get_bool_type(),
       cond,
-      constant_bool2tc(exprs[i].type().is_floatbv()),
+      constant_bool2tc(
+        is_floatbv_type(python_expr::scalar_probe_type(exprs[i].type()))),
       returns_float2);
   }
   converter_.refuse_int_lambda_result(
@@ -3204,7 +3320,7 @@ exprt function_call_expr::compute_element_truthiness(const exprt &element) const
   if (element.type() == none_type())
     return migrate_expr_back(gen_false_expr());
 
-  if (element.type().is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(element.type())))
     return element;
 
   if (
@@ -3350,7 +3466,9 @@ exprt function_call_expr::handle_math_comb() const
   exprt k_expr = converter_.get_expr(args[1]);
 
   // Type checking: both arguments must be integers
-  if (!n_expr.type().is_signedbv() && !n_expr.type().is_unsignedbv())
+  const type2tc n_type = migrate_type(n_expr.type());
+  const type2tc k_type = migrate_type(k_expr.type());
+  if (!is_signedbv_type(n_type) && !is_unsignedbv_type(n_type))
   {
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",
@@ -3358,7 +3476,7 @@ exprt function_call_expr::handle_math_comb() const
         "' object cannot be interpreted as an integer");
   }
 
-  if (!k_expr.type().is_signedbv() && !k_expr.type().is_unsignedbv())
+  if (!is_signedbv_type(k_type) && !is_unsignedbv_type(k_type))
   {
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",

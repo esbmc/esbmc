@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --loop-invariant-check
+^\s+FAILED\s+\[main\.assertion\.4\]\s+line\s+35\s+end$
+^VERIFICATION FAILED$

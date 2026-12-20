@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: subscripting an instance of class 'Loc' is not supported here$

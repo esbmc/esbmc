@@ -4,6 +4,7 @@
 #include <solvers/smt/tuple/smt_tuple_sym.h>
 #include <sstream>
 #include <util/expr/base_type.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/lang/c_types.h>
 
 smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
@@ -20,7 +21,7 @@ smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
 
   for (size_t i = 0; i < structdef->get_num_sub_exprs(); i++)
   {
-    smt_astt tmp = ctx->convert_ast(*structdef->get_sub_expr(i));
+    smt_astt tmp = ctx->ir_ieee_api->stored(*structdef->get_sub_expr(i));
     smt_astt elem = result->project(ctx, i);
     ctx->assert_ast(elem->eq(ctx, tmp));
   }
@@ -217,17 +218,5 @@ expr2tc smt_tuple_sym_flattener::tuple_get_array_elem(
 
 smt_sortt smt_tuple_sym_flattener::mk_struct_sort(const type2tc &type)
 {
-  if (is_array_type(type))
-  {
-    const array_type2t &arrtype = to_array_type(type);
-    assert(
-      !is_array_type(arrtype.subtype) &&
-      "Arrays dimensions should be flattened by the time they reach tuple "
-      "interface");
-    unsigned int dom_width = array_domain_width_or_word_size(arrtype);
-    return new smt_sort(
-      SMT_SORT_ARRAY, type, dom_width, ctx->convert_sort(arrtype.subtype));
-  }
-
-  return new smt_sort(SMT_SORT_STRUCT, type);
+  return flattened_struct_sort(*ctx, type);
 }

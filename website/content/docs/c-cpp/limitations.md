@@ -49,8 +49,14 @@ should not, or vice versa.
   check, so exception lowering declines the program with `ERROR: exception
   lowering: cannot lower ...`. Declining is sound: ESBMC never validates a
   buggy program as a result, it reports that it cannot analyse it.
-- Some exception-handling regression tests remain marked `KNOWNBUG`
-  ([#4402](https://github.com/esbmc/esbmc/issues/4402)).
+- A handler installed with `std::set_terminate` is not run when an exception
+  escapes a `noexcept` function: ESBMC reports `noexcept specification
+  violated` even if the handler exits cleanly
+  (`regression/esbmc-cpp/try_catch/lower-exceptions_noexcept_custom_terminate`,
+  `KNOWNBUG`).
+- The other exception-handling cases that still fail are pinned as `KNOWNBUG`
+  under `regression/esbmc-cpp/try_catch/` and in
+  `regression/esbmc-cpp/cpp/try-catch_08`.
 
 ## Inheritance and polymorphism
 
@@ -61,24 +67,30 @@ base — are now taken from ESBMC's own class layout rather than Clang's
 ([#3894](https://github.com/esbmc/esbmc/issues/3894)). A hierarchy containing a
 virtual base keeps a flattened layout that cannot express every shape; the
 remaining ones are pinned as `KNOWNBUG` under
-`regression/esbmc-cpp/inheritance/`. Some
-inheritance/polymorphism regressions remain marked `KNOWNBUG`
-([#4399](https://github.com/esbmc/esbmc/issues/4399)), as do some of the
-`gcc-template-tests` ([#4398](https://github.com/esbmc/esbmc/issues/4398)).
+`regression/esbmc-cpp/inheritance/`.
+
+Converting `&Base::f` itself to a pointer to member of a derived class adjusts
+`this` to the `Base` subobject. Two conversions still only retag the pointer,
+so the call runs on the start of the derived object when `Base` is not its
+first base: a member-function pointer converted from a variable
+(`int (B::*q)() = &B::get; int (C::*pm)() = q;`), and a pointer to a variadic
+member function. Both are pinned as `KNOWNBUG`
+(`regression/esbmc-cpp/cpp/github_9379_variable`, `github_9379_ellipsis`).
 
 ## Expressions
 
-An lvalue conditional over reference *variables* — `(c ? ra : rb).x = 2` —
-aborts the frontend, and a conditional over pointers to members is unsupported
-([#6717](https://github.com/esbmc/esbmc/issues/6717)). The reference-returning
-call shape works.
+A conditional over pointers to members, such as
+`int Foo::*pm = c ? &Foo::a : &Foo::x;`, is unsupported: dereferencing `pm`
+aborts with `pointer-to-member: constant propagation failed`. An lvalue
+conditional over reference-returning calls or reference variables works
+([#6717](https://github.com/esbmc/esbmc/issues/6717)).
 
 ## Standard library
 
-- Headers listed under
-  [Not modelled](/docs/c-cpp/supported-features#not-modelled) — `<ranges>`,
-  `<format>`, `<print>`, `<coroutine>`, `<generator>`, `<barrier>` and
-  `<stdfloat>` — have no operational model. `--mix-cpp-host-headers` lets an unmodelled include fall
+- The headers listed under
+  [Not modelled](/docs/c-cpp/supported-features#not-modelled) (`<ranges>`,
+  `<format>`, `<print>`, `<coroutine>`, `<generator>`, `<barrier>`,
+  `<stdfloat>`, `<stacktrace>` and `<spanstream>`) have no operational model. `--mix-cpp-host-headers` lets an unmodelled include fall
   through to your host header, but ESBMC then has to verify the real
   implementation, which is frequently intractable.
 - Three modelled headers decline to compute what they describe, so a property
@@ -130,14 +142,12 @@ Calendar and time-zone facilities are absent: the C++20 types
 interleaves at every step, so a sleep would not constrain the schedule it
 explores.
 
-`std::ratio` is complete — `<ratio>` carries [ratio.syn] in full, including
-`ratio_add`, `ratio_subtract`, the six comparison aliases with their C++17 `_v`
-variables, and the SI typedefs from `atto` to `exa`.
-
 ## Standard version
 
-The default is C++17. C++20 and C++23 features require an explicit `--std` — for
-example `--std c++20`. The operational models honour `--std` only where a
+Without `--std`, the standard is the default of the Clang ESBMC was built with
+(C++17 for recent Clang releases; see
+[At a glance](/docs/c-cpp/supported-features#at-a-glance)). C++20 and C++23
+features require an explicit `--std`, for example `--std c++20`. The operational models honour `--std` only where a
 version guard has been added by hand — see
 [Standard-version guards](/docs/c-cpp/supported-features#standard-version-guards) for the
 headers that have one; the models are not systematically versioned
@@ -151,7 +161,9 @@ but they shape what a C++ result means:
 - Loops are unwound to a finite bound. A plain `--unwind N` run proves the
   absence of bugs only up to `N` iterations; use `--incremental-bmc` or
   `--k-induction` to seek an unbounded proof.
-- ESBMC targets x86_64 by default; other target architectures are not yet
+- ESBMC targets the host's architecture and operating system by default; the
+  `--i386-linux`, `--i386-macos`, `--i386-win32` and `--ppc-macos` options
+  select another. Target architectures other than x86_64 are not yet
   generically supported ([#1585](https://github.com/esbmc/esbmc/issues/1585)).
   A target clang no longer maps — `--ppc-macos`, whose triple it rejects as
   unknown — is reported as `PARSING ERROR` carrying clang's own diagnostic,

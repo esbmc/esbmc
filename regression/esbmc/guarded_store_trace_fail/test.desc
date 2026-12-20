@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^  p = &a$
+^  \*p = 5 \(
+^VERIFICATION FAILED$

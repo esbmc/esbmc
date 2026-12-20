@@ -2,6 +2,7 @@
 #define _ESBMC_SOLVERS_Z3_Z3_CONV_H
 
 #include <solvers/smt/smt_solver.h>
+#include <unordered_set>
 #include <z3++.h>
 #include <fstream>
 
@@ -38,6 +39,7 @@ public:
   void pop_ctx() override;
   smt_resultt dec_solve() override;
   smt_resultt dec_solve_assuming(const ast_vec &assumptions) override;
+  bool is_unsat_assumption(smt_astt a) override;
   bool supports_assumptions() const override
   {
     return true;
@@ -45,6 +47,7 @@ public:
 
   tvt get_bool(smt_astt a) override;
   BigInt get_bv(smt_astt a, bool is_signed) override;
+  bool has_bv_value(smt_astt a) override;
   ieee_floatt get_fpbv(smt_astt a) override;
   bool
   get_rational(smt_astt a, BigInt &numerator, BigInt &denominator) override;
@@ -75,6 +78,10 @@ public:
   smt_astt mk_neg(smt_astt a) override;
   smt_astt mk_bvneg(smt_astt a) override;
   smt_astt mk_bvnot(smt_astt a) override;
+  smt_astt mk_int_bitop(
+    smt_astt a,
+    smt_astt b,
+    z3::expr (*op)(const z3::expr &, const z3::expr &));
   smt_astt mk_bvxor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvand(smt_astt a, smt_astt b) override;
@@ -222,6 +229,7 @@ public:
 
 private:
   void print_smt_formulae(std::ostream &dest);
+  void dump_debug_smt();
   bool
   parse_rational_bigint(Z3_string str, BigInt &numerator, BigInt &denominator);
 
@@ -230,6 +238,7 @@ public:
   //  Must be first member; that way it's the last to be destroyed.
   z3::context z3_ctx;
   z3::solver solver;
+  std::unordered_set<unsigned> unsat_core_ids;
 };
 
 #endif /* _ESBMC_SOLVERS_Z3_Z3_CONV_H_ */

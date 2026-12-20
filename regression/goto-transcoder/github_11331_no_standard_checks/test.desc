@@ -1,0 +1,4 @@
+CORE
+main.goto
+--binary --no-standard-checks
+^VERIFICATION SUCCESSFUL$

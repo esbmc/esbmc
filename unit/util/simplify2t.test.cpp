@@ -465,6 +465,47 @@ TEST_CASE(
   REQUIRE(is_nil_expr(result));
 }
 
+TEST_CASE(
+  "Overflow of constant operands folds to the exact range test",
+  "[arithmetic][overflow]")
+{
+  const auto flag = [](const expr2tc &operand) {
+    const expr2tc result = overflow2tc(operand)->do_simplify();
+    REQUIRE(is_constant_bool2t(result));
+    return to_constant_bool2t(result).value;
+  };
+  const auto u32 = [](uint64_t v) {
+    return constant_int2tc(get_uint_type(32), BigInt(v));
+  };
+  const auto i8 = [](int v) {
+    return constant_int2tc(get_int_type(8), BigInt(v));
+  };
+
+  // 65536 * 65536 needs 33 bits; 65535 * 65535 fits.
+  REQUIRE(flag(mul2tc(get_uint_type(32), u32(65536), u32(65536))));
+  REQUIRE(!flag(mul2tc(get_uint_type(32), u32(65535), u32(65535))));
+  // An unsigned subtraction overflows when it would go below zero.
+  REQUIRE(flag(sub2tc(get_uint_type(32), u32(5), u32(6))));
+  REQUIRE(!flag(sub2tc(get_uint_type(32), u32(6), u32(6))));
+  REQUIRE(flag(add2tc(get_uint_type(32), u32(0xffffffff), u32(1))));
+  // Signed bounds: -128 - 1 and 127 + 1 leave i8, -128 * -1 too.
+  REQUIRE(flag(sub2tc(get_int_type(8), i8(-128), i8(1))));
+  REQUIRE(!flag(sub2tc(get_int_type(8), i8(-128), i8(0))));
+  REQUIRE(flag(add2tc(get_int_type(8), i8(127), i8(1))));
+  REQUIRE(flag(mul2tc(get_int_type(8), i8(-128), i8(-1))));
+  REQUIRE(!flag(mul2tc(get_int_type(8), i8(-64), i8(2))));
+}
+
+TEST_CASE(
+  "Overflow with a non-constant operand is not folded",
+  "[arithmetic][overflow]")
+{
+  const expr2tc x = symbol2tc(get_uint_type(32), "x");
+  const expr2tc two = constant_int2tc(get_uint_type(32), BigInt(2));
+  REQUIRE(
+    is_nil_expr(overflow2tc(mul2tc(get_uint_type(32), x, two))->do_simplify()));
+}
+
 TEST_CASE("Division simplification: x / 1 = x", "[arithmetic][div]")
 {
   const expr2tc x = symbol2tc(get_int_type(32), "x");
@@ -2017,6 +2058,67 @@ TEST_CASE(
   const expr2tc expr = lessthan2tc(s, fixedbv_const(fbv, 5));
   const expr2tc result = expr->simplify();
   REQUIRE((is_nil_expr(result) || is_lessthan2t(result)));
+}
+
+TEST_CASE("Array lambda read: (lambda j. j + 1)[3] = 4", "[array_lambda]")
+{
+  const type2tc int32 = get_int_type(32);
+  const type2tc arr =
+    array_type2tc(int32, constant_int2tc(int32, BigInt(10)), false);
+  const expr2tc j = symbol2tc(int32, "j");
+  const expr2tc lambda = array_lambda2tc(
+    arr, j, add2tc(int32, j, constant_int2tc(int32, BigInt(1))));
+  const expr2tc result =
+    index2tc(int32, lambda, constant_int2tc(int32, BigInt(3)))->simplify();
+  REQUIRE(is_constant_int2t(result));
+  REQUIRE(to_constant_int2t(result).value == 4);
+}
+
+TEST_CASE(
+  "Array lambda read leaves an inner lambda binding the same name",
+  "[array_lambda]")
+{
+  const type2tc int32 = get_int_type(32);
+  const type2tc arr =
+    array_type2tc(int32, constant_int2tc(int32, BigInt(10)), false);
+  const type2tc bools =
+    array_type2tc(get_bool_type(), constant_int2tc(int32, BigInt(10)), false);
+  const expr2tc j = symbol2tc(int32, "j");
+  const expr2tc inner = array_lambda2tc(arr, j, j);
+  const expr2tc outer =
+    array_lambda2tc(bools, j, equality2tc(inner, symbol2tc(arr, "a")));
+  const expr2tc result =
+    index2tc(get_bool_type(), outer, constant_int2tc(int32, BigInt(3)))
+      ->simplify();
+  REQUIRE(is_equality2t(result));
+  REQUIRE(to_equality2t(result).side_1 == inner);
+}
+
+TEST_CASE("Store on an array lambda stays a lambda", "[array_lambda]")
+{
+  const type2tc int32 = get_int_type(32);
+  const type2tc int64 = get_int_type(64);
+  const type2tc arr =
+    array_type2tc(int32, constant_int2tc(int32, BigInt(10)), false);
+  const expr2tc j = symbol2tc(int32, "j");
+  const expr2tc lambda = array_lambda2tc(
+    arr, j, add2tc(int32, j, constant_int2tc(int32, BigInt(1))));
+  // The index has another width than the binder.
+  const expr2tc stored = with2tc(
+                           arr,
+                           lambda,
+                           constant_int2tc(int64, BigInt(3)),
+                           constant_int2tc(int32, BigInt(7)))
+                           ->simplify();
+  REQUIRE(is_array_lambda2t(stored));
+  auto read = [&](int x) {
+    const expr2tc r =
+      index2tc(int32, stored, constant_int2tc(int64, BigInt(x)))->simplify();
+    REQUIRE(is_constant_int2t(r));
+    return to_constant_int2t(r).value;
+  };
+  REQUIRE(read(3) == 7);
+  REQUIRE(read(4) == 5);
 }
 
 #if 0

@@ -1,0 +1,2 @@
+regression/esbmc-unix/partial_order_deadlock_rwlock
+regression/esbmc-unix/partial_order_deadlock_rwlock_fail

@@ -1,0 +1,4 @@
+CORE
+cbmc_aligned_alloc.goto
+--binary
+^VERIFICATION SUCCESSFUL$

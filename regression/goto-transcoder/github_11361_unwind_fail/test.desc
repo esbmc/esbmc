@@ -1,0 +1,5 @@
+CORE
+count.goto
+--binary --function _RNvNtCsbaWoAQzkqt5_1h6proofs5count --unwind 2 --ignore-property-class reachability_check
+^  FAILED +\[proofs::count\.assertion\.1\] +line +9 +unwinding assertion loop 1$
+^VERIFICATION FAILED$

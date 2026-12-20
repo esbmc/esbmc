@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --data-races-check
+^VERIFICATION FAILED$
+^  dereference failure: accessed expired variable pointer `v'$
+\A(?![\s\S]*__ESBMC_po_)[\s\S]*\Z

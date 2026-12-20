@@ -160,21 +160,13 @@ exprt function_call_expr::handle_chr(nlohmann::json &arg) const
   bool is_constant = false;
 
   // Check for unary minus: e.g., chr(-1)
-  if (arg.contains("_type") && arg["_type"] == "UnaryOp")
+  if (
+    arg.value("_type", "") == "UnaryOp" && arg["op"]["_type"] == "USub" &&
+    arg["operand"].contains("value") &&
+    arg["operand"]["value"].is_number_integer())
   {
-    const auto &op = arg["op"];
-    const auto &operand = arg["operand"];
-
-    if (
-      op["_type"] == "USub" && operand.contains("value") &&
-      operand["value"].is_number_integer())
-    {
-      int_value = -operand["value"].get<int>();
-      is_constant = true;
-    }
-    else
-      return converter_.get_exception_handler().gen_exception_raise(
-        "TypeError", "Unsupported UnaryOp in chr()");
+    int_value = -arg["operand"]["value"].get<int>();
+    is_constant = true;
   }
 
   // Handle integer input
@@ -387,7 +379,8 @@ exprt function_call_expr::handle_ord(nlohmann::json &arg) const
     expr2tc expr2;
     migrate_expr(expr, expr2);
     return migrate_expr_back(typecast2tc(
-      migrate_type(int_type()), typecast2tc(get_uint8_type(), expr2)));
+      migrate_type(long_long_int_type()),
+      typecast2tc(get_uint8_type(), expr2)));
   }
 
   // chr() folds a code point into a constant char array of its UTF-8 bytes;
@@ -488,12 +481,13 @@ exprt function_call_expr::handle_int_to_bytes() const
   exprt result = gen_zero(bytes_type);
   const typet &elem_type = bytes_type.subtype();
 
-  if (!value.type().is_unsignedbv())
+  const type2tc value_type2 = python_expr::scalar_probe_type(value.type());
+  if (!is_unsignedbv_type(value_type2))
   {
     // Convert the source value to an unsigned integer type before extracting
     // individual bytes with shifts and masks.
     const unsigned width =
-      (value.type().is_signedbv() || value.type().is_unsignedbv())
+      (is_signedbv_type(value_type2) || is_unsignedbv_type(value_type2))
         ? std::max(1u, bv_width(value.type()))
         : 64;
     value = typecast_exprt(value, unsignedbv_typet(width));
@@ -595,26 +589,16 @@ exprt function_call_expr::handle_base_conversion(
   bool is_negative = false;
 
   // Extract integer value from argument
-  if (arg.contains("_type") && arg["_type"] == "UnaryOp")
+  if (
+    arg.value("_type", "") == "UnaryOp" && arg["op"]["_type"] == "USub" &&
+    arg["operand"].contains("value") &&
+    arg["operand"]["value"].is_number_integer())
   {
-    const auto &op = arg["op"];
-    const auto &operand = arg["operand"];
+    int_value = arg["operand"]["value"].get<long long>();
 
-    if (
-      op["_type"] == "USub" && operand.contains("value") &&
-      operand["value"].is_number_integer())
-    {
-      int_value = operand["value"].get<long long>();
-
-      // Treat -0 as 0 (consistent with Python behavior)
-      if (int_value != 0)
-        is_negative = true;
-    }
-    else
-    {
-      return converter_.get_exception_handler().gen_exception_raise(
-        "TypeError", "Unsupported UnaryOp in " + func_name + "()");
-    }
+    // Treat -0 as 0 (consistent with Python behavior)
+    if (int_value != 0)
+      is_negative = true;
   }
   else if (arg.contains("value") && arg["value"].is_number_integer())
   {
@@ -634,7 +618,10 @@ exprt function_call_expr::handle_base_conversion(
     try
     {
       exprt operand_expr = converter_.get_expr(arg);
-      if (!type_utils::is_integer_type(operand_expr.type()))
+      const type2tc operand_probe =
+        python_expr::scalar_probe_type(operand_expr.type());
+      if (
+        !is_signedbv_type(operand_probe) && !is_unsignedbv_type(operand_probe))
         return converter_.get_exception_handler().gen_exception_raise(
           "TypeError", func_name + "() argument must be an integer");
 
@@ -1282,7 +1269,9 @@ function_call_expr::extract_string_from_symbol(const symbolt *sym) const
       result += *decoded;
     }
   }
-  else if (val.is_constant() && val.type().is_signedbv())
+  else if (
+    val.is_constant() &&
+    is_signedbv_type(python_expr::scalar_probe_type(val.type())))
   {
     auto decoded = decode_char(val);
     if (!decoded)
@@ -1290,10 +1279,9 @@ function_call_expr::extract_string_from_symbol(const symbolt *sym) const
     result += *decoded;
   }
   else
-  {
-    log_error("Unhandled symbol format in string extraction.");
+    // Not a constant string, e.g. a loop variable: callers fall back to the
+    // run-time value.
     return std::nullopt;
-  }
 
   return result;
 }

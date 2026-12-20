@@ -1,4 +1,5 @@
 CORE
 main.cpp
 --std c++11 --32 --ir --overflow-check
+REQUIRES arch32
 ^VERIFICATION SUCCESSFUL$

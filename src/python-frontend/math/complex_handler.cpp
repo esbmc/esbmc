@@ -3,6 +3,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/math/python_math.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/python_expr_builder.h>
 
 #include <irep2/irep2_utils.h>
 #include <map>
@@ -14,35 +15,6 @@
 #include <util/irep/std_expr.h>
 
 #include <limits>
-
-namespace
-{
-// V.3: build a complex `.real`/`.imag` member access in IREP2 (exact
-// round-trip of member_exprt; behaviour-preserving). The source is
-// complex-typed -- either the `complex` struct or the transient `tag-complex`
-// symbol type, both permitted member2t sources -- so the member2t precondition
-// holds; the one pointer-source path (handle_attribute_access) dereferences
-// before reaching here.
-exprt complex_member(const exprt &base, const irep_idt &name, const typet &t)
-{
-  expr2tc base2;
-  migrate_expr(base, base2);
-  if (is_complex64_type(base.type()))
-    return migrate_expr_back(complex_part(base2, name));
-  return migrate_expr_back(member2tc(migrate_type(t), base2, name));
-}
-
-// V.3: IREP2 typecast (exact round-trip of typecast_exprt). The source is a
-// concrete numeric value (floatbv/signedbv/unsignedbv/bool) and the target is
-// the plain double type, which carries no #cpp_type, so no type-restore is
-// needed -- mirrors python_math's math_typecast.
-exprt complex_typecast(const exprt &from, const typet &t)
-{
-  expr2tc from2;
-  migrate_expr(from, from2);
-  return migrate_expr_back(typecast2tc(migrate_type(t), from2));
-}
-} // namespace
 
 // -----------------------------------------------------------------------
 // Construction
@@ -90,7 +62,7 @@ exprt complex_handler::complex_mul(const exprt &x, const exprt &y) const
   // result needs no typecast -- so this back-migrates to the same struct the
   // legacy make_complex(ieee_*) path produced (goto byte-identical,
   // verified via --goto-functions-only diff on the complex-power tests).
-  // Mirrors complex_member / complex_typecast.
+  // Mirrors complex_member / build_plain_typecast.
   const type2tc dt2 = migrate_type(cached_double_type());
   const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
   expr2tc x2, y2;
@@ -257,12 +229,18 @@ exprt complex_handler::complex_exp(
 // Numeric normalisation helpers
 // -----------------------------------------------------------------------
 
+static bool is_real_numeric_type(const type2tc &t)
+{
+  return is_floatbv_type(t) || is_signedbv_type(t) || is_unsignedbv_type(t) ||
+         is_bool_type(t);
+}
+
 exprt complex_handler::promote_int_arith_to_double(
   const exprt &input_expr,
   std::size_t depth) const
 {
   if (depth > 64)
-    return complex_typecast(input_expr, cached_double_type());
+    return python_expr::build_plain_typecast(input_expr, cached_double_type());
 
   if (input_expr.statement() == "cpp-throw")
     return input_expr;
@@ -306,12 +284,10 @@ exprt complex_handler::promote_int_arith_to_double(
     return input_expr;
 
   const typet &expr_type = input_expr.type();
-  const bool numeric_like = expr_type.is_floatbv() || expr_type.is_signedbv() ||
-                            expr_type.is_unsignedbv() || expr_type.is_bool();
-  if (!numeric_like)
+  if (!is_real_numeric_type(python_expr::scalar_probe_type(expr_type)))
     return input_expr;
 
-  return complex_typecast(input_expr, dt);
+  return python_expr::build_plain_typecast(input_expr, dt);
 }
 
 exprt complex_handler::normalize_numeric_expr(const exprt &value) const
@@ -321,9 +297,10 @@ exprt complex_handler::normalize_numeric_expr(const exprt &value) const
   if (is_complex_type(value.type()))
     return value;
 
+  const type2tc value_type = python_expr::scalar_probe_type(value.type());
   if (
-    value.type().is_signedbv() || value.type().is_unsignedbv() ||
-    value.type().is_bool())
+    is_signedbv_type(value_type) || is_unsignedbv_type(value_type) ||
+    is_bool_type(value_type))
     return promote_int_arith_to_double(value, 0);
 
   return value;
@@ -414,11 +391,12 @@ exprt complex_handler::handle_binary_op(
     const typet &t = e.type();
     if (is_complex_type(t))
       return "complex";
-    if (t.is_bool())
+    const type2tc t2 = python_expr::scalar_probe_type(t);
+    if (is_bool_type(t2))
       return "bool";
-    if (t.is_floatbv())
+    if (is_floatbv_type(t2))
       return "float";
-    if (t.is_signedbv() || t.is_unsignedbv())
+    if (is_signedbv_type(t2) || is_unsignedbv_type(t2))
       return "int";
     if (t.is_array() && t.subtype() == char_type())
       return "str";
@@ -433,8 +411,7 @@ exprt complex_handler::handle_binary_op(
   };
 
   auto is_real_numeric = [](const typet &t) -> bool {
-    return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() ||
-           t.is_bool();
+    return is_real_numeric_type(python_expr::scalar_probe_type(t));
   };
 
   auto is_compatible_numeric = [&](const exprt &e) -> bool {

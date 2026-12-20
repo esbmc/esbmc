@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^VERIFICATION FAILED$
+assertion \*q == 2

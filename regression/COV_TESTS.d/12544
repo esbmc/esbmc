@@ -1,0 +1,4 @@
+regression/esbmc/multi_stop_at_violation_fail
+regression/esbmc/multi_stop_at_violation_first_k
+regression/esbmc/multi_stop_at_violation_pass
+regression/goto-transcoder/cbmc_kani_default_per_claim

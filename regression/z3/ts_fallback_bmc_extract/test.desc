@@ -1,0 +1,5 @@
+CORE
+main.c
+--z3 --no-pointer-check --no-bounds-check --ts-pdr --ts-fallback bmc --max-k-step 5
+^Not a transition system; falling back to BMC$
+^VERIFICATION UNKNOWN$

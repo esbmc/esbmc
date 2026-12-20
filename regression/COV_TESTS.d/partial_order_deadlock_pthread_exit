@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_deadlock_pthread_exit
+regression/esbmc-unix/partial_order_deadlock_pthread_exit_fail
+regression/esbmc-unix/partial_order_deadlock_pthread_exit_thread
+regression/esbmc-unix/partial_order_deadlock_pthread_exit_thread_fail

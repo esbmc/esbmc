@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_thread_arg_heap
+regression/esbmc-unix/partial_order_thread_arg_heap_fail
+regression/esbmc-unix/partial_order_thread_arg_heap_read
+regression/esbmc-unix/partial_order_thread_arg_heap_read_fail
+regression/esbmc-unix/partial_order_thread_arg_heap_struct
+regression/esbmc-unix/partial_order_thread_arg_heap_struct_fail

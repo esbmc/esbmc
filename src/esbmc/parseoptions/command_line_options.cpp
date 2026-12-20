@@ -26,14 +26,18 @@ extern "C"
 #include <solvers/smt/smt_result.h>
 #include <solvers/smtlib/smtlib_conv.h>
 #include <solvers/solve.h>
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <clang-c-frontend/clang_c_language.h>
 #include <util/config/config.h>
 #include <util/base/filesystem.h>
 #include <util/base/signal_catcher.h>
+#include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <limits>
 #include <util/expr/expr_util.h>
 #include <iostream>
@@ -192,6 +196,21 @@ void timeout_handler(int)
   file_operations::remove_registered_tmps_from_signal();
   // Use _exit to avoid atexit handlers that may deadlock the allocator
   _exit(1);
+}
+#endif
+
+#ifdef _WIN32
+// No SIGALRM on Windows: a detached thread ends the run as timeout_handler
+// does, without the POSIX-only cleanup of solver groups and temporaries
+// (#11788).
+static void timeout_thread(uint64_t seconds)
+{
+  std::this_thread::sleep_for(std::chrono::seconds(seconds));
+  std::fputs("ERROR: Timed out\n", stderr);
+  if (goto_functionst::property_verdicts.has_violation())
+    std::fputs("VERIFICATION FAILED\n", stderr);
+  std::fflush(stderr);
+  std::_Exit(1);
 }
 #endif
 
@@ -446,12 +465,94 @@ set_loop_invariant_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("base-case", true);
   }
 
+  if (cmdline.isset("loop-declared-assigns"))
+  {
+    if (cmdline.isset("loop-frame-rule"))
+    {
+      log_error("--loop-declared-assigns does not support --loop-frame-rule");
+      exit(1);
+    }
+    options.set_option("loop-write-check", true);
+  }
+
   if (cmdline.isset("no-vacuity-check"))
     options.set_option("check-vacuity", false);
   else if (
     cmdline.isset("check-vacuity") || cmdline.isset("loop-invariant-check") ||
     cmdline.isset("synthesise-loop-invariants"))
     options.set_option("check-vacuity", true);
+}
+
+// A reported class is solved claim by claim and kept out of the verdict. The
+// coverage modes and --ltl keep tables of their own, which these claims would
+// bypass; run_chosen_strategy refuses the strategies once they are resolved.
+static void
+set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
+{
+  if (!cmdline.isset("report-property-class"))
+    return;
+
+  const std::list<std::string> ignored =
+    cmdline.isset("ignore-property-class")
+      ? cmdline.get_values("ignore-property-class")
+      : std::list<std::string>();
+  for (const std::string &cls : cmdline.get_values("report-property-class"))
+  {
+    if (cls != "reachability_check" && cls != "cover" && cls != "panic")
+    {
+      log_error(
+        "--report-property-class takes reachability_check, cover or panic, "
+        "not '{}'",
+        cls);
+      exit(1);
+    }
+    if (std::find(ignored.begin(), ignored.end(), cls) != ignored.end())
+    {
+      log_error("{} is both ignored and reported", cls);
+      exit(1);
+    }
+  }
+
+  static const char *const incompatible[] = {
+    "k-induction-parallel",
+    "forward-condition",
+    "inductive-step",
+    "ltl",
+    "assertion-coverage",
+    "assertion-coverage-claims",
+    "condition-coverage",
+    "condition-coverage-claims",
+    "condition-coverage-rm",
+    "condition-coverage-claims-rm",
+    "branch-coverage",
+    "branch-coverage-claims",
+    "branch-function-coverage",
+    "branch-function-coverage-claims",
+    "k-path-coverage",
+    "k-path-coverage-claims",
+    "dead-code-check",
+    // A reported check would be called reachable on a havoc's say alone.
+    "loop-invariant-check",
+    "synthesise-loop-invariants",
+    "llm-invariants"};
+  const char *const flag = cmdline.isset("should-panic")
+                             ? "--should-panic"
+                             : "--report-property-class";
+  for (const char *option : incompatible)
+    if (cmdline.isset(option))
+    {
+      log_error("{} does not support --{}", flag, option);
+      exit(1);
+    }
+  // Selecting claims would drop the other assertions should_panic must check.
+  if (cmdline.isset("should-panic") && cmdline.isset("claim"))
+  {
+    log_error("--should-panic does not support --claim");
+    exit(1);
+  }
+
+  options.set_option("base-case", true);
+  options.set_option("multi-property", true);
 }
 
 // This method creates a set of options based on the CMD arguments passed to
@@ -468,6 +569,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // Copy all flags that are set to non-default values in CMD into options
   options.cmdline(cmdline);
+
+  options.set_option(
+    "field-sensitive-ssa-default", !cmdline.isset("field-sensitive-ssa"));
+  options.set_option(
+    "field-sensitive-ssa", !cmdline.isset("no-field-sensitive-ssa"));
   set_verbosity_msg();
 
   // Resolve --color option: validate and convert to boolean
@@ -562,6 +668,15 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "Enabling --smt-during-symex to use features that involve encoding SMT "
       "during symex");
     options.set_option("smt-during-symex", true);
+  }
+  else if (cmdline.isset("smt-during-symex"))
+  {
+    // Nothing asks the solver during symex, so the persistent solver would
+    // only encode what the slicer then drops (#12417).
+    log_status(
+      "--smt-during-symex has no effect without --smt-thread-guard, "
+      "--smt-symex-guard, --smt-symex-assert or --smt-symex-assume");
+    options.set_option("smt-during-symex", false);
   }
 
   // A base-case start of k = 0 sets --unwind 0, which ESBMC treats as
@@ -735,12 +850,10 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   if (cmdline.isset("timeout"))
   {
+    const uint64_t timeout = read_time_spec(cmdline.getval("timeout"));
 #ifdef _WIN32
-    log_error("Timeout unimplemented on Windows, sorry");
-    abort();
+    std::thread(timeout_thread, timeout).detach();
 #else
-    const char *time = cmdline.getval("timeout");
-    uint64_t timeout = read_time_spec(time);
     signal(SIGALRM, timeout_handler);
     alarm(timeout);
 #endif
@@ -798,6 +911,8 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 #endif
 
   install_verbose_crash_handler(cmdline);
+
+  set_report_property_class_options(cmdline, options);
 
   // parallel solving activates "--multi-property"
   if (cmdline.isset("parallel-solving"))

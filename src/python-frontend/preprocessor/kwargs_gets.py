@@ -1,0 +1,58 @@
+"""Reads of a **kwargs parameter as `kwargs.get("key", constant)`."""
+
+import ast
+import keyword
+
+
+def kwargs_get(node, kwarg):
+    """The key and default of `node` when it is `kwarg.get("key", constant)`, else None."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == kwarg and not node.keywords and 1 <= len(node.args) <= 2):
+        return None
+    key = node.args[0]
+    default = node.args[1] if len(node.args) == 2 else ast.Constant(value=None)
+    if not (isinstance(key, ast.Constant) and isinstance(key.value, str)
+            and key.value.isidentifier() and not keyword.iskeyword(key.value)
+            and isinstance(default, ast.Constant)):
+        return None
+    return key.value, default
+
+
+def kwargs_get_defaults(nodes, kwarg):
+    """The default of each key read as `kwarg.get(...)` among `nodes`, or
+    None when `kwarg` is read any other way or a key has two defaults."""
+    defaults = {}
+    reads = 0
+    for node in nodes:
+        reads += isinstance(node, ast.Name) and node.id == kwarg
+        got = kwargs_get(node, kwarg)
+        if got is None:
+            continue
+        reads -= 1
+        key, default = got
+        if key in defaults and defaults[key].value != default.value:
+            return None
+        defaults[key] = default
+    return defaults if reads == 0 else None
+
+
+def read_kwargs_gets_as_parameters(init, defaults):
+    """Replace `init`'s **kwargs by a parameter per key of `defaults`, with
+    that default, and each `kwargs.get("key", ...)` by a read of it."""
+    args = init.args
+    kwarg = args.kwarg.arg
+
+    class _ReadParameter(ast.NodeTransformer):
+
+        def visit_Call(self, node):  # pylint: disable=invalid-name,missing-function-docstring
+            got = kwargs_get(node, kwarg)
+            if got is not None:
+                return ast.copy_location(ast.Name(id=got[0], ctx=ast.Load()), node)
+            return self.generic_visit(node)
+
+    init.body = [_ReadParameter().visit(stmt) for stmt in init.body]
+    args.args += [ast.arg(arg=key) for key in defaults]
+    args.defaults += list(defaults.values())
+    args.kwarg = None
+    ast.fix_missing_locations(init)

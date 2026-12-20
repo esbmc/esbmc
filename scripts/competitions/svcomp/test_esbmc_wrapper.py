@@ -262,6 +262,18 @@ main.c, function main
 VERIFICATION FAILED
 """
 
+# A violation inside a libc model names the caller's call site (#11264).
+MODEL_DEREF_WITH_CALL_SITE = """
+Violated property:
+  file /esbmc-vfs/libc/library/string.c line 397 column 5 function __memset_impl
+  called from file main.c line 7 column 3 function clear_state
+  dereference failure: array bounds violated: heap object
+  CWE: CWE-122, CWE-125, CWE-129, CWE-131, CWE-193, CWE-787
+
+
+VERIFICATION FAILED
+"""
+
 ESBMC_OUT_OF_MEMORY = """
 Starting Bounded Model Checking
 ERROR: Out of memory
@@ -693,6 +705,14 @@ class FailedSitesTest(unittest.TestCase):
         failed = MULTI_FUNCTION_ROWS.replace("  PASSED       [memcpy.", "  FAILED       [memcpy.")
         self.assertIn(("string.c", "343"), wrapper.failed_sites(failed))
 
+    def test_a_model_violation_keeps_its_site_and_verdict(self):
+        self.assertEqual(wrapper.violation_site(MODEL_DEREF_WITH_CALL_SITE),
+                         ("string.c", "397"))
+        self.assertEqual(
+            wrapper.get_result_string(
+                wrapper.parse_result(MODEL_DEREF_WITH_CALL_SITE, wrapper.Property.memory)),
+            "FALSE_DEREF")
+
     def test_passed_rows_are_not_sites(self):
         sites = wrapper.failed_sites(MULTI_FUNCTION_ROWS) | wrapper.failed_sites(MULTI_MODULE_ROWS)
         for passed in ("0", "24", "30", "58", "343"):
@@ -1062,6 +1082,28 @@ class CPythonReplayTest(unittest.TestCase):
             verdict, calls = self.verify(wrapper.Property.py_datalookup, PY_INDEXERROR, "[][0]\n", None)
         self.assertEqual(verdict, "Unknown")
         self.assertEqual(len(self.ir_calls(calls)), 0)
+
+    # A proof under 64-bit ints is re-checked with --ir (#11078).
+    WIDE = HEADER + "x = _sv_verifier.nondet_int()\nassert x <= 9223372036854775807\n"
+
+    def test_a_proof_that_a_replayed_ir_violation_refutes_is_false(self):
+        verdict, calls = self.verify(
+            wrapper.Property.py_assertion, self.PASSED, self.WIDE,
+            "witness = [\n    {'arg0': 9223372036854775808},\n]\n",
+            ir=PY_ASSERTION, values_run=PY_ASSERTION)
+        self.assertEqual(verdict, "FALSE")
+        self.assertEqual(len(self.ir_calls(calls)), 1)
+
+    def test_a_proof_stays_true_when_the_replay_does_not_fail(self):
+        verdict, _ = self.verify(
+            wrapper.Property.py_assertion, self.PASSED, self.WIDE,
+            "witness = [\n    {'arg0': 0},\n]\n", ir=PY_ASSERTION, values_run=PY_ASSERTION)
+        self.assertEqual(verdict, "TRUE")
+
+    def test_a_proof_the_ir_rerun_also_proves_stays_true(self):
+        verdict, calls = self.verify(wrapper.Property.py_assertion, self.PASSED, self.WIDE, None)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
 
     def test_the_wrapper_is_one_file_holding_the_replay_sources(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1438,6 +1480,19 @@ class TestCompRunTest(unittest.TestCase):
         self.assertFalse(wrapper.is_testcomp_run(None, UNREACH_CALL))
         self.assertFalse(wrapper.is_testcomp_run(None, "CHECK( init(main()), LTL(G valid-free) )\n"))
 
+    def test_error_call_cuts_invalid_paths(self):
+        """A test reproduces only paths that pass no invalid dereference and
+        no read of an uninitialised local (#10318, #10317)."""
+        for concurrency in (False, True):
+            with mock.patch.object(wrapper, "check_if_benchmark_contains_pthread",
+                                   return_value=concurrency):
+                args = shlex.split(
+                    wrapper.testcomp_command_line("kinduction", wrapper.TestGoal.error_call, 64,
+                                                  "main.c", None))
+            self.assertIn("--conv-assert-to-assume", args)
+            self.assertIn("--uninitialised-vars-check", args)
+            self.assertNotIn("--no-pointer-check", args)
+
     def test_goals(self):
         for content in (COVERAGE_BRANCHES, COVERAGE_CONDITIONS, COVERAGE_STATEMENTS):
             self.assertEqual(wrapper.test_goal(content), wrapper.TestGoal.coverage)
@@ -1533,6 +1588,23 @@ class ThreadedTaskCommandLineTest(unittest.TestCase):
         self.assertNotIn("--context-bound", cmd)
 
 
+class PointerArithCheckTest(unittest.TestCase):
+    """Forming an out-of-range &a[i] dereferences nothing, so memsafety runs
+    without the claim that reports it (#10787)."""
+
+    def command(self, prop):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { return 0; }\n")
+            f.flush()
+            return wrapper.get_command_line("kinduction", prop, 64, f.name, "", False)
+
+    def test_memsafety_disables_it(self):
+        self.assertIn("--no-pointer-arith-check", self.command(wrapper.Property.memory))
+
+    def test_memsafety_keeps_bounds_checks(self):
+        self.assertNotIn("--no-bounds-check", self.command(wrapper.Property.memory))
+
+
 class OverflowFallbackTest(unittest.TestCase):
     """A no-overflow task runs k-induction first, then incremental BMC."""
 
@@ -1592,6 +1664,82 @@ VERIFICATION FAILED
         self.assertNotIn("--k-induction", calls[1])
         self.assertNotIn("--memlimit", calls[1])
         self.assertNotIn("--interval-analysis", calls[1])
+
+
+class StaticRaceCheckTest(unittest.TestCase):
+    """A no-data-race task asks --static-race-check first; only its exact
+    race-free line is a TRUE, and anything else goes on to BMC."""
+
+    RACE_FREE = "Static race check: no data race\n"
+    FAILED = """
+Violated property:
+  file task.c line 3 column 20 function t
+  W/W data race on c:@x
+
+VERIFICATION FAILED
+"""
+
+    DATA_RACE = "CHECK( init(main()), LTL(G ! data-race) )\n"
+
+    def run_wrapper(self, static_output, bmc_output, prop_text=DATA_RACE):
+        """Run the wrapper on a stand-in esbmc that answers the static check
+        with static_output and any other run with bmc_output."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("static.out", static_output), ("bmc.out", bmc_output),
+                               ("task.prp", prop_text), ("task.c", "int main() { return 0; }\n")):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            esbmc = os.path.join(d, "esbmc")
+            with open(esbmc, "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\necho "$@" >> calls.log\n'
+                        'case "$*" in *--static-race-check*) cat static.out ;;'
+                        ' *) cat bmc.out ;; esac\n')
+            os.chmod(esbmc, 0o755)
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
+            out = subprocess.run(
+                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", "task.c"],
+                capture_output=True, text=True, check=True, cwd=d).stdout
+            with open(os.path.join(d, "calls.log"), encoding="utf-8") as f:
+                calls = f.read().splitlines()
+        return out.strip().splitlines()[-1], calls
+
+    def test_a_race_free_answer_is_true_without_bmc(self):
+        verdict, calls = self.run_wrapper(self.RACE_FREE, self.FAILED)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(calls, ["--sv-comp task.c --32 --static-race-check"])
+
+    def test_an_unknown_answer_goes_on_to_bmc(self):
+        verdict, calls = self.run_wrapper(
+            "Static race check: unknown, possible race on c:@x at file task.c line 3\n",
+            self.FAILED)
+        self.assertEqual(verdict, "FALSE_DATARACE")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--data-races-check-only", calls[1])
+
+    def test_the_race_free_phrase_inside_a_reason_is_not_true(self):
+        verdict, _ = self.run_wrapper(
+            "Static race check: unknown, possible race on c:@x at file no data race.c\n"
+            "Static race check: no data race.c\n", self.FAILED)
+        self.assertEqual(verdict, "FALSE_DATARACE")
+
+    def test_a_crash_without_an_answer_goes_on_to_bmc(self):
+        verdict, calls = self.run_wrapper("ESBMC caught SIGSEGV\n", "VERIFICATION SUCCESSFUL\n")
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+
+    def test_other_properties_do_not_run_the_check(self):
+        _, calls = self.run_wrapper(self.RACE_FREE, "VERIFICATION SUCCESSFUL\n",
+                                    "CHECK( init(main()), LTL(G ! call(reach_error())) )\n")
+        self.assertFalse(any("--static-race-check" in call for call in calls))
+
+    def test_witness_validation_does_not_run_the_check(self):
+        successful = b"VERIFICATION SUCCESSFUL\n"
+        with mock.patch.object(wrapper, "run", return_value=successful) as esbmc, \
+                tempfile.NamedTemporaryFile("w", suffix=".yml") as witness:
+            wrapper.verify("kinduction", wrapper.Property.datarace, 64, "task.c", "", False,
+                           witness.name, "violation")
+        self.assertFalse(
+            any("--static-race-check" in c.args[0] for c in esbmc.call_args_list))
 
 
 if __name__ == "__main__":

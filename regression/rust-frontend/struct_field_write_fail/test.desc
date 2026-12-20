@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: c.hits == 0 \|\| c.misses != 0
+^VERIFICATION FAILED$

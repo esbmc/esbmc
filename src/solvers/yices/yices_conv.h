@@ -2,6 +2,7 @@
 #define _ESBMC_SOLVERS_YICES_YICES_CONV_H_
 
 #include <solvers/smt/smt_solver.h>
+#include <unordered_set>
 #include <yices.h>
 
 class yices_smt_ast : public solver_smt_ast<term_t>
@@ -48,6 +49,7 @@ public:
 
   smt_resultt dec_solve() override;
   smt_resultt dec_solve_assuming(const ast_vec &assumptions) override;
+  bool is_unsat_assumption(smt_astt a) override;
   bool supports_assumptions() const override
   {
     return true;
@@ -100,6 +102,8 @@ public:
   smt_astt mk_store(smt_astt a, smt_astt b, smt_astt c) override;
   smt_astt mk_select(smt_astt a, smt_astt b) override;
   smt_astt mk_isint(smt_astt a) override;
+  smt_astt mk_real2int(smt_astt a) override;
+  smt_astt mk_int2real(smt_astt a) override;
 
   smt_sortt mk_bool_sort() override;
   smt_sortt mk_real_sort() override;
@@ -163,6 +167,7 @@ public:
   void print_model() override;
 
   context_t *yices_ctx;
+  std::unordered_set<term_t> unsat_core_terms;
 };
 
 #endif /* _ESBMC_SOLVERS_YICES_YICES_CONV_H_ */

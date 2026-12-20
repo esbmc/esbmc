@@ -5,6 +5,7 @@
 #include <langapi/language_util.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
+#include <util/expr/shared_subexpr.h>
 #include <util/irep/migrate.h>
 
 void bmct::show_vcc(std::ostream &out, const symex_target_equationt &eq)
@@ -12,6 +13,13 @@ void bmct::show_vcc(std::ostream &out, const symex_target_equationt &eq)
   out << "\nVERIFICATION CONDITIONS:\n\n";
 
   languagest languages(ns, configured_language());
+  auto print_shared = [&](const expr2tc &cond) {
+    return print_with_shared_subexprs(cond, [&](const expr2tc &e) {
+      std::string text;
+      languages.from_expr(migrate_expr_back(e), text);
+      return text;
+    });
+  };
 
   for (symex_target_equationt::SSA_stepst::const_iterator it =
          eq.SSA_steps.begin();
@@ -34,8 +42,7 @@ void bmct::show_vcc(std::ostream &out, const symex_target_equationt &eq)
       if (p_it->is_assume() || p_it->is_assignment())
         if (!p_it->ignore)
         {
-          std::string string_value;
-          languages.from_expr(migrate_expr_back(p_it->cond), string_value);
+          const std::string string_value = print_shared(p_it->cond);
           out << "{-" << count << "} " << string_value << "\n";
           count++;
         }
@@ -43,8 +50,7 @@ void bmct::show_vcc(std::ostream &out, const symex_target_equationt &eq)
     out << "|--------------------------"
         << "\n";
 
-    std::string string_value;
-    languages.from_expr(migrate_expr_back(it->cond), string_value);
+    const std::string string_value = print_shared(it->cond);
     out << "{" << 1 << "} " << string_value << "\n";
 
     out << "\n";

@@ -16,7 +16,14 @@ function(download_cpm)
   file(DOWNLOAD
        https://github.com/cpm-cmake/CPM.cmake/releases/download/v${CPM_DOWNLOAD_VERSION}/CPM.cmake
        ${CPM_DOWNLOAD_LOCATION}
+       STATUS _cpm_status
   )
+  list(GET _cpm_status 0 _cpm_code)
+  if(NOT _cpm_code EQUAL 0)
+    list(GET _cpm_status 1 _cpm_msg)
+    file(REMOVE ${CPM_DOWNLOAD_LOCATION})
+    message(FATAL_ERROR "Failed to download CPM.cmake: ${_cpm_msg}")
+  endif()
 endfunction()
 
 if(NOT (EXISTS ${CPM_DOWNLOAD_LOCATION}))

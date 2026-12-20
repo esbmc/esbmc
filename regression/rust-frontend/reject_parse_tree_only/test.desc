@@ -1,0 +1,5 @@
+CORE
+main.rs
+--parse-tree-only
+Rust does not support option parse-tree-only
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -17,13 +17,15 @@ esbmc file.c --interval-analysis
 
 The analysis computes, for every variable, an interval `[lo, hi]` that
 over-approximates the set of values the variable can hold at a given location.
-Because it is an over-approximation, the inferred bounds are always sound: the
-real value is guaranteed to lie within the interval, though the interval may be
-wider than necessary.
+For a single-threaded program the inferred bounds are sound: the real value lies
+within the interval, though the interval may be wider than necessary. The
+analysis does not model other threads, so in a multi-threaded program it can
+miss values they write (see [Limitations](#limitations)).
 
 ESBMC then adds the discovered facts to the program as `__ESBMC_assume`
-constraints. These assumptions cannot remove real behaviours (they only restate
-what the abstract domain already proved), but they give the SMT backend tighter
+constraints. Within the limits listed under [Limitations](#limitations), these
+assumptions cannot remove real behaviours (they only restate what the abstract
+domain already proved), but they give the SMT backend tighter
 bounds up front — often pruning infeasible paths and resolving some properties
 without a full bit-precise search. Interval analysis composes with the
 [verification algorithms](/docs/theory/verification-algorithms): the assumptions
@@ -36,18 +38,47 @@ k-induction's inductive step converge.
 The base analysis covers linear behaviour; several flags extend or instrument
 it:
 
-- `--interval-analysis-arithmetic` — track ranges through arithmetic operations
-- `--interval-analysis-bitwise` — reason about bitwise operations
-- `--interval-analysis-modular` — model wrap-around (modular) integer arithmetic
-- `--interval-analysis-wrapped` — use wrapped (modular) interval domains
-- `--interval-analysis-simplify` — simplify the program using inferred intervals
-- `--interval-analysis-extrapolate` / `--interval-analysis-narrowing` — widening
+- `--interval-analysis-arithmetic`: track ranges through arithmetic operations
+- `--interval-analysis-bitwise`: reason about bitwise operations
+- `--interval-analysis-modular`: modular arithmetic for integer variables
+- `--interval-analysis-wrapped`: use wrapped (modular) interval domains
+- `--interval-analysis-simplify`: simplify assertions using the inferred
+  intervals
+- `--interval-analysis-extrapolate` / `--interval-analysis-narrowing`: widening
   and narrowing to make fixpoint computation over loops terminate and then
-  recover precision
+  recover precision; `--interval-analysis-extrapolate-limit N` (default 3) sets
+  how many times a loop head may change before it is widened
+- `--interval-analysis-assume-asserts`: after an assertion that symbolic
+  execution checks, narrow the state to the assertion's condition
+- `--interval-analysis-eval-assumptions`, `--interval-analysis-no-contract` and
+  `--interval-analysis-ibex-contractor`: control how assumptions, guards and
+  contractors refine the abstract states
 
 Use `--interval-analysis-dump` (or `--interval-analysis-csv-dump`) to print the
 intervals the analysis inferred, which is useful for understanding why a path
 was or was not pruned.
+
+`--no-interval-symex-guard` and `--interval-symex-assert` control a separate,
+interval-based pruning inside symbolic execution; see
+[Interval-based pruning during symbolic
+execution](/docs/usage#interval-based-pruning-during-symbolic-execution).
+
+## Limitations {#limitations}
+
+The soundness argument above holds only for what the analysis models:
+
+- **One thread.** The analysis does not account for writes by other threads. On
+  a program that starts a thread, an interval it infers for a shared variable
+  can exclude values another thread writes, and the injected assumption then
+  removes real executions. A program whose thread sets a global `x` to 5 while
+  `main` checks `assert(x != 5)` in a loop gives `VERIFICATION FAILED` without
+  `--interval-analysis` and `VERIFICATION SUCCESSFUL` with it. `--sv-comp`
+  drops `--interval-analysis` for programs that can start a thread
+  (`src/esbmc/parseoptions/goto_program.cpp`); outside `--sv-comp`, do not
+  combine it with concurrent programs.
+- **`--interval-analysis-extrapolate-under-approximate`** assumes that integers
+  do not overflow when widening. That is an assumption, not a derived fact, so
+  the guarantee above does not cover it.
 
 ## Related: the goto contractor
 

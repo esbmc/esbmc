@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^  FAILED +\[t\.assertion\.[0-9]+\] .*assertion \*q == 1$
+^VERIFICATION FAILED$

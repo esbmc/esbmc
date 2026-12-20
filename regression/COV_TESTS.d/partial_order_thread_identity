@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_thread_self
+regression/esbmc-unix/partial_order_thread_self_fail
+regression/esbmc-unix/partial_order_mutexattr
+regression/esbmc-unix/partial_order_mutexattr_fail
+regression/esbmc-unix/partial_order_reject_mutexattr_recursive

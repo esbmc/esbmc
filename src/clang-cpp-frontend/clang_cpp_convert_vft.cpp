@@ -630,7 +630,7 @@ void clang_cpp_convertert::add_thunk_method_body_return(
     result_symb.mode = mode;
     result_symb.location = thunk_func_symb.location;
     result_symb.lvalue = true;
-    result_symb.set_type(expr_call.type());
+    result_symb.set_type(migrate_type(expr_call.type()));
     const exprt result =
       symbol_expr(*context.move_symbol_to_context(result_symb));
 

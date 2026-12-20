@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary
+^  PASSED .* count leading zeros is undefined for value zero$
+^VERIFICATION SUCCESSFUL$

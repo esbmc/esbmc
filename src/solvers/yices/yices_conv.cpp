@@ -2,6 +2,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <sstream>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/arith/mp_arith.h>
 #include <yices_conv.h>
 #include <assert.h>
@@ -115,13 +116,26 @@ smt_resultt yices_convt::dec_solve_assuming(const ast_vec &assumptions)
   for (smt_astt a : assumptions)
     terms.push_back(to_solver_smt_ast<yices_smt_ast>(a)->a);
 
+  unsat_core_terms.clear();
   smt_status_t result = yices_check_context_with_assumptions(
     yices_ctx, nullptr, terms.size(), terms.data());
   if (result == STATUS_SAT)
     return P_SATISFIABLE;
   if (result == STATUS_UNSAT)
+  {
+    term_vector_t core;
+    yices_init_term_vector(&core);
+    if (yices_get_unsat_core(yices_ctx, &core) == 0)
+      unsat_core_terms.insert(core.data, core.data + core.size);
+    yices_delete_term_vector(&core);
     return P_UNSATISFIABLE;
+  }
   return P_ERROR;
+}
+
+bool yices_convt::is_unsat_assumption(smt_astt a)
+{
+  return unsat_core_terms.count(to_solver_smt_ast<yices_smt_ast>(a)->a);
 }
 
 const std::string yices_convt::solver_text()
@@ -134,7 +148,14 @@ const std::string yices_convt::solver_text()
 void yices_convt::assert_ast_in_solver(smt_astt a)
 {
   const yices_smt_ast *ast = to_solver_smt_ast<yices_smt_ast>(a);
-  yices_assert_formula(yices_ctx, ast->a);
+  // A rejected formula (e.g. nonlinear arithmetic in a linear context) would
+  // otherwise be dropped silently, and the verdict computed without it.
+  if (yices_assert_formula(yices_ctx, ast->a) != 0)
+  {
+    yices_print_error(messaget::state.out);
+    log_error("Error asserting yices formula");
+    abort();
+  }
 }
 
 smt_astt yices_convt::mk_add(smt_astt a, smt_astt b)
@@ -214,12 +235,11 @@ smt_astt yices_convt::mk_mod(smt_astt a, smt_astt b)
   assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
   assert(b->sort->id == SMT_SORT_INT || b->sort->id == SMT_SORT_REAL);
   assert(a->sort->id == b->sort->id);
-  term_t temp_term = yices_division(
-    to_solver_smt_ast<yices_smt_ast>(a)->a,
-    to_solver_smt_ast<yices_smt_ast>(b)->a);
-  temp_term = yices_mul(temp_term, to_solver_smt_ast<yices_smt_ast>(b)->a);
-  temp_term = yices_sub(to_solver_smt_ast<yices_smt_ast>(a)->a, temp_term);
-  return new_ast(temp_term, a->sort);
+  return new_ast(
+    yices_imod(
+      to_solver_smt_ast<yices_smt_ast>(a)->a,
+      to_solver_smt_ast<yices_smt_ast>(b)->a),
+    a->sort);
 }
 
 smt_astt yices_convt::mk_bvsmod(smt_astt a, smt_astt b)
@@ -251,10 +271,10 @@ smt_astt yices_convt::mk_div(smt_astt a, smt_astt b)
   assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
   assert(b->sort->id == SMT_SORT_INT || b->sort->id == SMT_SORT_REAL);
   assert(a->sort->id == b->sort->id);
+  term_t ta = to_solver_smt_ast<yices_smt_ast>(a)->a;
+  term_t tb = to_solver_smt_ast<yices_smt_ast>(b)->a;
   return new_ast(
-    yices_division(
-      to_solver_smt_ast<yices_smt_ast>(a)->a,
-      to_solver_smt_ast<yices_smt_ast>(b)->a),
+    a->sort->id == SMT_SORT_INT ? yices_idiv(ta, tb) : yices_division(ta, tb),
     a->sort);
 }
 
@@ -646,12 +666,25 @@ smt_astt yices_convt::mk_select(smt_astt a, smt_astt b)
     a->sort->get_range_sort());
 }
 
-smt_astt yices_convt::mk_isint(smt_astt)
+smt_astt yices_convt::mk_isint(smt_astt a)
 {
-  log_error(
-    "Yices does not support an is-integer operation on reals, "
-    "therefore certain casts and operations don't work, sorry");
-  abort();
+  assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
+  return new_ast(
+    yices_is_int_atom(to_solver_smt_ast<yices_smt_ast>(a)->a), boolean_sort);
+}
+
+smt_astt yices_convt::mk_real2int(smt_astt a)
+{
+  assert(a->sort->id == SMT_SORT_REAL);
+  return new_ast(
+    yices_floor(to_solver_smt_ast<yices_smt_ast>(a)->a), mk_int_sort());
+}
+
+// Yices treats Int as a subtype of Real, so the term itself is the real value.
+smt_astt yices_convt::mk_int2real(smt_astt a)
+{
+  assert(a->sort->id == SMT_SORT_INT);
+  return new_ast(to_solver_smt_ast<yices_smt_ast>(a)->a, mk_real_sort());
 }
 
 smt_astt yices_convt::mk_smt_int(const BigInt &theint)
@@ -669,7 +702,11 @@ smt_astt yices_convt::mk_smt_int(const BigInt &theint)
 
 smt_astt yices_convt::mk_smt_real(const std::string &str)
 {
-  term_t term = yices_parse_rational(str.c_str());
+  // yices_parse_rational takes only "n" or "n/d"; decimals such as "2.0" and
+  // "1.17e-38" need yices_parse_float.
+  term_t term = str.find_first_of(".eE") == std::string::npos
+                  ? yices_parse_rational(str.c_str())
+                  : yices_parse_float(str.c_str());
   smt_sortt s = mk_real_sort();
   return new_ast(term, s);
 }
@@ -968,7 +1005,7 @@ smt_astt yices_convt::tuple_create(const expr2tc &structdef)
   std::vector<term_t> terms;
   for (auto const &it : strct.datatype_members)
   {
-    smt_astt a = convert_ast(it);
+    smt_astt a = ir_ieee_api->stored(it);
     const yices_smt_ast *yast = to_solver_smt_ast<yices_smt_ast>(a);
     terms.push_back(yast->a);
   }
@@ -1161,12 +1198,12 @@ smt_sortt yices_convt::mk_bool_sort()
 
 smt_sortt yices_convt::mk_real_sort()
 {
-  return new solver_smt_sort<type_t>(SMT_SORT_REAL, yices_int_type());
+  return new solver_smt_sort<type_t>(SMT_SORT_REAL, yices_real_type());
 }
 
 smt_sortt yices_convt::mk_int_sort()
 {
-  return new solver_smt_sort<type_t>(SMT_SORT_INT, yices_real_type());
+  return new solver_smt_sort<type_t>(SMT_SORT_INT, yices_int_type());
 }
 
 smt_sortt yices_convt::mk_bv_sort(std::size_t width)

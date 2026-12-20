@@ -18,11 +18,14 @@ struct property_rowt
   std::string function;
   std::string description;
   std::string note;
+  std::string property_class;
   unsigned line = 0;
   unsigned column = 0;
   unsigned instruction = 0;
   expr2tc condition;
   bool library = false;
+  /// An assertion --claim removed: it takes part in numbering, not in output.
+  bool unselected = false;
   property_verdictt verdict = property_verdictt::NotChecked;
 };
 
@@ -71,10 +74,11 @@ collect_library_assertion_files(const goto_functionst &goto_functions);
 /// not push the user's code to the bottom of the report; their absolute paths
 /// would otherwise sort ahead of a relative one.
 ///
-/// The id is a handle for reading and diffing reports. It is deliberately not
-/// the number --claim takes: that one counts GOTO assert instructions in
-/// function_map order (goto-programs/set_claims.cpp), which is a different
-/// sequence from the source order used here.
+/// The id is a handle for reading and diffing reports, and is not the number
+/// --claim takes: that one counts GOTO assert instructions in function_map
+/// order (goto-programs/set_claims.cpp), a different sequence from the source
+/// order used here. The assertions --claim removed are numbered like the rest,
+/// so a selected claim keeps the id it has in a full run.
 /// \p render_condition prints the condition of an assertion whose row would
 /// otherwise read the same as another's; without it such rows stay identical.
 std::vector<property_rowt> build_property_rows(

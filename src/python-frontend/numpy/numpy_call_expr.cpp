@@ -1,6 +1,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/math/bounded_math.h>
+#include <python-frontend/math/python_math.h>
 #include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
 #include <python-frontend/numpy/dense_spectrum.h>
@@ -39,6 +40,8 @@
 #include <ostream>
 #include <unordered_set>
 
+using python_frontend::ieee_op;
+
 const char *kConstant = "Constant";
 const char *kName = "Name";
 
@@ -48,27 +51,6 @@ namespace
 // constructors; behaviour-preserving -- migrate_expr already lowers the legacy
 // nodes through these same paths downstream). Back-migrated for the legacy
 // adjust/goto-convert seam.
-
-// member_exprt(base, name, t): base is complex-typed (is_complex_type-guarded:
-// the `complex` struct or the transient `tag-complex` symbol), both permitted
-// member2t sources.
-exprt np_member(const exprt &base, const irep_idt &name, const typet &t)
-{
-  expr2tc base2;
-  migrate_expr(base, base2);
-  if (is_complex64_type(base.type()))
-    return migrate_expr_back(complex_part(base2, name));
-  return migrate_expr_back(member2tc(migrate_type(t), base2, name));
-}
-
-// typecast_exprt(from, t): rounding mode defaults to __ESBMC_rounding_mode,
-// matching migrate_expr's lowering of a legacy typecast.
-exprt np_typecast(const exprt &from, const typet &t)
-{
-  expr2tc from2;
-  migrate_expr(from, from2);
-  return migrate_expr_back(typecast2tc(migrate_type(t), from2));
-}
 
 // address_of_exprt(obj): result type is pointer-to-obj-type, reproduced by
 // address_of2tc(obj2->type, obj2) == pointer_type2tc(obj2->type).
@@ -152,28 +134,13 @@ static void reject_array_full_fill(const nlohmann::json &fill)
       "TypeError: numpy.full() with an array fill value is not supported");
 }
 
-static BigInt pow_bigint_non_negative(BigInt base, BigInt exponent)
-{
-  assert(exponent >= 0);
-  BigInt result = 1;
-  while (exponent > 0)
-  {
-    if ((exponent % 2) != 0)
-      result *= base;
-    exponent /= 2;
-    if (exponent > 0)
-      base *= base;
-  }
-  return result;
-}
-
 static bool
 try_exact_integer_power(int64_t base, int64_t exponent, BigInt &result)
 {
   if (exponent < 0)
     return false;
 
-  result = pow_bigint_non_negative(BigInt(base), BigInt(exponent));
+  result = python_math::pow_bigint_non_negative(BigInt(base), BigInt(exponent));
   return true;
 }
 
@@ -439,9 +406,11 @@ try_extract_scalar_constant(const nlohmann::json &node, scalar_value &out)
   }
 }
 
-static bool try_extract_scalar_1d_list(
+template <typename T>
+static bool try_extract_list_1d(
   const nlohmann::json &list_node,
-  std::vector<scalar_value> &values)
+  std::vector<T> &values,
+  bool (*extract)(const nlohmann::json &, T &))
 {
   if (
     !list_node.is_object() || !list_node.contains("_type") ||
@@ -452,17 +421,19 @@ static bool try_extract_scalar_1d_list(
   values.reserve(list_node["elts"].size());
   for (const auto &elem : list_node["elts"])
   {
-    scalar_value value;
-    if (!try_extract_scalar_constant(elem, value))
+    T value;
+    if (!extract(elem, value))
       return false;
     values.push_back(value);
   }
   return true;
 }
 
-static bool try_extract_scalar_2d_list(
+template <typename T>
+static bool try_extract_list_2d(
   const nlohmann::json &list_node,
-  std::vector<std::vector<scalar_value>> &values)
+  std::vector<std::vector<T>> &values,
+  bool (*extract)(const nlohmann::json &, T &))
 {
   if (
     !list_node.is_object() || !list_node.contains("_type") ||
@@ -473,12 +444,26 @@ static bool try_extract_scalar_2d_list(
   values.reserve(list_node["elts"].size());
   for (const auto &row : list_node["elts"])
   {
-    std::vector<scalar_value> row_values;
-    if (!try_extract_scalar_1d_list(row, row_values))
+    std::vector<T> row_values;
+    if (!try_extract_list_1d(row, row_values, extract))
       return false;
     values.push_back(row_values);
   }
   return true;
+}
+
+static bool try_extract_scalar_1d_list(
+  const nlohmann::json &list_node,
+  std::vector<scalar_value> &values)
+{
+  return try_extract_list_1d(list_node, values, try_extract_scalar_constant);
+}
+
+static bool try_extract_scalar_2d_list(
+  const nlohmann::json &list_node,
+  std::vector<std::vector<scalar_value>> &values)
+{
+  return try_extract_list_2d(list_node, values, try_extract_scalar_constant);
 }
 
 static bool is_square_matrix(
@@ -1117,6 +1102,19 @@ static bool has_complex(const std::vector<scalar_value> &values)
   return false;
 }
 
+static dense_spectrum::complex_matrix
+complex_matrix_of(const std::vector<std::vector<scalar_value>> &matrix)
+{
+  dense_spectrum::complex_matrix out;
+  for (const auto &row : matrix)
+  {
+    out.emplace_back();
+    for (const auto &value : row)
+      out.back().push_back(value.value);
+  }
+  return out;
+}
+
 static bool has_complex(const std::vector<std::vector<scalar_value>> &values)
 {
   for (const auto &row : values)
@@ -1300,20 +1298,6 @@ static scalar_kind get_scalar_kind(const nlohmann::json &node)
   if (node.contains("value") && node["value"].is_number_float())
     return scalar_kind::float_like;
   return scalar_kind::int_like;
-}
-
-[[maybe_unused]] static std::string scalar_kind_to_dtype(scalar_kind kind)
-{
-  switch (kind)
-  {
-  case scalar_kind::int_like:
-    return "int64";
-  case scalar_kind::float_like:
-    return "float64";
-  case scalar_kind::complex_like:
-    return "complex128";
-  }
-  return "float64";
 }
 
 static nlohmann::json make_numeric_constant_json(
@@ -1615,42 +1599,14 @@ static bool try_extract_numeric_1d_list(
   const nlohmann::json &list_node,
   std::vector<numeric_value> &values)
 {
-  if (
-    !list_node.is_object() || !list_node.contains("_type") ||
-    list_node["_type"] != "List" || !list_node.contains("elts"))
-    return false;
-
-  values.clear();
-  values.reserve(list_node["elts"].size());
-  for (const auto &elem : list_node["elts"])
-  {
-    numeric_value value;
-    if (!try_extract_numeric_constant(elem, value))
-      return false;
-    values.push_back(value);
-  }
-  return true;
+  return try_extract_list_1d(list_node, values, try_extract_numeric_constant);
 }
 
 static bool try_extract_numeric_2d_list(
   const nlohmann::json &list_node,
   std::vector<std::vector<numeric_value>> &values)
 {
-  if (
-    !list_node.is_object() || !list_node.contains("_type") ||
-    list_node["_type"] != "List" || !list_node.contains("elts"))
-    return false;
-
-  values.clear();
-  values.reserve(list_node["elts"].size());
-  for (const auto &row : list_node["elts"])
-  {
-    std::vector<numeric_value> row_values;
-    if (!try_extract_numeric_1d_list(row, row_values))
-      return false;
-    values.push_back(row_values);
-  }
-  return true;
+  return try_extract_list_2d(list_node, values, try_extract_numeric_constant);
 }
 
 static bool is_finite_numeric_value(const numeric_value &value)
@@ -2060,11 +2016,20 @@ enum class norm_order
   l2,
   l1,
   minus_one,
+  minus_two,
+  nuclear,
   positive_inf,
   negative_inf,
   frobenius,
+  power,
   other
 };
+
+// The orders whose matrix norm reads the singular values.
+static const std::set<norm_order> spectral_norm_orders = {
+  norm_order::l2,
+  norm_order::minus_two,
+  norm_order::nuclear};
 
 static bool is_numpy_inf_attr(const nlohmann::json &node)
 {
@@ -2076,30 +2041,40 @@ static bool is_numpy_inf_attr(const nlohmann::json &node)
          node["value"].value("id", std::string()) == "np";
 }
 
-// `ord` given as None, a string or a number; nullopt for anything else.
-static std::optional<norm_order> constant_norm_order(const nlohmann::json &node)
+// `ord` given as None, a string or a number, the number also in `power`;
+// nullopt for anything else.
+static std::optional<norm_order>
+constant_norm_order(const nlohmann::json &node, double &power)
 {
   if (node.value("_type", "") == "Constant" && node.contains("value"))
   {
     if (node["value"].is_null())
       return norm_order::none;
     if (node["value"].is_string())
-      return node["value"] == "fro" ? norm_order::frobenius : norm_order::other;
+    {
+      if (node["value"] == "fro")
+        return norm_order::frobenius;
+      if (node["value"] == "nuc")
+        return norm_order::nuclear;
+      return norm_order::other;
+    }
   }
   static const std::map<double, norm_order> orders = {
     {1.0, norm_order::l1},
     {2.0, norm_order::l2},
-    {-1.0, norm_order::minus_one}};
+    {-1.0, norm_order::minus_one},
+    {-2.0, norm_order::minus_two}};
   numeric_value value;
   if (!try_extract_numeric_constant(node, value))
     return std::nullopt;
-  auto order = orders.find(to_double(value));
-  return order == orders.end() ? norm_order::other : order->second;
+  power = to_double(value);
+  auto order = orders.find(power);
+  return order == orders.end() ? norm_order::power : order->second;
 }
 
-static norm_order parse_norm_order(const nlohmann::json &node)
+static norm_order parse_norm_order(const nlohmann::json &node, double &power)
 {
-  if (const std::optional<norm_order> order = constant_norm_order(node))
+  if (const std::optional<norm_order> order = constant_norm_order(node, power))
     return *order;
 
   if (is_numpy_inf_attr(node))
@@ -4699,11 +4674,7 @@ static bool has_constant_shape(const typet &type)
                               has_constant_shape(type.subtype()));
 }
 
-static bool is_none(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
+using json_utils::is_none_literal;
 
 static const nlohmann::json *
 keyword_value(const nlohmann::json &call, const std::string &name)
@@ -4742,7 +4713,7 @@ static bool masks_or_writes(const nlohmann::json &call, std::size_t arity)
 {
   const nlohmann::json *out = keyword_value(call, "out");
   return call["args"].size() > arity || keyword_value(call, "where") ||
-         (out && !is_none(*out));
+         (out && !is_none_literal(*out));
 }
 
 static void reject_ufunc_keywords_and_arity(
@@ -4852,7 +4823,7 @@ static void reject_unlowered_ufunc_keywords(
     return;
   for (const char *name : {"where", "out"})
     if (const nlohmann::json *value = keyword_value(call, name))
-      if (!is_none(*value) || std::string(name) == "where")
+      if (!is_none_literal(*value) || std::string(name) == "where")
         throw std::runtime_error(
           "TypeError: numpy." + function + "() keyword '" + name +
           "' is not supported");
@@ -5153,7 +5124,9 @@ static exprt make_filled_ndarray(
   {
     if (dim_idx == dims.size() - 1)
       operands.push_back(
-        fill.type() == elem_type ? fill : np_typecast(fill, elem_type));
+        fill.type() == elem_type
+          ? fill
+          : python_expr::build_plain_typecast(fill, elem_type));
     else
       operands.push_back(
         make_filled_ndarray(type_handler, elem_type, dims, dim_idx + 1, fill));
@@ -6096,16 +6069,6 @@ static bool is_list_literal(const nlohmann::json &node)
   return (kind == "List" || kind == "Tuple") && node.contains("elts");
 }
 
-static bool contains_call(const nlohmann::json &node)
-{
-  if (node.is_object() && node.value("_type", "") == "Call")
-    return true;
-  return (node.is_object() || node.is_array()) &&
-         std::any_of(node.begin(), node.end(), [](const nlohmann::json &child) {
-           return contains_call(child);
-         });
-}
-
 // The shape fault of a literal operand: a scalar, a flat list, rows of
 // different lengths (np.array's ValueError), or rows that are not square.
 // Elements that are neither literals nor constants, and calls whose effects
@@ -6113,7 +6076,7 @@ static bool contains_call(const nlohmann::json &node)
 static std::optional<linalg_fault>
 literal_fault(const nlohmann::json &arg, bool square)
 {
-  if (contains_call(arg))
+  if (json_utils::ast_contains_call(arg))
     return std::nullopt;
   scalar_value scalar;
   if (try_extract_scalar_constant(arg, scalar))
@@ -6260,7 +6223,7 @@ static dense_spectrum::complex_vector as_complex(const std::vector<double> &v)
 // sum_j a_ij im_j - lr im_i - li re_i, and its magnitude is at most the sum
 // of theirs.
 static eigen_bounds pair_bounds(
-  const std::vector<std::vector<double>> &m,
+  const dense_spectrum::complex_matrix &m,
   std::complex<double> lambda,
   double value_radius,
   const dense_spectrum::complex_vector &v,
@@ -6275,8 +6238,11 @@ static eigen_bounds pair_bounds(
     std::vector<std::vector<box_factor>> re, im;
     for (std::size_t j = 0; j < m.size(); ++j)
     {
-      re.push_back({{m[i][j], 0.0}, {v[j].real(), r}});
-      im.push_back({{m[i][j], 0.0}, {v[j].imag(), r}});
+      const double ar = m[i][j].real(), ai = m[i][j].imag();
+      re.push_back({{ar, 0.0}, {v[j].real(), r}});
+      re.push_back({{-ai, 0.0}, {v[j].imag(), r}});
+      im.push_back({{ar, 0.0}, {v[j].imag(), r}});
+      im.push_back({{ai, 0.0}, {v[j].real(), r}});
     }
     re.push_back({{-lr, value_radius}, {v[i].real(), r}});
     re.push_back({{li, value_radius}, {v[i].imag(), r}});
@@ -6289,6 +6255,26 @@ static eigen_bounds pair_bounds(
   }
   bounds.norm = implied_bound(squares, 1.0);
   return bounds;
+}
+
+static dense_spectrum::complex_matrix
+as_complex_matrix(const std::vector<std::vector<double>> &m)
+{
+  dense_spectrum::complex_matrix out;
+  for (const auto &row : m)
+    out.emplace_back(row.begin(), row.end());
+  return out;
+}
+
+static eigen_bounds pair_bounds(
+  const std::vector<std::vector<double>> &m,
+  std::complex<double> lambda,
+  double value_radius,
+  const dense_spectrum::complex_vector &v,
+  double vector_radius)
+{
+  return pair_bounds(
+    as_complex_matrix(m), lambda, value_radius, v, vector_radius);
 }
 
 static exprt conjugate(const exprt &z);
@@ -6358,6 +6344,35 @@ numpy_call_expr::eigenvalue_pair(const std::vector<std::vector<double>> &m)
   return {if_exprt(swap, both[1], both[0]), if_exprt(swap, both[0], both[1])};
 }
 
+static bool is_symmetric(const std::vector<std::vector<double>> &m)
+{
+  for (std::size_t i = 0; i < m.size(); ++i)
+    for (std::size_t j = 0; j < i; ++j)
+      if (m[i][j] != m[j][i])
+        return false;
+  return true;
+}
+
+// Whether dense_spectrum bounds each eigenvalue of m on its own (and, for
+// eig, each eigenvector), which it does while they are well separated.
+static bool has_separated_spectrum(
+  const std::string &function,
+  const std::vector<std::vector<double>> &m)
+{
+  try
+  {
+    if (dense_spectrum::has_real_spectrum(m))
+      dense_spectrum::real_eigen_system(function, m);
+    else
+      dense_spectrum::complex_eigen_system_of(function, m);
+    return true;
+  }
+  catch (const std::runtime_error &)
+  {
+    return false;
+  }
+}
+
 // NumPy returns complex eigenvalues, from LAPACK's dgeev: a diagonal matrix
 // keeps its entries, in order, and a triangular one has its diagonal in
 // some order.
@@ -6384,6 +6399,12 @@ exprt numpy_call_expr::eigenvalues(const std::vector<std::vector<double>> &m)
     if (!is_diagonal(m))
       values = in_any_order(values);
   }
+  else if (is_symmetric(m))
+    values = symmetric_eigenvalues(m);
+  else if (!has_separated_spectrum("eigvals", m))
+    values = squared_eigenvalues(
+      dense_spectrum::eigenvalue_squares_of("eigvals", m),
+      permutation_slots(n));
   else if (!dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, false);
   else
@@ -6558,6 +6579,104 @@ numpy_call_expr::dense_eigenvalues(const std::vector<std::vector<double>> &m)
   return in_any_order(values);
 }
 
+// The eigenvalues of a real matrix too close to repeated for
+// dense_eigenvalues: each in the square dense_spectrum certifies for it,
+// which keeps their multiplicities, in any order.
+std::vector<exprt> numpy_call_expr::squared_eigenvalues(
+  const dense_spectrum::eigenvalue_squares &squares,
+  const std::vector<exprt> &slots)
+{
+  std::vector<double> re, im;
+  for (const std::complex<double> &center : squares.centers)
+  {
+    re.push_back(center.real());
+    im.push_back(center.imag());
+  }
+  std::vector<exprt> real_parts, imag_parts;
+  for (const exprt &slot : slots)
+  {
+    real_parts.push_back(selected_box(slot, re, squares.radius));
+    imag_parts.push_back(selected_box(slot, im, squares.radius));
+  }
+  assume_conjugate_pairs(real_parts, imag_parts);
+  std::vector<exprt> values;
+  for (std::size_t k = 0; k < real_parts.size(); ++k)
+    values.push_back(make_complex(real_parts[k], imag_parts[k]));
+  return values;
+}
+
+// dgeev's order for a real matrix: a complex eigenvalue, its imaginary part
+// positive, is followed by its exact conjugate; a real one has a zero
+// imaginary part.
+void numpy_call_expr::assume_conjugate_pairs(
+  const std::vector<exprt> &re,
+  const std::vector<exprt> &im)
+{
+  const std::size_t n = re.size();
+  const exprt zero = from_double(0.0, double_type());
+  exprt::operandst shape;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const exprt above = binary_relation_exprt(im[i], ">", zero);
+    const exprt below = binary_relation_exprt(im[i], "<", zero);
+    shape.push_back(
+      i + 1 < n ? exprt(or_exprt(
+                    not_exprt(above),
+                    and_exprt(
+                      equality_exprt(re[i + 1], re[i]),
+                      equality_exprt(im[i + 1], negate_double(im[i])))))
+                : exprt(not_exprt(above)));
+    shape.push_back(
+      i > 0 ? exprt(or_exprt(
+                not_exprt(below), binary_relation_exprt(im[i - 1], ">", zero)))
+            : exprt(not_exprt(below)));
+  }
+  code_assumet pairs{and_exprt(shape)};
+  pairs.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(pairs);
+}
+
+static double symmetric_value_radius(const std::vector<std::vector<double>> &m)
+{
+  return 2e-12 * frobenius_norm(m);
+}
+
+// The first and last index of the run of ascending `values`, each within
+// `width` of the next, that holds values[k].
+static std::pair<std::size_t, std::size_t>
+chain_of(const std::vector<double> &values, std::size_t k, double width)
+{
+  std::size_t first = k, last = k;
+  while (first > 0 && values[first] - values[first - 1] <= width)
+    --first;
+  while (last + 1 < values.size() && values[last + 1] - values[last] <= width)
+    ++last;
+  return {first, last};
+}
+
+// The eigenvalues of a symmetric matrix, in any order. LAPACK's dgeev
+// returns those of a matrix within 1e-12 ||A|| of it, and as A is normal
+// each lies within that radius r of one of A's (Bauer-Fike), however close
+// two of A's are; the discs of a cluster of A's eigenvalues (discs that
+// overlap) hold as many of LAPACK's. So each is within r plus its cluster's
+// spread of its computed value, and only an eigenvalue alone in its disc is
+// sure to be real (a complex one would come with its conjugate).
+std::vector<exprt> numpy_call_expr::symmetric_eigenvalues(
+  const std::vector<std::vector<double>> &m)
+{
+  const std::vector<double> exact = dense_spectrum::symmetric_eigenvalues(m);
+  const double r = symmetric_value_radius(m);
+  std::vector<exprt> values;
+  for (std::size_t k = 0; k < exact.size(); ++k)
+  {
+    const auto [first, last] = chain_of(exact, k, 2 * r);
+    values.push_back(make_complex(
+      lapack_value(exact[k], r + exact[last] - exact[first]),
+      lapack_value(0.0, first == last ? 0.0 : r)));
+  }
+  return in_any_order(values);
+}
+
 // `(values, vectors)` as a Python tuple of two arrays.
 exprt numpy_call_expr::linalg_tuple(const std::vector<exprt> &parts)
 {
@@ -6649,27 +6768,68 @@ static exprt complex_columns(const std::vector<std::vector<exprt>> &columns)
   return double_array(rows);
 }
 
-// eig of a real matrix whose eigenvalues are real: the eigenvalues, and unit
-// eigenvectors as the columns of the second result. A diagonal matrix keeps
-// its entries and the identity, as LAPACK's dgeev leaves it.
+// Twice the distance from an eigenvalue beyond which clustered_eigen_pairs
+// keeps the eigenvalue's vector orthogonal to another eigenvalue's.
+static double close_width(const std::vector<std::vector<double>> &m)
+{
+  return 2.5e-6 * m.size() * frobenius_norm(m);
+}
+
+// Whether m is a symmetric matrix larger than 2x2, not diagonal, whose
+// eigenvalues are too close for dense_spectrum to bound eigenvectors.
+static bool has_symmetric_cluster(const std::vector<std::vector<double>> &m)
+{
+  if (m.size() < 3 || is_diagonal(m) || !is_symmetric(m))
+    return false;
+  try
+  {
+    dense_spectrum::real_eigen_system("eig", m);
+    return false;
+  }
+  catch (const std::runtime_error &)
+  {
+    return true;
+  }
+}
+
+// A diagonal matrix's eigenvalues are its entries, in order, with the unit
+// vectors.
+static void diagonal_eigen_pairs(
+  const std::vector<std::vector<double>> &m,
+  std::vector<exprt> &values,
+  std::vector<std::vector<exprt>> &columns)
+{
+  const std::size_t n = m.size();
+  for (std::size_t j = 0; j < n; ++j)
+  {
+    values.push_back(from_double(m[j][j], double_type()));
+    std::vector<exprt> column;
+    for (std::size_t i = 0; i < n; ++i)
+      column.push_back(from_double(i == j ? 1.0 : 0.0, double_type()));
+    columns.push_back(column);
+  }
+}
+
+// eig of a real matrix: the eigenvalues, and unit eigenvectors as the columns
+// of the second result. A diagonal matrix keeps its entries and the identity,
+// as LAPACK's dgeev leaves it.
 exprt numpy_call_expr::eigen_decomposition(
   const std::vector<std::vector<double>> &m)
 {
   const std::size_t n = require_square(m);
+  if (has_symmetric_cluster(m))
+    return clustered_eigen_pairs(m);
+  if (
+    n > 2 && n <= max_linalg_order && !is_diagonal(m) &&
+    !has_separated_spectrum("eig", m))
+    return squared_eigen_pairs(m);
   if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, true);
   std::vector<exprt> values;
   std::vector<std::vector<exprt>> columns;
   eigen_bounds bounds{INFINITY, INFINITY};
   if (is_diagonal(m))
-    for (std::size_t j = 0; j < n; ++j)
-    {
-      values.push_back(lapack_value(m[j][j], 0.0));
-      std::vector<exprt> column;
-      for (std::size_t i = 0; i < n; ++i)
-        column.push_back(lapack_value(i == j ? 1.0 : 0.0, 0.0));
-      columns.push_back(column);
-    }
+    diagonal_eigen_pairs(m, values, columns);
   else if (n == 2)
     eigen_pair_2x2(m, values, columns, bounds);
   else
@@ -6772,11 +6932,6 @@ exprt numpy_call_expr::singular_values(
   return double_array(values);
 }
 
-static bool is_number_type(const typet &t)
-{
-  return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() || t.is_bool();
-}
-
 static const typet &array_leaf_type(const typet &t)
 {
   return t.is_array() ? array_leaf_type(t.subtype()) : t;
@@ -6799,15 +6954,6 @@ static bool contains_string_constant(const nlohmann::json &node)
   return std::any_of(node.begin(), node.end(), [](const nlohmann::json &child) {
     return contains_string_constant(child);
   });
-}
-
-static exprt ieee_op(const char *op, const exprt &a, const exprt &b)
-{
-  exprt result(op, double_type());
-  result.copy_to_operands(a, b);
-  result.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return result;
 }
 
 static exprt
@@ -6912,6 +7058,222 @@ static exprt is_finite_double(const exprt &value)
   return migrate_expr_back(not2tc(or2tc(isnan2tc(value2), isinf2tc(value2))));
 }
 
+static exprt
+dot_double(const std::vector<exprt> &a, const std::vector<exprt> &b);
+
+// eig of a symmetric matrix with a cluster of eigenvalues: those as
+// symmetric_eigenvalues bounds them, with their multiplicities, in any order,
+// each with a vector that is not normalised. LAPACK may return any vector of a
+// cluster's invariant subspace, not necessarily orthogonal to the others of the
+// cluster. Its pair (w, v) is exact for A + E, ||E|| <= r, so for an
+// eigenpair (lambda, u) of A, (lambda - w) u.v = -u.Ev: v is within
+// r / |lambda - w| of orthogonal to u, which bounds it where w is far from
+// lambda and leaves the cluster's subspace free. The residual and norm
+// relations of the other routes, and even a bound keeping v from zero, are
+// left out: with free vectors they keep a solver from finding
+// counterexamples within minutes.
+exprt numpy_call_expr::clustered_eigen_pairs(
+  const std::vector<std::vector<double>> &m)
+{
+  const std::size_t n = m.size();
+  if (n > max_linalg_order)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.eig supports only matrices up to " +
+      std::to_string(max_linalg_order) + "x" +
+      std::to_string(max_linalg_order));
+  const dense_spectrum::symmetric_system system =
+    dense_spectrum::symmetric_eigen_system(m);
+  const std::vector<double> &exact = system.values;
+  const double r = symmetric_value_radius(m);
+  std::vector<double> re_radius, im_radius;
+  for (std::size_t k = 0; k < n; ++k)
+  {
+    const auto [first, last] = chain_of(exact, k, 2 * r);
+    re_radius.push_back(r + exact[last] - exact[first]);
+    im_radius.push_back(first == last ? 0.0 : r);
+  }
+  const std::vector<double> zeros(n, 0.0);
+  std::vector<exprt> values;
+  std::vector<std::vector<exprt>> columns;
+  for (const exprt &slot : permutation_slots(n))
+  {
+    const exprt re = selected_box(slot, exact, re_radius);
+    const exprt im = selected_box(slot, zeros, im_radius);
+    values.push_back(make_complex(re, im));
+    columns.push_back(separated_column(m, system, re, im));
+  }
+  return bound_eigen_tuple(
+    constant_matrix_entries(m), values, columns, std::nullopt);
+}
+
+// eig of a real matrix too close to repeated for dense_eigen_pairs. The second
+// column of a conjugate pair is built from the first.
+exprt numpy_call_expr::squared_eigen_pairs(
+  const std::vector<std::vector<double>> &m)
+{
+  const dense_spectrum::eigenvalue_squares squares =
+    dense_spectrum::eigenvalue_squares_of("eig", m);
+  const std::vector<exprt> slots = permutation_slots(m.size());
+  const std::vector<exprt> values = squared_eigenvalues(squares, slots);
+  std::map<std::size_t, dense_spectrum::eigenvector_space> spaces;
+  for (std::size_t k = 0; k < m.size(); ++k)
+    if (
+      std::find(
+        squares.centers.begin(), squares.centers.end(), squares.centers[k]) ==
+      squares.centers.begin() + k)
+      spaces[k] = dense_spectrum::eigenvector_space_of(m, squares, k);
+  std::vector<std::vector<exprt>> columns;
+  for (std::size_t p = 0; p < slots.size(); ++p)
+    columns.push_back(squared_column(
+      squares,
+      spaces,
+      slots[p],
+      values[p],
+      p == 0 ? std::vector<exprt>() : columns[p - 1]));
+  return bound_eigen_tuple(
+    constant_matrix_entries(m), values, columns, std::nullopt);
+}
+
+// The sum of the squares of the first `count` coefficients between low^2
+// and 1, each side widened past its rounding.
+static exprt coefficient_norm(
+  const std::vector<exprt> &coefficients,
+  std::size_t count,
+  double low)
+{
+  exprt sum = ieee_op("ieee_mul", coefficients[0], coefficients[0]);
+  for (std::size_t l = 1; l < count; ++l)
+    sum = ieee_op(
+      "ieee_add", sum, ieee_op("ieee_mul", coefficients[l], coefficients[l]));
+  return and_exprt(
+    binary_relation_exprt(
+      sum, ">=", from_double(low * low * (1 - 1e-12), double_type())),
+    binary_relation_exprt(sum, "<=", from_double(1 + 4e-12, double_type())));
+}
+
+// A unit vector LAPACK may return for lambda, the eigenvalue in the square
+// `slot` selects: in that square's space (`spaces`, keyed by the first
+// eigenvalue of each square), with any coefficients. dgeev makes a real
+// eigenvalue's vector real and the second of a conjugate pair the conjugate of
+// the first (`previous`).
+std::vector<exprt> numpy_call_expr::squared_column(
+  const dense_spectrum::eigenvalue_squares &squares,
+  const std::map<std::size_t, dense_spectrum::eigenvector_space> &spaces,
+  const exprt &slot,
+  const exprt &lambda,
+  const std::vector<exprt> &previous)
+{
+  const std::size_t n = squares.centers.size();
+  std::size_t widest = 0;
+  for (const auto &[first, space] : spaces)
+    widest = std::max(widest, space.basis.size());
+  std::vector<exprt> parts, coefficients;
+  for (std::size_t i = 0; i < 2 * n; ++i)
+    parts.push_back(lapack_value(0.0, INFINITY));
+  for (std::size_t l = 0; l < widest; ++l)
+    coefficients.push_back(lapack_value(0.0, 1 + 1e-12));
+  exprt::operandst relations;
+  for (const auto &[first, space] : spaces)
+  {
+    exprt::operandst selected;
+    for (std::size_t k = first; k < n; ++k)
+      if (squares.centers[k] == squares.centers[first])
+        selected.push_back(equality_exprt(slot, from_integer(k, size_type())));
+    const exprt radius = from_double(space.radius, double_type());
+    exprt::operandst within;
+    for (std::size_t i = 0; i < 2 * n; ++i)
+    {
+      exprt offset = parts[i];
+      for (std::size_t l = 0; l < space.basis.size(); ++l)
+        if (space.basis[l][i] != 0.0)
+          offset = ieee_op(
+            "ieee_sub",
+            offset,
+            ieee_op(
+              "ieee_mul",
+              from_double(space.basis[l][i], double_type()),
+              coefficients[l]));
+      within.push_back(binary_relation_exprt(abs_double(offset), "<=", radius));
+    }
+    if (!space.basis.empty())
+      within.push_back(coefficient_norm(
+        coefficients, space.basis.size(), space.coefficient_norm));
+    relations.push_back(
+      or_exprt(not_exprt(or_exprt(selected)), and_exprt(within)));
+  }
+  const exprt zero = from_double(0.0, double_type());
+  const exprt imag = complex_part(lambda, "imag");
+  std::vector<exprt> column;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const exprt &re = parts[i], &im = parts[n + i];
+    relations.push_back(or_exprt(
+      not_exprt(equality_exprt(imag, zero)), equality_exprt(im, zero)));
+    if (!previous.empty())
+      relations.push_back(or_exprt(
+        not_exprt(binary_relation_exprt(imag, "<", zero)),
+        and_exprt(
+          equality_exprt(re, complex_part(previous[i], "real")),
+          equality_exprt(
+            im, negate_double(complex_part(previous[i], "imag"))))));
+    column.push_back(make_complex(re, im));
+  }
+  code_assumet assumption{and_exprt(relations)};
+  assumption.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(assumption);
+  return column;
+}
+
+// A vector for the eigenvalue re + i im, as clustered_eigen_pairs bounds it,
+// not normalised and possibly zero: real for a real eigenvalue, each part of
+// a component within 1,
+// and orthogonal to within r / (close_width / 2) to the eigenvectors of the
+// eigenvalues of m at least close_width / 2 from re.
+std::vector<exprt> numpy_call_expr::separated_column(
+  const std::vector<std::vector<double>> &m,
+  const dense_spectrum::symmetric_system &system,
+  const exprt &re,
+  const exprt &im)
+{
+  const std::size_t n = m.size();
+  const double far = close_width(m) / 2;
+  // The computed eigenvectors and the rounding of u.v err by far less.
+  const exprt reach =
+    from_double(symmetric_value_radius(m) / far + 1e-14, double_type());
+  const exprt zero = from_double(0.0, double_type());
+  std::vector<exprt> x, y;
+  exprt::operandst real_vector;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    x.push_back(lapack_value(0.0, 1.0 + 1e-12));
+    y.push_back(lapack_value(0.0, 1.0 + 1e-12));
+    real_vector.push_back(equality_exprt(y.back(), zero));
+  }
+  exprt::operandst relations{
+    or_exprt(not_exprt(equality_exprt(im, zero)), and_exprt(real_vector))};
+  for (std::size_t k = 0; k < n; ++k)
+  {
+    const exprt near_value = binary_relation_exprt(
+      abs_double(
+        ieee_op("ieee_sub", re, from_double(system.values[k], double_type()))),
+      "<=",
+      from_double(far, double_type()));
+    const std::vector<exprt> u = constant_row(system.vectors[k]);
+    relations.push_back(or_exprt(
+      near_value,
+      and_exprt(
+        binary_relation_exprt(abs_double(dot_double(u, x)), "<=", reach),
+        binary_relation_exprt(abs_double(dot_double(u, y)), "<=", reach))));
+  }
+  code_assumet within{and_exprt(relations)};
+  within.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(within);
+  std::vector<exprt> column;
+  for (std::size_t i = 0; i < n; ++i)
+    column.push_back(make_complex(x[i], y[i]));
+  return column;
+}
+
 // The residual and norm relations of a complex eigenvector as a program
 // over the complex128 results spells them: the real and imaginary parts of
 // A v - lambda v within `relation.residual` (each is at most its
@@ -6963,13 +7325,15 @@ void numpy_call_expr::bind_complex_eigenvector(
     abs_double(ieee_op("ieee_sub", squares, one)), "<=", relation.norm)};
   unit.location() = converter_.get_location_from_decl(call_);
   converter_.add_instruction(unit);
-  // A real vector's v.v has no imaginary part to bound.
-  near(
-    op("Sub", products, one),
-    "real",
-    relation.norm,
-    equality_exprt(
-      complex_part(lambda, "imag"), from_double(0.0, double_type())));
+  // A real matrix's real eigenvalue has a real vector, whose v.v has no
+  // imaginary part to bound.
+  if (relation.real_vectors)
+    near(
+      op("Sub", products, one),
+      "real",
+      relation.norm,
+      equality_exprt(
+        complex_part(lambda, "imag"), from_double(0.0, double_type())));
 }
 
 static exprt conjugate(const exprt &z)
@@ -6986,16 +7350,17 @@ static exprt negated_complex(const exprt &z)
 }
 
 // The orders LAPACK may return a spectrum in: its blocks (a real
-// eigenvalue, or a conjugate pair with the positive imaginary part first)
-// in any order, as the indices of the eigenvalues at each position.
+// eigenvalue, or, with `pairs`, a conjugate pair with the positive
+// imaginary part first; any eigenvalue of a complex matrix) in any order,
+// as the indices of the eigenvalues at each position.
 static std::vector<std::vector<std::size_t>>
-block_orders(const std::vector<std::complex<double>> &values)
+block_orders(const std::vector<std::complex<double>> &values, bool pairs)
 {
   std::vector<std::vector<std::size_t>> blocks;
   for (std::size_t k = 0; k < values.size(); ++k)
   {
     blocks.push_back({k});
-    if (values[k].imag() > 0)
+    if (pairs && values[k].imag() > 0)
       blocks.back().push_back(++k);
   }
   std::vector<std::size_t> permutation(blocks.size());
@@ -7057,11 +7422,7 @@ std::vector<exprt> numpy_call_expr::spectrum_order(
 }
 
 // eig and eigvals of a real matrix with a complex conjugate pair, which
-// NumPy returns as complex128: each eigenvalue within its radius, each pair
-// exactly conjugate with the positive imaginary part first, the blocks in
-// any order. An eigenvector is within the radius of one of its candidates
-// (LAPACK makes its largest component real), with either sign, and the
-// second of a pair is the conjugate of the first.
+// NumPy returns as complex128.
 exprt numpy_call_expr::complex_spectrum(
   const std::vector<std::vector<double>> &m,
   bool with_vectors)
@@ -7072,8 +7433,63 @@ exprt numpy_call_expr::complex_spectrum(
       "TypeError: numpy.linalg." + function + " supports only matrices up to " +
       std::to_string(max_linalg_order) + "x" +
       std::to_string(max_linalg_order));
-  const dense_spectrum::complex_eigen_system system =
-    dense_spectrum::complex_eigen_system_of(function, m);
+  return spectrum_result(
+    as_complex_matrix(m),
+    dense_spectrum::complex_eigen_system_of(function, m),
+    with_vectors,
+    true);
+}
+
+// eig and eigvals of a complex matrix up to 3x3: its eigenvalues come in any
+// order (each a block of its own) and none is the conjugate of another.
+exprt numpy_call_expr::complex_input_spectrum(
+  const dense_spectrum::complex_matrix &m,
+  bool with_vectors)
+{
+  const std::string function = with_vectors ? "eig" : "eigvals";
+  if (m.size() > 3)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg." + function +
+      " of a complex matrix larger than 3x3 is not supported");
+  return spectrum_result(
+    m,
+    dense_spectrum::complex_input_eigen_system(function, m),
+    with_vectors,
+    false);
+}
+
+// The entries of a constant matrix as a program reads them: doubles for a
+// real one, complex128 for a complex one.
+static std::vector<std::vector<exprt>>
+matrix_entries(const dense_spectrum::complex_matrix &m, bool real_input)
+{
+  std::vector<std::vector<exprt>> entries;
+  for (const auto &row : m)
+  {
+    entries.emplace_back();
+    for (const std::complex<double> &x : row)
+    {
+      const exprt re = from_double(x.real(), double_type());
+      entries.back().push_back(
+        real_input ? re
+                   : make_complex(re, from_double(x.imag(), double_type())));
+    }
+  }
+  return entries;
+}
+
+// eig's or eigvals' complex128 results: each eigenvalue within its radius;
+// for a real matrix each pair exactly conjugate with the positive
+// imaginary part first, the blocks in any order. An eigenvector is within
+// the radius of one of its candidates (LAPACK makes its largest component
+// real), with either sign, and the second of a pair is the conjugate of the
+// first.
+exprt numpy_call_expr::spectrum_result(
+  const dense_spectrum::complex_matrix &m,
+  const dense_spectrum::complex_eigen_system &system,
+  bool with_vectors,
+  bool real_input)
+{
   std::vector<double> re, im, re_radius, im_radius;
   std::vector<bool> is_second;
   for (std::size_t k = 0; k < system.values.size(); ++k)
@@ -7081,12 +7497,13 @@ exprt numpy_call_expr::complex_spectrum(
     re.push_back(system.values[k].real());
     im.push_back(system.values[k].imag());
     re_radius.push_back(system.value_radius[k]);
-    im_radius.push_back(im.back() == 0.0 ? 0.0 : system.value_radius[k]);
-    is_second.push_back(im.back() < 0);
+    im_radius.push_back(
+      real_input && im.back() == 0.0 ? 0.0 : system.value_radius[k]);
+    is_second.push_back(real_input && im.back() < 0);
   }
   std::vector<exprt> second;
   const std::vector<exprt> slots =
-    spectrum_order(block_orders(system.values), is_second, second);
+    spectrum_order(block_orders(system.values, real_input), is_second, second);
   std::vector<exprt> values;
   for (std::size_t p = 0; p < slots.size(); ++p)
   {
@@ -7101,8 +7518,11 @@ exprt numpy_call_expr::complex_spectrum(
   eigen_bounds bounds{0.0, 0.0};
   const std::vector<std::vector<exprt>> columns =
     eigenvector_columns(m, system, slots, second, bounds);
+  std::optional<eigen_relation> relation = literal_relation(bounds);
+  if (relation)
+    relation->real_vectors = real_input;
   return bound_eigen_tuple(
-    constant_matrix_entries(m), values, columns, literal_relation(bounds));
+    matrix_entries(m, real_input), values, columns, relation);
 }
 
 // eig's (w, v), its eigenvector relations read from the stored results.
@@ -7134,7 +7554,7 @@ exprt numpy_call_expr::bound_eigen_tuple(
 
 // The eigenvector at each position of complex_spectrum's eigenvalues.
 std::vector<std::vector<exprt>> numpy_call_expr::eigenvector_columns(
-  const std::vector<std::vector<double>> &m,
+  const dense_spectrum::complex_matrix &m,
   const dense_spectrum::complex_eigen_system &system,
   const std::vector<exprt> &slots,
   const std::vector<exprt> &second,
@@ -7261,7 +7681,7 @@ std::vector<std::vector<exprt>> numpy_call_expr::runtime_entries(
   const exprt value = converter_.get_expr(arg);
   converter_.current_lhs = lhs;
   const typet &leaf = array_leaf_type(value.type());
-  if (!is_number_type(leaf) || leaf == char_type())
+  if (!type_utils::is_number_type(leaf) || leaf == char_type())
     return {};
   shape = type_handler_.get_array_type_shape(value.type());
   if (shape->empty())
@@ -7476,6 +7896,31 @@ static exprt columns_as_matrix(const std::vector<std::vector<exprt>> &columns)
   return double_array(rows);
 }
 
+// |m x - b| within lapack_tolerance (2n ||m|| max|x| + |b|), the backward
+// error of the solution x of m x = b, unless that bound or x is not finite.
+// `norms` holds ||m|| (infinity norm) and max|b|.
+void numpy_call_expr::bind_backward_residual(
+  const std::vector<std::vector<exprt>> &m,
+  const std::vector<exprt> &x,
+  const std::vector<exprt> &b,
+  const std::pair<exprt, exprt> &norms)
+{
+  const exprt order = from_double(2.0 * m.size(), double_type());
+  const exprt reach = ieee_op(
+    "ieee_add",
+    product({order, norms.first, largest_magnitude(x)}),
+    norms.second);
+  const exprt bound = ieee_op(
+    "ieee_add",
+    product({from_double(lapack_tolerance, double_type()), reach}),
+    from_double(1e-300, double_type()));
+  std::vector<exprt> finite = x;
+  finite.push_back(reach);
+  const exprt excused = any_not_finite(finite);
+  for (std::size_t i = 0; i < m.size(); ++i)
+    assume_near(ieee_op("ieee_sub", dot_double(m[i], x), b[i]), bound, excused);
+}
+
 // inv(m), or solve(m, b) when `b` has entries, for a matrix of order at most
 // 3 known only at run time. LU with partial pivoting is backward stable:
 // LAPACK's X satisfies |m X - B| <= c u |L||U||X|. While
@@ -7483,8 +7928,11 @@ static exprt columns_as_matrix(const std::vector<std::vector<exprt>> &columns)
 // that |X| <= 2n max|adj m| |B| / |det|, so |m X - B| |det| is within
 // lapack_tolerance (2n ||m|| max|adj m| + |det|) |B|, a relation linear in X
 // that also covers evaluating the residual in doubles. Below that LAPACK may
-// meet a zero pivot: the call may raise LinAlgError, and otherwise its result
-// is unconstrained, as it is where X or its residual may overflow.
+// meet a zero pivot: the call may raise LinAlgError. However conditioned m
+// is, a result X solves m + E for |E| within lapack_tolerance ||m||, so
+// |m X - B| is within lapack_tolerance (2n ||m|| max|X| + |B|): a relation
+// that bounds X nowhere, but its residual everywhere, unless X or that
+// bound may overflow.
 exprt numpy_call_expr::runtime_inverse(
   const std::vector<std::vector<exprt>> &m,
   const std::vector<exprt> &b)
@@ -7531,6 +7979,7 @@ exprt numpy_call_expr::runtime_inverse(
           det),
         bound,
         unbounded);
+    bind_backward_residual(m, column, target, {norm, rhs_norm});
     columns.push_back(column);
   }
   return b.empty() ? columns_as_matrix(columns) : double_array(columns.front());
@@ -7746,8 +8195,7 @@ exprt numpy_call_expr::runtime_eigen_pairs(
   const std::vector<std::vector<exprt>> &m)
 {
   const std::size_t n = m.size();
-  const std::vector<std::pair<exprt, exprt>> spectrum =
-    n == 2 ? runtime_eigenvalues(m) : runtime_eigenvalues_3x3(m);
+  const std::vector<std::pair<exprt, exprt>> spectrum = runtime_spectrum(m);
   const exprt tolerance = from_double(lapack_tolerance, double_type());
   const exprt scale = entry_scale(m);
   const exprt residual =
@@ -7983,6 +8431,26 @@ exprt numpy_call_expr::runtime_singular_values_of(
   return double_array(sigmas);
 }
 
+// svd(hermitian=True, compute_uv=False) of a square matrix known only at run
+// time: the singular values of the lower triangle mirrored, which is what
+// eigvalsh reads. eigvalsh raises nothing for a non-finite triangle and
+// returns NaN or arbitrary values, so those are any values.
+exprt numpy_call_expr::runtime_hermitian_values(
+  const std::vector<std::vector<exprt>> &m)
+{
+  std::vector<std::vector<exprt>> lower = m;
+  for (std::size_t i = 0; i < m.size(); ++i)
+    for (std::size_t j = 0; j < m.size(); ++j)
+      lower[i][j] = m[std::max(i, j)][std::min(i, j)];
+  const exprt finite = entries_finite(lower);
+  for (auto &row : lower)
+    for (exprt &entry : row)
+      entry = if_exprt(finite, entry, gen_zero(entry.type()));
+  const exprt values = m.size() == 2 ? runtime_singular_values(lower)
+                                     : runtime_singular_values_of(lower);
+  return if_exprt(finite, values, nondet_value(values.type(), "$linalg$"));
+}
+
 // svd's (U, S, Vh) of a matrix known only at run time, up to 3x3: S as
 // runtime_singular_values_of bounds it, and factors whose entries LAPACK's
 // backward stability ties to m: U[:, :k] diag(S) Vh[:k, :] within
@@ -8076,12 +8544,15 @@ exprt numpy_call_expr::linalg_unary(
   nlohmann::json arg = call_["args"][0];
   resolve(arg);
   unwrap_linalg_operand(arg);
-  const bool square = function != "svd";
+  const bool square = function != "svd" || svd_flag("hermitian", false);
   if (const std::optional<linalg_fault> fault = literal_fault(arg, square))
     return raise_linalg_fault(fault->type, fault->message);
   std::vector<std::vector<scalar_value>> matrix;
   if (try_extract_scalar_2d_list(arg, matrix))
-    return constant_linalg(function, constant_matrix(function, matrix));
+    return (function == "eig" || function == "eigvals") && has_complex(matrix)
+             ? complex_input_spectrum(
+                 complex_matrix_of(matrix), function == "eig")
+             : constant_linalg(function, constant_matrix(function, matrix));
   if (contains_string_constant(arg))
     reject_linalg_operand(function);
   std::optional<std::vector<int>> shape;
@@ -8094,7 +8565,28 @@ exprt numpy_call_expr::linalg_unary(
   return runtime_linalg(function, m);
 }
 
-// The run-time routes, each over matrices of a bounded order.
+runtime_route
+numpy_call_expr::runtime_route_of(const std::string &function) const
+{
+  if (function == "det")
+    return runtime_route::det;
+  if (function == "inv" || function == "solve")
+    return runtime_route::inverse;
+  if (function == "eigvals")
+    return runtime_route::eigenvalues;
+  if (function == "eig")
+    return runtime_route::eigen_pairs;
+  if (function == "svd")
+    return svd_values_only() ? runtime_route::singular_values
+                             : runtime_route::svd_factors;
+  throw std::runtime_error(
+    "TypeError: numpy.linalg." + function + " has no run-time route");
+}
+
+// The largest order of a run-time matrix any route models.
+constexpr std::size_t largest_runtime_order = 3;
+
+// The run-time routes, each over matrices of its own bounded order.
 exprt numpy_call_expr::runtime_linalg(
   const std::string &function,
   const std::vector<std::vector<exprt>> &m,
@@ -8102,38 +8594,49 @@ exprt numpy_call_expr::runtime_linalg(
 {
   if (m.empty())
     reject_linalg_operand(function);
-  if (m.size() > 3 || m[0].size() > 3)
+  const runtime_route route = runtime_route_of(function);
+  const std::string limit = std::to_string(largest_runtime_order);
+  if (std::max(m.size(), m[0].size()) > largest_runtime_order)
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
-      " supports only run-time matrices up to 3x3");
-  if (function == "det")
+      " supports only run-time matrices up to " + limit + "x" + limit);
+  if (route == runtime_route::det)
     return symbolic_det(m);
-  if (function == "inv" || function == "solve")
+  if (route == runtime_route::inverse)
     return runtime_inverse(m, b);
-  return runtime_decomposition(function, m);
+  return runtime_decomposition(route, function, m);
 }
 
-// eig, eigvals and svd of a matrix known only at run time, up to 3x3
-// (runtime_linalg checks the order).
+// The eigenvalues of a square matrix known only at run time, as (real, imag)
+// pairs, from the relations its order has.
+std::vector<std::pair<exprt, exprt>>
+numpy_call_expr::runtime_spectrum(const std::vector<std::vector<exprt>> &m)
+{
+  return m.size() == 2 ? runtime_eigenvalues(m) : runtime_eigenvalues_3x3(m);
+}
+
+// eig, eigvals and svd of a matrix known only at run time, of an order
+// runtime_linalg accepted for `route`.
 exprt numpy_call_expr::runtime_decomposition(
+  runtime_route route,
   const std::string &function,
   const std::vector<std::vector<exprt>> &m)
 {
-  const bool two_by_two = m.size() == 2 && m[0].size() == 2;
-  if (function == "svd" && !svd_values_only())
+  if (route == runtime_route::svd_factors)
     return runtime_svd_factors(m);
-  if (function == "svd")
-    return two_by_two ? runtime_singular_values(m)
-                      : runtime_singular_values_of(m);
+  if (route == runtime_route::singular_values && svd_flag("hermitian", false))
+    return runtime_hermitian_values(m);
+  if (route == runtime_route::singular_values)
+    return m.size() == 2 && m[0].size() == 2 ? runtime_singular_values(m)
+                                             : runtime_singular_values_of(m);
   if (m.size() == 1)
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
       " of a run-time matrix supports only 2x2 and 3x3 matrices");
-  if (function == "eig")
+  if (route == runtime_route::eigen_pairs)
     return runtime_eigen_pairs(m);
   std::vector<exprt> values;
-  for (const auto &[re, im] :
-       two_by_two ? runtime_eigenvalues(m) : runtime_eigenvalues_3x3(m))
+  for (const auto &[re, im] : runtime_spectrum(m))
     values.push_back(make_complex(re, im));
   return complex_array(values);
 }
@@ -8165,11 +8668,24 @@ solve_rhs_fault(const std::vector<int> &shape, std::size_t n)
       "ValueError",
       "solve: Input operand 1 does not have enough dimensions (has 0, gufunc "
       "core with signature (m,m),(m,n)->(m,n) requires 2)"};
-  if (shape.size() > 1)
+  if (shape.size() > 2)
     throw std::runtime_error(
-      "TypeError: numpy.linalg.solve supports only a 1D right-hand side");
-  if (static_cast<std::size_t>(shape[0]) == n)
+      "TypeError: numpy.linalg.solve supports only 1D or 2D right-hand "
+      "sides");
+  const bool matches = static_cast<std::size_t>(shape[0]) == n;
+  if (matches && shape.size() == 2 && shape[1] == 0)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.solve of a right-hand side with no columns is "
+      "not supported");
+  if (matches)
     return std::nullopt;
+  if (shape.size() == 2)
+    return linalg_fault{
+      "ValueError",
+      "solve: Input operand 1 has a mismatch in its core dimension 0, with "
+      "gufunc signature (m,m),(m,n)->(m,n) (size " +
+        std::to_string(shape[0]) + " is different from " + std::to_string(n) +
+        ")"};
   return linalg_fault{
     "ValueError",
     "solve1: Input operand 1 has a mismatch in its core dimension 0, with "
@@ -8187,7 +8703,7 @@ static std::vector<double> real_parts(const std::vector<scalar_value> &values)
   return parts;
 }
 
-// solve(a, b), with a 1D b: both operands are evaluated before a shape
+// solve(a, b), with a 1D or 2D b: both operands are evaluated before a shape
 // NumPy refuses raises, the matrix's faults first.
 exprt numpy_call_expr::linalg_solve_call(
   const nlohmann::json &original_a,
@@ -8206,17 +8722,31 @@ exprt numpy_call_expr::linalg_solve_call(
     runtime_entries(original_b, b_shape);
     return raise_linalg_fault(literal->type, literal->message);
   }
-  if (
-    !try_extract_scalar_2d_list(a, matrix) ||
-    !try_extract_scalar_1d_list(b, rhs))
+  if (!try_extract_scalar_2d_list(a, matrix))
     return runtime_solve(original_a, original_b);
   const std::vector<std::vector<double>> real =
     checked_square_matrix("solve", matrix);
+  if (try_extract_scalar_1d_list(b, rhs))
+  {
+    if (
+      const std::optional<linalg_fault> fault =
+        solve_rhs_fault({static_cast<int>(rhs.size())}, real.size()))
+      return raise_linalg_fault(fault->type, fault->message);
+    return linalg_solve("solve", real, real_parts(rhs));
+  }
+  std::vector<std::vector<scalar_value>> rhs_matrix;
+  if (!try_extract_scalar_2d_list(b, rhs_matrix))
+    return runtime_solve(original_a, original_b);
   if (
-    const std::optional<linalg_fault> fault =
-      solve_rhs_fault({static_cast<int>(rhs.size())}, real.size()))
+    const std::optional<linalg_fault> fault = solve_rhs_fault(
+      {static_cast<int>(rhs_matrix.size()),
+       rhs_matrix.empty() ? 0 : static_cast<int>(rhs_matrix.front().size())},
+      real.size()))
     return raise_linalg_fault(fault->type, fault->message);
-  return linalg_solve("solve", real, real_parts(rhs));
+  std::vector<std::vector<double>> real_rhs;
+  for (const auto &row : rhs_matrix)
+    real_rhs.push_back(real_parts(row));
+  return linalg_solve_matrix(real, real_rhs);
 }
 
 // solve over operands known only at run time.
@@ -8238,6 +8768,18 @@ exprt numpy_call_expr::runtime_solve(
     return raise_linalg_fault(fault->type, fault->message);
   if (!b_shape)
     reject_linalg_operand("solve");
+  if (b_shape->size() == 2)
+  {
+    std::vector<exprt> columns;
+    for (std::size_t j = 0; j < v.front().size(); ++j)
+    {
+      std::vector<exprt> column;
+      for (const auto &row : v)
+        column.push_back(row[j]);
+      columns.push_back(runtime_linalg("solve", m, column));
+    }
+    return column_matrix(columns, m.size());
+  }
   return runtime_linalg("solve", m, v.front());
 }
 
@@ -8251,12 +8793,14 @@ exprt numpy_call_expr::symbolic_norm(
   std::optional<std::vector<int>> shape;
   const std::vector<std::vector<exprt>> m = runtime_entries(arg, shape);
   const std::size_t rank = shape.value_or(std::vector<int>()).size();
+  static const std::set<norm_order> vector_orders = {
+    norm_order::l1, norm_order::positive_inf, norm_order::negative_inf};
+  if (rank == 2 && spectral_norm_orders.count(order))
+    return runtime_spectral_norm(m, order);
   const bool sum_of_squares =
     order == norm_order::none ||
     order == (rank == 1 ? norm_order::l2 : norm_order::frobenius);
-  const bool vector_order = order == norm_order::l1 ||
-                            order == norm_order::positive_inf ||
-                            order == norm_order::negative_inf;
+  const bool vector_order = vector_orders.count(order) > 0;
   if (m.empty() || !(sum_of_squares || (rank == 1 && vector_order)))
     throw std::runtime_error(
       "TypeError: numpy.linalg.norm currently supports only constant "
@@ -8274,12 +8818,49 @@ exprt numpy_call_expr::symbolic_norm(
     ieee_op("ieee_mul", from_double(lapack_tolerance, double_type()), value));
 }
 
+// norm(ord=2, -2 or 'nuc') of a matrix known only at run time: the largest,
+// the smallest or the sum of the run-time singular values, which raise
+// NumPy's LinAlgError for a non-finite matrix.
+exprt numpy_call_expr::runtime_spectral_norm(
+  const std::vector<std::vector<exprt>> &m,
+  norm_order order)
+{
+  if (m.empty())
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.norm currently supports only constant "
+      "numeric arrays");
+  if (std::max(m.size(), m[0].size()) > largest_runtime_order)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.norm orders 2, -2 and 'nuc' support only "
+      "run-time matrices up to 3x3");
+  return spectral_norm(
+    stored(runtime_decomposition(runtime_route::singular_values, "norm", m)),
+    std::min(m.size(), m[0].size()),
+    order);
+}
+
+// The largest, the smallest or the sum of the k singular values s.
+exprt numpy_call_expr::spectral_norm(
+  const exprt &s,
+  std::size_t k,
+  norm_order order)
+{
+  if (order != norm_order::nuclear)
+    return element(s, order == norm_order::l2 ? 0 : k - 1);
+  exprt sum = element(s, 0);
+  for (std::size_t j = 1; j < k; ++j)
+    sum = ieee_op("ieee_add", sum, element(s, j));
+  return sum;
+}
+
 namespace
 {
 struct norm_request
 {
   norm_order order = norm_order::none;
+  double power = 0.0;
   std::optional<long long> axis;
+  std::optional<std::pair<long long, long long>> axes;
   bool keepdims = false;
 };
 } // namespace
@@ -8288,17 +8869,36 @@ static norm_request parse_norm_request(const nlohmann::json &call)
 {
   norm_request request;
   if (call["args"].size() == 2)
-    request.order = parse_norm_order(call["args"][1]);
+    request.order = parse_norm_order(call["args"][1], request.power);
   for (const auto &kw : call.value("keywords", nlohmann::json::array()))
   {
     const std::string arg = kw.value("arg", "");
     numeric_value value;
     if (arg == "ord")
-      request.order = parse_norm_order(kw["value"]);
+      request.order = parse_norm_order(kw["value"], request.power);
     else if (arg == "keepdims")
       request.keepdims = kw["value"].value("value", nlohmann::json()) == true;
     else if (arg == "axis" && try_extract_numeric_constant(kw["value"], value))
       request.axis = value.int_value;
+    else if (arg == "axis" && kw["value"].value("_type", "") == "Tuple")
+    {
+      std::vector<long long> axes;
+      for (const auto &axis : kw["value"]["elts"])
+      {
+        if (!try_extract_numeric_constant(axis, value))
+          throw std::runtime_error(
+            "TypeError: numpy.linalg.norm axis must contain constant "
+            "integers");
+        axes.push_back(value.int_value);
+      }
+      if (axes.size() == 1)
+        request.axis = axes[0];
+      else if (axes.size() == 2)
+        request.axes = {{axes[0], axes[1]}};
+      else
+        throw std::runtime_error(
+          "ValueError: Improper number of dimensions to norm.");
+    }
     else if (arg != "axis" || !kw["value"]["value"].is_null())
       throw std::runtime_error(
         "TypeError: numpy.linalg.norm keyword '" + arg + "' is not supported");
@@ -8351,11 +8951,51 @@ static norm_value two_norm(const std::vector<double> &v)
   return {root, exact};
 }
 
-static norm_value vector_norm(const std::vector<double> &v, norm_order order)
+// NumPy's sum(|x|**p)**(1/p) of a vector, and for p = 0 its count of
+// non-zero entries. Each power and 1/p are within an ulp u and n
+// non-negative terms sum within n u, errors the root divides by |p|, and the
+// root adds its own u, so NumPy's value and this one are each within
+// (n + 4 + |ln sum|) u / |p| + u of the exact norm while every non-zero term,
+// the sum and the root are normal. A zero entry makes a negative
+// order's norm exactly 0.
+static norm_value power_norm(const std::vector<double> &v, double p)
 {
-  if (order == norm_order::frobenius)
+  if (p == 0.0)
+    return {
+      static_cast<double>(v.size() - std::count(v.begin(), v.end(), 0.0)),
+      true};
+  bool normal = true;
+  std::vector<double> terms;
+  for (double x : v)
+  {
+    terms.push_back(std::pow(std::fabs(x), p));
+    normal = normal && (x == 0.0 || std::isnormal(terms.back()));
+  }
+  if (p < 0.0 && std::count(v.begin(), v.end(), 0.0) > 0)
+    return {0.0, true};
+  const double sum = std::accumulate(terms.begin(), terms.end(), 0.0);
+  if (sum == 0.0)
+    return {0.0, true};
+  const double value = std::pow(sum, 1.0 / p);
+  const double error =
+    (static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
+      (DBL_EPSILON / 2) / std::fabs(p) +
+    DBL_EPSILON / 2;
+  if (
+    !normal || !std::isnormal(value) || sum > DBL_MAX / 2 ||
+    2.0 * error > lapack_tolerance)
     throw std::runtime_error(
-      "ValueError: Invalid norm order 'fro' for vectors");
+      "TypeError: numpy.linalg.norm cannot bound this vector's power norm");
+  return {value, false};
+}
+
+static norm_value
+vector_norm(const std::vector<double> &v, norm_order order, double power)
+{
+  if (order == norm_order::frobenius || order == norm_order::nuclear)
+    throw std::runtime_error(
+      std::string("ValueError: Invalid norm order '") +
+      (order == norm_order::nuclear ? "nuc" : "fro") + "' for vectors");
   if (v.empty() || order == norm_order::none || order == norm_order::l2)
     return two_norm(v);
   std::vector<double> magnitudes;
@@ -8369,6 +9009,10 @@ static norm_value vector_norm(const std::vector<double> &v, norm_order order)
     return {*std::max_element(magnitudes.begin(), magnitudes.end()), true};
   if (order == norm_order::negative_inf)
     return {*std::min_element(magnitudes.begin(), magnitudes.end()), true};
+  if (
+    order == norm_order::minus_one || order == norm_order::minus_two ||
+    order == norm_order::power)
+    return power_norm(v, power);
   throw std::runtime_error(
     "TypeError: numpy.linalg.norm order is not supported");
 }
@@ -8410,14 +9054,20 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
     return absolute_sum_extreme(m, false, order == norm_order::l1);
   if (order == norm_order::positive_inf || order == norm_order::negative_inf)
     return absolute_sum_extreme(m, true, order == norm_order::positive_inf);
-  if (order != norm_order::l2)
-    throw std::runtime_error("ValueError: Invalid norm order for matrices.");
-  if (m.size() != 2 || m[0].size() != 2)
-    throw std::runtime_error(
-      "TypeError: numpy.linalg.norm ord=2 of a matrix supports only 2x2 "
-      "matrices");
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
-  return {(std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2, false};
+  throw std::runtime_error("ValueError: Invalid norm order for matrices.");
+}
+
+// A constant matrix's norm. Orders 2, -2 and 'nuc' read singular_values,
+// whose rounding scales with the Frobenius norm: a radius relative to the
+// result itself would make a singular matrix's -2 norm exactly 0.
+exprt numpy_call_expr::constant_matrix_norm(
+  const std::vector<std::vector<double>> &m,
+  norm_order order)
+{
+  if (spectral_norm_orders.count(order))
+    return spectral_norm(
+      stored(singular_values(m)), std::min(m.size(), m[0].size()), order);
+  return bounded_norm(matrix_norm(m, order));
 }
 
 // The norms along `axis` of a matrix: of each column for axis 0, of each row
@@ -8425,7 +9075,8 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
 static std::vector<norm_value> axis_norms(
   const std::vector<std::vector<double>> &m,
   long long axis,
-  norm_order order)
+  norm_order order,
+  double power)
 {
   std::vector<std::vector<double>> lines;
   for (std::size_t k = 0; k < (axis == 0 ? m.front().size() : m.size()); ++k)
@@ -8436,7 +9087,7 @@ static std::vector<norm_value> axis_norms(
   }
   std::vector<norm_value> norms;
   for (const auto &line : lines)
-    norms.push_back(vector_norm(line, order));
+    norms.push_back(vector_norm(line, order, power));
   return norms;
 }
 
@@ -8498,31 +9149,70 @@ exprt numpy_call_expr::linalg_norm(
   const auto m = constant_norm_operand(arg, rank);
   if (!m)
   {
-    if (request.axis || request.keepdims)
+    if (request.axis || request.axes || request.keepdims)
       throw std::runtime_error(
         "TypeError: numpy.linalg.norm of a run-time array supports neither "
         "axis nor keepdims");
     return symbolic_norm(call_["args"][0], request.order);
   }
+  if (request.axes)
+    return linalg_norm_axes(
+      *m, rank, *request.axes, request.order, request.keepdims);
   const long long axis = checked_norm_axis(request.axis, rank);
   if (rank == 2 && request.axis)
-  {
-    std::vector<exprt> norms;
-    for (const norm_value &norm : axis_norms(*m, axis, request.order))
-      norms.push_back(bounded_norm(norm));
-    if (!request.keepdims || axis == 0)
-      return norm_array({norms}, request.keepdims);
-    std::vector<std::vector<exprt>> column;
-    for (const exprt &norm : norms)
-      column.push_back({norm});
-    return norm_array(column, true);
-  }
-  const exprt value = bounded_norm(
-    rank == 1 ? vector_norm(m->front(), request.order)
-              : matrix_norm(*m, request.order));
+    return linalg_norm_axis(
+      *m, axis, request.order, request.power, request.keepdims);
+  const exprt value =
+    rank == 1
+      ? bounded_norm(vector_norm(m->front(), request.order, request.power))
+      : constant_matrix_norm(*m, request.order);
   if (!request.keepdims)
     return value;
   return norm_array({{value}}, rank == 2);
+}
+
+exprt numpy_call_expr::linalg_norm_axes(
+  const std::vector<std::vector<double>> &matrix,
+  std::size_t rank,
+  const std::pair<long long, long long> &axes,
+  norm_order order,
+  bool keepdims)
+{
+  // Two distinct axes in bounds leave rank 2.
+  const long long first = checked_norm_axis(axes.first, rank);
+  const long long second = checked_norm_axis(axes.second, rank);
+  if (first == second)
+    throw std::runtime_error("ValueError: Duplicate axes given.");
+  // axis=(1, 0) takes the norm of the transpose, whose column sums are the
+  // rows'.
+  static const std::map<norm_order, norm_order> transposed = {
+    {norm_order::l1, norm_order::positive_inf},
+    {norm_order::positive_inf, norm_order::l1},
+    {norm_order::minus_one, norm_order::negative_inf},
+    {norm_order::negative_inf, norm_order::minus_one}};
+  const auto swapped = transposed.find(order);
+  if (first > second && swapped != transposed.end())
+    order = swapped->second;
+  const exprt value = constant_matrix_norm(matrix, order);
+  return keepdims ? norm_array({{value}}, true) : value;
+}
+
+exprt numpy_call_expr::linalg_norm_axis(
+  const std::vector<std::vector<double>> &matrix,
+  long long axis,
+  norm_order order,
+  double power,
+  bool keepdims)
+{
+  std::vector<exprt> norms;
+  for (const norm_value &norm : axis_norms(matrix, axis, order, power))
+    norms.push_back(bounded_norm(norm));
+  if (!keepdims || axis == 0)
+    return norm_array({norms}, keepdims);
+  std::vector<std::vector<exprt>> column;
+  for (const exprt &norm : norms)
+    column.push_back({norm});
+  return norm_array(column, true);
 }
 
 // A rounded norm is within lapack_tolerance of the computed one; one every
@@ -8662,6 +9352,38 @@ exprt numpy_call_expr::linalg_solve(
   }
 }
 
+exprt numpy_call_expr::linalg_solve_matrix(
+  const std::vector<std::vector<double>> &m,
+  const std::vector<std::vector<double>> &b)
+{
+  const std::size_t columns = b.empty() ? 0 : b.front().size();
+  std::vector<exprt> solved;
+  for (std::size_t column = 0; column < columns; ++column)
+  {
+    std::vector<double> rhs;
+    for (const auto &row : b)
+      rhs.push_back(row[column]);
+    solved.push_back(linalg_solve("solve", m, rhs));
+  }
+  return column_matrix(solved, m.size());
+}
+
+// The matrix of `rows` rows whose columns are `columns`.
+exprt numpy_call_expr::column_matrix(
+  const std::vector<exprt> &columns,
+  std::size_t rows)
+{
+  std::vector<exprt> result;
+  for (std::size_t i = 0; i < rows; ++i)
+  {
+    std::vector<exprt> row;
+    for (const exprt &column : columns)
+      row.push_back(element(column, i));
+    result.push_back(double_array(row));
+  }
+  return double_array(result);
+}
+
 exprt numpy_call_expr::bounded_solve(
   const std::string &function,
   const std::vector<std::vector<double>> &m,
@@ -8709,6 +9431,14 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigen_decomposition(m);
   if (function == "eigvals")
     return eigenvalues(m);
+  if (svd_values_only() && svd_flag("hermitian", false))
+  {
+    std::vector<std::vector<double>> effective = m;
+    for (std::size_t i = 0; i < m.size(); ++i)
+      for (std::size_t j = i + 1; j < m.size(); ++j)
+        effective[i][j] = m[j][i];
+    return singular_values(effective);
+  }
   return svd_values_only() ? singular_values(m) : svd_factors(m);
 }
 
@@ -8736,9 +9466,10 @@ bool numpy_call_expr::svd_flag(const std::string &name, bool fallback) const
 
 bool numpy_call_expr::svd_values_only() const
 {
-  if (svd_flag("hermitian", false))
+  if (svd_flag("hermitian", false) && svd_flag("compute_uv", true))
     throw std::runtime_error(
-      "TypeError: numpy.linalg.svd(hermitian=True) is not supported");
+      "TypeError: numpy.linalg.svd(hermitian=True) factors are not "
+      "supported");
   return !svd_flag("compute_uv", true);
 }
 
@@ -8796,11 +9527,22 @@ singular_gap(const std::vector<singular_triple> &triples, double rounding)
 // vectors has an arbitrary sign, flipped together so U @ diag(S) @ Vh keeps
 // A unless the singular value is zero; their components are as accurate as
 // the gap between the singular values allows.
+// Whether svd's factors of a matrix that is not diagonal take the dense
+// route: any but a 2x2 matrix, and a 2x2 one whose singular value is
+// repeated, as its vectors may be any rotation of the plane.
+static bool dense_factor_route(const std::vector<std::vector<double>> &m)
+{
+  if (svd_order(m) != 2)
+    return true;
+  const std::vector<singular_triple> triples = singular_triples_2x2(m);
+  return triples[0].sigma - triples[1].sigma <= 2e-12 * frobenius_norm(m);
+}
+
 exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
 {
   const std::size_t n = svd_order(m);
   const bool diagonal = n != 0 && is_diagonal(m);
-  if (!diagonal && n != 2)
+  if (!diagonal && dense_factor_route(m))
     return dense_svd_factors(m);
   const std::vector<singular_triple> triples =
     diagonal ? diagonal_singular_triples(m) : singular_triples_2x2(m);
@@ -8842,40 +9584,71 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
     {double_array(u_rows), double_array(sigmas), double_array(vh_rows)});
 }
 
+// Assumes |sum - target| <= bound. A program subtracts each entry of A from
+// its reconstruction, and 1 from the norm of a singular vector, but compares
+// two vectors' product with 0 directly (a NaN target).
+void numpy_call_expr::relate_near(const exprt &sum, double target, double bound)
+{
+  const exprt measured =
+    std::isnan(target)
+      ? sum
+      : ieee_op("ieee_sub", sum, from_double(target, double_type()));
+  code_assumet within{binary_relation_exprt(
+    abs_double(measured), "<=", from_double(bound, double_type()))};
+  within.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(within);
+}
+
+// The orthonormality relations of the `boxed` columns of U (`columns`) or
+// rows of Vh, each within `radius` of `vectors`.
+void numpy_call_expr::relate_orthogonality(
+  const exprt &factor,
+  bool columns,
+  const dense_spectrum::matrix &vectors,
+  const std::vector<bool> &boxed,
+  double radius)
+{
+  const std::size_t length = vectors.front().size();
+  for (std::size_t a = 0; a < vectors.size(); ++a)
+    for (std::size_t b = a; boxed[a] && b < vectors.size(); ++b)
+    {
+      if (!boxed[b])
+        continue;
+      std::vector<std::vector<box_factor>> terms;
+      for (std::size_t i = 0; i < length; ++i)
+        terms.push_back({{vectors[a][i], radius}, {vectors[b][i], radius}});
+      relate_near(
+        factor_product(factor, a, b, length, columns),
+        a == b ? 1.0 : NAN,
+        implied_bound(terms, a == b ? 1.0 : 0.0));
+    }
+}
+
 // The reconstruction and orthogonality relations of svd's factors as a
 // program spells them over the stored results: each entry of
 // U[:, :k] diag(S) Vh[:k, :] within its bound of A's, and the columns of U
 // and the rows of Vh orthonormal within theirs. They hold at every point of
-// the factors' boxes (a singular value whose vectors take independent signs
-// counts as either sign), so they restrict nothing; they let a solver relate
-// the results to the matrix without exploring the boxes.
+// the factors' boxes (a singular value past the rank, whose vectors take
+// independent signs, counts as either sign), so they restrict nothing; they
+// let a solver relate the results to the matrix without exploring the
+// boxes. A vector no box bounds (`boxed` false: a rotation in a plane) has
+// none.
 void numpy_call_expr::bind_svd_relations(
   const std::vector<std::vector<double>> &m,
   const dense_spectrum::singular_system &system,
   const std::array<exprt, 3> &factors,
   const std::pair<double, double> &radii,
-  const std::vector<double> &sign_free)
+  const std::array<std::vector<bool>, 2> &boxed)
 {
   const double value_radius = radii.first, r = radii.second;
-  const std::size_t k = system.sigma.size();
-  // A program subtracts each entry of A from its reconstruction, and 1 from
-  // the norm of a singular vector, but compares two vectors' product with 0
-  // directly.
-  const auto near = [&](const exprt &sum, double target, double bound) {
-    const exprt measured =
-      std::isnan(target)
-        ? sum
-        : ieee_op("ieee_sub", sum, from_double(target, double_type()));
-    code_assumet within{binary_relation_exprt(
-      abs_double(measured), "<=", from_double(bound, double_type()))};
-    within.location() = converter_.get_location_from_decl(call_);
-    converter_.add_instruction(within);
-  };
+  const std::size_t k = system.sigma.size(), rank = system.rank;
   // Each reconstructed entry is a sum of k products of three results; past
-  // max_reconstruction_products of them a solver takes minutes to find a
-  // counterexample, so a larger matrix keeps only the orthogonality ones.
-  const bool reconstruct =
-    m.size() * m[0].size() * k <= max_reconstruction_products;
+  // max_reconstruction_products of them, or with a term over a vector no
+  // box bounds, a solver takes minutes to find a counterexample, so the
+  // matrix keeps only the orthogonality ones.
+  bool reconstruct = m.size() * m[0].size() * k <= max_reconstruction_products;
+  for (std::size_t l = 0; l < k; ++l)
+    reconstruct = reconstruct && boxed[0][l] && boxed[1][l];
   for (std::size_t i = 0; reconstruct && i < m.size(); ++i)
     for (std::size_t j = 0; j < m[i].size(); ++j)
     {
@@ -8883,88 +9656,340 @@ void numpy_call_expr::bind_svd_relations(
       for (std::size_t l = 0; l < k; ++l)
         terms.push_back(
           {{system.u[l][i], r},
-           sign_free[l] > 0 ? box_factor{0.0, sign_free[l]}
-                            : box_factor{system.sigma[l], value_radius},
+           l < rank ? box_factor{system.sigma[l], value_radius}
+                    : box_factor{0.0, system.sigma[l] + value_radius},
            {system.v[l][j], r}});
-      near(
+      relate_near(
         reconstructed_entry(factors, i, j, k),
         m[i][j],
         implied_bound(terms, m[i][j]));
     }
-  for (bool columns : {true, false})
+  relate_orthogonality(factors[0], true, system.u, boxed[0], r);
+  relate_orthogonality(factors[2], false, system.v, boxed[1], r);
+  if (system.u_rest.size() >= 2)
+    relate_free_vectors(m, factors[0], true, system.u.size(), rank);
+  if (system.v_rest.size() >= 2)
+    relate_free_vectors(m, factors[2], false, system.v.size(), rank);
+}
+
+// A v for each row of Vh past the rank (A^T u for each column of U,
+// `columns`), as a program spells it: within rounding of zero, as LAPACK's
+// A is within lapack_tolerance ||A|| of U diag(S) Vh, its vectors are
+// orthonormal within 2 lapack_tolerance and its singular values past the
+// rank within 4e-12 ||A||. The orthonormality of these vectors, a product
+// of two unknowns, is left to space_vectors' construction in a plane, and
+// out in more dimensions: as a relation it makes a solver take minutes to
+// find a counterexample.
+void numpy_call_expr::relate_free_vectors(
+  const std::vector<std::vector<double>> &m,
+  const exprt &factor,
+  bool columns,
+  std::size_t count,
+  std::size_t rank)
+{
+  const std::size_t length = columns ? m.size() : m[0].size();
+  const std::size_t others = columns ? m[0].size() : m.size();
+  const double norm = frobenius_norm(m);
+  const double k = static_cast<double>(std::min(length, others));
+  const double image =
+    1e-12 * norm * (2 + 2 * static_cast<double>(rank) + 4 * k) +
+    1e-14 * (1 + norm);
+  for (std::size_t a = rank; a < count; ++a)
+    for (std::size_t o = 0; o < others; ++o)
+    {
+      std::vector<exprt> terms;
+      for (std::size_t i = 0; i < length; ++i)
+        terms.push_back(ieee_op(
+          "ieee_mul",
+          from_double(columns ? m[i][o] : m[o][i], double_type()),
+          columns ? element(element(factor, i), a)
+                  : element(element(factor, a), i)));
+      relate_near(summed(terms), NAN, image);
+    }
+}
+
+// A v - s u for the columns of U and rows of Vh at `columns`, as a program
+// spells it: within the bound relate_free_vectors derives for s = 0, which
+// covers a positive s, as U diag(S) Vh is within lapack_tolerance ||A|| of
+// A and the vectors are orthonormal within 2 lapack_tolerance.
+void numpy_call_expr::relate_singular_vectors(
+  const std::vector<std::vector<double>> &m,
+  const std::array<exprt, 3> &factors,
+  const std::vector<std::size_t> &columns)
+{
+  const double norm = frobenius_norm(m);
+  const double k = static_cast<double>(std::min(m.size(), m[0].size()));
+  const double bound = 1e-12 * norm * (2 + 6 * k) + 1e-14 * (1 + norm);
+  for (std::size_t c : columns)
+    for (std::size_t i = 0; i < m.size(); ++i)
+    {
+      std::vector<exprt> terms;
+      for (std::size_t j = 0; j < m[i].size(); ++j)
+        terms.push_back(ieee_op(
+          "ieee_mul",
+          from_double(m[i][j], double_type()),
+          element(element(factors[2], c), j)));
+      relate_near(
+        ieee_op(
+          "ieee_sub",
+          summed(terms),
+          ieee_op(
+            "ieee_mul",
+            element(factors[1], c),
+            element(element(factors[0], i), c))),
+        NAN,
+        bound);
+    }
+}
+
+// The coefficients and components of unit vectors lie within [-1, 1].
+constexpr double unit_box = 1 + 1e-9;
+
+// The coefficients of a space's vectors over a basis of it. For a plane, a
+// rotation or reflection: the unit (a, b), within 1e-10 of it, the first
+// vector a b1 + b b2 and the second +-(-b b1 + a b2). For more dimensions,
+// each coefficient of the first `count` vectors anywhere in [-1, 1]:
+// products of unknowns that kept the vectors orthonormal would take a
+// solver minutes.
+space_turn numpy_call_expr::turn(std::size_t dimension, std::size_t count)
+{
+  space_turn turn;
+  if (dimension == 2)
   {
-    const dense_spectrum::matrix &vectors = columns ? system.u : system.v;
-    for (std::size_t a = 0; a < vectors.size(); ++a)
-      for (std::size_t b = a; b < vectors.size(); ++b)
-      {
-        std::vector<std::vector<box_factor>> terms;
-        for (std::size_t i = 0; i < vectors[a].size(); ++i)
-          terms.push_back({{vectors[a][i], r}, {vectors[b][i], r}});
-        near(
-          factor_product(
-            columns ? factors[0] : factors[2],
-            a,
-            b,
-            vectors[a].size(),
-            columns),
-          a == b ? 1.0 : NAN,
-          implied_bound(terms, a == b ? 1.0 : 0.0));
-      }
+    const exprt a = lapack_value(0.0, unit_box),
+                b = lapack_value(0.0, unit_box);
+    relate_near(
+      ieee_op("ieee_add", ieee_op("ieee_mul", a, a), ieee_op("ieee_mul", b, b)),
+      1.0,
+      1e-10);
+    turn.q = {{a, negate_double(b)}, {b, a}};
+  }
+  else
+  {
+    for (std::size_t j = 0; j < dimension; ++j)
+    {
+      turn.q.emplace_back();
+      for (std::size_t c = 0; c < count; ++c)
+        turn.q.back().push_back(lapack_value(0.0, unit_box));
+    }
+    // Free coefficients already take either sign.
+    turn.flip = false_exprt();
+    return turn;
+  }
+  turn.flip = nondet_bool();
+  return turn;
+}
+
+// The first `count` vectors of an orthonormal set LAPACK may return anywhere
+// in the space the orthonormal `basis` spans: vector c is the sum of
+// q[j][c] basis[j] for the turn's coefficients, the last of a plane flipped by
+// the turn, up to the components' slack, which covers how far LAPACK's space
+// lies from the computed one (`tilt` per component), LAPACK's own
+// orthogonality and rounding.
+std::vector<std::vector<exprt>> numpy_call_expr::space_vectors(
+  const dense_spectrum::matrix &basis,
+  std::size_t count,
+  double tilt,
+  const space_turn &turn)
+{
+  const std::size_t d = basis.size(), length = basis.front().size();
+  const double slack = 4 * tilt + 16 * lapack_tolerance +
+                       static_cast<double>((d - 1) * (d - 1)) * 1e-15;
+  std::vector<std::vector<exprt>> vectors;
+  for (std::size_t c = 0; c < count; ++c)
+  {
+    std::vector<exprt> vector;
+    for (std::size_t i = 0; i < length; ++i)
+    {
+      exprt centre = ieee_op(
+        "ieee_mul", turn.q[0][c], from_double(basis[0][i], double_type()));
+      for (std::size_t j = 1; j < d; ++j)
+        centre = ieee_op(
+          "ieee_add",
+          centre,
+          ieee_op(
+            "ieee_mul", turn.q[j][c], from_double(basis[j][i], double_type())));
+      const exprt x = lapack_value(0.0, unit_box);
+      relate_near(
+        ieee_op(
+          "ieee_sub",
+          x,
+          c + 1 == d && d == 2
+            ? if_exprt(turn.flip, negate_double(centre), centre)
+            : centre),
+        NAN,
+        slack);
+      vector.push_back(x);
+    }
+    vectors.push_back(vector);
+  }
+  return vectors;
+}
+
+// The vectors of a factor past the rank: a single one, which completes the
+// space the others leave, fixed up to its sign; any orthonormal set of that
+// space when it has more dimensions, as space_vectors gives them.
+std::vector<std::vector<exprt>> numpy_call_expr::vectors_past_rank(
+  const dense_spectrum::matrix &vectors,
+  const dense_spectrum::matrix &rest,
+  std::size_t rank,
+  double radius)
+{
+  const std::size_t count = vectors.size() - rank;
+  // The plane is as far from LAPACK's as the first `rank` vectors are from
+  // their computed ones, to which it is orthogonal.
+  const double tilt =
+    1.01 * std::sqrt(static_cast<double>(rank)) *
+    (std::sqrt(static_cast<double>(vectors.front().size())) * radius +
+     2 * lapack_tolerance);
+  if (rest.size() >= 2 && count > 0)
+    return space_vectors(rest, count, tilt, turn(rest.size(), count));
+  std::vector<std::vector<exprt>> out;
+  for (std::size_t j = rank; j < vectors.size(); ++j)
+  {
+    std::vector<exprt> components;
+    for (double component : vectors[j])
+      components.push_back(lapack_value(component, radius));
+    out.push_back(with_any_sign(components));
+  }
+  return out;
+}
+
+// Whether the singular values above rounding at j and j + 1 are within
+// rounding of each other: a repeated value, whose vectors LAPACK may rotate
+// in the space they span.
+static std::vector<bool> repeated_pairs(
+  const dense_spectrum::singular_system &system,
+  double value_radius)
+{
+  std::vector<bool> starts(system.rank, false);
+  for (std::size_t j = 0; j + 1 < system.rank; ++j)
+    starts[j] = system.sigma[j] - system.sigma[j + 1] <= 2 * value_radius;
+  return starts;
+}
+
+// How far LAPACK's singular vectors (or the plane of a repeated value's) of
+// the values above rounding may lie from the computed ones: as the gaps
+// between those values, other than within a repeated pair, and between the
+// smallest of them and the rest (zero singular values, or the vectors that
+// complete a full factor), allow.
+static double determined_vector_radius(
+  const dense_spectrum::singular_system &system,
+  const std::vector<bool> &pairs,
+  double norm)
+{
+  const std::size_t rank = system.rank;
+  double gap = INFINITY;
+  for (std::size_t j = 0; j + 1 < rank; ++j)
+    if (!pairs[j])
+      gap = std::min(gap, system.sigma[j] - system.sigma[j + 1]);
+  const bool completed = rank < system.u.size() || rank < system.v.size();
+  if (rank > 0 && completed)
+    gap = std::min(
+      gap,
+      system.sigma[rank - 1] -
+        (rank < system.sigma.size() ? system.sigma[rank] : 0.0));
+  return 1e-12 * (1 + norm / gap);
+}
+
+// The singular vectors of the values above rounding: each pair within
+// `radius` of the computed one, with a sign LAPACK picks per triple, and
+// those of a repeated value an orthonormal set anywhere in the space their
+// computed ones span, turned the same way in U and in Vh (so U diag(S) Vh is
+// kept). `free_columns` lists those whose turn has free coefficients.
+void numpy_call_expr::determined_vectors(
+  const dense_spectrum::singular_system &system,
+  const std::vector<bool> &pairs,
+  double radius,
+  std::vector<std::vector<exprt>> &us,
+  std::vector<std::vector<exprt>> &vs,
+  std::array<std::vector<bool>, 2> &boxed,
+  std::vector<std::size_t> &free_columns)
+{
+  const auto box = [&](const std::vector<double> &vector) {
+    std::vector<exprt> components;
+    for (double component : vector)
+      components.push_back(lapack_value(component, radius));
+    return components;
+  };
+  const double length =
+    static_cast<double>(system.u.front().size() + system.v.front().size());
+  for (std::size_t j = 0; j < system.rank;)
+  {
+    if (!pairs[j])
+    {
+      const exprt flip = nondet_bool();
+      us.push_back(signed_by(flip, box(system.u[j])));
+      vs.push_back(signed_by(flip, box(system.v[j])));
+      boxed[0].push_back(true);
+      boxed[1].push_back(true);
+      ++j;
+      continue;
+    }
+    std::size_t d = 2;
+    while (pairs[j + d - 1])
+      ++d;
+    // The computed space of a repeated value is as far from LAPACK's as
+    // each of its vectors may be.
+    const double tilt = 1.01 * std::sqrt(static_cast<double>(d)) *
+                        (std::sqrt(length) * radius + 2 * lapack_tolerance);
+    const space_turn shared = turn(d, d);
+    if (d > 2)
+      for (std::size_t c = j; c < j + d; ++c)
+        free_columns.push_back(c);
+    const auto run = [&](const dense_spectrum::matrix &vectors) {
+      return dense_spectrum::matrix(
+        vectors.begin() + j, vectors.begin() + j + d);
+    };
+    for (auto &u : space_vectors(run(system.u), d, tilt, shared))
+      us.push_back(u);
+    for (auto &v : space_vectors(run(system.v), d, tilt, shared))
+      vs.push_back(v);
+    boxed[0].insert(boxed[0].end(), d, false);
+    boxed[1].insert(boxed[1].end(), d, false);
+    j += d;
   }
 }
 
 // svd's (U, S, Vh) of a dense matrix (square and larger than 2x2, or
-// rectangular) whose singular values are distinct: each factor within the
-// radius the gap between them allows of the extended-precision one, which
-// singular_system_of checked against the reconstruction and orthogonality
-// relations. LAPACK picks the sign per singular triple (independently for a
-// singular value within rounding of zero, and for each vector that only
-// completes a full factor). U is m x m and Vh n x n with full_matrices, and
-// m x k and k x n without (k = min(m, n)).
+// rectangular) whose singular values above rounding are distinct: each
+// singular triple of those within the radius the gaps allow of the
+// extended-precision one, which singular_system_of checked against the
+// reconstruction and orthogonality relations, with a sign LAPACK picks per
+// triple. The vectors past the rank (zero singular values, and the extra
+// ones of a full factor) span what the others leave: a single one is fixed
+// up to its sign, and two or more are any orthonormal basis of that space.
+// U is m x m and Vh n x n with full_matrices, and m x k and k x n without
+// (k = min(m, n)).
 exprt numpy_call_expr::dense_svd_factors(
   const std::vector<std::vector<double>> &m)
 {
   const dense_spectrum::singular_system system =
     dense_spectrum::singular_system_of(m, svd_flag("full_matrices", true));
-  const std::size_t k = system.sigma.size();
+  const std::size_t k = system.sigma.size(), rank = system.rank;
   const double norm = frobenius_norm(m);
   const double value_radius = 1e-12 * norm;
-  std::vector<singular_triple> triples;
-  for (std::size_t j = 0; j < k; ++j)
-    triples.push_back({system.sigma[j], system.u[j], system.v[j]});
-  double gap = singular_gap(triples, 2 * value_radius);
-  // A vector that completes a full factor spans what A's range (or row
-  // space) leaves, as accurate as the smallest singular value allows.
-  if (system.u.size() > k || system.v.size() > k)
-    gap = std::min(gap, system.sigma.back());
-  const double vector_radius = 1e-12 * (1 + norm / gap);
+  const std::vector<bool> pairs = repeated_pairs(system, value_radius);
+  const double vector_radius = determined_vector_radius(system, pairs, norm);
   if (vector_radius > 1e-6)
     throw std::runtime_error(
       "TypeError: numpy.linalg.svd of a matrix larger than 2x2 with close "
       "singular values is not supported");
-  const auto box = [&](const std::vector<double> &vector) {
-    std::vector<exprt> components;
-    for (double component : vector)
-      components.push_back(lapack_value(component, vector_radius));
-    return components;
-  };
   std::vector<std::vector<exprt>> us, vs;
+  std::array<std::vector<bool>, 2> boxed;
+  std::vector<std::size_t> free_columns;
+  determined_vectors(system, pairs, vector_radius, us, vs, boxed, free_columns);
+  for (auto &u :
+       vectors_past_rank(system.u, system.u_rest, rank, vector_radius))
+    us.push_back(u);
+  for (auto &v :
+       vectors_past_rank(system.v, system.v_rest, rank, vector_radius))
+    vs.push_back(v);
+  boxed[0].resize(us.size(), system.u_rest.size() < 2);
+  boxed[1].resize(vs.size(), system.v_rest.size() < 2);
   std::vector<exprt> sigmas;
-  std::vector<double> sign_free;
   for (std::size_t j = 0; j < k; ++j)
-  {
-    const singular_triple &t = triples[j];
-    sigmas.push_back(lapack_value(t.sigma, value_radius));
-    const bool tied = t.sigma > value_radius;
-    sign_free.push_back(tied ? 0.0 : t.sigma + value_radius);
-    const exprt flip = nondet_bool();
-    us.push_back(signed_by(flip, box(t.u)));
-    vs.push_back(signed_by(tied ? flip : nondet_bool(), box(t.v)));
-  }
-  for (std::size_t j = k; j < system.u.size(); ++j)
-    us.push_back(with_any_sign(box(system.u[j])));
-  for (std::size_t j = k; j < system.v.size(); ++j)
-    vs.push_back(with_any_sign(box(system.v[j])));
+    sigmas.push_back(lapack_value(system.sigma[j], value_radius));
   assume_singular_order(sigmas);
   std::vector<exprt> u_rows, vh_rows;
   for (std::size_t i = 0; i < m.size(); ++i)
@@ -8980,7 +10005,8 @@ exprt numpy_call_expr::dense_svd_factors(
   const exprt s = stored(double_array(sigmas));
   const exprt vh = stored(double_array(vh_rows));
   bind_svd_relations(
-    m, system, {u, s, vh}, {value_radius, vector_radius}, sign_free);
+    m, system, {u, s, vh}, {value_radius, vector_radius}, boxed);
+  relate_singular_vectors(m, {u, s, vh}, free_columns);
   return linalg_tuple({u, s, vh});
 }
 
@@ -9056,7 +10082,7 @@ exprt numpy_call_expr::bounded_binary_ufunc(const std::string &function)
   }
   const exprt &a = operands[0], &b = operands[1];
   for (const exprt &operand : operands)
-    if (!is_number_type(array_leaf_type(operand.type())))
+    if (!type_utils::is_number_type(array_leaf_type(operand.type())))
       throw std::runtime_error(
         "TypeError: numpy." + function + " of a non-number is not supported");
   const std::string model =
@@ -9110,7 +10136,7 @@ arithmetic_leaf(const std::string &function, const std::vector<exprt> &operands)
   for (const exprt &operand : operands)
   {
     const typet &leaf = array_leaf_type(operand.type());
-    if (leaf.is_bool() || !is_number_type(leaf))
+    if (leaf.is_bool() || !type_utils::is_number_type(leaf))
       throw std::runtime_error(
         "TypeError: numpy." + function + "() of " +
         (leaf.is_bool() ? "a bool operand" : "this operand") +
@@ -9188,7 +10214,7 @@ numpy_call_expr::unary_element(const std::string &function, const exprt &x)
     return reciprocal_element(x);
   if (function != "absolute" && function != "fabs")
     return std::nullopt;
-  if (x.type().is_floatbv())
+  if (is_floatbv_type(python_expr::scalar_probe_type(x.type())))
     return abs_double(x);
   return exprt(if_exprt(
     binary_relation_exprt(x, "<", from_integer(0, x.type())), negated, x));
@@ -9806,7 +10832,7 @@ std::optional<exprt> numpy_call_expr::ufunc_mask(const std::string &function)
   const nlohmann::json *where = keyword_value(call_, "where");
   if (!where)
     return std::nullopt;
-  if (is_none(*where))
+  if (is_none_literal(*where))
     return false_exprt();
   return mask_operand(function, tuples_as_lists(*where));
 }
@@ -9856,7 +10882,7 @@ exprt numpy_call_expr::mask_operand(
       "not", {boolean_mask(function, node["operand"])});
   const exprt mask = elementwise_operand(function, node);
   const typet &leaf = array_leaf_type(mask.type());
-  if (!is_number_type(leaf))
+  if (!type_utils::is_number_type(leaf))
     throw std::runtime_error(
       "TypeError: numpy." + function +
       "() where= of this argument is not supported");
@@ -9907,7 +10933,7 @@ exprt numpy_call_expr::elementwise_relation(
 
 exprt numpy_call_expr::truth_of(const exprt &element)
 {
-  if (element.type().is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(element.type())))
     return element;
   exprt nonzero("notequal", bool_type());
   nonzero.copy_to_operands(element, gen_zero(element.type()));
@@ -9936,7 +10962,7 @@ out_node(const nlohmann::json &call, std::size_t arity)
         "The 'out' tuple must have exactly one entry per ufunc output");
     node = node["elts"][0];
   }
-  if (is_none(node))
+  if (is_none_literal(node))
     return std::nullopt;
   const std::string type = node.value("_type", "");
   if (type == "List" || type == "Tuple" || type == "Constant")
@@ -10111,7 +11137,7 @@ std::optional<exprt> numpy_call_expr::elementwise_math(
   const nlohmann::json &arg)
 {
   const exprt x = elementwise_operand(function, arg);
-  if (!is_number_type(array_leaf_type(x.type())))
+  if (!type_utils::is_number_type(array_leaf_type(x.type())))
     return std::nullopt;
   return apply_ufunc(
     function, {x}, double_type(), [&](const std::vector<exprt> &element) {
@@ -10230,7 +11256,7 @@ numpy_call_expr::try_float_predicate(const std::string &function)
   reject_ufunc_keywords_and_arity(call_, function, 1, false);
   const exprt x =
     elementwise_operand(function, tuples_as_lists(call_["args"][0]));
-  if (!is_number_type(array_leaf_type(x.type())))
+  if (!type_utils::is_number_type(array_leaf_type(x.type())))
     throw std::runtime_error(
       "TypeError: numpy." + function + " of this argument is not supported");
   return apply_ufunc(
@@ -10820,14 +11846,15 @@ std::optional<exprt> numpy_call_expr::try_transpose_name_arg(
     typet flat_ptr_type =
       pointer_typet(is_float ? base_type : long_long_int_type());
     if (!args.empty())
-      args[0] = np_typecast(args[0], flat_ptr_type);
+      args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
 
     exprt row0 = np_index(
       *converter_.current_lhs,
       from_integer(0, size_type()),
       result_type.subtype());
     exprt elem00 = np_index(row0, from_integer(0, size_type()), base_type);
-    args.push_back(np_typecast(np_address_of(elem00), flat_ptr_type));
+    args.push_back(
+      python_expr::build_plain_typecast(np_address_of(elem00), flat_ptr_type));
     args.push_back(from_integer(shape[0], int_type()));
     args.push_back(from_integer(shape[1], int_type()));
     return call;
@@ -11294,8 +12321,8 @@ exprt numpy_call_expr::create_expr_from_call()
       const typet &dt = cached_double_type();
       if (is_complex_type(arg_expr.type()))
       {
-        exprt real = np_member(arg_expr, "real", dt);
-        exprt imag = np_member(arg_expr, "imag", dt);
+        exprt real = complex_member(arg_expr, "real", dt);
+        exprt imag = complex_member(arg_expr, "imag", dt);
         if (function == "real")
           return real;
         if (function == "imag")
@@ -11327,14 +12354,16 @@ exprt numpy_call_expr::create_expr_from_call()
           return arg_expr;
         if (function == "abs")
         {
-          exprt real =
-            arg_expr.type() == dt ? arg_expr : np_typecast(arg_expr, dt);
+          exprt real = arg_expr.type() == dt
+                         ? arg_expr
+                         : python_expr::build_plain_typecast(arg_expr, dt);
           return converter_.get_math_handler().handle_fabs(real, call_);
         }
         if (function == "angle")
         {
-          exprt real =
-            arg_expr.type() == dt ? arg_expr : np_typecast(arg_expr, dt);
+          exprt real = arg_expr.type() == dt
+                         ? arg_expr
+                         : python_expr::build_plain_typecast(arg_expr, dt);
           return converter_.get_math_handler().handle_atan2(
             from_double(0.0, dt), real, call_);
         }
@@ -11682,13 +12711,15 @@ exprt numpy_call_expr::create_expr_from_call()
           typet flat_ptr_type =
             pointer_typet(is_float ? base_type : long_long_int_type());
           if (!args.empty())
-            args[0] = np_typecast(args[0], flat_ptr_type);
+            args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
 
           exprt row0 = np_index(
             current_lhs, from_integer(0, size_type()), result_type.subtype());
           exprt elem00 =
             np_index(row0, from_integer(0, size_type()), base_type);
-          args.push_back(np_typecast(np_address_of(elem00), flat_ptr_type));
+          args.push_back(
+            python_expr::build_plain_typecast(
+              np_address_of(elem00), flat_ptr_type));
           args.push_back(from_integer(shape[0], int_type()));
           args.push_back(from_integer(shape[1], int_type()));
           return call;
@@ -12311,8 +13342,8 @@ exprt numpy_call_expr::create_expr_from_call()
         auto &args = call.arguments();
         if (args.size() >= 2)
         {
-          args[0] = np_typecast(args[0], flat_ptr_type);
-          args[1] = np_typecast(args[1], flat_ptr_type);
+          args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
+          args[1] = python_expr::build_plain_typecast(args[1], flat_ptr_type);
         }
 
         // Arguments:
@@ -12335,7 +13366,8 @@ exprt numpy_call_expr::create_expr_from_call()
             np_index(row0, from_integer(0, size_type()), base_type);
           result_ptr = np_address_of(elem00);
         }
-        args.push_back(np_typecast(result_ptr, flat_ptr_type));
+        args.push_back(
+          python_expr::build_plain_typecast(result_ptr, flat_ptr_type));
         args.push_back(from_integer(m, long_long_int_type()));
         args.push_back(from_integer(n, long_long_int_type()));
         args.push_back(from_integer(p, long_long_int_type()));
@@ -12436,13 +13468,15 @@ exprt numpy_call_expr::create_expr_from_call()
           pointer_typet(is_float ? double_type() : long_long_int_type());
         if (args.size() >= 2)
         {
-          // V.3: build the flat-pointer arg casts in IREP2 via np_typecast,
-          // matching the sibling binary-op branches (e.g. lines 3133-3134).
-          args[0] = np_typecast(args[0], flat_ptr_type);
-          args[1] = np_typecast(args[1], flat_ptr_type);
+          // V.3: build the flat-pointer arg casts in IREP2 via
+          // build_plain_typecast, matching the sibling binary-op branches (e.g.
+          // lines 3133-3134).
+          args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
+          args[1] = python_expr::build_plain_typecast(args[1], flat_ptr_type);
         }
         args.push_back(
-          np_typecast(np_address_of(*converter_.current_lhs), flat_ptr_type));
+          python_expr::build_plain_typecast(
+            np_address_of(*converter_.current_lhs), flat_ptr_type));
         args.push_back(as_dim(lhs_shape, 0));
         args.push_back(as_dim(lhs_shape, 1));
         args.push_back(as_dim(rhs_shape, 0));
@@ -12547,8 +13581,8 @@ exprt numpy_call_expr::create_expr_from_call()
       auto &args = call.arguments();
       if (args.size() >= 2)
       {
-        args[0] = np_typecast(args[0], flat_ptr_type);
-        args[1] = np_typecast(args[1], flat_ptr_type);
+        args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
+        args[1] = python_expr::build_plain_typecast(args[1], flat_ptr_type);
       }
 
       exprt result_ptr;
@@ -12565,7 +13599,8 @@ exprt numpy_call_expr::create_expr_from_call()
         exprt elem00 = np_index(row0, from_integer(0, size_type()), base_type);
         result_ptr = np_address_of(elem00);
       }
-      args.push_back(np_typecast(result_ptr, flat_ptr_type));
+      args.push_back(
+        python_expr::build_plain_typecast(result_ptr, flat_ptr_type));
       args.push_back(from_integer(m, long_long_int_type()));
       args.push_back(from_integer(n, long_long_int_type()));
       args.push_back(from_integer(p, long_long_int_type()));
@@ -13502,7 +14537,7 @@ static exprt build_searchsorted_position_expr(
     exprt inc = if_exprt(satisfied, make_index(1), make_index(0));
     count = python_expr::build_add(count, inc, count.type());
   }
-  if (target.type().is_floatbv())
+  if (is_floatbv_type(python_expr::scalar_probe_type(target.type())))
   {
     exprt target_is_nan = python_expr::build_notequal(target, target);
     return if_exprt(target_is_nan, make_index(values.size()), count);
@@ -14220,7 +15255,9 @@ exprt numpy_call_expr::reduce_scalar(
     return from_double(0.0, double_type());
   if (function == "any" || function == "all")
     return typecast_exprt(value, bool_type());
-  if (function == "mean" && !value.type().is_floatbv())
+  if (
+    function == "mean" &&
+    !is_floatbv_type(python_expr::scalar_probe_type(value.type())))
     return typecast_exprt(value, double_type());
   return value;
 }
@@ -14647,7 +15684,9 @@ exprt numpy_call_expr::unfolded_scalar_binary(
     wide.type() = t;
     return wide;
   }
-  if (overflow_checks_enabled() && !wide.type().is_floatbv())
+  if (
+    overflow_checks_enabled() &&
+    !is_floatbv_type(python_expr::scalar_probe_type(wide.type())))
   {
     const std::size_t bits = get_dtype_size();
     const bool is_unsigned = t.is_unsignedbv();
@@ -15429,17 +16468,6 @@ exprt numpy_call_expr::get()
       return arg;
     };
 
-    // Used by full()/eye()/identity()/linspace() below, which build
-    // numeric (not boolean) literals -- kept local since that shape
-    // materialization is unrelated to the comparison/logical evaluation
-    // above and out of this fix's scope.
-    auto make_constant = [](const auto &value) {
-      nlohmann::json out;
-      out["_type"] = "Constant";
-      out["value"] = value;
-      return out;
-    };
-
     auto make_list = [](const std::vector<nlohmann::json> &elts) {
       nlohmann::json out;
       out["_type"] = "List";
@@ -15567,9 +16595,7 @@ exprt numpy_call_expr::get()
             if (converter_.in_rhs_type_probe_)
               return gen_zero(converter_.get_type_handler().get_list_type());
             exprt size_expr = converter_.get_expr(call_["args"][0]);
-            if (
-              size_expr.type().is_signedbv() ||
-              size_expr.type().is_unsignedbv())
+            if (is_bv_type(python_expr::scalar_probe_type(size_expr.type())))
             {
               exprt fill_expr = converter_.get_expr(call_["args"][1]);
               typet elem_type = fill_expr.type();
@@ -15938,8 +16964,7 @@ exprt numpy_call_expr::get()
       try
       {
         exprt size_expr = converter_.get_expr(shape_arg);
-        if (
-          !size_expr.type().is_signedbv() && !size_expr.type().is_unsignedbv())
+        if (!is_bv_type(python_expr::scalar_probe_type(size_expr.type())))
           throw std::runtime_error("");
 
         // Determine fill value and its type from the fill constant + dtype.

@@ -58,6 +58,7 @@ Solidity-specific flags (a full list is available via `esbmc --help`):
 | `--unbound` | Model external function calls as arbitrary behaviour (default) |
 | `--bound` | Model inter-contract function calls within a bounded system |
 | `--reentry-check` | Detect reentrancy behaviour during contract execution |
+| `--negating-property <spec>` | Negate the `assert`s of one function, named `[contract:]function[:line]`; with a line, only the asserts on that line (all of the function's asserts if none is there). If both an assertion and its negation verify, the assertion is unreachable |
 
 Common ESBMC flags that work with Solidity:
 
@@ -73,7 +74,7 @@ Common ESBMC flags that work with Solidity:
 
 ## Writing Verification Harnesses
 
-You write properties directly inside contract functions using `assert`, `__ESBMC_assume`, and `__VERIFIER_nondet_*`:
+You write properties directly inside contract functions using `assert` and `__ESBMC_assume` (declared as an empty stub, see [Verification Harness Primitives](/docs/solidity/supported-features#verification-harness-primitives)). Inputs are non-deterministic through the arguments of the public functions:
 
 ```solidity
 pragma solidity >=0.8.0;

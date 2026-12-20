@@ -46,6 +46,10 @@ supported and the known restrictions.
   while `CV > 0`. `CTU`'s `R` and `CTD`'s `LD` (or CODESYS's `LOAD`) take the
   power flow of the contact or block `Q` wired to them; `LD` reloads
   `CV := PV` before the count-down.
+- **Edge triggers** — `R_TRIG` and `F_TRIG`, as MATIEC defines them: `Q` is
+  true for the one scan in which `CLK` rises (`R_TRIG`) or falls (`F_TRIG`).
+  Their memory starts false, so an `F_TRIG` whose `CLK` is false on the first
+  scan sets `Q` on that scan.
 - **Non-numeric presets** — a `PT`/`PV` given as a variable rather than a
   literal is resolved rather than aborting the run.
 - **Arithmetic function blocks** — `ADD`, `SUB`, `MUL`, `DIV`, and `MOVE`.
@@ -82,7 +86,7 @@ supported and the known restrictions.
   serialisations are not parsed.
 - **POU body notations.** Only the `<LD>` / `<ladderDiagram>` body of a program
   POU, and the `<ST>` body of a function block, are translated. A POU whose body is `<ST>`, `<FBD>`,
-  `<SFC>` or `<IL>` is rejected with
+  `<SFC>`, `<IL>` or an unknown tag is rejected with
   `UnsupportedConstruct(<notation> body of POU '<name>', tier=2)`. Ladder nested
   in `<SFC>` step actions is rejected with the rest of the chart: the step and
   transition sequencing that gates those actions is not modelled, so running
@@ -102,22 +106,24 @@ supported and the known restrictions.
   with `UnsupportedConstruct` rather than read as 0.
 - **Declarations and block pins.** The parser refuses, rather than reads as
   something else: a name declared twice in one interface, a name that starts
-  with `__edge_prev_`, `__edge_q_`, `__timer_prev_` or `__ctr_prev_`, a variable
-  of a derived type used as a contact, coil or block pin, a coil `kind` or
-  `storage` other than `set`, `reset` or `none`, two timers or two counters that
-  resolve to one instance name (an unnamed block takes the name of its `Q`
-  variable), an `EN` of a standard or user function block wired to anything but
-  the left power rail, and an `ENO` that feeds anything but the right power
-  rail ([#8859](https://github.com/esbmc/esbmc/pull/8859)). A Boolean
-  variable that only a block pin reads (`IN`, `CU`, `CD`, `R`, `LD`) and nothing
-  writes is a free input, as one that only a contact reads is.
+  with `__edge_prev_`, `__edge_q_`, `__timer_prev_`, `__ctr_prev_` or
+  `__trig_m_`, a variable of a derived type used as a contact, coil or block
+  pin, a coil `kind` or `storage` other than `set`, `reset` or `none`, two
+  timers, two counters or two edge triggers that resolve to one instance name
+  (an unnamed block takes the name of its `Q` variable), an `EN` of a standard
+  or user function block wired to anything but the left power rail, and an
+  `ENO` that feeds anything but the right power rail
+  ([#8859](https://github.com/esbmc/esbmc/pull/8859)). A Boolean variable that
+  only a block pin reads (`IN`, `CU`, `CD`, `R`, `LD`, `CLK`) and nothing writes
+  is a free input, as one that only a contact reads is.
 - **Types and values.** An elementary type with no model, such as `BYTE`,
   `WORD`, `UINT`, `SINT` or `LINT`, is refused rather than read as another
   type. So are an `INT` initial value or literal outside 16 bits,
   a `DINT` or `TIME` initial value outside 32 bits, and a timer whose `ET` is
   `INT` with a wider `PT`. A coil on an input variable is refused, a timer's
-  `IN` and `Q` and its `PT` and `ET`, and a counter's `PV` and `CV`, must be
-  distinct variables, and a counter with an `INT` `CV` needs an `INT` preset.
+  `IN` and `Q` and its `PT` and `ET`, a counter's `PV` and `CV`, and an edge
+  trigger's `CLK` and `Q` must be distinct variables, and a counter with an
+  `INT` `CV` needs an `INT` preset.
   An unparsable task interval is refused (`PT0S` is accepted).
 - **Coils, wires and blocks the translation cannot honour.** Refused with
   `UnsupportedConstruct` rather than translated as something else: a negated or

@@ -91,6 +91,7 @@
  */
 
 // Forward dec.
+class array_convt;
 class fp_convt;
 class ir_ieee_convt;
 class smt_solver_baset;
@@ -270,17 +271,6 @@ public:
   smt_astt make_n_ary_and(const ast_vec &v);
   smt_astt make_n_ary_or(const ast_vec &v);
 
-  /** Create the inverse of an smt_ast. Equivalent to a 'not' operation.
-   *  @param a The ast to invert. Must be boolean sorted.
-   *  @return The inverted piece of AST. */
-  smt_astt invert_ast(smt_astt a);
-
-  /** Create an ipmlication between two smt_ast's.
-   *  @param a The ast that implies the truth of the other. Boolean.
-   *  @param b The ast whos truth is implied. Boolean.
-   *  @return The resulting piece of AST. */
-  smt_astt imply_ast(smt_astt a, smt_astt b);
-
   /** Assert the truth of an ast. Equivalent to the 'assert' directive in the
    *  SMTLIB language, this informs the solver that in the satisfying
    *  assignment it attempts to produce, the formula corresponding to the
@@ -301,12 +291,24 @@ public:
   /** Solve with each boolean ast in @p assumptions held true for this query
    *  only. Backends without support abort; check supports_assumptions(). */
   virtual smt_resultt dec_solve_assuming(const ast_vec &assumptions);
+  /** After an UNSAT dec_solve_assuming: whether @p a was needed. */
+  virtual bool is_unsat_assumption(smt_astt a);
   virtual bool supports_assumptions() const
   {
     return false;
   }
 
   void pre_solve();
+
+  /** Convert @p expr, laying out the objects it first registers lazily:
+   *  their non-overlap constraints wait for assert_overlapping_layouts(). An
+   *  object a sliced step registers is mostly observed only through
+   *  int-to-pointer casts, so a model rarely overlaps it and most of those
+   *  quadratic constraints are never asserted (#10796). */
+  void convert_laid_out_lazily(const expr2tc &expr);
+  /** Assert the deferred non-overlap constraints the current model violates.
+   *  @return Whether any was asserted, i.e. whether the model is spurious. */
+  bool assert_overlapping_layouts();
 
   /** Get the satisfying assignment using the type.
    *  @param expr Variable to get the value of. Must be a symbol expression.
@@ -469,6 +471,8 @@ public:
     smt_astt right_ast,
     const expr2tc &expr);
 
+  smt_astt convert_extract(const extract2t &ex);
+
   /** Create an integer or SBV/UBV sort */
   smt_sortt mk_int_bv_sort(std::size_t width)
   {
@@ -572,9 +576,6 @@ public:
   // Returns SMT AST for the integer-encoding sentinel for double +∞:
   // max_normal+1
   smt_astt get_double_inf_sentinel();
-  // Returns SMT AST for the integer-encoding sentinel for single +∞:
-  // max_normal+1
-  smt_astt get_single_inf_sentinel();
   // Returns SMT AST for the double precision relative error bound under
   // round-to-nearest: half machine epsilon = 2^-53 ~ 1.11e-16
   smt_astt get_double_eps_rel();
@@ -683,6 +684,13 @@ public:
    *  @return Expression representation of a's value */
   virtual BigInt get_bv(smt_astt a, bool is_signed) = 0;
 
+  /** Whether the model reduces a bitvector AST to a numeral. A term that still
+   *  contains a quantifier does not (see #12547). */
+  virtual bool has_bv_value(smt_astt)
+  {
+    return true;
+  }
+
   /** Reduction or: equals bit0 iff all bits are 0
    * @param op the expr to be reduced
    * @return reduced op
@@ -707,6 +715,11 @@ public:
    *  @param expr Expression to test for arithmetic overflows in.
    *  @return Boolean valued AST representing whether an overflow occurs. */
   virtual smt_astt overflow_arith(const expr2tc &expr);
+
+  /** Bit-vector overflow of @p value << @p amount, encoded at the width of
+   *  @p value (#9223).
+   *  @return Boolean valued AST, true when a significant bit is shifted out. */
+  smt_astt overflow_shl_bv(const expr2tc &value, const expr2tc &amount);
 
   /** Detect integer overflows in a cast. Takes a typecast2tc as an argument,
    *  and if it causes a decrease in integer width, then encodes a test that
@@ -804,6 +817,13 @@ public:
   smt_astt convert_terminal(const expr2tc &expr);
   /** Constrain a nondet float symbol under --ir to values a float can hold. */
   void assert_nondet_float_representable(smt_astt sym_ast, const type2tc &type);
+  /** Constrain a nondet unsigned symbol under --ir to [0, 2^width). */
+  void assert_nondet_unsigned_range(smt_astt sym_ast, const type2tc &type);
+  /** Bound the elements of a small nondet char/short array under --ir. */
+  void assert_nondet_array_range(
+    smt_astt arr_ast,
+    const std::string &name,
+    const type2tc &type);
 
   /** Flatten pointer arithmetic. When faced with an addition or subtraction
    *  between a pointer and some integer or other pointer, perform whatever
@@ -828,6 +848,17 @@ public:
     const expr2tc &expr,
     const expr2tc &expr2,
     const expr2tc &templ_expr);
+
+  /** Pointer equality: equal (object, offset), or, for a pointer made from an
+   *  integer outside every object, the same address (#10905). */
+  smt_astt convert_ptr_eq(const expr2tc &side1, const expr2tc &side2);
+  /** Equality of two converted operands, by pointer, floating-point or bit
+   *  pattern as their types require. */
+  smt_astt convert_eq(
+    const expr2tc &side1,
+    const expr2tc &side2,
+    smt_astt a1,
+    smt_astt a2);
   /** Take the address of some kind of expression. This will abort if the given
    *  expression isn't based on some symbol in some way. (i.e., you can't take
    *  the address of an addition, but you can take the address of a member of
@@ -877,6 +908,15 @@ public:
    *  of some piece of data. */
   smt_astt convert_byte_extract(const expr2tc &expr);
   /* Integer mode byte extraction helper functions */
+  struct pointer_address_bytest
+  {
+    std::vector<smt_astt> bytes;
+    unsigned int level = 0;
+  };
+  /** The bytes of the Int address of @p ptr, @p width bits wide, which the
+   *  address is constrained to be the sum of. */
+  const pointer_address_bytest &
+  pointer_address_bytes_of(const expr2tc &ptr, unsigned width);
   smt_astt convert_byte_extract_int_mode(
     const byte_extract2t &data,
     expr2tc source,
@@ -907,6 +947,7 @@ public:
   /** Convert a byte_update2tc using bitvector operations, preserving
    *  the original bitvector-based implementation. */
   smt_astt convert_byte_update_bv_mode(const byte_update2t &data);
+  smt_astt convert_byte_update_as_bits(const byte_update2t &data);
   /** Convert a bitcast2tc, converting an expr to its bit representation. */
   smt_astt convert_bitcast(const expr2tc &expr);
   /** The pointer, floating-point and struct legs of convert_bitcast, split
@@ -914,10 +955,18 @@ public:
    *  apply. */
   smt_astt convert_pointer_bitcast(const expr2tc &from, const type2tc &to_type);
   smt_astt convert_bitcast_to_fp(const expr2tc &from, const type2tc &to_type);
+  smt_astt convert_fp_to_bits(const expr2tc &from);
   smt_astt
   convert_bitcast_to_struct(const expr2tc &from, const type2tc &to_type);
   smt_astt
   convert_int_mode_bitcast_to_bv(const expr2tc &from, const type2tc &to_type);
+  smt_astt int_mode_fp_bits(const expr2tc &from);
+  smt_astt int_mode_fp_from_bits(expr2tc from, const floatbv_type2t &type);
+  smt_astt
+  int_mode_fresh_fp_bits(smt_astt fp, smt_astt nan, const floatbv_type2t &type);
+  /** The boolean that the unsigned integer `bits` of a float of `type` is the
+   *  encoding of a NaN. */
+  smt_astt int_mode_bits_are_nan(smt_astt bits, const floatbv_type2t &type);
   /** Flatten a pointer to the machine representation a bitcast reinterprets,
    *  and rebuild it from one; see the comment on the definitions in
    *  smt_bitcast.cpp. */
@@ -954,6 +1003,10 @@ public:
   void set_array_iface(array_iface *iface);
   /** Stores handle for the floating-point interface. */
   void set_fp_conv(fp_convt *iface);
+  /** As above, for an interface built for this solver, which it then owns. */
+  void set_tuple_iface(std::unique_ptr<tuple_iface> iface);
+  void set_array_iface(std::unique_ptr<array_convt> iface);
+  void set_fp_conv(std::unique_ptr<fp_convt> iface);
   /** Stores handle for the real-arithmetic/enclosure interface. */
   void set_ra_conv(ra_apit *iface);
 
@@ -979,7 +1032,10 @@ public:
    *  formula that never reads an address keeps no arrays (#9785). */
   std::vector<addrspace_storet> addrspace_stores;
   void assert_addrspace_stores(unsigned int version);
-  bool native_addrspace() const;
+  bool eager_addrspace() const;
+  /** Whether the deferred stores go to one array of ranges rather than a
+   *  start and an end array; fixed by the first read. */
+  std::optional<bool> tuple_addrspace;
   /** init_addr_space_array() starts the version count here; every other
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
@@ -1003,12 +1059,121 @@ public:
   std::vector<int_to_ptr_objectt> int_to_ptr_objects;
   void close_int_to_ptr_objects();
 
-  /** Operand pairs of every division seen by note_division_operands. */
-  std::set<std::pair<expr2tc, expr2tc>> divided_operand_pairs;
-  /** Create and assert address space constraints on the given object ID
-   *  number. Essentially, this asserts that all the objects to date don't
-   *  overlap with /this/ one. */
-  void finalize_pointer_chain(unsigned int obj_num);
+  /** A pointer (in)equality convert_ptr_eq() made, whose address clause
+   *  close_ptr_eq_sites() defines once every int-to-pointer object is known. */
+  struct ptr_eq_sitet
+  {
+    smt_astt by_address;
+    expr2tc side1;
+    expr2tc side2;
+    /** Whether each side may be offset from a pointer made from an integer. */
+    bool offset1;
+    bool offset2;
+    unsigned int level;
+    std::optional<unsigned int> closed_at;
+  };
+  std::vector<ptr_eq_sitet> ptr_eq_sites;
+  void close_ptr_eq_sites();
+
+  /** Where a pointer may come from: an integer or another object's bytes
+   *  (base), or pointer arithmetic over such a pointer (offset). Only an
+   *  offset one can reach a real object's address while its object is
+   *  INVALID, so only it compares by address (#10905, #11477). */
+  enum class int_provenancet
+  {
+    none,
+    base,
+    offset
+  };
+  /** The provenance of the SSA symbols assigned so far, once the formula's
+   *  builder reports its assignments; until then any pointer may be offset. */
+  std::optional<std::unordered_map<irep_idt, int_provenancet, irep_id_hash>>
+    symbol_provenance;
+  int_provenancet int_provenance(const expr2tc &e) const;
+  bool may_be_int_offset(const expr2tc &e) const;
+
+  /** The right-hand side of each SSA symbol whose provenance is not none, or
+   *  nil when it has more than one, from which close_ptr_eq_sites() decides
+   *  path by path whether a side is offset (#11477). */
+  std::unordered_map<irep_idt, expr2tc, irep_id_hash> provenance_definitions;
+  /** Whether a value is made from an integer (base) and whether it is offset
+   *  from such a pointer, as formulas over the paths that build it, kept per
+   *  struct member. */
+  struct provenance_tagt
+  {
+    smt_astt base;
+    smt_astt offset;
+    /** Empty when base and offset describe every member. */
+    std::vector<provenance_tagt> members;
+  };
+  struct provenance_memot;
+  provenance_tagt provenance_tag(const expr2tc &e, provenance_memot &memo);
+  provenance_tagt
+  symbol_provenance_tag(const irep_idt &name, provenance_memot &memo);
+  std::optional<provenance_tagt>
+  struct_provenance_tag(const expr2tc &x, provenance_memot &memo);
+  void track_pointer_provenance();
+  void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
+
+  struct operand_pair_hash
+  {
+    size_t operator()(const std::pair<expr2tc, expr2tc> &p) const
+    {
+      size_t seed = p.first.crc();
+      esbmct::hash_combine(seed, p.second.crc());
+      return seed;
+    }
+  };
+  /** Operand pairs of every division seen by note_division_operands. Hashed:
+   *  ordering them by expr2t::lt walked each operand tree per comparison. */
+  std::unordered_set<std::pair<expr2tc, expr2tc>, operand_pair_hash>
+    divided_operand_pairs;
+  /** Assert that object @p obj_num overlaps none of the lower-numbered
+   *  objects. A freeable one among @p registered is kept apart only while
+   *  @p valid_objects, the `__ESBMC_alloc` version @p obj_num was registered
+   *  under, holds it alive. */
+  void finalize_pointer_chain(
+    unsigned int obj_num,
+    const expr2tc &valid_objects,
+    const std::unordered_set<unsigned int> &registered,
+    const std::unordered_set<unsigned int> &lazy);
+
+  /** A registered object, the `__ESBMC_alloc` version it was registered
+   *  under, the context level it was registered at, the one its layout was
+   *  asserted at, if it has been, and an address below which it and every
+   *  object registered before it fit side by side. */
+  struct object_layoutt
+  {
+    unsigned int obj;
+    expr2tc valid_objects;
+    unsigned int level;
+    std::optional<unsigned int> laid_out_at;
+    BigInt extent;
+    bool lazy;
+  };
+  /** Only a cast between a pointer and an integer reads an address, so the
+   *  quadratic non-overlap constraints wait for the first one (#9221), unless
+   *  the objects may not fit in the lower half of the address space without
+   *  them: there the constraints decide which paths are feasible. */
+  std::vector<object_layoutt> object_layouts;
+  /** The context level the layout was first needed at. */
+  std::optional<unsigned int> layout_needed_at;
+  /** Record object @p obj_num, which reserves at most @p reserved addresses,
+   *  and lay it out if the layout is needed. */
+  void register_layout(unsigned int obj_num, const BigInt &reserved);
+  void lay_out_objects();
+  /** A non-overlap constraint between two objects, one of them registered
+   *  lazily, asserted only once a model overlaps them. */
+  struct lazy_layoutt
+  {
+    unsigned int obj1;
+    unsigned int obj2;
+    expr2tc no_overlap;
+    unsigned int level;
+    std::optional<unsigned int> asserted_at;
+  };
+  std::vector<lazy_layoutt> lazy_layouts;
+  bool registering_lazily = false;
 
   /** Typecast data to bools */
   smt_astt convert_typecast_to_bool(const typecast2t &cast);
@@ -1051,13 +1216,18 @@ public:
   /** Round a fixedbv to an integer. */
   smt_astt
   round_fixedbv_to_int(smt_astt a, unsigned int width, unsigned int towidth);
-  /** Round an SMT integer to the nearest representable float/double using
-   *  IEEE 754 round-to-nearest-even. Used for int->fp casts under --ir-ieee.
-   *  source_width is the bit-width of the source integer type. */
+  /** Whether `rounding_mode`, constant or symbolic, is `m`; false if nil. */
+  smt_astt
+  rounding_mode_is(const expr2tc &rounding_mode, ieee_floatt::rounding_modet m);
+
+  /** Round an SMT integer from a \p source_width-bit type to \p fbv_type
+   *  under \p rounding_mode, overflowing to the infinity sentinel. Used for
+   *  int->fp casts under --ir-ieee. */
   smt_astt round_int_to_fp(
     smt_astt int_val,
     const floatbv_type2t &fbv_type,
-    unsigned int source_width);
+    unsigned int source_width,
+    const expr2tc &rounding_mode);
 
   /** Prep call for creating a tuple array */
   smt_astt tuple_array_create_despatch(const expr2tc &expr, smt_sortt domain);
@@ -1254,6 +1424,21 @@ public:
   /** Every flattened pointer in this context. Pruned on pop_ctx like
    *  uf_ackermann_history, whose asts have the same lifetime. */
   std::vector<ptr_flatten_entry> ptr_flatten_history;
+  /** The bit-vector each float built by a bits-to-float bitcast was made
+   *  from, with the context level it was made at. Reading the float's bits
+   *  back returns that bit-vector: SMT-LIB leaves the bits of a NaN
+   *  unspecified, so a native round trip need not be the identity (#10887).
+   *  Pruned on pop_ctx like ptr_flatten_history. */
+  std::unordered_map<smt_astt, std::pair<smt_astt, unsigned int>> fp_bits;
+  /** fp_bits for a float stored into an array symbol: the bits behind
+   *  `symbol[index]` once `symbol` is assigned `with(..., index, float)`.
+   *  The read is a select, not the float itself, so fp_bits misses it. */
+  std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
+    stored_fp_bits;
+  /** fp_bits under --ir, keyed by the float's real and its width: a widening
+   *  cast keeps the real, but not the bits. Pruned on pop_ctx like fp_bits. */
+  std::map<std::pair<smt_astt, unsigned int>, std::pair<smt_astt, unsigned int>>
+    int_mode_fp_bits_of;
   /** The most flattens one rebuilt pointer is defined over; see
    *  decode_pointer_repr(). */
   static constexpr size_t max_rebuild_sources = 32;
@@ -1278,6 +1463,16 @@ public:
   std::set<size_t> step_flattens;
   std::string step_assigned;
   expr2tc step_overwritten;
+  /** The pointer byte update the step stores, and where. */
+  expr2tc step_stored;
+  expr2tc step_stored_at;
+  /** The bits each pointer byte update stored, by where it stored them, and
+   *  the context level it was converted at. */
+  std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
+    stored_pointer_bits;
+  /** The bytes of an Int-mode pointer address, as fresh variables tied to it
+   *  by one linear equation, and the context level they were made at. */
+  std::unordered_map<smt_astt, pointer_address_bytest> pointer_address_bytes;
   size_t flatten_count = 0;
   /** The flattens each SSA symbol's value may hold, and the context level it
    *  was recorded at. */
@@ -1308,7 +1503,8 @@ public:
    *  integer and an end address integer. */
   type2tc addr_space_type;
   /** Type of the array of address space allocation records, used where the
-   *  solver has no native arrays; see native_addrspace(). */
+   *  solver has no native arrays, or the formula registers many objects; see
+   *  assert_addrspace_stores(). */
   type2tc addr_space_arr_type;
   /** The objects given an address so far, each mapped to whether it is a heap
    *  object that may be freed. In a list to support pushing and popping. */
@@ -1339,8 +1535,15 @@ public:
   // Workaround for integer shifts. This is an array of the powers of two,
   // up to 2^64.
   smt_astt int_shift_op_array;
+  /** 2^count under integer encoding, for the shift operators. */
+  smt_astt int_shift_power(const expr2tc &count);
 
 private:
+  // A solver's native interface is the solver itself, so only these are freed.
+  std::unique_ptr<tuple_iface> owned_tuple_api;
+  std::unique_ptr<array_convt> owned_array_api;
+  std::unique_ptr<fp_convt> owned_fp_api;
+
   expr2tc get_by_ast_uncached(const type2tc &type, smt_astt a);
 
   double convert_rational_to_double(

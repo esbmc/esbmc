@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_race_sem
+regression/esbmc-unix/partial_order_race_sem_fail
+regression/esbmc-unix/partial_order_race_sem_lock
+regression/esbmc-unix/partial_order_race_sem_lock_fail

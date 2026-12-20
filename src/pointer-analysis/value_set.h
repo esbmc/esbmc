@@ -162,10 +162,6 @@ public:
     {
       return member_begin != member_end;
     }
-    bool offset_is_zero() const
-    {
-      return offset_is_set && offset.is_zero();
-    }
     bool operator==(const objectt &o) const
     {
       return offset_is_set == o.offset_is_set &&
@@ -654,6 +650,10 @@ public:
    *         pointer set for lhs. Otherwise, overwrite it. Used for the static
    *         analysis. */
   void assign(const expr2tc &lhs, const expr2tc &rhs, bool add_to_sets = false);
+  /** Whether assign() leaves every value set unchanged for a target of this
+   *  type, whatever the rhs: a pointer-free struct or union, or an array of
+   *  them. A caller can then skip preparing the rhs. */
+  static bool ignores_assignment_to(const type2tc &lhs_type);
   /** assign()'s struct/union arm, split out to keep assign() one dispatch. */
   void assign_struct_union(
     const expr2tc &lhs,
@@ -828,6 +828,20 @@ protected:
 
   void get_constant_union_value_set(
     const expr2tc &expr,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type) const;
+
+  void get_byte_extract_value_set(
+    const byte_extract2t &be,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type) const;
+
+  /// Returns false, leaving dest alone, when no source member lies under
+  /// the suffix.
+  bool get_reshaped_aggregate_value_set(
+    const byte_extract2t &be,
     object_mapt &dest,
     const std::string &suffix,
     const type2tc &original_type) const;

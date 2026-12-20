@@ -1,0 +1,4 @@
+CORE
+main.c
+--multi-property --loop-invariant-check
+^VERIFICATION SUCCESSFUL$

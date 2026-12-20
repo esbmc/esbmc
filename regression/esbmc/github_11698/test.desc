@@ -1,0 +1,5 @@
+CORE
+main.c
+--printf-check
+^VERIFICATION FAILED$
+^  FAILED .*assertion d\[0\] != .\\0.$

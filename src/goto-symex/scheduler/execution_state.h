@@ -242,6 +242,8 @@ public:
     reachability_treet &art,
     const goto_programt::instructiont &instruction);
 
+  void symex_return_instruction(const goto_programt::instructiont &instruction);
+
   /**
    *  Symbolically assign a value.
    *  Entirely handed off to goto_symext::symex_assign. However this method
@@ -255,6 +257,8 @@ public:
     const expr2tc &code,
     const bool hidden,
     const guard2tc &guard) override;
+
+  void symex_decl(const expr2tc &code) override;
 
   /**
    *  Symbolically assert something.
@@ -321,11 +325,11 @@ public:
   /** Like get_dynamic_counter, but with nondet symbols. */
   unsigned int &get_nondet_counter() override;
 
-  /** Zero the dynamic-object counter. Called once per exploration from
-   *  reachability_treet::setup_for_new_explore -- never from this class's
-   *  constructor, which the reachability tree runs per interleaving and where
-   *  a reset would mint colliding object names (R15). */
-  static void reset_dynamic_counter();
+  /** Set the dynamic-object counter, zero by default. Called once per
+   *  exploration from reachability_treet::setup_for_new_explore -- never from
+   *  this class's constructor, which the reachability tree runs per
+   *  interleaving and where a reset would mint colliding object names (R15). */
+  static void reset_dynamic_counter(unsigned value = 0);
 
   /**
    *  Fetch name of current execution guard.
@@ -400,6 +404,27 @@ public:
    */
   bool check_if_ileaves_blocked();
 
+  void guard_by_interleaving(expr2tc &expr) const override;
+
+  /** --partial-order: a loop or recursion past its bound, or a failed
+   *  assumption, ends the thread with a HALT event, since the other threads,
+   *  which come later in the equation, may run before it. Under
+   *  --deadlock-check, an execution that reaches it counts for no claim. */
+  bool halt_thread_at_bound(const expr2tc &cond) override;
+
+  /** --partial-order: a heap object that threads share is live per a hidden
+   *  event object, since symex runs main, and so its free, before the
+   *  threads. */
+  expr2tc shared_heap_live(const expr2tc &object) override;
+
+  /** --partial-order: the size of a heap object that threads share, read
+   *  from a hidden event object outside the thread that allocated it. */
+  expr2tc shared_heap_size(const expr2tc &object) override;
+
+  /** --partial-order: freeing a heap object that threads share also writes
+   *  its liveness. */
+  void invalidate_object(const expr2tc &ptr) override;
+
   /**
    *  True iff every thread in this schedule has reached a terminal state,
    *  i.e. has either ended or has an empty call stack. This is the precondition
@@ -459,6 +484,352 @@ public:
    *  @param expr Container of expression possibly touching global state.
    */
   void analyze_read(const expr2tc &expr);
+
+  /** --partial-order (#10990): give every shared global \p instruction reads
+   *  a fresh, unconstrained L2 name, recorded as a SHARED_READ event, so the
+   *  memory-model pass can choose which write it observes. */
+  void record_shared_reads(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: record the L2 name an assignment to a shared global
+   *  defines as a SHARED_WRITE event. */
+  void record_shared_write(const expr2tc &code);
+
+  /** --partial-order: assign to an element of a shared array, or through a
+   *  pointer that may reach a shared global, as an update of each object
+   *  written, whose old value is a fresh L2 name the memory model ties to
+   *  the latest write. Returns false if \p code writes no such object. */
+  bool partial_order_update(
+    const expr2tc &code,
+    const bool hidden,
+    const guard2tc &guard);
+
+  /** --partial-order: the shared globals, at L0, that an assignment to
+   *  \p target updates: the array or struct it writes part of, or what the
+   *  pointer or call-result slot it writes through may name. */
+  std::set<expr2tc> updated_objects(const expr2tc &target);
+
+  /** --partial-order: set the value set of each pointer the shared object
+   *  \p object holds, itself or its pointer fields, to every value any
+   *  thread assigns it, since a read may see any of them. */
+  void widen_pointer_value_set(const expr2tc &object);
+
+  /** --partial-order: record the declaration or, if not \p live, the end
+   *  of a local whose address main passes to a thread as a write to its
+   *  liveness. The front end assigns the local a nondet value after its
+   *  declaration, and a call assigns a parameter its argument, which is its
+   *  first write. */
+  void record_local_lifetime(const irep_idt &name, bool live);
+
+  /** --partial-order: end the parameters and locals of \p function that are
+   *  shared locals. A parameter has no DEAD instruction, and neither has a
+   *  local whose function ends in a return. */
+  void record_frame_ends(const irep_idt &function);
+
+  /** --partial-order: claim that \p local, if another thread's, is live
+   *  where \p ptr points to it. */
+  void claim_local_live(const expr2tc &ptr, const expr2tc &local);
+
+  /** --partial-order: whether \p sym, at L1, is a local of another thread
+   *  that a thread argument reaches. Its owner's run ends before this
+   *  thread's in symex, so claim_local_live checks its lifetime. */
+  bool is_foreign_shared_local(const expr2tc &sym) const;
+
+  /** --partial-order: if \p lhs is, or is a field of, a shared global, add
+   *  what each pointer it holds now points to to that pointer's targets. Aborts
+   * if that is not null, a global or a heap object. */
+  void collect_pointer_targets(const expr2tc &lhs);
+
+  /** --partial-order: add what \p object, an entry of the value set of the
+   *  pointer named \p name, names to that pointer's targets, and share it if
+   *  it is a heap object. Returns false if it is not null, unknown, a shared
+   *  global, a heap object, a string literal or a function. */
+  bool add_pointer_target(
+    const irep_idt &name,
+    const expr2tc &object,
+    const type2tc &type);
+
+  /** --partial-order: add \p value to the targets of the pointer named
+   *  \p name, which makes the pass stale if a read of it missed it. */
+  void add_target(const irep_idt &name, const expr2tc &value);
+
+  /** --partial-order: whether \p e, at L0, is a global, a shared local or a
+   *  shared heap object, whose accesses are events. */
+  bool is_event_object(const expr2tc &e) const;
+
+  /** --partial-order: record each heap object past the first \p before of
+   *  dynamic_memory and, if a pointer's targets name it, its nondet contents,
+   *  size and liveness as writes. */
+  void record_allocations(size_t before);
+
+  /** Under --partial-order symex runs the threads one after another, so a
+   *  leak check is exact only before the first spawn. Aborts after it. */
+  void add_memory_leak_checks() override;
+
+  /** --partial-order: once every thread has run, check for leaks in each
+   *  execution that reaches no HALT, as the default does once every thread
+   *  has ended. */
+  void add_end_memory_leak_checks();
+
+  /** --partial-order: write each shared heap object, as nondet contents, a
+   *  nondet size and not live, at the start of main, so that a read before
+   *  its allocation, through a pointer that does not point to it then, has a
+   *  write to read from. */
+  void record_heap_initial_writes();
+
+  void write_nondet(const expr2tc &object);
+
+  /** --partial-order: clear thread \p tid's cancellation request, if the
+   *  program calls pthread_cancel, and its ended flag, if it calls
+   *  pthread_detach, at main's start or at its spawn, so that their reads
+   *  have a write to read from. */
+  void clear_thread_flags(unsigned int tid);
+
+  /** --partial-order: make \p heap an event object, and run symex again if
+   *  it was not one. */
+  void share_heap_object(const irep_idt &heap);
+
+  /** --partial-order: share the heap objects \p value may point to, as it is
+   *  stored in an event object where another thread can load it (#11730). */
+  void share_stored_heap_objects(const expr2tc &value);
+
+  /** --partial-order: if \p instruction is a pthread_create whose argument
+   *  is a pointer, share the heap objects it may point to. Aborts if it may
+   *  point to anything but null, a heap object or an event object. */
+  void share_thread_arg_targets(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the hidden event object \p name, of type \p type. */
+  expr2tc hidden_object(const std::string &name, const type2tc &type) const;
+
+  /** --partial-order: the hidden event object that holds whether the local
+   *  or heap object \p object is live. */
+  expr2tc live_object(const irep_idt &object) const;
+
+  /** --partial-order: the liveness object of the level-1 instance \p local
+   *  of a shared local, which each declaration starts anew. */
+  expr2tc local_live_object(const symbol2t &local) const;
+
+  /** --partial-order: the hidden event object that holds the size of the
+   *  heap object \p object. */
+  expr2tc size_object(const irep_idt &object) const;
+
+  /** --partial-order: write \p value to the hidden event object \p flag, as
+   *  an update of \p old if that is not nil. */
+  void record_flag_write(
+    expr2tc flag,
+    const expr2tc &value,
+    const expr2tc &old = expr2tc());
+
+  /** --partial-order: the shared globals, at L0, that dereferencing \p ptr
+   *  may reach. */
+  std::set<expr2tc> shared_pointees(const expr2tc &ptr);
+
+  /** Whether \p ptr, renamed, points into \p object. */
+  expr2tc points_to(const expr2tc &ptr, const expr2tc &object);
+
+  /** When an access through one of \p pointers reaches \p object, or nil
+   *  if one of them is nil, an access that always reaches it. */
+  expr2tc
+  reached_through(const std::vector<expr2tc> &pointers, const expr2tc &object);
+
+  /** --partial-order: the element or field \p part of a shared global, with
+   *  its indices renamed, or nil if \p part is the whole object. A part
+   *  reached through a pointer is named on \p pointee, the object the
+   *  pointer reaches. */
+  expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
+
+  /** --partial-order: one footprint per read event of \p object, which
+   *  \p parts of it are read in one statement. */
+  std::vector<expr2tc>
+  read_footprints(const expr2tc &object, const std::set<expr2tc> &parts);
+
+  /** --partial-order: the element of the array \p pointee, or the field of
+   *  the struct \p pointee, that \p root, a dereference of its type, names
+   *  by its pointer's offset, or nil. */
+  expr2tc pointee_element(const expr2tc &root, const expr2tc &pointee);
+  expr2tc pointee_field(const expr2tc &root, const expr2tc &pointee);
+
+  /** --partial-order: give the shared global \p sym a fresh, unconstrained
+   *  L2 name and return it. */
+  expr2tc fresh_shared_value(expr2tc sym);
+
+  /** --partial-order: record a SPAWN or JOIN event naming thread \p tid,
+   *  a constant or, for a join, a symbolic id. */
+  void record_thread_event(symex_targett::step_typet type, const expr2tc &tid);
+
+  /** --partial-order: record an ATOMIC_BEGIN or ATOMIC_END event for an
+   *  atomic section in user code, opened by __ESBMC_atomic_begin or
+   *  __ESBMC_really_atomic_begin. */
+  void record_atomic_event(
+    symex_targett::step_typet type,
+    const goto_programt::instructiont &instruction);
+
+  /** Run a function call, or its --partial-order replacement. */
+  void symex_call(
+    reachability_treet &art,
+    const goto_programt::instructiont &instruction);
+
+  /** --partial-order: replace a pthread_join call by a JOIN event. The
+   *  operational model's join waits for the thread to end, which never
+   *  happens here because the thread runs after its joiner in the equation.
+   *  @return Whether \p instruction was such a call under --partial-order */
+  bool partial_order_join(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: replace a pthread_mutex_lock or pthread_mutex_unlock
+   *  call by a LOCK or UNLOCK event on its mutex, which the memory model
+   *  orders in place of the operational model's wait, and a
+   *  pthread_cond_wait by an UNLOCK and a LOCK of its mutex. A rwlock's
+   *  write lock is a LOCK event and its read lock an RDLOCK event.
+   *  @return Whether \p instruction was such a call under --partial-order */
+  bool partial_order_mutex(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: claim that the mutex of a pthread_mutex_destroy that
+   *  --lock-order-check checks is not held, before its model runs. */
+  void
+  claim_unlocked_at_destroy(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the globals a mutex argument may point to, each with
+   *  the condition under which it does. An element of a global array of
+   *  mutexes is an object of its own. */
+  std::vector<std::pair<expr2tc, expr2tc>>
+  mutex_objects(expr2tc mutex, const locationt &location);
+  bool mutex_parts(
+    const expr2tc &obj,
+    const expr2tc &cond,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+  /// A mutex in a heap object that mutex_parts cannot name, as a malloc
+  /// through a void * wrapper or of a size that is not a constant allocates:
+  /// an element of the object's mutexes, at the pointer's offset.
+  bool heap_mutex_parts(
+    const expr2tc &mutex,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts);
+  /// Record a lock event on \p mutex, one of mutex_objects' parts.
+  void lock_event(
+    const expr2tc &guard,
+    symex_targett::step_typet type,
+    const expr2tc &mutex,
+    const expr2tc &held = expr2tc());
+  /// The objects of each target a dereference \p obj chooses among.
+  bool mutex_targets(
+    const expr2tc &obj,
+    const expr2tc &cond,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+
+  /** --partial-order: an UNLOCK event on each of \p mutexes, which with
+   *  \p checked also claims that the mutex is held. */
+  void record_unlocks(
+    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    bool checked);
+
+  /** --partial-order: claim that a mutex is held at the unlock about to be
+   *  recorded under \p cond, as the operational model of
+   *  --lock-order-check and --deadlock-check asserts, or with
+   *  \p held_expected false that it is not, as --lock-order-check's
+   *  pthread_mutex_destroy asserts. The memory model defines the returned
+   *  symbol, which the UNLOCK event carries. */
+  expr2tc claim_held(const expr2tc &cond, bool held_expected = true);
+
+  /** --partial-order: a hidden symbol, assigned \p value at this step. */
+  expr2tc name_here(const expr2tc &value);
+
+  /** The current guard, conjoined with \p cond unless that is true. */
+  expr2tc and_guard(const expr2tc &cond) const;
+
+  /** --partial-order: a pthread_mutex_trylock either takes its mutex, a LOCK
+   *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. With
+   *  \p read, a pthread_rwlock_tryrdlock: an RDLOCK or an RDBUSY event. */
+  /** --partial-order: the conditions under which a pthread mutex is
+   *  recursive and error-checking. */
+  struct mutex_kindt
+  {
+    expr2tc recursive;
+    expr2tc errorcheck;
+  };
+
+  void try_lock(
+    const code_function_call2t &call,
+    std::vector<std::pair<expr2tc, expr2tc>> mutexes,
+    bool read,
+    const mutex_kindt &owner);
+
+  /** --partial-order: the kind of the pthread mutex that \p mutex points to,
+   *  or neither kind if the call \p name is not a pthread mutex call.
+   *  POSIX leaves a condition wait on a recursive mutex undefined, so a
+   *  wait never nests. */
+  mutex_kindt mutex_kind(const std::string &name, const expr2tc &mutex);
+
+  /** --partial-order: a lock of a recursive mutex its owner already holds,
+   *  and an unlock that leaves it held, nest instead of recording an event;
+   *  an error-checking mutex refuses a lock by its owner and an unlock by
+   *  another thread, which record none either. Narrows each condition in
+   *  \p mutexes to the calls that do record one, updates the active
+   *  thread's depth on each mutex, sets \p refused to the condition under
+   *  which the call is refused, and returns the one under which it nests.
+   *  A trylock that is not nested takes its mutex if \p taken holds. */
+  expr2tc track_owner(
+    std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    const mutex_kindt &owner,
+    bool lock,
+    expr2tc &refused,
+    const expr2tc &taken = expr2tc());
+
+  /** --partial-order: a lock may wait forever, as on a mutex its holder
+   *  never releases. The thread then halts before the lock, and the other
+   *  threads run on, so their earlier violations stay reachable. */
+  void wait_forever_at_lock();
+
+  /** --partial-order: end the path at a pthread_exit call, or at a call to
+   *  __ESBMC_terminate_thread in user code. The operational model ends it
+   *  with an assumption, which would also hold every other thread's later
+   *  claims, since they follow it in the equation, and the intrinsic ends the
+   *  thread on every path, not only the one that calls it.
+   *  @return Whether \p instruction was such a call under --partial-order */
+  bool partial_order_exit(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: a cancellation request is a write to a hidden flag of
+   *  the cancelled thread, which pthread_testcancel reads.
+   *  @return Whether \p instruction calls pthread_cancel or
+   *  pthread_testcancel under --partial-order */
+  bool partial_order_cancel(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the hidden flag that holds thread \p tid's pending
+   *  cancellation request. */
+  expr2tc cancel_object(unsigned int tid) const;
+
+  /** --partial-order: at a cancellation point, end the active thread with
+   *  PTHREAD_CANCELED if a request is pending and its cancel state enables
+   *  it, as the operational model's pthread_testcancel does. */
+  void cancel_point();
+
+  /** --partial-order: the hidden flag that says thread \p tid has ended. */
+  expr2tc ended_object(unsigned int tid) const;
+
+  /** --partial-order, if the program calls pthread_detach: set the active
+   *  thread's ended flag. */
+  void record_thread_ended();
+
+  /** --partial-order: before a pthread_detach model call, set the model's
+   *  ended entry of each thread it may name to that thread's ended flag, read
+   *  as an event, so the model returns ESRCH as the interleaving decides. */
+  void read_ended_at_detach(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the value thread \p tid ends with, as a hidden
+   *  object that only that thread writes, so a join reads it as an event. */
+  expr2tc end_value_object(unsigned int tid) const;
+
+  /** --partial-order: write \p value, which the active thread ends with, as
+   *  an event. */
+  void record_end_value(const expr2tc &value);
+
+  /** --partial-order: store, through \p retval, the value that the thread a
+   *  join names ended with, read after its JOIN event. */
+  void join_result(const expr2tc &tid, const expr2tc &retval);
+
+  /** Assign 0 to what \p call returns into, if anything, or \p error
+   *  where \p failed holds. */
+  void return_zero(
+    const code_function_call2t &call,
+    const expr2tc &failed = expr2tc(),
+    int error = 0);
 
   /** Kind of memory access, used by get_expr_globals to decide whether a
    *  read-only global can be filtered out of cswitch-triggering sets. */
@@ -692,6 +1063,9 @@ public:
   /** Identifying number for this execution state. Used to distinguish runs
    *  in --schedule mode. */
   unsigned int node_id;
+  /** --schedule only: the free guard symbol of this interleaving's node,
+   *  nil otherwise. */
+  expr2tc interleaving_guard;
   /** True if the guard on this interleaving becomes false.
    *  Means that there is no path from here on where any assertion may
    *  become satisfiable. */
@@ -757,6 +1131,32 @@ protected:
    *  thread's goto_symex_statet, so the option is looked up once per run
    *  rather than once per thread creation. */
   bool no_propagation;
+  /** --partial-order: run each thread to completion and record its shared
+   *  accesses as events instead of offering context switches. */
+  bool partial_order;
+  /** --partial-order: per shared global pointer, the null, global-address
+   *  and unknown values the program assigns it. */
+  std::map<irep_idt, std::vector<expr2tc>> pointer_values;
+  /** --partial-order: the locals whose address a thread receives. */
+  std::set<irep_idt> shared_locals;
+  /** --partial-order: the globals no code changes after initialisation. */
+  std::set<irep_idt> constant_globals;
+  /** --partial-order: whether the program calls pthread_cancel. */
+  bool cancels = false;
+  /** --partial-order: whether the program calls pthread_detach. */
+  bool detaches = false;
+  /** --partial-order: how many locks have a choice to wait forever. */
+  unsigned lock_waits = 0;
+  /** --partial-order: how many trylocks have a choice to take their mutex. */
+  unsigned try_locks = 0;
+  /** --partial-order: how many values name_here has named. */
+  unsigned named_values = 0;
+  /** --partial-order: how many unlocks claim that their mutex is held. */
+  unsigned held_claims = 0;
+  /** --partial-order: per thread and recursive or error-checking mutex, how
+   *  many times the thread holds it; for a heap object, an array of those
+   *  depths indexed by offset. */
+  std::map<std::pair<unsigned int, expr2tc>, expr2tc> lock_depths;
 
   /** Copy execution_statet's own scheduling fields from `ex`. The base
    *  goto_symext slice is left untouched (the copy constructor's

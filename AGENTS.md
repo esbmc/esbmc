@@ -16,8 +16,8 @@ applies — before acting, not after.
   `docs/agents/bug-fixing.md` (sanitizer-first reproduction, incremental
   patches).
 - **Adding or changing a regression test, or running the regression suite and
-  judging its result:** `docs/agents/regression-tests.md` (per-test budgets,
-  slowdown cap, runs that read green but measure nothing).
+  judging its result:** `docs/agents/regression-tests.md` (two solvers,
+  per-test budgets, slowdown cap, runs that read green but measure nothing).
 - **Changing an operational model, or anything that depends on C/C++ standard
   semantics:** `docs/agents/cpp-standard.md`.
 - **ESBMC gives an unexpected verdict, crashes, or errors out:**
@@ -48,10 +48,11 @@ Always use `build/` or a subdirectory of it as the build directory (e.g.,
 source tree with hundreds of untracked artifacts.
 
 ```sh
-# Minimal build with Z3 solver (at least one solver must be enabled for regression tests)
+# Build with Bitwuzla (the default solver) and Z3: changes are validated with both
 cmake -GNinja -Bbuild -S . \
   -DDOWNLOAD_DEPENDENCIES=On \
   -DENABLE_PYTHON_FRONTEND=On \
+  -DENABLE_BITWUZLA=On \
   -DENABLE_Z3=On \
   -DBUILD_TESTING=On \
   -DENABLE_REGRESSION=On \
@@ -68,7 +69,6 @@ Additional optional CMake flags:
 
 - `-DENABLE_SOLIDITY_FRONTEND=On` — Solidity smart contract frontend
 - `-DENABLE_JIMPLE_FRONTEND=On` — Java/Kotlin frontend (requires JDK 11+)
-- `-DENABLE_BITWUZLA=On` — Bitwuzla solver backend
 - `-DENABLE_BOOLECTOR=On` — Boolector solver backend
 - Quality: `-DENABLE_WERROR=On`, `-DENABLE_CLANG_TIDY=On`,
   `-DENABLE_COVERAGE=On`
@@ -82,7 +82,8 @@ solver).
 
 ## Testing
 
-Regression tests require at least one solver backend (e.g., Z3). All commands
+Regression tests require at least one solver backend. Validate a change with
+two, Bitwuzla and Z3 (`docs/agents/regression-tests.md`). All commands
 run from the `build/` directory. `$(nproc)` is Linux; on macOS use
 `$(sysctl -n hw.ncpu)`.
 
@@ -129,7 +130,13 @@ for type checking.)
 - **Cyclomatic complexity.** `python3 scripts/complexity/ccn_report.py --gate`
   reports what the branch adds against its merge base, the same check the
   Complexity workflow runs on the PR (needs `pip install lizard==1.23.0`). It is
-  advisory while the thresholds are being calibrated.
+  advisory while the thresholds are being calibrated. To bring a function under
+  it, reuse existing code: a helper that already exists (search the file, its
+  module, `src/util` and `src/irep2`), one exposed from another file, an
+  existing member such as `instructiont::is_target()`, or a `switch` in place
+  (modified CCN counts a `switch` once). Do not add a function that only moves
+  decisions out of the caller; add one only when nothing reusable exists, and
+  say what was searched.
 
 ## General Style Guidelines
 

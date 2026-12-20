@@ -1,0 +1,5 @@
+CORE
+main.c
+--show-symex-value-sets
+^VERIFICATION SUCCESSFUL$
+(?s)END_FUNCTION // f(?!.*@f@s)

@@ -92,13 +92,25 @@ inline exprt complex_part(const exprt &value, const irep_idt &component)
   return member_exprt(value, component, cached_double_type());
 }
 
+/// Member @p name of the complex-typed value @p base (a member2t source); a
+/// complex64 component is widened to double, as complex_part does.
+inline exprt
+complex_member(const exprt &base, const irep_idt &name, const typet &t)
+{
+  expr2tc base2;
+  migrate_expr(base, base2);
+  if (is_complex64_type(base.type()))
+    return migrate_expr_back(complex_part(base2, name));
+  return migrate_expr_back(member2tc(migrate_type(t), base2, name));
+}
+
 inline exprt make_complex(const exprt &real, const exprt &imag)
 {
   // V.3: build the complex struct literal in IREP2, back-migrating once. Each
   // non-double operand's int/bool/float -> double conversion is exactly the
   // typecast2t migrate_expr builds for the legacy typecast_exprt (ieee cast,
   // rounding mode implicit), so the back-migrated struct is byte-identical to
-  // the old struct_exprt. Mirrors complex_typecast / complex_to_bool_expr.
+  // the old struct_exprt. Mirrors build_plain_typecast / complex_to_bool_expr.
   const typet &dt = cached_double_type();
   const type2tc dt2 = migrate_type(dt);
 
@@ -194,12 +206,19 @@ public:
   bool is_pointer_record(const typet &t) const;
 
   /*
+   * For a struct of two 8-byte fields, each a pointer or pointer-free,
+   * bit i is set when field i is a pointer; 0 for any other struct.
+   */
+  unsigned pointer_word_mask(const typet &t) const;
+
+  /*
    * The `ptr_free` argument of a list-model store whose payload argument is
    * `payload` and whose element has type `elem_type`. 2 when the payload is
    * the address of a pointer -- a nested list or an object reference -- so
    * the model copies it as a pointer and the stored element still names its
    * object; 1 when is_pointer_free(elem_type); 3 when
-   * is_pointer_record(elem_type); otherwise 0.
+   * is_pointer_record(elem_type); 3 + pointer_word_mask(elem_type) for a
+   * pair mixing a pointer and a pointer-free word; otherwise 0.
    */
   exprt ptr_free_arg(const exprt &payload, const typet &elem_type) const;
 
@@ -305,14 +324,19 @@ public:
     const exprt &tagged_type_id,
     const typet &literal_type) const;
 
+  // Whether a tag holds an int, a bool or a float.
+  exprt tagged_scalar_is_number(const exprt &tagged_type_id) const;
+
   exprt tagged_scalar_byte_size(const exprt &value) const;
 
   // A Python str is a char array or char*.
   bool is_string_type(const typet &t) const;
+  bool is_string_type(const type2tc &t) const;
 
   // A Python numeric scalar is an int (>=16-bit bitvector, excluding the
   // 8-bit char that backs a 1-character string), float, or bool.
   bool is_numeric_scalar_type(const typet &t) const;
+  bool is_numeric_scalar_type(const type2tc &t) const;
 
   /*
    * Gets the generic dictionary type from the symbol table.

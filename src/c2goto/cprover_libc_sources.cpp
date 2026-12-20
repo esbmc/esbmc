@@ -107,15 +107,6 @@ const std::string *internal_libc_header_dir()
   return &vfs_headers;
 }
 
-/* copy of clang_c_convertert::get_filename_from_path(); TODO: unify */
-static std::string get_filename_from_path(const std::string &path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
-}
-
 void add_bundled_library_sources(contextt &context, const languaget &c_language)
 {
   if (!internal_libc_header_dir())

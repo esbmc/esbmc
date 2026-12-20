@@ -2,6 +2,7 @@
 #include <jimple-frontend/jimple-language.h>
 
 #include <c2goto/cprover_library.h>
+#include <clang-c-frontend/clang_c_main.h>
 
 languaget *new_jimple_language()
 {
@@ -46,45 +47,6 @@ unsigned jimple_languaget::default_flags(presentationt) const
   // TODO
   assert(!"Not implemented yet");
   return 0;
-}
-
-static inline void init_variable(codet &dest, const symbolt &sym)
-{
-  const exprt &value = sym.get_value();
-
-  if (value.is_nil())
-    return;
-
-  assert(!value.type().is_code());
-
-  exprt symbol("symbol", sym.get_type());
-  symbol.identifier(sym.id);
-
-  code_assignt code(symbol, sym.get_value());
-  code.location() = sym.location;
-
-  dest.move_to_operands(code);
-}
-
-static inline void static_lifetime_init(const contextt &context, codet &dest)
-{
-  dest = code_blockt();
-
-  // Do assignments based on "value".
-  context.foreach_operand_in_order([&dest](const symbolt &s) {
-    if (s.static_lifetime)
-      init_variable(dest, s);
-  });
-
-  // call designated "initialization" functions
-  context.foreach_operand_in_order([&dest](const symbolt &s) {
-    if (s.get_type().initialization() && s.get_type().is_code())
-    {
-      code_function_callt function_call;
-      function_call.function() = symbol_expr(s);
-      dest.move_to_operands(function_call);
-    }
-  });
 }
 
 static void add_global_static_variable(
@@ -163,7 +125,7 @@ void jimple_languaget::setup_main(contextt &context)
   }
 
   codet init_code;
-  static_lifetime_init(context, init_code);
+  clang_c_maint(context).static_lifetime_init(context, init_code);
 
   init_code.make_block();
 

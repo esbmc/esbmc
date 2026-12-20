@@ -9,6 +9,7 @@ class AssignmentVisitorsMixin:
             node.annotation = self._resolve_annotation_aliases(node.annotation)
 
         self._update_assignment_call_origins([node.target], node.value)
+        self._type_nondet_collection_from_annotation(node.value, node.annotation)
 
         node = self.generic_visit(node)
 

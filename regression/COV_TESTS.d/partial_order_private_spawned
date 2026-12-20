@@ -1,0 +1,3 @@
+regression/esbmc-unix/partial_order_private_spawned
+regression/esbmc-unix/partial_order_private_spawned_fail
+regression/esbmc-unix/partial_order_private_spawned_late_fail

@@ -1,5 +1,6 @@
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_utils.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/dynamic_type/dynamic_type_handler.h>
@@ -19,8 +20,10 @@ static typet unary_numeric_type(
   const typet &operand_type,
   const typet &fallback)
 {
-  const bool integral = type_utils::is_integer_type(operand_type);
-  if ((op == "USub" || op == "UAdd") && (integral || operand_type.is_floatbv()))
+  const type2tc probe = python_expr::scalar_probe_type(operand_type);
+  const bool integral = is_bv_type(probe);
+  const bool floating = is_floatbv_type(probe);
+  if ((op == "USub" || op == "UAdd") && (integral || floating))
     return operand_type;
   if (op == "Invert" && integral)
     return operand_type;
@@ -101,7 +104,9 @@ exprt python_converter::build_emptiness_check(
   // In Python, a non-empty string is truthy; only "" is falsy.
   const locationt str_location = get_location_from_decl(element);
   const exprt str_truth = apply_string_truthiness(value, str_location);
-  if (!value.type().is_bool() && str_truth.type().is_bool())
+  if (
+    !is_bool_type(python_expr::scalar_probe_type(value.type())) &&
+    is_bool_type(python_expr::scalar_probe_type(str_truth.type())))
   {
     exprt is_empty = not_exprt(str_truth);
     is_empty.location() = str_location;
@@ -268,7 +273,7 @@ exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
    * yields an int: -True is -1 and ~True is -2. Without the promotion the node
    * is built over a bool-sorted operand and the SMT backend crashes (#7551).
    * Matches the binary bitwise path in converter_binop.cpp. */
-  if (op != "Not" && unary_sub.type().is_bool())
+  if (op != "Not" && is_bool_type(migrate_type(unary_sub.type())))
   {
     const typet int_t = type_handler::python_int_typet();
     unary_sub = typecast_exprt(unary_sub, int_t);

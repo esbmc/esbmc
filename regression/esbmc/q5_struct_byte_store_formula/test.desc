@@ -1,0 +1,4 @@
+CORE
+main.c
+--smt-formula-only --output -
+\A(?![\s\S]*\(_ bv255 128\))[\s\S]*\(check-sat\)

@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --rounds 2 --data-races-check
+^ERROR: --rounds cannot be combined with --data-races-check$

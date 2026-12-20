@@ -1,0 +1,5 @@
+CORE
+main.rs
+--forward-condition
+Rust does not support option forward-condition
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

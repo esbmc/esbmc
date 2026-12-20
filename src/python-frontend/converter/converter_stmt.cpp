@@ -25,6 +25,7 @@
 #include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
+#include <util/arith/mp_arith.h>
 #include <util/expr/base_type.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_expr2string.h>
@@ -48,25 +49,10 @@
 #include <stdexcept>
 
 using namespace json_utils;
+using python_frontend::contains_cpp_throw;
 
 namespace
 {
-// True when `expr` (or any of its operands) is a `cpp-throw` marker, i.e. a
-// probe build hit an error path instead of producing a usable value.
-bool contains_cpp_throw(const exprt &expr)
-{
-  if (expr.statement() == "cpp-throw")
-    return true;
-
-  for (const auto &op : expr.operands())
-  {
-    if (contains_cpp_throw(op))
-      return true;
-  }
-
-  return false;
-}
-
 codet raise_statement(const exprt &raise, const locationt &location)
 {
   codet code("expression");
@@ -480,19 +466,6 @@ nlohmann::json numpy_subscript_node(
   return node;
 }
 
-// A bare `:` slice axis (no lower/upper/step), matching
-// converter_expr.cpp's own is_full_slice_node used to recognise the
-// column-select shape `a[:, j]`.
-bool is_full_slice_axis_node(const nlohmann::json &node)
-{
-  if (node.value("_type", "") != "Slice")
-    return false;
-  auto absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return absent("lower") && absent("upper") && absent("step");
-}
-
 // `a[:, j]` column-select shape specifically: axis 0 a full slice, axis 1
 // a literal int. converter_expr.cpp's SUBSCRIPT/Tuple dispatch only calls
 // build_column_select when is_full_slice_node(idx_nodes[0]) holds -- the
@@ -509,7 +482,7 @@ bool is_column_select_slice_node(const nlohmann::json &slice)
     slice["elts"].size() != 2)
     return false;
 
-  return is_full_slice_axis_node(slice["elts"][0]) &&
+  return is_full_slice_node(slice["elts"][0]) &&
          is_literal_int_node(slice["elts"][1]);
 }
 
@@ -545,6 +518,19 @@ bool assignment_target_is_subscript(const nlohmann::json &ast_node)
 static bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
 {
   return rhs_type.is_array() && !lhs_type.is_array() && !lhs_type.is_pointer();
+}
+
+// The lvalue a constructor call on the RHS builds its instance into. A None
+// list slot holds no object to build into: the instance is built apart, and
+// the store replaces the slot with it.
+static exprt *constructor_target(
+  const nlohmann::json &ast_node,
+  exprt &lhs,
+  bool is_ctor_call)
+{
+  const bool into_none_slot = is_ctor_call && lhs.type() == none_type() &&
+                              assignment_target_is_subscript(ast_node);
+  return into_none_slot ? nullptr : &lhs;
 }
 
 static bool emit_list_element_replacement(
@@ -880,11 +866,10 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
     try
     {
       // Convert binary string value to integer
-      BigInt value(
-        binary2integer(rhs.value().as_string(), rhs_type.is_signedbv()));
+      BigInt value(python_expr::constant_int_value(rhs));
 
       // Create a float literal string (e.g., "42.0")
-      std::string rhs_float = std::to_string(value.to_int64()) + ".0";
+      std::string rhs_float = integer2string(value) + ".0";
 
       // Replace RHS with a float expression
       convert_float_literal(rhs_float, rhs);
@@ -1233,9 +1218,41 @@ std::string python_converter::user_class_of(const typet &type)
   return json_utils::is_class(name, *ast_json) ? name : "";
 }
 
+/// A method of @p derived, or of a class between it and @p base, that @p base
+/// also defines, or "". `__init__` is left out: a constructor call runs its own
+/// class's.
+static std::string overridden_method(
+  const nlohmann::json &body,
+  const std::string &derived,
+  const std::string &base)
+{
+  if (derived == base)
+    return "";
+  const nlohmann::json cls = json_utils::find_class(body, derived);
+  if (cls.empty())
+    return "";
+  for (const auto &stmt : cls["body"])
+  {
+    const std::string name = stmt.value("name", "");
+    if (
+      stmt.value("_type", "") == "FunctionDef" && name != "__init__" &&
+      json_utils::class_defines_method(body, base, name))
+      return name;
+  }
+  for (const auto &parent : cls["bases"])
+  {
+    const std::string found =
+      overridden_method(body, parent.value("id", ""), base);
+    if (!found.empty())
+      return found;
+  }
+  return "";
+}
+
 /// An attribute is typed by the class of the instance it first holds, so
 /// storing an instance of an unrelated class would read one class's storage
-/// as the other's (#8461).
+/// as the other's (#8461). A method call through it resolves against that
+/// class, so a subclass that overrides one is refused too (#10352).
 void python_converter::reject_attribute_class_change(
   const exprt &lhs,
   const exprt &rhs,
@@ -1249,10 +1266,21 @@ void python_converter::reject_attribute_class_change(
     is_ctor_call
       ? get_typechecker().get_constructor_name(ast_node["value"]["func"])
       : user_class_of(rhs.type());
-  if (
-    held.empty() || !json_utils::is_class(assigned, *ast_json) ||
-    type_handler_.class_derives_from(assigned, held))
+  if (held.empty() || !json_utils::is_class(assigned, *ast_json))
     return;
+  if (type_handler_.class_derives_from(assigned, held))
+  {
+    const std::string method =
+      overridden_method((*ast_json)["body"], assigned, held);
+    if (method.empty())
+      return;
+    throw std::runtime_error(
+      "unsupported: attribute '" + lhs.component_name().as_string() +
+      "' holds a '" + held + "' and is assigned a '" + assigned +
+      "', which overrides '" + method +
+      "'; a method call through the attribute would run the '" + held +
+      "' one");
+  }
   throw std::runtime_error(
     "unsupported: attribute '" + lhs.component_name().as_string() +
     "' holds a '" + held + "' and is assigned a '" + assigned +
@@ -1535,7 +1563,7 @@ void python_converter::handle_assignment_type_adjustments(
   }
   // Handle tuple assignments with generic tuple annotation
   else if (
-    lhs_symbol && lhs_symbol->get_type().id() == "empty" &&
+    lhs_symbol && is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
     rhs.type().id() == "struct")
   {
     const struct_typet &rhs_struct = to_struct_type(rhs.type());
@@ -1664,12 +1692,14 @@ void python_converter::handle_assignment_type_adjustments(
           // target) holds no prior scalar, so adopting the array type is the
           // only consistent choice (#5571).
           bool is_incompatible =
-            rhs.type().is_array() && !lhs_symbol->get_type().is_array() &&
-            !lhs_symbol->get_type().is_pointer() &&
+            rhs.type().is_array() &&
+            !is_array_type(migrate_symbol_type(*lhs_symbol)) &&
+            !is_pointer_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().id().empty() &&
-            lhs_symbol->get_type().id() != "empty" &&
+            !is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().is_nil() &&
-            lhs_symbol->get_type() != type_handler_.get_list_type();
+            migrate_symbol_type(*lhs_symbol) !=
+              migrate_type(type_handler_.get_list_type());
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
@@ -4808,7 +4838,7 @@ std::string python_converter::infer_type_from_any_annotation(
     }
   }
 
-  if (func_symbol && func_symbol->get_type().is_code())
+  if (func_symbol && is_code_type(migrate_symbol_type(*func_symbol)))
   {
     const code_typet &func_type = to_code_type(func_symbol->get_type());
     const typet &ret_type = func_type.return_type();
@@ -5062,9 +5092,12 @@ typet python_converter::resolve_lambda_call_result_type(
 
   const std::string name = call["func"]["id"].get<std::string>();
   const symbolt *var = symbol_table_.find_symbol(resolve_name_symbol_id(name));
+  if (!var)
+    return current_type;
+  const type2tc var_type = migrate_symbol_type(*var);
   if (
-    !var || !var->get_type().is_pointer() ||
-    !var->get_type().subtype().is_code())
+    !is_pointer_type(var_type) ||
+    !is_code_type(to_pointer_type(var_type).subtype))
     return current_type;
 
   const code_typet *callee = lambda_call_callee(call, *var);
@@ -5142,6 +5175,48 @@ typet python_converter::resolve_numpy_reducer_call_array_type(
   return probed_type;
 }
 
+// numpy.linalg.eig or numpy.linalg.svd, whose tuple holds arrays.
+static bool
+is_linalg_tuple_call(const nlohmann::json &value, const nlohmann::json &ast)
+{
+  if (
+    value.value("_type", "") != "Call" ||
+    value["func"].value("_type", "") != "Attribute")
+    return false;
+  const std::string function = value["func"].value("attr", "");
+  const nlohmann::json &module = value["func"]["value"];
+  return (function == "eig" || function == "svd") &&
+         module.value("_type", "") == "Attribute" &&
+         module.value("attr", "") == "linalg" &&
+         module["value"].value("_type", "") == "Name" &&
+         is_imported_numpy_module_alias(
+           ast, module["value"]["id"].get<std::string>());
+}
+
+// Each name an eig or svd result is unpacked into holds a fresh numpy array
+// of its own shape, so its attributes (.shape, .ndim, .size) read its type.
+void python_converter::register_unpacked_linalg_results(
+  const nlohmann::json &value,
+  const nlohmann::json &target)
+{
+  if (!is_linalg_tuple_call(value, *ast_json))
+    return;
+  for (const auto &element : target["elts"])
+  {
+    if (element.value("_type", "") != "Name")
+      continue;
+    const symbolt *symbol =
+      find_symbol(resolve_name_symbol_id(element["id"].get<std::string>()));
+    if (!symbol || !is_array_type(migrate_symbol_type(*symbol)))
+      continue;
+    const std::string id = symbol->id.as_string();
+    clear_numpy_array_storage_aliases_for(id);
+    clear_numpy_view_copy(symbol_expr(*symbol));
+    numpy_param_shapes_.erase(id);
+    numpy_array_symbols_.insert(id);
+  }
+}
+
 bool python_converter::handle_unpacking_assignment(
   const nlohmann::json &ast_node,
   const nlohmann::json &target,
@@ -5216,6 +5291,7 @@ bool python_converter::handle_unpacking_assignment(
   if (rhs.type().id() == "struct")
   {
     tuple_handler_->handle_tuple_unpacking(ast_node, target, rhs, target_block);
+    register_unpacked_linalg_results(ast_node["value"], target);
     return true;
   }
   else if (rhs.type().is_array())
@@ -5246,9 +5322,66 @@ bool python_converter::handle_unpacking_assignment(
     }
   }
 
-  throw std::runtime_error(
-    "Cannot unpack " + rhs.type().id_string() +
-    " - only tuples and arrays can be unpacked");
+  return unpack_unresolved(ast_node, target, rhs, target_block);
+}
+
+// A base method whose untyped parameter is unpacked, overridden by a
+// subclass: no call types the parameter, so the base body is not run (#10377).
+bool python_converter::unpack_unresolved(
+  const nlohmann::json &ast_node,
+  const nlohmann::json &target,
+  const exprt &rhs,
+  codet &target_block)
+{
+  const bool untyped_param =
+    rhs.type().is_pointer() && ns.follow(rhs.type().subtype()).id() == "empty";
+  if (
+    !untyped_param ||
+    !overridden_below(current_class_name_, current_func_name_))
+  {
+    throw std::runtime_error(
+      "Cannot unpack " + rhs.type().id_string() +
+      " - only tuples and arrays can be unpacked");
+  }
+
+  std::function<void(const nlohmann::json &)> declare_target =
+    [&](const nlohmann::json &elt) {
+      const std::string kind = elt["_type"];
+      if (kind == "Starred")
+        return declare_target(elt["value"]);
+      if (kind == "Tuple" || kind == "List")
+      {
+        for (const auto &sub : elt["elts"])
+          declare_target(sub);
+        return;
+      }
+      if (kind != "Name")
+        return;
+      symbol_id var_sid = create_symbol_id();
+      var_sid.set_object(elt["id"].get<std::string>());
+      if (find_symbol(var_sid.to_string()))
+        return;
+      locationt loc = get_location_from_decl(elt);
+      symbolt var = create_symbol(
+        loc.get_file().as_string(),
+        elt["id"].get<std::string>(),
+        var_sid.to_string(),
+        loc,
+        long_long_int_type());
+      var.lvalue = true;
+      var.file_local = true;
+      var.is_extern = false;
+      symbol_table_.move_symbol_to_context(var);
+    };
+  declare_target(target);
+
+  code_assertt unsupported(migrate_expr_back(gen_false_expr()));
+  unsupported.location() = get_location_from_decl(ast_node);
+  unsupported.location().comment(
+    "Cannot unpack a value of unknown type at line " +
+    std::to_string(ast_node["lineno"].get<int>()));
+  target_block.copy_to_operands(unsupported);
+  return true;
 }
 
 namespace
@@ -5281,12 +5414,49 @@ void collect_read_names(
     if (child.is_structured() && !(key == "func" && node.is_object()))
       collect_read_names(child, names);
 }
+
+bool has_uniform_tuple_bindings(
+  const nlohmann::json &module,
+  const std::string &name,
+  size_t bindings)
+{
+  std::vector<const nlohmann::json *> values;
+  json_utils::collect_plain_assigned_values(
+    module, name, values, /*stop_at_nested_scopes=*/false);
+  if (values.size() != bindings)
+    return false;
+
+  // Every binding must produce tuples with the same runtime representation.
+  std::optional<size_t> arity;
+  for (const auto *value : values)
+  {
+    if (value->value("_type", "") != "List" || (*value)["elts"].empty())
+      return false;
+    for (const auto &tuple : (*value)["elts"])
+    {
+      if (tuple.value("_type", "") != "Tuple")
+        return false;
+      const auto &members = tuple["elts"];
+      if (!arity)
+        arity = members.size();
+      if (
+        members.size() != *arity ||
+        !std::all_of(members.begin(), members.end(), [](const auto &member) {
+          return member.value("_type", "") == "Constant" &&
+                 member["value"].is_number_integer();
+        }))
+        return false;
+    }
+  }
+  return true;
+}
 } // namespace
 
 // The registry records types flow-insensitively, and a store through an alias
 // does not update it. Trust it only for lists the right-hand side builds
-// itself or reads from a variable bound once, to a plain literal, and named
-// nowhere else, so no branch, loop or alias can have changed its elements.
+// itself or reads from a variable named only at its bindings and this use,
+// bound either once to a plain literal or only to nonempty lists of same-arity
+// integer-constant tuples.
 bool python_converter::unpack_record_is_trusted(
   const nlohmann::json &value) const
 {
@@ -5296,10 +5466,16 @@ bool python_converter::unpack_record_is_trusted(
   {
     const nlohmann::json decl =
       json_utils::find_var_decl(name, current_function_name(), ast());
+    const size_t bindings = json_utils::count_name_bindings(ast(), name);
+    if (json_utils::count_name_nodes(ast(), name) != bindings + 1)
+      return false;
     if (
-      json_utils::count_name_bindings(ast(), name) != 1 ||
-      json_utils::count_name_nodes(ast(), name) != 2 ||
-      !decl.contains("value") || !is_plain_literal(decl["value"]))
+      bindings > 1 && value.value("_type", "") == "Name" &&
+      has_uniform_tuple_bindings(ast(), name, bindings))
+      continue;
+    if (
+      bindings != 1 || !decl.contains("value") ||
+      !is_plain_literal(decl["value"]))
       return false;
   }
   return true;
@@ -5329,6 +5505,134 @@ exprt python_converter::tuple_member_list_source(const exprt &value) const
     !element_type_registry_.find(source.identifier().as_string()))
     return nil_exprt();
   return source;
+}
+
+// The member types of @p tuple by name. Tuple types built from a literal and
+// from a read of one differ in tag but agree here.
+static std::string
+tuple_shape(const struct_typet &tuple, const type_handler &th)
+{
+  std::string shape;
+  for (const auto &component : tuple.components())
+  {
+    const std::string name = th.type_to_string(component.type());
+    shape += (name.empty() ? component.type().id_string() : name) + ",";
+  }
+  return shape;
+}
+
+// Notes the element type of @p list, built into member @p i of a tuple of type
+// @p tuple_type, when the list holds one scalar type.
+void python_converter::note_tuple_member_list(
+  const struct_typet &tuple_type,
+  std::size_t i,
+  const exprt &list)
+{
+  if (
+    in_type_probe() || in_scratch_probe_ || !list.is_symbol() ||
+    list.type() != type_handler_.get_list_type())
+    return;
+  const typet elem =
+    element_type_registry_.uniform_element_type(list.identifier().as_string());
+  const std::string name = type_handler_.type_to_string(elem);
+  if (name != "int" && name != "float" && name != "bool")
+    return;
+  const auto [it, fresh] = tuple_member_list_elems_.emplace(
+    std::make_pair(tuple_shape(tuple_type, type_handler_), i), elem);
+  if (!fresh && it->second != elem)
+    it->second = typet();
+}
+
+// The element type noted for the lists a tuple member @p list reads, or nil.
+// Only a guess: other lists may reach that member, so a read must check it.
+typet python_converter::tuple_member_list_elem_type(const exprt &list) const
+{
+  if (list.id() != "member" || list.type() != type_handler_.get_list_type())
+    return typet();
+  const typet &tuple = ns.follow(list.op0().type());
+  if (!tuple_handler_->is_tuple_type(tuple))
+    return typet();
+  const struct_typet &tuple_type = to_struct_type(tuple);
+  const auto it = tuple_member_list_elems_.find(
+    std::make_pair(
+      tuple_shape(tuple_type, type_handler_),
+      tuple_type.component_number(list.get("component_name"))));
+  return it == tuple_member_list_elems_.end() ? typet() : it->second;
+}
+
+// @p value held in a `$unpack_elem$` temporary.
+exprt python_converter::hold_unpack_elem(
+  const nlohmann::json &ast_node,
+  const exprt &value,
+  codet &target_block)
+{
+  symbolt &held =
+    create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
+  code_declt decl(symbol_expr(held));
+  decl.copy_to_operands(value);
+  target_block.copy_to_operands(decl);
+  return symbol_expr(held);
+}
+
+static bool nested_subscript_store(const nlohmann::json &node)
+{
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    if (kind == "Subscript" && node["ctx"].value("_type", "") == "Store")
+      return node["value"].value("_type", "") != "Name";
+  }
+  if (node.is_structured())
+    for (const auto &child : node)
+      if (nested_subscript_store(child))
+        return true;
+  return false;
+}
+
+// Whether the program stores through a subscript of anything but a name, as
+// `p[0][0] = v`. Such a store can tag the element with the static type of the
+// list it reaches rather than its own (github_8368_tuple_var_mutated).
+bool python_converter::stores_through_nested_subscript()
+{
+  if (!nested_subscript_store_)
+  {
+    nested_subscript_store_ = nested_subscript_store(ast());
+    if (extra_asts_)
+      for (const nlohmann::json &module : *extra_asts_)
+        *nested_subscript_store_ |= nested_subscript_store(module);
+  }
+  return *nested_subscript_store_;
+}
+
+// Where @p elem_type is still unknown, the list tuple member @p value reads,
+// held in a temporary that takes the type noted for the member and sets
+// @p elem_type; each read checks that type. @p value when nothing is noted, a
+// starred target would copy unchecked elements, or a nested store may have
+// tagged an element wrongly.
+exprt python_converter::hold_noted_tuple_member_list(
+  const nlohmann::json &ast_node,
+  const nlohmann::json &target,
+  const exprt &value,
+  typet &elem_type,
+  codet &target_block)
+{
+  const typet noted =
+    elem_type == typet() ? tuple_member_list_elem_type(value) : typet();
+  const nlohmann::json &elts = target["elts"];
+  if (
+    noted == typet() ||
+    std::any_of(
+      elts.begin(),
+      elts.end(),
+      [](const nlohmann::json &elt) { return elt["_type"] == "Starred"; }) ||
+    stores_through_nested_subscript())
+    return value;
+
+  const exprt held = hold_unpack_elem(ast_node, value, target_block);
+  element_type_registry_.assign(held.identifier().as_string(), noted);
+  checked_lists_.insert(held.identifier().as_string());
+  elem_type = noted;
+  return held;
 }
 
 // `p = t[i]` takes the element types of the list the tuple was built with, as
@@ -5361,14 +5665,10 @@ exprt python_converter::hold_tuple_member_list(
   if (source.is_nil())
     return value;
 
-  symbolt &held =
-    create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
-  code_declt decl(symbol_expr(held));
-  decl.copy_to_operands(value);
-  target_block.copy_to_operands(decl);
+  const exprt held = hold_unpack_elem(ast_node, value, target_block);
   element_type_registry_.assign_from(
-    source.identifier().as_string(), held.id.as_string());
-  return symbol_expr(held);
+    source.identifier().as_string(), held.identifier().as_string());
+  return held;
 }
 
 void python_converter::unpack_nested_target(
@@ -5382,17 +5682,10 @@ void python_converter::unpack_nested_target(
     throw std::runtime_error(
       "List unpacking only supports simple names, not " + tgt_type);
 
-  exprt rhs = value;
   // A call is read once per element unless its result is held
-  if (value.id() == "sideeffect")
-  {
-    symbolt &tmp =
-      create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
-    code_declt decl(symbol_expr(tmp));
-    decl.copy_to_operands(value);
-    target_block.copy_to_operands(decl);
-    rhs = symbol_expr(tmp);
-  }
+  exprt rhs = value.id() == "sideeffect"
+                ? hold_unpack_elem(ast_node, value, target_block)
+                : value;
   rhs.type() = ns.follow(value.type());
   if (tuple_handler_->is_tuple_type(rhs.type()))
   {
@@ -5412,8 +5705,11 @@ void python_converter::unpack_nested_target(
     return;
   }
 
-  const exprt param_list =
+  exprt param_list =
     hold_param_tuple_member_list(ast_node, value, target_block);
+  if (param_list.is_nil())
+    param_list =
+      hold_annotated_tuple_member_list(ast_node, value, target_block);
   if (param_list.is_not_nil())
   {
     python_list(*this, ast_node["value"])
@@ -5421,8 +5717,33 @@ void python_converter::unpack_nested_target(
     return;
   }
 
+  typet noted_type;
+  const exprt noted = hold_noted_tuple_member_list(
+    ast_node, target, value, noted_type, target_block);
+  if (noted_type != typet())
+  {
+    python_list(*this, ast_node["value"])
+      .handle_list_var_unpacking(ast_node, target, noted, target_block);
+    return;
+  }
+
   throw std::runtime_error(
     "Cannot unpack non-tuple element into nested target");
+}
+
+// Records for list @p list the element types of the lists the calls pass at
+// member @p i of @p tuple, when that is a parameter.
+bool python_converter::record_param_tuple_member(
+  const exprt &tuple,
+  std::size_t i,
+  const exprt &list)
+{
+  const symbolt *param =
+    tuple.is_symbol() ? find_symbol(tuple.identifier().as_string()) : nullptr;
+  std::vector<nlohmann::json> displays;
+  return param && list.type() == type_handler_.get_list_type() &&
+         param_tuple_member_displays(param->name.as_string(), i, displays) &&
+         record_literal_elements(list.identifier().as_string(), displays, true);
 }
 
 // A list read from a tuple parameter, `x.element_i`, held in a temporary that
@@ -5436,24 +5757,132 @@ exprt python_converter::hold_param_tuple_member_list(
     value.id() != "member" || !value.op0().is_symbol() ||
     value.type() != type_handler_.get_list_type())
     return nil_exprt();
-  const symbolt *tuple = find_symbol(value.op0().identifier().as_string());
   const typet tuple_type = ns.follow(value.op0().type());
-  if (!tuple || !tuple_handler_->is_tuple_type(tuple_type))
+  if (!tuple_handler_->is_tuple_type(tuple_type))
     return nil_exprt();
   const std::size_t i =
     to_struct_type(tuple_type).component_number(value.get("component_name"));
-  std::vector<nlohmann::json> displays;
-  if (!param_tuple_member_displays(tuple->name.as_string(), i, displays))
-    return nil_exprt();
 
   symbolt &held =
     create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
-  if (!record_literal_elements(held.id.as_string(), displays, true))
+  if (!record_param_tuple_member(value.op0(), i, symbol_expr(held)))
     return nil_exprt();
   code_declt decl(symbol_expr(held));
   decl.copy_to_operands(value);
   target_block.copy_to_operands(decl);
   return symbol_expr(held);
+}
+
+// The root name of @p value, a name or a chain of subscripts of one; empty
+// otherwise.
+static std::string subscript_root(const nlohmann::json &value)
+{
+  const nlohmann::json *node = &value;
+  while (node->value("_type", "") == "Subscript")
+    node = &(*node)["value"];
+  return node->value("_type", "") == "Name" ? node->value("id", "") : "";
+}
+
+// Whether every read of @p name under @p node unpacks it, or copies out a
+// member its annotation types as a scalar, so nothing can change a list it
+// holds after the annotation was written for it.
+static bool only_unpacked(
+  const nlohmann::json &node,
+  const std::string &name,
+  python_converter &converter)
+{
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    if (
+      (kind == "Assign" || kind == "AnnAssign") &&
+      subscript_root(node["value"]) == name)
+    {
+      const nlohmann::json &target =
+        kind == "Assign" ? node["targets"][0] : node["target"];
+      const std::string target_kind = target.value("_type", "");
+      return target_kind == "Tuple" || target_kind == "List" ||
+             python_list_detail::value_annotation(node["value"], converter)
+                 .value("_type", "") == "Name";
+    }
+    if (
+      kind == "Name" && node.value("id", "") == name &&
+      node["ctx"].value("_type", "") == "Load")
+      return false;
+  }
+  if (node.is_structured())
+    for (const auto &child : node)
+      if (!only_unpacked(child, name, converter))
+        return false;
+  return true;
+}
+
+// T for a list read through tuple members of a variable `t`, as
+// `t.element_i`, whose annotation is tuple[..., list[T], ...] at position i;
+// nil otherwise (#10234).
+typet python_converter::annotated_tuple_member_elem_type(const exprt &value)
+{
+  if (value.type() != type_handler_.get_list_type())
+    return typet();
+  std::vector<std::size_t> members;
+  const exprt *root = &value;
+  for (; root->id() == "member" &&
+         tuple_handler_->is_tuple_type(ns.follow(root->op0().type()));
+       root = &root->op0())
+    members.push_back(to_struct_type(ns.follow(root->op0().type()))
+                        .component_number(root->get("component_name")));
+  const symbolt *tuple =
+    root->is_symbol() ? find_symbol(root->identifier().as_string()) : nullptr;
+  if (members.empty() || !tuple)
+    return typet();
+  const nlohmann::json tuple_decl = json_utils::find_var_decl(
+    tuple->name.as_string(), current_function_name(), ast());
+  nlohmann::json member;
+  member["annotation"] = tuple_decl.value("annotation", nlohmann::json());
+  if (!only_unpacked(ast(), tuple->name.as_string(), *this))
+    return typet();
+  nlohmann::json index;
+  index["slice"]["_type"] = "Constant";
+  for (auto it = members.rbegin(); it != members.rend(); ++it)
+  {
+    index["slice"]["value"] = *it;
+    member["annotation"] =
+      python_list_detail::subscript_annotation(member["annotation"], index);
+  }
+  const nlohmann::json &list = member["annotation"];
+  if (
+    !list.is_object() || list.value("_type", "") != "Subscript" ||
+    list["value"].value("id", "") != "list")
+    return typet();
+  return python_list_detail::get_elem_type_from_annotation(
+    member, type_handler_);
+}
+
+// Records for list @p target the element type annotated_tuple_member_elem_type
+// gives @p value, when it gives one.
+bool python_converter::record_annotated_tuple_member(
+  const exprt &value,
+  const exprt &target)
+{
+  const typet elem_type = annotated_tuple_member_elem_type(value);
+  if (elem_type == typet() || !target.is_symbol())
+    return false;
+  element_type_registry_.assign(target.identifier().as_string(), elem_type);
+  return true;
+}
+
+// A list read through annotated tuple members, held in a temporary that takes
+// the annotated element type.
+exprt python_converter::hold_annotated_tuple_member_list(
+  const nlohmann::json &ast_node,
+  const exprt &value,
+  codet &target_block)
+{
+  if (annotated_tuple_member_elem_type(value) == typet())
+    return nil_exprt();
+  const exprt held = hold_unpack_elem(ast_node, value, target_block);
+  record_annotated_tuple_member(value, held);
+  return held;
 }
 
 void python_converter::desugar_unpacking_with_lvalue_targets(
@@ -5851,6 +6280,18 @@ static bool is_float_literal(const nlohmann::json &node)
          node["value"].is_number_float();
 }
 
+/// The registry id of the list the lowered \p call receives as its first
+/// argument, or empty when that argument is not a list symbol.
+static std::string first_list_arg_id(const typet &list_type, const exprt &call)
+{
+  if (!call.is_function_call())
+    return {};
+  const auto &args = to_code_function_call(to_code(call)).arguments();
+  if (args.empty() || !args[0].is_symbol() || args[0].type() != list_type)
+    return {};
+  return args[0].identifier().as_string();
+}
+
 /// A list literal is converted into a temporary list, which the lowered
 /// \p call receives as its first argument (#10462).
 static void copy_list_literal_elem_types(
@@ -5860,12 +6301,9 @@ static void copy_list_literal_elem_types(
   const exprt &call,
   const std::string &dest)
 {
-  if (!call.is_function_call())
+  const std::string src = first_list_arg_id(list_type, call);
+  if (src.empty())
     return;
-  const auto &args = to_code_function_call(to_code(call)).arguments();
-  if (args.empty() || !args[0].is_symbol() || args[0].type() != list_type)
-    return;
-  const std::string &src = args[0].identifier().as_string();
   // The literal's ints are promoted to float when it also holds a float, so a
   // float list is only known to hold floats when every element is one.
   const auto &elts = literal["elts"];
@@ -5909,14 +6347,10 @@ static void copy_named_list_elem_types(
 /// int -- `for u, v in sorted(d, key=d.__getitem__)` then fails to unpack.
 /// Only reached when nothing more precise has typed the destination.
 const nlohmann::json *
-python_converter::reordering_builtin_arg(const nlohmann::json &ast_node)
+python_converter::reordering_builtin_arg(const nlohmann::json &call)
 {
-  if (!ast_node.contains("value") || !ast_node["value"].is_object())
-    return nullptr;
-
-  const auto &call = ast_node["value"];
   if (
-    !call.contains("func") || !call["func"].is_object() ||
+    !call.is_object() || !call.contains("func") || !call["func"].is_object() ||
     call["func"].value("_type", "") != "Name")
     return nullptr;
 
@@ -5931,11 +6365,11 @@ python_converter::reordering_builtin_arg(const nlohmann::json &ast_node)
 }
 
 void python_converter::copy_elem_types_from_reordering_builtin(
-  const nlohmann::json &ast_node,
+  const nlohmann::json &call_node,
   const exprt &call,
   const std::string &lhs_id)
 {
-  const nlohmann::json *arg_p = reordering_builtin_arg(ast_node);
+  const nlohmann::json *arg_p = reordering_builtin_arg(call_node);
   if (arg_p == nullptr)
     return;
   const auto &arg = *arg_p;
@@ -5956,17 +6390,31 @@ void python_converter::copy_elem_types_from_reordering_builtin(
     return;
   }
 
-  // The dict-iterating form: the preprocessor rewrites `sorted(d, ...)` to
-  // `sorted(d.keys(), ...)`, so the argument is a call, not a name.
-  if (
-    arg.value("_type", "") != "Call" || !arg.contains("func") ||
-    arg["func"].value("_type", "") != "Attribute" ||
-    arg["func"]["value"].value("_type", "") != "Name")
+  if (arg.value("_type", "") != "Call")
     return;
 
-  const std::string component = arg["func"].value("attr", "");
+  // The dict-iterating form: the preprocessor rewrites `sorted(d, ...)` to
+  // `sorted(d.keys(), ...)`, so the argument is a call, not a name.
+  const std::string component =
+    arg.contains("func") && arg["func"].value("_type", "") == "Attribute" &&
+        arg["func"]["value"].value("_type", "") == "Name"
+      ? arg["func"].value("attr", "")
+      : std::string();
   if (component != "keys" && component != "values")
+  {
+    // Any other call argument reaches the lowered call bound to a temporary,
+    // or as the nested call itself.
+    std::string src = first_list_arg_id(type_handler_.get_list_type(), call);
+    if (src.empty() && call.is_function_call())
+    {
+      const auto &args = to_code_function_call(to_code(call)).arguments();
+      if (!args.empty())
+        src = returned_list_id(args[0]);
+    }
+    if (!src.empty())
+      copy_homogeneous_elem_types(element_type_registry_, src, lhs_id);
     return;
+  }
 
   symbol_id dict_sid = create_symbol_id();
   dict_sid.set_object(arg["func"]["value"]["id"].get<std::string>());
@@ -6215,7 +6663,7 @@ void python_converter::handle_function_call_rhs(
     // fall back to the called function's return-type annotation
     // to determine the element type.
     const std::string &lhs_id = lhs.identifier().as_string();
-    copy_elem_types_from_reordering_builtin(ast_node, rhs, lhs_id);
+    copy_elem_types_from_reordering_builtin(ast_node["value"], rhs, lhs_id);
     if (element_type_registry_.size(lhs_id) == 0)
       record_annotated_list_elem_type(ast_node, lhs_id);
 
@@ -6277,12 +6725,6 @@ bool python_converter::is_global_variable(const symbol_id &sid) const
       return true;
   }
   return false;
-}
-
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
 }
 
 static bool any_child(
@@ -6975,7 +7417,7 @@ void python_converter::reject_numpy_array_retype(
   const typet &type) const
 {
   if (
-    symbol.get_type().is_array() &&
+    is_array_type(migrate_symbol_type(symbol)) &&
     numpy_array_symbols_.count(symbol.id.as_string()) != 0 &&
     migrate_type(symbol.get_type()) != migrate_type(type))
     throw std::runtime_error(
@@ -7185,9 +7627,10 @@ void python_converter::declare_tag_for_binop_result(
   const symbolt *existing = symbol_table_.find_symbol(
     dynamic_type_handler_.bound_symbol_id(name).to_string());
   if (
-    !on_spine && existing && existing->get_type() != any_type() &&
-    !type_handler_.is_numeric_scalar_type(existing->get_type()) &&
-    !type_handler_.is_string_type(existing->get_type()))
+    !on_spine && existing &&
+    migrate_symbol_type(*existing) != migrate_type(any_type()) &&
+    !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
+    !type_handler_.is_string_type(migrate_symbol_type(*existing)))
     throw std::runtime_error(
       "rebinding '" + name +
       "' from a value of another type to a dynamically typed value under a "
@@ -7222,8 +7665,17 @@ bool python_converter::try_tagged_var_assign(
   {
     const locationt location = get_location_from_decl(ast_node);
     // A call runs first, so the tag holds its result rather than the call.
-    const exprt rhs = store_call_result(
+    exprt rhs = store_call_result(
       get_expr(ast_node["value"]), location, "$tag_call$", &target_block);
+    // A value that raises, such as a missing str method, binds nothing.
+    if (rhs.statement() == "cpp-throw")
+    {
+      rhs.location() = location;
+      codet raise("expression");
+      raise.copy_to_operands(rhs);
+      target_block.copy_to_operands(raise);
+      return true;
+    }
     const bool on_spine = !is_attribute && current_class_name_.empty() &&
                           loop_body_depth_ == 0 &&
                           block_nesting_ == function_body_depth_ + 1;
@@ -7444,11 +7896,18 @@ void python_converter::propagate_list_type_info(
       "' to a list of other element types on one path is not supported");
   // Every instance-attribute list shares the empty identifier, so its record
   // may be another attribute's; an annotated one gives its element type.
-  const typet attr_elem_type =
-    python_list(*this, nlohmann::json()).attribute_elem_type(rhs);
+  const python_list py_list(*this, nlohmann::json());
+  const nlohmann::json annotation = py_list.attribute_annotation(rhs);
+  const typet attr_elem_type = py_list.annotation_elem_type(annotation);
+  // A value with no identifier, such as X[0], names no record; nor does an
+  // attribute annotated with a nested list, such as list[list[float]].
+  const bool names_record =
+    !rhs_identifier.empty() ||
+    (rhs.id() == exprt::member &&
+     !(annotation.is_object() && annotation.value("_type", "") == "Subscript"));
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
-  else
+  else if (names_record)
     element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
@@ -7579,12 +8038,53 @@ void python_converter::reject_divergent_attribute_classes(
     "classes is not modelled");
 }
 
+nlohmann::json python_converter::divergent_boolop_as_conditional(
+  const nlohmann::json &boolop) const
+{
+  if (
+    boolop.value("_type", "") != "BoolOp" || !boolop.contains("values") ||
+    boolop["values"].size() != 2)
+    return nullptr;
+  const nlohmann::json &first = boolop["values"][0];
+  const nlohmann::json &second = boolop["values"][1];
+  if (json_utils::ast_contains_call(first) || contains_named_expr(first))
+    return nullptr;
+  const nlohmann::json module_body = kind_module_body();
+  const std::string first_kind =
+    dynamic_type_detail::classify_literal_value_kind(first, module_body);
+  const std::string second_kind =
+    dynamic_type_detail::classify_literal_value_kind(second, module_body);
+  if (
+    first_kind.empty() || second_kind.empty() ||
+    !dynamic_type_detail::kinds_diverge({first_kind, second_kind}))
+    return nullptr;
+
+  const bool is_and = boolop["op"].value("_type", "") == "And";
+  nlohmann::json ifexp = boolop;
+  ifexp["_type"] = "IfExp";
+  ifexp.erase("op");
+  ifexp.erase("values");
+  ifexp["test"] = first;
+  ifexp["body"] = is_and ? second : first;
+  ifexp["orelse"] = is_and ? first : second;
+  return ifexp;
+}
+
 bool python_converter::rewrite_divergent_conditional_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
 {
   if (!ast_node.contains("value") || !ast_node["value"].is_object())
     return false;
+
+  if (
+    nlohmann::json ifexp = divergent_boolop_as_conditional(ast_node["value"]);
+    !ifexp.is_null())
+  {
+    nlohmann::json spelled = ast_node;
+    spelled["value"] = ifexp;
+    return rewrite_divergent_conditional_assign(spelled, target_block);
+  }
 
   const nlohmann::json &value = ast_node["value"];
   if (
@@ -7669,9 +8169,11 @@ bool python_converter::try_bound_method_store(
     throw std::runtime_error(
       "storing a bound method in typed attribute '" +
       target["attr"].get<std::string>() + "' is not supported");
-  const std::string id =
-    bound_method_id(current_class_name_, value["attr"].get<std::string>())
-      .value();
+  const std::string id = bound_method_id(
+                           current_class_name_,
+                           value["attr"].get<std::string>(),
+                           current_function_name())
+                           .value();
   const symbolt *method = find_symbol(id);
   const exprt function =
     method ? symbol_expr(*method) : symbol_exprt(id, code_typet());
@@ -7757,7 +8259,7 @@ exprt python_converter::raise_if_weak_store_outside(
   const nlohmann::json &value)
 {
   if (
-    (!rhs.type().is_signedbv() && !rhs.type().is_unsignedbv()) ||
+    !is_bv_type(migrate_type(rhs.type())) ||
     !is_weak_numpy_operand(value, rhs.type()))
     return nil_exprt();
   return raise_if_outside_numpy_integer(
@@ -7774,7 +8276,7 @@ exprt python_converter::fit_numpy_integer_store(
   const typet &element = lhs.type();
   if (is_complex_type(element))
     return fit_numpy_complex_store(rhs, element);
-  const bool integer = element.is_signedbv() || element.is_unsignedbv();
+  const bool integer = is_bv_type(migrate_type(element));
   if (integer && rhs.type().is_floatbv())
     return typecast_exprt(guard_nonfinite_float_to_int(rhs, value), element);
   const exprt raised = raise_if_weak_store_outside(rhs, element, value);
@@ -7947,11 +8449,19 @@ bool python_converter::try_dispatch_dunder_setitem(
   args.push_back(target["slice"]);
   args.push_back(ast_node["value"]);
   std::optional<exprt> setitem_call;
-  if (has_dunder_method(target["value"], "__setitem__"))
+  const std::string class_name = instance_class_name(target["value"]);
+  std::optional<nlohmann::json> bounds =
+    model_slice_bounds(class_name, "__setitem_slice__", target["slice"]);
+  if (bounds)
+  {
+    bounds->push_back(ast_node["value"]);
+    setitem_call = get_function_call(build_dunder_call(
+      target["value"], "__setitem_slice__", *bounds, ast_node));
+  }
+  else if (has_dunder_method(target["value"], "__setitem__"))
     setitem_call = get_function_call(build_dunder_call(
       target["value"],
-      keyed_dunder_name(
-        instance_class_name(target["value"]), "__setitem__", target["slice"]),
+      keyed_dunder_name(class_name, "__setitem__", target["slice"]),
       args,
       ast_node));
   else
@@ -8421,7 +8931,7 @@ void python_converter::get_var_assign(
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());
       if (
         !annotation_types.empty() &&
-        !tc.should_skip_type_assertion(annotated_type))
+        !should_skip_type_assertion(annotated_type))
       {
         annotated_type = annotation_types.front();
         can_emit_annotation_check = true;
@@ -8540,17 +9050,18 @@ void python_converter::get_var_assign(
 
     lhs = create_lhs_expression(target, lhs_symbol, location_begin);
 
-    if (lhs_symbol && ast_node.contains("annotation"))
+    if (ast_node.contains("annotation"))
       get_typechecker().cache_annotation_types(
         *lhs_symbol, ast_node["annotation"]);
 
-    if (type_assertions_enabled() && lhs_symbol)
+    // The annotation of `l` describes `l`, not an element `l[i] = v` stores.
+    if (type_assertions_enabled() && target["_type"] != "Subscript")
     {
       auto &tc = get_typechecker();
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());
       if (
         !annotation_types.empty() &&
-        !tc.should_skip_type_assertion(lhs_symbol->get_type()))
+        !should_skip_type_assertion(lhs_symbol->get_type()))
       {
         annotated_type = annotation_types.front();
         can_emit_annotation_check = true;
@@ -8564,7 +9075,7 @@ void python_converter::get_var_assign(
   if (
     type_assertions_enabled() && can_emit_annotation_check &&
     annotation_candidates.empty() &&
-    !get_typechecker().should_skip_type_assertion(annotated_type))
+    !should_skip_type_assertion(annotated_type))
     annotation_candidates.push_back(annotated_type);
 
   const bool has_value = has_non_null_value(ast_node);
@@ -8579,7 +9090,7 @@ void python_converter::get_var_assign(
     lhs_symbol,
     lhs,
     target_block);
-  current_lhs = &lhs;
+  current_lhs = constructor_target(ast_node, lhs, is_ctor_call);
   is_converting_lhs = false;
 
   // A bare `a = ...` rebind is invisible to reject_unsafe_numpy_view_target
@@ -8620,6 +9131,8 @@ void python_converter::get_var_assign(
     {
       has_cached_any_subscript_rhs_ = false;
       is_converting_rhs = true;
+      const nlohmann::json *saved_assigned_value =
+        std::exchange(assigned_value_, &effective_ast_node["value"]);
 
       if (lhs_symbol)
         rhs = get_rhs_with_dict_resolution(
@@ -8627,6 +9140,7 @@ void python_converter::get_var_assign(
       else
         rhs = get_expr(effective_ast_node["value"]);
 
+      assigned_value_ = saved_assigned_value;
       is_converting_rhs = false;
     }
 
@@ -9389,6 +9903,7 @@ void python_converter::store_compound_result(
   }
 
   mark_augassign_list_escaped(lhs, rhs);
+  set_presence_flag(lhs, target, target_block);
   target_block.copy_to_operands(get_compound_store(lhs, rhs, loc));
 }
 
@@ -9540,8 +10055,14 @@ exprt python_converter::chosen_branch_truthiness(
   const exprt &value,
   const locationt &location)
 {
-  const exprt then_cond = apply_string_truthiness(value.op1(), location);
-  const exprt else_cond = apply_string_truthiness(value.op2(), location);
+  // An Optional branch is read before the Any cast, which takes its address.
+  const auto branch_truth = [&](const exprt &branch) {
+    return type_utils::is_optional_struct(branch.type())
+             ? apply_bool_dunder(branch, location)
+             : apply_string_truthiness(branch, location);
+  };
+  const exprt then_cond = branch_truth(value.op1());
+  const exprt else_cond = branch_truth(value.op2());
   if (
     !then_cond.type().is_bool() || !else_cond.type().is_bool() ||
     (then_cond == value.op1() && else_cond == value.op2()))
@@ -9665,6 +10186,26 @@ exprt python_converter::apply_bool_dunder_for_not(
   return op == "Not" ? apply_bool_dunder(operand, location) : operand;
 }
 
+bool python_converter::is_always_true_instance(const exprt &value)
+{
+  if (has_side_effect(value) || !is_user_class_struct_type(value.type()))
+    return false;
+  const std::string cls = class_name_of(value.type());
+  return !find_dunder_method(cls, "__bool__") &&
+         !find_dunder_method(cls, "__len__");
+}
+
+exprt python_converter::optional_or_instance_truth(
+  const exprt &value,
+  const locationt &location)
+{
+  if (
+    type_utils::is_optional_struct(value.type()) ||
+    is_always_true_instance(value))
+    return apply_bool_dunder(value, location);
+  return value;
+}
+
 exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
 {
   if (is_untyped_nondet(cond))
@@ -9673,14 +10214,28 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
     return cond;
   }
 
+  // A mixed-type and/or value is an Any; its truth is read per operand.
+  if (cond.id() == "if" && !cond.type().is_bool())
+  {
+    const exprt truth = chosen_branch_truthiness(cond, location);
+    if (truth.is_not_nil())
+      return truth;
+  }
+
   // An optional is truthy when it holds a truthy value (#8016).
   if (type_utils::is_optional_struct(cond.type()))
   {
     const exprt base = materialize_optional(cond, nlohmann::json());
+    const exprt value = unwrap_optional_if_needed(base);
     return and_exprt(
       not_exprt(member_exprt(base, "is_none", bool_type())),
-      typecast_exprt(unwrap_optional_if_needed(base), bool_type()));
+      is_always_true_instance(value)
+        ? exprt(true_exprt())
+        : exprt(typecast_exprt(value, bool_type())));
   }
+
+  if (is_always_true_instance(cond))
+    return true_exprt();
 
   typet value_type = ns.follow(cond.type());
   if (value_type.is_pointer())
@@ -9693,7 +10248,7 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
   if (class_name.empty())
     return cond;
 
-  symbolt *bool_method = find_dunder_method(class_name, "__bool__");
+  symbolt *bool_method = truth_dunder(class_name);
   if (!bool_method)
     return cond;
 
@@ -9712,7 +10267,7 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
 
   exprt result = store_call_result(bool_call, location, "cond_bool");
   result.location() = location;
-  return result;
+  return dunder_result_truth(result, location);
 }
 
 /// Type the arms of `T if c else None` (or the mirror) in place and return the
@@ -9879,8 +10434,9 @@ struct loop_depth_guard
 };
 } // namespace
 
-// A str array branch assigned to a `char *` result decays to its base
-// address; a cast would reach the SMT layer as an array-to-pointer typecast.
+// A str array branch assigned to a `char *` or Any result decays to its base
+// address; a cast would reach the SMT layer as an array-to-pointer typecast,
+// or make Any hold the str's first char as a pointer.
 static exprt coerce_ternary_branch(
   const exprt &branch,
   const typet &result_type,
@@ -9890,8 +10446,14 @@ static exprt coerce_ternary_branch(
     return branch;
   if (
     branch.type().is_array() && result_type.is_pointer() &&
-    result_type.subtype() == branch.type().subtype())
-    return strings.get_array_base_address(branch);
+    (result_type.subtype() == branch.type().subtype() ||
+     result_type == any_type()))
+  {
+    const exprt address = strings.get_array_base_address(branch);
+    if (address.type() == result_type)
+      return address;
+    return typecast_exprt(address, result_type);
+  }
   return typecast_exprt(branch, result_type);
 }
 
@@ -9981,6 +10543,12 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     // at each iteration of the lowered loop.
     symbolt cond_symbol =
       create_return_temp_variable(bool_type(), call_location, "while_cond");
+    // k-induction havocs no '$'-named Python symbol with the loop
+    // (check_var_name), and the inductive step needs the condition havocked.
+    std::string cond_id = id2string(cond_symbol.id);
+    std::replace(
+      cond_id.begin() + cond_id.rfind('@') + 1, cond_id.end(), '$', '_');
+    cond_symbol.id = cond_symbol.name = cond_id;
     symbol_table_.add(cond_symbol);
     exprt cond_tmp = symbol_expr(cond_symbol);
 
@@ -9988,10 +10556,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     cond_decl.location() = call_location;
     transformed.copy_to_operands(cond_decl);
 
-    code_blockt loop_body;
+    code_blockt call_stmts;
 
     code_blockt *saved_block = current_block;
-    current_block = &loop_body;
+    current_block = &call_stmts;
     exprt *saved_lhs = current_lhs;
     current_lhs = nullptr;
     exprt func_call = get_expr(call_node);
@@ -10002,10 +10570,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     {
       if (!func_call.type().is_empty())
         func_call.op0() = cond_tmp;
-      loop_body.copy_to_operands(func_call);
+      call_stmts.copy_to_operands(func_call);
     }
     else
-      loop_body.copy_to_operands(
+      call_stmts.copy_to_operands(
         assign_or_raise(cond_tmp, func_call, call_location));
 
     exprt overall_cond = cond_tmp;
@@ -10017,19 +10585,6 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       overall_cond = migrate_expr_back(not2tc(ct2));
     }
 
-    // V.3: build the break guard !cond in IREP2.
-    expr2tc oc2;
-    migrate_expr(overall_cond, oc2);
-    exprt break_cond = migrate_expr_back(not2tc(oc2));
-
-    code_breakt break_stmt;
-    break_stmt.location() = location;
-    code_ifthenelset break_if;
-    break_if.cond() = break_cond;
-    break_if.then_case() = break_stmt;
-    break_if.location() = location;
-    loop_body.copy_to_operands(break_if);
-
     exprt body_expr;
     if (ast_node["body"].is_array())
       body_expr = get_block(
@@ -10039,15 +10594,17 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     else
       body_expr = get_expr(ast_node["body"]);
     body_expr.location() = location;
-    loop_body.copy_to_operands(body_expr);
 
-    codet while_code;
-    while_code.set_statement("while");
-    while_code.location() = location;
-    // V.3: build the `while True` condition in IREP2.
-    while_code.copy_to_operands(migrate_expr_back(gen_true_expr()), loop_body);
-
-    transformed.copy_to_operands(while_code);
+    // `for (call; cond; call) body`, which `continue` reaches through the
+    // step. The inductive step proves this loop, but not `while True` with the
+    // call and a break at the top of its body (#11852).
+    code_fort for_code;
+    for_code.init() = call_stmts;
+    for_code.cond() = overall_cond;
+    for_code.iter() = call_stmts;
+    for_code.body() = to_code(body_expr);
+    for_code.location() = location;
+    transformed.copy_to_operands(for_code);
     current_element_type = t;
     return transformed;
   }
@@ -10143,7 +10700,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     if (type_handler_.is_tagged_scalar_type(value_expr.type()))
       return tagged_truthiness(value_expr, value_node);
 
-    exprt bool_expr = typecast_exprt(value_expr, bool_type());
+    exprt bool_expr = typecast_exprt(
+      optional_or_instance_truth(
+        value_expr, get_location_from_decl(value_node)),
+      bool_type());
     bool_expr.location() = get_location_from_decl(value_node);
     return bool_expr;
   };
@@ -10233,7 +10793,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
         return base_expr;
 
       exprt unary_expr("not", bool_type());
-      unary_expr.copy_to_operands(base_expr);
+      unary_expr.copy_to_operands(
+        optional_or_instance_truth(base_expr, location));
       return unary_expr;
     };
 
@@ -10398,6 +10959,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     hoist_raising_arm(then, then_side_effects, else_expr, else_side_effects);
     decay_function_choice(
       ast_node, then, then_side_effects, else_expr, else_side_effects);
+    widen_char_ifexp_arm(then, else_expr, then_side_effects);
+    widen_char_ifexp_arm(else_expr, then, else_side_effects);
 
     bool then_is_none = (then.type() == none_type());
     bool else_is_none = (else_expr.type() == none_type());
@@ -10512,6 +11075,23 @@ exprt python_converter::get_ifexp_arm(
   current_block = saved_block;
   lambda_result_ = saved_result;
   return value;
+}
+
+// A str's element is a char, a str of one character. Beside a str arm it is
+// made one, or the arms had no common type and the result lost the text.
+void python_converter::widen_char_ifexp_arm(
+  exprt &arm,
+  const exprt &other,
+  code_blockt &effects)
+{
+  if (
+    !current_block || arm.type() != char_type() ||
+    !type_utils::is_string_type(other.type()))
+    return;
+  code_blockt *saved_block = current_block;
+  current_block = &effects;
+  arm = string_handler_.convert_to_string(arm);
+  current_block = saved_block;
 }
 
 void python_converter::refuse_int_ifexp_arm(
@@ -10935,8 +11515,11 @@ void python_converter::get_return_statements(
   if (reject_or_defer_numpy_view_name_return(ast_node, target_block))
     return;
 
+  const nlohmann::json *saved_returned_value =
+    std::exchange(returned_value_, &ast_node["value"]);
   exprt return_value =
     python_expr::decay_function_to_pointer(get_return_value(ast_node["value"]));
+  returned_value_ = saved_returned_value;
   locationt location = get_location_from_decl(ast_node);
 
   // Coerces `val` to a tagged-object value when the function's return type
@@ -11229,6 +11812,35 @@ void python_converter::outlive_scope(const std::string &id)
   symbol->set_value(gen_zero(symbol->get_type()));
 }
 
+// A `def` statement of `block`: the function's definition and the binding of
+// its name, unless it is a model function the program cannot reach.
+void python_converter::convert_function_statement(
+  const nlohmann::json &element,
+  code_blockt &block)
+{
+  if (skips_unreachable_model_function(element))
+    return;
+  // A nested def is converted in the middle of its enclosing function, so
+  // save and restore rather than clear: the inner body's own `global`
+  // declarations must not outlive it, and the enclosing scope's must
+  // survive it. Clearing dropped the enclosing `global x`, after which
+  // every later `x = ...` in the outer body bound a fresh local and the
+  // module global kept its initial value (#6669). At module scope the
+  // saved state is empty, so this matches the previous behaviour.
+  std::vector<std::string> saved_globals = global_declarations;
+  std::vector<std::string> saved_loads = local_loads;
+  get_unfolded_function_definition(element);
+  global_declarations = std::move(saved_globals);
+  local_loads = std::move(saved_loads);
+  mark_global_bound(element, block);
+
+  // Bind the closure's capture cells where the `def` executes (#6256).
+  exprt::operandst &bindings = pending_captures_.operands();
+  block.operands().insert(
+    block.operands().end(), bindings.begin(), bindings.end());
+  bindings.clear();
+}
+
 exprt python_converter::get_block(
   const nlohmann::json &ast_block,
   bool is_function_body,
@@ -11309,25 +11921,7 @@ exprt python_converter::get_block(
     }
     case StatementType::FUNC_DEFINITION:
     {
-      // A nested def is converted in the middle of its enclosing function, so
-      // save and restore rather than clear: the inner body's own `global`
-      // declarations must not outlive it, and the enclosing scope's must
-      // survive it. Clearing dropped the enclosing `global x`, after which
-      // every later `x = ...` in the outer body bound a fresh local and the
-      // module global kept its initial value (#6669). At module scope the
-      // saved state is empty, so this matches the previous behaviour.
-      std::vector<std::string> saved_globals = global_declarations;
-      std::vector<std::string> saved_loads = local_loads;
-      get_unfolded_function_definition(element);
-      global_declarations = std::move(saved_globals);
-      local_loads = std::move(saved_loads);
-      mark_global_bound(element, block);
-
-      // Bind the closure's capture cells where the `def` executes (#6256).
-      exprt::operandst &bindings = pending_captures_.operands();
-      block.operands().insert(
-        block.operands().end(), bindings.begin(), bindings.end());
-      bindings.clear();
+      convert_function_statement(element, block);
       break;
     }
     case StatementType::RETURN:
@@ -11816,7 +12410,7 @@ void python_converter::get_delete_statement(
       }
 
       // Determine the class struct type from the instance symbol type.
-      const typet &sym_type = inst_sym->get_type().is_pointer()
+      const typet &sym_type = is_pointer_type(migrate_symbol_type(*inst_sym))
                                 ? inst_sym->get_type().subtype()
                                 : inst_sym->get_type();
       typet resolved = sym_type;

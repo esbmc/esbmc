@@ -1,0 +1,4 @@
+regression/esbmc/github_11421
+regression/esbmc/github_11421_fail
+regression/goto-transcoder/cbmc_r_ok_int_pointer
+regression/goto-transcoder/cbmc_r_ok_int_pointer_fail

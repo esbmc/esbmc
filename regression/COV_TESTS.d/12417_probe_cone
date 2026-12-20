@@ -1,0 +1,4 @@
+regression/esbmc/github_12417_cone
+regression/esbmc/github_12417_guard_dead
+regression/esbmc/github_12417_guard_live_fail
+regression/esbmc/github_12417_assume_dual

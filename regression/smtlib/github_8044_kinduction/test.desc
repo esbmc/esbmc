@@ -1,0 +1,7 @@
+CORE
+main.c
+--smtlib --smtlib-solver-prog ./failing-solver.sh --k-induction --max-k-step 3
+REQUIRES posix_host
+^ERROR: SMT solver failed$
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z

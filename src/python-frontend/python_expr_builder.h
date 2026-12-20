@@ -4,6 +4,7 @@
 #include <util/irep/type.h>
 #include <util/irep/std_types.h>
 #include <util/symtab/symbol.h>
+#include <irep2/irep2.h>
 #include <vector>
 
 // Shared IREP2 expression-construction helpers for the Python frontend (V.3).
@@ -24,6 +25,13 @@
 //     distinct from an 8-bit int.
 namespace python_expr
 {
+// A nil type migrates as the empty type, which fails every scalar test.
+type2tc scalar_probe_type(const typet &t);
+
+// Value of the integer constant `c`, decoded by the signedness of its IREP2
+// type. A nil type decodes unsigned.
+BigInt constant_int_value(const exprt &c);
+
 // True iff `t` is, or transitively points to/contains, an array whose size is
 // nil or non-constant (a dyn-sized array that does not survive migrate_type).
 bool contains_dyn_array(const typet &t);
@@ -46,6 +54,10 @@ exprt build_symbol(const symbolt &sym);
 
 // Typecast `from` to type `t`.
 exprt build_typecast(const exprt &from, const typet &t);
+
+// build_typecast without its dyn-array fallback and type restore: only for a
+// target type that survives migrate_type unchanged.
+exprt build_plain_typecast(const exprt &from, const typet &t);
 
 // Address-of an lvalue `obj` (symbol/member/index source).
 exprt build_address_of(const exprt &obj);

@@ -71,16 +71,12 @@ jobs:
         run: |
           cd build
           # The esbmc label and both float suites, which ran clean under the
-          # check once esbmc/esbmc#7320 and #7321 closed. Excluded for cost
-          # alone, the open half of #7326: each takes under a second
-          # uninstrumented and over 300s once every peephole costs a query. The check declines
+          # check once esbmc/esbmc#7320 and #7321 closed. The check declines
           # aggregate-typed rewrites, so #7321's with2t half is pinned by
-          # regression/esbmc/github_7321 rather than here.
-          # 10_fir_new takes 600s here; a cap above it makes a runaway fail
-          # by name instead of cancelling the job.
+          # regression/esbmc/github_7321 rather than here. The cap makes a
+          # runaway fail by name instead of cancelling the job.
           ESBMC_REGRESS_TIMEOUT_MAX=900 \
-          ctest -j2 --output-on-failure -L '^(esbmc|floats|floats-regression)/$' \
-            -E 'regression/esbmc/(12_lms_new|overflow_15_fft1k_new)$'
+          ctest -j2 --output-on-failure -L '^(esbmc|floats|floats-regression)/$'
 
   sanitizer:
     name: ${{ matrix.sanitizer }}

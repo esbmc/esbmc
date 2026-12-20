@@ -3,6 +3,16 @@
 #include <stack>
 #include <util/base/prefix.h>
 
+// Kani's reachability_check and cover assertions are `ASSERT false` probes
+// that the program is expected to run past.
+static bool is_informational_probe(const goto_programt::instructiont &i)
+{
+  if (!i.is_assert() || !is_false(i.guard))
+    return false;
+  const irep_idt cls = i.location.get("property_class");
+  return cls == "reachability_check" || cls == "cover";
+}
+
 // This method iterates through all GOTO functions in the program
 // and removes all unreachable instructions from each of them.
 // (Note that we do not attempt to detect and remove unused functions yet.)
@@ -50,6 +60,8 @@ void remove_unreachable(
       reachable.insert(t);
       goto_programt::const_targetst successors;
       goto_program.get_successors(t, successors);
+      if (is_informational_probe(*t))
+        successors.push_back(std::next(t));
 
       for (goto_programt::const_targetst::const_iterator s_it =
              successors.begin();

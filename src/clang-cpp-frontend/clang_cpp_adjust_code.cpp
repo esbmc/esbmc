@@ -4,22 +4,11 @@
 #include <clang-cpp-frontend/clang_cpp_adjust.h>
 #include <clang-c-frontend/typecast.h>
 #include <util/arith/arith_tools.h>
+#include <util/expr/expr_util.h>
 #include <util/lang/c_types.h>
 #include <util/lang/exception_specification.h>
 #include <util/message/message.h>
 #include <util/irep/std_expr.h>
-
-void clang_cpp_adjust::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
-}
 
 void clang_cpp_adjust::adjust_code(codet &code)
 {
@@ -206,34 +195,6 @@ void clang_cpp_adjust::adjust_for(codet &code)
   }
   else
     clang_c_adjust::adjust_for(code);
-}
-
-// Recursively locate the constructor-call side-effect inside a declaration
-// initializer.  Mirrors find_constructor_call in clang_cpp_main.cpp: for a
-// `temporary_object` the call lives under the named "initializer" sub-irep
-// (not an operand), so unwrap that before recursing into operands.
-static const exprt *find_constructor_call(const exprt &e)
-{
-  if (
-    e.id() == "sideeffect" && e.statement() == "function_call" &&
-    e.get_bool("constructor"))
-    return &e;
-
-  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
-  {
-    const irept &init = e.initializer();
-    if (init.is_not_nil())
-      if (
-        const exprt *c =
-          find_constructor_call(static_cast<const exprt &>(init)))
-        return c;
-  }
-
-  forall_operands (it, e)
-    if (const exprt *c = find_constructor_call(*it))
-      return c;
-
-  return nullptr;
 }
 
 void clang_cpp_adjust::adjust_decl_block(codet &code)

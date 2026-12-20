@@ -1131,6 +1131,17 @@ static void coerce_ternary_branch(expr2tc &branch, const type2tc &type)
       return;
   }
 
+  if (
+    (is_struct_type(branch->type) || is_union_type(branch->type)) &&
+    is_pointer_type(type))
+  {
+    // Object to pointer: the address of the object, as c_typecastt does
+    // (c_typecast.cpp, convert_to_pointer). A plain cast of an aggregate value
+    // aborts the encoder.
+    branch = address_of2tc(to_pointer_type(type).subtype, branch);
+    return;
+  }
+
   branch = typecast2tc(type, branch);
 }
 
@@ -1159,8 +1170,12 @@ static expr2tc migrate_pointer_ok(const exprt &expr)
   constant_exprt kind(size_t_type);
   kind.set_value(integer2binary(
     esbmc_object_size_whole, atoi(size_t_type.width().as_string().c_str())));
+  // Through void *, as CBMC's own __CPROVER_OBJECT_SIZE passes it: an
+  // `&s.m` operand is otherwise sized as the member, while the offset below
+  // counts from the start of s, so `__CPROVER_r_ok(&s.b, 1)` failed (#11477).
+  const exprt whole = typecast_exprt(expr.op0(), pointer_typet(empty_typet()));
   expr2tc extent = invoke_intrinsic(
-    "c:@F@__ESBMC_builtin_object_size", size_t_type, {expr.op0(), kind});
+    "c:@F@__ESBMC_builtin_object_size", size_t_type, {whole, kind});
 
   // pointer_offset2t requires a signed, address-width result type -- the same
   // rule the __CPROVER_POINTER_OFFSET case follows. Taking the type from the
@@ -1170,7 +1185,6 @@ static expr2tc migrate_pointer_ok(const exprt &expr)
   // solver.
   const type2tc offs_type = get_int_type(config.ansi_c.address_width);
   expr2tc offset = pointer_offset2tc(offs_type, ptr);
-  expr2tc last = add2tc(offs_type, offset, coerce_to_type(size, offs_type));
 
   // not(invalid_pointer) rather than valid_object: the latter is
   // __ESBMC_alloc[obj], which symex only maintains for dynamic objects, so a
@@ -1181,9 +1195,17 @@ static expr2tc migrate_pointer_ok(const exprt &expr)
   // exclude it; CBMC reports it as not readable, so say so explicitly.
   expr2tc not_null = notequal2tc(ptr, gen_zero(ptr->type));
 
+  // offset + size can wrap for a size near 2^63, so compare the size with the
+  // bytes left in the object once the offset is known to lie inside it.
+  expr2tc extent_s = coerce_to_type(extent, offs_type);
+  expr2tc left = typecast2tc(size->type, sub2tc(offs_type, extent_s, offset));
+  expr2tc in_object = and2tc(
+    greaterthanequal2tc(offset, gen_zero(offs_type)),
+    lessthanequal2tc(offset, extent_s));
+
   return and2tc(
     and2tc(not_null, not2tc(invalid_pointer2tc(ptr))),
-    lessthanequal2tc(last, coerce_to_type(extent, offs_type)));
+    and2tc(in_object, lessthanequal2tc(size, left)));
 }
 
 /// cpp_new[] hides the array size in a size field. The frontend stores it under
@@ -1205,8 +1227,9 @@ static const exprt &cpp_new_size(const exprt &expr)
   return none;
 }
 
-/// The two forms recognised before the id dispatch below: a nil expression,
-/// and a node carrying a #derived_to_base marker.
+/// The forms recognised before the id dispatch below: a nil expression, a node
+/// whose operands were never converted, and a node carrying a #derived_to_base
+/// marker.
 ///
 /// That marker names whichever node is being converted, and that is almost
 /// never a cast: over regression/esbmc-cpp it lands on a symbol 32474 times and
@@ -1221,6 +1244,12 @@ static bool migrate_before_dispatch(const exprt &expr, expr2tc &new_expr_ref)
     new_expr_ref = expr2tc();
     return true;
   }
+
+  // A CBMC node the --binary adapter does not convert keeps its operands as
+  // positional subs, where op0() would read past an empty operand list.
+  if (!expr.has_operands() && !expr.get_sub().empty())
+    throw "migrate expr failed: " + id2string(expr.id()) +
+      " has unconverted operands";
 
   const irep_idt base = expr.get("#derived_to_base");
   if (base.empty() || expr.id() == exprt::typecast)
@@ -3277,6 +3306,16 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     return;
   }
 
+  if (expr.id() == "array_lambda")
+  {
+    type = migrate_type(expr.type());
+    expr2tc args[2];
+    migrate_expr(expr.op0(), args[0]);
+    migrate_expr(expr.op1(), args[1]);
+    new_expr_ref = array_lambda2tc(type, args[0], args[1]);
+    return;
+  }
+
   if (expr.id() == "forall")
   {
     type = migrate_type(expr.type());
@@ -4180,6 +4219,14 @@ static exprt migrate_expr_back_rest6(const expr2tc &ref)
     back.copy_to_operands(migrate_expr_back(ref2.side_2));
     return back;
   }
+  case expr2t::array_lambda_id:
+  {
+    const array_lambda2t &ref2 = to_array_lambda2t(ref);
+    exprt back("array_lambda", migrate_type_back(ref2.type));
+    back.copy_to_operands(migrate_expr_back(ref2.binder));
+    back.copy_to_operands(migrate_expr_back(ref2.body));
+    return back;
+  }
   case expr2t::exists_id:
   {
     const exists2t &ref2 = to_exists2t(ref);
@@ -4298,7 +4345,8 @@ static exprt migrate_expr_back_rest4(const expr2tc &ref)
   case expr2t::code_cpp_del_array_id:
   {
     const code_cpp_del_array2t &ref2 = to_code_cpp_del_array2t(ref);
-    exprt codeexpr("cpp_delete[]", typet());
+    exprt codeexpr("code");
+    codeexpr.statement("cpp_delete[]");
     codeexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (ref2.location.is_not_nil())
       codeexpr.location() = ref2.location;
@@ -4307,7 +4355,8 @@ static exprt migrate_expr_back_rest4(const expr2tc &ref)
   case expr2t::code_cpp_delete_id:
   {
     const code_cpp_delete2t &ref2 = to_code_cpp_delete2t(ref);
-    exprt codeexpr("cpp_delete", typet());
+    exprt codeexpr("code");
+    codeexpr.statement("cpp_delete");
     codeexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (ref2.location.is_not_nil())
       codeexpr.location() = ref2.location;

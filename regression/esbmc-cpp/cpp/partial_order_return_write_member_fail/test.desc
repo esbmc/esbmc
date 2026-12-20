@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--std c++11 --partial-order
+^ *FAILED +\[main\.assertion\.1\] +line +25 +assertion s1\.y == 0$

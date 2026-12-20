@@ -1,0 +1,10 @@
+regression/esbmc-unix/partial_order_reject_spin_loop_default
+regression/esbmc-unix/partial_order_reject_spin_loop_races
+regression/esbmc-unix/partial_order_spin_loop
+regression/esbmc-unix/partial_order_spin_loop_do
+regression/esbmc-unix/partial_order_spin_loop_do_fail
+regression/esbmc-unix/partial_order_spin_loop_fail
+regression/esbmc-unix/partial_order_spin_loop_never
+regression/esbmc-unix/partial_order_spin_loop_never_fail
+regression/esbmc-unix/partial_order_spin_loop_shared_fail
+regression/esbmc-unix/partial_order_spin_loop_write_fail

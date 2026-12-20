@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --rounds 2 --infer-rounds
+^ERROR: --rounds cannot be combined with --infer-rounds$

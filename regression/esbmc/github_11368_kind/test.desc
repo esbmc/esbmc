@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --check-vacuity --max-k-step 5
+^\s+PASSED\s+\[main\.assertion\.\d+\]\s+line\s+6\s+after loop$
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*\(vacuous discharge:)[\s\S]*\Z

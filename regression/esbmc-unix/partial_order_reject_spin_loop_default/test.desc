@@ -1,0 +1,5 @@
+CORE
+main.c
+--spin-loop-reduction
+^ERROR: --spin-loop-reduction needs --partial-order$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

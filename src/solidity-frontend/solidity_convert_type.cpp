@@ -7,7 +7,7 @@
 /// type system (typet).
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -1443,7 +1443,7 @@ void solidity_convertert::convert_type_expr(
       // Propagate the cast address into the singleton's $address member
       // so that address(ContractType(addr)) == addr holds.
       member_exprt addr_member(c_ins, "$address", addr_t);
-      solidity_gen_typecast(ns, original_addr, addr_t);
+      c_implicit_typecast(original_addr, addr_t, ns);
       exprt assign_addr = side_effect_exprt("assign", addr_t);
       assign_addr.copy_to_operands(addr_member, original_addr);
       convert_expression_to_code(assign_addr);
@@ -1483,7 +1483,7 @@ void solidity_convertert::convert_type_expr(
         // e.g. a = new uint[](len);
         // we have already populate the auxiliary state var so
         // skip the rest of the process
-        // ? solidity_gen_typecast(ns, src_expr, dest_type);
+        // ? c_implicit_typecast(src_expr, dest_type, ns);
         return;
       }
       unsigned z_src_size = std::stoul(src_size, nullptr);
@@ -1558,7 +1558,7 @@ void solidity_convertert::convert_type_expr(
           for (unsigned i = 0; i < s_size; i++)
           {
             exprt &op = src_expr.operands().at(i);
-            solidity_gen_typecast(ns, op, dest_type.subtype());
+            c_implicit_typecast(op, dest_type.subtype(), ns);
           }
           exprt _zero =
             gen_zero(get_complete_type(dest_type.subtype(), ns), true);
@@ -1589,6 +1589,6 @@ void solidity_convertert::convert_type_expr(
       src_expr = new_expr;
     }
     else
-      solidity_gen_typecast(ns, src_expr, dest_type);
+      c_implicit_typecast(src_expr, dest_type, ns);
   }
 }

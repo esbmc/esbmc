@@ -1,0 +1,5 @@
+CORE
+main.py
+--is-instance-check
+^VERIFICATION FAILED$
+^  file .*main.py line 3 column 0$

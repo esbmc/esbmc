@@ -1,6 +1,7 @@
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
@@ -113,7 +114,9 @@ exprt python_converter::wrap_in_optional(
     else if (component.get_name() == "value" && !is_none)
       migrate_expr(value, member);
     else
-      migrate_expr(gen_zero(component.type()), member);
+      // Follow a class payload's symbol type: gen_zero has no zero for the
+      // symbol itself, and a nil payload crashes symex (#12356).
+      migrate_expr(gen_zero(ns.follow(component.type())), member);
     members.push_back(std::move(member));
   }
 
@@ -135,7 +138,11 @@ exprt python_converter::wrap_stored_if_optional(
     return wrap_in_optional(value, type);
   const typet &value_type = to_struct_type(type).get_component("value").type();
   // A dict stored into its Optional<dict> is wrapped as a scalar is (#9081).
-  if (ns.follow(value.type()) == ns.follow(value_type))
+  // migrate_type drops the layout "alignment" attribute that only one of the
+  // two types may carry, so the comparison does not depend on it.
+  if (
+    migrate_type(ns.follow(value.type())) ==
+    migrate_type(ns.follow(value_type)))
     return wrap_in_optional(value, type);
   if (!type_utils::is_optional_scalar(value.type()))
     return value;
@@ -349,9 +356,7 @@ typet python_converter::narrow_union_to_member(const std::string &member_name)
 {
   typet base_type = type_handler_.get_typet(member_name);
 
-  if (
-    base_type == long_long_int_type() || base_type == long_long_uint_type() ||
-    base_type == double_type() || base_type == bool_type())
+  if (type_utils::is_optional_scalar(base_type))
     return type_handler_.build_optional_type(base_type);
 
   // List types are already pointers.
@@ -925,36 +930,64 @@ typet python_converter::infer_tuple_struct_from_value(
 
   for (const auto &elt : value_node["elts"])
   {
-    typet elem_type;
-    const std::string elt_kind = elt.value("_type", "");
-
-    if (elt_kind == "Constant" && elt.contains("value"))
-    {
-      const auto &v = elt["value"];
-      if (v.is_boolean())
-        elem_type = bool_type();
-      else if (v.is_number_integer())
-        elem_type = long_long_int_type();
-      else if (v.is_number_float())
-        elem_type = double_type();
-      else if (v.is_string())
-        elem_type = gen_pointer_type(char_type());
-    }
-    else if (elt_kind == "Name" && elt.contains("id"))
-    {
-      const std::string name = elt["id"].get<std::string>();
-      auto it = param_annotations.find(name);
-      if (it != param_annotations.end())
-        elem_type = get_type_from_annotation(it->second, elt);
-    }
-
-    if (elem_type.is_nil() || elem_type.id().as_string().empty())
-      elem_type = any_type();
-
-    elem_types.push_back(elem_type);
+    const typet elem_type = tuple_element_type(elt, param_annotations);
+    elem_types.push_back(
+      elem_type.is_nil() || elem_type.id().empty() ? any_type() : elem_type);
   }
 
   return tuple_handler_->create_tuple_struct_type(elem_types);
+}
+
+/// The type of a tuple literal's element @p elt, or an empty typet when it is
+/// not known from the literal and @p param_annotations alone.
+typet python_converter::tuple_element_type(
+  const nlohmann::json &elt,
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+{
+  const std::string kind = elt.value("_type", "");
+  if (kind == "Constant" && elt.contains("value"))
+  {
+    const auto &v = elt["value"];
+    if (v.is_boolean())
+      return bool_type();
+    if (v.is_number_integer())
+      return long_long_int_type();
+    if (v.is_number_float())
+      return double_type();
+    if (v.is_string())
+      return gen_pointer_type(char_type());
+    return typet();
+  }
+  if (kind == "Name")
+  {
+    auto it = param_annotations.find(elt.value("id", ""));
+    return it == param_annotations.end()
+             ? typet()
+             : get_type_from_annotation(it->second, elt);
+  }
+  return kind == "BinOp" ? tuple_binop_type(elt, param_annotations) : typet();
+}
+
+/// `(a, a + 1)`: arithmetic on numbers has the type Python gives it. A slot
+/// left Any instead stores the number through a pointer, which the solver
+/// handles far more slowly (#8918's hexiom).
+typet python_converter::tuple_binop_type(
+  const nlohmann::json &binop,
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+{
+  const typet l = tuple_element_type(binop["left"], param_annotations);
+  const typet r = tuple_element_type(binop["right"], param_annotations);
+  const std::string op = binop["op"].value("_type", "");
+  const type2tc l2 = python_expr::scalar_probe_type(l);
+  const type2tc r2 = python_expr::scalar_probe_type(r);
+  const auto is_number = [](const type2tc &t) {
+    return is_signedbv_type(t) || is_floatbv_type(t);
+  };
+  if (!is_number(l2) || !is_number(r2) || op == "Pow" || op == "MatMult")
+    return typet();
+  if (op == "Div" || is_floatbv_type(l2) || is_floatbv_type(r2))
+    return double_type();
+  return l;
 }
 
 /// A str operand of any length decays to a char pointer, as in an IfExp.
@@ -989,11 +1022,14 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
       e = extract_type_from_boolean_op(e);
 
     typet operand_type = e.type();
-    has_bool |= operand_type.is_bool();
-    if (operand_type.is_empty() || operand_type.is_bool())
+    const bool operand_is_bool =
+      is_bool_type(python_expr::scalar_probe_type(operand_type));
+    has_bool |= operand_is_bool;
+    if (operand_type.is_empty() || operand_is_bool)
       continue;
 
-    has_str |= decay_str_operand(operand_type);
+    has_str |= decay_str_operand(operand_type) ||
+               type_utils::is_string_type(operand_type);
     if (operand_type.is_array())
       return gen_zero(any_type());
 

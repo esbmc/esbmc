@@ -1,4 +1,5 @@
 #include <solvers/smt/smt_solver.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/expr/type_byte_size.h>
 #include <functional>
 #include <map>
@@ -250,9 +251,20 @@ smt_astt smt_solver_baset::encode_pointer_repr(
   const expr2tc &ptr,
   const type2tc &to_type)
 {
-  smt_astt address = convert_ast(typecast2tc(to_type, ptr));
   /* The pointer a byte update overwrites: once a byte changes, its bits name
-   * no pointer, and recording each partial value swamps the solver. */
+   * no pointer, and recording each partial value swamps the solver. Bits an
+   * earlier byte update stored are its representation (C17 6.2.6.1p4);
+   * rebuilding a pointer from them and taking its address again nests one
+   * address-space search per byte copied (#9227). */
+  if (ptr == step_overwritten)
+    if (
+      auto it = stored_pointer_bits.find(ptr); it != stored_pointer_bits.end())
+      return it->second.first;
+  smt_astt address = convert_ast(typecast2tc(to_type, ptr));
+  /* A flattened pointer's bytes read back as its address only within the
+   * bit-vector range, which an Int address is not held to. */
+  if (int_encoding)
+    pointer_address_bytes_of(ptr, to_type->get_width());
   if (ptr == step_overwritten)
     return address;
   smt_astt pointer = convert_ast(ptr);
@@ -338,9 +350,27 @@ void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
 void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
 {
   step_assigned = to_symbol2t(lhs).get_symbol_name();
-  step_overwritten = is_pointer_type(rhs) && is_byte_update2t(rhs)
-                       ? to_byte_update2t(rhs).source_value
-                       : expr2tc();
+  // A byte store into a pointer held in an array or struct is a WITH around
+  // the byte update.
+  expr2tc stored = rhs, at = lhs;
+  while (is_with2t(stored))
+  {
+    const with2t &with = to_with2t(stored);
+    at = is_array_or_vector_type(with.type)
+           ? expr2tc(index2tc(
+               array_or_vector_subtype(with.type), at, with.update_field))
+           : expr2tc(member2tc(
+               with.update_value->type,
+               at,
+               to_constant_string2t(with.update_field).value));
+    stored = with.update_value;
+  }
+  const bool pointer_store =
+    is_pointer_type(stored) && is_byte_update2t(stored);
+  step_overwritten =
+    pointer_store ? to_byte_update2t(stored).source_value : expr2tc();
+  step_stored = pointer_store ? stored : expr2tc();
+  step_stored_at = pointer_store ? at : expr2tc();
 }
 
 void smt_solver_baset::end_step()
@@ -353,6 +383,8 @@ void smt_solver_baset::end_step()
   step_flattens.clear();
   step_assigned.clear();
   step_overwritten = expr2tc();
+  step_stored = expr2tc();
+  step_stored_at = expr2tc();
 }
 
 /** The pointer whose flattened representation is bits [lo, lo + width) of
@@ -590,6 +622,9 @@ smt_astt smt_solver_baset::convert_pointer_bitcast(
     pointer_repr_applies(to_type, from->type))
     return decode_pointer_repr(from, to_type);
 
+  if (is_pointer_type(to_type) && (is_struct_type(from) || is_array_type(from)))
+    return convert_ast(bitcast2tc(to_type, flatten_to_bitvector(from)));
+
   return nullptr;
 }
 
@@ -618,16 +653,30 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
     int_encoding &&
     (is_signedbv_type(new_from) || is_unsignedbv_type(new_from)))
   {
-    // Fall back to value-based conversion instead of bit-pattern conversion
-    return convert_ast(typecast2tc(to_type, new_from));
+    return int_mode_fp_from_bits(new_from, to_floatbv_type(to_type));
   }
 
   // from bitvectors should go through the fp api
   if (is_bv_type(new_from) || is_union_type(new_from))
-    return fp_api->mk_from_bv_to_fp(
-      convert_ast(new_from), convert_sort(to_type));
+  {
+    smt_astt bits = convert_ast(new_from);
+    smt_astt fp = fp_api->mk_from_bv_to_fp(bits, convert_sort(to_type));
+    fp_bits.insert({fp, {bits, ctx_level}});
+    return fp;
+  }
 
   return nullptr;
+}
+
+/** The bits of the float @p from: those it was built from when it came from
+ *  a bitcast of a bit-vector, see fp_bits. */
+smt_astt smt_solver_baset::convert_fp_to_bits(const expr2tc &from)
+{
+  smt_astt fp = convert_ast(from);
+  auto it = fp_bits.find(fp);
+  if (it != fp_bits.end())
+    return it->second.first;
+  return fp_api->mk_from_fp_to_bv(fp);
 }
 
 /** Rebuild a struct from the bits of @p from, member by member. Null when
@@ -643,9 +692,9 @@ smt_astt smt_solver_baset::convert_bitcast_to_struct(
   if (is_floatbv_type(new_from))
     new_from = bitcast2tc(get_uint_type(new_from->type->get_width()), new_from);
 
-  // Converting from array to struct, we convert it to bv and use the bv to
-  // struct method to do the job for us
-  if (is_array_type(new_from))
+  // Converting from an array or another struct, we convert it to bv and use
+  // the bv to struct method to do the job for us
+  if (is_array_type(new_from) || is_struct_type(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   if (!is_bv_type(new_from) && !is_union_type(new_from))
@@ -764,6 +813,128 @@ static bool is_vector_bitcast(const type2tc &from, const type2tc &to)
          !is_structure_type(from) && !is_structure_type(to);
 }
 
+/** The bits of the real-encoded float @p from, as an unsigned integer. A
+ *  real carries no bit pattern, so only a constant's bits are known; any
+ *  other float gets unconstrained bits, the same for every read of it. */
+smt_astt smt_solver_baset::int_mode_fresh_fp_bits(
+  smt_astt fp,
+  smt_astt nan,
+  const floatbv_type2t &type)
+{
+  const unsigned width = type.get_width();
+  smt_astt zero = mk_smt_int(BigInt(0));
+  smt_astt bits = mk_fresh(mk_int_sort(), "int_mode_fp_bits::", nullptr);
+  assert_ast(mk_le(zero, bits));
+  assert_ast(mk_lt(bits, mk_smt_int(BigInt::power2(width))));
+
+  // Unless the float is a NaN, its sign and whether it is zero still show in
+  // the bits: the sign bit, and a zero magnitude (#2579).
+  smt_astt sign_bit = mk_smt_int(BigInt::power2(width - 1));
+  smt_astt negative = ir_ieee_api->is_negative(fp);
+  smt_astt sign_set = mk_le(sign_bit, bits);
+  smt_astt is_zero = mk_eq(fp, get_zero_real());
+  smt_astt zero_magnitude = mk_eq(mk_mod(bits, sign_bit), zero);
+  smt_astt facts = mk_and(
+    mk_and(mk_implies(negative, sign_set), mk_implies(sign_set, negative)),
+    mk_and(
+      mk_implies(is_zero, zero_magnitude),
+      mk_implies(zero_magnitude, is_zero)));
+  if (nan)
+    facts = mk_and(
+      mk_implies(mk_not(nan), facts),
+      mk_implies(nan, int_mode_bits_are_nan(bits, type)));
+  assert_ast(facts);
+  return bits;
+}
+
+smt_astt smt_solver_baset::int_mode_fp_bits(const expr2tc &from)
+{
+  smt_astt carried = convert_ast(from);
+  smt_astt fp = ir_ieee_api->payload(carried);
+  const unsigned width = from->type->get_width();
+  if (
+    auto it = int_mode_fp_bits_of.find({fp, width});
+    it != int_mode_fp_bits_of.end())
+    return it->second.first;
+
+  smt_astt nan = ir_ieee_api->get_nan_pred(carried);
+  smt_astt bits =
+    is_constant_floatbv2t(from)
+      ? mk_smt_int(to_constant_floatbv2t(from).value.pack())
+      : int_mode_fresh_fp_bits(fp, nan, to_floatbv_type(from->type));
+
+  // The same bits are the same float, a NaN of either sign aside.
+  for (const auto &[key, entry] : int_mode_fp_bits_of)
+  {
+    if (key.second != width)
+      continue;
+    smt_astt other_nan = ir_ieee_api->get_nan_pred(key.first);
+    smt_astt both_nan =
+      nan && other_nan ? mk_and(nan, other_nan) : mk_smt_bool(false);
+    assert_ast(mk_implies(
+      mk_eq(bits, entry.first), mk_or(mk_eq(fp, key.first), both_nan)));
+  }
+
+  int_mode_fp_bits_of.insert({{fp, width}, {bits, ctx_level}});
+  return bits;
+}
+
+smt_astt smt_solver_baset::int_mode_bits_are_nan(
+  smt_astt bits,
+  const floatbv_type2t &type)
+{
+  const unsigned width = type.get_width();
+  smt_astt magnitude = mk_mod(bits, mk_smt_int(BigInt::power2(width - 1)));
+  BigInt inf_bits =
+    (BigInt::power2(type.exponent) - 1) * BigInt::power2(type.fraction);
+  return mk_lt(mk_smt_int(inf_bits), magnitude);
+}
+
+/** The float whose bits are the integer @p bits under --ir. A float whose
+ *  bits were taken earlier is that float when its bits are equal; any other
+ *  bits give an unconstrained float with their sign, zero and NaN status. */
+smt_astt smt_solver_baset::int_mode_fp_from_bits(
+  expr2tc from,
+  const floatbv_type2t &type)
+{
+  const unsigned width = type.get_width();
+  if (expr2tc simplified = from->simplify(); !is_nil_expr(simplified))
+    from = simplified;
+  if (is_constant_int2t(from))
+  {
+    ieee_floatt value(type);
+    BigInt pattern = to_constant_int2t(from).value;
+    if (pattern.is_negative())
+      pattern += BigInt::power2(width);
+    value.unpack(pattern);
+    return convert_ast(constant_floatbv2tc(value));
+  }
+  smt_astt bits = convert_ast(from);
+  smt_astt modulus = mk_smt_int(BigInt::power2(width));
+  bits = mk_mod(bits, modulus);
+
+  smt_astt fresh = mk_fresh(mk_real_sort(), "int_mode_fp_from_bits::", nullptr);
+  smt_astt sign_bit = mk_smt_int(BigInt::power2(width - 1));
+  smt_astt nan = int_mode_bits_are_nan(bits, type);
+  smt_astt sign_set = mk_le(sign_bit, bits);
+  smt_astt is_zero = mk_eq(fresh, get_zero_real());
+  ir_ieee_api->store_nan_pred(fresh, nan);
+  ir_ieee_api->store_neg_zero_pred(fresh, mk_and(is_zero, sign_set));
+
+  smt_astt value = fresh;
+  for (const auto &[key, entry] : int_mode_fp_bits_of)
+  {
+    if (key.second != width)
+      continue;
+    smt_astt same = mk_eq(bits, entry.first);
+    smt_astt chosen = mk_ite(same, key.first, value);
+    ir_ieee_api->merge_preds(chosen, same, key.first, value);
+    value = chosen;
+  }
+  int_mode_fp_bits_of.insert({{value, width}, {bits, ctx_level}});
+  return value;
+}
+
 /** The --ir leg of convert_bitcast to an integer type. Null when bits need
  *  no reinterpreting in integer mode. */
 smt_astt smt_solver_baset::convert_int_mode_bitcast_to_bv(
@@ -773,20 +944,22 @@ smt_astt smt_solver_baset::convert_int_mode_bitcast_to_bv(
   if (!int_encoding)
     return nullptr;
 
-  // Fixed- and floating-point values are real-encoded: cast by value.
-  if (is_fixedbv_type(from) || is_floatbv_type(from))
+  // Fixed-point values are real-encoded: cast by value.
+  if (is_fixedbv_type(from))
     return convert_ast(typecast2tc(to_type, from));
 
   const unsigned width = to_type->get_width();
+  const bool is_float = is_floatbv_type(from);
   if (
-    !is_bv_type(from) || from->type->get_width() != width ||
-    is_signedbv_type(from) == is_signedbv_type(to_type))
+    !is_float && (!is_bv_type(from) || from->type->get_width() != width ||
+                  is_signedbv_type(from) == is_signedbv_type(to_type)))
     return nullptr;
 
   // A typecast would keep the value; a bitcast reads the low bits, which
   // SMT-LIB's Euclidean mod gives as an unsigned value.
   smt_astt modulus = mk_smt_int(BigInt::power2(width));
-  smt_astt low_bits = mk_mod(convert_ast(from), modulus);
+  smt_astt low_bits =
+    mk_mod(is_float ? int_mode_fp_bits(from) : convert_ast(from), modulus);
   if (!is_signedbv_type(to_type))
     return low_bits;
   return mk_ite(
@@ -836,7 +1009,7 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
       return int_mode;
 
     if (is_floatbv_type(from))
-      return fp_api->mk_from_fp_to_bv(convert_ast(from));
+      return convert_fp_to_bits(from);
 
     if (is_fixedbv_type(from))
       return convert_ast(from);

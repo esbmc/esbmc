@@ -62,7 +62,7 @@ Here is an example of how to convert an AST from a file (in the case of Jimple t
 
 Lastly, a main function also needs to be added: https://github.com/esbmc/esbmc/blob/master/src/jimple-frontend/jimple-language.cpp#L125-L205.
 
-**2. Main Interface – languaget:** The key interface to handle source file processing and GOTO program generation is the [languaget](https://github.com/esbmc/esbmc/blob/82b3069a567dafd299f7f0d3916388a0c5cedb06/src/util/language.h#L15) class. Every frontend in ESBMC, including C/C++, Python, and Jimple, implements this interface. When creating a new frontend, you'll need to develop your implementation of this interface to handle the input language and generate the corresponding GOTO program.
+**2. Main Interface – languaget:** The key interface to handle source file processing and GOTO program generation is the [languaget](https://github.com/esbmc/esbmc/blob/master/src/util/lang/language.h) class. Every frontend in ESBMC, including C/C++, Python, and Jimple, implements this interface. When creating a new frontend, you'll need to develop your implementation of this interface to handle the input language and generate the corresponding GOTO program.
 
 **3. Using ASTs from Other Frontends:** If your new frontend involves generating an AST (Abstract Syntax Tree), reviewing the existing implementations of the [Python](https://github.com/esbmc/esbmc/tree/82b3069a567dafd299f7f0d3916388a0c5cedb06/src/python-frontend) and [Jimple](https://github.com/esbmc/esbmc/tree/82b3069a567dafd299f7f0d3916388a0c5cedb06/src/jimple-frontend) frontends might be helpful. These provide examples of translating AST nodes to GOTO instructions within ESBMC. For reference, see the [Jimple Frontend Pull Request](https://github.com/esbmc/esbmc/pull/503).
 
@@ -74,7 +74,7 @@ Lastly, a main function also needs to be added: https://github.com/esbmc/esbmc/b
 
 **5. Additional Considerations**
 
-* _Symbol Table:_ In ESBMC, a program consists of a symbol table and functions. This information is stored inside a [`contextt` class](https://github.com/esbmc/esbmc/blob/master/src/util/symtab/context.h#L26).
+* _Symbol Table:_ In ESBMC, a program consists of a symbol table and functions. This information is stored inside a [`contextt` class](https://github.com/esbmc/esbmc/blob/master/src/util/symtab/context.h#L56).
 
 * _Build System:_ Ensure your new frontend is included in the CMake build system. You must modify [CMakeLists.txt](https://github.com/esbmc/esbmc/blob/82b3069a567dafd299f7f0d3916388a0c5cedb06/src/CMakeLists.txt) to register the new language and its dependencies.
 

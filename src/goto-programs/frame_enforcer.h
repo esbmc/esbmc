@@ -97,25 +97,6 @@ public:
   /// an assigns target.
   expr2tc in_pre_state(const expr2tc &expr) const;
 
-  /// \brief Patch old_snapshot side effects in a GOTO program to use frame
-  /// snapshots.
-  ///
-  /// Scans all ASSIGN instructions in \p prog for the pattern:
-  ///   return_value$___ESBMC_old_raw$N = old_snapshot(var)
-  /// where \p var matches an active snapshot entry.  The RHS is replaced with
-  ///   (void*)&snapshot_of_var
-  /// so that *(T*)return_value$... naturally dereferences the snapshot value.
-  ///
-  /// Must be called after materialize_snapshots() has populated
-  /// active_snapshots.
-  void patch_old_snapshot_assigns(goto_programt &prog) const;
-
-  /// \brief Get the active snapshots (for debugging/inspection)
-  const std::vector<snapshot_entryt> &get_active_snapshots() const
-  {
-    return active_snapshots;
-  }
-
   /// \brief Collect all accessible global variables from the symbol table.
   /// Returns symbol2tc expressions for all static-lifetime lvalue symbols,
   /// excluding __ESBMC_* internal symbols, functions, and types.
@@ -140,11 +121,11 @@ public:
     /// Example: __ESBMC_assigns(global_pt.x) →
     /// struct_field_targets["global_pt"] = {"x"}
     std::map<irep_idt, std::set<irep_idt>> struct_field_targets;
-    /// Pointer-struct-field targets: maps pointer symbol name to the set of
-    /// field names explicitly assigned through that pointer.
-    /// Example: __ESBMC_assigns(ctx->count) → ptr_field_targets["ctx"] =
-    /// {"count"}
-    std::map<irep_idt, std::set<irep_idt>> ptr_field_targets;
+    /// Pointer-struct-field targets: maps pointer symbol name to the member
+    /// paths explicitly assigned through that pointer.
+    /// Example: __ESBMC_assigns(ctx->count, ctx->pos.x) →
+    /// ptr_field_targets["ctx"] = {{"count"}, {"pos", "x"}}
+    std::map<irep_idt, std::set<std::vector<irep_idt>>> ptr_field_targets;
     /// Array-element targets: maps an array symbol name to the indices the
     /// clause names. Used to assert every *other* element unchanged instead of
     /// the whole array, which any write falsifies.

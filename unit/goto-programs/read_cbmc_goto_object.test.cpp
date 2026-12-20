@@ -15,6 +15,7 @@
 #include <goto-programs/goto_functions.h>
 #include <goto-programs/goto_program.h>
 #include <util/config/config.h>
+#include <util/lang/c_types.h>
 #include <util/symtab/context.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
@@ -324,8 +325,16 @@ TEST_CASE(
   const symbolt *rounding_mode =
     context.find_symbol("c:@__ESBMC_rounding_mode");
   REQUIRE(rounding_mode != nullptr);
-  REQUIRE(rounding_mode->get_type().id() == "signedbv");
+  REQUIRE(rounding_mode->get_type2() == int_type2());
+  REQUIRE(rounding_mode->get_type() == int_type());
   REQUIRE(rounding_mode->static_lifetime);
+
+  // Zero is FE_TONEAREST; any other initial value changes every float result.
+  const expr2tc &value = rounding_mode->get_value2();
+  REQUIRE(is_constant_int2t(value));
+  REQUIRE(value->type == int_type2());
+  REQUIRE(to_constant_int2t(value).value.is_zero());
+  REQUIRE(rounding_mode->get_value().is_zero());
 
   migrate_namespace_lookup = nullptr;
 }

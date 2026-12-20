@@ -1,26 +1,35 @@
 #include <util/expr/array2string.h>
-#include <util/arith/bitvector.h>
+#include <irep2/irep2_utils.h>
 
-bool array2string(const symbolt &src, exprt &dest)
+bool array2string(const symbolt &src, expr2tc &dest)
 {
-  if (src.get_type().id() != irept::id_array)
+  const type2tc &type = src.get_type2();
+  if (is_nil_type(type) || !is_array_type(type))
     return true;
 
-  if (bv_width(src.get_type().subtype()) != 8) // TODO: handle wide strings
+  const type2tc &elem = to_array_type(type).subtype;
+  if (!is_bv_type(elem) || elem->get_width() != 8) // TODO: wide strings
+    return true;
+
+  const expr2tc &value = src.get_value2();
+  if (is_nil_expr(value) || !is_constant_array2t(value))
+    return true;
+
+  const std::vector<expr2tc> &members =
+    to_constant_array2t(value).datatype_members;
+  if (members.empty())
     return true;
 
   std::string value_str;
-  size_t cnt = 0;
-  forall_operands (it, src.get_value())
+  for (size_t i = 0; i + 1 < members.size(); i++)
   {
-    std::string op_str = it->cformat().as_string();
-    if (cnt < src.get_value().operands().size() - 1)
-      value_str.push_back(op_str[1]);
-    cnt++;
+    std::string op_str = is_constant_int2t(members[i])
+                           ? to_constant_int2t(members[i]).cformat.as_string()
+                           : std::string();
+    value_str.push_back(op_str.size() > 1 ? op_str[1] : '\0');
   }
 
-  exprt new_expr("string-constant", src.get_type());
-  new_expr.value(value_str);
-  dest = new_expr;
+  dest = constant_string2tc(
+    type, irep_idt(value_str), constant_string_kindt::DEFAULT);
   return false;
 }

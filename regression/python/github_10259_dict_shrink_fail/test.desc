@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 6
+RuntimeError: dictionary changed size during iteration
+^VERIFICATION FAILED$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+^  assertion failed: seen == a as u32$
+^VERIFICATION FAILED$

@@ -1,0 +1,4 @@
+CORE
+main.c
+
+^ *FAILED +\[main\.invalid-pointer-dereference\.1\] +line +27 +dereference failure: invalid pointer$

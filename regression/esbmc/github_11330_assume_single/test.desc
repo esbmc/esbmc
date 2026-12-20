@@ -1,0 +1,5 @@
+CORE
+main.c
+--check-vacuity
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*Vacuous discharge: claim)[\s\S]*\Z

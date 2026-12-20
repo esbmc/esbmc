@@ -8,6 +8,14 @@
 #include <util/irep/std_code.h>
 #include <unordered_set>
 
+/// Whether a call runs a function body at this instruction; rw_sett reads a
+/// body-less callee's arguments at the call site instead.
+bool call_runs_body(const expr2tc &code, const namespacet &ns);
+
+/// Whether the lvalue \p access is, or lies in, an _Atomic object. Reads the
+/// types from the symbol table, since the IREP2 round trip drops `#atomic`.
+bool accesses_atomic_object(const expr2tc &access, const namespacet &ns);
+
 class rw_sett
 {
 public:

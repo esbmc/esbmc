@@ -127,7 +127,17 @@ public:
     const exprt &length,
     int buffer_size,
     const locationt &location);
+  void assume_nul_at(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
   void assume_no_nul_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_printable_before(
     const exprt &array,
     const exprt &length,
     int buffer_size,
@@ -360,6 +370,8 @@ public:
     const nlohmann::json &call_json,
     const exprt &arg_expr);
   exprt char_array_type_length(const exprt &arg_expr) const;
+  /// The code points of the str @p str points to, counted at run time.
+  exprt codepoint_length(const exprt &str);
 
   // String method operations
 
@@ -981,6 +993,13 @@ private:
 
   // Helper methods for internal use
   bool try_extract_const_string_expr(const exprt &expr, std::string &out);
+  exprt format_runtime_padding(
+    const exprt &expr,
+    const std::string &format,
+    const std::string &presentation,
+    int width,
+    char align,
+    bool zero_pad);
 
   /**
    * @brief Create a character array expression
@@ -1028,6 +1047,9 @@ private:
   exprt try_len_fast_path_from_name_arg(const nlohmann::json &arg_json);
   bool is_single_binding(const std::string &var_name);
   exprt recorded_length(const nlohmann::json &arg_json, const exprt &arg_expr);
+  exprt type_or_parameter_length(
+    const nlohmann::json &call_json,
+    const exprt &arg_expr);
 
   /**
    * @brief Convert float bits to string representation

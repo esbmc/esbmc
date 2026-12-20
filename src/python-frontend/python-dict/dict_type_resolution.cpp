@@ -31,8 +31,9 @@ void python_dict_handler::resolve_dict_subscript_types(
   bool rhs_is_ptr = rhs.type().is_pointer();
 
   auto is_primitive_type = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_bool() ||
-           t.is_floatbv();
+    const type2tc t2 = scalar_probe_type(t);
+    return is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_bool_type(t2) ||
+           is_floatbv_type(t2);
   };
 
   bool lhs_is_primitive = is_primitive_type(lhs.type());
@@ -132,12 +133,7 @@ static bool is_empty_dict_init(const nlohmann::json &node)
          node.value("keywords", nlohmann::json::array()).empty();
 }
 
-/// Whether `node` is the Name `name`.
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 /// Whether `node` reads a value out of the dict `name`: `name[k]`,
 /// `name.pop(k)` or `name.get(k)`.
@@ -270,14 +266,18 @@ static nlohmann::json stored_value_annotation(
   }
   if (type != "Call" || rhs["func"].value("_type", "") != "Name")
     return nlohmann::json();
-  const nlohmann::json def =
-    json_utils::try_find_function(ast["body"], rhs["func"].value("id", ""));
-  return def.is_object() ? def.value("returns", nlohmann::json())
-                         : nlohmann::json();
+  const std::string callee = rhs["func"].value("id", "");
+  const nlohmann::json def = json_utils::try_find_function(ast["body"], callee);
+  if (def.is_object())
+    return def.value("returns", nlohmann::json());
+  // The builtin complex(...) is typed complex, as its name annotates.
+  return callee == "complex" && !json_utils::is_class(callee, ast)
+           ? rhs["func"]
+           : nlohmann::json();
 }
 
-/// The scalar type the annotation `node` names: `int`, `float`, `bool` or
-/// `str`, else empty.
+/// The scalar type the annotation `node` names: `int`, `float`, `bool`,
+/// `str` or `complex`, else empty.
 static typet
 scalar_annotation_type(const nlohmann::json &node, type_handler &handler)
 {
@@ -286,7 +286,7 @@ scalar_annotation_type(const nlohmann::json &node, type_handler &handler)
                            : "";
   if (id == "bool")
     return bool_type();
-  if (id == "int" || id == "float")
+  if (id == "int" || id == "float" || id == "complex")
     return handler.get_typet(id, 0);
   if (id == "str")
     return gen_pointer_type(char_type());
@@ -301,7 +301,8 @@ static std::string annotated_kind(const nlohmann::json &node)
     {"bool", "boolean"},
     {"int", "number"},
     {"float", "number"},
-    {"str", "string"}};
+    {"str", "string"},
+    {"complex", "complex"}};
   const auto it = kinds.find(
     node.is_object() && node.value("_type", "") == "Name" ? node.value("id", "")
                                                           : "");
@@ -416,6 +417,164 @@ static typet stored_value_type(
     stored_value_annotation(ast, rhs, func), handler);
 }
 
+/// The value the dict literal @p dict binds to the constant @p key: null when
+/// it has no such key, nullopt when a `**` unpack may supply it or a bool
+/// key may equal an int one, as Python's `True == 1` does.
+static std::optional<const nlohmann::json *>
+literal_value_at(const nlohmann::json &dict, const nlohmann::json &key)
+{
+  if (key["value"].is_boolean())
+    return std::nullopt;
+  const nlohmann::json *found = nullptr;
+  const nlohmann::json &keys = dict["keys"];
+  for (size_t i = 0; i < keys.size(); ++i)
+  {
+    if (
+      keys[i].is_null() ||
+      keys[i].value("value", nlohmann::json()).is_boolean())
+      return std::nullopt;
+    if (
+      keys[i].value("_type", "") == "Constant" &&
+      keys[i]["value"] == key["value"])
+      found = &dict["values"][i];
+  }
+  return found;
+}
+
+/// The value the dict literal @p dict holds at the constant @p keys: null
+/// when a key is absent, nullopt when that is not known.
+static std::optional<const nlohmann::json *> literal_value_at_path(
+  const nlohmann::json &dict,
+  const std::vector<const nlohmann::json *> &keys)
+{
+  const nlohmann::json *value = &dict;
+  for (const nlohmann::json *key : keys)
+  {
+    if (value->value("_type", "") != "Dict")
+      return std::nullopt;
+    const std::optional<const nlohmann::json *> next =
+      literal_value_at(*value, *key);
+    if (!next || !*next)
+      return next;
+    value = *next;
+  }
+  return value;
+}
+
+/// The Name that the read chain @p subscript starts from, with its constant
+/// keys in @p keys, outermost first; null when a key is not a constant or
+/// the chain does not start from a Name.
+static const nlohmann::json *constant_key_path(
+  const nlohmann::json &subscript,
+  std::vector<const nlohmann::json *> &keys)
+{
+  const nlohmann::json *root = &subscript;
+  for (; root->value("_type", "") == "Subscript"; root = &(*root)["value"])
+  {
+    if ((*root)["slice"].value("_type", "") != "Constant")
+      return nullptr;
+    keys.insert(keys.begin(), &(*root)["slice"]);
+  }
+  return root->value("_type", "") == "Name" ? root : nullptr;
+}
+
+/// The dict literal that statement @p node binds to @p name alone, else null.
+static const nlohmann::json *
+dict_literal_bound_to(const nlohmann::json &node, const std::string &name)
+{
+  const std::string type = node.value("_type", "");
+  const nlohmann::json *target = type == "Assign" && node["targets"].size() == 1
+                                   ? &node["targets"][0]
+                                 : type == "AnnAssign" ? &node["target"]
+                                                       : nullptr;
+  if (!target || !is_name(*target, name))
+    return nullptr;
+  const nlohmann::json &value = node["value"];
+  return value.is_object() && value.value("_type", "") == "Dict" ? &value
+                                                                 : nullptr;
+}
+
+/// Whether @p node stores into or deletes from `name[k1]...[kn]` with n at
+/// most @p depth, which can replace a value a read @p depth keys deep sees.
+static bool
+stores_within(const nlohmann::json &node, const std::string &name, size_t depth)
+{
+  if (
+    node.value("_type", "") != "Subscript" ||
+    node["ctx"].value("_type", "") == "Load")
+    return false;
+  size_t n = 0;
+  const nlohmann::json *base = &node;
+  for (; base->value("_type", "") == "Subscript"; base = &(*base)["value"])
+    ++n;
+  return n <= depth && is_name(*base, name);
+}
+
+/// Collects into @p literals the dict literals bound to @p name under
+/// @p node; false when a store reaches @p depth or fewer keys into it.
+static bool collect_dict_literals(
+  const nlohmann::json &node,
+  const std::string &name,
+  size_t depth,
+  std::vector<const nlohmann::json *> &literals)
+{
+  if (node.is_object())
+  {
+    if (const nlohmann::json *literal = dict_literal_bound_to(node, name))
+      literals.push_back(literal);
+    if (stores_within(node, name, depth))
+      return false;
+  }
+  for (const auto &child : node)
+    if (
+      child.is_structured() &&
+      !collect_dict_literals(child, name, depth, literals))
+      return false;
+  return true;
+}
+
+/// The type of the value that the constant-key read chain @p subscript, as in
+/// `d["a"]["b"]`, takes from the dict literals bound to its root name. Empty
+/// unless every binding of the name is a dict literal, no subscript store can
+/// replace a value on the chain, and every literal holding the key path
+/// gives it the same type. A literal without the path would raise KeyError
+/// before this read.
+typet python_dict_handler::nested_literal_value_type(
+  const nlohmann::json &subscript)
+{
+  std::vector<const nlohmann::json *> keys;
+  const nlohmann::json *root = constant_key_path(subscript, keys);
+  if (!root || keys.size() < 2)
+    return empty_typet();
+
+  const std::string name = (*root)["id"].get<std::string>();
+  const nlohmann::json scope = binding_scope(
+    converter_.get_ast_json(), name, converter_.get_current_func_name());
+  std::vector<const nlohmann::json *> literals;
+  if (
+    !collect_dict_literals(scope, name, keys.size(), literals) ||
+    json_utils::count_name_bindings(scope, name) != literals.size())
+    return empty_typet();
+
+  typet result = empty_typet();
+  for (const nlohmann::json *literal : literals)
+  {
+    const std::optional<const nlohmann::json *> value =
+      literal_value_at_path(*literal, keys);
+    if (!value)
+      return empty_typet();
+    if (!*value)
+      continue;
+    const typet type = (*value)->value("_type", "") == "Dict"
+                         ? typet(get_dict_struct_type())
+                         : stored_literal_type(**value, type_handler_);
+    if (type.is_empty() || (!result.is_empty() && type != result))
+      return empty_typet();
+    result = type;
+  }
+  return result;
+}
+
 typet python_dict_handler::resolve_stored_key_type(const exprt &dict_expr)
 {
   const symbolt *sym = dict_expr.is_symbol()
@@ -524,7 +683,7 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
   // Look up the variable's declaration in the AST to get its annotation
   std::string var_name = sym->name.as_string();
   nlohmann::json var_decl = json_utils::find_var_decl(
-    var_name, converter_.get_current_func_name(), converter_.get_ast_json());
+    var_name, converter_.current_ast_scope(), converter_.get_ast_json());
 
   if (var_decl.empty())
     return empty_typet();
@@ -845,24 +1004,16 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
     var_decl["annotation"]["id"] == "dict" && var_decl.contains("value") &&
     var_decl["value"]["_type"] == "Call")
   {
-    const auto &call_node = var_decl["value"];
-    if (call_node["func"]["_type"] == "Name")
+    // Find the function or method definition to get its return annotation
+    const nlohmann::json func_def = converter_.called_def(var_decl["value"]);
+    if (
+      !func_def.empty() && func_def.contains("returns") &&
+      !func_def["returns"].is_null())
     {
-      std::string func_name = call_node["func"]["id"].get<std::string>();
-
-      // Find the function definition to get its return type annotation
-      nlohmann::json func_def = json_utils::try_find_function(
-        converter_.get_ast_json()["body"], func_name);
-
-      if (
-        !func_def.empty() && func_def.contains("returns") &&
-        !func_def["returns"].is_null())
-      {
-        // Extract the value type from the function's return annotation
-        typet result = get_dict_value_type_from_annotation(func_def["returns"]);
-        if (!result.is_nil())
-          return result;
-      }
+      // Extract the value type from the function's return annotation
+      typet result = get_dict_value_type_from_annotation(func_def["returns"]);
+      if (!result.is_nil())
+        return result;
     }
   }
 
@@ -891,7 +1042,7 @@ typet python_dict_handler::recorded_value_type(const exprt &dict_expr) const
   const typet uniform =
     converter_.get_element_type_registry().uniform_element_type(
       vals_id, type_slot::dict_value_types);
-  return uniform.is_floatbv() ? typet() : uniform;
+  return is_floatbv_type(scalar_probe_type(uniform)) ? typet() : uniform;
 }
 
 /// Homogeneous tuple values: the struct type recorded at construction

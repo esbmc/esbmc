@@ -16,6 +16,7 @@
 #include <vector>
 #include <map>
 #include <queue>
+#include <util/base/filesystem.h>
 #include <util/symtab/context.h>
 #include <util/symtab/namespace.h>
 #include <util/irep/std_types.h>
@@ -362,9 +363,6 @@ protected:
     const std::string &contract_name,
     const bool is_object,
     exprt &new_expr);
-  bool get_instantiation_ctor_call(
-    const std::string &contract_name,
-    exprt &new_expr);
   void move_to_initializer(const exprt &expr);
   bool move_initializer_to_ctor(
     const nlohmann::json *based_contracts,
@@ -690,9 +688,6 @@ protected:
   void reset_auxiliary_vars();
 
   // auxiliary functions
-  std::string get_modulename_from_path(std::string path);
-  std::string get_filename_from_path(std::string path);
-  void convert_expression_to_code(exprt &expr);
   bool check_intrinsic_function(const nlohmann::json &ast_node);
   nlohmann::json make_implicit_cast_expr(
     const nlohmann::json &sub_expr,
@@ -772,8 +767,6 @@ protected:
     const locationt &loc,
     const std::string &property_name,
     exprt &new_expr);
-  void
-  get_addr_expr(const std::string &cname, const exprt &base, exprt &new_expr);
   void get_new_object(const typet &t, exprt &this_object);
   bool get_high_level_member_access(
     const nlohmann::json &expr,

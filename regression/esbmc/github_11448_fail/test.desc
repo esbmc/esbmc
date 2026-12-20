@@ -1,0 +1,4 @@
+CORE
+main.c
+
+^ *FAILED +\[main\.assertion\.3\] +line +9 +assertion errno == 0$
