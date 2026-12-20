@@ -1829,6 +1829,9 @@ exprt function_call_expr::build_constant_from_arg() const
       const typet &vt = value_expr.type();
       if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
+      if (value_expr.is_symbol() && vt == any_type())
+        return converter_.get_string_handler().untyped_to_string(
+          value_expr, converter_.get_location_from_decl(call_));
     }
 
     // A string literal argument folds to its length below.
