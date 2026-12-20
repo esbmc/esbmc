@@ -1828,6 +1828,7 @@ goto_programt code_contractst::generate_checking_wrapper(
   std::vector<ptr_field_snapshot_t> ptr_field_snaps;
   std::vector<ptr_deref_snapshot_t> ptr_deref_snaps;
   std::vector<arr_elem_snapshot_t> arr_elem_snaps;
+  std::vector<global_ptr_snapshot_t> global_ptr_snaps;
   frame_enforcert::classified_assignst classified_assigns;
   if (check_assigns_compliance && declares_frame)
   {
@@ -1881,6 +1882,9 @@ goto_programt code_contractst::generate_checking_wrapper(
         ptr_deref_snaps.size(),
         func_name);
     }
+
+    global_ptr_snaps = materialize_global_ptr_snapshots(
+      assigns_targets, wrapper, location, func_name);
 
     // 3b-v. Phase 2B: nondet-witness snapshot for array element assigns
     arr_elem_snaps = materialize_arr_elem_snapshots(
@@ -2006,6 +2010,7 @@ goto_programt code_contractst::generate_checking_wrapper(
     // 3c-iv. Phase 2B: assert array element assigns compliance
     if (!arr_elem_snaps.empty())
       emit_arr_elem_assertions(arr_elem_snaps, wrapper, location);
+    emit_global_ptr_assertions(global_ptr_snaps, wrapper, location);
   }
 
   // 4. Assert ensures clause (replace __ESBMC_return_value and __ESBMC_old)
@@ -3708,6 +3713,105 @@ void code_contractst::emit_ptr_deref_assertions(
     t->location = location;
     t->location.comment(
       "assigns compliance: " + var_label + " not in assigns clause");
+    t->location.property("assigns compliance");
+  }
+}
+
+std::vector<code_contractst::global_ptr_snapshot_t>
+code_contractst::materialize_global_ptr_snapshots(
+  const std::vector<expr2tc> &assigns_targets,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name)
+{
+  std::function<bool(const expr2tc &, const irep_idt &)> mentions =
+    [&](const expr2tc &e, const irep_idt &id) -> bool {
+    if (!e)
+      return false;
+    if (is_symbol2t(e) && to_symbol2t(e).thename == id)
+      return true;
+    for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+      if (mentions(*e->get_sub_expr(i), id))
+        return true;
+    return false;
+  };
+
+  std::vector<symbolt> globals;
+  context.foreach_operand([&](const symbolt &s) {
+    if (!s.lvalue || s.is_type || !s.static_lifetime || s.is_extern)
+      return;
+    if (id2string(s.name).starts_with("__ESBMC_"))
+      return;
+    if (is_pointer_type(migrate_symbol_type(s)))
+      globals.push_back(s);
+  });
+
+  std::vector<global_ptr_snapshot_t> result;
+  for (const symbolt &g : globals)
+  {
+    const type2tc gtype = migrate_symbol_type(g);
+    type2tc pointee = to_pointer_type(gtype).subtype;
+    if (is_symbol_type(pointee))
+      pointee = ns.follow(pointee);
+    if (
+      is_empty_type(pointee) || is_code_type(pointee) || is_nil_type(pointee) ||
+      is_array_type(pointee))
+      continue;
+
+    const expr2tc sym = symbol2tc(gtype, g.id);
+    if (std::any_of(
+          assigns_targets.begin(),
+          assigns_targets.end(),
+          [&](const expr2tc &t) { return mentions(t, g.id); }))
+      continue;
+
+    const std::string base =
+      func_name + "_" + std::to_string(ptr_deref_snap_counter++);
+    auto capture = [&](const std::string &tag, const expr2tc &rhs) {
+      expr2tc snap = declare_local_symbol(
+        "__ESBMC_frame_gptr_" + tag + "_" + base, rhs->type);
+      auto decl = wrapper.add_instruction(DECL);
+      decl->code = code_decl2tc(rhs->type, to_symbol2t(snap).thename);
+      decl->location = location;
+      auto asg = wrapper.add_instruction(ASSIGN);
+      asg->code = code_assign2tc(snap, rhs);
+      asg->location = location;
+      asg->location.comment("frame: capture global pointer pointee pre-state");
+      return snap;
+    };
+
+    global_ptr_snapshot_t entry;
+    entry.pointee = pointee;
+    entry.label = "*" + get_pretty_name(id2string(g.name));
+    entry.ptr_snap = capture("p", sym);
+    entry.valid_snap = capture(
+      "v", and2tc(valid_object2tc(sym), notequal2tc(sym, gen_zero(gtype))));
+    entry.val_snap = capture(
+      "x",
+      if2tc(
+        pointee,
+        entry.valid_snap,
+        dereference2tc(pointee, sym),
+        gen_zero(pointee)));
+    result.push_back(entry);
+  }
+  return result;
+}
+
+void code_contractst::emit_global_ptr_assertions(
+  const std::vector<global_ptr_snapshot_t> &snapshots,
+  goto_programt &wrapper,
+  const locationt &location)
+{
+  for (const auto &snap : snapshots)
+  {
+    goto_programt::targett t = wrapper.add_instruction(ASSERT);
+    t->guard = or2tc(
+      not2tc(snap.valid_snap),
+      equality2tc(dereference2tc(snap.pointee, snap.ptr_snap), snap.val_snap));
+    t->location = location;
+    t->location.comment(
+      "assigns compliance: " + snap.label + " not in assigns clause");
     t->location.property("assigns compliance");
   }
 }
