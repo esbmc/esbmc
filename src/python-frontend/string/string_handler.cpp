@@ -2567,7 +2567,7 @@ static bool resolve_join_iterable(
          seq.contains("elts");
 }
 
-static bool is_name_binop_or_split_call(const nlohmann::json &arg)
+static bool is_runtime_list_iterable(const nlohmann::json &arg)
 {
   const std::string type = arg.value("_type", "");
   if (type == "Name" || type == "BinOp")
@@ -2575,6 +2575,11 @@ static bool is_name_binop_or_split_call(const nlohmann::json &arg)
   if (type != "Call" || !arg.contains("func"))
     return false;
   const auto &func = arg["func"];
+  if (func.value("_type", "") == "Name")
+  {
+    const std::string name = func.value("id", "");
+    return name == "reversed" || name == "sorted" || name == "list";
+  }
   return func.value("_type", "") == "Attribute" &&
          func.value("attr", "") == "split";
 }
@@ -4169,11 +4174,26 @@ exprt string_handler::join_unfoldable_iterable(
   // A list built at run time, such as s.split(" ") on a symbolic s, is read
   // by the runtime join model rather than left nondet.
   const nlohmann::json &list_arg = call_json["args"][0];
-  if (is_name_binop_or_split_call(list_arg))
+  exprt list_expr = is_runtime_list_iterable(list_arg)
+                      ? converter_.get_expr(list_arg)
+                      : nil_exprt();
+  if (list_expr.type() == type_handler_.get_list_type())
   {
-    exprt list_expr = converter_.get_expr(list_arg);
-    if (list_expr.type() == type_handler_.get_list_type())
-      return string_builder_->build_runtime_str_join_call(separator, list_expr);
+    // get_expr gives a call such as reversed(xs) as a statement; its result
+    // must be bound before the join model can read it.
+    if (list_expr.is_function_call())
+    {
+      symbolt &tmp = converter_.create_tmp_symbol(
+        call_json, "$join_iterable$", list_expr.type(), exprt());
+      code_declt decl(symbol_expr(tmp));
+      decl.location() = converter_.get_location_from_decl(call_json);
+      converter_.add_instruction(decl);
+      code_function_callt call = to_code_function_call(to_code(list_expr));
+      call.lhs() = symbol_expr(tmp);
+      converter_.add_instruction(call);
+      list_expr = symbol_expr(tmp);
+    }
+    return string_builder_->build_runtime_str_join_call(separator, list_expr);
   }
 
   // Iterable arg isn't a literal `List` and couldn't be folded (e.g.
