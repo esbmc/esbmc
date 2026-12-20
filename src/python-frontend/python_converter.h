@@ -523,8 +523,9 @@ public:
     const nlohmann::json &element,
     const std::string &prefix);
 
-  /// Before an access to `base.attr_name` through a class pointer that may be
-  /// None, raises AttributeError when it is, as CPython does. Planted only
+  /// Before an access to `base.attr_name` through a class pointer or an
+  /// Optional struct that may be None, raises AttributeError when it is, as
+  /// CPython does. Planted only
   /// where the read runs exactly when the statement does, so never in an
   /// and/or tail or a while test, whose reads are left as before. `self` is
   /// never None, so `is_self` skips the guard.
@@ -533,6 +534,8 @@ public:
     const std::string &attr_name,
     const nlohmann::json &element,
     bool is_self = false);
+
+  bool is_attribute_base_expression(const nlohmann::json &node);
 
   codet get_compound_store(
     const exprt &lhs,
@@ -2243,6 +2246,11 @@ private:
   get_module_member(const std::string &var_name, const nlohmann::json &element);
   void reject_method_value(const std::string &class_name, const std::string &m)
     const;
+  bool bound_to_exception_of_one_string(const nlohmann::json &node) const;
+  exprt read_undefined_attribute(
+    const nlohmann::json &element,
+    const std::string &class_name,
+    const std::string &attr_name);
   /// Per module, what each attribute holds; nullopt when the module reaches
   /// attributes by a hook such as setattr.
   std::map<

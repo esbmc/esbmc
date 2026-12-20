@@ -533,6 +533,14 @@ public:
   /** Whether an ASSUME instruction made the guard false; read only while it
    *  is false. */
   bool guard_assumed_false = false;
+  /** A condition an ASSUME made, with the guard it was made under. It holds
+   *  wherever that guard is a prefix of the path guard. */
+  struct assumed_conditiont
+  {
+    guard_seq guard;
+    expr2tc condition;
+  };
+  std::vector<assumed_conditiont> assumed_conditions;
   /** Guard of global context. */
   guard2tc global_guard;
   /** Current program location of this thread. */

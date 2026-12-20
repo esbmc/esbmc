@@ -2861,11 +2861,13 @@ void convertert::valid_range(const rust_statementt &object)
 }
 
 // `get_disjoint_unchecked_mut(indices)` in the crate's unsafe code: the
-// indices must be pairwise distinct, or two `&mut` alias one element.
+// indices must not overlap, or two `&mut` alias an element. The rule is core's
+// `GetDisjointMutIndex::is_overlapping`: equal `usize`s, `a.start < b.end &&
+// b.start < a.end` for `Range` and `<=` for `RangeInclusive`.
 void convertert::distinct_indices(const rust_statementt &object)
 {
   const expr2tc indices = operand(object.lhs).first;
-  if (!is_array_type(indices->type))
+  if (!is_array_type(indices->type) || object.variant > 2)
     invalid("distinct_indices operand");
   const array_type2t &array = to_array_type(indices->type);
   if (!is_constant_int2t(array.array_size))
@@ -2875,11 +2877,31 @@ void convertert::distinct_indices(const rust_statementt &object)
     return index2tc(
       array.subtype, indices, constant_int2tc(size_type2(), BigInt(i)));
   };
+  const auto field = [&](const expr2tc &range, const char *name) {
+    const auto number = struct_union_get_component_number(array.subtype, name);
+    if (!number)
+      invalid("distinct_indices of a range without start and end");
+    return member2tc(
+      to_struct_type(array.subtype).members[*number], range, name);
+  };
+  const auto overlap = [&](uint64_t i, uint64_t j) -> expr2tc {
+    const expr2tc a = element(i);
+    const expr2tc b = element(j);
+    if (object.variant == 0)
+      return equality2tc(a, b);
+    const auto before = [&](const expr2tc &x, const expr2tc &y) -> expr2tc {
+      return object.variant == 1 ? expr2tc(lessthan2tc(x, y))
+                                 : expr2tc(lessthanequal2tc(x, y));
+    };
+    return and2tc(
+      before(field(a, "start"), field(b, "end")),
+      before(field(b, "start"), field(a, "end")));
+  };
   auto loc = location(object.line);
   loc.comment("get_disjoint_unchecked_mut: indices overlap");
   for (uint64_t i = 0; i < length; ++i)
     for (uint64_t j = i + 1; j < length; ++j)
-      body.push_back(code_assert2tc(notequal2tc(element(i), element(j)), loc));
+      body.push_back(code_assert2tc(not2tc(overlap(i, j)), loc));
 }
 
 // `__ESBMC_memset` sets the range in one assignment when symex can; otherwise
