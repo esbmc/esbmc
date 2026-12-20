@@ -55,7 +55,7 @@ limitations.
 | `ptr.wrapping_add`, `wrapping_sub`, `wrapping_offset` on thin raw pointers (`intrinsics::arith_offset`) | the intrinsic is `Offset` (`add2t` on the pointer, scaled by the pointee size) by an `isize` | supported (this PR) | `ptr_wrapping_*` | no UB at creation, as in Rust; the scaling by the pointee size is what `ptr_wrapping_scale_fail` pins (an unscaled step reads SUCCESSFUL); a dereference of the result needs `unsafe` (forbidden) or core code, where symex checks it against its object; a wide pointer reaches the intrinsic only through core's cast to `*const u8`, so only thin pointers are lowered |
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | mutable statics: `static mut` of any supported type, read and written in `unsafe` through the constant address rustc makes for each access (`X += 1`, `X[i] = v`, `&mut X`, `&X`); statics with interior mutability (atomics, `Cell`) and references to them | one global `symbol2tc` per static, declared by each function that uses it; the entry function's first block assigns it the initializer once (`code_assign2tc` built from rustc's initial allocation, as an aggregate constant); a use is `address_of2t` of that global with no assignment; the raw pointer constant is a `pointer_type2t` assigned that address | supported (this PR) | `static_mut_*`, `static_atomic_*`, `static_cell_*`, `unsupported_static_mut_dyn`, `unsafe_raw_deref_static_mut_*`, `unsupported_null_pointer_constant` | the initial value is assigned once, not before each borrow, so writes persist across functions (`static_mut_fail`); a pointer held in a user variable (`&raw mut X`) is dereferenced like any raw pointer in the crate (`unsafe_raw_deref_static_mut_*`, see the raw pointer dereference row); a static whose type or initializer is not lowered (`dyn`) is not registered and its use is `unsupported Rust constant`; rustc's null and alignment checks before the dereference are kept; threads are rejected, so there are no data races |
-| `extern` statics of integer, `bool` and float type (`extern "C" { static X: u32; }`), read or written in `unsafe` | one global per static like a mutable static, assigned a nondet value (`gen_nondet`) in the entry function's first block | in progress (this PR) | `extern_static_*` | no definition is visible, so any value is possible; every read sees the same value until a write; functions of the `extern` block remain rejected |
+| `extern` statics of integer, `bool` and float type (`extern "C" { static X: u32; }`), read or written in `unsafe` | one global per static like a mutable static, assigned a nondet value (`gen_nondet`) in the entry function's first block | supported (this PR) | `extern_static_*`, `unsupported_extern_static_struct`, `unsupported_extern_fn_call` | no definition is visible, so any value is possible (a zero-initialised global would verify `X != 1`: `extern_static_nondet_fail`); every read sees the same value until a write; a static of another type is `unsupported Rust constant`; a call of an `extern` function is `unsupported Rust call of an extern function` (it made rustc abort with an internal compiler error before) |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
@@ -3594,3 +3594,67 @@ whose body or types are not lowered is rejected by the normal diagnostics
 - Limitation: closures with captures cannot coerce (rustc rejects them);
   `fn` pointer comparison stays rejected. Coverage of the added C++ lines is
   not applicable (no C++ changed).
+
+## Extern static increment
+
+`extern "C" { static X: u32; }` was rejected at its first use (`unsupported
+Rust constant`). The driver now registers each `extern` static of an integer,
+`bool` or float type like a mutable static: one global assigned
+`Op::Nondet` in the entry function's first block, so every read sees one
+arbitrary value until a write, and a borrow or address names the global. No
+irep2 extension and no C++ change (`Op::Nondet`, `gen_nondet` and the mutable
+static path already existed). A call of an `extern` function made rustc abort
+(`can't type-check body of ... {extern#0}::increment`); it is now
+`unsupported Rust call of an extern function`.
+
+- Fixtures (new): `extern_static_nondet_fail`, `extern_static_same_value_pass`,
+  `extern_static_mut_pass`, `extern_static_mut_fail`, `extern_static_float_fail`,
+  `unsupported_extern_static_struct`, `unsupported_extern_fn_call`.
+- Z3 (Bitwuzla could not be built: its CaDiCaL download is refused, so the
+  default solver of this build is Z3 and `--z3` is the same run): 910/910
+  Rust fixtures pass through ctest (`-R rust-frontend`, 903 before the
+  `unsupported_extern_fn_call` fixture).
+- GOTO (`extern_static_float_fail`, `--goto-functions-only`):
+  `ASSIGN SCALE=NONDET(double);` in the entry block, `ASSIGN const#21=&SCALE;`,
+  the null and alignment checks, `ASSIGN s=*_2;` and `ASSERT 0 // assertion
+  failed: s == s` on the NaN path.
+- Native oracle: `oracle/run_oracle.py` copies a fixture that declares `extern`
+  statics with one `#[export_name]` definition per static, assigned the next
+  input at the start of `main` (lines are kept), the order ESBMC assigns them.
+  5/5 new fixtures agree (`extern_static_same_value_pass` 512 runs exhaustive,
+  `extern_static_mut_pass` 256 runs exhaustive; each `_fail` fixture panics at
+  ESBMC's line with its message, the float one for `NaN`). Kani 0.68.0: 5/5 agree.
+- Mutation (copy of driver.rs, rebuilt, restored): initialising the global with
+  zero turns `extern_static_nondet_fail` and `extern_static_float_fail`
+  SUCCESSFUL.
+- Kani harness `Static/unsafe_extern_static_uninitialized` (expects FAILED):
+  now FAILED at its assertion, a match; master rejected it.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-20, 799
+  harnesses, 317 dropped, conversion only: `--goto-functions-only`, Z3, 30 s),
+  master `8622c0b7f` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 289 (36.2%) | 290 (36.3%) |
+| rejected by the frontend | 77 (9.6%) | 81 (10.1%) |
+| rejected by rustc | 433 (54.2%) | 428 (53.6%) |
+
+  Five `ForeignItems` harnesses (`extern_fn_ptr`, `fixme_option_ref`,
+  `fixme_varadic`, `missing_fn_fail`, `void_return/check_void_out_param`)
+  counted as rustc rejections on master because the compiler aborted on an
+  `extern` function; they are now frontend rejections (`call of an extern
+  function`), so the frontend count rises while no harness converts less.
+- Frontend rejections on this PR by first diagnostic (81): local types 27,
+  calls 23, `extern` function calls 8, constants 5 (thread-local statics 2,
+  `AssociatedTypes/type_of`, `Iterator/into_iter`,
+  `Static/nested_static_same_bytes`), expressions 5, unsize coercions 5,
+  transmutes in the crate 4, `fn` pointer comparison 2 (deliberately rejected:
+  Rust does not specify it), unsafe calls 1, `Box<dyn>` with drop glue 1.
+  Float `exp`, `log` and `powf` (11 harnesses) assert tolerances around values
+  such as `exp(2.0)` that CBMC's approximations meet; a sound enclosure would
+  have to be tight at those points, so they stay rejected.
+- Limitation: an `extern` static of a struct, array, pointer or `char` type is
+  rejected; an `extern` function has no body, so it is rejected rather than
+  modelled as a nondet result. Coverage of the added C++ lines is not
+  applicable (no C++ changed).
+

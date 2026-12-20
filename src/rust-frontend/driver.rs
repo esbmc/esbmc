@@ -1795,7 +1795,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
                 continue;
             }
-            if self.tcx.is_thread_local_static(def_id) || self.tcx.is_foreign_item(def_id) {
+            if self.tcx.is_thread_local_static(def_id) {
                 continue;
             }
             let object = self
@@ -1803,6 +1803,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 .type_of(def_id)
                 .instantiate_identity()
                 .skip_normalization();
+            if self.tcx.is_foreign_item(def_id) {
+                self.initialise_extern_static(def_id, object);
+                continue;
+            }
             let Ok(memory) = self.tcx.eval_static_initializer(def_id) else {
                 continue;
             };
@@ -1829,6 +1833,23 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 self.pending.borrow_mut().truncate(before.0);
                 self.temps.borrow_mut().truncate(before.1);
             }
+        }
+    }
+    // An `extern` static has no definition the frontend can see, so it is a
+    // global of any value, fixed until written. Only scalars are lowered.
+    fn initialise_extern_static(&self, def_id: DefId, object: Ty<'tcx>) {
+        let Some(ty) = scalar(object).filter(|_| !object.is_char()) else {
+            return;
+        };
+        let value = FfiOperand {
+            ty,
+            ..Default::default()
+        };
+        if self.build(object, 2, Op::Nondet, value).is_some() {
+            self.temps.borrow_mut().last_mut().unwrap().name = self.tcx.def_path_str(def_id);
+            let mut types = self.types.borrow_mut();
+            types.statics.insert(def_id, object);
+            types.mutable_statics.insert(def_id);
         }
     }
     fn temp(&self, t: Ty<'tcx>, is_static: u64) -> Option<usize> {
@@ -5272,6 +5293,9 @@ fn lower<'tcx>(
                                     .fail(term.source_info.span, "generic or associated call")
                             }
                         };
+                        if tcx.is_foreign_item(callee.def_id()) {
+                            return ctx.fail(term.source_info.span, "call of an extern function");
+                        }
                         t.op = Op::Call;
                         t.dst = ctx.local(*destination)?;
                         t.target = target.map_or(NO_TARGET, |block| block.as_usize());
