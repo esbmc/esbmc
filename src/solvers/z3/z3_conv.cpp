@@ -1400,6 +1400,12 @@ tvt z3_convt::get_bool(smt_astt a)
   }
 }
 
+bool z3_convt::has_bv_value(smt_astt a)
+{
+  const z3_smt_ast *za = to_solver_smt_ast<z3_smt_ast>(a);
+  return solver.get_model().eval(za->a, true).is_numeral();
+}
+
 BigInt z3_convt::get_bv(smt_astt a, bool is_signed)
 {
   const z3_smt_ast *za = to_solver_smt_ast<z3_smt_ast>(a);

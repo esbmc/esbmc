@@ -568,6 +568,7 @@ private:
     size_t type);
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
+  void distinct_indices(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1711,6 +1712,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::valid_range:
     valid_range(object);
     return;
+  case rust_opt::distinct_indices:
+    distinct_indices(object);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -2419,14 +2423,51 @@ void convertert::unaligned_access(const rust_statementt &object)
 // the platform's libm. The result is any value libm may return for the
 // argument: NaN for a NaN or an infinity, the exact value at a zero (sin keeps
 // its sign, cos is 1), and otherwise any value in [-1, 1].
+// powi(x, n) is 1 for n = 0, NaN for a NaN x, and otherwise any non-NaN value
+// whose sign bit is x's for an odd n and clear for an even n.
 void convertert::float_enclosure(const rust_statementt &object)
 {
   const auto [dst, dst_type] = place(object.dst);
   const auto [x, kind] = operand(object.lhs);
   const auto loc = location(object.line);
-  if (!is_float(kind) || dst->type != x->type || object.variant > 1)
+  if (!is_float(kind) || dst->type != x->type || object.variant > 2)
     invalid("malformed float enclosure");
   const type2tc &t = x->type;
+  if (object.variant == 2)
+  {
+    const auto [n, n_kind] = operand(object.rhs);
+    if (!is_signedbv_type(n->type) || n->type->get_width() != 32)
+      invalid("malformed float enclosure");
+    const expr2tc is_zero = equality2tc(n, constant_int2tc(n->type, BigInt(0)));
+    const expr2tc odd = notequal2tc(
+      bitand2tc(n->type, n, constant_int2tc(n->type, BigInt(1))),
+      constant_int2tc(n->type, BigInt(0)));
+    const expr2tc x_negative = typecast2tc(get_bool_type(), signbit2tc(x));
+    const expr2tc dst_negative = typecast2tc(get_bool_type(), signbit2tc(dst));
+    body.push_back(code_assign2tc(
+      dst,
+      if2tc(
+        t,
+        is_zero,
+        float_constant(t, BigInt(1)),
+        if2tc(
+          t,
+          isnan2tc(x),
+          constant_floatbv2tc(
+            ieee_floatt::NaN(ieee_float_spect(to_floatbv_type(t)))),
+          gen_nondet(t))),
+      loc));
+    const expr2tc sign_ok = if2tc(
+      get_bool_type(),
+      odd,
+      equality2tc(dst_negative, x_negative),
+      not2tc(dst_negative));
+    body.push_back(code_assume2tc(
+      or2tc(
+        or2tc(is_zero, isnan2tc(x)), and2tc(not2tc(isnan2tc(dst)), sign_ok)),
+      loc));
+    return;
+  }
   const expr2tc one = float_constant(t, BigInt(1));
   const expr2tc zero = float_constant(t, BigInt(0));
   const expr2tc nan =
@@ -2817,6 +2858,28 @@ void convertert::valid_range(const rust_statementt &object)
   if (is_empty_type(element) || type_byte_size(element).is_zero())
     return;
   read_range_ends(data, len, location(object.line));
+}
+
+// `get_disjoint_unchecked_mut(indices)` in the crate's unsafe code: the
+// indices must be pairwise distinct, or two `&mut` alias one element.
+void convertert::distinct_indices(const rust_statementt &object)
+{
+  const expr2tc indices = operand(object.lhs).first;
+  if (!is_array_type(indices->type))
+    invalid("distinct_indices operand");
+  const array_type2t &array = to_array_type(indices->type);
+  if (!is_constant_int2t(array.array_size))
+    invalid("distinct_indices of an array of unknown length");
+  const uint64_t length = to_constant_int2t(array.array_size).as_ulong();
+  const auto element = [&](uint64_t i) {
+    return index2tc(
+      array.subtype, indices, constant_int2tc(size_type2(), BigInt(i)));
+  };
+  auto loc = location(object.line);
+  loc.comment("get_disjoint_unchecked_mut: indices overlap");
+  for (uint64_t i = 0; i < length; ++i)
+    for (uint64_t j = i + 1; j < length; ++j)
+      body.push_back(code_assert2tc(notequal2tc(element(i), element(j)), loc));
 }
 
 // `__ESBMC_memset` sets the range in one assignment when symex can; otherwise

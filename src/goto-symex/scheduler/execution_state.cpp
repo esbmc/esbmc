@@ -60,6 +60,7 @@ execution_statet::execution_statet(
   if (partial_order)
   {
     shared_locals = partial_order_shared_locals(goto_functions, ns);
+    constant_globals = partial_order_constant_globals(goto_functions, ns);
     cancels = partial_order_cancels(goto_functions);
   }
 
@@ -190,6 +191,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   no_propagation = ex.no_propagation;
   partial_order = ex.partial_order;
   shared_locals = ex.shared_locals;
+  constant_globals = ex.constant_globals;
   lock_waits = ex.lock_waits;
   try_locks = ex.try_locks;
   named_values = ex.named_values;
@@ -1264,6 +1266,9 @@ void execution_statet::record_shared_reads(
   std::map<expr2tc, std::set<expr2tc>> reads;
   std::vector<std::pair<expr2tc, expr2tc>> dereferences;
   partial_order_reads(instruction, ns, shared_locals, reads, dereferences);
+  std::erase_if(reads, [this](const auto &read) {
+    return constant_globals.count(to_symbol2t(read.first).thename);
+  });
   // Per object, the pointers a read may reach it through, nil for one that
   // always does.
   std::map<expr2tc, std::vector<expr2tc>> through;
@@ -1451,9 +1456,6 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
       cur_state->rename(index);
       e = &to_index2t(*e).source_value;
     }
-    // A union's members overlap, so one names the whole union.
-    else if (is_union_type(to_member2t(*e).source_value->type))
-      return expr2tc();
     else
       e = &to_member2t(*e).source_value;
   if (through_pointee)
@@ -1725,6 +1727,8 @@ void execution_statet::share_thread_arg_targets(
 
 bool execution_statet::is_event_object(const expr2tc &e) const
 {
+  if (is_symbol2t(e) && constant_globals.count(to_symbol2t(e).thename))
+    return false;
   return is_partial_order_event_symbol(e, ns, shared_locals) ||
          (is_symbol2t(e) &&
           art1->partial_order_pointers.heap.count(to_symbol2t(e).thename));
