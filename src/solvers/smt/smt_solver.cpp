@@ -4334,8 +4334,28 @@ expr2tc smt_solver_baset::value_of(const expr2tc &expr)
   if (has_term(expr))
     return is_index2t(expr) ? get(expr) : get_by_type(expr);
 
+  const auto value_of_operands = [this](expr2tc res) {
+    res->Foreach_operand([this](expr2tc &e) {
+      if (is_nil_expr(e))
+        return;
+      expr2tc v = value_of(e);
+      if (!is_nil_expr(v))
+        e = v;
+    });
+    return res;
+  };
+
   switch (expr->expr_id)
   {
+  case expr2t::overflow_id:
+  {
+    // The operand is the operation that may overflow: evaluate its sides, as a
+    // value in its place is no overflow check the simplifier can fold.
+    expr2tc res = overflow2tc(value_of_operands(to_overflow2t(expr).operand));
+    simplify(res);
+    return res;
+  }
+
   case expr2t::index_id:
     if (has_term(to_index2t(expr).source_value))
       return get(expr);
@@ -4408,14 +4428,7 @@ expr2tc smt_solver_baset::value_of(const expr2tc &expr)
   default:;
   }
 
-  expr2tc res = expr;
-  res->Foreach_operand([this](expr2tc &e) {
-    if (is_nil_expr(e))
-      return;
-    expr2tc v = value_of(e);
-    if (!is_nil_expr(v))
-      e = v;
-  });
+  expr2tc res = value_of_operands(expr);
   simplify(res);
   return res;
 }
