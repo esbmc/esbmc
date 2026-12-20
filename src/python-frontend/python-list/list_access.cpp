@@ -290,11 +290,13 @@ exprt python_list::build_list_at_call(
 
 // The mixed-numeric read dereferences the element three times (type_id,
 // float_idx, value), so bind the __ESBMC_list_at result to a temp first and
-// evaluate the access once instead of three times on the hot path. A contract
-// clause cannot hold the temp, so it reads the element three times instead.
+// evaluate the access once instead of three times on the hot path. Where no
+// statement may be emitted (a contract clause, or the discarded type probe of
+// an assignment, whose index is not yet bounds-checked) it reads the element
+// three times instead.
 exprt python_list::bind_list_element(const exprt &list_at_call)
 {
-  if (converter_.in_contract_clause())
+  if (!converter_.safe_to_emit_side_effecting_statement())
     return list_at_call;
 
   const locationt loc = converter_.get_location_from_decl(list_value_);
