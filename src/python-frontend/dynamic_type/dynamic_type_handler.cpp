@@ -1317,7 +1317,7 @@ exprt dynamic_type_handler::build_literal_compare_call(
       "comparing a dynamically-typed variable against this literal type is "
       "not yet supported");
 
-  const bool float_literal = literal.type().is_floatbv();
+  const bool float_literal = is_floatbv_type(scalar_probe_type(literal.type()));
   exprt lit_value = build_typecast(
     literal,
     float_literal ? double_type()
@@ -2072,7 +2072,7 @@ exprt dynamic_type_handler::build_numeric_conversion(
   const typet &result_type,
   const locationt &location)
 {
-  const bool to_float = result_type.is_floatbv();
+  const bool to_float = is_floatbv_type(scalar_probe_type(result_type));
   const typet int_t = signedbv_typet(config.ansi_c.long_long_int_width);
 
   // Built as a statement expression, so the operand, the ValueError and the
@@ -2206,8 +2206,8 @@ void dynamic_type_handler::refuse_float_tag_operation(
   const bool rhs_tagged = type_handler_.is_tagged_scalar_type(rhs.type());
   if (
     !converter_.can_emit_runtime_guard() ||
-    (!lhs_tagged && lhs.type().is_floatbv()) ||
-    (!rhs_tagged && rhs.type().is_floatbv()))
+    (!lhs_tagged && is_floatbv_type(scalar_probe_type(lhs.type()))) ||
+    (!rhs_tagged && is_floatbv_type(scalar_probe_type(rhs.type()))))
     throw std::runtime_error(
       "arithmetic or comparison on a dynamically-typed variable that may "
       "hold a float is not yet supported");

@@ -7146,3 +7146,24 @@ Making the `is_cell_type` scalar tests never match fails `github_12207`, `github
 in this container with and without the change. Only part of the 367 tests ran against the unmutated binary inside the time cap,
 and none failed apart from that one. Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate,
 clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 227. The dynamic-type float tests read the IREP2 type (2026-12-20)
+
+`dynamic_type_handler.cpp` tested the legacy type with `is_floatbv` at four sites: the literal in a tagged-versus-literal
+comparison (`float_literal`), the target of `build_numeric_conversion` (`to_float`), and the two operands of the guard that
+refuses tagged arithmetic when a tag may hold a float. Each now tests `is_floatbv_type(scalar_probe_type(...))`, as entries 193
+to 226 do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The guard
+keeps its `!lhs_tagged` and `!rhs_tagged` short circuit, so the probe never sees a tagged struct. The unsupported-construct
+refusal is unchanged.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 391 `regression/python` directories named `*dynamic_type*`, `*tagged*` or
+`*optional*` is identical to master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary paths. Seven tests
+were added (`dynamic_type_tag_eq_float_literal_fail`, `dynamic_type_tag_ne_float_literal`, `dynamic_type_tag_float_parse`,
+`dynamic_type_tag_float_parse_fail`, `dynamic_type_float_tag_lhs_arith_unsupported`,
+`dynamic_type_float_tag_rhs_arith_unsupported`, `dynamic_type_float_tag_int_arith`). Replacing the four tests with
+`is_empty_type` (never matches) fails five of them: the two comparison tests flip verdict (`z == 1.5` on a tagged int is
+wrongly reported successful), `dynamic_type_tag_float_parse` flips to failed, and the two refusal tests get a different
+message. The `_fail` parse test and the int-arithmetic test are controls and pass either way. Of the 153 `dynamic_type_(scalar_tag|eq|branch|func|is)*` regression tests 137 pass; the 16
+that do not were killed after more than 70 s, and `dynamic_type_branch_join_add` and `dynamic_type_eq_tagged_bound_fail` also
+time out on master. Unit tests 1071/1071. Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate,
+clang-format 23 (local is 18; the changed lines are clean under it).
