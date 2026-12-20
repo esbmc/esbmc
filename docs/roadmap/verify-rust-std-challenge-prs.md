@@ -2089,3 +2089,10 @@ not run. `rustfmt` clean; `clang-format` clean; coverage unmeasured.
 `get_disjoint_unchecked_mut` (needs core's overlap rule asserted), `rotate_*`
 (`ptr_rotate` under a symbolic length) and the other unsupported core calls of
 the Ch17 table, then another challenge by shape.
+
+### Challenge 17: `get_disjoint_unchecked_mut` with range indices
+
+Status: in progress (this PR, `vrs/get-disjoint-range-indices`). Next increment
+named by the previous section: `Range<usize>` and `RangeInclusive<usize>`
+indices, whose overlap rule (`GetDisjointMutIndex::is_overlapping` in
+`library/core/src/slice/mod.rs`) core's unchecked body does not assert.
