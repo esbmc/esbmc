@@ -204,7 +204,10 @@ enum class rust_opt : uint32_t
   // lhs, an array of usize (variant 0), Range<usize> (1) or
   // RangeInclusive<usize> (2): no two elements are equal or overlap, by the
   // rule of core's GetDisjointMutIndex::is_overlapping. Asserted.
-  distinct_indices = 99
+  distinct_indices = 99,
+  // lhs, an array of T (variant 0) or of MaybeUninit<T> (1), as the array of
+  // the other: each element is wrapped in, or read out of, its `value`.
+  maybe_uninit_array = 100
 };
 
 template <typename T>

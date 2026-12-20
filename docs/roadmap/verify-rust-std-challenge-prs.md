@@ -2212,3 +2212,31 @@ goto-binaries, so these are evidence on copies, not a submission.
 `[T; N]` to `[MaybeUninit<T>; N]` transmute, then `assume_init_read` and the
 iterator's `Drop`), which blocks 12 of the 28 crates; then a strategy for the
 symbolic-length insertion loop that is not plain BMC.
+
+### Native frontend: `[T; N]` to `[MaybeUninit<T>; N]` transmute (esbmc#12589)
+
+Status: partly done (esbmc#12597). Chosen as the "next increment" of the
+Challenge 8 section above: it was the first stopping construct of 12 of the 28
+crates of that run (`small_sort_general_with_scratch`,
+`for offset in [0, len_div_2]`).
+
+Measured 2026-12-20 on ESBMC master `8622c0b7f` plus this PR (Linux x86_64,
+LLVM 18), Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Bitwuzla
+0.9.0 and Z3 4.13.3 (the build's own), no flag but `--z3`.
+
+| Item | Result |
+|---|---|
+| `for o in [0, n]` reproducer of esbmc#12589 | still rejected: after the transmute, `unsupported Rust unsize coercion` at `core/src/array/iter.rs:31:9` (esbmc#12599) |
+| Ch8 `small_sort_general_short_scratch_fail_*` (4 of the 12 scratch crates run; same generator) | the same rejection; none has a verdict |
+| fixtures `array_maybe_uninit_pass`, `_fail`, `_wrong_fail`, `unsupported_array_maybe_uninit_unwrap` | expected verdict under Bitwuzla and Z3; native oracle agrees on the three verdict fixtures (pass: 10121 runs) |
+| `regression/rust-frontend/` | all fixtures pass under Bitwuzla; under Z3 all but `string_from_pass`, which takes 103 s here against the runner's 45 s (it never reaches the new op: no `MaybeUninitArray` in its GOTO) |
+
+Ch8 coverage is unchanged by this PR: 7 of 28 crates (25%) with the expected
+verdict under Bitwuzla; the 12 `small_sort_general_with_scratch` crates move
+from one rejection to the next. **Obstacle (esbmc#12599).** This core's
+`array::IntoIter` wraps `PolymorphicIter<[MaybeUninit<T>; N]>` and `next`
+unsizes it to `PolymorphicIter<[MaybeUninit<T>]>` (fields `alive: IndexRange`
+and a slice tail), which the slice-newtype representation (one field) does not
+cover. Next increment by the ranking: that struct-tail unsizing, then `next`'s
+`get_unchecked(..).assume_init_read()` and the iterator's `Drop`.
+Kani not run. Not a solution to any challenge: these are copies, bounded.

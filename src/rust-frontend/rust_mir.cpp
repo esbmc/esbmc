@@ -495,6 +495,7 @@ private:
     const std::vector<expr2tc> &bytes,
     size_t &next) const;
   expr2tc transmute(const rust_statementt &value, size_t type) const;
+  expr2tc maybe_uninit_array(const rust_statementt &value, size_t type) const;
   expr2tc enum_bits(const rust_statementt &value) const;
   expr2tc compare(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
@@ -1063,6 +1064,49 @@ expr2tc convertert::transmute(const rust_statementt &value, size_t type) const
   return result;
 }
 
+// `[T; N]` as `[MaybeUninit<T>; N]` (variant 0) or back (variant 1). A
+// `MaybeUninit<T>` is a chain of one-member structs (`MaybeUninit`,
+// `ManuallyDrop`, `MaybeDangling`) around its `value`, so each element is
+// wrapped in the chain or read out of it, and an uninitialised element reads
+// as an arbitrary one.
+expr2tc
+convertert::maybe_uninit_array(const rust_statementt &value, size_t type) const
+{
+  const expr2tc source = operand(value.lhs).first;
+  if (!is_array_type(source->type) || !is_array_type(types[type]))
+    invalid("MaybeUninit array transmute of a non-array");
+  const array_type2t &from = to_array_type(source->type);
+  const array_type2t &to = to_array_type(types[type]);
+  if (!is_constant_int2t(from.array_size))
+    invalid("MaybeUninit array transmute of an array of unknown length");
+  const bool unwrap = value.variant == 1;
+  const type2tc &plain = unwrap ? to.subtype : from.subtype;
+  std::vector<type2tc> chain;
+  for (type2tc t = unwrap ? from.subtype : to.subtype; t != plain;)
+  {
+    if (!is_struct_type(t) || to_struct_type(t).members.size() != 1)
+      invalid("MaybeUninit is not a chain of one-member structs");
+    chain.push_back(t);
+    t = to_struct_type(t).members[0];
+  }
+  std::vector<expr2tc> elements;
+  const uint64_t length = to_constant_int2t(from.array_size).as_ulong();
+  for (uint64_t i = 0; i < length; ++i)
+  {
+    expr2tc element =
+      index2tc(from.subtype, source, constant_int2tc(size_type2(), BigInt(i)));
+    for (size_t k = 0; k < chain.size(); ++k)
+    {
+      const struct_type2t &object = to_struct_type(chain[k]);
+      element =
+        unwrap ? member2tc(object.members[0], element, object.member_names[0])
+               : padded_value(chain[chain.size() - 1 - k], {element});
+    }
+    elements.push_back(element);
+  }
+  return constant_array2tc(types[type], elements);
+}
+
 // A niche-tagged enum read as its byte: the untagged variant's payload when it
 // is active, otherwise the base plus the active variant's index.
 expr2tc convertert::enum_bits(const rust_statementt &value) const
@@ -1477,6 +1521,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::transmute:
     return {transmute(value, destination), this->kind(destination)};
+  case rust_opt::maybe_uninit_array:
+    return {maybe_uninit_array(value, destination), this->kind(destination)};
   case rust_opt::enum_bits:
     return {enum_bits(value), rust_typet::u8};
   case rust_opt::unsize:
