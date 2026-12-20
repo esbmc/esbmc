@@ -1559,13 +1559,22 @@ bool __ESBMC_list_contains(
   size_t item_type_id,
   size_t item_size)
 {
-  if (!l || !item)
+  if (!l)
     return false;
 
   size_t i = 0;
   while (i < l->size)
   {
     const PyObject *elem = &l->items[i];
+
+    // A NULL item is None, which has one value: its type id is enough.
+    if (!item)
+    {
+      if (elem->type_id == item_type_id)
+        return true;
+      ++i;
+      continue;
+    }
 
     // Check if types and sizes match
     if (elem->type_id == item_type_id && elem->size == item_size)

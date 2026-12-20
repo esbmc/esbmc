@@ -2324,6 +2324,11 @@ private:
     const std::string &op,
     exprt &rhs,
     const nlohmann::json &element);
+  void guard_untyped_str_concat(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
   exprt handle_membership_operator(
     exprt &lhs,
     exprt &rhs,
