@@ -381,11 +381,12 @@ ir_ieee_convt::apply_nan_cmp(smt_astt cmp, smt_astt a, smt_astt b, bool is_neq)
   return ctx->mk_ite(either_nan, ctx->mk_smt_bool(is_neq), cmp);
 }
 
-std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rne_enclosure(
+std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_nearest_enclosure(
   smt_astt real_result,
   smt_astt lo_r,
   smt_astt hi_r,
-  const floatbv_type2t &fbv_type)
+  const floatbv_type2t &fbv_type,
+  const std::string &tag)
 {
   const auto double_spec = ieee_float_spect::double_precision();
   const auto single_spec = ieee_float_spect::single_precision();
@@ -403,7 +404,7 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rne_enclosure(
   }
   else
   {
-    assert(!"apply_ieee754_rne_enclosure: unsupported FP format");
+    assert(!"apply_ieee754_nearest_enclosure: unsupported FP format");
     abort();
   }
 
@@ -421,63 +422,8 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rne_enclosure(
   smt_astt ra_lo_expr = ctx->mk_sub(lo_r, bound_lo);
   smt_astt ra_hi_expr = ctx->mk_add(hi_r, bound_hi);
 
-  smt_astt ra_lo = ctx->mk_fresh(rs, "ra_lo::", nullptr);
-  smt_astt ra_hi = ctx->mk_fresh(rs, "ra_hi::", nullptr);
-
-  ctx->assert_ast(ctx->mk_le(ra_lo, ra_lo_expr));
-  ctx->assert_ast(ctx->mk_le(ra_lo_expr, ra_lo));
-  ctx->assert_ast(ctx->mk_le(ra_hi, ra_hi_expr));
-  ctx->assert_ast(ctx->mk_le(ra_hi_expr, ra_hi));
-
-  ctx->assert_ast(ctx->mk_le(ra_lo, real_result));
-  ctx->assert_ast(ctx->mk_le(real_result, ra_hi));
-  ctx->assert_ast(ctx->mk_le(ra_lo, ra_hi));
-
-  return {ra_lo, ra_hi};
-}
-
-std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rna_enclosure(
-  smt_astt real_result,
-  smt_astt lo_r,
-  smt_astt hi_r,
-  const floatbv_type2t &fbv_type)
-{
-  const auto double_spec = ieee_float_spect::double_precision();
-  const auto single_spec = ieee_float_spect::single_precision();
-  smt_astt eps_rel = nullptr, eps_abs = nullptr;
-  if (fbv_type.exponent == double_spec.e && fbv_type.fraction == double_spec.f)
-  {
-    eps_rel = ctx->get_double_eps_rel();
-    eps_abs = ctx->get_double_min_subnormal();
-  }
-  else if (
-    fbv_type.exponent == single_spec.e && fbv_type.fraction == single_spec.f)
-  {
-    eps_rel = ctx->get_single_eps_rel();
-    eps_abs = ctx->get_single_min_subnormal();
-  }
-  else
-  {
-    assert(!"apply_ieee754_rna_enclosure: unsupported FP format");
-    abort();
-  }
-
-  smt_sortt rs = ctx->mk_real_sort();
-  smt_astt zero = ctx->mk_smt_real("0.0");
-
-  smt_astt abs_lo =
-    ctx->mk_ite(ctx->mk_lt(lo_r, zero), ctx->mk_sub(zero, lo_r), lo_r);
-  smt_astt bound_lo = ctx->mk_add(ctx->mk_mul(eps_rel, abs_lo), eps_abs);
-
-  smt_astt abs_hi =
-    ctx->mk_ite(ctx->mk_lt(hi_r, zero), ctx->mk_sub(zero, hi_r), hi_r);
-  smt_astt bound_hi = ctx->mk_add(ctx->mk_mul(eps_rel, abs_hi), eps_abs);
-
-  smt_astt ra_lo_expr = ctx->mk_sub(lo_r, bound_lo);
-  smt_astt ra_hi_expr = ctx->mk_add(hi_r, bound_hi);
-
-  smt_astt ra_lo = ctx->mk_fresh(rs, "ra_lo_aw::", nullptr);
-  smt_astt ra_hi = ctx->mk_fresh(rs, "ra_hi_aw::", nullptr);
+  smt_astt ra_lo = ctx->mk_fresh(rs, "ra_lo" + tag + "::", nullptr);
+  smt_astt ra_hi = ctx->mk_fresh(rs, "ra_hi" + tag + "::", nullptr);
 
   ctx->assert_ast(ctx->mk_le(ra_lo, ra_lo_expr));
   ctx->assert_ast(ctx->mk_le(ra_lo_expr, ra_lo));
@@ -681,9 +627,11 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_enclosure(
   const expr2tc &rounding_mode)
 {
   if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
-    return apply_ieee754_rne_enclosure(real_result, lo_r, hi_r, fbv_type);
+    return apply_ieee754_nearest_enclosure(
+      real_result, lo_r, hi_r, fbv_type, "");
   if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
-    return apply_ieee754_rna_enclosure(real_result, lo_r, hi_r, fbv_type);
+    return apply_ieee754_nearest_enclosure(
+      real_result, lo_r, hi_r, fbv_type, "_aw");
   if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
     return apply_ieee754_rup_enclosure(real_result, lo_r, hi_r, fbv_type);
   if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))

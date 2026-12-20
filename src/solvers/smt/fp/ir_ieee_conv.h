@@ -267,21 +267,17 @@ public:
   std::pair<smt_astt, smt_astt>
   widen_to_result(smt_astt lo, smt_astt hi, smt_astt result);
 
-  /** Interval-lifted RNE enclosure helper.
+  /** Interval-lifted enclosure helper for the nearest modes (RNE, and RNA,
+   *  which has the same bound).
    *  Input: exact real result and pre-computed interval endpoints [lo_r, hi_r].
+   *  `tag` is inserted into the names of the fresh endpoint variables.
    *  Returns {ra_lo, ra_hi} for storage in the interval map. */
-  std::pair<smt_astt, smt_astt> apply_ieee754_rne_enclosure(
+  std::pair<smt_astt, smt_astt> apply_ieee754_nearest_enclosure(
     smt_astt real_result,
     smt_astt lo_r,
     smt_astt hi_r,
-    const floatbv_type2t &fbv_type);
-
-  /** Interval-lifted RNA enclosure helper (round-to-nearest-away). */
-  std::pair<smt_astt, smt_astt> apply_ieee754_rna_enclosure(
-    smt_astt real_result,
-    smt_astt lo_r,
-    smt_astt hi_r,
-    const floatbv_type2t &fbv_type);
+    const floatbv_type2t &fbv_type,
+    const std::string &tag);
 
   /** Interval-lifted RUP enclosure helper (round-to-plus-infinity). */
   std::pair<smt_astt, smt_astt> apply_ieee754_rup_enclosure(
