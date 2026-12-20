@@ -3612,8 +3612,8 @@ static path already existed). A call of an `extern` function made rustc abort
   `unsupported_extern_static_struct`, `unsupported_extern_fn_call`.
 - Z3 (Bitwuzla could not be built: its CaDiCaL download is refused, so the
   default solver of this build is Z3 and `--z3` is the same run): 910/910
-  Rust fixtures pass through ctest (`-R rust-frontend`, 903 before the
-  `unsupported_extern_fn_call` fixture).
+  Rust fixtures pass through ctest (`-R rust-frontend`).
+- `ctest -LE regression`: 971/971 pass. No file outside `src/rust-frontend` changed, so no other regression label was run.
 - GOTO (`extern_static_float_fail`, `--goto-functions-only`):
   `ASSIGN SCALE=NONDET(double);` in the entry block, `ASSIGN const#21=&SCALE;`,
   the null and alignment checks, `ASSIGN s=*_2;` and `ASSERT 0 // assertion
