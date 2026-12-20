@@ -14036,6 +14036,26 @@ cost from the solver's, the later labels (`floats`, `floats-regression`),
 Bitwuzla, SV-COMP, the `slice` and `interval-guard` parity jobs. Next run: time
 one of the 14 (`gcse`) with the third step's per-`check()` timing, else WI-4.
 
+### M9 (WI-6, twelfth step) — 2026-12-20, the `slice` and `interval-guard` parity jobs over tests 1,201 to 1,800: no divergence
+
+Linux x86-64, Release, Z3 only (no Bitwuzla), Ubuntu 24.04, LLVM 18, 4 cores,
+master `2aa499d40`. `--offset` was recorded in the ninth step but is not in
+`oracle_flag_parity.py` on master (the script rejected it), so this step adds
+it. Both legs ran `--offset 1200 --limit 600 --timeout 30 --jobs 2` at once.
+
+| Leg | Flags | Agreed | Diverged | No verdict | Timed out | Skipped | Abstract |
+|---|---|---|---|---|---|---|---|
+| slice | `--b=--no-slice` | 580 | 0 | 20 | 0 | 120 | 108 |
+| interval-guard | `--b=--no-interval-symex-guard` | 582 | 0 | 18 | 0 | 0 | 110 |
+
+The no-verdict tests reach none on either leg (for example
+`github_4715_irep2_native_body_*`, `github_5189_bad_option_value`,
+`github_576_binary`), so they are not divergences. Skipped and abstract counts
+are over the whole suite, as the script prints them.
+
+Not done: tests 1,801 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: the
+same legs with `--offset 1800`, or WI-4.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
