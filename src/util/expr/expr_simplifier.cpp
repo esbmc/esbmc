@@ -4103,12 +4103,26 @@ static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi)
   return true;
 }
 
+/// non_negative_bound of `x << k` for a constant k, as x * 2^k.
+static bool
+shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
+{
+  if (!is_constant_int2t(shl.side_2) || !non_negative_bound(shl.side_1, lo, hi))
+    return false;
+  const BigInt &k = to_constant_int2t(shl.side_2).value;
+  if (k < 0 || k >= shl.type->get_width())
+    return false;
+  const BigInt scale = power(2, k.to_uint64());
+  lo *= scale;
+  hi *= scale;
+  return hi <= max;
+}
+
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
 /// in them without wrapping: built from non-negative constants, symbols the
-/// simplify_assumptions bound, `%` and `&`
-/// by a constant, `?:` of two so bounded values (the true one under its
-/// condition), and `+`, `*` and casts of operands so bounded. False when no
-/// such bounds are known.
+/// simplify_assumptions bound, `%` and `&` by a constant, `<<` by a constant,
+/// `?:` of two so bounded values (the true one under its condition), and `+`,
+/// `*` and casts of operands so bounded. False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
@@ -4146,6 +4160,8 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
   }
   case expr2t::if_id:
     return selected_bound(to_if2t(e), lo, hi);
+  case expr2t::shl_id:
+    return shl_bound(to_shl2t(e), max, lo, hi);
   case expr2t::add_id:
     if (
       !non_negative_bound(to_add2t(e).side_1, alo, ahi) ||
