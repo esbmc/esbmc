@@ -1812,6 +1812,7 @@ from the Ch17 table, and a bound for the `Split` drain loops.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12572 | `vrs/unsafe-get-disjoint-unchecked-mut` | this PR (draft until Bitwuzla is run): `<[T]>::get_disjoint_unchecked_mut` of `usize` indices in the crate's unsafe code, with an assertion that the indices are pairwise distinct (Ch17); 6 fixtures, 885 of 885 `rust-frontend` fixtures under Z3 |
 | esbmc#12565 | `vrs/ch18-slice-iter-harnesses` | this PR: Ch18 (slice iterators) measured with the native frontend (176 crates; 158 with the expected verdict under Bitwuzla, 152 under Z3; none wrong; all bounded), `scripts/vrs/ch18_harnesses.py`. No frontend change, no fixture |
 | esbmc#12550 | `vrs/unsafe-align-to` | this PR (draft until Bitwuzla is run): `<[T]>::align_to` and `align_to_mut` between integer types in the crate's unsafe code (Ch17); 5 fixtures, 874 of 874 `rust-frontend` fixtures under Z3 |
 | esbmc#12521 | `vrs/fix-12521-core-integer-copy` | this PR (fixes esbmc#12521): core's own `ptr::copy` and `copy_nonoverlapping` of integer pointees lowered through `__ESBMC_memmove`/`__ESBMC_memcpy` (Ch17 `copy_from_slice`, `rotate_left`, `rotate_right`, `copy_within`) |
@@ -1931,3 +1932,55 @@ suite 874 of 874 under Z3 (Bitwuzla not built); unit tests 969 of 969;
 disjointness assertion, as core's body has none), `copy_from_slice` and the
 unsupported core calls of the Ch17 table (8 crates per size), then another
 challenge by shape.
+
+### Challenge 17: `get_disjoint_unchecked_mut`
+
+Measured 2026-12-20 on ESBMC master `7b4fa9868` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18,
+`esbmc --z3 main.rs`, 60 s per crate, crates from
+`scripts/vrs/ch17_harnesses.py` (N = 4 and 8). **Z3 only: Bitwuzla could not be
+built here (the CaDiCaL archive from `github.com` is not reachable), so the PR
+stays a draft.** CBMC was not run; "expected" is the challenge text's verdict.
+All results are bounded (slices of at most N bytes, `u8`) and none solves the
+challenge.
+
+| Crates | Before | After (Z3) |
+|---|---|---|
+| `get_disjoint_unchecked_mut_{4,8}` (expected SUCCESSFUL) | rejected: `unsupported Rust unsafe call` | 2 SUCCESSFUL, 0.1 s |
+| `get_disjoint_unchecked_mut_fail_{4,8}` (expected FAILED: duplicate index) | rejected | 2 FAILED at `indices overlap`, 0.1 s |
+
+4 of 4 crates have the expected verdict (before: 0 of 4), none the opposite one.
+Ch17 first-probe crates with the expected verdict per size: 46 of 61 before,
+47 of 61 after (arithmetic from the earlier table, not re-run in full).
+
+**What this PR changes in the frontend.** `<[T]>::get_disjoint_unchecked_mut`
+with `usize` indices is admitted in the crate's `unsafe` code. Core's body
+asserts every index is in bounds (`get_unchecked_mut`'s
+`assert_unsafe_precondition!`) but not that the indices differ, which is the
+documented safety condition: two `&mut` to one element are undefined behaviour.
+The driver emits a `distinct_indices` statement before the call and
+`rust_mir.cpp` lowers it to one assertion per pair, `indices[i] != indices[j]`.
+GOTO excerpt (`unsafe_get_disjoint_unchecked_mut_last_pair_fail`):
+`ASSERT _8[0] != _8[1]`, `ASSERT _8[0] != _8[2]`, `ASSERT _8[1] != _8[2]`, each
+commented `get_disjoint_unchecked_mut: indices overlap`. `Range` and
+`RangeInclusive` indices stay rejected (`unsupported_get_disjoint_unchecked_mut_range`):
+their overlap rule is not asserted. The frontend does not model Stacked Borrows,
+so without the assertion a duplicate index would read SUCCESSFUL.
+
+6 fixtures (2 pass, 3 `_fail`, 1 rejection); `rust-frontend` suite 885 of 885
+under `--z3` (the default solver resolves to Z3 here). Mutation: with the
+`distinct_indices` statement not emitted, `_dup_fail` and `_last_pair_fail` fail
+(they read SUCCESSFUL, a false proof); with `driver.rs` from master all five
+verdict fixtures are rejected. Native oracle: agrees on the 2 pass fixtures
+(10,169 runs and 1); a duplicate index does not panic natively, so it cannot
+replay the 2 overlap fixtures, and the `oob_fail` panic is at core's line
+(1918 of `mut_ptr.rs`) with ESBMC's message, as for the earlier core-precondition
+fixtures. Miri (`nightly-2026-05-01`) agrees on all five: clean on the pass
+program, `Undefined Behavior: trying to retag ... Unique permission` on a
+duplicate index, an aborting precondition check on an out-of-bounds one. Kani
+not run. `rustfmt` clean; `clang-format` clean; coverage unmeasured.
+
+**Next increment by the ranking.** `Range` indices for
+`get_disjoint_unchecked_mut` (needs core's overlap rule asserted), `rotate_*`
+(`ptr_rotate` under a symbolic length) and the other unsupported core calls of
+the Ch17 table, then another challenge by shape.
