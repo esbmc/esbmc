@@ -1703,6 +1703,7 @@ void python_converter::handle_assignment_type_adjustments(
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
+            reject_number_to_list_retype(*lhs_symbol, rhs.type());
             adopt_array_type(*lhs_symbol, lhs, rhs);
           }
         }
@@ -7423,6 +7424,22 @@ void python_converter::reject_numpy_array_retype(
     throw std::runtime_error(
       "TypeError: rebinding a numpy array to another shape or dtype inside a "
       "branch or loop, or while a function reads it, is not supported");
+}
+
+// A number parameter rebound to a list where it cannot get its own symbol
+// (see is_local_number_to_list_rebind): retyping it in place makes every call
+// that skips the rebind pass the number as a list.
+void python_converter::reject_number_to_list_retype(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (
+    symbol.is_parameter &&
+    type_handler_.is_numeric_scalar_type(symbol.get_type()) &&
+    type == type_handler_.get_list_type())
+    throw std::runtime_error(
+      "TypeError: rebinding a number parameter to a list inside a branch or "
+      "loop, or while another scope reads it, is not supported");
 }
 
 // A NumPy array rebound to an array of another shape or dtype: the symbol
