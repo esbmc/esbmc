@@ -663,8 +663,9 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
+  const type2tc probe = python_expr::scalar_probe_type(type);
   if (
-    type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv() ||
+    is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
     type == type_handler_.get_list_type())
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
@@ -1032,7 +1033,9 @@ BigInt string_handler::get_string_size(const exprt &expr)
   if (!expr.type().is_array())
   {
     // For non-array types in f-strings, convert them first to get actual size
-    if (expr.is_constant() && type_utils::is_integer_type(expr.type()))
+    if (
+      expr.is_constant() &&
+      is_bv_type(python_expr::scalar_probe_type(expr.type())))
     {
       // Convert the actual integer to string to get real size
       BigInt value = constant_int_value(expr);

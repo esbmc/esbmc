@@ -7077,6 +7077,24 @@ test was added. Unit tests 1069/1069; 62 of the 159 `regression/python` tests ma
 `github_10700` and `dynamic_type_scalar` passed before the time cap, none failed. Not run: Bitwuzla (not built here), the full
 python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).
 
+## 222. `build_repr` and `get_string_size` read the IREP2 type (2026-12-19)
+
+`string_handler::build_repr` chose `convert_to_string` for a bool, an int, a float or a list by testing the legacy type, and
+`string_handler::get_string_size` sized an integer constant the same way. Both now probe `python_expr::scalar_probe_type` and
+test `is_bool_type`, `is_bv_type` and `is_floatbv_type`, as entries 193 to 221 do. Same type ids, except that `migrate_type`
+maps a `c_enum` to `signedbv`; the Python frontend builds none. The char check that precedes the `build_repr` test and the list
+comparison stay on the legacy type: `is_char_type` reads the `#cpp_type` annotation, which `migrate_type` drops, and the list
+type is compared as a whole.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 490 `regression/python` directories whose `main.py` contains `repr(`,
+`f"`, `f'`, `!r`, `format(`, `str(` or `%r` is identical before and after, apart from timings, the temporary path in `__file__`
+and address-derived `ESBMC_unpack_temp_*` names. Making the `build_repr` test never match fails `builtin_repr_int_float`,
+`github_7559_float`, `github_7559_nonfinite`, `github_7559_runtime` and `str_repr_shortest_repr`. Making the `get_string_size`
+test never match changes no verdict in that set, so that site is pinned by the GOTO diff only and no test was added. Of those 490
+tests, 485 pass with the change, 2 are skipped (cvc5) and 2 did not finish inside the time cap; `esbmc-module-nondet5` needs
+Bitwuzla (not built here) and fails identically on master. Unit tests 1069/1069. Not run: Bitwuzla, SV-COMP, coverage gate,
+clang-format 23 (local is 18; the changed lines are clean under it).
+
 ## 223. The str.join item test reads the IREP2 type (2026-12-20)
 
 `is_non_str_join_item` in `string/string_handler.cpp` decides whether a `str.join` element is known to make `join()` raise.
