@@ -1971,6 +1971,9 @@ expr2tc execution_statet::fresh_shared_value(expr2tc sym)
   cur_state->top().level1.rename(sym);
   cur_state->level2.retire(renaming::level2t::name_record(to_symbol2t(sym)));
   cur_state->level2.get_ident_name(sym);
+  // As an assignment names it: a solver that keys arrays by expression, not
+  // by name, would otherwise see two arrays for one VLA (#10990).
+  cur_state->rename_own_type(sym);
   return sym;
 }
 
@@ -2049,6 +2052,7 @@ bool execution_statet::partial_order_update(
     const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
     cur_state->level2.get_ident_name(sym);
+    cur_state->rename_own_type(sym);
     target->event(
       cur_state->guard.as_expr(),
       symex_targett::SHARED_WRITE,
@@ -2075,6 +2079,7 @@ void execution_statet::record_shared_write(const expr2tc &code)
 
   cur_state->top().level1.rename(sym);
   cur_state->level2.get_ident_name(sym);
+  cur_state->rename_own_type(sym);
   target->event(
     cur_state->guard.as_expr(),
     symex_targett::SHARED_WRITE,

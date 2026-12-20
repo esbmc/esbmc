@@ -4,3 +4,5 @@ regression/esbmc-unix/partial_order_thread_arg_vla
 regression/esbmc-unix/partial_order_thread_arg_vla_fail
 regression/esbmc-unix/partial_order_race_vla_pointer_element
 regression/esbmc-unix/partial_order_race_vla_pointer_element_fail
+regression/esbmc-unix/partial_order_vla_pointer_array
+regression/esbmc-unix/partial_order_vla_pointer_array_fail
