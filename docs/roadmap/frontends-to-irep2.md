@@ -7094,3 +7094,19 @@ test never match changes no verdict in that set, so that site is pinned by the G
 tests, 485 pass with the change, 2 are skipped (cvc5) and 2 did not finish inside the time cap; `esbmc-module-nondet5` needs
 Bitwuzla (not built here) and fails identically on master. Unit tests 1069/1069. Not run: Bitwuzla, SV-COMP, coverage gate,
 clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 223. The str.join item test reads the IREP2 type (2026-12-20)
+
+`is_non_str_join_item` in `string/string_handler.cpp` decides whether a `str.join` element is known to make `join()` raise.
+It tested the legacy type with `is_bool`, `is_floatbv` and `type_utils::is_integer_type`; it now probes
+`python_expr::scalar_probe_type` and tests `is_bool_type`, `is_floatbv_type` and `is_bv_type`, as entries 193 to 222 do. The
+char exclusion still reads the legacy type. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python
+frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 107 `regression/python` directories whose `main.py` calls `.join(` is
+identical to master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary paths. Making the three type tests
+never match changes no verdict, because the compile-time `TypeError` is also raised by the `__python_str_join` assertion at run
+time with the same message, so the site is pinned by the GOTO diff only and no test was added. Separately, `x = None; ",".join([x,
+"b"])` verifies successfully on master and here, since only a `None` literal is recognised; not touched. Those 107 tests pass;
+unit tests 1069/1069. Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate, clang-format 23 (local
+is 18; the changed lines are clean under it).
