@@ -2961,6 +2961,8 @@ private:
     codet &target_block);
   void
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
+  void
+  reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   bool needs_fresh_numpy_array_slot(
     const exprt &lhs,
     const exprt &rhs,
