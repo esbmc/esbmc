@@ -782,6 +782,39 @@ protected:
 
   /** Run the __ESBMC_havoc_* intrinsic @p name. */
   void intrinsic_havoc(const code_function_call2t &call, const irep_idt &name);
+
+  /** The abstract iteration of a loop whose invariant is checked, between the
+   *  loop head and its back edges. Under --loop-write-check a write through a
+   *  pointer in it must land in storage the loop-head havoc covered, or in a
+   *  local of a function the iteration called. */
+  struct loop_write_regiont
+  {
+    unsigned id;
+    /** Index of the loop's frame in the call stack. */
+    size_t depth;
+    irep_idt function;
+    /** The location numbers the loop spans in its function. */
+    unsigned begin, end;
+    /** The storage the loop-head havoc assigned, with the condition under
+     *  which each object was assigned. */
+    std::map<renaming::level2t::name_record, expr2tc> covered;
+  };
+  std::vector<loop_write_regiont> loop_write_regions;
+  /** Whether the assignment being made writes through a pointer. */
+  bool writing_through_pointer = false;
+  /** Whether the intrinsic being run is a loop-invariant havoc. */
+  bool in_loop_havoc_call = false;
+
+  /** Perform __ESBMC_loop_region_begin(id), opening the region that the
+   *  __ESBMC_loop_region_end(id) markers after it close. */
+  void intrinsic_loop_region_begin(const code_function_call2t &call);
+  /** The region the current instruction belongs to, if any. */
+  const loop_write_regiont *active_loop_write_region() const;
+  /** Records the storage a loop-invariant havoc just assigned. */
+  void note_loop_havoc(const expr2tc &l1_sym, const guard2tc &guard);
+  /** Claims that a write through a pointer to @p l1_sym stays in the storage
+   *  the loop-head havoc covered. */
+  void check_loop_write(const expr2tc &l1_sym, const guard2tc &guard);
   /** Perform init_thread_local; seeds each `__thread`-qualified global
    *  to its static initializer in the active thread's renaming scope. */
   void intrinsic_init_thread_local(reachability_treet &art);

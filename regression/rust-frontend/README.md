@@ -8,7 +8,7 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `powi` as a sign enclosure), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and

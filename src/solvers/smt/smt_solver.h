@@ -684,6 +684,13 @@ public:
    *  @return Expression representation of a's value */
   virtual BigInt get_bv(smt_astt a, bool is_signed) = 0;
 
+  /** Whether the model reduces a bitvector AST to a numeral. A term that still
+   *  contains a quantifier does not (see #12547). */
+  virtual bool has_bv_value(smt_astt)
+  {
+    return true;
+  }
+
   /** Reduction or: equals bit0 iff all bits are 0
    * @param op the expr to be reduced
    * @return reduced op

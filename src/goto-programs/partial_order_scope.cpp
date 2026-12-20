@@ -364,14 +364,16 @@ public:
         if (!is_nil_expr(value) && !is_code_function_call2t(value))
           reach(value);
       });
-    while (changed)
+    // A store through a pointer may land in a shared global, so a pass runs
+    // even when no thread argument or global pointer named a local.
+    do
     {
       changed = false;
       for (const auto &[name, fn] : goto_functions.function_map)
         if (is_partial_order_user_function(name, fn))
           for (const auto &instruction : fn.body.instructions)
             follow(instruction);
-    }
+    } while (changed);
     return shared;
   }
 
@@ -415,12 +417,15 @@ private:
     if (instruction.is_assign())
     {
       const code_assign2t &assign = to_code_assign2t(instruction.code);
-      const expr2tc root = root_of_part(assign.target);
+      const expr2tc target = strip_typecasts(assign.target);
+      const expr2tc root = root_of_part(target);
       // A pointer stored in a shared local is read by the threads it is
-      // shared with, so the address it holds is shared too.
+      // shared with, so the address it holds is shared too. So is one stored
+      // through a pointer, which may point into a shared global.
       if (
-        is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
-                              shared.count(to_symbol2t(root).thename)))
+        (is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
+                               shared.count(to_symbol2t(root).thename))) ||
+        (is_dereference2t(root) && is_pointer_type(target->type)))
         reach(assign.source);
       return;
     }

@@ -4836,6 +4836,9 @@ fn lower<'tcx>(
                             ("sinf32" | "sinf64" | "cosf32" | "cosf64", [x]) => {
                                 (Op::FloatEnclosure, ctx.operand(&x.node)?, unit)
                             }
+                            ("powif32" | "powif64", [x, n]) => {
+                                (Op::FloatEnclosure, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
+                            }
                             ("copysignf32" | "copysignf64", [x, y]) => {
                                 (Op::CopySign, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
@@ -4865,8 +4868,9 @@ fn lower<'tcx>(
                         let variant = match name.as_str() {
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
-                            // FloatEnclosure: 0 is sin, 1 is cos.
+                            // FloatEnclosure: 0 is sin, 1 is cos, 2 is powi.
                             "cosf32" | "cosf64" => 1,
+                            "powif32" | "powif64" => 2,
                             "floorf32" | "floorf64" => 3,
                             "truncf32" | "truncf64" => 4,
                             _ => 0,
