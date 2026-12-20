@@ -1812,6 +1812,7 @@ from the Ch17 table, and a bound for the `Split` drain loops.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12579 | `vrs/ch8-smallsort-harnesses` | this PR: Ch8 (SmallSort) measured with the native frontend (47 crates, bounded, `u8`/`u32`; 45 of 47 with the expected verdict under Bitwuzla, 42 of 47 under Z3, none wrong, none rejected), `scripts/vrs/ch8_harnesses.py`. No frontend change, no fixture |
 | esbmc#12572 | `vrs/unsafe-get-disjoint-unchecked-mut` | this PR (draft until Bitwuzla is run): `<[T]>::get_disjoint_unchecked_mut` of `usize` indices in the crate's unsafe code, with an assertion that the indices are pairwise distinct (Ch17); 6 fixtures, 885 of 885 `rust-frontend` fixtures under Z3 |
 | esbmc#12565 | `vrs/ch18-slice-iter-harnesses` | this PR: Ch18 (slice iterators) measured with the native frontend (176 crates; 158 with the expected verdict under Bitwuzla, 152 under Z3; none wrong; all bounded), `scripts/vrs/ch18_harnesses.py`. No frontend change, no fixture |
 | esbmc#12550 | `vrs/unsafe-align-to` | this PR (draft until Bitwuzla is run): `<[T]>::align_to` and `align_to_mut` between integer types in the crate's unsafe code (Ch17); 5 fixtures, 874 of 874 `rust-frontend` fixtures under Z3 |
@@ -1932,6 +1933,110 @@ suite 874 of 874 under Z3 (Bitwuzla not built); unit tests 969 of 969;
 disjointness assertion, as core's body has none), `copy_from_slice` and the
 unsupported core calls of the Ch17 table (8 crates per size), then another
 challenge by shape.
+
+### Challenge 8 (SmallSort): harnesses measured
+
+Measured 2026-12-20 on ESBMC master `7b4fa9868` (version 8.9.0), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18,
+Bitwuzla 0.9.0 (built here: CaDiCaL and symfpu cloned through git into the
+wrap) and Z3 4.8.12, `esbmc main.rs` and `esbmc --z3 main.rs`, one 6 GB
+address-space cap per crate, 60 to 280 s each (stated per row). Challenge 8
+(open, #56) asks for memory safety of `smallsort.rs` and sorting contracts for
+arbitrary `T` and length. Chosen by shape: the functions are integer-and-pointer
+code with no `Vec`, `String` or `alloc`, and every construct they use was
+already lowered. `scripts/vrs/ch8_harnesses.py <smallsort.rs> <dir>` writes 47
+crates. CBMC and Kani were not run: "expected" is the challenge text's verdict.
+**Every result is bounded (arrays of at most 9 elements, slice length 0..=N for
+N in 4 and 8) and monomorphic (`u8`, `u32`); none solves the challenge.**
+
+**Copies.** The functions are `pub(crate)` or private in core, so each crate
+carries verbatim copies cut from `library/core/src/slice/sort/shared/smallsort.rs`
+at the pinned commit: `CopyOnDrop`, `swap_if_less`, `insert_tail`,
+`insertion_sort_shift_left`, `sort4_stable`, `sort9_optimal`, `sort8_stable`,
+`merge_up`, `merge_down`, `bidirectional_merge`, `panic_on_ord_violation`,
+`has_efficient_in_place_swap`. Edits, all in the generator: `pub(crate)`/private
+becomes `pub`; `intrinsics::abort_immediate()` becomes `panic!("abort")`;
+`intrinsics::assume(c)` becomes `hint::assert_unchecked(c)` (stable, same
+safety condition, and checked); `size_of::<T>()` is `mem::size_of::<T>()`;
+`FreezeMarker` (core's private auto trait) is a local trait implemented for
+every type, which holds for the integers used here. A copy is not the standard
+library. Not copied: the three `small_sort` trait impls (they use
+`min_specialization` `default fn`), `small_sort_general(_with_scratch)`,
+`small_sort_network` and `sort13_optimal`.
+
+**Harnesses.** An array of nondeterministic elements whose low nibble tags the
+input position; `is_less` compares the high bits. The postcondition is ordered
+by key, stable where the function is stable (`insertion_sort_shift_left`,
+`sort4_stable`, `sort8_stable`; `sort9_optimal` is a network and is not), and a
+bit set proves every tag appears once (a permutation). A `_fail` crate violates
+a documented safety condition (offset 0 or above the length, `swap_if_less`
+index one past the array, a destination one element short) or asserts the
+reverse order. A first version of the permutation check (a quadratic count per
+element) made `sort8_stable` and `sort9_optimal` time out under both solvers at
+250 s; the sortedness-only crates of that version gave SUCCESSFUL in 2.2 s and
+4.0 s, so the cost was the specification, not the code.
+
+| Group (crates) | Expected | Bitwuzla | Z3 |
+|---|---|---|---|
+| `has_efficient_in_place_swap` (1) | SUCCESSFUL | 1, 0.1 s | 1, 0.1 s |
+| `swap_if_less` (4: `u8`/`u32`, N = 4, 8) and `_oob_fail` (4) | SUCCESSFUL / FAILED | 8 as expected, 0.1 to 0.2 s | 8 as expected, 0.1 to 0.2 s |
+| `sort4_stable`, `sort4_stable_keys` (8) | SUCCESSFUL | 8, 0.5 to 3.2 s | 8, 0.2 to 9.9 s |
+| `sort4_stable` `_short_dst_fail`, `_wrong_order_fail` (8) | FAILED | 8, 0.2 s | 8, 0.2 s |
+| `sort8_stable` (2) | SUCCESSFUL | 2: `u8` 1.4 s, `u32` 11.3 s | `u8` 140 s, `u32` no verdict at 280 s |
+| `sort9_optimal` (2) | SUCCESSFUL | 2: `u8` 1.3 s, `u32` 11.3 s | no verdict at 280 s, both |
+| `sort8_stable`, `sort9_optimal` `_short_dst_fail`, `_short_fail`, `_wrong_order_fail` (6) | FAILED | 6, 0.1 to 0.8 s | 6, 0.1 to 2.5 s |
+| `insertion_sort_shift_left`, N = 4 (2), `--incremental-bmc` | SUCCESSFUL | 2: 2.7 s, 4.2 s | 2: 6.7 s, 94 s |
+| `insertion_sort_shift_left`, N = 8 (2), `--incremental-bmc`, 150 s | SUCCESSFUL | no verdict | no verdict |
+| `insertion_sort_shift_left` `_offset0_fail`, `_offset_gt_len_fail` (8), `--incremental-bmc` | FAILED | 8, 0.1 to 0.2 s | 8, 0.1 to 0.3 s |
+
+Bitwuzla: 45 of 47 crates (95.7%) have the expected verdict; Z3: 42 of 47
+(89.4%). None has the opposite verdict, none is rejected by the frontend (this is
+the first challenge measured here with no rejection), and every `_fail` crate
+reads FAILED under both solvers (26 of 26). The crates without a
+verdict are solver cost: `sort9_optimal` is 25 `swap_if_less` calls on pointers
+chosen by `select_unpredictable`, which Bitwuzla solves in a second and Z3 does
+not in 280 s; `insertion_sort_shift_left` runs a loop whose bound is the
+symbolic slice length, so plain BMC does not terminate (the crates time out at
+60 s) and `--incremental-bmc` is needed, as for `reverse` in Ch17.
+
+Mutants fail (Bitwuzla, 0.1 to 0.6 s): the stability comparison reversed in
+`sort4_stable_keys`, the swap specification negated in `swap_if_less`, the
+permutation mask one bit short in `sort8_stable` and `sort9_optimal`, the tie
+comparison reversed in `insertion_sort_shift_left`, and removing the
+`sift == begin` exit from the copied `insert_tail` (an out-of-bounds read).
+Native `rustc` against `oracle/esbmc.rlib`: the 21 pass crates compile and no
+feasible run panics (300 seeded runs for the sorting networks; 1,500 runs of
+`insertion_sort_shift_left` with a random length and offset, 674 and 819 of
+them feasible for `u8`/N = 8 and `u32`/N = 4); `sort8_stable_wrong_order_fail`
+panics in 210 of 300 runs. The `_fail` crates that violate a safety condition
+(`swap_if_less_oob`, `*_short_dst`, `*_short_fail`) do not panic natively
+(undefined behaviour, silent in a release-like run); Miri and Kani were not
+run. `sort4_stable_u8_4` lowered: each pointer read and each
+`ptr::copy_nonoverlapping` element is a dereference with `ASSERT _161 // misaligned pointer
+dereference` and `ASSERT _166 // null pointer dereference occurred`, and the
+bounds of `dst` and `src` come from symex (the short-destination crate reads
+FAILED).
+
+**What this PR changes in the frontend.** Nothing: no fixture, no C++. It adds
+the generator and this measurement.
+
+**Not covered.** The seven functions' unbounded, generic-`T` proofs; non-`Copy`
+element types and a panicking `is_less` (the `CopyOnDrop` guard is exercised
+only on the normal path); `MaybeUninit` scratch slices; the `small_sort` trait
+impls (`default fn`, so `min_specialization` would have to be allowed);
+`small_sort_general_with_scratch`, `small_sort_network`, `sort13_optimal`;
+Kani's contracts as such.
+
+**What a submission would need.** Challenge 8 is open and asks for unbounded
+proofs for arbitrary `T`. Contracts would live in `core::slice::sort` and run
+through the ESBMC workflow on goto-binaries, not through the native frontend,
+so these crates are evidence on copies, not a submission.
+
+**Next increment by the ranking.** `small_sort_general_with_scratch` and
+`small_sort_network` (a `MaybeUninit` scratch slice and `copy_nonoverlapping`
+with a symbolic count, which lowers to `__ESBMC_memcpy` since esbmc#12486),
+then a strategy for the symbolic-length insertion loop (N = 8) that is not
+plain BMC.
 
 ### Challenge 17: `get_disjoint_unchecked_mut`
 
