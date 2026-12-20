@@ -2381,4 +2381,4 @@ and `unsupported_vec_into_iter_zst` fail. Native oracle agrees on
 `unit_field_ptr_same_type_pass` (and Kani 0.68.0 reports SUCCESSFUL); the `_fail`
 fixture is undefined behaviour that does not panic natively, and Kani reports
 SUCCESSFUL for it (it does not flag the read), so neither confirms it; Miri
-does. Unit tests were not built (no C++ changed); coverage unmeasured.
+does. Unit tests 979 of 979 (`ctest -LE regression`); no C++ changed, coverage unmeasured.
