@@ -2,17 +2,19 @@ import ast, argparse
 from .annotate_ast import annotate_ast
 from pathlib import Path
 
-def annotate_tree(tree: ast.Module,filename=None, module_name = None, defer_function_signatures=False) -> ast.Module:
+
+def annotate_tree(tree: ast.Module,
+                  filename=None,
+                  module_name=None,
+                  defer_function_signatures=False) -> ast.Module:
     """
     Runs the inference algorithm and injects AnnAssign / FunctionDef.arg.annotation / FunctionDef.returns nodes etc.
     Returns the AST Module.
     """
 
-    if (module_name is None
-        and filename is not None
-    ):
+    if (module_name is None and filename is not None):
         module_name = Path(filename).stem
-    
+
     return annotate_ast(
         tree,
         opts={
