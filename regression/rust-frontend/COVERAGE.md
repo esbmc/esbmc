@@ -79,7 +79,7 @@ limitations.
 | `dyn` of core/std traits other than `Fn`/`FnMut`/`FnOnce` (`&dyn Debug`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | `fn` pointer comparisons (`==`, `<`), tuple-struct constructors coerced to `fn` | none | rejected | `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare` | `unsupported Rust fn pointer comparison`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
-| non-capturing closures coerced to `fn` pointers (`let f: fn(u8) -> u8 = |x| x + 1;`) and called through them | a wrapper function with the pointer's signature that takes a reference to a zero-sized local of the closure type and calls the closure body; `FunctionAddress` of the wrapper | in progress (this PR) | `closure_fn_pointer_*` | rustc only permits the coercion without captures, so the environment carries no state |
+| non-capturing closures coerced to `fn` pointers (`let f: fn(u8) -> u8 = |x| x + 1;`) and called through them | a wrapper function with the pointer's signature that takes a reference to a zero-sized local of the closure type and calls the closure body; `FunctionAddress` of the wrapper | supported (this PR) | `closure_fn_pointer_basic_pass`, `closure_fn_pointer_pass`, `closure_fn_pointer_{arg_order,overflow,select}_fail`, `unsupported_closure_fn_pointer_body` | rustc only permits the coercion without captures, so the environment carries no state |
 | `fn` pointer constants (`const F: fn(u8) -> u8 = inc;`, an inline `const { .. }` block that selects a fn, fn pointers in constant arrays and structs): a fn item or core fn with exported MIR | `GlobalAlloc::Function` pointer constants lower as `FunctionAddress` of the instance, as a fn item coerced to a `fn` pointer does | supported (this PR) | `fn_pointer_const_*` | the address is the function's own; comparing two fn pointers stays rejected |
 | tuple-struct and enum-variant constructors used as `Fn`/`FnMut`/`FnOnce` values (`opt.map(Some)`, `.map(Wrapper)`, `apply(E::B, x)`), local or from core | a Fn-trait call on the constructor's fn item (rustc's `FnPtrShim`) is an `Aggregate` statement into the destination: the variant index of the constructor (`variant_index_with_ctor_id`) and the untupled arguments, as for a direct `Some(x)`; core exports no MIR for a constructor | supported (#12215) | `ctor_fn_value_*` | the variant index is what `ctor_fn_value_variant_fail` pins (variant 0 for every constructor reads SUCCESSFUL); a constructor coerced to a `fn` pointer stays rejected (`unsupported_ctor_fn_pointer`) |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
@@ -3546,3 +3546,49 @@ rejected.
   coercions 5, transmutes in the crate 4, `fn` pointer comparison 2, expressions
   5, unsafe calls 1 (`mem::uninitialized`), `Box<dyn>` with drop glue 1.
 - Limitation: coverage of the added C++ lines unmeasured.
+
+## Closure to `fn` pointer increment
+
+`let f: fn(u8) -> u8 = |x| x + 1;` was rejected (`closure coerced to a fn
+pointer`). rustc only admits the coercion for a closure without captures, and
+its codegen takes the address of `Instance::resolve_closure(.., FnOnce)`, a
+`ClosureOnceShim`. The driver records that instance as the target of
+`Op::FunctionAddress` and lowers it with `closure_pointer_shim`: a function
+with the pointer's parameters that declares a local of the closure type
+(zero-sized), takes `&` of it (`Op::Ref`) and calls the closure body with that
+reference and its own parameters. No irep2 extension and no C++ change: the
+existing `FunctionAddress`, `Ref` and `Call` statements carry it. A closure
+whose body or types are not lowered is rejected by the normal diagnostics
+(`unsupported_closure_fn_pointer_body`). The old fixture
+`unsupported_closure_fn_pointer` became `closure_fn_pointer_basic_pass`.
+
+- Z3 (Bitwuzla could not be built: the CaDiCaL archive download is refused
+  with 403, so Bitwuzla was not run): 896/896 Rust fixtures pass through the
+  README loop's `testing_tool.py`, including the 6 added or changed here.
+- `ctest -LE regression`: 971/971 pass. No file outside `src/rust-frontend` changed, so no other regression label was run.
+- GOTO (`closure_fn_pointer_arg_order_fail`, `--goto-functions-only`):
+  `ASSIGN sub=(unsigned char (*)(unsigned char, unsigned char))(&rust::main::{closure#0}::{fn pointer shim});`,
+  then in the shim `ASSIGN _4=&_3; FUNCTION_CALL: _0=rust::main::{closure#0}(_4, _1, _2)`
+  with `_3` the empty closure struct; the body keeps `ASSERT !_6_overflow`.
+- Native oracle: 5/5 agree (`closure_fn_pointer_pass` 11568 runs; each `_fail`
+  fixture panics at ESBMC's line with its message). Kani 0.68.0: 5/5 agree.
+- Mutation (copy of driver.rs, rebuilt, restored): reversing the shim's
+  argument order makes `closure_fn_pointer_pass` and
+  `closure_fn_pointer_arg_order_fail` fail their expectations.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-20, 799
+  harnesses, 317 dropped, conversion only: `--goto-functions-only`, Z3, 30 s),
+  master `2aa499d40` against this PR: identical outcomes for all 799 (frontend
+  77 (9.6%), rustc 433 (54.2%), resource-limited 26 (3.3%), other 263 (32.9%)).
+  No harness stops at this construct alone: `ThreadLocalRef/main` builds
+  `LocalKey` statics whose function pointer is a closure, so after this PR it
+  still stops at the borrow of the `LocalKey` static and then needs
+  `#[thread_local]` statics, which are single-threaded globals here.
+- Frontend rejections on master by first diagnostic (77): local types 27
+  (`WithPadding` unions 7, `Rc`/`Arc`/`Box` of `dyn` or slices and `dyn Any`,
+  async 2), calls 23 (float `exp`, `exp2`, `log*`, `powf` 11, `print!`/`format!`
+  macros 4, 8 others), constants 9 (thread-local and `extern` statics),
+  unsize coercions 5, expressions 5, transmutes in the crate 4, `fn` pointer
+  comparison 2, unsafe call 1, `Box<dyn>` with drop glue 1.
+- Limitation: closures with captures cannot coerce (rustc rejects them);
+  `fn` pointer comparison stays rejected. Coverage of the added C++ lines is
+  not applicable (no C++ changed).

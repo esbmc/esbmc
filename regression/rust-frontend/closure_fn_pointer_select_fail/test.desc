@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 5 function rust::main$
+^\s+assertion failed: f\(x\) == x \^ 1$
+^VERIFICATION FAILED$
