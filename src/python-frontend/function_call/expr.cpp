@@ -952,6 +952,12 @@ exprt function_call_expr::handle_bool_call(
   if (value_expr.statement() == "cpp-throw")
     return value_expr;
 
+  // An and/or value is as true as the operand it picks.
+  const exprt chosen = converter_.chosen_branch_truthiness(
+    value_expr, converter_.get_location_from_decl(call_));
+  if (chosen.is_not_nil())
+    return chosen;
+
   // A custom object defining __bool__ decides its own truthiness; otherwise
   // the value's own type (numeric/pointer) is cast to bool below.
   exprt dunder_result = converter_.dispatch_unary_dunder_operator(

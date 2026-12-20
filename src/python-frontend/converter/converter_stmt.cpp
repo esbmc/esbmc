@@ -10072,8 +10072,13 @@ exprt python_converter::chosen_branch_truthiness(
   const exprt &value,
   const locationt &location)
 {
+  if (value.id() != "if" || value.type().is_bool())
+    return nil_exprt();
   // An Optional branch is read before the Any cast, which takes its address.
   const auto branch_truth = [&](const exprt &branch) {
+    const exprt bool_call = instance_bool_call(branch, location);
+    if (bool_call.is_not_nil())
+      return bool_call;
     return type_utils::is_optional_struct(branch.type())
              ? apply_bool_dunder(branch, location)
              : apply_string_truthiness(branch, location);
@@ -10220,7 +10225,46 @@ exprt python_converter::optional_or_instance_truth(
     type_utils::is_optional_struct(value.type()) ||
     is_always_true_instance(value))
     return apply_bool_dunder(value, location);
-  return value;
+  const exprt bool_call = instance_bool_call(value, location);
+  return bool_call.is_nil() ? value : bool_call;
+}
+
+bool python_converter::instance_may_be_false(const exprt &e)
+{
+  const typet &t = e.type().is_pointer() ? e.type().subtype() : e.type();
+  if (!is_user_class_struct_type(t))
+    return false;
+  return truth_dunder(class_name_of(t)) != nullptr;
+}
+
+exprt python_converter::instance_bool_call(
+  const exprt &value,
+  const locationt &location)
+{
+  const bool by_reference = is_user_class_pointer(value.type());
+  const bool named_value =
+    value.is_symbol() && is_user_class_struct_type(value.type());
+  if ((!by_reference && !named_value) || has_side_effect(value))
+    return nil_exprt();
+  const typet &cls = by_reference ? value.type().subtype() : value.type();
+  symbolt *method = truth_dunder(class_name_of(cls));
+  if (!method)
+    return nil_exprt();
+
+  side_effect_expr_function_callt call;
+  call.function() = symbol_expr(*method);
+  call.type() = to_code_type(method->get_type()).return_type();
+  call.location() = location;
+  call.arguments().push_back(by_reference ? value : gen_address_of(value));
+  // A __len__ result is cast to bool: true when it is not 0.
+  const exprt truth = call.type().is_bool()
+                        ? exprt(call)
+                        : exprt(typecast_exprt(call, bool_type()));
+  if (!by_reference)
+    return truth;
+  // A reference may hold None, which is false.
+  return and_exprt(
+    not_exprt(equality_exprt(value, gen_zero(value.type()))), truth);
 }
 
 exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
