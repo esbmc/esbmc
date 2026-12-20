@@ -2881,7 +2881,8 @@ void convertert::distinct_indices(const rust_statementt &object)
     const auto number = struct_union_get_component_number(array.subtype, name);
     if (!number)
       invalid("distinct_indices of a range without start and end");
-    return member2tc(to_struct_type(array.subtype).members[*number], range, name);
+    return member2tc(
+      to_struct_type(array.subtype).members[*number], range, name);
   };
   const auto overlap = [&](uint64_t i, uint64_t j) -> expr2tc {
     const expr2tc a = element(i);
