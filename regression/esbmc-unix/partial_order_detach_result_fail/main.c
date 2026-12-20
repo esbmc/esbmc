@@ -1,4 +1,4 @@
-/* #10990: pthread_detach's result depends on whether its thread has ended. */
+/* #10990: the thread may have ended, so pthread_detach may return ESRCH. */
 #include <pthread.h>
 #include <assert.h>
 void *t(void *arg)

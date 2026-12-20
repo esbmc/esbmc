@@ -7146,3 +7146,20 @@ Making the `is_cell_type` scalar tests never match fails `github_12207`, `github
 in this container with and without the change. Only part of the 367 tests ran against the unmutated binary inside the time cap,
 and none failed apart from that one. Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate,
 clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 226. The element-type registry reads scalar kinds from the IREP2 type (2026-12-20)
+
+`element_type_registry.cpp` told integer, float and number element types apart with `is_signedbv()`, `is_unsignedbv()`,
+`is_floatbv()` and `is_bool()` on the legacy `typet`: `is_integer_type`, the new file-local `is_float_type`, and the
+`is_number` test in `mixes_str_and_number`. They now probe `python_expr::scalar_probe_type` and test `is_signedbv_type`,
+`is_unsignedbv_type`, `is_floatbv_type` and `is_bool_type`, as entries 193 to 225 do. Same type ids, except that
+`migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The string tests stay on the legacy type.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 841 `regression/python` directories whose `main.py` contains
+`.sort(`, `sorted(`, `random.`, `min(`, `max(`, `.count(` or `.index(` is identical to master's, apart from timings, `__file__`
+and the pointer-valued names of `unpack_temp_`/`compvar` temporaries (68 of them error out the same way on both). Making
+`is_integer_type` and `is_float_type` never match fails `dict_mixed_value`, `github_10322_mixed` and
+`github_9956_inline_mixed_unsupported`. The 304 python tests matching `sort|random|mixed|choice|shuffle|heapq`: all that
+finished in the time cap pass except `heapq_import`, `heapq_kheapsort_reduced` and `sorted4_fail`, which need Bitwuzla
+(not built here). Unit tests 1071/1071. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23
+(local is 18; the changed lines are clean under it).

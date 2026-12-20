@@ -538,9 +538,11 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
     config.options.get_bool_option("loop-declared-assigns") &&
     !loop_assigns.empty();
   const char *uncovered = nullptr;
+  std::vector<expr2tc> redirected;
   if (
     !declared && loop.writes_through_pointer() &&
-    (loop.pointer_array_write_unresolvable() || !pointees_havocable(loop)))
+    (loop.pointer_array_write_unresolvable() || !pointees_havocable(loop) ||
+     !collect_redirected_targets(loop, redirected)))
     uncovered = "the loop writes through a pointer the havoc cannot cover";
   else if (past_head_entry)
     uncovered =
@@ -991,6 +993,78 @@ bool goto_loop_invariantt::pointees_havocable(const loopst &loop) const
   });
 }
 
+/// Appends to \p out the pointers whose pointees \p value, assigned to \p ptr,
+/// can reach; false for a form the havoc cannot name.
+static bool redirect_pointers(
+  const expr2tc &value,
+  const expr2tc &ptr,
+  const loopst &loop,
+  std::vector<expr2tc> &out)
+{
+  if (is_typecast2t(value))
+    return redirect_pointers(to_typecast2t(value).from, ptr, loop, out);
+  if (is_if2t(value))
+    return redirect_pointers(to_if2t(value).true_value, ptr, loop, out) &&
+           redirect_pointers(to_if2t(value).false_value, ptr, loop, out);
+  if (is_add2t(value))
+  {
+    const auto &add = to_add2t(value);
+    return redirect_pointers(
+      is_pointer_type(add.side_1->type) ? add.side_1 : add.side_2,
+      ptr,
+      loop,
+      out);
+  }
+  if (is_sub2t(value))
+    return redirect_pointers(to_sub2t(value).side_1, ptr, loop, out);
+  if (is_address_of2t(value))
+  {
+    out.push_back(value);
+    return true;
+  }
+  if (is_constant_int2t(value))
+    return true;
+  if (!is_symbol2t(value) || !is_pointer_type(value->type))
+    return false;
+  if (value == ptr || to_symbol2t(value).thename == "NULL")
+    return true;
+  if (loop.get_modified_loop_vars().count(value))
+    return false;
+  out.push_back(value);
+  return true;
+}
+
+bool goto_loop_invariantt::collect_redirected_targets(
+  const loopst &loop,
+  std::vector<expr2tc> &targets) const
+{
+  // --loop-write-check reports a write outside the havoc as an unmet claim.
+  if (config.options.get_bool_option("loop-write-check"))
+    return true;
+  const auto &ptrs = loop.get_pointer_array_write_ptrs();
+  for (auto it = loop.get_original_loop_head();
+       it != std::next(loop.get_original_loop_exit());
+       ++it)
+  {
+    expr2tc lhs, rhs;
+    if (it->is_assign())
+    {
+      lhs = to_code_assign2t(it->code).target;
+      rhs = to_code_assign2t(it->code).source;
+    }
+    else if (it->is_function_call())
+      lhs = to_code_function_call2t(it->code).ret;
+    if (is_nil_expr(lhs) || !is_symbol2t(lhs) || !ptrs.count(lhs))
+      continue;
+    if (is_nil_expr(rhs) || !redirect_pointers(rhs, lhs, loop, targets))
+      return false;
+  }
+  const namespacet ns(context);
+  return std::all_of(targets.begin(), targets.end(), [&ns](const expr2tc &t) {
+    return !is_nil_type(havoc_pointee_type(t, ns));
+  });
+}
+
 /// Storage a loop writes through a pointer has no named symbol, so havoc every
 /// object the pointer may reach, which symex resolves against its own value
 /// set. Without this the pointee keeps its pre-loop value across the abstract
@@ -1007,7 +1081,11 @@ void goto_loop_invariantt::havoc_pointees(
     return havoc_declared(*declared, loc, dest);
   const expr2tc havoc_object = havoc_object_function();
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
-  for (const expr2tc &ptr : loop.get_pointer_array_write_ptrs())
+  std::vector<expr2tc> havoced(
+    loop.get_pointer_array_write_ptrs().begin(),
+    loop.get_pointer_array_write_ptrs().end());
+  collect_redirected_targets(loop, havoced);
+  for (const expr2tc &ptr : havoced)
   {
     goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
     t->code = code_function_call2tc(
