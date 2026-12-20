@@ -1191,6 +1191,44 @@ fn holds_unit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         }
 }
 
+// A type that is or contains a `()` as a tuple, array or struct member. The
+// frontend gives `()` one byte (a union's `()` field is omitted).
+fn holds_unit_member<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    depth > 8
+        || t.is_unit()
+        || match t.kind() {
+            ty::Tuple(elements) => elements
+                .iter()
+                .any(|e| holds_unit_member(tcx, e, depth + 1)),
+            ty::Array(element, _) => holds_unit_member(tcx, *element, depth + 1),
+            ty::Adt(def, args) if !def.is_union() => def
+                .all_fields()
+                .any(|field| holds_unit_member(tcx, field.ty(tcx, args), depth + 1)),
+            _ => false,
+        }
+}
+
+// A raw pointer cast between pointees of different types where either holds a
+// `()`. The frontend gives `()` one byte, so the
+// object behind the pointer is larger than Rust's, and an access through the
+// new type could pass a bounds check Rust's layout fails (esbmc#12622).
+fn zst_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let element = |t: Ty<'tcx>| match t.kind() {
+        ty::RawPtr(inner, _) if inner.is_slice() => inner.sequence_element_type(tcx),
+        ty::RawPtr(inner, _) => *inner,
+        _ => t,
+    };
+    let (from, to) = (element(from), element(to));
+    // The alignment check rustc inserts at a dereference casts to `*const ()`
+    // and takes the address; a `()` pointee reads no byte.
+    from != to
+        && !to.is_unit()
+        && from.is_sized(tcx, env)
+        && to.is_sized(tcx, env)
+        && (holds_unit_member(tcx, from, 0) || holds_unit_member(tcx, to, 0))
+}
+
 // `<[T]>::get_disjoint_unchecked_mut::<I, N>`: the index type `I` is the
 // second type argument, after the element type. `usize` is 0, `Range<usize>`
 // 1 and `RangeInclusive<usize>` 2.
@@ -2654,6 +2692,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && o.ty(&self.body.local_decls, self.tcx) != *to)
         {
             return self.fail(span, "transmute in the crate");
+        }
+        if let Rvalue::Cast(CastKind::PtrToPtr | CastKind::Transmute, o, to) = rv {
+            let from = o.ty(&self.body.local_decls, self.tcx);
+            if matches!(from.kind(), ty::RawPtr(..))
+                && matches!(to.kind(), ty::RawPtr(..))
+                && zst_layout_cast(self.tcx, from, *to)
+            {
+                return self.fail(span, "raw pointer cast of a type that holds a ()");
+            }
         }
         match rv {
             Rvalue::Use(o) => {
