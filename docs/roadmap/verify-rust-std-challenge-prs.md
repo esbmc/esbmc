@@ -2344,9 +2344,41 @@ not run.
 
 ### Native frontend: raw pointer casts of objects that hold a `()` (esbmc#12622)
 
-Status: in progress (this PR, `vrs/fix-12622-unit-pointer-cast`). Chosen by the
-rule that a wrong verdict (false proof) outranks a missing feature: the PR for
-esbmc#12258 rejected byte offsets on such pointees, but a pointer cast to
-another type (`*const [(u8, ()); 4]` as `*const u8`) still gave SUCCESSFUL for
-an access past Rust's end of the object. No other open `vrs/`, `feat/rust-*` or
-`lean/*` PR claims it.
+Status: done in this PR (`vrs/fix-12622-unit-pointer-cast`, esbmc#12627).
+Chosen by the rule that a wrong verdict (false proof) outranks a missing
+feature: esbmc#12621 rejected byte offsets on such pointees, but a pointer cast
+to another type still gave SUCCESSFUL for an access past Rust's end of the
+object. No other open `vrs/`, `feat/rust-*` or `lean/*` PR claimed it.
+
+Measured 2026-12-20 on ESBMC master `462b5567a` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 built outside
+CMake from `git clone` of Bitwuzla 0.9.0 and CaDiCaL rel-2.1.2, Z3 4.13.3).
+
+| Program | Before | After (Bitwuzla and Z3) | Miri |
+|---|---|---|---|
+| `[(7u8, ()); 4]` as `*const u8`, `add(5)`, read (esbmc#12622) | SUCCESSFUL | rejected: `raw pointer cast of a type that holds a ()` | UB (4-byte allocation) |
+| `[(); 4].as_ptr() as *const u8` | accepted | rejected, same diagnostic | |
+| `a.as_ptr().add(3)` read, `[(u8, ()); 4]` (same pointee type) | SUCCESSFUL | SUCCESSFUL | clean |
+| the same with `add(4)` | FAILED | FAILED | UB |
+
+The driver now rejects a thin raw pointer cast (`PtrToPtr` or transmute between
+raw pointers; a slice pointer counts as its element) whose source and target
+pointees differ and either is, or holds as a tuple, array or struct member, a
+`()`. A union's `()` field is not counted (the frontend omits it, so
+`MaybeUninit` is unaffected), and a cast to `*const ()` is allowed: rustc's
+alignment check at a dereference casts to it and reads only the address. This
+is a rejection, not a layout fix: laying `()` out as zero-sized (esbmc#12622's
+proposed fix) is not done, so the issue stays open. A round trip through `usize`
+(`ptr as usize as *const u8`) is not caught. Fixtures:
+`unsupported_unsafe_ptr_cast_unit_{field,array}`, `unit_field_ptr_same_type_{pass,fail}`;
+`unsupported_unsafe_byte_add_unit_field` now builds its pointer with `as_ptr()`
+(the decay cast stops first) and `unsupported_vec_into_iter_zst` pins the new
+diagnostic (its first stop moved from `mut_ptr.rs` to `const_ptr.rs`). All 945
+`rust-frontend` fixtures pass under Bitwuzla and under `--z3`. Mutations: guard
+disabled makes the three rejection fixtures fail (the reproducer reads
+SUCCESSFUL); dropping the `*const ()` exemption makes both same-type fixtures
+and `unsupported_vec_into_iter_zst` fail. Native oracle agrees on
+`unit_field_ptr_same_type_pass` (and Kani 0.68.0 reports SUCCESSFUL); the `_fail`
+fixture is undefined behaviour that does not panic natively, and Kani reports
+SUCCESSFUL for it (it does not flag the read), so neither confirms it; Miri
+does. Unit tests were not built (no C++ changed); coverage unmeasured.
