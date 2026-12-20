@@ -29,8 +29,7 @@ SIZES = [4, 8]
 
 
 def arr(n, name="a"):
-    return (f"    let mut {name}: [u8; {n}] = ["
-            + ", ".join(["esbmc::any_u8()"] * n) + "];\n")
+    return (f"    let mut {name}: [u8; {n}] = [" + ", ".join(["esbmc::any_u8()"] * n) + "];\n")
 
 
 def ind(body, k):
@@ -44,8 +43,8 @@ def over_len(n, body, mutable=False):
     is compared with it."""
     s = "&mut a[..n]" if mutable else "&a[..n]"
     pre = "let o = a;\n" if mutable else ""
-    return (arr(n) + "    let mut n = 0;\n    while n <= N {\n"
-            + ind(pre + f"let sa = {s};\n" + body, 8) + "        n += 1;\n    }\n")
+    return (arr(n) + "    let mut n = 0;\n    while n <= N {\n" +
+            ind(pre + f"let sa = {s};\n" + body, 8) + "        n += 1;\n    }\n")
 
 
 def over_len_k(n, body, mutable=False, kmin=1):
@@ -53,10 +52,10 @@ def over_len_k(n, body, mutable=False, kmin=1):
     borrowed afresh for each k."""
     s = "&mut a[..n]" if mutable else "&a[..n]"
     pre = "let o = a;\n" if mutable else ""
-    inner = (f"let mut k = {kmin};\nwhile k <= N + 1 {{\n"
-             + ind(pre + f"let sa = {s};\n" + body, 4) + "    k += 1;\n}\n")
-    return (arr(n) + "    let mut n = 0;\n    while n <= N {\n" + ind(inner, 8)
-            + "        n += 1;\n    }\n")
+    inner = (f"let mut k = {kmin};\nwhile k <= N + 1 {{\n" +
+             ind(pre + f"let sa = {s};\n" + body, 4) + "    k += 1;\n}\n")
+    return (arr(n) + "    let mut n = 0;\n    while n <= N {\n" + ind(inner, 8) +
+            "        n += 1;\n    }\n")
 
 
 def crates(n):
@@ -67,7 +66,10 @@ def crates(n):
                               f"fn main() {{\n{body}}}\n")
 
     # ------------------------------------------------------------- Part 1
-    add("iter_len", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_len",
+        over_len(
+            n, """let mut it = sa.iter();
 let mut k = 0;
 while k <= N {
     let rest = if k < n { n - k } else { 0 };
@@ -76,11 +78,15 @@ while k <= N {
     k += 1;
 }
 """))
-    add("iter_len_fail", over_len(n, """let mut it = sa.iter();
+    add("iter_len_fail",
+        over_len(n, """let mut it = sa.iter();
 it.next();
 assert!(it.len() == n);
 """))
-    add("iter_as_slice", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_as_slice",
+        over_len(
+            n, """let mut it = sa.iter();
 let mut k = 0;
 while k <= N {
     let s = it.as_slice();
@@ -97,7 +103,10 @@ while k <= N {
     k += 1;
 }
 """))
-    add("iter_next", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_next",
+        over_len(
+            n, """let mut it = sa.iter();
 let mut i = 0;
 while i < N {
     let r = it.next();
@@ -110,13 +119,19 @@ while i < N {
 }
 assert!(it.next().is_none());
 """))
-    add("iter_next_fail", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_next_fail",
+        over_len(
+            n, """let mut it = sa.iter();
 if n > 1 {
     it.next();
     assert!(it.next() == Some(&a[0]));
 }
 """))
-    add("iter_next_back", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_next_back",
+        over_len(
+            n, """let mut it = sa.iter();
 let mut i = 0;
 while i < N {
     let r = it.next_back();
@@ -128,7 +143,10 @@ while i < N {
     i += 1;
 }
 """))
-    add("iter_mixed_ends", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_mixed_ends",
+        over_len(
+            n, """let mut it = sa.iter();
 let mut lo = 0;
 let mut hi = n;
 let mut i = 0;
@@ -154,18 +172,27 @@ while i < N {
     i += 1;
 }
 """))
-    add("iter_size_hint", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_size_hint",
+        over_len(
+            n, """let mut it = sa.iter();
 assert!(it.size_hint() == (n, Some(n)));
 it.next();
 let rest = if n > 0 { n - 1 } else { 0 };
 assert!(it.size_hint() == (rest, Some(rest)));
 """))
-    add("iter_count", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_count",
+        over_len(
+            n, """let mut it = sa.iter();
 it.next();
 let rest = if n > 0 { n - 1 } else { 0 };
 assert!(it.count() == rest);
 """))
-    add("iter_nth", over_len_k(n, """let mut it = sa.iter();
+    add(
+        "iter_nth",
+        over_len_k(
+            n, """let mut it = sa.iter();
 let r = it.nth(k - 1);
 if k - 1 < n {
     assert!(r == Some(&a[k - 1]));
@@ -175,13 +202,19 @@ if k - 1 < n {
     assert!(it.len() == 0);
 }
 """))
-    add("iter_nth_fail", over_len_k(n, """let mut it = sa.iter();
+    add(
+        "iter_nth_fail",
+        over_len_k(
+            n, """let mut it = sa.iter();
 let r = it.nth(k - 1);
 if k - 1 < n {
     assert!(r == Some(&a[k]));
 }
 """))
-    add("iter_nth_back", over_len_k(n, """let mut it = sa.iter();
+    add(
+        "iter_nth_back",
+        over_len_k(
+            n, """let mut it = sa.iter();
 let r = it.nth_back(k - 1);
 if k - 1 < n {
     assert!(r == Some(&a[n - k]));
@@ -191,14 +224,20 @@ if k - 1 < n {
     assert!(it.len() == 0);
 }
 """))
-    add("iter_last", over_len(n, """let r = sa.iter().last();
+    add(
+        "iter_last",
+        over_len(
+            n, """let r = sa.iter().last();
 if n > 0 {
     assert!(r == Some(&a[n - 1]));
 } else {
     assert!(r.is_none());
 }
 """))
-    add("iter_fold", over_len(n, """let t = sa.iter().fold(0u32, |acc, x| acc + *x as u32);
+    add(
+        "iter_fold",
+        over_len(
+            n, """let t = sa.iter().fold(0u32, |acc, x| acc + *x as u32);
 let mut s = 0u32;
 let mut i = 0;
 while i < N {
@@ -209,7 +248,10 @@ while i < N {
 }
 assert!(t == s);
 """))
-    add("iter_for_each", over_len(n, """let mut s = 0u32;
+    add(
+        "iter_for_each",
+        over_len(
+            n, """let mut s = 0u32;
 sa.iter().for_each(|x| s += *x as u32);
 let mut e = 0u32;
 let mut i = 0;
@@ -221,7 +263,10 @@ while i < N {
 }
 assert!(s == e);
 """))
-    add("iter_position", over_len(n, """let t = esbmc::any_u8();
+    add(
+        "iter_position",
+        over_len(
+            n, """let t = esbmc::any_u8();
 let r = sa.iter().position(|x| *x == t);
 let mut e = None;
 let mut i = 0;
@@ -233,13 +278,19 @@ while i < N {
 }
 assert!(r == e);
 """))
-    add("iter_position_fail", over_len(n, """let t = esbmc::any_u8();
+    add(
+        "iter_position_fail",
+        over_len(
+            n, """let t = esbmc::any_u8();
 let r = sa.iter().position(|x| *x == t);
 if let Some(p) = r {
     assert!(p + 1 < n);
 }
 """))
-    add("iter_rposition", over_len(n, """let t = esbmc::any_u8();
+    add(
+        "iter_rposition",
+        over_len(
+            n, """let t = esbmc::any_u8();
 let r = sa.iter().rposition(|x| *x == t);
 let mut e = None;
 let mut i = 0;
@@ -251,14 +302,21 @@ while i < N {
 }
 assert!(r == e);
 """))
-    add("iter_advance_by", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_advance_by",
+        over_len(n, """let mut it = sa.iter();
 let _ = it.advance_by(2);
 """, "#![feature(iter_advance_by)]\n"))
-    add("iter_advance_back_by", over_len(n, """let mut it = sa.iter();
+    add(
+        "iter_advance_back_by",
+        over_len(n, """let mut it = sa.iter();
 let _ = it.advance_back_by(2);
 """, "#![feature(iter_advance_by)]\n"))
     # IterMut
-    add("iter_mut_next", over_len(n, """let mut it = sa.iter_mut();
+    add(
+        "iter_mut_next",
+        over_len(n,
+                 """let mut it = sa.iter_mut();
 let mut i = 0;
 while i < N {
     match it.next() {
@@ -279,16 +337,24 @@ while j < N {
     }
     j += 1;
 }
-""", mutable=True))
-    add("iter_mut_next_fail", over_len(n, """let mut it = sa.iter_mut();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_next_fail",
+        over_len(n,
+                 """let mut it = sa.iter_mut();
 if let Some(x) = it.next() {
     *x = x.wrapping_add(1);
 }
 if n > 0 {
     assert!(a[0] == o[0]);
 }
-""", mutable=True))
-    add("iter_mut_next_back", over_len(n, """let mut it = sa.iter_mut();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_next_back",
+        over_len(n,
+                 """let mut it = sa.iter_mut();
 if let Some(x) = it.next_back() {
     *x = x.wrapping_add(1);
 }
@@ -301,8 +367,12 @@ while j < N {
     }
     j += 1;
 }
-""", mutable=True))
-    add("iter_mut_nth", over_len_k(n, """let mut it = sa.iter_mut();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_nth",
+        over_len_k(n,
+                   """let mut it = sa.iter_mut();
 if let Some(x) = it.nth(k - 1) {
     assert!(k - 1 < n);
     *x = x.wrapping_add(1);
@@ -316,8 +386,12 @@ while j < N {
     }
     j += 1;
 }
-""", mutable=True))
-    add("iter_mut_nth_back", over_len_k(n, """let mut it = sa.iter_mut();
+""",
+                   mutable=True))
+    add(
+        "iter_mut_nth_back",
+        over_len_k(n,
+                   """let mut it = sa.iter_mut();
 if let Some(x) = it.nth_back(k - 1) {
     assert!(k - 1 < n);
     *x = x.wrapping_add(1);
@@ -331,14 +405,22 @@ while j < N {
     }
     j += 1;
 }
-""", mutable=True))
-    add("iter_mut_len_as_slice", over_len(n, """let mut it = sa.iter_mut();
+""",
+                   mutable=True))
+    add(
+        "iter_mut_len_as_slice",
+        over_len(n,
+                 """let mut it = sa.iter_mut();
 it.next();
 let rest = if n > 0 { n - 1 } else { 0 };
 assert!(it.len() == rest);
 assert!(it.as_slice().len() == rest);
-""", mutable=True))
-    add("iter_mut_into_slice", over_len(n, """let mut it = sa.iter_mut();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_into_slice",
+        over_len(n,
+                 """let mut it = sa.iter_mut();
 it.next();
 let s = it.into_slice();
 let rest = if n > 0 { n - 1 } else { 0 };
@@ -346,14 +428,24 @@ assert!(s.len() == rest);
 if rest > 0 {
     s[0] = s[0].wrapping_add(1);
 }
-""", mutable=True))
-    add("iter_mut_as_mut_slice", over_len(n, """let mut it = sa.iter_mut();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_as_mut_slice",
+        over_len(
+            n,
+            """let mut it = sa.iter_mut();
 it.next();
 let s = it.as_mut_slice();
 let rest = if n > 0 { n - 1 } else { 0 };
 assert!(s.len() == rest);
-""", mutable=True, ))
-    add("iter_mut_fold", over_len(n, """let t = sa.iter_mut().fold(0u32, |acc, x| acc + *x as u32);
+""",
+            mutable=True,
+        ))
+    add(
+        "iter_mut_fold",
+        over_len(n,
+                 """let t = sa.iter_mut().fold(0u32, |acc, x| acc + *x as u32);
 let mut s = 0u32;
 let mut i = 0;
 while i < N {
@@ -363,8 +455,12 @@ while i < N {
     i += 1;
 }
 assert!(t == s);
-""", mutable=True))
-    add("iter_mut_position", over_len(n, """let t = esbmc::any_u8();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_position",
+        over_len(n,
+                 """let t = esbmc::any_u8();
 let r = sa.iter_mut().position(|x| *x == t);
 let mut e = None;
 let mut i = 0;
@@ -375,8 +471,12 @@ while i < N {
     i += 1;
 }
 assert!(r == e);
-""", mutable=True))
-    add("iter_mut_rposition", over_len(n, """let t = esbmc::any_u8();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_rposition",
+        over_len(n,
+                 """let t = esbmc::any_u8();
 let r = sa.iter_mut().rposition(|x| *x == t);
 let mut e = None;
 let mut i = 0;
@@ -387,23 +487,32 @@ while i < N {
     i += 1;
 }
 assert!(r == e);
-""", mutable=True))
-    add("iter_mut_last", over_len(n, """let r = sa.iter_mut().last();
+""",
+                 mutable=True))
+    add(
+        "iter_mut_last",
+        over_len(n,
+                 """let r = sa.iter_mut().last();
 if n > 0 {
     *r.unwrap() = 1;
     assert!(a[n - 1] == 1);
 } else {
     assert!(r.is_none());
 }
-""", mutable=True))
-    add("iter_mut_for_each", over_len(n, """sa.iter_mut().for_each(|x| *x = x.wrapping_add(1));
+""",
+                 mutable=True))
+    add("iter_mut_for_each",
+        over_len(n, """sa.iter_mut().for_each(|x| *x = x.wrapping_add(1));
 """, mutable=True))
 
     # ------------------------------------------------------------- Part 2
     # Windows: window i is a[i..i+k], there are n+1-k of them when k <= n.
     win = """let cnt = if k <= n { n + 1 - k } else { 0 };
 """
-    add("windows_next", over_len_k(n, win + """let mut it = sa.windows(k);
+    add(
+        "windows_next",
+        over_len_k(
+            n, win + """let mut it = sa.windows(k);
 let mut i = 0;
 while i < N + 1 {
     let r = it.next();
@@ -421,13 +530,19 @@ while i < N + 1 {
     i += 1;
 }
 """))
-    add("windows_next_fail", over_len_k(n, win + """let mut it = sa.windows(k);
+    add(
+        "windows_next_fail",
+        over_len_k(
+            n, win + """let mut it = sa.windows(k);
 if cnt > 0 {
     let w = it.next().unwrap();
     assert!(w.len() == k + 1);
 }
 """))
-    add("windows_nth", over_len_k(n, win + """let mut it = sa.windows(k);
+    add(
+        "windows_nth",
+        over_len_k(
+            n, win + """let mut it = sa.windows(k);
 let r = it.nth(1);
 if 1 < cnt {
     let w = r.unwrap();
@@ -437,7 +552,10 @@ if 1 < cnt {
     assert!(r.is_none());
 }
 """))
-    add("windows_next_back", over_len_k(n, win + """let mut it = sa.windows(k);
+    add(
+        "windows_next_back",
+        over_len_k(
+            n, win + """let mut it = sa.windows(k);
 let r = it.next_back();
 if cnt > 0 {
     let w = r.unwrap();
@@ -448,7 +566,10 @@ if cnt > 0 {
     assert!(r.is_none());
 }
 """))
-    add("windows_nth_back", over_len_k(n, win + """let mut it = sa.windows(k);
+    add(
+        "windows_nth_back",
+        over_len_k(
+            n, win + """let mut it = sa.windows(k);
 let r = it.nth_back(1);
 if 1 < cnt {
     let w = r.unwrap();
@@ -579,13 +700,19 @@ if it_cnt > 0 {{
     chunk_family("rchunks_exact", "rchunks_exact", True, True, False)
     chunk_family("rchunks_exact_mut", "rchunks_exact_mut", True, True, True)
 
-    add("chunks_next_fail", over_len_k(n, """let mut it = sa.chunks(k);
+    add(
+        "chunks_next_fail",
+        over_len_k(
+            n, """let mut it = sa.chunks(k);
 if n > 0 {
     let w = it.next().unwrap();
     assert!(w.len() == k);
 }
 """))
-    add("chunks_exact_remainder", over_len_k(n, """let it = sa.chunks_exact(k);
+    add(
+        "chunks_exact_remainder",
+        over_len_k(
+            n, """let it = sa.chunks_exact(k);
 let r = it.remainder();
 assert!(r.len() == n % k);
 let mut j = 0;
@@ -596,7 +723,10 @@ while j < N {
     j += 1;
 }
 """))
-    add("rchunks_exact_remainder", over_len_k(n, """let it = sa.rchunks_exact(k);
+    add(
+        "rchunks_exact_remainder",
+        over_len_k(
+            n, """let it = sa.rchunks_exact(k);
 let r = it.remainder();
 assert!(r.len() == n % k);
 let mut j = 0;
@@ -607,10 +737,14 @@ while j < N {
     j += 1;
 }
 """))
-    add("chunks_exact_mut_into_remainder", over_len_k(n, """let it = sa.chunks_exact_mut(k);
+    add(
+        "chunks_exact_mut_into_remainder",
+        over_len_k(n,
+                   """let it = sa.chunks_exact_mut(k);
 let r = it.into_remainder();
 assert!(r.len() == n % k);
-""", mutable=True))
+""",
+                   mutable=True))
 
     # Split: the elements equal to t separate the pieces. The specification
     # walks the array with a running start (or end) and scans for the next
@@ -652,6 +786,7 @@ while c < N + 2 {{
     c += 1;
 }}
 """
+
     def split_back_src(mt):
         return f"""let t = esbmc::any_u8();
 let mut it = sa.{'split_mut' if mt else 'split'}(|x| *x == t);
@@ -689,6 +824,7 @@ while c < N + 2 {{
     c += 1;
 }}
 """
+
     def splitn_src(call, mt, rev):
         # two pieces: the first from the chosen end, the rest unsplit
         if not rev:
@@ -732,11 +868,17 @@ if s > 0 {{
 }}
 assert!(it.next().is_none());
 """
+
     def sp(src, mt):
         return src.replace("@", "o" if mt else "a")
+
     add("split_next", over_len(n, sp(split_next_src(False), False)))
-    add("split_next_fail", over_len(n, sp(split_next_src(False), False).replace(
-        "assert!(w.len() == e - st);", "assert!(w.len() == e - st + 1);", 1)))
+    add(
+        "split_next_fail",
+        over_len(
+            n,
+            sp(split_next_src(False), False).replace("assert!(w.len() == e - st);",
+                                                     "assert!(w.len() == e - st + 1);", 1)))
     add("split_next_back", over_len(n, sp(split_back_src(False), False)))
     add("split_mut_next", over_len(n, sp(split_next_src(True), True), True))
     add("split_mut_next_back", over_len(n, sp(split_back_src(True), True), True))
@@ -745,7 +887,9 @@ assert!(it.next().is_none());
     add("splitn_mut_next", over_len(n, sp(splitn_src("splitn_mut", True, False), True), True))
     add("rsplitn_mut_next", over_len(n, sp(splitn_src("rsplitn_mut", True, True), True), True))
     # Unstable: probed once each
-    add("array_windows", over_len(n, """let mut it = sa.array_windows::<2>();
+    add(
+        "array_windows",
+        over_len(n, """let mut it = sa.array_windows::<2>();
 let _ = it.next();
 """, "#![feature(array_windows)]\n"))
     return out
