@@ -1,0 +1,5 @@
+CORE
+main.py
+
+assertion .*== 2.0
+^VERIFICATION FAILED$
