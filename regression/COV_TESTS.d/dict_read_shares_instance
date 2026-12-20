@@ -1,0 +1,4 @@
+regression/python/dict_read_shares_instance
+regression/python/dict_read_shares_instance_fail
+regression/python/bool_instance_reference
+regression/python/bool_instance_reference_fail

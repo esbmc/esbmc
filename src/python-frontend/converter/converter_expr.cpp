@@ -605,13 +605,23 @@ exprt python_converter::get_named_expr(const nlohmann::json &element)
 
   return get_expr(target);
 }
-/// Node kinds whose value an attribute access may be applied to directly, as
-/// opposed to a plain name. Each converts to an object that
+/// Whether an attribute access reads off the value \p node produces: an
+/// expression, or a name read through that is bound to an Optional struct, as
+/// `v = d.get(k)` binds. Each converts to an object that
 /// resolve_member_on_base can look a member up on.
-static bool is_attribute_base_expression(const nlohmann::json &node_type)
+bool python_converter::is_attribute_base_expression(const nlohmann::json &node)
 {
-  return node_type == "Subscript" || node_type == "Call" ||
-         node_type == "BinOp" || node_type == "UnaryOp";
+  const std::string type = node.value("_type", "");
+  if (
+    type == "Subscript" || type == "Call" || type == "BinOp" ||
+    type == "UnaryOp")
+    return true;
+  if (type != "Name" || is_converting_lhs)
+    return false;
+  symbol_id sid = create_symbol_id();
+  sid.set_object(node["id"].get<std::string>());
+  const symbolt *symbol = find_symbol(sid.to_string());
+  return symbol && type_utils::is_optional_struct(symbol->get_type());
 }
 
 /// The symbol `__ESBMC_return_value` names inside an `__ESBMC_ensures` clause,
@@ -3075,6 +3085,80 @@ exprt python_converter::get_function_name(const nlohmann::json &value)
   return nil_exprt();
 }
 
+/// Whether the class \p name is a builtin exception or derives from one.
+static bool
+is_exception_class(const std::string &name, const nlohmann::json &ast)
+{
+  if (type_utils::is_python_exceptions(name))
+    return true;
+  const nlohmann::json cls = json_utils::find_class(ast["body"], name);
+  if (!cls.is_object())
+    return false;
+  for (const auto &base : cls.value("bases", nlohmann::json::array()))
+    if (
+      base.value("_type", "") == "Name" &&
+      is_exception_class(base["id"].get<std::string>(), ast))
+      return true;
+  return false;
+}
+
+/// Whether \p node names a variable bound once in its scope, by
+/// `name = E("...")` for a builtin exception E and one string argument.
+bool python_converter::bound_to_exception_of_one_string(
+  const nlohmann::json &node) const
+{
+  if (node.value("_type", "") != "Name")
+    return false;
+  const std::string var = node["id"].get<std::string>();
+  const nlohmann::json function = json_utils::find_function_by_path(
+    *ast_json, json_utils::split_function_path(current_func_name_));
+  const nlohmann::json &scope =
+    function.is_object() && json_utils::count_name_bindings(function, var)
+      ? function
+      : *ast_json;
+  const nlohmann::json decl =
+    json_utils::find_var_decl(var, current_func_name_, *ast_json);
+  const nlohmann::json *value = json_utils::plain_assigned_value(decl, var);
+  if (
+    json_utils::count_name_bindings(scope, var) != 1 || !value ||
+    value->value("_type", "") != "Call" ||
+    !type_utils::is_python_exceptions((*value)["func"].value("id", "")) ||
+    (*value)["args"].size() != 1 || !(*value)["keywords"].empty())
+    return false;
+  const nlohmann::json &arg = (*value)["args"][0];
+  return arg.value("_type", "") == "JoinedStr" ||
+         (arg.value("_type", "") == "Constant" && arg["value"].is_string());
+}
+
+/// Reading \p element, `obj.attr` for an attribute the class \p class_name
+/// does not define: AttributeError, except for `args` on an exception. The
+/// model keeps only an exception's message, which gives `args` only for one
+/// built from one string (#12543); any other `args` read is refused.
+exprt python_converter::read_undefined_attribute(
+  const nlohmann::json &element,
+  const std::string &class_name,
+  const std::string &attr_name)
+{
+  if (attr_name != "args" || !is_exception_class(class_name, *ast_json))
+    return get_exception_handler().gen_exception_raise(
+      "AttributeError",
+      "'" + class_name + "' object has no attribute '" + attr_name + "'");
+  if (
+    !type_utils::is_python_exceptions(class_name) ||
+    !bound_to_exception_of_one_string(element["value"]))
+    throw std::runtime_error(
+      "Reading an exception's args is supported only on a name bound once to "
+      "a builtin exception built from one string");
+  nlohmann::json message = element;
+  message["attr"] = "message";
+  nlohmann::json args = {
+    {"_type", "Tuple"},
+    {"elts", nlohmann::json::array({message})},
+    {"ctx", {{"_type", "Load"}}}};
+  copy_location_fields_from_decl(element, args);
+  return get_expr(args);
+}
+
 // `module.member` for an imported module, unless a local binding shadows the
 // module name (e.g. a parameter named `node` when `from node import Node` is
 // in scope): Python's scoping rules give the local precedence. Nil otherwise.
@@ -3266,6 +3350,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             tag.rfind("tag-Optional_", 0) == 0 &&
             opt_st.has_component("value") && !opt_st.has_component(attr_name))
           {
+            guard_attribute_on_none(base_expr, attr_name, base_node);
             const typet &inner_raw = opt_st.get_component("value").type();
             // V.3: build the (optional) dereference of the base directly in
             // IREP2 instead of staging a legacy "dereference" node and
@@ -3453,11 +3538,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         throw std::runtime_error(
           fmt::format("Cannot resolve nested attribute: {}", attr_name));
       }
-      else if (element["value"]["_type"] == "Name")
-      {
-        var_name = element["value"]["id"].get<std::string>();
-      }
-      else if (is_attribute_base_expression(element["value"]["_type"]))
+      else if (is_attribute_base_expression(element["value"]))
       {
         // Attribute access on the value an expression produces rather than on
         // a name: `d[key].attr`, `C().attr`, `(a + b).attr`, `(-a).attr`. A
@@ -3482,6 +3563,10 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             "Cannot resolve attribute '{}' on {} result",
             attr_name,
             element["value"]["_type"].get<std::string>()));
+      }
+      else if (element["value"]["_type"] == "Name")
+      {
+        var_name = element["value"]["id"].get<std::string>();
       }
       else
       {
@@ -4073,10 +4158,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             // aborting conversion.
             reject_method_value(
               extract_class_name_from_tag(obj_type_name), attr_name);
-            expr = get_exception_handler().gen_exception_raise(
-              "AttributeError",
-              "'" + extract_class_name_from_tag(obj_type_name) +
-                "' object has no attribute '" + attr_name + "'");
+            expr = read_undefined_attribute(
+              element, extract_class_name_from_tag(obj_type_name), attr_name);
           }
         }
         else

@@ -7110,3 +7110,20 @@ time with the same message, so the site is pinned by the GOTO diff only and no t
 "b"])` verifies successfully on master and here, since only a `None` literal is recognised; not touched. Those 107 tests pass;
 unit tests 1069/1069. Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate, clang-format 23 (local
 is 18; the changed lines are clean under it).
+
+## 224. The boolop guard and the type-category tests read the IREP2 type (2026-12-20)
+
+`python_converter` tested the legacy type in two places in `converter_binop.cpp`: the `plain_cond` test that lets
+`emit_guarded_boolop` handle a bool, float or integer condition, and the "numeric" arm of `get_python_type_category`. Both now
+probe `python_expr::scalar_probe_type` and test `is_bool_type`, `is_floatbv_type`, `is_signedbv_type` and `is_unsignedbv_type`,
+as entries 193 to 223 do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds
+none. `is_complex_type` and the string/char checks that precede it stay on the legacy type.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 1 583 `regression/python` directories whose `main.py` contains
+`<operand> and|or ` is identical before and after, apart from timings, `__file__` and temporary paths. Making the `plain_cond`
+test never match changes the GOTO of 6 of the first 150 of those programs but no verdict in the 410 boolop, logical, compare,
+`_eq`, `and_`, `_or`, truthy and mixed tests, so that site is pinned by the GOTO diff only and no test was added. Making the
+category test never match fails `class_copy_str_mixed_fail`, `cross_type_eq_bytes_int`, `cross_type_eq_dict_int`,
+`cross_type_eq_float_bytes` and `github_10289_char_operand_typeerror`. 473 regression tests matching those name patterns pass
+Unit tests 1071/1071. (The `dynamic_type*`, `dict_splat*` and `list_eq` ones are excluded: they do not finish in 60 s on master either). Not run:
+Bitwuzla, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).

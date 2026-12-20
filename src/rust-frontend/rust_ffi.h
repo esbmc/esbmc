@@ -201,7 +201,9 @@ enum class rust_opt : uint32_t
   // dst is the all-zero value of its type. The driver passes only types whose
   // all-zero bit pattern is valid.
   zero = 98,
-  // lhs, an array of usize: the elements must be pairwise distinct. Asserted.
+  // lhs, an array of usize (variant 0), Range<usize> (1) or
+  // RangeInclusive<usize> (2): no two elements are equal or overlap, by the
+  // rule of core's GetDisjointMutIndex::is_overlapping. Asserted.
   distinct_indices = 99
 };
 

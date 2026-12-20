@@ -1019,7 +1019,7 @@ std::string python_annotation<Json>::get_call_type(const Json &arg)
     if (!copied.empty())
       return copied;
 
-    if (builtin_functions().count(func_name))
+    if (builtin_functions().count(func_name) && reaches_builtin(func_name))
       return get_builtin_call_type(arg);
 
     const std::string per_call = specialised_call_type(func_name, arg);
@@ -1033,8 +1033,9 @@ std::string python_annotation<Json>::get_call_type(const Json &arg)
     }
     catch (std::runtime_error &)
     {
-      // Function not found, return empty
-      return "";
+      // Function not found: complex(...) is then the builtin, so a dict
+      // literal holding one is typed dict[K, complex] as for `1 + 2j`.
+      return func_name == "complex" ? "complex" : "";
     }
   }
 
@@ -2651,7 +2652,7 @@ std::optional<std::string>
 python_annotation<Json>::named_call_type(const Json &call, const Json &body)
 {
   const std::string &func_name = call["func"]["id"];
-  if (type_utils::is_builtin_type(func_name))
+  if (type_utils::is_builtin_type(func_name) && reaches_builtin(func_name))
     return get_builtin_call_type(call);
   try
   {
@@ -3587,7 +3588,8 @@ std::string python_annotation<Json>::get_type_from_call(const Json &element)
       return copied;
 
     if (
-      is_user_class || type_utils::is_builtin_type(func_id) ||
+      is_user_class ||
+      (type_utils::is_builtin_type(func_id) && reaches_builtin(func_id)) ||
       type_utils::is_consensus_type(func_id) ||
       type_utils::is_python_exceptions(func_id))
       return func_id;
@@ -7559,6 +7561,15 @@ void python_annotation<Json>::add_type_annotation(const std::string &func_name)
 
       // Add annotation to a specific function
       annotate_function(elem);
+      // A function it calls with an int at one call and a float at another
+      // gets a copy per type, as without --function (see
+      // are_specializable_types); otherwise one of the calls misreads it.
+      for (Json &callee : ast_["body"])
+        if (
+          callee["_type"] == "FunctionDef" && callee["name"] != func_name &&
+          !find_function_calls(callee["name"], elem["body"]).empty())
+          annotate_function(callee);
+      apply_pending_specializations();
       return;
     }
   }

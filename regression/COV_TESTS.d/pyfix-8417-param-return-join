@@ -1,0 +1,4 @@
+regression/python/github_8417_param_return_unsupported
+regression/python/github_8417_param_return_type_unsupported
+regression/python/github_8417_param_return_same_kind
+regression/python/github_8417_param_return_same_kind_fail

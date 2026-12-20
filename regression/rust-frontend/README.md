@@ -22,7 +22,7 @@ reported with each placeholder as `{}`), and calls to free functions,
 lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
-(fn items coerced to `fn`, `fn` pointer constants, calls through them, fn items and pointers passed
+(fn items and non-capturing closures coerced to `fn`, `fn` pointer constants, calls through them, fn items and pointers passed
 as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local
@@ -40,10 +40,10 @@ and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` argumen
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
 functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls,
-`str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
+`str` range slicing, `str` comparison, `fn`
 pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `mem::zeroed` (of types whose all-zero pattern is valid), `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut`, `align_to` and `align_to_mut` between integer types, `get_disjoint_unchecked_mut` of `usize` indices, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr`, `f32::to_int_unchecked` and `f64::to_int_unchecked` (targets of at most 64 bits) and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg`, and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `mem::zeroed` (of types whose all-zero pattern is valid), `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut`, `align_to` and `align_to_mut` between integer types, `get_disjoint_unchecked_mut` of `usize`, `Range<usize>` and `RangeInclusive<usize>` indices, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr`, `f32::to_int_unchecked` and `f64::to_int_unchecked` (targets of at most 64 bits) and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 
