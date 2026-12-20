@@ -1,5 +1,5 @@
 CORE
 main.py
 
-assertion .*== 2.0
+line +10 +assertion
 ^VERIFICATION FAILED$

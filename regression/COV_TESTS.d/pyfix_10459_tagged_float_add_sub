@@ -1,2 +1,3 @@
 regression/python/github_10459_add_float
 regression/python/github_10459_add_float_fail
+regression/python/github_10459_sub_float_fail
