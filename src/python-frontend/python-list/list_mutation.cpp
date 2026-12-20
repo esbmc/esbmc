@@ -133,8 +133,11 @@ list_elem_info python_list::get_list_element_info(
   // A function is stored by its address; storing the code symbol itself
   // aborts with "got invalid code for function" (#6640, #8371). A call comes
   // back as a call statement, which the temp cannot hold (#4699, #8891).
-  const exprt elem =
+  exprt elem =
     decay_function_to_pointer(to_value_expr(raw_elem, converter_.name_space()));
+  // Indexing a str gives a char here, but in Python it is a one-character str.
+  if (elem.type() == char_type())
+    elem = converter_.get_string_handler().char_to_string(elem);
   const type_handler type_handler_ = converter_.get_type_handler();
   reject_tagged_element(type_handler_, elem);
   locationt location = converter_.get_location_from_decl(op);
