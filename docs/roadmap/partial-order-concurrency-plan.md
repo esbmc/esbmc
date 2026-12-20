@@ -12,7 +12,7 @@ global pointers to a local of any function or thread, also stored
 through a pointer in a callee,
 global pointers and thread arguments that point to a `__thread` global,
 shared locals with pointer fields and glibc's union `pthread_cond_t`,
-heap objects with pointer fields,
+heap objects with pointer fields, variable-length array locals that a pointer reaches,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
@@ -510,6 +510,18 @@ fresh value and symex unwound the loops without end
 each, 2026-12-20), `03_wronglock_01` and `04_bzip2smp_01` are now FAILED,
 as expected, in 0.6 and 2.7 s, where they timed out; no other verdict
 changes, and the 482 tests decided before take 319 s against 332 s.
+
+A pointer into a variable-length array local, held in a global or passed as
+a thread argument, stopped symex with an uncaught exception: the access's
+footprint took the element's size, which is not constant. Such an access now
+touches the whole array (`partial_order_{,race_}vla_pointer_element*`,
+`partial_order_thread_arg_vla*`). The same comparison (Z3 4.13.3, 8 s,
+2026-12-20) found this on `mpor_aggregate_ptr_race_vla_element`, which is
+now FAILED, as expected. Of its other 14 disagreements, 7 are the semantic
+and bound differences above, 4 are the `por_local_*_read_fail` tests that
+#12582 addresses, and in 3 (`por_local_mutex`, `github_152_success2`,
+`03_bluetooth_driver_02`) a thread reads main's local after main returns
+without a join, which the default does not report.
 
 `--partial-order` runs under `--incremental-bmc` and `--falsification`: each
 bound is one `--partial-order` run, and the forward condition proves the

@@ -1389,7 +1389,15 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
   if (!is_array_type(pointee->type))
     return expr2tc();
   const type2tc &element = to_array_type(pointee->type).subtype;
-  const BigInt size = type_byte_size(element);
+  BigInt size;
+  try
+  {
+    size = type_byte_size(element);
+  }
+  catch (const array_type2t::dyn_sized_array_excp &)
+  {
+    return expr2tc();
+  }
   // A malloc'd object is an array of bytes: an access of another type names
   // the bytes from its offset, the memory model's byte view (#11730).
   if (size == 0 || (element != root->type && size != 1))
