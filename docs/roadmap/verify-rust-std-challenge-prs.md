@@ -1735,6 +1735,7 @@ not `[1, 1, 1, 1]`), so a forward memcpy would read FAILED.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#TBD | `vrs/unsafe-get-disjoint-unchecked-mut` | in progress (this PR): `<[T]>::get_disjoint_unchecked_mut` in the crate's unsafe code with a disjointness assertion (Ch17) |
 | esbmc#12550 | `vrs/unsafe-align-to` | this PR (draft until Bitwuzla is run): `<[T]>::align_to` and `align_to_mut` between integer types in the crate's unsafe code (Ch17); 5 fixtures, 874 of 874 `rust-frontend` fixtures under Z3 |
 | esbmc#12521 | `vrs/fix-12521-core-integer-copy` | this PR (fixes esbmc#12521): core's own `ptr::copy` and `copy_nonoverlapping` of integer pointees lowered through `__ESBMC_memmove`/`__ESBMC_memcpy` (Ch17 `copy_from_slice`, `rotate_left`, `rotate_right`, `copy_within`) |
 | esbmc#12524 | `vrs/ch16-iter-harnesses` | this PR: Ch16 (iterator adapters) measured with the native frontend (80 crates; 66 with the expected verdict under Bitwuzla, 59 under Z3 with plain BMC; 71 and 61 with `--incremental-bmc`; none wrong; all bounded), `scripts/vrs/ch16_harnesses.py`. No frontend change, no fixture |
@@ -1853,3 +1854,12 @@ suite 874 of 874 under Z3 (Bitwuzla not built); unit tests 969 of 969;
 disjointness assertion, as core's body has none), `copy_from_slice` and the
 unsupported core calls of the Ch17 table (8 crates per size), then another
 challenge by shape.
+
+### Challenge 17: `get_disjoint_unchecked_mut`
+
+Status: in progress (this PR). Chosen by the ranking above: the two
+`get_disjoint_unchecked_mut` crates of `scripts/vrs/ch17_harnesses.py` stop at
+`unsupported Rust unsafe call`, and core's body asserts each index is in bounds
+but not that the indices are disjoint, which is the documented safety condition
+(two `&mut` to one element are undefined behaviour). The call is admitted only
+together with its own disjointness assertion.
