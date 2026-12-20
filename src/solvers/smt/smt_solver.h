@@ -684,6 +684,13 @@ public:
    *  @return Expression representation of a's value */
   virtual BigInt get_bv(smt_astt a, bool is_signed) = 0;
 
+  /** Whether get_bv() can read a's value. False when the model reduces it to a
+   *  term that still contains a quantifier; callers must not invent a value. */
+  virtual bool has_bv_value(smt_astt)
+  {
+    return true;
+  }
+
   /** Reduction or: equals bit0 iff all bits are 0
    * @param op the expr to be reduced
    * @return reduced op

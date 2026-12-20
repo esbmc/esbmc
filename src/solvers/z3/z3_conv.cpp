@@ -1419,6 +1419,13 @@ BigInt z3_convt::get_bv(smt_astt a, bool is_signed)
   return binary2integer(integer2binary(val, e.get_sort().bv_size()), is_signed);
 }
 
+bool z3_convt::has_bv_value(smt_astt a)
+{
+  const z3_smt_ast *za = to_solver_smt_ast<z3_smt_ast>(a);
+  z3::expr e = solver.get_model().eval(za->a, true);
+  return e.is_numeral();
+}
+
 bool z3_convt::get_rational(smt_astt a, BigInt &numerator, BigInt &denominator)
 {
   const z3_smt_ast *za = to_solver_smt_ast<z3_smt_ast>(a);
