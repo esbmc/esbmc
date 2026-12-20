@@ -3759,10 +3759,11 @@ code_contractst::materialize_global_ptr_snapshots(
       continue;
 
     const expr2tc sym = symbol2tc(gtype, g.id);
-    if (std::any_of(
-          assigns_targets.begin(),
-          assigns_targets.end(),
-          [&](const expr2tc &t) { return mentions(t, g.id); }))
+    if (
+      std::any_of(
+        assigns_targets.begin(), assigns_targets.end(), [&](const expr2tc &t) {
+          return mentions(t, g.id);
+        }))
       continue;
 
     const std::string base =
