@@ -2065,9 +2065,16 @@ function_call_builder::instance_class_name(const nlohmann::json &node) const
 
 bool function_call_builder::receiver_class_defines_method() const
 {
+  // The receiver is an instance, or the class itself (`K.index(x)` on a
+  // staticmethod).
+  const nlohmann::json &receiver = call_["func"]["value"];
+  std::string cls = instance_class_name(receiver);
+  if (
+    cls.empty() && receiver.value("_type", "") == "Name" &&
+    json_utils::is_class(receiver["id"].get<std::string>(), converter_.ast()))
+    cls = receiver["id"].get<std::string>();
   return converter_.class_defines_method(
-    instance_class_name(call_["func"]["value"]),
-    call_["func"]["attr"].get<std::string>());
+    cls, call_["func"]["attr"].get<std::string>());
 }
 
 /// Whether the receiver is a name of type Any, so nothing says it is a str.
