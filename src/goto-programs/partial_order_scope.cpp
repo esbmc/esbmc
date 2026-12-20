@@ -609,10 +609,6 @@ private:
     // thrd_create takes no attributes, so its argument comes one earlier.
     if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
-    // The model returns ESRCH for a thread that has ended, which it reads
-    // from bookkeeping that symex renames in its own thread order.
-    if (name == "pthread_detach" && !is_nil_expr(call.ret))
-      return reject("using the result of " + callee_name(call));
     // The model's key count, and the lock field its mutex destroy check
     // reads, are renamed in symex's thread order, so a thread that symex runs
     // first would not see another thread's change.
@@ -988,15 +984,16 @@ std::set<irep_idt> partial_order_constant_globals(
   return constants;
 }
 
-bool partial_order_cancels(const goto_functionst &goto_functions)
+bool partial_order_calls(
+  const goto_functionst &goto_functions,
+  const std::string &callee)
 {
   for (const auto &[name, fn] : goto_functions.function_map)
     if (is_partial_order_user_function(name, fn))
       for (const auto &instruction : fn.body.instructions)
         if (
           instruction.is_function_call() &&
-          callee_name(to_code_function_call2t(instruction.code)) ==
-            "pthread_cancel")
+          pthread_name(to_code_function_call2t(instruction.code)) == callee)
           return true;
   return false;
 }
