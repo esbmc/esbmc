@@ -1,0 +1,7 @@
+regression/esbmc-unix/partial_order_constant_global
+regression/esbmc-unix/partial_order_constant_global_fail
+regression/esbmc-unix/partial_order_constant_global_events
+regression/esbmc-unix/partial_order_constant_global_address
+regression/esbmc-unix/partial_order_constant_global_address_fail
+regression/esbmc-unix/partial_order_constant_global_call
+regression/esbmc-unix/partial_order_constant_global_call_fail

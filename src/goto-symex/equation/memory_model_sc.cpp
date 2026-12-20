@@ -88,8 +88,12 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
   {
     if (is_member2t(pa[i]) && is_member2t(pb[i]))
     {
-      if (to_member2t(pa[i]).member != to_member2t(pb[i]).member)
-        return gen_false_expr();
+      if (to_member2t(pa[i]).member == to_member2t(pb[i]).member)
+        continue;
+      // A union's members share its first byte.
+      if (is_union_type(to_member2t(pa[i]).source_value->type))
+        break;
+      return gen_false_expr();
     }
     else if (
       is_index2t(pa[i]) && is_index2t(pb[i]) &&
@@ -1091,9 +1095,11 @@ bool memory_model_sct::is_atomic_access(
   for (const expr2tc &step : access_path(footprint))
   {
     type = ns->follow(type);
-    if (is_member2t(step) && type.id() == typet::t_struct)
+    if (
+      is_member2t(step) &&
+      (type.id() == typet::t_struct || type.id() == typet::t_union))
     {
-      const struct_typet &s = to_struct_type(type);
+      const struct_union_typet &s = to_struct_union_type(type);
       const irep_idt &name = to_member2t(step).member;
       const struct_typet::componentt *c = nullptr;
       for (const auto &comp : s.components())

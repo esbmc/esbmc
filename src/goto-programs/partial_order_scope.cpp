@@ -5,6 +5,8 @@
 #include <util/message/message.h>
 
 #include <algorithm>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -364,14 +366,16 @@ public:
         if (!is_nil_expr(value) && !is_code_function_call2t(value))
           reach(value);
       });
-    while (changed)
+    // A store through a pointer may land in a shared global, so a pass runs
+    // even when no thread argument or global pointer named a local.
+    do
     {
       changed = false;
       for (const auto &[name, fn] : goto_functions.function_map)
         if (is_partial_order_user_function(name, fn))
           for (const auto &instruction : fn.body.instructions)
             follow(instruction);
-    }
+    } while (changed);
     return shared;
   }
 
@@ -415,12 +419,15 @@ private:
     if (instruction.is_assign())
     {
       const code_assign2t &assign = to_code_assign2t(instruction.code);
-      const expr2tc root = root_of_part(assign.target);
+      const expr2tc target = strip_typecasts(assign.target);
+      const expr2tc root = root_of_part(target);
       // A pointer stored in a shared local is read by the threads it is
-      // shared with, so the address it holds is shared too.
+      // shared with, so the address it holds is shared too. So is one stored
+      // through a pointer, which may point into a shared global.
       if (
-        is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
-                              shared.count(to_symbol2t(root).thename)))
+        (is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
+                               shared.count(to_symbol2t(root).thename))) ||
+        (is_dereference2t(root) && is_pointer_type(target->type)))
         reach(assign.source);
       return;
     }
@@ -937,6 +944,48 @@ std::set<irep_idt> partial_order_shared_locals(
   const namespacet &ns)
 {
   return thread_arg_flowt(goto_functions, ns).locals();
+}
+
+std::set<irep_idt> partial_order_constant_globals(
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
+{
+  std::set<irep_idt> read, changed;
+  std::function<void(const expr2tc &, bool)> walk =
+    [&](const expr2tc &e, bool address_taken) {
+      if (is_nil_expr(e))
+        return;
+      if (
+        is_symbol2t(e) && is_number_type(e->type) &&
+        is_partial_order_global(ns, to_symbol2t(e).thename))
+        (address_taken ? changed : read).insert(to_symbol2t(e).thename);
+      address_taken = address_taken || is_address_of2t(e);
+      e->foreach_operand([&](const expr2tc &op) { walk(op, address_taken); });
+    };
+  for (const auto &[name, fn] : goto_functions.function_map)
+    for (const auto &instruction : fn.body.instructions)
+    {
+      walk(instruction.guard, false);
+      walk(instruction.code, false);
+      expr2tc lhs;
+      if (instruction.is_assign())
+        lhs = to_code_assign2t(instruction.code).target;
+      else if (instruction.is_function_call())
+        lhs = to_code_function_call2t(instruction.code).ret;
+      // __ESBMC_main assigns the initialisers before it calls main.
+      if (
+        name != goto_functions.main_id() && !is_nil_expr(lhs) &&
+        is_symbol2t(strip_typecasts(lhs)))
+        changed.insert(to_symbol2t(strip_typecasts(lhs)).thename);
+    }
+  std::set<irep_idt> constants;
+  std::set_difference(
+    read.begin(),
+    read.end(),
+    changed.begin(),
+    changed.end(),
+    std::inserter(constants, constants.end()));
+  return constants;
 }
 
 bool partial_order_cancels(const goto_functionst &goto_functions)

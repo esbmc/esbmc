@@ -638,6 +638,14 @@ void goto_loopst::note_pointer_write(
   written_ptrs.push_back(extract_queried_pointer(target));
 }
 
+/// The calls --loop-write-check puts around a loop's abstract iteration: symex
+/// reads them, they have no body and write nothing.
+static bool is_loop_region_marker(const irep_idt &name)
+{
+  return name == "c:@F@__ESBMC_loop_region_begin" ||
+         name == "c:@F@__ESBMC_loop_region_end";
+}
+
 bool goto_loopst::summarise_call(
   const code_function_call2t &call,
   std::vector<irep_idt> &in_progress,
@@ -655,6 +663,8 @@ bool goto_loopst::summarise_call(
   collect_loop_symbols(call.ret, local.modified);
 
   const irep_idt &callee = to_symbol2t(call.function).thename;
+  if (is_loop_region_marker(callee))
+    return true;
   for (const expr2tc &arg : written_arguments(callee, call.operands))
   {
     local.writes_through_pointer = true;
@@ -831,6 +841,8 @@ void goto_loopst::get_modified_variables(
     add_loop_var(*loop, function_call.ret, true);
 
     const irep_idt &identifier = to_symbol2t(function_call.function).thename;
+    if (is_loop_region_marker(identifier))
+      return;
     for (const expr2tc &arg :
          written_arguments(identifier, function_call.operands))
     {
