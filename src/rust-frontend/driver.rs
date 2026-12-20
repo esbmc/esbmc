@@ -173,6 +173,7 @@ enum Op {
     FloatEnclosure = 97,
     Zero = 98,
     DistinctIndices = 99,
+    MaybeUninitArray = 100,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -967,6 +968,26 @@ fn zero_valid<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 }
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
+}
+// `[T; N]` and `[MaybeUninit<T>; N]`: `Some(false)` from the first to the
+// second, `Some(true)` from the second to the first (`array::IntoIter`).
+fn maybe_uninit_array<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<bool> {
+    let (ty::Array(a, n), ty::Array(b, m)) = (from.kind(), to.kind()) else {
+        return None;
+    };
+    let inner = |t: Ty<'tcx>| match t.kind() {
+        ty::Adt(_, args) if maybe_uninit(tcx, t) => Some(args.type_at(0)),
+        _ => None,
+    };
+    if n != m {
+        None
+    } else if inner(*b) == Some(*a) {
+        Some(false)
+    } else if inner(*a) == Some(*b) {
+        Some(true)
+    } else {
+        None
+    }
 }
 // The functions `vec![..]` expands to and what they call: the boxed array,
 // `from_elem` and its specialisations, and the checks and reservations nested
@@ -2524,11 +2545,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         };
         // A transmute is lowered by representation, which core's callers keep
         // valid; in the crate only a char (checked), a pointer's address, plain
-        // integer data and the identity are.
+        // integer data, an array into its `MaybeUninit` elements and the
+        // identity are.
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
                 && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && !str_to_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                && maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                    != Some(false)
                 && *to.kind() != ty::Char
                 && !(*to == self.tcx.types.usize
                     && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
@@ -2559,6 +2583,18 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 s.op = Op::Transmute;
                 s.lhs = self.operand(o)?;
+            }
+            // `array::IntoIter::new` and `into_iter`: each element is wrapped
+            // in, or taken out of, its `MaybeUninit`.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                    .is_some() =>
+            {
+                s.op = Op::MaybeUninitArray;
+                s.lhs = self.operand(o)?;
+                s.variant =
+                    maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                        .unwrap_or_default() as usize;
             }
             // A niche-tagged one-byte enum as a `u8`: core's slice ordering
             // transmutes a `ControlFlow<bool>`.
