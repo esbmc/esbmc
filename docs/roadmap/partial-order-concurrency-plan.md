@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-19):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-20):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -40,7 +40,8 @@ and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
-merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
+merged, and the fix for an `_Atomic` increment through a pointer (#12412)
+in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
 Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -78,7 +79,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-19.
+**Last updated:** 2026-12-20.
 
 ## 1. Goal
 
@@ -839,6 +840,17 @@ that the scope check rejected for a barrier call (33 runs, Z3 4.8.12,
 every verdict right (median 1.6 s, against 0.7 s for the default on the 29
 both decide); one stops at a global pointer and one times out. The default
 times out on 3, and `--partial-order` decides 2 of them, in 2.0 and 12.7 s.
+
+Fixed: an increment, decrement or compound assignment of an `_Atomic`
+element, field or pointee, as `A[i]++` with `_Atomic int *A`, was a
+separate read and write, so `--partial-order` could lose one thread's
+update; the frontend wrapped the read-modify-write in an atomic section only
+for an `_Atomic` variable (C11 6.5.2.4p2, 6.5.16.2p3). It now wraps every
+`_Atomic` lvalue, read from the symbol table as the race check reads it
+(`partial_order_atomic_rmw_deref*`). `weaver/popl20-min-max-inc-dec`
+(#12412, `--32 --unwind 2` and 3 `--no-unwinding-assertions`, Z3 4.13.3)
+was FAILED and is now SUCCESSFUL, as expected, in 15 and 48 s; the default,
+also at `--context-bound 3`, times out at 120 s.
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 
