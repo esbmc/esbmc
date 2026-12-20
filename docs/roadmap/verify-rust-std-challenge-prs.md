@@ -2341,3 +2341,12 @@ Fixtures `unsupported_unsafe_byte_add_{zst,unit_field}`; the six `unsafe_byte_*`
 fixtures and the rest of `regression/rust-frontend` are unchanged. Mutation
 (guard always admits) makes both new fixtures fail under both solvers. Kani
 not run.
+
+### Native frontend: raw pointer casts of objects that hold a `()` (esbmc#12622)
+
+Status: in progress (this PR, `vrs/fix-12622-unit-pointer-cast`). Chosen by the
+rule that a wrong verdict (false proof) outranks a missing feature: the PR for
+esbmc#12258 rejected byte offsets on such pointees, but a pointer cast to
+another type (`*const [(u8, ()); 4]` as `*const u8`) still gave SUCCESSFUL for
+an access past Rust's end of the object. No other open `vrs/`, `feat/rust-*` or
+`lean/*` PR claims it.
