@@ -2285,3 +2285,13 @@ modelled and stay rejected.
 **Next increment by the ranking.** A strategy for the Ch8 sort crates, which
 now convert but exhaust the solver under plain BMC: `--incremental-bmc` or a
 smaller N, then loop bounds as in Ch17. Not a frontend construct.
+
+### Native frontend: byte offsets on `()`-sized pointees (esbmc#12258)
+
+Status: in progress (this PR, `vrs/fix-12258-zst-byte-offset`). Chosen by the
+priority rule of the scheduled task: a wrong verdict (false proof) outranks a
+missing feature. Reproduced 2026-12-20 on ESBMC master `b838b789d` (Z3 4.13.3,
+Linux x86_64, Bitwuzla not built: CaDiCaL download from `github.com` refused):
+`[(); 8]` with `p.byte_add(1)` gives SUCCESSFUL (Miri: UB, the allocation has
+size 0), and so does `[(u8, ()); 4]` read as `*const u8` with `byte_add(5)`
+(Rust size 4, ESBMC size 8). Cause: the frontend gives `()` one byte.
