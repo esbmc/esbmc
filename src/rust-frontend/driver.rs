@@ -2371,7 +2371,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         callee: ty::Instance<'tcx>,
         span: rustc_span::Span,
     ) -> Result<usize, String> {
-        let entry = (!callee.def_id().is_local()).then(|| self.entry.unwrap_or(span));
+        // A closure's wrapper belongs to the closure's crate.
+        let owner = match (
+            callee.def,
+            callee
+                .args
+                .first()
+                .and_then(|a| a.as_type())
+                .map(|t| t.kind()),
+        ) {
+            (ty::InstanceKind::ClosureOnceShim { .. }, Some(&ty::Closure(id, _))) => id,
+            _ => callee.def_id(),
+        };
+        let entry = (!owner.is_local()).then(|| self.entry.unwrap_or(span));
         let mut ids = self.ids.borrow_mut();
         let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
         // A new instance of a function on its own call chain may instantiate
@@ -2416,6 +2428,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Some(f) => self.instance_address(f, span),
             None => self.fail(span, "fn pointer"),
         }
+    }
+    // The wrapper of a closure coerced to a fn pointer: rustc's
+    // `ClosureOnceShim` instance, which `closure_pointer_shim` lowers.
+    fn closure_address(&self, op: &Operand<'tcx>, span: rustc_span::Span) -> Result<usize, String> {
+        let ty::Closure(id, args) = *op.ty(&self.body.local_decls, self.tcx).kind() else {
+            return self.fail(span, "closure coerced to a fn pointer");
+        };
+        let shim = ty::Instance::resolve_closure(self.tcx, id, args, ty::ClosureKind::FnOnce);
+        let body = ty::Instance::new_raw(id, args);
+        if !matches!(shim.def, ty::InstanceKind::ClosureOnceShim { .. })
+            || !args.as_closure().upvar_tys().is_empty()
+            || !lowerable(self.tcx, body.def)
+            || self
+                .types
+                .borrow_mut()
+                .index(self.tcx, Ty::new_closure(self.tcx, id, args))
+                .is_none()
+        {
+            return self.fail(span, "closure coerced to a fn pointer");
+        }
+        self.function_index(shim, span)
     }
     fn instance_address(
         &self,
@@ -2957,8 +2990,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::ClosureFnPointer(_), _),
-                ..,
-            ) => return self.fail(span, "closure coerced to a fn pointer"),
+                o,
+                _,
+            ) => {
+                s.op = Op::FunctionAddress;
+                s.variant = self.closure_address(o, span)?;
+            }
             // Rust does not specify whether two fn pointers to the same
             // function compare equal, nor whether distinct ones differ.
             Rvalue::BinaryOp(_, pair)
@@ -3212,17 +3249,22 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
                 functions.push(None);
                 continue;
             }
-            let function =
-                lower(tcx, index, &mut ids, &mut types).map_err(|e| match ids[index].2 {
-                    Some(call) => format!(
-                        "{e} in {} code called at {}",
-                        tcx.crate_name(ids[index].0.def_id().krate),
-                        tcx.sess
-                            .source_map()
-                            .span_to_diagnostic_string(call.source_callsite())
-                    ),
-                    None => e,
-                })?;
+            let lowered = match ids[index].0.def {
+                ty::InstanceKind::ClosureOnceShim { .. } => {
+                    closure_pointer_shim(tcx, index, &mut ids, &mut types)
+                }
+                _ => lower(tcx, index, &mut ids, &mut types),
+            };
+            let function = lowered.map_err(|e| match ids[index].2 {
+                Some(call) => format!(
+                    "{e} in {} code called at {}",
+                    tcx.crate_name(ids[index].0.def_id().krate),
+                    tcx.sess
+                        .source_map()
+                        .span_to_diagnostic_string(call.source_callsite())
+                ),
+                None => e,
+            })?;
             functions.push(Some(function));
         }
         types.close_upcasts();
@@ -3448,6 +3490,111 @@ fn dispatch<'tcx>(
     }
     Ok(Function {
         name: tcx.def_path_str_with_args(def, instance.args),
+        arg_count: inputs.len(),
+        locals,
+        blocks,
+        _arena: arena,
+    })
+}
+// The function a non-capturing closure coerced to a fn pointer designates:
+// the pointer's signature, a zero-sized local of the closure type and a call
+// of the closure's body on a reference to it.
+fn closure_pointer_shim<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    index: usize,
+    ids: &mut Instances<'tcx>,
+    types: &mut Types<'tcx>,
+) -> Result<Function, String> {
+    let instance = ids[index].0;
+    let ty::Closure(def, closure_args) = *instance.args.type_at(0).kind() else {
+        return Err("unsupported Rust closure coerced to a fn pointer".into());
+    };
+    let span = tcx.def_span(def);
+    let fail = || {
+        format!(
+            "unsupported Rust closure coerced to a fn pointer at {}",
+            tcx.sess.source_map().span_to_diagnostic_string(span)
+        )
+    };
+    let closure = Ty::new_closure(tcx, def, closure_args);
+    let sig = tcx.instantiate_bound_regions_with_erased(closure_args.as_closure().sig());
+    let [tuple] = sig.inputs() else {
+        return Err(fail());
+    };
+    let inputs = tuple.tuple_fields();
+    let reference = Ty::new_ref(tcx, tcx.lifetimes.re_erased, closure, ty::Mutability::Not);
+    let mut locals = Vec::new();
+    for (i, t) in std::iter::once(sig.output())
+        .chain(inputs.iter())
+        .chain([closure, reference])
+        .enumerate()
+    {
+        locals.push(Local {
+            ty: types.index(tcx, t).ok_or_else(fail)?,
+            name: format!("_{i}"),
+            ..Default::default()
+        });
+    }
+    let (data, borrow) = (inputs.len() + 1, inputs.len() + 2);
+    let line = tcx.sess.source_map().lookup_char_pos(span.lo()).line;
+    let mut arena = Arena::default();
+    let mut slot = |id: usize| {
+        let projection: Box<[Projection]> = Vec::new().into();
+        let slice = Slice::from_slice(&projection);
+        arena.projections.push(projection);
+        FfiOperand {
+            is_local: 1,
+            value: id as u64,
+            projection: slice,
+            ..Default::default()
+        }
+    };
+    let body = ty::Instance::new_raw(def, closure_args);
+    let callee = ids
+        .iter()
+        .position(|&(f, _, l)| f == body && l.is_none())
+        .unwrap_or_else(|| {
+            ids.push((body, index, None));
+            ids.len() - 1
+        });
+    let args = std::iter::once(borrow)
+        .chain(1..=inputs.len())
+        .map(&mut slot)
+        .collect();
+    let jump = |op: Op, target: usize| Terminator {
+        op,
+        line,
+        target,
+        ..Default::default()
+    };
+    let blocks = vec![
+        Block {
+            statements: vec![Statement {
+                op: Op::Ref,
+                line,
+                dst: slot(borrow),
+                lhs: slot(data),
+                ..Default::default()
+            }],
+            terminator: Terminator {
+                dst: slot(0),
+                callee,
+                ..jump(Op::Call, 1)
+            },
+            message: String::new(),
+            targets: vec![],
+            args,
+        },
+        Block {
+            statements: vec![],
+            terminator: jump(Op::Return, 0),
+            message: String::new(),
+            targets: vec![],
+            args: vec![],
+        },
+    ];
+    Ok(Function {
+        name: format!("{}::{{fn pointer shim}}", tcx.def_path_str(def)),
         arg_count: inputs.len(),
         locals,
         blocks,
