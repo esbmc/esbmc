@@ -1,6 +1,7 @@
 #include "python_list_internal.h"
 
 #include <python-frontend/set/python_set.h>
+#include <algorithm>
 
 using namespace python_expr;
 using namespace python_list_detail;
@@ -945,9 +946,13 @@ exprt python_list::contains(const exprt &item, const exprt &list)
   refuse_skipped_eq(
     list, item, "'in'", converter_.get_location_from_decl(list_value_));
 
+  // Not type_handler::is_numeric_scalar_type: contains_number holds an int in
+  // 64 bits, which would truncate a wider one.
+  const std::vector<typet> number_types = {
+    long_long_int_type(), double_type(), bool_type()};
   if (
-    item.type() == long_long_int_type() || item.type() == double_type() ||
-    item.type() == bool_type())
+    std::find(number_types.begin(), number_types.end(), item.type()) !=
+    number_types.end())
     return contains_number(item, list);
 
   // Get type and size information for the item
