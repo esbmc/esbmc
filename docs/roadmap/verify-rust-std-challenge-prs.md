@@ -2382,3 +2382,11 @@ and `unsupported_vec_into_iter_zst` fail. Native oracle agrees on
 fixture is undefined behaviour that does not panic natively, and Kani reports
 SUCCESSFUL for it (it does not flag the read), so neither confirms it; Miri
 does. Unit tests were not built (no C++ changed); coverage unmeasured.
+
+### Challenge 22 (`str` iterators): harnesses measured
+
+Status: in progress (this PR, `vrs/ch22-str-iter-harnesses`). Chosen by the
+rule of the unmeasured challenge with the fewest unsupported constructs by
+shape: Ch22 is `core::str::iter` only (no `alloc`), and `str::chars` and
+`from_utf8` are already lowered. `scripts/vrs/ch22_harnesses.py` writes the
+crates; the measurement follows.
