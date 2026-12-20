@@ -1096,16 +1096,36 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         .is_some_and(|layout| layout.is_zst())
 }
 
-// `<[T]>::get_disjoint_unchecked_mut::<usize, N>`: the index type is the
-// second type argument, after the element type.
-fn is_get_disjoint_unchecked_mut<'tcx>(
+// `<[T]>::get_disjoint_unchecked_mut::<I, N>`: the index type `I` is the
+// second type argument, after the element type. `usize` is 0, `Range<usize>`
+// 1 and `RangeInclusive<usize>` 2.
+fn get_disjoint_unchecked_mut_index<'tcx>(
     tcx: TyCtxt<'tcx>,
     id: DefId,
     args: ty::GenericArgsRef<'tcx>,
-) -> bool {
-    tcx.crate_name(id.krate).as_str() == "core"
-        && tcx.item_name(id).as_str() == "get_disjoint_unchecked_mut"
-        && args.types().nth(1) == Some(tcx.types.usize)
+) -> Option<usize> {
+    if tcx.crate_name(id.krate).as_str() != "core"
+        || tcx.item_name(id).as_str() != "get_disjoint_unchecked_mut"
+    {
+        return None;
+    }
+    let index = args.types().nth(1)?;
+    if index == tcx.types.usize {
+        return Some(0);
+    }
+    let ty::Adt(def, range_args) = index.kind() else {
+        return None;
+    };
+    if range_args.types().next() != Some(tcx.types.usize) {
+        return None;
+    }
+    if tcx.is_lang_item(def.did(), LangItem::Range) {
+        Some(1)
+    } else if tcx.is_lang_item(def.did(), LangItem::RangeInclusiveStruct) {
+        Some(2)
+    } else {
+        None
+    }
 }
 
 // `copy_to`, `copy_from` and their `_nonoverlapping` forms on a raw pointer
@@ -4037,8 +4057,8 @@ fn lower<'tcx>(
                         && fn_args.types().all(|t| t.is_integral()))
                     // `get_disjoint_unchecked_mut` of `usize` indices: core's body
                     // checks each index is in bounds; the call asserts they are
-                    // pairwise distinct (`DistinctIndices` below).
-                    && !(is_get_disjoint_unchecked_mut(tcx, id, fn_args))
+                    // pairwise distinct or disjoint (`DistinctIndices` below).
+                    && get_disjoint_unchecked_mut_index(tcx, id, fn_args).is_none()
                     && !slice_from_raw_parts(tcx, id)
                     // `as_ref` and `as_mut` of a sized pointee: the borrow in
                     // core's body is checked (`DerefCheck`). A `dyn` pointee is
@@ -4126,23 +4146,26 @@ fn lower<'tcx>(
                 }
                 // `get_disjoint_unchecked_mut` in the crate's `unsafe` code: two
                 // `&mut` to one element are undefined behaviour, so the indices
-                // must be pairwise distinct. Core's body does not check it.
+                // must be pairwise distinct (ranges: disjoint, by core's
+                // `is_overlapping`). Core's body does not check it.
                 if let [_, indices] = &args[..] {
-                    if ctx.user_unsafe
-                        && !term
-                            .source_info
-                            .span
-                            .in_external_macro(tcx.sess.source_map())
-                        && is_get_disjoint_unchecked_mut(tcx, id, fn_args)
-                    {
-                        let indices = ctx.operand(&indices.node)?;
-                        ctx.flush(&mut stmts, line);
-                        stmts.push(Statement {
-                            op: Op::DistinctIndices,
-                            line,
-                            lhs: indices,
-                            ..Default::default()
-                        });
+                    if let Some(kind) = get_disjoint_unchecked_mut_index(tcx, id, fn_args) {
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                        {
+                            let indices = ctx.operand(&indices.node)?;
+                            ctx.flush(&mut stmts, line);
+                            stmts.push(Statement {
+                                op: Op::DistinctIndices,
+                                line,
+                                lhs: indices,
+                                variant: kind,
+                                ..Default::default()
+                            });
+                        }
                     }
                 }
                 // `as_ref` and `as_mut` of a raw slice pointer: the reference
