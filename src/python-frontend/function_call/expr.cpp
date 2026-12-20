@@ -980,6 +980,9 @@ exprt function_call_expr::handle_bool_call(
   value_expr = converter_.optional_or_instance_truth(
     value_expr, converter_.get_location_from_decl(call_));
   const typet bool_t = type_handler_.get_typet("bool", arg_size);
+  // An instance held by reference is true unless it is None.
+  if (converter_.is_user_class_pointer(value_expr.type()))
+    return typecast_exprt(value_expr, bool_t);
   return retype_or_typecast(value_expr, bool_t);
 }
 
