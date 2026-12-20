@@ -7560,6 +7560,15 @@ void python_annotation<Json>::add_type_annotation(const std::string &func_name)
 
       // Add annotation to a specific function
       annotate_function(elem);
+      // A function it calls with an int at one call and a float at another
+      // gets a copy per type, as without --function (see
+      // are_specializable_types); otherwise one of the calls misreads it.
+      for (Json &callee : ast_["body"])
+        if (
+          callee["_type"] == "FunctionDef" && callee["name"] != func_name &&
+          !find_function_calls(callee["name"], elem["body"]).empty())
+          annotate_function(callee);
+      apply_pending_specializations();
       return;
     }
   }
