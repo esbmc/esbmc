@@ -214,7 +214,10 @@ enum class rust_opt : uint32_t
   maybe_uninit_array = 100,
   // lhs, a reference to a struct ending in an array, as a reference to the
   // struct ending in the slice of that array (tail_struct).
-  unsize_tail_struct = 101
+  unsize_tail_struct = 101,
+  // lhs, a `&[u8]`; rhs, a usize scratch local. Asserted: the slice is
+  // nonempty, its last byte is nul and no other byte is.
+  nul_terminated = 102
 };
 
 template <typename T>
