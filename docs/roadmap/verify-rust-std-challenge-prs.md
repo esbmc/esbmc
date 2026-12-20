@@ -1853,3 +1853,14 @@ suite 874 of 874 under Z3 (Bitwuzla not built); unit tests 969 of 969;
 disjointness assertion, as core's body has none), `copy_from_slice` and the
 unsupported core calls of the Ch17 table (8 crates per size), then another
 challenge by shape.
+
+### Challenge 8 (SmallSort): first probe
+
+Status: in progress (this PR). Challenge 8 (open, #56) asks for memory safety
+and sorting contracts of `smallsort.rs` for arbitrary `T` and length. Chosen by
+shape: the functions are integer-and-pointer code (`swap_if_less`,
+`insert_tail`, `insertion_sort_shift_left`, `sort4_stable`,
+`has_efficient_in_place_swap`) with no `Vec`, `String` or `alloc`, and nothing
+else unmeasured is closer to the constructs already lowered
+(`ptr::copy`, `copy_nonoverlapping`, `select_unpredictable`, `ptr::read`).
+`scripts/vrs/ch8_harnesses.py` cuts verbatim copies from the pinned commit.
