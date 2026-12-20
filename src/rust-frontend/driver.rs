@@ -1782,6 +1782,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
         }
     }
+    // A zero-sized closure value: one operand per upvar, each a closure
+    // constant, or none when it captures nothing.
+    fn closure_constant(&self, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ty::Closure(_, args) = t.kind() else {
+            return None;
+        };
+        let operands: Box<[FfiOperand]> = args
+            .as_closure()
+            .upvar_tys()
+            .iter()
+            .map(|upvar| upvar.is_closure().then(|| self.closure_constant(upvar))?)
+            .collect::<Option<Vec<_>>>()?
+            .into();
+        let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
+        self.pending.borrow_mut().last_mut().unwrap().operands = Slice::from_slice(&operands);
+        self.arena.borrow_mut().operands.push(operands);
+        Some(temp)
+    }
     // A scalar constant is an operand; a tuple, struct, enum or array constant
     // is built field by field into a fresh local, and a reference constant
     // borrows a static copy of its pointee.
@@ -1874,9 +1892,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.arena.borrow_mut().operands.push(operands);
             return Some(temp);
         }
-        // A closure constant captures nothing.
+        // A closure constant has no data: each upvar is itself a closure
+        // constant (`map_fold`'s closure holds two).
         if t.is_closure() {
-            return self.build(t, 0, Op::Aggregate, FfiOperand::default());
+            return self.closure_constant(t);
         }
         let parts = self
             .tcx
@@ -2946,15 +2965,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
-            // `*const [u8]` as `*const CStr` or `*const [i8]`: a slice newtype
-            // has the slice's layout, so the pointer keeps its address and
-            // length. A `str` pointer is not cast this way.
+            // `*const [u8]` as `*const CStr`, `*const [i8]` or `*const str`
+            // (core's `from_utf8_unchecked_mut`): a slice newtype and `str`
+            // have the slice's layout, so the pointer keeps its address and
+            // length.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
                     (ty::RawPtr(from, _), ty::RawPtr(to, _))
-                        if (from.is_slice() || slice_newtype(self.tcx, *from).is_some())
-                            && (to.is_slice() || slice_newtype(self.tcx, *to).is_some())
+                        if (from.is_slice() || from.is_str() || slice_newtype(self.tcx, *from).is_some())
+                            && (to.is_slice() || to.is_str() || slice_newtype(self.tcx, *to).is_some())
                 ) =>
             {
                 s.op = Op::Cast;
