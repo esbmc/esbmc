@@ -573,6 +573,7 @@ private:
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void distinct_indices(const rust_statementt &object);
+  void nul_terminated(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1860,6 +1861,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::distinct_indices:
     distinct_indices(object);
     return;
+  case rust_opt::nul_terminated:
+    nul_terminated(object);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -3047,6 +3051,41 @@ void convertert::distinct_indices(const rust_statementt &object)
   for (uint64_t i = 0; i < length; ++i)
     for (uint64_t j = i + 1; j < length; ++j)
       body.push_back(code_assert2tc(not2tc(overlap(i, j)), loc));
+}
+
+// `CStr::from_bytes_with_nul_unchecked(bytes)` in the crate's unsafe code:
+// undefined behaviour unless `bytes` ends in a nul and holds no other. "No
+// other" is asserted of a nondeterministic index below the last one, which
+// covers every index without a loop over a symbolic length.
+void convertert::nul_terminated(const rust_statementt &object)
+{
+  const expr2tc bytes = operand(object.lhs).first;
+  const expr2tc index = operand(object.rhs).first;
+  if (!is_struct_type(bytes->type))
+    invalid("nul_terminated operand");
+  const auto &members = to_struct_type(bytes->type).members;
+  if (members.size() != 2 || !is_pointer_type(members[0]))
+    invalid("nul_terminated of a non-slice");
+  const type2tc &element = to_pointer_type(members[0]).subtype;
+  const expr2tc data = member2tc(members[0], bytes, "data");
+  const expr2tc len = member2tc(size_type2(), bytes, "len");
+  const auto at = [&](const expr2tc &offset) {
+    return dereference2tc(element, add2tc(members[0], data, offset));
+  };
+  const expr2tc last = sub2tc(size_type2(), len, gen_one(size_type2()));
+  const expr2tc nonempty = notequal2tc(len, gen_zero(size_type2()));
+  auto loc = location(object.line);
+  loc.comment("from_bytes_with_nul_unchecked: input was not nul-terminated");
+  body.push_back(code_assert2tc(nonempty, loc));
+  body.push_back(code_assume2tc(nonempty, loc));
+  body.push_back(code_assert2tc(equality2tc(at(last), gen_zero(element)), loc));
+  loc.comment("from_bytes_with_nul_unchecked: input contained interior nul");
+  body.push_back(code_assign2tc(index, gen_nondet(size_type2()), loc));
+  body.push_back(code_ifthenelse2tc(
+    lessthan2tc(index, last),
+    code_assert2tc(notequal2tc(at(index), gen_zero(element)), loc),
+    expr2tc(),
+    loc));
 }
 
 // `__ESBMC_memset` sets the range in one assignment when symex can; otherwise

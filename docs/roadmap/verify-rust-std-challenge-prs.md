@@ -1812,6 +1812,7 @@ from the Ch17 table, and a bound for the `Split` drain loops.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12608 | `vrs/cstr-from-bytes-with-nul-unchecked` | this PR: `CStr::from_bytes_with_nul_unchecked` in the crate's unsafe code with its safety contract (nonempty, last byte nul, no other nul) asserted at the call site; 4 `unsafe_cstr_unchecked_*` fixtures; Ch13 38 to 40 of 46 crates with the expected verdict |
 | esbmc#12579 | `vrs/ch8-smallsort-harnesses` | this PR: Ch8 (SmallSort) measured with the native frontend (47 crates, bounded, `u8`/`u32`; 45 of 47 with the expected verdict under Bitwuzla, 42 of 47 under Z3, none wrong, none rejected), `scripts/vrs/ch8_harnesses.py`. No frontend change, no fixture |
 | esbmc#12572 | `vrs/unsafe-get-disjoint-unchecked-mut` | this PR (draft until Bitwuzla is run): `<[T]>::get_disjoint_unchecked_mut` of `usize` indices in the crate's unsafe code, with an assertion that the indices are pairwise distinct (Ch17); 6 fixtures, 885 of 885 `rust-frontend` fixtures under Z3 |
 | esbmc#12565 | `vrs/ch18-slice-iter-harnesses` | this PR: Ch18 (slice iterators) measured with the native frontend (176 crates; 158 with the expected verdict under Bitwuzla, 152 under Z3; none wrong; all bounded), `scripts/vrs/ch18_harnesses.py`. No frontend change, no fixture |
@@ -2240,6 +2241,34 @@ and a slice tail), which the slice-newtype representation (one field) does not
 cover. Next increment by the ranking: that struct-tail unsizing, then `next`'s
 `get_unchecked(..).assume_init_read()` and the iterator's `Drop`.
 Kani not run. Not a solution to any challenge: these are copies, bounded.
+
+### Challenge 13: `CStr::from_bytes_with_nul_unchecked` (esbmc#12608)
+
+Measured 2026-12-20 on ESBMC master `cff9d2f74` plus this PR (Linux x86_64,
+LLVM 18), Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Bitwuzla
+0.9.0 (built from a git clone of CaDiCaL 2.1.2, the `github.com` archive being
+refused) and Z3 4.8.12, `esbmc main.rs` and `esbmc --z3 main.rs`. Chosen
+because the Ch13 table above left `from_bytes_with_nul_unchecked` (2 crates)
+rejected at `unsupported Rust unsafe call`, with a reason stated there: core
+compiles its precondition out of the runtime body.
+
+The call site now asserts the documented safety contract: the slice is
+nonempty, its last byte is nul, and no other byte is. The last clause is an
+assertion on a nondeterministic index below the last one, so there is no loop
+over a symbolic length. Core's own calls (for example inside
+`from_bytes_with_nul`) are not given the check.
+
+| Item | Result |
+|---|---|
+| Ch13 `from_bytes_with_nul_unchecked_4`, `_8` (bounded, N = 4, 8) | SUCCESSFUL under Bitwuzla and Z3, under 1 s; before: rejected |
+| Ch13 total | 40 of 46 crates (87.0%) with the expected verdict, none opposite (before: 38); `to_str` (4) out of memory and `from_ptr` (2) unchanged |
+| fixtures `unsafe_cstr_unchecked_{pass,empty_fail,no_nul_fail,interior_fail}` | expected verdict under both solvers; `rust-frontend` suite 918 of 918 under Bitwuzla and under `--z3` |
+| mutations | interior-nul assertion dropped: `interior_fail` SUCCESSFUL (both solvers); the other two assertions dropped: `empty_fail` and `no_nul_fail` SUCCESSFUL |
+| native oracle | agrees on `unsafe_cstr_unchecked_pass`; the three `_fail` fixtures are undefined behaviour that does not panic natively (the runtime `debug_assert!` is compiled out), as for the other `unsafe_*_fail` fixtures |
+
+Kani not run. Unit tests were not built in this run (only the `esbmc`
+target), coverage unmeasured. The harness is bounded and runs on `core`'s real
+function, no copy. Not a solution to Challenge 13.
 
 ### Native frontend: struct-tail unsizing of `array::IntoIter` (esbmc#12599)
 
