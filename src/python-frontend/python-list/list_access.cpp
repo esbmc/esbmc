@@ -6284,6 +6284,12 @@ exprt python_list::extract_pyobject_value(
   exprt obj_value =
     build_deref_member(pyobject_expr, "value", pointer_typet(empty_typet()));
 
+  // No element type (a bare `tuple` annotation): reading a void object has
+  // no meaning, and fails in symex when the object has no bytes (an empty
+  // tuple). Keep the reference as an Any.
+  if (elem_type.is_empty())
+    return obj_value;
+
   // Element whose static type was erased to any_type() (void*): this happens
   // when a dict/list crosses into an *unannotated* parameter, where keys()/
   // values() reads have no compile-time element type (#5444). The generic
