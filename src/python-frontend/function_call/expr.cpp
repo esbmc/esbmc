@@ -1662,34 +1662,6 @@ exprt function_call_expr::build_constant_from_arg() const
     }
   }
 
-  // Handle int(): convert string literal to int with validation
-  else if (func_name == "int" && is_string_arg(arg))
-  {
-    const std::string &str_val = arg["value"].get<std::string>();
-
-    // check if string contains only digits (and optional leading sign)
-    bool is_valid = !str_val.empty();
-    size_t start_pos = 0;
-    if (str_val[0] == '+' || str_val[0] == '-')
-    {
-      start_pos = 1;
-      if (str_val.length() == 1)
-        is_valid = false;
-    }
-    for (size_t i = start_pos; i < str_val.length() && is_valid; i++)
-      if (!std::isdigit(str_val[i]))
-        is_valid = false;
-
-    if (!is_valid)
-      throw std::runtime_error(
-        "ValueError: invalid literal for int() with base 10: '" + str_val +
-        "'");
-
-    // If valid, convert normally
-    int int_val = std::stoi(str_val);
-    arg["value"] = int_val;
-  }
-
   size_t arg_size = 1;
 
   // Handle int(): convert float to int
@@ -1829,6 +1801,9 @@ exprt function_call_expr::build_constant_from_arg() const
       const typet &vt = value_expr.type();
       if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
+      if (value_expr.is_symbol() && vt == any_type())
+        return converter_.get_string_handler().untyped_to_string(
+          value_expr, converter_.get_location_from_decl(call_));
     }
 
     // A string literal argument folds to its length below.
