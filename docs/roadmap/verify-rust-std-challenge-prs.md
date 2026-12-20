@@ -1812,6 +1812,7 @@ from the Ch17 table, and a bound for the `Split` drain loops.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12608 | `vrs/cstr-from-bytes-with-nul-unchecked` | this PR: `CStr::from_bytes_with_nul_unchecked` in the crate's unsafe code with its safety contract (nonempty, last byte nul, no other nul) asserted at the call site; 4 `unsafe_cstr_unchecked_*` fixtures; Ch13 38 to 40 of 46 crates with the expected verdict |
 | esbmc#12579 | `vrs/ch8-smallsort-harnesses` | this PR: Ch8 (SmallSort) measured with the native frontend (47 crates, bounded, `u8`/`u32`; 45 of 47 with the expected verdict under Bitwuzla, 42 of 47 under Z3, none wrong, none rejected), `scripts/vrs/ch8_harnesses.py`. No frontend change, no fixture |
 | esbmc#12572 | `vrs/unsafe-get-disjoint-unchecked-mut` | this PR (draft until Bitwuzla is run): `<[T]>::get_disjoint_unchecked_mut` of `usize` indices in the crate's unsafe code, with an assertion that the indices are pairwise distinct (Ch17); 6 fixtures, 885 of 885 `rust-frontend` fixtures under Z3 |
 | esbmc#12565 | `vrs/ch18-slice-iter-harnesses` | this PR: Ch18 (slice iterators) measured with the native frontend (176 crates; 158 with the expected verdict under Bitwuzla, 152 under Z3; none wrong; all bounded), `scripts/vrs/ch18_harnesses.py`. No frontend change, no fixture |
@@ -2240,3 +2241,103 @@ and a slice tail), which the slice-newtype representation (one field) does not
 cover. Next increment by the ranking: that struct-tail unsizing, then `next`'s
 `get_unchecked(..).assume_init_read()` and the iterator's `Drop`.
 Kani not run. Not a solution to any challenge: these are copies, bounded.
+
+### Challenge 13: `CStr::from_bytes_with_nul_unchecked` (esbmc#12608)
+
+Measured 2026-12-20 on ESBMC master `cff9d2f74` plus this PR (Linux x86_64,
+LLVM 18), Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Bitwuzla
+0.9.0 (built from a git clone of CaDiCaL 2.1.2, the `github.com` archive being
+refused) and Z3 4.8.12, `esbmc main.rs` and `esbmc --z3 main.rs`. Chosen
+because the Ch13 table above left `from_bytes_with_nul_unchecked` (2 crates)
+rejected at `unsupported Rust unsafe call`, with a reason stated there: core
+compiles its precondition out of the runtime body.
+
+The call site now asserts the documented safety contract: the slice is
+nonempty, its last byte is nul, and no other byte is. The last clause is an
+assertion on a nondeterministic index below the last one, so there is no loop
+over a symbolic length. Core's own calls (for example inside
+`from_bytes_with_nul`) are not given the check.
+
+| Item | Result |
+|---|---|
+| Ch13 `from_bytes_with_nul_unchecked_4`, `_8` (bounded, N = 4, 8) | SUCCESSFUL under Bitwuzla and Z3, under 1 s; before: rejected |
+| Ch13 total | 40 of 46 crates (87.0%) with the expected verdict, none opposite (before: 38); `to_str` (4) out of memory and `from_ptr` (2) unchanged |
+| fixtures `unsafe_cstr_unchecked_{pass,empty_fail,no_nul_fail,interior_fail}` | expected verdict under both solvers; `rust-frontend` suite 918 of 918 under Bitwuzla and under `--z3` |
+| mutations | interior-nul assertion dropped: `interior_fail` SUCCESSFUL (both solvers); the other two assertions dropped: `empty_fail` and `no_nul_fail` SUCCESSFUL |
+| native oracle | agrees on `unsafe_cstr_unchecked_pass`; the three `_fail` fixtures are undefined behaviour that does not panic natively (the runtime `debug_assert!` is compiled out), as for the other `unsafe_*_fail` fixtures |
+
+Kani not run. Unit tests were not built in this run (only the `esbmc`
+target), coverage unmeasured. The harness is bounded and runs on `core`'s real
+function, no copy. Not a solution to Challenge 13.
+
+### Native frontend: struct-tail unsizing of `array::IntoIter` (esbmc#12599)
+
+Status: done in this PR (`vrs/array-into-iter-tail-unsize`, esbmc#12605), draft:
+Bitwuzla could not be built (see below). Chosen as the "next increment by the
+ranking" of the section above: the first stopping construct of the 12
+`small_sort_general_with_scratch` crates of Challenge 8 and of every
+`for x in [a, b]` loop.
+
+Measured 2026-12-20 on ESBMC master `cff9d2f74` plus this PR (version 8.9.0),
+Rust `nightly-2026-05-01`, Linux x86_64, LLVM 20, Z3 4.13.3 only. **Bitwuzla
+was not built: its build downloads CaDiCaL from `github.com` (HTTP 403 through
+the proxy) and Ubuntu's `libcadical-dev` is 1.7.4, which lacks
+`cadical/tracer.hpp`, so the PR stays a draft.** verify-rust-std `a53917f2dab`
+(for the Ch8 crates).
+
+| Item | Before | After (`esbmc --z3`) |
+|---|---|---|
+| reproducer of esbmc#12599 (`for o in [0, n]`) | `unsupported Rust unsize coercion` at `array/iter.rs:31` | SUCCESSFUL, 7 properties |
+| `into_iter` with `next`, `next_back`, `len`, `fold`, `for` over `[u8; 3]` | rejected | SUCCESSFUL (65 properties, one fixture) |
+| Ch8 `small_sort_general_*` crates (12, `scripts/vrs/ch8_harnesses.py`, N = 8, 16) | rejected at the unsize | convert; no verdict in 90 s (plain BMC, 4 jobs, some killed for memory); `--incremental-bmc` none in 150 s on one crate. Resource limit, not a rejection |
+
+Fixtures `array_into_iter_pass`, `array_into_iter_fail` (`next_back` is `c`, not
+`a`), `array_into_iter_len_fail`: expected verdict under Z3 (the default solver
+here, since Bitwuzla is absent); native oracle agrees on all three (pass: 20000
+runs). Whole `rust-frontend` suite 917 of 917 under Z3; unit tests 971 of 971.
+Mutations: reading the tail from element 1 and taking `N - 1` as its length each
+make `array_into_iter_pass` FAILED. Kani not run.
+
+**What this PR changes.** A struct whose last field is a slice is a new type
+kind (`tail_struct`): a struct of one pointer per sized field plus the tail
+slice `{data, len}`; a reference to it and the place are that same value, as for
+`[T]`. A sized field is read and written through its pointer; the tail is the
+slice. The unsize `&S<[T; N]>` to `&S<[T]>` (`rust_opt::unsize_tail_struct`)
+points each field at the original object and takes the array's first element
+and `N`, so writes through the unsized reference reach the original and symex
+checks bounds and alignment on each access. GOTO excerpt (`array_into_iter_pass`):
+`ASSIGN _2={ .alive=&_3->alive, .data={ .data=&_3->data[0], .len=3 } };`, then
+`_10=&(*self.alive)` in `PolymorphicIter::<[MaybeUninit<u8>]>::next`. The whole
+unsized object, a raw pointer to it, `size_of_val` and drop glue of it are not
+modelled and stay rejected.
+
+**Next increment by the ranking.** A strategy for the Ch8 sort crates, which
+now convert but exhaust the solver under plain BMC: `--incremental-bmc` or a
+smaller N, then loop bounds as in Ch17. Not a frontend construct.
+
+### Native frontend: byte offsets on `()`-sized pointees (esbmc#12258)
+
+Status: done in this PR (`vrs/fix-12258-zst-byte-offset`, esbmc#12621), draft
+until the Bitwuzla column is run. Chosen by the rule that a wrong verdict (false
+proof) outranks a missing feature.
+
+Measured 2026-12-20 on ESBMC master `b838b789d` plus this PR (Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Z3 4.13.3 only: Bitwuzla was not built, its
+CaDiCaL download from `github.com` is refused).
+
+| Program | Before (`--z3`) | After | Miri |
+|---|---|---|---|
+| `[(); 8]`, `p.add(3).byte_add(1)` (esbmc#12258) | SUCCESSFUL | rejected: `unsupported Rust unsafe call` | UB (allocation of size 0) |
+| `[(7u8, ()); 4]` as `*const (u8, ())`, `byte_add(5)` | SUCCESSFUL | rejected, same diagnostic | UB |
+| `[(7u8, ()); 4]` as `*const u8`, `add(5)` and read (esbmc#12622) | SUCCESSFUL | SUCCESSFUL (unchanged) | UB (4 bytes) |
+
+The first two were false proofs. The driver now admits `byte_add`, `byte_sub`,
+`byte_offset` and `byte_offset_from` in the crate's unsafe code only when no
+type argument is, or contains (tuple, array, struct, enum or union field,
+depth 8), a zero-sized type; every other use is rejected. This is a rejection,
+not the verdict FAILED: lowering `()` as zero-sized is esbmc#12622, the third
+row, which a type-based guard cannot see (the pointer is cast to `*const u8`).
+Fixtures `unsupported_unsafe_byte_add_{zst,unit_field}`; the six `unsafe_byte_*`
+fixtures and the rest of `regression/rust-frontend` are unchanged. Mutation
+(guard always admits) makes both new fixtures fail under both solvers. Kani
+not run.

@@ -61,7 +61,8 @@ execution_statet::execution_statet(
   {
     shared_locals = partial_order_shared_locals(goto_functions, ns);
     constant_globals = partial_order_constant_globals(goto_functions, ns);
-    cancels = partial_order_cancels(goto_functions);
+    cancels = partial_order_calls(goto_functions, "pthread_cancel");
+    detaches = partial_order_calls(goto_functions, "pthread_detach");
   }
 
   goto_functionst::function_mapt::const_iterator it =
@@ -2234,6 +2235,7 @@ void execution_statet::symex_call(
   {
     share_thread_arg_targets(instruction);
     claim_unlocked_at_destroy(instruction);
+    read_ended_at_detach(instruction);
   }
 
   const expr2tc &function = to_code_function_call2t(instruction.code).function;
@@ -2273,6 +2275,8 @@ bool execution_statet::partial_order_exit(
 
   if (!terminate)
     record_end_value(call.operands.at(0));
+  else
+    record_thread_ended();
   cur_state->guard.make_false();
   cur_state->source.pc++;
   return true;
@@ -2319,10 +2323,63 @@ expr2tc execution_statet::cancel_object(unsigned int tid) const
     "__ESBMC_po_cancel$" + std::to_string(tid), get_bool_type());
 }
 
-void execution_statet::clear_cancel_request(unsigned int tid)
+void execution_statet::clear_thread_flags(unsigned int tid)
 {
-  if (cancels && !cur_state->guard.is_false())
+  if (cur_state->guard.is_false())
+    return;
+  if (cancels)
     record_flag_write(cancel_object(tid), gen_false_expr());
+  if (detaches)
+    record_flag_write(ended_object(tid), gen_false_expr());
+}
+
+expr2tc execution_statet::ended_object(unsigned int tid) const
+{
+  return hidden_object(
+    "__ESBMC_po_ended$" + std::to_string(tid), get_bool_type());
+}
+
+void execution_statet::record_thread_ended()
+{
+  if (detaches && !cur_state->guard.is_false())
+    record_flag_write(ended_object(active_thread), gen_true_expr());
+}
+
+void execution_statet::read_ended_at_detach(
+  const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (
+    !detaches || cur_state->guard.is_false() || !is_symbol2t(call.function) ||
+    to_symbol2t(call.function).thename != "c:@F@pthread_detach")
+    return;
+  expr2tc tid = call.operands.at(0);
+  dereference(tid, dereferencet::READ);
+  cur_state->rename(tid);
+  simplify(tid);
+  // The model answers ESRCH from this array, which symex would otherwise
+  // fill in its own thread order; each thread's hidden flag is an event.
+  const symbolt *ended = ns.lookup("c:@__ESBMC_pthread_thread_ended");
+  const type2tc type = migrate_symbol_type(*ended);
+  for (unsigned int k = 0; k < threads_state.size(); ++k)
+  {
+    expr2tc named = equality2tc(tid, constant_int2tc(tid->type, BigInt(k)));
+    simplify(named);
+    if (k == active_thread || is_false(named))
+      continue;
+    expr2tc flag = fresh_shared_value(ended_object(k));
+    target->event(
+      and2tc(cur_state->guard.as_expr(), named),
+      symex_targett::SHARED_READ,
+      flag,
+      cur_state->source);
+    const expr2tc slot = index2tc(
+      to_array_type(type).subtype,
+      symbol2tc(type, ended->id),
+      constant_int2tc(index_type2(), BigInt(k)));
+    goto_symext::symex_assign(
+      code_assign2tc(slot, if2tc(slot->type, named, flag, slot)), true);
+  }
 }
 
 void execution_statet::cancel_point()
@@ -2368,6 +2425,7 @@ void execution_statet::record_end_value(const expr2tc &value)
 {
   if (cur_state->guard.is_false())
     return;
+  record_thread_ended();
   expr2tc sym = end_value_object(active_thread);
   goto_symext::symex_assign(
     code_assign2tc(sym, typecast2tc(sym->type, value)), true);

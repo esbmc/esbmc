@@ -1,4 +1,4 @@
-/* #10990: thrd_detach's result depends on whether its thread has ended. */
+/* #10990: the thread may have ended, so thrd_detach may fail. */
 #include <assert.h>
 #include <threads.h>
 int t(void *a)

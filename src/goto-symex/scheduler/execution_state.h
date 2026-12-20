@@ -578,10 +578,11 @@ public:
 
   void write_nondet(const expr2tc &object);
 
-  /** --partial-order, if the program calls pthread_cancel: clear the
-   *  cancellation request of thread \p tid, at main's start or at its spawn,
-   *  so that its reads have a write to read from. */
-  void clear_cancel_request(unsigned int tid);
+  /** --partial-order: clear thread \p tid's cancellation request, if the
+   *  program calls pthread_cancel, and its ended flag, if it calls
+   *  pthread_detach, at main's start or at its spawn, so that their reads
+   *  have a write to read from. */
+  void clear_thread_flags(unsigned int tid);
 
   /** --partial-order: make \p heap an event object, and run symex again if
    *  it was not one. */
@@ -798,6 +799,18 @@ public:
    *  PTHREAD_CANCELED if a request is pending and its cancel state enables
    *  it, as the operational model's pthread_testcancel does. */
   void cancel_point();
+
+  /** --partial-order: the hidden flag that says thread \p tid has ended. */
+  expr2tc ended_object(unsigned int tid) const;
+
+  /** --partial-order, if the program calls pthread_detach: set the active
+   *  thread's ended flag. */
+  void record_thread_ended();
+
+  /** --partial-order: before a pthread_detach model call, set the model's
+   *  ended entry of each thread it may name to that thread's ended flag, read
+   *  as an event, so the model returns ESRCH as the interleaving decides. */
+  void read_ended_at_detach(const goto_programt::instructiont &instruction);
 
   /** --partial-order: the value thread \p tid ends with, as a hidden
    *  object that only that thread writes, so a join reads it as an event. */
@@ -1130,6 +1143,8 @@ protected:
   std::set<irep_idt> constant_globals;
   /** --partial-order: whether the program calls pthread_cancel. */
   bool cancels = false;
+  /** --partial-order: whether the program calls pthread_detach. */
+  bool detaches = false;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */

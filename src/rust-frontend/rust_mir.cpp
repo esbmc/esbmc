@@ -156,7 +156,8 @@ bool is_aggregate(rust_typet kind)
 // address and the length or vtable tag.
 bool is_unsized(rust_typet kind)
 {
-  return kind == rust_typet::slice || kind == rust_typet::dyn_;
+  return kind == rust_typet::slice || kind == rust_typet::dyn_ ||
+         kind == rust_typet::tail_struct;
 }
 
 // rustc permits only comparisons and `as` casts on a char, which act on it as
@@ -501,6 +502,8 @@ private:
   expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   expr2tc unsize(const rust_statementt &value, size_t type) const;
+  expr2tc unsize_tail_struct(const rust_statementt &value, size_t type) const;
+  void declare_tail_struct(const rust_type_infot &info, size_t i);
   expr2tc dyn_upcast(const rust_statementt &value, size_t type) const;
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
@@ -570,6 +573,7 @@ private:
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void distinct_indices(const rust_statementt &object);
+  void nul_terminated(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -623,9 +627,33 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::slice:
   case rust_typet::fn_pointer:
   case rust_typet::dyn_:
+  case rust_typet::tail_struct:
     break;
   }
   invalid("unknown scalar type");
+}
+
+// The members of a struct ending in a slice are a pointer to each sized field
+// and the slice itself.
+void convertert::declare_tail_struct(const rust_type_infot &info, size_t i)
+{
+  validate_slice(info.fields);
+  validate_slice(info.field_names);
+  if (info.fields.size < 2 || info.fields.size != info.field_names.size)
+    invalid("malformed struct with a slice tail");
+  std::vector<type2tc> members;
+  std::vector<irep_idt> names;
+  for (size_t j = 0; j < info.fields.size; ++j)
+  {
+    const size_t field = index(info.fields.data[j], i);
+    const bool last = j + 1 == info.fields.size;
+    if (last != (kind(field) == rust_typet::slice))
+      invalid("slice tail must be the last field");
+    members.push_back(last ? types[field] : pointer_type2tc(types[field]));
+    names.push_back(text(info.field_names.data[j]));
+  }
+  types.push_back(
+    struct_type2tc(members, names, names, "tag-" + text(info.name)));
 }
 
 // Rust tuples, structs and enums become IREP2 structs; tuple fields are named
@@ -652,6 +680,12 @@ void convertert::declare_types()
         "tag-" + text(info.name)));
       continue;
     }
+    // A struct ending in `[T]` is unsized like the slice: a reference to it
+    // and the place share one value, a pointer to each sized field and the
+    // tail slice.
+    case rust_typet::tail_struct:
+      declare_tail_struct(info, i);
+      continue;
     case rust_typet::reference:
     {
       const size_t pointee = index(info.pointee, i);
@@ -731,7 +765,7 @@ bool has_field(const rust_type_infot &info, bool downcast, uint32_t field)
 {
   if (downcast)
     return info.kind == rust_typet::enum_;
-  return is_aggregate(info.kind) ||
+  return is_aggregate(info.kind) || info.kind == rust_typet::tail_struct ||
          (info.kind == rust_typet::enum_ && field == 0);
 }
 
@@ -770,6 +804,16 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
       const size_t field =
         index(size_t(element.value) + downcast, info.fields.size);
       type = info.fields.data[field];
+      if (info.kind == rust_typet::tail_struct && field + 1 != info.fields.size)
+      {
+        result = dereference2tc(
+          types[type],
+          member2tc(
+            pointer_type2tc(types[type]),
+            result,
+            text(info.field_names.data[field])));
+        continue;
+      }
       result =
         member2tc(types[type], result, text(info.field_names.data[field]));
       continue;
@@ -1221,6 +1265,60 @@ expr2tc convertert::unsize(const rust_statementt &value, size_t type) const
       constant_int2tc(size_type2(), BigInt(array.length))});
 }
 
+// `&S<[T; N]>` as `&S<[T]>`: each sized field is addressed in place, so
+// writes through the unsized reference reach the original, and the tail is the
+// address of the array's first element and N.
+expr2tc
+convertert::unsize_tail_struct(const rust_statementt &value, size_t type) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const auto &from = mir.types.data[source_type];
+  const auto &to = mir.types.data[type];
+  if (
+    from.kind != rust_typet::reference ||
+    kind(from.pointee) != rust_typet::struct_ ||
+    to.kind != rust_typet::reference ||
+    kind(to.pointee) != rust_typet::tail_struct)
+    invalid("unsize of a non-struct reference");
+  const auto &object = mir.types.data[from.pointee];
+  const auto &tail = mir.types.data[to.pointee];
+  validate_slice(object.fields);
+  validate_slice(tail.fields);
+  if (object.fields.size != tail.fields.size)
+    invalid("unsize of structs with different fields");
+  const expr2tc target = dereference2tc(types[from.pointee], source);
+  std::vector<expr2tc> members;
+  for (size_t i = 0; i < object.fields.size; ++i)
+  {
+    const type2tc &field = types[object.fields.data[i]];
+    const auto name = text(object.field_names.data[i]);
+    if (name != text(tail.field_names.data[i]))
+      invalid("unsize of structs with different fields");
+    const expr2tc value = member2tc(field, target, name);
+    if (i + 1 < object.fields.size)
+    {
+      if (field != types[tail.fields.data[i]])
+        invalid("unsize field type mismatch");
+      members.push_back(address_of2tc(field, value));
+      continue;
+    }
+    const auto &array = mir.types.data[object.fields.data[i]];
+    const auto &slice = mir.types.data[tail.fields.data[i]];
+    if (
+      array.kind != rust_typet::array || slice.kind != rust_typet::slice ||
+      types[array.pointee] != types[slice.pointee])
+      invalid("unsize of a tail that is not an array");
+    const type2tc &element = types[array.pointee];
+    const expr2tc first = index2tc(element, value, gen_zero(size_type2()));
+    members.push_back(constant_struct2tc(
+      types[tail.fields.data[i]],
+      std::vector<expr2tc>{
+        address_of2tc(element, first),
+        constant_int2tc(size_type2(), BigInt(array.length))}));
+  }
+  return constant_struct2tc(types[type], members);
+}
+
 // `&dyn Sub` as `&dyn Super`: the address and tag are unchanged, since a tag
 // names the concrete type whatever dyn type holds it.
 expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
@@ -1529,6 +1627,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {unsize(value, destination), reference};
   case rust_opt::dyn_upcast:
     return {dyn_upcast(value, destination), reference};
+  case rust_opt::unsize_tail_struct:
+    return {unsize_tail_struct(value, destination), reference};
   case rust_opt::length:
     return {length(value.lhs), rust_typet::u64};
   case rust_opt::function_address:
@@ -1760,6 +1860,9 @@ void convertert::statement(const rust_statementt &object)
     return;
   case rust_opt::distinct_indices:
     distinct_indices(object);
+    return;
+  case rust_opt::nul_terminated:
+    nul_terminated(object);
     return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
@@ -2948,6 +3051,41 @@ void convertert::distinct_indices(const rust_statementt &object)
   for (uint64_t i = 0; i < length; ++i)
     for (uint64_t j = i + 1; j < length; ++j)
       body.push_back(code_assert2tc(not2tc(overlap(i, j)), loc));
+}
+
+// `CStr::from_bytes_with_nul_unchecked(bytes)` in the crate's unsafe code:
+// undefined behaviour unless `bytes` ends in a nul and holds no other. "No
+// other" is asserted of a nondeterministic index below the last one, which
+// covers every index without a loop over a symbolic length.
+void convertert::nul_terminated(const rust_statementt &object)
+{
+  const expr2tc bytes = operand(object.lhs).first;
+  const expr2tc index = operand(object.rhs).first;
+  if (!is_struct_type(bytes->type))
+    invalid("nul_terminated operand");
+  const auto &members = to_struct_type(bytes->type).members;
+  if (members.size() != 2 || !is_pointer_type(members[0]))
+    invalid("nul_terminated of a non-slice");
+  const type2tc &element = to_pointer_type(members[0]).subtype;
+  const expr2tc data = member2tc(members[0], bytes, "data");
+  const expr2tc len = member2tc(size_type2(), bytes, "len");
+  const auto at = [&](const expr2tc &offset) {
+    return dereference2tc(element, add2tc(members[0], data, offset));
+  };
+  const expr2tc last = sub2tc(size_type2(), len, gen_one(size_type2()));
+  const expr2tc nonempty = notequal2tc(len, gen_zero(size_type2()));
+  auto loc = location(object.line);
+  loc.comment("from_bytes_with_nul_unchecked: input was not nul-terminated");
+  body.push_back(code_assert2tc(nonempty, loc));
+  body.push_back(code_assume2tc(nonempty, loc));
+  body.push_back(code_assert2tc(equality2tc(at(last), gen_zero(element)), loc));
+  loc.comment("from_bytes_with_nul_unchecked: input contained interior nul");
+  body.push_back(code_assign2tc(index, gen_nondet(size_type2()), loc));
+  body.push_back(code_ifthenelse2tc(
+    lessthan2tc(index, last),
+    code_assert2tc(notequal2tc(at(index), gen_zero(element)), loc),
+    expr2tc(),
+    loc));
 }
 
 // `__ESBMC_memset` sets the range in one assignment when symex can; otherwise

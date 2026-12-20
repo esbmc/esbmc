@@ -161,6 +161,14 @@ protected:
   /// leaves the loop to the unwinder.
   bool pointees_havocable(const loopst &loop) const;
 
+  /// Appends to \p targets the pointers the loop assigns to a pointer it
+  /// writes through, whose pointees the havoc must cover as well (#12549).
+  /// False when one cannot be resolved or havoced, which leaves the loop to
+  /// the unwinder.
+  bool collect_redirected_targets(
+    const loopst &loop,
+    std::vector<expr2tc> &targets) const;
+
   // Insert HAVOC and ASSUME at \p loop_head, which must be the loop head's own
   // instruction, so that everything the guard evaluates runs after the havoc
   // (inserts side_effects between the HAVOC block and the ASSUME).

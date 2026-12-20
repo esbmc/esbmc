@@ -69,6 +69,7 @@ enum Type {
     U128 = 22,
     I128 = 23,
     Union = 24,
+    TailStruct = 25,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -174,6 +175,8 @@ enum Op {
     Zero = 98,
     DistinctIndices = 99,
     MaybeUninitArray = 100,
+    UnsizeTailStruct = 101,
+    NulTerminated = 102,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -624,9 +627,9 @@ impl<'tcx> Types<'tcx> {
             }
             // A field naming an associated type (`Atomic<T>`'s
             // `UnsafeCell<T::Storage>`) is normalized to its instance's type.
-            ty::Adt(def, args) if def.is_struct() => (
-                Type::Struct,
-                def.non_enum_variant()
+            ty::Adt(def, args) if def.is_struct() => {
+                let fields: Vec<(String, Ty<'tcx>)> = def
+                    .non_enum_variant()
                     .fields
                     .iter()
                     .map(|f| {
@@ -637,8 +640,10 @@ impl<'tcx> Types<'tcx> {
                         );
                         Some((f.name.to_string(), field.ok()?))
                     })
-                    .collect::<Option<_>>()?,
-            ),
+                    .collect::<Option<_>>()?;
+                let tail = fields.last().is_some_and(|(_, f)| f.is_slice());
+                (if tail { Type::TailStruct } else { Type::Struct }, fields)
+            }
             _ => return None,
         };
         let mut info = TypeInfo {
@@ -835,6 +840,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .and_then(|m| tcx.trait_of_assoc(m))
                         .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t))
                         || vec_method(tcx, def)
+                        || rc_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -927,6 +933,33 @@ fn slice_newtype<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         .ok()?;
     (field.is_slice() || field.is_str()).then_some(field)
 }
+// The type of the last field of the struct `t`.
+fn last_field<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    if !def.is_struct() {
+        return None;
+    }
+    tcx.try_normalize_erasing_regions(
+        ty::TypingEnv::fully_monomorphized(),
+        ty::Unnormalized::new(def.non_enum_variant().fields.iter().last()?.ty(tcx, args)),
+    )
+    .ok()
+}
+// Whether `from` and `to` are one struct whose last field is an array in `from`
+// and the slice of its element type in `to` (`PolymorphicIter<[T; N]>` and
+// `PolymorphicIter<[T]>`).
+fn tail_unsize<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    match (from.kind(), to.kind()) {
+        (ty::Adt(f, _), ty::Adt(t, _)) if f == t => {}
+        _ => return false,
+    }
+    matches!(
+        (last_field(tcx, from).map(|t| t.kind()), last_field(tcx, to).map(|t| t.kind())),
+        (Some(ty::Array(a, _)), Some(ty::Slice(b))) if a == b
+    )
+}
 // `mem::zeroed::<T>()`.
 fn mem_zeroed(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
@@ -1012,6 +1045,19 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             tcx.def_kind(tcx.parent(def)),
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
+}
+// An item of `alloc::rc`, or a method of a trait impl for one of its types:
+// `Rc` and `Weak` methods and the `RcInnerPtr` methods that touch the counts.
+fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let in_rc = |def: DefId| tcx.def_path_str(def).starts_with("std::rc::");
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && (in_rc(def)
+            || tcx.impl_of_assoc(def).is_some_and(|i| {
+                matches!(
+                    tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                    ty::Adt(adt, _) if in_rc(adt.did())
+                )
+            }))
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
 // and pointer casts, except the growth and the free that the driver replaces.
@@ -1115,6 +1161,34 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     t.builtin_deref(true)
         .and_then(|pointee| tcx.layout_of(env.as_query_input(pointee)).ok())
         .is_some_and(|layout| layout.is_zst())
+}
+
+// `byte_add`, `byte_sub`, `byte_offset` and `byte_offset_from` of core.
+fn byte_offset_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    tcx.crate_name(id.krate).as_str() == "core"
+        && matches!(
+            tcx.item_name(id).as_str(),
+            "byte_add" | "byte_sub" | "byte_offset" | "byte_offset_from"
+        )
+}
+
+// A type that is or contains `()` or another zero-sized type. The frontend
+// gives `()` one byte, so such an object is larger than Rust's and a byte
+// offset past its end would pass the bounds check (esbmc#12258).
+fn holds_unit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    depth > 8
+        || tcx
+            .layout_of(env.as_query_input(t))
+            .map_or(true, |layout| layout.is_zst())
+        || match t.kind() {
+            ty::Tuple(elements) => elements.iter().any(|e| holds_unit(tcx, e, depth + 1)),
+            ty::Array(element, _) => holds_unit(tcx, *element, depth + 1),
+            ty::Adt(def, args) => def
+                .all_fields()
+                .any(|field| holds_unit(tcx, field.ty(tcx, args), depth + 1)),
+            _ => false,
+        }
 }
 
 // `<[T]>::get_disjoint_unchecked_mut::<I, N>`: the index type `I` is the
@@ -2887,6 +2961,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Unsize;
                 s.lhs = self.operand(o)?;
             }
+            // `&mut PolymorphicIter<[T; N]>` to `&mut PolymorphicIter<[T]>`
+            // (`array::IntoIter::unsize_mut`) points each sized field and the
+            // tail array at the original object.
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                o,
+                to,
+            ) if matches!(
+                (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                (ty::Ref(_, from, _), ty::Ref(_, to, _)) if tail_unsize(self.tcx, *from, *to)
+            ) =>
+            {
+                s.op = Op::UnsizeTailStruct;
+                s.lhs = self.operand(o)?;
+            }
             // `Box<[T; N]>` to `Box<[T]>` (`vec![..]`) converts the box's
             // pointer as a raw array pointer is converted.
             Rvalue::Cast(
@@ -4222,10 +4311,6 @@ fn lower<'tcx>(
                             | "sub"
                             | "offset"
                             | "offset_from"
-                            | "byte_add"
-                            | "byte_sub"
-                            | "byte_offset"
-                            | "byte_offset_from"
                             | "read"
                             | "write"
                             | "read_unaligned"
@@ -4247,12 +4332,15 @@ fn lower<'tcx>(
                             | "from_ptr"
                             | "from_u32_unchecked"
                             | "from_size_align_unchecked"
+                            | "from_bytes_with_nul_unchecked"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                     && !(tcx.item_name(id).as_str() == "drop_in_place"
                         && tcx.crate_name(id.krate).as_str() == "core"
                         && args.first().is_some_and(|p| {
                             thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
                         }))
+                    && !(byte_offset_method(tcx, id)
+                        && !fn_args.types().any(|t| holds_unit(tcx, t, 0)))
                     // `align_to` and `align_to_mut` transmute the aligned middle
                     // of the slice, which is sound for any bit pattern only
                     // between integers (no padding, no invalid values).
@@ -4370,6 +4458,34 @@ fn lower<'tcx>(
                                 ..Default::default()
                             });
                         }
+                    }
+                }
+                // `CStr::from_bytes_with_nul_unchecked` in the crate's `unsafe`
+                // code: the safety contract is a single trailing nul and no
+                // other, which core compiles out of the runtime body.
+                if let [bytes] = &args[..] {
+                    if ctx.user_unsafe
+                        && !term
+                            .source_info
+                            .span
+                            .in_external_macro(tcx.sess.source_map())
+                        && krate == "core"
+                        && name
+                            .as_str()
+                            .ends_with("CStr::from_bytes_with_nul_unchecked")
+                    {
+                        let bytes = ctx.operand(&bytes.node)?;
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::NulTerminated,
+                            line,
+                            lhs: bytes,
+                            rhs: ctx.slot(index, vec![]),
+                            ..Default::default()
+                        });
                     }
                 }
                 // `as_ref` and `as_mut` of a raw slice pointer: the reference
@@ -4777,6 +4893,34 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // core's `drop_in_place` of a sized pointee with drop glue
+                    // (`Rc::drop_slow` dropping its value) runs the glue on the
+                    // pointer.
+                    ("core", _, [pointer], Some(target))
+                        if tcx.item_name(id).as_str() == "drop_in_place"
+                            && thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                                .is_some_and(|pointee| {
+                                    matches!(
+                                        ty::Instance::resolve_drop_in_place(tcx, pointee).def,
+                                        ty::InstanceKind::DropGlue(_, Some(_))
+                                    )
+                                }) =>
+                    {
+                        let span = term.source_info.span;
+                        let pointee = thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                            .ok_or_else(|| "drop_in_place of a non-pointer".to_string())?;
+                        let unit = ctx
+                            .temp(tcx.types.unit, 0)
+                            .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                        call_args.push(ctx.raw_pointer(&pointer.node)?);
+                        t.op = Op::Call;
+                        t.dst = ctx.slot(unit, vec![]);
+                        t.callee = ctx.function_index(
+                            ty::Instance::resolve_drop_in_place(tcx, pointee),
+                            span,
+                        )?;
+                        t.target = target.as_usize();
+                    }
                     // `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` in the crate's
                     // `unsafe` code (core inlines `ptr::swap` into the last): the
                     // pointees are exchanged through a scratch local, as core's body
@@ -5142,6 +5286,12 @@ fn lower<'tcx>(
                         t.op = Op::Free;
                         t.arg = ctx.slot(local, projection);
                         t.target = target.as_usize();
+                    }
+                    // A process abort ends the run abnormally, so a path that
+                    // reaches one is reported as a failure.
+                    ("core", "std::intrinsics::abort", [], None) => {
+                        t.op = Op::Panic;
+                        message = "abort".into();
                     }
                     // The allocation models below never fail, so the only
                     // error left to report is a capacity overflow.

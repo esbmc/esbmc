@@ -356,9 +356,7 @@ typet python_converter::narrow_union_to_member(const std::string &member_name)
 {
   typet base_type = type_handler_.get_typet(member_name);
 
-  if (
-    base_type == long_long_int_type() || base_type == long_long_uint_type() ||
-    base_type == double_type() || base_type == bool_type())
+  if (type_utils::is_optional_scalar(base_type))
     return type_handler_.build_optional_type(base_type);
 
   // List types are already pointers.
