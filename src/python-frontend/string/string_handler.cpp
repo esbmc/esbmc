@@ -3019,6 +3019,19 @@ exprt string_handler::handle_ord_conversion(
   return ord_call;
 }
 
+// Whether @p value is a call to the builtin chr(), which returns one code point
+// or raises, whatever bytes hold it (#7552). `*` counts a star import, which
+// may rebind chr.
+static bool
+is_builtin_chr_call(const nlohmann::json &ast, const nlohmann::json &value)
+{
+  return value.value("_type", "") == "Call" &&
+         value["func"].value("_type", "") == "Name" &&
+         value["func"].value("id", "") == "chr" &&
+         json_utils::count_name_bindings(ast, "chr") == 0 &&
+         json_utils::count_name_bindings(ast, "*") == 0;
+}
+
 exprt string_handler::try_handle_len_string_fast_path(
   const nlohmann::json &call_json,
   const exprt &arg_expr)
@@ -3097,6 +3110,19 @@ exprt string_handler::type_or_parameter_length(
       ? converter_.find_symbol(
           to_symbol_expr(arg_expr).get_identifier().as_string())
       : nullptr;
+  if (is_builtin_chr_call(converter_.get_ast_json(), call_json["args"][0]))
+  {
+    // Counting bytes gives 0 for chr(0) and 2 to 4 above 0x7F. The call is
+    // still evaluated, for its range check.
+    if (converter_.in_type_probe())
+      return from_integer(1, size_type());
+    if (converter_.can_emit_operand_statement())
+    {
+      converter_.hoist_side_effecting_operand(
+        arg_expr, call_json["args"][0], "$chr_len$");
+      return from_integer(1, size_type());
+    }
+  }
   if (
     !converter_.has_non_ascii_str_literal() && (!param || !param->is_parameter))
     return nil_exprt();
@@ -3231,11 +3257,9 @@ bool string_handler::is_single_binding(const std::string &var_name)
   return assign_count == 1 && !has_augassign;
 }
 
-// Whether @p var_name's only binding in @p ast is a call to the builtin chr(),
-// which returns one code point or raises, whatever bytes hold it (#7552). The
-// binding is read directly: get_var_value follows `b = a` to a's first
-// binding, which need not be its only one. `*` counts a star import, which may
-// rebind chr.
+// Whether @p var_name's only binding in @p ast is a call to the builtin chr().
+// The binding is read directly: get_var_value follows `b = a` to a's first
+// binding, which need not be its only one.
 static bool binds_only_builtin_chr(
   const nlohmann::json &ast,
   const std::string &function,
@@ -3243,12 +3267,8 @@ static bool binds_only_builtin_chr(
 {
   const nlohmann::json decl =
     json_utils::find_var_decl(var_name, function, ast);
-  return decl.contains("value") && decl["value"].value("_type", "") == "Call" &&
-         decl["value"]["func"].value("_type", "") == "Name" &&
-         decl["value"]["func"].value("id", "") == "chr" &&
-         json_utils::count_name_bindings(ast, var_name) == 1 &&
-         json_utils::count_name_bindings(ast, "chr") == 0 &&
-         json_utils::count_name_bindings(ast, "*") == 0;
+  return decl.contains("value") && is_builtin_chr_call(ast, decl["value"]) &&
+         json_utils::count_name_bindings(ast, var_name) == 1;
 }
 
 exprt string_handler::try_len_fast_path_from_name_arg(
