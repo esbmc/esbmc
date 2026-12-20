@@ -5818,6 +5818,16 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_callable(); },
      "callable() builtin"},
 
+    // typing.get_origin() / typing.get_args() on a plain class
+    {[this]() {
+       const std::string &f = function_id_.get_function();
+       return (f == "get_origin" || f == "get_args") &&
+              call_["func"]["_type"] == "Name" &&
+              json_utils::is_imported_from(converter_.ast(), "typing", f);
+     },
+     [this]() { return handle_typing_introspection(); },
+     "typing.get_origin/get_args"},
+
     // ascii() builtin
     {[this]() {
        return function_id_.get_function() == "ascii" &&

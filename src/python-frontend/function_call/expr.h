@@ -435,6 +435,7 @@ private:
    * a class defining __call__).
    */
   exprt handle_callable() const;
+  exprt handle_typing_introspection() const;
   bool is_callable_name(const std::string &name) const;
 
   exprt handle_type_call() const;
