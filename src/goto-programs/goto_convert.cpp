@@ -3,6 +3,7 @@
 #include <map>
 #include <goto-programs/destructor.h>
 #include <goto-programs/exception_globals.h>
+#include <goto-programs/rw_set.h>
 #include <goto-programs/goto_convert_class.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/arith/arith_tools.h>
@@ -1506,6 +1507,13 @@ bool goto_convertt::is_atomic_symbol(const exprt &expr, const namespacet &ns)
     return false;
   const symbolt *sym = ns.lookup(expr.identifier());
   return sym && sym->get_type().get_bool("#atomic");
+}
+
+bool goto_convertt::is_atomic_lvalue(const exprt &expr, const namespacet &ns)
+{
+  expr2tc lvalue;
+  migrate_expr(expr, lvalue);
+  return accesses_atomic_object(lvalue, ns);
 }
 
 /// Returns true if @p expr contains a direct read of any C11 _Atomic variable

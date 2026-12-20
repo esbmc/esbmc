@@ -70,7 +70,8 @@ public:
 
   // Entry points exercised by callers outside python_annotation.h.
   bool preprocess_constructor_calls(Json &node);
-  void preprocess_method_calls(const Json &node);
+  void preprocess_method_calls(const Json &node, bool in_class = false);
+  bool preprocess_def_method_calls(const Json &node, bool in_class);
   std::vector<std::pair<std::string, std::string>>
   preprocess_receiver_method_calls(bool inside_functions = false);
   void retype_methods_called_on_receivers();
@@ -246,6 +247,12 @@ private:
   std::string get_argument_type(const Json &arg);
   std::string get_dict_literal_type(const Json &dict_value);
   std::string get_call_type(const Json &arg);
+  /// Whether a call of @p name in this module reaches the builtin: no def
+  /// of the module shadows it.
+  bool reaches_builtin(const std::string &name) const
+  {
+    return json_utils::try_find_function(ast_["body"], name).empty();
+  }
   std::string module_call_type(const Json &call);
   std::string
   specialised_call_type(const std::string &func_name, const Json &call);
@@ -285,6 +292,7 @@ private:
   std::string get_type_from_call(const Json &element);
   std::optional<std::string> get_type_from_literal_method(const Json &call);
   std::string get_type_from_method(const Json &call);
+  std::string imported_call_type(const Json &call);
   std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);
   InferResult infer_type_from_ifexp(

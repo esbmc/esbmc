@@ -465,6 +465,16 @@ set_loop_invariant_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("base-case", true);
   }
 
+  if (cmdline.isset("loop-declared-assigns"))
+  {
+    if (cmdline.isset("loop-frame-rule"))
+    {
+      log_error("--loop-declared-assigns does not support --loop-frame-rule");
+      exit(1);
+    }
+    options.set_option("loop-write-check", true);
+  }
+
   if (cmdline.isset("no-vacuity-check"))
     options.set_option("check-vacuity", false);
   else if (

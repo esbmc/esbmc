@@ -976,7 +976,13 @@ exprt function_call_expr::handle_bool_call(
   if (is_empty.is_not_nil())
     return not_exprt(is_empty);
 
+  // So is an Optional or an instance held by value (#12355).
+  value_expr = converter_.optional_or_instance_truth(
+    value_expr, converter_.get_location_from_decl(call_));
   const typet bool_t = type_handler_.get_typet("bool", arg_size);
+  // An instance held by reference is true unless it is None.
+  if (converter_.is_user_class_pointer(value_expr.type()))
+    return typecast_exprt(value_expr, bool_t);
   return retype_or_typecast(value_expr, bool_t);
 }
 
@@ -3762,15 +3768,19 @@ bool function_call_expr::receiver_class_defines_method(
   return converter_.class_defines_method(cls, method_name);
 }
 
-/// `b.set()` or `b.type()` where b's class defines the method: the builtin
-/// of that name must not claim the call.
-bool function_call_expr::is_user_method_named_like_builtin() const
+/// `b.set()` or `b.type()` where b's class defines the method, or `float(x)`
+/// in a module that defines `float`: the builtin of that name must not claim
+/// the call. A model's calls keep the builtin.
+bool function_call_expr::is_user_def_named_like_builtin() const
 {
   const std::string &name = function_id_.get_function();
-  return call_["func"]["_type"] == "Attribute" &&
-         (type_utils::is_builtin_type(name) ||
-          type_utils::is_consensus_type(name)) &&
-         receiver_class_defines_method(name);
+  if (
+    !type_utils::is_builtin_type(name) && !type_utils::is_consensus_type(name))
+    return false;
+  if (call_["func"]["_type"] == "Attribute")
+    return receiver_class_defines_method(name);
+  return function_id_.get_filename() == converter_.python_file() &&
+         !try_find_function(converter_.ast()["body"], name).empty();
 }
 
 bool function_call_expr::receiver_is_literal() const
@@ -5954,7 +5964,7 @@ exprt function_call_expr::get()
     return *raise;
   if (std::optional<exprt> number = try_int_of_numpy_scalar())
     return *number;
-  if (is_user_method_named_like_builtin())
+  if (is_user_def_named_like_builtin())
     return handle_general_function_call();
 
   // Use dispatch table to handle special function types
@@ -8674,6 +8684,25 @@ void function_call_expr::refuse_float_to_int_argument(
       "passing a float to an int parameter is not supported");
 }
 
+// An operational model's complex parameter, such as cmath.sqrt's, takes an
+// int, float or bool as complex(x), as the C module converts it in CPython. A
+// program's own function sees the argument unconverted, so it is left alone.
+exprt function_call_expr::real_to_complex_argument(
+  const exprt &arg,
+  const typet &param_type,
+  const symbolt &callee) const
+{
+  const typet &type = arg.type();
+  if (
+    !is_complex_type(param_type) ||
+    !(type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
+      type.is_bool()) ||
+    converter_.is_program_file(
+      symbol_id::from_string(callee.id.as_string()).get_filename()))
+    return arg;
+  return promote_to_complex(arg);
+}
+
 // `2 ** e` with a non-constant int `e` is lowered to an exact double by
 // power_of_two, so it can be passed to an int parameter where it is an int in
 // CPython. A negative `e` gives a float and a large one does not fit the
@@ -9014,6 +9043,8 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
         arg = converter_.wrap_in_optional(arg, param_type);
       else
         arg = converter_.unwrap_optional_if_needed(arg, call_);
+
+      arg = real_to_complex_argument(arg, param_type, *func_symbol);
 
       // Handle struct argument passed to a union-typed parameter (e.g. str |
       // T). Union parameters are stored as pointer(char[0]). When the actual

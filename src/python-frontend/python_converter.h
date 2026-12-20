@@ -523,8 +523,9 @@ public:
     const nlohmann::json &element,
     const std::string &prefix);
 
-  /// Before an access to `base.attr_name` through a class pointer that may be
-  /// None, raises AttributeError when it is, as CPython does. Planted only
+  /// Before an access to `base.attr_name` through a class pointer or an
+  /// Optional struct that may be None, raises AttributeError when it is, as
+  /// CPython does. Planted only
   /// where the read runs exactly when the statement does, so never in an
   /// and/or tail or a while test, whose reads are left as before. `self` is
   /// never None, so `is_self` skips the guard.
@@ -533,6 +534,8 @@ public:
     const std::string &attr_name,
     const nlohmann::json &element,
     bool is_self = false);
+
+  bool is_attribute_base_expression(const nlohmann::json &node);
 
   codet get_compound_store(
     const exprt &lhs,
@@ -1134,6 +1137,7 @@ private:
     codet &target_block);
 
   std::optional<typet> call_dict_value_type(const nlohmann::json &call);
+  nlohmann::json called_def(const nlohmann::json &call) const;
   typet param_list_dict_value_type(const std::string &list);
 
   bool is_call_bound_dict(const nlohmann::json &name);
@@ -2242,6 +2246,11 @@ private:
   get_module_member(const std::string &var_name, const nlohmann::json &element);
   void reject_method_value(const std::string &class_name, const std::string &m)
     const;
+  bool bound_to_exception_of_one_string(const nlohmann::json &node) const;
+  exprt read_undefined_attribute(
+    const nlohmann::json &element,
+    const std::string &class_name,
+    const std::string &attr_name);
   /// Per module, what each attribute holds; nullopt when the module reaches
   /// attributes by a hook such as setattr.
   std::map<
@@ -4042,6 +4051,13 @@ private:
   static std::string op_to_rdunder(const std::string &op);
   /// Rewrite @p cond into a call to its class's __bool__ when there is one.
   exprt apply_bool_dunder(exprt cond, const locationt &location);
+  /// An instance held by value whose class defines neither __bool__ nor
+  /// __len__, so it is always true.
+  bool is_always_true_instance(const exprt &value);
+  /// The truth of an Optional or of an always-true instance; any other value
+  /// comes back unchanged.
+  exprt
+  optional_or_instance_truth(const exprt &value, const locationt &location);
 
   /// `is` on a tagged value that folds to a constant; nil when it does not.
   exprt fold_tagged_identity(

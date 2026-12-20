@@ -1,0 +1,5 @@
+CORE
+main.c
+--64 --no-slice --smt-during-symex --smt-symex-assert
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] +line 9 +round trip$

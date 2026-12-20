@@ -2055,7 +2055,9 @@ class LoopMixin:
         return self._any_ann(), self._any_ann()
 
     def _attribute_owner_class(self, attr_node):
-        """The class named by the receiver of C.m or c.m, where c = C(), else None."""
+        """The class named by the receiver of C.m, C().m or c.m, where c = C(), else None."""
+        if isinstance(attr_node.value, ast.Call) and isinstance(attr_node.value.func, ast.Name):
+            return attr_node.value.func.id
         if not isinstance(attr_node.value, ast.Name):
             return None
         name = attr_node.value.id

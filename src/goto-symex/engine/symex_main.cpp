@@ -60,9 +60,8 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   }
   catch (runtime_encoded_equationt::dual_unsat_exception &e)
   {
-    log_error(
-      "This solver was unable to check this expression. Please try it with "
-      "another solver");
+    // The path assumptions contradict each other: the claim is on a dead
+    // path, so encode it as usual instead of blaming the solver.
   }
   return false;
 }
@@ -203,7 +202,9 @@ void goto_symext::assertion(
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
 {
-  if (options.get_bool_option("smt-symex-assume"))
+  // A path the solver kills skips later calls, so --check-vacuity would see
+  // none of their claims (#12430).
+  if (options.get_bool_option("smt-symex-assume") && !check_vacuity)
   {
     // Do nothing if the assumption is already true
     if (is_true(assumption))
@@ -305,6 +306,16 @@ void goto_symext::propagate_assume_equality(const expr2tc &the_assumption)
     cur_state->assignment(rhs, lhs);
 }
 
+void goto_symext::record_assumed_condition(const expr2tc &condition)
+{
+  // Only the newest few are read, and each is compared against the guard.
+  constexpr size_t max_recorded = 8;
+  auto &recorded = cur_state->assumed_conditions;
+  if (recorded.size() >= max_recorded)
+    recorded.erase(recorded.begin());
+  recorded.push_back({cur_state->guard.guard_list, condition});
+}
+
 void goto_symext::assume(const expr2tc &the_assumption)
 {
   expr2tc assumption = the_assumption;
@@ -329,6 +340,7 @@ void goto_symext::assume(const expr2tc &the_assumption)
     return;
   }
 
+  record_assumed_condition(assumption);
   cur_state->guard.guard_expr(assumption);
   guard_by_interleaving(assumption);
 
@@ -1099,11 +1111,23 @@ void goto_symext::run_intrinsic(
     return;
   }
 
+  if (symname == "c:@F@__ESBMC_loop_region_begin")
+  {
+    intrinsic_loop_region_begin(func_call);
+    return;
+  }
+
+  if (symname == "c:@F@__ESBMC_loop_region_end")
+    return;
+
   // Also __ESBMC_havoc_object_unchecked and __ESBMC_havoc_target, which only
   // the CBMC reader emits.
   if (has_prefix(symname, "c:@F@__ESBMC_havoc_"))
   {
+    // The pc has stepped past the call that carries the flag.
+    in_loop_havoc_call = std::prev(cur_state->source.pc)->loop_invariant_havoc;
     intrinsic_havoc(func_call, symname);
+    in_loop_havoc_call = false;
     return;
   }
 

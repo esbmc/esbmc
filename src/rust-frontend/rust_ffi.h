@@ -192,7 +192,19 @@ enum class rust_opt : uint32_t
   enum_bits = 94,
   // dst, an integer, is the float lhs truncated toward zero. The float must
   // not be NaN or infinite and its truncation must fit dst. Asserted.
-  float_to_int_unchecked = 95
+  float_to_int_unchecked = 95,
+  // lhs, a usize, as the thin raw pointer type of the destination.
+  int_to_ptr = 96,
+  // dst, a float, is the sine (variant 0) or cosine (variant 1) of the float
+  // lhs. libm's result is unspecified: an enclosure, not one value.
+  float_enclosure = 97,
+  // dst is the all-zero value of its type. The driver passes only types whose
+  // all-zero bit pattern is valid.
+  zero = 98,
+  // lhs, an array of usize (variant 0), Range<usize> (1) or
+  // RangeInclusive<usize> (2): no two elements are equal or overlap, by the
+  // rule of core's GetDisjointMutIndex::is_overlapping. Asserted.
+  distinct_indices = 99
 };
 
 template <typename T>

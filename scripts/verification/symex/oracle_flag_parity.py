@@ -229,7 +229,7 @@ def main():
         "--offset",
         type=int,
         default=0,
-        help="drop this many tests after the skip filters, before --limit",
+        help="skip this many tests (after the skip filters) before --limit",
     )
     parser.add_argument(
         "--baseline",

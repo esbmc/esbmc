@@ -678,6 +678,45 @@ std::optional<nlohmann::json> formatted_percent_part(
   return part;
 }
 
+// \p args with each non-constant str-typed operand replaced by a str constant,
+// which is all the TypeError of a numeric conversion depends on.
+std::vector<nlohmann::json> with_str_constants(
+  const std::vector<nlohmann::json> &args,
+  const std::vector<typet> &arg_types)
+{
+  std::vector<nlohmann::json> out = args;
+  if (args.size() != arg_types.size())
+    return out;
+  for (size_t i = 0; i < out.size(); ++i)
+    if (
+      type_utils::is_string_type(arg_types[i]) &&
+      out[i].value("_type", "") != "Constant")
+    {
+      out[i] = ast_node("Constant", args[i]);
+      out[i]["value"] = "a";
+    }
+  return out;
+}
+
+bool percent_raises_type_error(
+  const std::string &fmt,
+  const std::vector<nlohmann::json> &args,
+  const std::map<std::string, nlohmann::json> &mapping)
+{
+  try
+  {
+    py_percent_format(fmt, args, mapping);
+  }
+  catch (const percent_type_error &)
+  {
+    return true;
+  }
+  catch (const std::runtime_error &)
+  {
+  }
+  return false;
+}
+
 // `"id %d" % i` with a non-constant `i` as the f-string `f"id {int(i)}"`
 // (#8224). Decimal %d/%i also accept a width with optional zero padding.
 std::optional<nlohmann::json> percent_format_as_fstring(
@@ -863,13 +902,17 @@ void python_converter::guard_attribute_on_none(
   bool is_self)
 {
   const typet &type = base.type();
+  const bool optional = type_utils::is_optional_struct(type);
   if (
-    is_self || !type.is_pointer() || has_side_effect(base) ||
+    is_self || !(type.is_pointer() || optional) || has_side_effect(base) ||
     !can_emit_runtime_guard())
     return;
 
   exprt is_none("=", bool_type());
-  is_none.copy_to_operands(base, gen_zero(type));
+  if (optional)
+    is_none = member_exprt(base, "is_none", bool_type());
+  else
+    is_none.copy_to_operands(base, gen_zero(type));
   emit_guarded_raise(
     is_none,
     "AttributeError",
@@ -1075,8 +1118,10 @@ exprt python_converter::lower_short_circuit_boolop(
   const typet &type = operands.front().type();
   const auto same_type = [&](const exprt &e) { return e.type() == type; };
   const typet cond_type = truthy(operands.front()).type();
-  const bool plain_cond = cond_type.is_bool() || cond_type.is_floatbv() ||
-                          type_utils::is_integer_type(cond_type);
+  const type2tc cond_probe = python_expr::scalar_probe_type(cond_type);
+  const bool plain_cond =
+    is_bool_type(cond_probe) || is_floatbv_type(cond_probe) ||
+    is_signedbv_type(cond_probe) || is_unsignedbv_type(cond_probe);
   if (plain_cond && std::all_of(operands.begin(), operands.end(), same_type))
     return emit_guarded_boolop(
       logical_expr, effects, truthy, get_location_from_decl(element));
@@ -1275,7 +1320,8 @@ exprt python_converter::boolop_string_truthiness(
   const exprt &value,
   const locationt &location)
 {
-  exprt cond = apply_string_truthiness(value, location);
+  exprt cond = apply_string_truthiness(
+    optional_or_instance_truth(value, location), location);
   // A str parameter may hold None, which is false; strlen must not read it.
   // A value with side effects is not read again.
   if (
@@ -1622,9 +1668,10 @@ std::string python_converter::get_python_type_category(const typet &t) const
 
   // Python's numeric tower coerces within itself; complex is checked first
   // because it is a struct and would otherwise fall through to class_inst.
+  const type2tc probe = python_expr::scalar_probe_type(t);
   if (
-    is_complex_type(t) || t.is_bool() || t.is_floatbv() ||
-    type_utils::is_integer_type(t))
+    is_complex_type(t) || is_bool_type(probe) || is_floatbv_type(probe) ||
+    is_signedbv_type(probe) || is_unsignedbv_type(probe))
     return "numeric";
 
   // Any remaining non-string array (e.g. bytes literal `b'A'`).
@@ -2547,7 +2594,13 @@ exprt python_converter::get_percent_format_expr(
   // len("ab")), which materialises it correctly when consumed inline by
   // len()/==. Building the array directly left it unaddressable inline.
   nlohmann::json folded = left;
-  folded["value"] = percent_format_or_refusal(left, args, mapping);
+  const std::vector<nlohmann::json> typed = with_str_constants(args, arg_types);
+  folded["value"] = percent_format_or_refusal(
+    left,
+    percent_raises_type_error(left["value"].get<std::string>(), typed, mapping)
+      ? typed
+      : args,
+    mapping);
   return get_expr(folded);
 }
 

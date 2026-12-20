@@ -6978,3 +6978,152 @@ runs of the same binary. Making the integer test always reject fails `irep2_rang
 hits the expansion limit) and `github_8199`; making it always accept fails `irep2_range_member_float{,_fail}` (a float would be
 lowered to the integer bounds check, so `1.5 in range(3)` would hold). Unit tests and the python label: see the PR. Not run:
 Bitwuzla (not built here), SV-COMP, coverage gate, clang-format 23.
+
+## 215. The listed-class index test reads the IREP2 type (2026-12-18)
+
+`listed_class_value` in `converter_compare.cpp` lowers `[A, B][i]` to a runtime class value only when `i` is an integer. It
+tested `type_utils::is_integer_type` on the legacy type; it now probes `python_expr::scalar_probe_type` and tests
+`is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 214 do. Same type ids, except that `migrate_type` maps a
+`c_enum` to `signedbv`; the Python frontend builds none. A bool index stays refused, as before (pinned by
+`irep2_listed_class_index_bool_unsupported`).
+
+Evidence, Z3 only: `--goto-functions-only` output of the 187 `regression/python` directories whose `main.py` contains `][`
+is identical before and after, apart from timings and the random temporary path in `__file__`. Making the test always reject
+fails `irep2_listed_class_index{,_fail}` and `github_9800_listed`; making it always accept fails
+`irep2_listed_class_index_bool_unsupported`. Not run: Bitwuzla, the full python label (the 187-directory subset only), SV-COMP,
+coverage gate, clang-format 23 (local is 18; the diff is clean under it).
+
+## 216. The bin, hex and oct operand test reads the IREP2 type (2026-12-19)
+
+`handle_base_conversion` in `function_call/str_conv.cpp` raises `TypeError` for a `bin`, `hex` or `oct` argument that is not
+an integer literal and is not integer-typed. It tested `type_utils::is_integer_type` on the legacy type; it now probes
+`python_expr::scalar_probe_type` and tests `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 215 do. Same type
+ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A float or bool operand is
+still refused with `TypeError`.
+
+Evidence, Z3 only: the unit suite (1067) and 80 python and esbmc tests matching base_conversion, bin, hex, oct and casting pass.
+Making the test always reject fails `irep2_base_conversion_operand`; making it always accept fails
+`irep2_base_conversion_float_operand_fail`. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label,
+SV-COMP, coverage gate, clang-format 23 (local is 18; the touched hunk is clean under it).
+
+## 217. The chr operand test reads the IREP2 type (2026-12-19)
+
+`handle_chr_conversion` in `string/string_handler.cpp` converts a float or bool `chr()` argument to an integer and refuses
+anything else. Its "already an integer" test used `type_utils::is_integer_type` on the legacy type; it now probes
+`python_expr::scalar_probe_type` and tests `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 216 do. Same type
+ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A str operand is still refused
+with `chr() argument must be an integer`.
+
+Evidence, Z3 only: making the test always reject fails `irep2_chr_operand` (an int operand is refused); making it always
+accept fails `irep2_chr_str_operand_fail` (a str operand is no longer refused). Unit tests and the chr/ord subset of the python
+label: see the PR. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18).
+
+## 218. The call-number kind reads the IREP2 return type (2026-12-19)
+
+`python_converter::call_number_kind` in `converter/converter_expr.cpp` answers "int" or "float" for a call whose callee's
+converted definition returns a number. It tested the legacy `return_type()` with `is_floatbv`, `type_utils::is_integer_type`
+and `is_bool`; it now reads `ret_type` of the migrated callee type and tests `is_floatbv_type`, `is_bv_type` and
+`is_bool_type`. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: making the float test never match, or the integer test never match, changes `github_9936_from_import_refused`
+from the "int or a float depending on the path" refusal to `VERIFICATION FAILED`, so the existing 9936 tests pin both
+branches and no new test was added. The bool branch is not observable: removing it leaves `github_9936_*` and a bool/int
+and a bool/float mix of imported functions unchanged, so it is not pinned. Unit suite 1067/1067 and `github_9936_*` and `github_10700_*` 13/13 pass. Not run: Bitwuzla, a before/after
+`--goto-functions-only` diff, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 219. The `int()` conversion's integer test reads the IREP2 type (2026-12-19)
+
+`string_handler::handle_int_conversion` returns an `int()` argument unchanged when it is already an integer. It tested
+`type_utils::is_integer_type` on the legacy type; it now probes `python_expr::scalar_probe_type` and tests `is_signedbv_type`
+and `is_unsignedbv_type`, as entries 193 to 218 do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`;
+the Python frontend builds none. A float, bool, str and tagged-scalar argument still take their own branches.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 139 `regression/python` directories whose `main.py` calls `int(` is
+identical before and after, apart from timings, `__file__`, `unpack`, `compvar` and temporary paths. Making the test never
+match changes the GOTO (`ASSIGN y=(signed long int)x` instead of `y=x`) but no verdict, because Python `int` and the
+fall-through `int_type()` are both 64-bit signed, so no test was added; the site is pinned by the GOTO diff only. Unit tests
+1069/1069; 58 `regression/python/int*` and `input*` tests pass. Not run: Bitwuzla, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 220. The str-plus-char promotion's integer tests read the IREP2 type (2026-12-19)
+
+`string_handler::handle_string_concatenation_with_promotion` promotes a single-char operand next to a str. Both tests
+(`rhs` for `str + c`, `lhs` for `c + str`) used `type_utils::is_integer_type` on the legacy type; they now probe
+`python_expr::scalar_probe_type` and test `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 219 do. Same type ids,
+except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the two new tests is identical to master's apart from timings. Making
+either test never match changes the GOTO of `str_concat_char_lhs` (50 lines) but no verdict on either side, because the code
+after the promotion handles the unpromoted operand, so the tests `str_concat_char_{lhs,rhs}{,_fail}` pin the site by reaching it
+(an instrumented build printed a hit for `s[1] + s` and `s + s[1]`), not by a mutation that flips a verdict. Unit tests
+1069/1069; the 466 `regression/python` tests matching `str_concat`, `concat` or `string` pass. Not run: Bitwuzla, the full
+python label (killed by the memory limit), SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean
+under it).
+
+## 221. The int-to-str conversion tests read the IREP2 type (2026-12-19)
+
+`string_handler::constant_to_string` folds `str(<int constant>)` and `string_handler::convert_to_string` lowers a non-constant
+int to `__python_int_to_str`. Both tested `type_utils::is_integer_type` on the legacy type; they now probe
+`python_expr::scalar_probe_type` and test `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 220 do. Same type ids,
+except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 569 `regression/python` directories whose `main.py` contains `str(`,
+`f"` or `f'` is identical before and after, apart from the temporary path in `__file__`, address-derived `unpack` names and the
+`compvar` order, which differs between two runs of the same binary (`github_5444_dictcomp_return`). Making the runtime test never
+match fails `fstring_symbolic_int` (FAILED instead of SUCCESSFUL), `fstring_fail` and `fstring`. Making the constant test never
+match changes no verdict, because the runtime path computes the same string, so that site is pinned by the GOTO diff only and no
+test was added. Unit tests 1069/1069; 62 of the 159 `regression/python` tests matching `fstring`, `float_to_str`,
+`github_10700` and `dynamic_type_scalar` passed before the time cap, none failed. Not run: Bitwuzla (not built here), the full
+python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 222. `build_repr` and `get_string_size` read the IREP2 type (2026-12-19)
+
+`string_handler::build_repr` chose `convert_to_string` for a bool, an int, a float or a list by testing the legacy type, and
+`string_handler::get_string_size` sized an integer constant the same way. Both now probe `python_expr::scalar_probe_type` and
+test `is_bool_type`, `is_bv_type` and `is_floatbv_type`, as entries 193 to 221 do. Same type ids, except that `migrate_type`
+maps a `c_enum` to `signedbv`; the Python frontend builds none. The char check that precedes the `build_repr` test and the list
+comparison stay on the legacy type: `is_char_type` reads the `#cpp_type` annotation, which `migrate_type` drops, and the list
+type is compared as a whole.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 490 `regression/python` directories whose `main.py` contains `repr(`,
+`f"`, `f'`, `!r`, `format(`, `str(` or `%r` is identical before and after, apart from timings, the temporary path in `__file__`
+and address-derived `ESBMC_unpack_temp_*` names. Making the `build_repr` test never match fails `builtin_repr_int_float`,
+`github_7559_float`, `github_7559_nonfinite`, `github_7559_runtime` and `str_repr_shortest_repr`. Making the `get_string_size`
+test never match changes no verdict in that set, so that site is pinned by the GOTO diff only and no test was added. Of those 490
+tests, 485 pass with the change, 2 are skipped (cvc5) and 2 did not finish inside the time cap; `esbmc-module-nondet5` needs
+Bitwuzla (not built here) and fails identically on master. Unit tests 1069/1069. Not run: Bitwuzla, SV-COMP, coverage gate,
+clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 223. The str.join item test reads the IREP2 type (2026-12-20)
+
+`is_non_str_join_item` in `string/string_handler.cpp` decides whether a `str.join` element is known to make `join()` raise.
+It tested the legacy type with `is_bool`, `is_floatbv` and `type_utils::is_integer_type`; it now probes
+`python_expr::scalar_probe_type` and tests `is_bool_type`, `is_floatbv_type` and `is_bv_type`, as entries 193 to 222 do. The
+char exclusion still reads the legacy type. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python
+frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 107 `regression/python` directories whose `main.py` calls `.join(` is
+identical to master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary paths. Making the three type tests
+never match changes no verdict, because the compile-time `TypeError` is also raised by the `__python_str_join` assertion at run
+time with the same message, so the site is pinned by the GOTO diff only and no test was added. Separately, `x = None; ",".join([x,
+"b"])` verifies successfully on master and here, since only a `None` literal is recognised; not touched. Those 107 tests pass;
+unit tests 1069/1069. Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate, clang-format 23 (local
+is 18; the changed lines are clean under it).
+
+## 224. The boolop guard and the type-category tests read the IREP2 type (2026-12-20)
+
+`python_converter` tested the legacy type in two places in `converter_binop.cpp`: the `plain_cond` test that lets
+`emit_guarded_boolop` handle a bool, float or integer condition, and the "numeric" arm of `get_python_type_category`. Both now
+probe `python_expr::scalar_probe_type` and test `is_bool_type`, `is_floatbv_type`, `is_signedbv_type` and `is_unsignedbv_type`,
+as entries 193 to 223 do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds
+none. `is_complex_type` and the string/char checks that precede it stay on the legacy type.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 1 583 `regression/python` directories whose `main.py` contains
+`<operand> and|or ` is identical before and after, apart from timings, `__file__` and temporary paths. Making the `plain_cond`
+test never match changes the GOTO of 6 of the first 150 of those programs but no verdict in the 410 boolop, logical, compare,
+`_eq`, `and_`, `_or`, truthy and mixed tests, so that site is pinned by the GOTO diff only and no test was added. Making the
+category test never match fails `class_copy_str_mixed_fail`, `cross_type_eq_bytes_int`, `cross_type_eq_dict_int`,
+`cross_type_eq_float_bytes` and `github_10289_char_operand_typeerror`. 473 regression tests matching those name patterns pass
+Unit tests 1071/1071. (The `dynamic_type*`, `dict_splat*` and `list_eq` ones are excluded: they do not finish in 60 s on master either). Not run:
+Bitwuzla, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).

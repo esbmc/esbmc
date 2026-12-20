@@ -266,14 +266,18 @@ static nlohmann::json stored_value_annotation(
   }
   if (type != "Call" || rhs["func"].value("_type", "") != "Name")
     return nlohmann::json();
-  const nlohmann::json def =
-    json_utils::try_find_function(ast["body"], rhs["func"].value("id", ""));
-  return def.is_object() ? def.value("returns", nlohmann::json())
-                         : nlohmann::json();
+  const std::string callee = rhs["func"].value("id", "");
+  const nlohmann::json def = json_utils::try_find_function(ast["body"], callee);
+  if (def.is_object())
+    return def.value("returns", nlohmann::json());
+  // The builtin complex(...) is typed complex, as its name annotates.
+  return callee == "complex" && !json_utils::is_class(callee, ast)
+           ? rhs["func"]
+           : nlohmann::json();
 }
 
-/// The scalar type the annotation `node` names: `int`, `float`, `bool` or
-/// `str`, else empty.
+/// The scalar type the annotation `node` names: `int`, `float`, `bool`,
+/// `str` or `complex`, else empty.
 static typet
 scalar_annotation_type(const nlohmann::json &node, type_handler &handler)
 {
@@ -282,7 +286,7 @@ scalar_annotation_type(const nlohmann::json &node, type_handler &handler)
                            : "";
   if (id == "bool")
     return bool_type();
-  if (id == "int" || id == "float")
+  if (id == "int" || id == "float" || id == "complex")
     return handler.get_typet(id, 0);
   if (id == "str")
     return gen_pointer_type(char_type());
@@ -297,7 +301,8 @@ static std::string annotated_kind(const nlohmann::json &node)
     {"bool", "boolean"},
     {"int", "number"},
     {"float", "number"},
-    {"str", "string"}};
+    {"str", "string"},
+    {"complex", "complex"}};
   const auto it = kinds.find(
     node.is_object() && node.value("_type", "") == "Name" ? node.value("id", "")
                                                           : "");
@@ -999,24 +1004,16 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
     var_decl["annotation"]["id"] == "dict" && var_decl.contains("value") &&
     var_decl["value"]["_type"] == "Call")
   {
-    const auto &call_node = var_decl["value"];
-    if (call_node["func"]["_type"] == "Name")
+    // Find the function or method definition to get its return annotation
+    const nlohmann::json func_def = converter_.called_def(var_decl["value"]);
+    if (
+      !func_def.empty() && func_def.contains("returns") &&
+      !func_def["returns"].is_null())
     {
-      std::string func_name = call_node["func"]["id"].get<std::string>();
-
-      // Find the function definition to get its return type annotation
-      nlohmann::json func_def = json_utils::try_find_function(
-        converter_.get_ast_json()["body"], func_name);
-
-      if (
-        !func_def.empty() && func_def.contains("returns") &&
-        !func_def["returns"].is_null())
-      {
-        // Extract the value type from the function's return annotation
-        typet result = get_dict_value_type_from_annotation(func_def["returns"]);
-        if (!result.is_nil())
-          return result;
-      }
+      // Extract the value type from the function's return annotation
+      typet result = get_dict_value_type_from_annotation(func_def["returns"]);
+      if (!result.is_nil())
+        return result;
     }
   }
 

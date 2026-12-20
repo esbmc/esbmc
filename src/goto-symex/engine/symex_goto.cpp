@@ -148,6 +148,11 @@ void goto_symext::for_each_path_condition(
     else
       visit(cond);
   };
+  for (const auto &assumed : cur_state->assumed_conditions)
+    if (
+      assumed.guard.size() <= end &&
+      conjuncts.prefix(assumed.guard.size()) == assumed.guard)
+      split(assumed.condition);
   for (size_t i = end > max_scanned ? end - max_scanned : 0; i < end; ++i)
   {
     expr2tc cond = conjuncts[i];
@@ -331,9 +336,10 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     }
     catch (runtime_encoded_equationt::dual_unsat_exception &e)
     {
-      // If reach here it means both guard G and !G are unsatisfiable,
-      // basically means we can't prove the guard must be true or must be false.
-      new_guard_false = false;
+      // Both G and !G are unsatisfiable: the path assumptions contradict each
+      // other, so the path is dead (same as is_assume_false).
+      cur_state->guard.make_false();
+      new_guard_false = true;
     }
   }
 

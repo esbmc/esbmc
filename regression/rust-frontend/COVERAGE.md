@@ -18,7 +18,9 @@ limitations.
 | `f16`, `f128` | none | rejected | | `unsupported Rust local type` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
-| float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| float methods without an exactly specified result (`exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| `f32::sin`, `f64::sin`, `f32::cos`, `f64::cos` (core's `sinf32`, `sinf64`, `cosf32`, `cosf64` intrinsics, reached from std's inherent methods) | `rust_opt::float_enclosure`: `dst = if2t(isnan(x) \|\| isinf(x), NaN, if2t(x == 0, exact, nondet))` followed by `code_assume2t(!(finite && x != 0) \|\| -1 <= dst && dst <= 1)`; `exact` is `x` for sin (keeps the zero's sign) and 1 for cos | supported (this PR) | `float_sin_bound_pass`, `float_sin_zero_pass`, `float_cos_zero_pass`, `float_cos_zero_fail`, `float_sin_inf_fail`, `float_sin_negzero_fail` | Rust leaves the precision of sin and cos to the platform's libm, so the result is an enclosure, not a value: any value in [-1, 1] for a finite nonzero argument (every libm returns a faithfully rounded result, never beyond 1), NaN for a NaN or an infinity, exactly `x` for sin of a zero and exactly 1 for cos of a zero (IEEE 754-2019 9.2, true of glibc, musl and macOS libm). Every call draws an independent value, so `x.sin() == x.sin()` can fail spuriously. Kani's CBMC model is weaker at zero: it proves `cos(0) == 1` but not `sin(0) == 0`, so `float_sin_zero_pass` reads FAILED under Kani (the native run agrees with ESBMC). `float_sin_inf_fail` and `float_sin_negzero_fail` read SUCCESSFUL if an infinity is treated as finite or the sign of a zero is dropped; `float_sin_bound_pass` reads FAILED without the bound; `exp`, `ln`, `log*`, `powi`, `powf`, `tan` and the inverse functions stay rejected (`unsupported_float_exp`) |
+| `f32::powi`, `f64::powi` (core's `powif32`, `powif64` intrinsics, reached from the inherent methods) | `rust_opt::float_enclosure` variant 2 (`lhs` the base, `rhs` the `i32` exponent): `dst = if2t(n == 0, 1, if2t(isnan(x), NaN, nondet))` and `code_assume2t(n == 0 \|\| isnan(x) \|\| (!isnan(dst) && ((n & 1) != 0 ? signbit(dst) == signbit(x) : !signbit(dst))))` | supported (this PR) | `float_powi_even_pass`, `float_powi_zero_pass`, `float_powi_odd_sign_pass`, `float_powi_odd_sign_fail`, `float_powi_even_zero_fail`, `float_powi_nan_fail` | Rust leaves the precision of `powi` to the platform, so the result is an enclosure: 1 for the exponent 0 (any base, NaN included), NaN for a NaN base, otherwise any non-NaN value with the base's sign bit for an odd exponent and a clear sign bit for an even one (zeros and infinities included: `(-0.0).powi(3)` is `-0.0` or `-inf`, `(-inf).powi(2)` is `+inf`). No magnitude is claimed, so `x.powi(2) == x * x` and `x.powi(2) >= x` stay unprovable. Each call draws an independent value. `float_powi_odd_sign_fail` reads SUCCESSFUL if the sign rule over-constrains the result, `float_powi_even_pass` and `float_powi_odd_sign_pass` read FAILED without it; `exp`, `ln`, `log*`, `powf`, `tan` and the inverse functions stay rejected (`unsupported_float_exp`) |
 | `transmute` between plain integer data of equal size (integers, and arrays, tuples and structs of integers with no padding: `[u8; 4]` as `u32`, `u32` as `[u16; 2]`, `u8` as `i8`), and core's `to_{le,be,ne}_bytes` and `from_{le,be,ne}_bytes` built on it | `Op::Transmute`: the source's bytes are `typecast2t` to `u8` of `lshr2t` (little-endian, as the x86_64 host), regrouped by `shl2t`/`bitor2t` into the destination's integers, which `constant_array2t` and `constant_struct2t` collect | supported | `transmute_bytes_*`, `unsupported_transmute_padding` | the driver admits a pair only when both types hold nothing but integers, their layout size equals the sum of the integer sizes (no padding bytes to read) and neither has a niche; `bool`, `char`, floats (a NaN's bits do not survive the SMT float sort), enums, references and padded structs stay rejected as `transmute in the crate` |
 | `f32::to_bits`, `f64::to_bits`, `from_bits` (`transmute` between a float and the unsigned integer of its width) and the core methods built on them (`is_sign_negative`, `is_sign_positive`, `is_normal`, `is_subnormal`, `classify`, `%` on floats through `is_normal`) | `rust_opt::float_bits`: `from_bits` is `bitcast2t`; `to_bits` is `if2t(isnan(x), nondet, bitcast2t(x))` followed by `code_assume2t(!isnan(x) \|\| (bits & 0x7FFF..) > 0x7F80..)` | supported (this PR) | `float_bits_*`, `vec_macro_float_pass` | a NaN's bits are not fixed by the SMT float sort, so `to_bits` of a NaN is any NaN pattern (sign and payload free), which contains the bits of every hardware NaN; every read of a NaN is independent, so `x.is_sign_negative() == (x.to_bits() >> 31 == 1)` can fail spuriously for a NaN, and `from_bits(b).to_bits() == b` for a NaN `b`; no spurious pass |
 | float `%` (fmod) | `ieee_rem2t` (IEEE remainder) corrected toward zero with `ieee_add2t`/`ieee_sub2t` and `if2t` | supported (this PR) | `float_rem_pass`, `float_rem_fail`, `float_rem_mixed_sign_fail`, `float_rem_special_pass` | fmod is exact, so the correction is exact. Raw `ieee_rem2t` rounds the quotient to nearest and would make `-5.0 % 3.0` 1.0 instead of -2.0, so the mixed-sign fixtures read SUCCESSFUL under that mistake. NaN, infinite and zero operands follow `ieee_rem2t`; a zero result keeps the dividend's sign. Replaces `unsupported_float_rem`; Kani not run |
@@ -36,10 +38,11 @@ limitations.
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | calls to `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn is lowered (generic ones per instance, see below); `self`, `&self`, `&mut self` are ordinary parameters |
 | calls to generic crate-local functions (type, const and lifetime parameters), methods of generic impls, trait default methods, associated consts of a generic `T` | one function symbol per `ty::Instance`, lowered from its MIR instantiated with the instance's arguments; called through `code_function_call2t` like a non-generic fn; a `Drop` of a type without drop glue is a `code_goto2t` | supported | `generic_*`, `trait_default_*` | each instance is typed after substitution (`head::<i8>` returns a signed char, `generic_fn_fail`); trait calls inside a generic body resolve per instance (`generic_bound_pass`); drop flags are kept as ordinary locals |
-| polymorphic recursion | none | rejected | `unsupported_generic_recursion` | `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
+| polymorphic recursion | none | finite chains supported (this PR), unbounded rejected | `generic_chain_*`, `nested_option_eq_*`, `unsupported_generic_recursion`, `unsupported_generic_chain_depth` | up to 8 instances of one definition on a discovery chain are lowered (`Option<Option<T>> ==`, `Wrap<Wrap<T>>::depth`); the ninth is `polymorphic recursion`, so `f::<T>` calling `f::<(T, T)>` is still rejected, now at depth 8 |
 | calls that never return (`-> !` functions, functions returning an empty enum), direct and through a `fn` pointer | `code_function_call2t` with no result, then `code_assume2t(false)`; the MIR call has no return block, the FFI target is `SIZE_MAX` | supported | `diverging_call_*`, `diverging_fn_pointer_*`, `empty_enum_return_*` | the callee's own panic or assertion is checked as in any call; the statements after the call are unreachable, as Rust has no return edge |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | thin raw pointers (`*const T`, `*mut T` to sized `T`) as locals and fields; casts between them (`PtrToPtr`) and transmutes to `usize`; `&raw const`/`&raw mut` of any place; raw slice and `str` pointers (`len`, cast to their data pointer, unsized from `*mut [T; N]`) | `pointer_type2t`, as a reference (a raw slice pointer is the slice struct); `&raw` is `address_of2t`; casts are `typecast2t` (to `usize`: the object's address; from a raw slice pointer: its `data` member) | supported | `box_*`, `raw_pointer_*` | dereferencing one in the crate needs `unsafe` (`unsafe_raw_deref_*`); `NonNull`'s pattern type `*const T is !null` is its base type |
+| `hint::select_unpredictable` and the intrinsic of that name on scalars and thin raw pointers (core's `binary_search`, `binary_search_by`, `partition_point` on slices) | `if2t` on the condition, assigned to the result | supported (esbmc#12542) | `select_unpredictable_*`, `binary_search_*` | the unselected value has no drop glue; other types stay rejected |
 | thin raw pointer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) of pointers into one object, in the crate and in core bodies (`NonNull` equality, `offset_from_unsigned`'s precondition) | `code_assert2t(same_object2t(a, b))` ("distance or comparison of pointers to different objects", accepted when either operand is null), then both operands `typecast2t` to `size_type2()` temporaries compared as integers | supported | `raw_pointer_compare_*`, `const_alloc_shared_*`, `null_ptr_pass` | within one object the address order is the offset order, so the comparison is exact; across objects ESBMC's layout reserves one byte past each object and keeps each constant allocation apart, while natively the end of one object may be the start of the next and equal constants may be merged, so such a comparison fails the assertion instead of returning a layout-dependent result (`raw_pointer_compare_objects_fail`) |
 | raw pointer constants other than null and the address of a mutable static (`16 as *const u8`), wide raw pointer comparisons (`*const [T]`), other `unsafe` operations | none | rejected | `unsupported_raw_pointer_constant`, `unsupported_raw_slice_pointer_compare` | `unsupported_unsafe_*` for the unsafe operations; `unsupported Rust raw pointer operation` / `constant`: a wide comparison also compares the metadata |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
@@ -60,6 +63,7 @@ limitations.
 | `String` | none | rejected | | `unsupported Rust local type` |
 | `union`s whose fields are integers, `()` or arrays of integers, with no padding (field read and write, construction, reinterpretation between fields) | `union_type2t` with one member per field and `member2t` per access (symex reinterprets the bytes little-endian); a construction is `dst = nondet` followed by an assignment of the written field; a `()` field is read as `()` and written as nothing, since it has no bytes in Rust | supported (this PR) | `union_*`, `unsupported_union_float`, `unsupported_union_padded` | the bytes a construction does not write are nondet, not zero, so a read of them is not assumed to succeed; unions of other field types, with a size or alignment ESBMC's layout does not reproduce, or with `repr(packed)`/`repr(align)` are rejected |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
+| `transmute::<&str, &[u8]>` written in the crate | the existing `Op::Use` arm (`&str` and `&[u8]` share the slice struct); `&[u8]` to `&str` and `&mut` forms stay rejected in the crate | supported (this PR) | `transmute_str_bytes_*`, `unsupported_transmute_bytes_str` | `&str` to `&[u8]` is always valid; the reverse needs UTF-8 validity, which is not checked |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
 | slice equality on tuple and struct elements (`PartialEq` per element) | core's `SlicePartialEq` MIR: a loop reading both slices through `Offset` pointers | supported | `slice_eq_tuple_*` | each read is a dereference symex checks |
 | array equality (`==`, `!=`, `assert_eq!`/`assert_ne!` on `[T; N]` of integers, `bool` or `char`; between arrays and slices; references to arrays) | core's `SpecArrayEq` MIR; its transmute of `&[U; N]` to `&[T; N]` (the same type) is a copy; the `raw_eq` intrinsic on two `&[T; N]` unsizes each to a `&[T]` temporary (`constant_struct2t{&(*a)[0], N}`) and reuses the slice equality loop; `[T; N] == [U]` goes through core's `as_array` | supported | `array_eq_*`, `array_ne_fail`, `array_slice_eq_*` | `raw_eq` compares bytes, which for integers, `bool` and `char` is value equality; `raw_eq` on any other type is rejected; float arrays never reach it (core compares them as slices, `NaN != NaN`), and were already supported |
@@ -74,7 +78,9 @@ limitations.
 | `&dyn Fn`/`&mut dyn FnMut`/`Box<dyn Fn>`/`Box<dyn FnMut>` (with auto-trait bounds) of crate-local closures, fn items and core fns with exported MIR: unsize coercion and calls | the existing dyn representation (`{data, vtable}` tag) and per-trait dispatcher; a virtual `Fn::call`/`FnMut::call_mut` dispatches to the closure body, or for a fn item (rustc's `FnPtrShim`) to the item, passing the argument tuple's fields; alloc's `Fn`/`FnMut` impls for `Box<F>` are lowered from their MIR | supported | `dyn_fn_*`, `dyn_fnmut_*` | a tag no coercion produced reaches `assert(false)`; `dyn FnOnce` is the next row; a coercion whose concrete type is a pointer or box to a dyn value is rejected, since the dispatcher would call itself through core's forwarding impl without bound (`unsupported_dyn_fn_nested`, `unsupported_dyn_fn_boxed_ref`) |
 | `dyn` of core/std traits other than `Fn`/`FnMut`/`FnOnce` (`&dyn Debug`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
-| closures coerced to `fn`, `fn` pointer comparisons (`==`, `<`), `fn` pointer constants (`const F: fn()`) | none | rejected | `unsupported_closure_fn_pointer`, `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare`, `unsupported_fn_pointer_constant` | `unsupported Rust closure coerced to a fn pointer` / `fn pointer comparison` / `constant`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
+| `fn` pointer comparisons (`==`, `<`), tuple-struct constructors coerced to `fn` | none | rejected | `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare` | `unsupported Rust fn pointer comparison`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
+| non-capturing closures coerced to `fn` pointers (`let f: fn(u8) -> u8 = |x| x + 1;`) and called through them | a wrapper function with the pointer's signature that takes a reference to a zero-sized local of the closure type and calls the closure body; `FunctionAddress` of the wrapper | supported (this PR) | `closure_fn_pointer_basic_pass`, `closure_fn_pointer_pass`, `closure_fn_pointer_{arg_order,overflow,select}_fail`, `unsupported_closure_fn_pointer_body` | rustc only permits the coercion without captures, so the environment carries no state |
+| `fn` pointer constants (`const F: fn(u8) -> u8 = inc;`, an inline `const { .. }` block that selects a fn, fn pointers in constant arrays and structs): a fn item or core fn with exported MIR | `GlobalAlloc::Function` pointer constants lower as `FunctionAddress` of the instance, as a fn item coerced to a `fn` pointer does | supported (this PR) | `fn_pointer_const_*` | the address is the function's own; comparing two fn pointers stays rejected |
 | tuple-struct and enum-variant constructors used as `Fn`/`FnMut`/`FnOnce` values (`opt.map(Some)`, `.map(Wrapper)`, `apply(E::B, x)`), local or from core | a Fn-trait call on the constructor's fn item (rustc's `FnPtrShim`) is an `Aggregate` statement into the destination: the variant index of the constructor (`variant_index_with_ctor_id`) and the untupled arguments, as for a direct `Some(x)`; core exports no MIR for a constructor | supported (#12215) | `ctor_fn_value_*` | the variant index is what `ctor_fn_value_variant_fail` pins (variant 0 for every constructor reads SUCCESSFUL); a constructor coerced to a `fn` pointer stays rejected (`unsupported_ctor_fn_pointer`) |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
@@ -105,6 +111,7 @@ limitations.
 | `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail`  | `u128` and `i128` take the same path (`ilog128_pass`) |
 | `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected (`unsupported_print_user_display` pins an assertion inside a `Display` impl); the check covers every `fmt::rt::Argument` the calling body builds, and `_print`'s panic on a failed stdout write is not modelled |
 | `unsafe` blocks in the crate: calls to `NonZero::new_unchecked` and `hint::assert_unchecked`; transmutes of a pointer to `usize`, to `char` and of a type to itself | the crate is no longer compiled with `--forbid=unsafe_code`; core's `assert_unsafe_precondition!` for both calls is the panic that reports a violated condition | supported (#12184) | `unsafe_assert_unchecked_*`, `unsafe_new_unchecked_*` | only these calls lower; any other unsafe call, another transmute and a union read are rejected (`unsupported_unsafe_*`) rather than lowered without their checks; raw pointer dereferences are lowered with their checks (row below); the native oracle accepts the abort of a failed precondition check as a panic |
+| `unsafe` calls to `char::from_u32_unchecked` and `Layout::from_size_align_unchecked` in the crate | core's body, whose `assert_unsafe_precondition!` reports an invalid `char` or an invalid size and alignment | supported (this PR) | `unsafe_char_from_u32_unchecked_*`, `unsafe_layout_unchecked_*` | the crate may call both; a `char` above `0x10FFFF` or a surrogate, an alignment that is not a power of two and a size whose round-up exceeds `isize::MAX` each fail core's precondition (`_fail` fixtures); the `Alignment` field of the `Layout` is a transmute lowered by core's body. The native oracle agrees (the `char` panic is reported inside core, not at the call site); Kani 0.68.0 reports the four `_fail` fixtures SUCCESSFUL because it does not check core's precondition |
 | `Vec<T>` of sized elements without drop glue: `new`, `with_capacity`, `push` (with growth), `pop`, `len`, `is_empty`, indexing, `&Vec` as `&[T]`, drop | alloc's own MIR for `Vec`, `RawVec`, `RawVecInner` and `Global` (struct, pointer, `Option`, `Layout` IREP2 as for other core code). Only the allocator edges are native: `__rust_alloc`/`__rust_realloc`/`__rust_dealloc` become `malloc`, `realloc` and `free` (allocation assumed to succeed, as for `Box::new`), `alloc::raw_vec::handle_error` is the `capacity overflow` panic, `NonNull::dangling` and `Layout::dangling_ptr` point at a static (ESBMC has no integer-to-pointer cast): of the pointee type when it is zero-sized, else an empty array, so any access of a non-zero-sized pointee is out of bounds (#12313), `ctpop` is a sum of bit tests, an `Alignment` is its enum discriminant (`field 0` of the enum), `UsizeNoHighBit` constants are one-field structs | supported (this PR) | `vec_push_pass`, `vec_two_pass`, `vec_nondet_pass`, `vec_grow_pass`, `vec_pop_pass`, `vec_empty_slice_pass`, `vec_index_fail`, `vec_value_fail`, `vec_len_fail`, `vec_pop_empty_fail`, `unsupported_vec_macro` | `write_bytes`, `copy_nonoverlapping` and zeroed allocation fail when reached (no memset/memcpy model is linked); allocation failure is not modelled; the empty `Vec`'s pointer is a distinct static, not a numeric alignment; failing verdicts with two or more pushes took 30 s to over 250 s under Z3 (the fixtures keep their failing cases to one push) |
 | `Vec::into_iter` and `for x in vec` for sized, non-zero-sized elements without drop glue: `IntoIter::next`, `len`, `size_hint`, drop of the iterator | alloc's own MIR for `vec::IntoIter` and its `DropGuard` (pointer reads and `NonNull` arithmetic, as for `Vec`). `into_iter`'s transmute of the buffer's `NonNull<u8>` to `NonNull<T>` is a `typecast2t` of the pointer inside; core's `assert_eq!` in `ExactSizeIterator::len` passes `AssertKind::Eq` and `None` as constants, which become the `left == right` `code_assert2t` message; core's `drop_in_place` of a pointee with no drop glue is a goto | supported (this PR) | `vec_into_iter_*`, `unsupported_vec_into_iter_*` | `collect`, `Vec<ZST>`, elements with drop glue, `extend` and other `IntoIter` consumers are rejected; a loop over two or more elements does not finish in 100 s under Z3 (see the increment note) |
 | `vec![a, b, c]` and `vec![]` of sized elements without drop glue; `vec![x; n]` of integers, `bool` and `char` | `vec![a, b]` is `Box::new_uninit` (`box_new_uninit`'s `*mut u8` becomes the box pointer, `typecast2t`), a write of the array through the pointer to `MaybeUninit<[T; N]>`, `Box::assume_init` (the box pointer retyped), the `Box<[T; N]>` to `Box<[T]>` unsize (`constant_struct2t{&a[0], N}` as for a reference) and `into_vec`. `MaybeUninit<T>` is a `struct_type2t` holding only `value`, so its size is `T`'s; field 1 maps to member 0 and the `uninit` field is rejected. `vec![x; n]` is alloc's `from_elem`: `u8`/`i8` and zero elements use `write_bytes` and zeroed allocation, each a `malloc` and a loop assigning through `dereference2t(add2t(p, i))` (`fill`); other elements use `extend_with` | supported (this PR) | `vec_macro_*`, `box_slice_*`, `unsupported_vec_macro_*` | `Box<[T]>` exists only from an array coercion and its drop frees the slice's data pointer (`box_slice_leak_pass`: freeing the slice struct made Z3 abort). `write_bytes` of a non-integer element and core's `copy_nonoverlapping` are still `unmodelled`: reaching one is a failed assertion. A failing property after `extend_with` (`vec![5u32; 2]`, `Vec::resize`) takes Z3 over 20 s (the same with `assert!(false)`); the passing direction takes 1-11 s |
@@ -116,14 +123,22 @@ limitations.
 | `f32::to_int_unchecked`, `f64::to_int_unchecked` and the `float_to_int_unchecked` intrinsic (integer targets of at most 64 bits; 128-bit targets: next row), called from the crate's `unsafe` code | `rust_opt::float_to_int_unchecked`: the saturating float-to-int cast of the operand, preceded by `code_assert2t` and `code_assume2t` of `x < 2^w && x > MIN - 1` (unsigned: `2^w`, `-1`; signed: `2^(w-1)`; `MIN - 1` is `MIN` closed, `x >= MIN`, when the float cannot hold it exactly) | supported (PR vrs/float-to-int-unchecked) | `unsafe_float_to_int_*`, `unsupported_float_to_int_unchecked_u128` | the ordered comparisons are false for NaN and the infinities, so one condition rejects all three undefined cases (the Rust reference lists them; so does the intrinsic's documentation: not NaN, not infinite, truncation representable); `unsafe_float_to_int_wide_{low,high}_fail` pin the bounds at the widest types (-2^63 - 2048 and 2^32), `symbolic_*_pass` pin that every float truncating into range is accepted (a closed or off-by-one bound reads FAILED), `_fail` fixtures read SUCCESSFUL with the assertion dropped; 128-bit targets are in the next row |
 | `as` casts between `f32`/`f64` and `i128`/`u128`, and `f32::to_int_unchecked`, `f64::to_int_unchecked` and the `float_to_int_unchecked` intrinsic to a 128-bit target | the cast and the `float_fits` precondition already used for narrower integers, at 128 bits: int to float is a round-to-nearest-even `typecast2t` (`u128::MAX as f32` is infinity), float to int is the `if2t` saturation (NaN 0, `<= MIN` MIN, `>= 2^w` MAX, else a truncating `typecast2t`), `to_int_unchecked` asserts then assumes `x < 2^w && x > MIN - 1` | supported (PR vrs/float-128bit-cast) | `float_i128_cast_pass`, `float_i128_cast_fail`, `float_i128_saturate_fail`, `float_u128_round_fail`, `float_u128_inf_fail`, `float_i128_roundtrip_*_pass`, `float_i128_sign_pass`, `float_f64_to_i128_pass`, `float_f32_to_u128_pass`, `unsafe_float_to_int_u128_pass`, `unsafe_float_to_int_symbolic_{u128,i128}_pass`, `unsafe_float_to_int_{u128_high,u128_negative,u128_nan,u128_inf,i128_low,i128_high}_fail` | the frontend rejected both before (`unsupported_float_u128`, `unsupported_float_to_int_unchecked_u128`, removed); 2^128 is not an `f32` (the constant is `+INFINITY`: every finite `f32` is below it, and `x >= +INFINITY` saturates only an infinity, as Rust does); `float_u128_round_fail` (2^53 + 3 rounds to 2^53 + 4) and `float_i128_cast_pass` read wrong with round-toward-zero; the saturation and `float_fits` bounds read wrong with an off-by-one (`float_i128_saturate_fail`, `unsafe_float_to_int_u128_pass`, `unsafe_float_to_int_symbolic_u128_pass`); symbolic 128-bit conversions cost Z3 up to 18 s, so the symbolic fixtures hold one property each |
 | `<[T]>::get_unchecked`, `get_unchecked_mut` called from the crate's `unsafe` code, with a `usize` or range index | core's body, whose `assert_unsafe_precondition!` asserts the index is within the slice; the access is a dereference symex checks | supported (PR vrs/unsafe-get-unchecked) | `unsafe_get_unchecked_*` | the index (or range) precondition is core's own, asserted for every caller; `get_unchecked_mut_oob_fail` and `_range_fail` pin it. Native Rust panics at the precondition (debug assertions); Kani 0.68.0 also reports FAILED on each `_fail` fixture but at its own check (verdict agrees, message differs). Only slices and arrays; `Vec`, `str` and `get_unchecked` on other receivers are untested |
+| `<[T]>::split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut` called from the crate's `unsafe` code | core's bodies, whose `assert_unsafe_precondition!` asserts the index is within the slice, or `N != 0` and an exact split into chunks | supported (PR vrs/slice-unchecked-split-chunks) | `unsafe_split_at_*`, `unsafe_as_chunks_*` | the preconditions are core's own, asserted for every caller; each `_fail` fixture pins one. Slices of `u8` only; native Rust panics at each precondition (oracle agrees); Kani not run. `get_disjoint_unchecked_mut` stays rejected: core's body does not check disjointness |
+| `<[T]>::align_to`, `align_to_mut` between integer types, called from the crate's `unsafe` code | core's bodies: `align_offset` on the data pointer, `split_at_unchecked`, and `from_raw_parts` of the middle, each with its `assert_unsafe_precondition!` | supported (PR vrs/unsafe-align-to) | `unsafe_align_to_*`, `unsupported_align_to_bool` | admitted only when every type argument is an integer (any bit pattern valid, no padding); other types stay rejected, as the transmute validity of the middle is not modelled |
+| `<[T]>::get_disjoint_unchecked_mut` with `usize` indices, called from the crate's `unsafe` code | core's body (each index in bounds through `get_unchecked_mut`'s `assert_unsafe_precondition!`), plus an assertion before the call that the indices are pairwise distinct (`distinct_indices`) | supported (PR vrs/unsafe-get-disjoint-unchecked-mut) | `unsafe_get_disjoint_unchecked_mut_*`, `unsupported_get_disjoint_unchecked_mut_range` | core's body does not check disjointness; two `&mut` to one element are undefined behaviour (Miri reports a retag failure on a duplicate index). Range and `RangeInclusive` indices stay rejected: their overlap rule is not asserted. Native Rust does not panic on a duplicate index, so the oracle cannot replay `_dup_fail`; Miri confirms it |
+| `<[T]>::get_disjoint_unchecked_mut` with `Range<usize>` or `RangeInclusive<usize>` indices, called from the crate's `unsafe` code | core's body (`is_in_bounds` through `get_unchecked_mut`'s precondition), plus an assertion before the call that no two ranges overlap, by core's own rule (`GetDisjointMutIndex::is_overlapping`): `a.start < b.end && b.start < a.end`, with `<=` for `RangeInclusive` | supported (PR vrs/get-disjoint-range-indices) | `unsafe_get_disjoint_range_*`, `unsafe_get_disjoint_inclusive_*` | replaces the `unsupported_get_disjoint_unchecked_mut_range` rejection. An empty range strictly inside another counts as overlapping (core's rule); Miri does not flag that case (a zero-length retag), the other `_fail` fixtures it flags as undefined behaviour. Kani agrees on the pass fixtures and does not model the aliasing (reads SUCCESSFUL on the overlap fixtures). `core::range::Range` and slices of other index types stay rejected |
 | `ptr::copy_nonoverlapping` called from the crate's `unsafe` code | lowered at the call site (core's wrapper is not called): an assert that the ranges do not overlap (`same_object2t`, `pointer_offset2t`), then a loop copying each element through its own `dereference2t` | supported | `unsafe_copy_nonoverlapping_*` | symex checks every element read and write for null, dangling, out of bounds and misalignment; a count symex cannot bound is handled by esbmc#12414's memset call. core's own `CopyNonOverlapping` statements (a `Vec` growing with another alignment) are still `copy_nonoverlapping is not modelled`: lowering them left a path only the solver can rule out and `vec_grow_pass` timed out (110 s, Z3). The element stride is ESBMC's `type_byte_size` of the padded struct (`struct_padding_*`); a null pointer cannot be built (`ptr::null` is an unsupported constant); `ptr::copy` is still rejected |
-| `ptr::copy` (memmove: the ranges may overlap) called from the crate's `unsafe` code | lowered at the call site like `copy_nonoverlapping` without the non-overlap assert: an `if same_object(src, dst) && offset(dst) > offset(src)` jump to a backward element loop, else a forward one; each element is a `dereference2t` | supported (this PR) | `unsafe_copy_*` | symex checks every element read and write for null, dangling, out of bounds and misalignment; a symbolic count needs `--unwind`. `unsafe_copy_forward_result_fail` and `unsafe_copy_backward_result_fail` pin the direction: a copy that is always forward reads SUCCESSFUL on the first, FAILED on `unsafe_copy_pass`. core's own `ptr::copy` calls (`Vec::insert`, `remove`) are not lowered; `<*const T>::copy_to` and `copy_from` are lowered in the same way (next row). Element stride is `type_byte_size` of the padded struct (`struct_padding_*`) |
+| `ptr::copy` (memmove: the ranges may overlap) called from the crate's `unsafe` code | lowered at the call site like `copy_nonoverlapping` without the non-overlap assert: an `if same_object(src, dst) && offset(dst) > offset(src)` jump to a backward element loop, else a forward one; each element is a `dereference2t` | supported (this PR) | `unsafe_copy_*` | symex checks every element read and write for null, dangling, out of bounds and misalignment; a symbolic count needs `--unwind` for pointees other than integers. `unsafe_copy_forward_result_fail` and `unsafe_copy_backward_result_fail` pin the direction: a copy that is always forward reads SUCCESSFUL on the first, FAILED on `unsafe_copy_pass`. core's own `ptr::copy` calls (`Vec::insert`, `remove`) are not lowered; `<*const T>::copy_to` and `copy_from` are lowered in the same way (next row). Element stride is `type_byte_size` of the padded struct (`struct_padding_*`) |
 | `copy_to`, `copy_from`, `copy_to_nonoverlapping` and `copy_from_nonoverlapping` on a raw pointer or a `NonNull` of a sized pointee, called from the crate's `unsafe` code | the same call-site lowering as `ptr::copy` (`copy_to`, `copy_from`) and `ptr::copy_nonoverlapping`, taking the receiver's raw pointer (a `NonNull`'s `pointer` field) as the source (`copy_to`) or the destination (`copy_from`); core's wrapper is not called | supported (this PR) | `unsafe_nonnull_copy_*` (7), Ch6 `copy_to_*`, `copy_from_*` | checks as for `ptr::copy`. Other core `unsafe` methods stay rejected by name. A symbolic count over one buffer does not finish within 100 s (`ptr::copy` shows the same); the Ch6 harnesses use concrete counts |
+| `ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees (8 to 128 bits) | after the non-overlap assert (`copy_nonoverlapping`) and a dereference of the first and the last element of both ranges when `count != 0`, one call to `__ESBMC_memmove` (`copy`) or `__ESBMC_memcpy` (`copy_nonoverlapping`) with `count * size_of::<T>()` bytes; the fallback `__memmove_impl`/`__memcpy_impl` is the byte loop (as `__ESBMC_memset` has) | supported (this PR) | `unsafe_copy_symbolic_*`, `unsafe_copy_nonoverlapping_symbolic_*` | a count symex cannot bound no longer needs unwinding (`unsafe_copy_symbolic_pass`: 64-byte buffers, no verdict in 60 s before, 0.2 s after). The element reads catch null, dangling, out-of-bounds and misaligned ranges; symex's memcpy claims bounds as well. A symbolic source or destination offset still costs the solver (the Ch2 `copy_*` crates, which use symbolic offsets into two buffers, still run out of memory), and a destination that may point into two objects falls back to the byte loop. Pointees that are not integers (structs, pointers, floats) keep the element loop |
+| `ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees in core's own bodies (`<[T]>::copy_from_slice`, `rotate_left`, `rotate_right`, `copy_within`) | the same single `__ESBMC_memcpy`/`__ESBMC_memmove` call as in the crate's unsafe code, selected from the pointee type; other pointees in core keep the unmodelled statement | supported (this PR) | `core_integer_copy_*` | fixes esbmc#12521: before, `copy_from_slice` read FAILED (`copy_nonoverlapping is not modelled`), a false alarm, and `rotate_*`/`copy_within` were rejected |
 | `ptr as usize` (`CastKind::PointerExposeProvenance`) of a thin raw pointer | `typecast2t` to `usize`, as for the transmute of a pointer to its address; the address is ESBMC's object address plus offset, so differences of two pointers into one object are exact and an object's address is nonzero | supported (this PR) | `unsafe_ptr_addr_pass`, `unsafe_ptr_addr_fail` | `usize as *const T` (`PointerWithExposedProvenance`) and a cast to another integer type stay rejected; an object's address is not guaranteed aligned to anything beyond what ESBMC's allocator model gives, so a proof must not rely on `addr % align` of a `u8` buffer (it fails, correctly) |
+| `usize as *const T` / `as *mut T` (`CastKind::PointerWithExposedProvenance`) of a thin raw pointer | `typecast2t` from `usize` to the pointer (op `int_to_ptr`) | supported (this PR) | `exposed_ptr_*` | the address is the integer: a round trip through `ptr as usize` (and `+ k`) reaches the original object, `0` is null, any other address that is no live object fails the dereference (`dereference failure`), as `slice::from_raw_parts_mut(0x1234 as *mut i32, ..)` does in Rust (undefined behaviour); an address computed from an unrelated integer that happens to equal an object's address is not tracked; `transmute::<usize, *const T>` is refused by rustc's `integer_to_ptr_transmutes` lint |
+| Raw pointer constants with a nonzero address (`const P: *mut T = !0 as *mut T`) | `typecast2t` from a `usize` constant to the pointer (op `int_to_ptr`) | supported (this PR) | `const_int_ptr_*`, `string_new_*` | as `int_to_ptr`: the address is the integer and any dereference of it fails the validity check; provenance of a constant address is not tracked; comparing such a pointer with a pointer to a live object with `==` still trips the same-object check (incomplete, reports FAILED) |
 | the null pointer constant of a thin raw pointer: `ptr::null()`, `ptr::null_mut()`, `0 as *const T` folded by rustc | a statement assigning the destination `gen_zero` of its pointer type (`symbol2tc("NULL")`) | supported (this PR) | `null_ptr_*`, `unsupported_raw_pointer_constant` | before this the constant was `unsupported Rust constant` (`unsupported_null_pointer_constant`, removed), so the null arms of rustc's and core's checks were unreachable. A dereference, `&*p`, `read`, `write`, `add` and `copy_nonoverlapping` of null fail (`null_ptr_*_fail`); `NonNull::new` of null is `None`, `new_unchecked` asserts non-null. A comparison of a pointer into an object with null is defined for any pointer, so the same-object assertion of the comparison row accepts a null operand; an integer other than 0 (`16 as *const u8`) and wide null pointers stay rejected. Miri confirms the four UB `_fail` fixtures that do not panic natively (`add`, `copy`, `read`, `write_call`) and the pass fixture as clean; the native oracle agrees on the other six `_fail` fixtures and both pass fixtures; Kani 0.68.0 fails each `_fail` fixture at its own check except `null_ptr_new_unchecked_fail`, which it reports SUCCESSFUL (it does not check core's precondition; native Rust panics there) |
 | `cttz` and `cttz_nonzero` intrinsics (`trailing_zeros` on integers and `NonZero`) on 8- to 128-bit integers, signed ones as their bit pattern | a nested `if2t` on `(x & 2^i) != 0` from bit 0 up giving a `u32` (`i` for the lowest set bit, `w` for zero); `cttz_nonzero` first asserts `x != 0` (`ctlz_nonzero or cttz_nonzero of zero`) | supported (this PR) | `trailing_zeros_*` | `trailing_zeros_wrong_fail` (`0b1010u8.trailing_zeros() == 3`) and `trailing_zeros_nonzero_pass` read SUCCESSFUL / FAILED wrongly if the select scans from the top bit, the highest set bit (checked by mutation); the zero assertion is unreachable from safe code (`NonZero::trailing_zeros` is guarded by the type); the `Kani` files naming `cttz` (`Intrinsics/Count/cttz`, `cttz_nonzero_panic`, `Count/Unstable/Cttz/{main,bounds}`) call `core::intrinsics` directly and are rejected by rustc (E0725), so no adapted harness changes outcome |
 | `unsafe` byte-offset pointer arithmetic in the crate: `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` on thin raw pointers | core's own bodies (cast to `*const u8`, then `add`, `offset` or `offset_from`, whose in-bounds and same-object checks apply in bytes); the two MIR forms they need are lowered: `ptr::metadata` of a thin pointer is `()` and `aggregate_raw_ptr` of a thin pointer is its data pointer retyped (`with_metadata_of`) | supported (this PR) | `unsafe_byte_*` | a byte offset need not be a multiple of the element size; the result is checked against the whole allocation (as for `add`), a misaligned result is not an error until it is dereferenced; `_fail` fixtures pin past-the-end, before-the-start and different-object. Miri confirms the three bounds `_fail` fixtures and `unsafe_byte_offset_from_object_fail` as UB and `unsafe_byte_arith_pass` as clean; natively they do not panic, so the oracle cannot replay them. `byte_add` past the end of a zero-sized allocation is not flagged (esbmc#12258). Pointers to `dyn` and slices stay rejected (`with_metadata_of` of a fat pointer) |
-| `alloc::alloc::{alloc, alloc_zeroed, realloc, dealloc}` called from the crate's `unsafe` code | alloc's own MIR for the four functions, which call `__rust_alloc`, `__rust_alloc_zeroed`, `__rust_realloc` and `__rust_dealloc` (`malloc`, `realloc`, `code_free2t`, as for `Vec`); the driver adds `code_assert2t` of `size != 0` before each allocation and of the new size before `realloc`, and `code_assert2t(typecast2t(dynamic_size2t(ptr)) == layout size)` before `realloc` and `dealloc` | supported (this PR) | `unsafe_alloc_*`, `unsafe_dealloc_layout_fail`, `unsafe_realloc_*`, `unsupported_unsafe_layout_unchecked` | allocation never fails and its pointer is assumed non-null, as for `Box::new`; alignment of the layout is not checked (dynamic objects are aligned) and contents of `alloc` are nondet (reading them is not flagged as uninitialised); `Layout::from_size_align_unchecked` stays rejected as an `unsafe` call; frees and leaks are checked by symex (`unsafe_alloc_double_free_fail`, `unsafe_alloc_leak_fail` with `--memory-leak-check`) |
+| `alloc::alloc::{alloc, alloc_zeroed, realloc, dealloc}` called from the crate's `unsafe` code | alloc's own MIR for the four functions, which call `__rust_alloc`, `__rust_alloc_zeroed`, `__rust_realloc` and `__rust_dealloc` (`malloc`, `realloc`, `code_free2t`, as for `Vec`); the driver adds `code_assert2t` of `size != 0` before each allocation and of the new size before `realloc`, and `code_assert2t(typecast2t(dynamic_size2t(ptr)) == layout size)` before `realloc` and `dealloc` | supported (this PR) | `unsafe_alloc_*`, `unsafe_dealloc_layout_fail`, `unsafe_realloc_*` | allocation never fails and its pointer is assumed non-null, as for `Box::new`; alignment of the layout is not checked (dynamic objects are aligned) and contents of `alloc` are nondet (reading them is not flagged as uninitialised); `Layout::from_size_align_unchecked` is lowered separately (row `char::from_u32_unchecked`); frees and leaks are checked by symex (`unsafe_alloc_double_free_fail`, `unsafe_alloc_leak_fail` with `--memory-leak-check`) |
 | `ptr::write_bytes` (and `<*mut T>::write_bytes`) called from the crate's `unsafe` code, and the `write_bytes` intrinsic in core, on integer pointees of 8 to 128 bits | core's `write_bytes` with its aligned-and-non-null precondition, ending in the intrinsic: a loop assigning each element through `dereference2t`, the byte repeated across the element's width (`(uN)byte * 0x0101..01`, cast to the signed type for `iN`) | supported (this PR) | `unsafe_write_bytes_*` | symex checks every element write for dangling, out of bounds and misalignment; a symbolic count needs `--unwind`. Null cannot be built in the crate (no integer-to-pointer cast, `null_mut` is an unsupported constant), so the precondition's null arm is untested. `bool`, `char`, floats, pointers and structs stay `unmodelled` (a byte pattern is not a valid value, or its layout is not modelled). Kani agrees on every concrete-count case and on the three `_fail` verdicts (at its own checks); it reports FAILED on a symbolic count (`unsafe_write_bytes_pass`, last block), as for its symbolic-size memmove, while the native oracle holds on 15376 runs. Miri could not run (no sysroot MIR); the three `_fail` fixtures that read no panic natively are UB |
 | `ptr::write_bytes` (and `<*mut T>::write_bytes`) in the crate's `unsafe` code and in core, with a constant or a nondeterministic count, on integer pointees of 8 to 128 bits | one call of ESBMC's `__ESBMC_memset` for `count * size_of::<T>()` bytes (`memset((void *)dst, (int)val, count * 8)`), after core's aligned-and-non-null precondition. Symex sets the range in one assignment, with the claim `memset length exceeds object bounds` (single pointee up to 1024 bytes, or a heap object); otherwise it falls to `__memset_impl`, a byte loop the frontend emits | supported (this PR, #12414) | `unsafe_write_bytes_symbolic_*` | the per-element `dereference2t` loop is gone, so an out-of-bounds count reads `memset of memory segment of size N with M bytes` (constant count) or `memset length exceeds object bounds` (symbolic), not `array bounds violated`. A pointer that may point to several objects, or an object over 1024 bytes, with a symbolic count falls to the byte loop, which does not terminate (the frontend takes no `--unwind`). Native oracle agrees on the three pass fixtures and the `outside` and `value` fixtures; `bounds` and `dangling` are UB with no native panic, `align` panics natively in core's precondition. Kani not run. |
 | `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` (pointees may overlap or be one place), `ptr::replace`, `ptr::read_volatile`, `ptr::write_volatile` and `ptr::offset_from_unsigned` called from the crate's `unsafe` code, thin sized pointees | `swap`: lowered at the call site through a scratch local with three `dereference2t` (`SwapOverlapping`; core inlines `ptr::swap` into `NonNull::swap`, whose body uses an unmodelled `copy_nonoverlapping`); `replace` and `offset_from_unsigned`: core's bodies with their preconditions; volatile: core's alignment precondition, then the `volatile_load`/`volatile_store` intrinsics as a plain `*p` read or write | supported (this PR) | `unsafe_ptr_swap_*`, `unsafe_nonnull_swap_*`, `unsafe_ptr_replace_*`, `unsafe_volatile_*`, `unsafe_offset_from_unsigned_*` | symex checks null, dangling, bounds and alignment of every dereference; a volatile access is an ordinary one (no threads or devices are modelled). `ptr::swap_nonoverlapping`, `drop_in_place` stay rejected (`unsupported_ptr_swap_nonoverlapping`) |
@@ -131,6 +146,7 @@ limitations.
 | `ptr::read_unaligned` and `ptr::write_unaligned` (also `<*const T>::read_unaligned`, `<*mut T>::write_unaligned`) called from the crate's `unsafe` code, on integer pointees of 8 to 128 bits | lowered at the call site: `size_of::<T>()` little-endian `u8` dereferences of the pointer cast to `*u8`, combined with `|` and `<<` for a read and stored from `>>` shifts for a write | supported (this PR) | `unsafe_unaligned_*`, `unsafe_read_unaligned_*`, `unsafe_write_unaligned_*` | symex checks each byte access for dangling and out of bounds; no alignment is required (Rust reference, `ptr::read_unaligned` safety: `src` valid for reads of `size_of::<T>()` bytes). Other pointee types stay rejected (core's body builds a `MaybeUninit` union). Initialisation of the bytes is not checked. |
 | `MaybeUninit<T>` of any lowered `T`: `uninit()`, `new`, `write`, `as_ptr`, `as_mut_ptr` and the `MaybeUninit { uninit: () }` / `{ value }` aggregates | `MaybeUninit<T>` is a `struct_type2t` holding only `value`; `uninit: ()` is `dst = sideeffect2t` nondet of the whole struct, `value: v` is that nondet followed by a `member2t` assignment; core's `assert_inhabited::<T>()` is a no-op for an inhabited `T` | supported (this PR) | `maybe_uninit_*` | an uninitialised value reads as an arbitrary one and an `unsafe` read of it is not flagged (Kani needs `-Z uninit-checks`); `assume_init` and the other `unsafe` methods stay rejected (`unsupported_maybe_uninit_assume_init`) |
 | `NonNull::read_unaligned` and `NonNull::write_unaligned` of an integer called from the crate's `unsafe` code | the same byte-wise lowering as for a raw pointer, from the `NonNull`'s pointer field | supported (this PR) | `unsafe_nonnull_*unaligned*` | fixes esbmc#12368: `NonNull::read_unaligned`/`write_unaligned` are core bodies that end in the unmodelled `copy_nonoverlapping` statement (a false alarm) or a `MaybeUninit` union (rejected); the call is now lowered at the call site on the `NonNull`'s pointer. Null, dangling and out-of-bounds are checked by symex per byte; no alignment is required. |
+| `&CStr` and other single-field slice newtypes (`struct S { f: [T] }`): `CStr::from_bytes_with_nul`, `from_bytes_until_nul`, `count_bytes`, `is_empty`, `to_bytes`, `to_bytes_with_nul`, `bytes` (`cstr_bytes` allowed), `as_ptr`, `Index<RangeFrom<usize>>`, and `*const [T]` cast to `*const [U]` or to such a newtype | a struct whose only field is a slice has that slice's type (`struct_type2t` of `data` and `len`); a `Field` projection of it is the identity; a raw slice pointer cast keeps `len` and casts `data` | supported (this PR) | `slice_newtype_*`, `raw_slice_cast_*`, `cstr_from_bytes_with_nul_*`, `cstr_from_bytes_until_nul_*`, `cstr_bytes_*`, `cstr_index_range_from_*`, `unsupported_cstr_literal` | only a struct with exactly one field of type `[T]` is aliased; `str` newtypes and `*const str` casts stay rejected (`unsupported_str_range`). `CStr::from_bytes_with_nul_unchecked` stays rejected because the runtime branch checks its precondition with a `debug_assert!` that core compiles out, so admitting it would miss the UB; `CStr::from_ptr` (and `Bytes::count`) stop at the extern `strlen`; `c".."` literals are rejected; `to_str` of nondeterministic bytes exhausts memory |
 | `Atomic*::from_ptr` (`AtomicBool`, `AtomicPtr<T>` and the integer atomics) called from the crate's `unsafe` code | core's own body, `&*ptr.cast()`; the reference it makes from a raw pointer is preceded by a read of the pointee (`deref_check`, see the reference through a raw pointer row), so symex checks it as an access | supported (this PR) | `unsafe_atomic_from_ptr_*` | rustc's null and alignment checks are built into the user's crate only, so without that read a misaligned or out-of-bounds pointer passed to `from_ptr` and never used verified; the same read now applies to every raw-pointer reborrow in core's MIR (no other fixture changed). Valid for the pointee's whole size, not for the lifetime `'a`, so a pointer that dangles later is not caught; data races and mixed atomic and non-atomic access are not modelled (single thread) |
 | `size_of_val` and `align_of_val` (`min_align_of_val`) of a sized, slice or `str` pointee, and `typed_swap_nonoverlapping` (`mem::swap`, `mem::replace` is core's `read`/`write`) | the size and alignment are constants from rustc's layout; a slice or `str` size is the `Length` of the fat pointer times the element size as an unchecked multiply (`code_assert2t` of no `usize` overflow); `typed_swap_nonoverlapping` asserts `!same_object(x, y) \|\| x + size <= y \|\| y + size <= x`, then moves `*x` through a scratch local of the pointee type with three dereference assignments, so symex checks null, dangling, bounds and alignment | supported (PR vrs/mem-intrinsics-size-of-val-swap) | `size_of_val_*`, `align_of_val_fail`, `mem_swap_*`, `unsafe_mem_swap_*`, `unsafe_size_of_val_overflow_fail` | `size_of_val` of a `dyn` pointee stays `unsupported Rust call` (needs a vtable). The slice size is flagged only when `len * size` overflows `usize`, not when it exceeds `isize::MAX` (the intrinsic's documented limit). A zero-sized pointee swaps nothing. `mem::swap` of two `&mut` is safe Rust, so the overlap assert is reachable only through raw pointers (`unsafe_mem_swap_alias_fail`) |
 | `slice::from_raw_parts` and `from_raw_parts_mut` called from the crate's `unsafe` code | core's body (its `assert_unsafe_precondition!` asserts alignment, non-null and size), preceded by a `code_expression2t` of `*data` and `data[len - 1]` (`dereference2t`, `add2t`, `sub2t`) under `len != 0`, so symex checks null, dangling and out-of-bounds before the slice is formed | supported | `unsafe_slice_from_raw_parts_*` | core's precondition does not check that the range lies in one object: without the dereferences a length past the array reads SUCCESSFUL (`_len_fail`); a zero-sized element or `len == 0` makes no access; a constant or integer-cast pointer is still rejected |
@@ -144,6 +160,7 @@ limitations.
 | `String::from(&str)`, `&str::to_owned`, `str::to_string`, `<[T]>::to_vec` of integers, `String::{len, is_empty, as_str, as_bytes, push, push_str, pop}`, `String == &str`, drop of a `String` | alloc's own MIR for `String` (a struct holding a `Vec<u8>`), `<str as ToOwned>::to_owned`, `SpecToString for str` and `ConvertVec::to_vec`; the `copy_nonoverlapping` statement in `to_vec` and in `Vec::append_elements` (`push_str`) is lowered as the checked copy of `ptr::copy_nonoverlapping` in the crate (`Op::CopyChecked`: non-overlap `code_assert2t` over `same_object2t`/`pointer_offset2t`, then a per-element `dereference2t` copy loop), where core's growth copies stay `unmodelled` | supported (this PR) | `string_*`, `unsupported_string_*` | a copy whose count is symbolic unwinds without bound (as any symbolic loop); `String::new` (an indirect `RawVec` constant), `clone`, `format!`, `char`/range APIs (`chars().count()`, `&s[a..b]`) are rejected |
 | `str::from_utf8` and other `const fn` of core that export only their const-evaluation MIR | core's `mir_for_ctfe` body in place of the optimized MIR; `FakeRead`, `PlaceMention` and `ConstEvalCounter` statements are no-ops | supported (this PR) | `str_from_utf8_*`, `unsupported_str_from_utf8_mut` | const-evaluation MIR is the unoptimized body of the same function; bounds, overflow and unreachable claims lower as for optimized MIR; a construct the lowering does not handle inside such a body is rejected; `run_utf8_validation` over two or more ASCII bytes does not terminate without `--incremental-bmc` (unbounded unwinding), so the fixtures pin that flag |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
+| `mem::zeroed::<T>()` called from the crate's `unsafe` code, for a `T` whose all-zero bit pattern is valid (integers, `bool`, `char`, floats, thin raw pointers and raw slice pointers, and arrays, tuples and structs of them) | call-site lowering: the new `rust_opt::zero` terminator assigns `gen_zero(dst->type, true)` (`constant_int2t`, `constant_floatbv2t`, `NULL` pointer, `constant_struct2t`, `constant_array_of2t`); the driver admits only types for which `zero_valid` holds, including a layout check that rejects a struct with a restricted scalar range (`NonZero`, `NonNull`) | supported (this PR) | `unsafe_zeroed_*`, `unsupported_zeroed_*` | core's `assert_zero_valid` is replaced by the driver's check: a `T` that may not be all-zero (references, `Box`, `NonZero`, `NonNull`, `fn` pointers, `dyn` pointers, enums, unions) stays rejected as `unsupported Rust unsafe call`. Padding bytes of a struct are zero too |
 
 ## Kani suite
 
@@ -1460,8 +1477,9 @@ changed line were each reported as disagreements.
 - Atomics are sequentially consistent and fences do nothing because
   threads are rejected; once threads are supported, `Relaxed`, `Acquire`
   and `Release` need a weaker model than ESBMC's interleavings. `AtomicPtr`
-  compare-exchange and pointer arithmetic and `AtomicU128`/`AtomicI128`
-  are rejected.
+  compare-exchange and pointer arithmetic are rejected. `AtomicU128` and
+  `AtomicI128` do not exist on x86_64 Linux (rustc sets no
+  `target_has_atomic = "128"` there), so they are not reachable.
 - A mutable static is initialised at the start of the entry function, so
   `main` called again by user code would not reset it, and a mutable static of
   a type that is not lowered is left out silently until it is used. Its raw
@@ -1549,9 +1567,9 @@ changed line were each reported as disagreements.
   Generic code is lowered only where every call resolves to a crate-local
   body or a core body with exported MIR: any new instance of a function
   already on its discovery chain
-  (polymorphic recursion, but also finite cases) are rejected. The check
-  compares definitions, so two calls into the same core function through
-  different instances on one chain are also rejected.
+  (polymorphic recursion) is rejected once 8 instances of its definition are
+  on the chain. The check compares definitions, so a chain that nests
+  deeper than 8 is rejected even when it is finite.
 - No limit bounds the size of instance argument types: a chain of distinct
   generic functions each wrapping its argument in a pair grows type names
   exponentially and can exhaust memory before any rejection.
@@ -3154,3 +3172,424 @@ in the crate and in alloc 10, `fn` pointer comparison 2, the rest 1-3 each.
 Next candidates: thread-local statics (`thread_local!` goes through
 `LocalKey` and lazy storage), `transmute` between `&str` and `&[u8]`, padded
 unions.
+
+## `transmute::<&str, &[u8]>` increment
+
+The driver already lowers `&str` as `&[u8]` (same slice struct) inside core, but
+rejected every non-plain transmute written in the crate. `str_to_bytes` now
+admits the shared `&str` to `&[u8]` case in the crate, which takes the existing
+`Op::Use` arm. `&[u8]` to `&str` (UTF-8 validity) and `&mut` forms stay
+rejected. No irep2 extension, no shared code.
+
+- Fixtures: `transmute_str_bytes_pass`, `transmute_str_bytes_fail` (index
+  reads 116), `unsupported_transmute_bytes_str`. 793/793 Rust fixtures pass
+  under Z3. Bitwuzla was not built (ENABLE_BITWUZLA off: its dependency
+  download is refused here), so the default-solver column was not run.
+- GOTO (`transmute_str_bytes_fail`, `--goto-functions-only`):
+  `ASSIGN s={ .data=&(*const#23)[0], .len=4 }; ASSIGN b=_7;` (`_7=s`), then
+  `ASSERT _19 // index out of bounds` and `ASSIGN _15=b.data[_16]`.
+- Native oracle: 2/2 agree (`pass` exhaustive, 256 runs, 3 feasible; `fail`
+  panics at line 7 with ESBMC's message for the input 3). Kani not run.
+- Mutation (copy, rebuilt, restored): without the `str_to_bytes` guard
+  exemption both verdict fixtures fail (`transmute in the crate`).
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-18, 799
+  harnesses), conversion only, master `301942e0c` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 268 (33.5%) | 269 (33.7%) |
+| rejected by the frontend | 98 (12.3%) | 97 (12.1%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+Gain: `Intrinsics/Transmute/str_to_slice`, which verifies SUCCESSFUL as Kani
+expects (Z3). Master's first diagnostics: calls 33 (alloc/std macros, `Option`
+and slice methods), local types 27, constants 13, expressions 7, unsize
+coercions 5, transmutes in the crate 4 (`&[u8]` to a DST struct, layout
+randomisation), polymorphic recursion 3 (`Option` in core), `fn` pointer
+comparison 2, unsafe calls 2. Next candidates: `Option` polymorphic recursion
+in core (`option.rs:2440`), thread-local constants.
+
+## `usize as *const T` increment
+
+`CastKind::PointerWithExposedProvenance` (`addr as *const T`, `as *mut T`) was
+rejected as an unsupported expression. The driver now emits the new op
+`int_to_ptr` for a `usize` operand and a thin raw pointer destination; the
+lowering is `typecast2tc(pointer, address)`, the construct ESBMC's C frontend
+uses for `(T *)addr`. No irep2 extension, no shared code.
+
+- Fixtures: `exposed_ptr_pass` (round trip of a scalar, `+ 1` into an array,
+  write through a round-tripped `*mut`, `0` is null, a round-tripped address is
+  not null), `exposed_ptr_fail` (the round-tripped neighbour is not
+  `buf[0]`), `exposed_ptr_invalid_fail` (write through `0x1234 as *mut i32`),
+  `exposed_ptr_null_fail` (read through a nondet address assumed 0). 797/797
+  Rust fixtures pass under Bitwuzla (default) and under `--z3`; the unit tests
+  (`ctest -LE regression`) pass 975/975.
+- GOTO (`--goto-functions-only`): `exposed_ptr_invalid_fail` has
+  `ASSIGN p=(signed int *)4660;` followed by the checked write;
+  `exposed_ptr_fail` has `ASSIGN _18=(unsigned char *)_19;` for `(b + 1) as
+  *const u8`, after `ASSIGN _21_overflow=overflow("+", _20, 1);` and the
+  assertion on it. Verification of `exposed_ptr_invalid_fail` reports
+  `dereference failure: Incorrect alignment when accessing data object`
+  first (an invalid object has no alignment), then `invalid pointer`.
+- Native oracle (`oracle/run_oracle.py`): 4/4 agree under Bitwuzla and under
+  Z3 counterexamples (`exposed_ptr_pass` 14096 runs, all feasible; the null
+  fixture panics natively with ESBMC's message). The oracle gained one case: a
+  counterexample whose property is a `dereference failure` agrees when the
+  native run dies of SIGSEGV (`exposed_ptr_invalid_fail`); only a panic was
+  accepted before. Kani 0.68.0: 3/4 agree on verdict and line; for
+  `exposed_ptr_invalid_fail` Kani fails the same line with
+  `invalid integer address` where ESBMC reports an alignment failure on the
+  same dereference (same verdict, different wording of one violation).
+- Mutation (copies, rebuilt, restored): `driver.rs` at master and `rust_mir.cpp`
+  at master each fail all four fixtures.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), conversion only, master `353500c21` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 245 (30.7%) | 247 (30.9%) |
+| rejected by the frontend | 97 (12.1%) | 95 (11.9%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+| resource-limited (40 s) | 24 (3.0%) | 24 (3.0%) |
+
+Gains: `Pointers_Basic/fixme_from_raw` and `Slice/slice_from_raw`, both
+`kani-verify-fail` files; ESBMC reports FAILED for both, as the files expect.
+Verification of the PR build (`--z3`, 60 s, 4 workers; the machine killed a
+worker for memory during the run, so the resource-limited column is an upper
+bound): 247 match (30.9%), 7 differ (0.9%: `Slice/const_dangling_empty`,
+`Slice/extra_checks_fail`, `Static/static_value` x2,
+`Uninit/fixme_place_mention_uninit_pointer`, `Unwind-Attribute/fixme_lib` x2,
+all unchanged from earlier increments), 17 resource-limited (2.1%), 95
+rejected by the frontend (11.9%), 433 by rustc (54.2%). Master's verification
+column was not re-run (the binary was rebuilt during that run).
+Master's first diagnostics for the 97 frontend rejections: coroutine local
+types 27, float library calls (`exp`, `sin`, `powi`, ...) 21, constants
+(`extern` statics) 9+3, calls 10, unsize coercions 5, expressions 4 (one fixed
+here), transmutes in the crate 4, polymorphic recursion 3, `fn` pointer
+comparison 2 (kept rejected: Rust leaves the result unspecified), unsafe calls
+2. Local-type and unsize rejections are DST structs, `dyn Any`/`Debug`, `Rc`
+and unions with padding.
+Next candidates: coroutines (27), DST structs with an unsized tail (unsize
+coercions and local types, about 12), `extern` statics (12).
+
+- Soundness: a dereference of an address no object holds always fails, which
+  is the right verdict for Rust's rules but means a program that dereferences a
+  fixed hardware address by design reads FAILED; the cast never reports
+  success on an unmodelled access. A pointer made from an integer that equals
+  another object's address is not distinguished from that object's pointer.
+## Bounded generic recursion increment
+
+The driver rejected any new instance of a function whose definition was
+already on the discovery chain, which also rejected finite chains such as
+`<Option<Option<T>> as PartialEq>::eq` calling `<Option<T>>::eq`, or a trait
+impl `impl<T: Depth> Depth for Wrap<T>` calling `self.0.depth()`.
+`function_index` now counts the instances of the callee's definition on the
+chain and rejects the eighth (`MAX_SAME_DEF_DEPTH`); each instance is lowered
+as before. An unbounded chain (`nest(n, (x, x))`) is still rejected, at depth 8.
+No irep2 extension, no shared code.
+
+- Fixtures: `nested_option_eq_{pass,fail}`, `generic_chain_{pass,fail}`,
+  `unsupported_generic_chain_depth` (nine nested `Wrap`s);
+  `unsupported_generic_recursion` is unchanged. 798/798 Rust fixtures pass under
+  Z3. Bitwuzla was not built (no LLVM 22 or Bitwuzla dependencies reachable
+  here: LLVM 18 and Z3 only), so the default-solver column was not run.
+- GOTO (`generic_chain_pass`, `--goto-functions-only`):
+  `rust::<Wrap<Wrap<Wrap<u8>>> as Depth>::depth` has
+  `FUNCTION_CALL: _2=rust::<Wrap<Wrap<u8>> as Depth>::depth(_3)` after
+  `ASSIGN _3=&self->0`, then `overflow("+", _2, 1)` with
+  `ASSERT !_4_overflow // attempt to add with overflow`.
+- Native oracle: 4/4 agree (both pass fixtures exhaustive, 256 runs, all
+  feasible; both `_fail` fixtures panic at ESBMC's line with its message, with
+  Z3 and default counterexamples). Kani 0.68.0: 4/4 agree.
+- Mutation (copy, rebuilt, restored): `MAX_SAME_DEF_DEPTH = 1` (the previous
+  behaviour) makes the four verdict fixtures fail with `polymorphic recursion`.
+- Soundness: a chain is either lowered in full or rejected; no instance is
+  skipped. Type names of a rejected chain grow before rejection (see the
+  limitation above), bounded now by 8 levels.
+- Kani suite (`oracle/adapt_kani.py` adaptation, Kani checkout of 2026-12-19,
+  799 harnesses), conversion only (`--goto-functions-only`, 60 s, 4 at a
+  time), master `353500c21` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 269 (33.7%) | 272 (34.0%) |
+| rejected by the frontend | 97 (12.1%) | 94 (11.8%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+Gains: `Enum/niche_start_u128/check_unsigned_niche_near_u128_max` and
+`Uninit/delayed_ub_cross_crate_ctor/{check_ctor_as_fn_value,
+check_ctor_as_fn_value_with_target}`; all three verify SUCCESSFUL under Z3
+(the only solver built), as Kani expects (3/3 agree). Master's 97 first
+diagnostics: calls 33 (float `exp`/`log`/`sin`/`cos`/`pow`, kept rejected, 22;
+`format!`, `Vec::extend`, `sort_by_key`, `PathBuf`), local types 27, constants
+13, expressions 7, unsize coercions 5, transmutes in the crate 4,
+polymorphic recursion 3 (now 0), `fn` pointer comparison 2, unsafe calls 2.
+Next candidates: local types (27: coroutines, `dyn Any`/`Debug`, `Rc`, DST
+structs), thread-local and `extern` static constants (13).
+
+## Raw pointer constants increment
+
+A thin raw pointer constant other than null (`const MAP_FAILED: *mut T = !0 as
+*mut T`, `NonNull::dangling()` evaluated at compile time) was rejected as an
+unsupported constant. `materialize` now emits the `int_to_ptr` op of the
+`usize as *const T` increment on the constant's address bits, so the constant
+is `typecast2tc(pointer, <address>)`. Null keeps `Op::NullPointer`. No irep2
+extension, no shared code. A side effect: `String::new()` (a `Vec` whose
+pointer is core's dangling constant) now lowers; `unsupported_string_new` and
+`unsupported_raw_pointer_constant` became `string_new_pass` and
+`const_int_ptr_pass`.
+
+- Fixtures: `const_int_ptr_{pass,fail,deref_fail}`, `string_new_{pass,fail}`.
+  830/830 Rust fixtures pass under Bitwuzla. Under Z3 828/830: `string_from_pass`
+  and `string_push_str_pass` exceed 120 s with this machine's Z3 4.8.12, and
+  `string_from_pass` also exceeds 400 s with master's driver, so they are not
+  caused by this change.
+- GOTO (`const_int_ptr_pass`, `--goto-functions-only`):
+  `ASSIGN const#21=(unsigned char *)0xFFFFFFFFFFFFFFFF;` and
+  `ASSIGN const#23=(unsigned int *)4096;`; `MAP_FAILED as usize` is
+  `ASSIGN _12=(unsigned long int)const#28;`. `const_int_ptr_deref_fail`
+  reports `dereference failure: Incorrect alignment when accessing data object`
+  at the read of `*(0x1000 as *const u32)`.
+- Native oracle: 5/5 agree under Bitwuzla and Z3 (`const_int_ptr_pass` and
+  `string_new_pass` 1 run each, no inputs; the `_fail` fixtures panic at
+  ESBMC's line with its message; the deref fixture dies of SIGSEGV). Kani
+  0.68.0: 4/5 agree on verdict and line; for `const_int_ptr_deref_fail` Kani
+  fails the dereference (`invalid integer address`) but the oracle compares
+  the first failed line, and Kani's differs (same verdict).
+- Mutation (copies, rebuilt, restored): master's `driver.rs` makes the three
+  `const_int_ptr_*` fixtures fail with `unsupported Rust constant` (the two
+  `string_new_*` fixtures are rejected the same way inside alloc code);
+  flipping the low bit of the constant's address makes `const_int_ptr_pass`
+  fail, while the `_fail` fixtures keep their verdicts.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), conversion only (`--goto-functions-only`, 30 s,
+  4 at a time), master `fcd76e0a4` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 250 (31.3%) | 252 (31.5%) |
+| resource-limited | 24 (3.0%) | 25 (3.1%) |
+| rejected by the frontend | 92 (11.5%) | 89 (11.1%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+  Gains, verified with Bitwuzla: `Repr/main` SUCCESSFUL (Kani: SUCCESSFUL),
+  `SubSlice/subarray_pattern` SUCCESSFUL (Kani: SUCCESSFUL, it hit the 30 s
+  conversion limit). `Slice/const_dangling_empty` converts but reports FAILED
+  where Kani reports SUCCESSFUL: `ptr_u16 == CONST_U16_REF.as_ptr()` compares
+  a dangling constant with a pointer to another object and ESBMC's
+  same-object check for pointer comparison fires (incomplete, not unsound).
+- Master's 92 frontend rejections by first diagnostic: local types 27
+  (coroutines, `dyn Any`/`Debug`, `Rc`, DST structs, unions with padding),
+  library calls 36 (float `exp`/`log`/`sin`/`cos`/`pow` 22, `format!` and
+  `Debug` derive, `Vec::extend`, `sort_by_key`, `PathBuf`), constants 9
+  (`extern` and thread-local statics, `static mut` of a `&mut` array),
+  unsize coercions 5, transmutes in the crate 4, `fn` pointer comparison 2,
+  unsafe calls 2, expressions 5, `Box<dyn>` with drop glue 1. Next
+  candidates: thread-local and `extern` statics (about 9), DST structs and
+  unsize coercions (about 10).
+- Soundness: the constant is the same typecast a runtime `usize as *const T`
+  produces, so a dereference of it fails unless it names a live object, and
+  `ptr as usize` returns the written address. Provenance is not tracked.
+- Oracle gap found: comparing a raw pointer to a live object with `==` or `!=`
+  against any pointer to another object (or a constant address) fails the
+  same-object check, although Rust defines the result.
+
+## Float `sin` and `cos` increment
+
+`f32::sin`, `f64::sin`, `f32::cos` and `f64::cos` were rejected at core's
+`sinf32`/`cosf32` intrinsics (`unsupported Rust call ... in std code`). The
+driver now maps the four intrinsics to `rust_opt::float_enclosure` (variant 0
+sin, 1 cos); the C++ side assigns the result from `if2t` and an assumption
+(see the matrix row). No irep2 extension and no shared code. Because libm's
+precision is unspecified, the result is an enclosure; each call draws an
+independent value.
+
+- Fixtures: `float_sin_bound_pass`, `float_sin_zero_pass`, `float_cos_zero_pass`
+  (new), `float_cos_zero_fail`, `float_sin_inf_fail`, `float_sin_negzero_fail`
+  (new), `unsupported_float_exp` (new, replaces `unsupported_float_sin`, which
+  became `float_sin_bound_pass`). Z3 (Bitwuzla could not be built: the CaDiCaL
+  download is refused with 403, so Bitwuzla was not run): 849/849 Rust
+  fixtures pass under Z3 with the bundled ctest registration.
+- GOTO (`float_cos_zero_fail`, `--goto-functions-only`):
+  `IF isnan(self) || isinf(self) THEN GOTO 3`, `IF !(self == 0.000000f) THEN GOTO 1`,
+  `ASSUME !(!(isnan(self) || isinf(self)) && !(self == 0.000000f)) || -1.000000f <= _0 && _0 <= 1.000000f`.
+- Native oracle (Z3): 7/7 agree (`float_sin_bound_pass` 10361 runs,
+  `float_sin_zero_pass` and `float_cos_zero_pass` 10015 and 10019 runs, the three
+  `_fail` fixtures panic at ESBMC's line with its message). Kani 0.68.0: 6/7
+  agree; `float_sin_zero_pass` fails under Kani because its model of `sin`
+  does not give `sin(+-0.0) == +-0.0` (Kani incomplete, ESBMC agrees with
+  the native run).
+- Mutation (copies, rebuilt, restored): dropping the bound assumption turns
+  `float_sin_bound_pass` FAILED; treating an infinity as finite turns
+  `float_sin_inf_fail` SUCCESSFUL; cos of a zero returning the zero turns
+  `float_cos_zero_pass` FAILED and `float_cos_zero_fail` SUCCESSFUL; sin of
+  `-0.0` returning `+0.0` turns `float_sin_zero_pass` FAILED and
+  `float_sin_negzero_fail` SUCCESSFUL.
+- Kani harnesses `tests/kani/Intrinsics/Math/Trigonometry` (`cosf32`, `cosf64`,
+  `sinf32`, `sinf64`: 8 harnesses, Z3): 8/8 (100%) match Kani's expected
+  verdict; master rejected all 8.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), conversion only (`--goto-functions-only`, 30 s,
+  4 at a time, Z3), master `949e5008d` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 277 (34.7%) | 285 (35.7%) |
+| rejected by the frontend | 89 (11.1%) | 81 (10.1%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+- Remaining frontend rejections by first diagnostic (81): local types 27,
+  calls 12, constants 10, expressions 5, unsize coercions 5, transmutes in the
+  crate 4, float math in `Intrinsics/Math/Arith` 13 (`exp`, `exp2`, `log`,
+  `log2`, `log10`, `powi` 2 each, `powf` 1), `fn` pointer comparison 2,
+  unsafe calls 2, `Box<dyn>` with drop glue 1. Next candidates: `powi`,
+  `exp`/`log` enclosures (13 harnesses; their asserted tolerances need a
+  tight enclosure), thread-local and `extern` statics (10 constants).
+- Limitation: coverage of the added C++ lines unmeasured.
+
+## Float `powi` increment
+
+`f32::powi` and `f64::powi` were rejected at core's `powif32`/`powif64`
+intrinsics (`unsupported Rust call ... in std code`). The driver now maps them
+to `rust_opt::float_enclosure` variant 2 with the exponent as the second
+operand; the C++ side assigns the result and assumes the sign rule of the
+matrix row. No irep2 extension and no shared code (`if2t`, `isnan2t`,
+`signbit2t`, `bitand2t`, nondet, assume). The oracle gained the marker
+`esbmc-oracle: enclosure draws` for a `_fail` fixture whose counterexample
+holds the nondet results of enclosures after its inputs.
+
+- Fixtures: the six in the matrix row (all new). Z3 (Bitwuzla could not be
+  built: the CaDiCaL download is refused, so Bitwuzla was not run): 885/885
+  Rust fixtures pass under Z3 through ctest.
+- GOTO (`float_powi_odd_sign_fail`, `--goto-functions-only`):
+  `IF !(n == 0) THEN GOTO 1`, `ASSIGN tmp$2=1.000000`, `IF !(isnan(x)) THEN GOTO 2`,
+  `ASSIGN tmp$1=+NAN`, `ASSUME n == 0 || isnan(x) || !(isnan(_0)) && ((n & 1) != 0 ? (_Bool)(signbit(_0)) == (_Bool)(signbit(x)) : !((_Bool)(signbit(_0))))`.
+- Native oracle (Z3): 6/6 agree (`float_powi_even_pass` 24415 runs,
+  `float_powi_zero_pass` 10361, `float_powi_odd_sign_pass` 10325; the three
+  `_fail` fixtures panic at ESBMC's line with its message). Kani 0.68.0: 4/6
+  agree (`float_powi_zero_pass` and the three `_fail` fixtures); on
+  `float_powi_even_pass` and `float_powi_odd_sign_pass` Kani reports FAILED
+  where the native runs never panic: its model of `powi` gives no sign for an
+  unbounded base (its own harness bounds `x` to a normal value of
+  magnitude 1e-153 to 1.34e154, and then `x.powi(2).is_sign_positive()` is
+  proved), so Kani is incomplete there and ESBMC agrees with the native runs.
+- Mutation (copies, rebuilt, restored): dropping the sign rule turns
+  `float_powi_even_pass` and `float_powi_odd_sign_pass` FAILED; a NaN base
+  not giving NaN turns the same two FAILED; the exponent 0 not giving 1
+  turns `float_powi_even_pass` and `float_powi_zero_pass` FAILED; an odd
+  exponent treated as even turns `float_powi_odd_sign_pass` FAILED.
+- Kani harnesses `Intrinsics/Math/Arith/powi.rs` (2): 2/2 match Kani's
+  expected verdict (SUCCESSFUL, also under Kani 0.68.0); master rejected both.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), conversion only (`--goto-functions-only`, 60 s,
+  4 at a time, Z3), master `7b4fa9868` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 287 (35.9%) | 289 (36.2%) |
+| rejected by the frontend | 79 (9.9%) | 77 (9.6%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+- Remaining frontend rejections by first diagnostic (77): local types 27,
+  calls 23 (float `exp`, `exp2`, `log`, `log2`, `log10` 10 and `powf` 1,
+  which assert tolerances that need a tight enclosure), constants 9
+  (thread-locals 2, `extern` statics 3), unsize coercions 5, expressions 5,
+  transmutes in the crate 4, `fn` pointer comparison 2, unsafe calls 1,
+  `Box<dyn>` with drop glue 1.
+- Unit tests (`ctest -LE regression`): 969/969.
+- Limitation: coverage of the added C++ lines unmeasured; clang-format 18
+  was used (23 is required); Bitwuzla not run.
+
+## `mem::zeroed` increment
+
+`mem::zeroed::<T>()` was rejected as an unsafe call into core. The driver now
+lowers it at the call site to `Op::Zero`; the C++ side assigns
+`gen_zero(dst->type, true)`. No irep2 extension and no shared code. Only
+types whose all-zero bit pattern is valid are admitted (see the matrix row);
+core's `assert_zero_valid` panic for the others is not modelled, so they stay
+rejected.
+
+- Fixtures: `unsafe_zeroed_pass`, `unsafe_zeroed_sub_fail`,
+  `unsafe_zeroed_struct_fail`, `unsupported_zeroed_ref`,
+  `unsupported_zeroed_nonzero`. Z3 (Bitwuzla could not be built: the CaDiCaL
+  download is refused with 403, so Bitwuzla was not run): 868/868 Rust
+  fixtures pass under Z3 through ctest; `ctest -LE regression` 969/969.
+- GOTO (`unsafe_zeroed_struct_fail`, `--goto-functions-only`):
+  `ASSIGN _3={ .a=0, .b=0 }; ASSIGN s=_3;` followed by `ASSERT` of `s.a == 0`
+  and `s.b == 7`.
+- Native oracle: 3/3 agree (`unsafe_zeroed_pass` 10008 runs; the two `_fail`
+  fixtures panic at ESBMC's line with its message). Kani 0.68.0: 3/3 agree.
+- Mutation (copies, rebuilt, restored): replacing the zero by a nondet value
+  makes `unsafe_zeroed_pass` and `unsafe_zeroed_struct_fail` fail their
+  expectations; replacing it by the constant 1 makes `unsafe_zeroed_pass` and
+  `unsafe_zeroed_sub_fail` fail theirs.
+- Kani harness `Intrinsics/Assert/zero_valid.rs`: matches Kani's expected
+  verdict (SUCCESSFUL); master rejected it. `zero_valid_panic.rs` is rejected by
+  rustc.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), master `9333e84ec` against this PR; conversion only
+  for master (`--goto-functions-only`, 30 s), full verification for this PR
+  (Z3, 60 s, 6 GB), so only the frontend rows are comparable:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| rejected by the frontend | 80 (10.0%) | 79 (9.9%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+| verdict matches Kani | not measured | 262 (32.8%) |
+| verdict differs | not measured | 8 (1.0%): `Slice/const_dangling_empty` 2, `Slice/extra_checks_fail`, `Static/static_value` 2, `Uninit/fixme_place_mention_uninit_pointer`, `Unwind-Attribute/fixme_lib` 2; none calls `zeroed` |
+| resource-limited | not measured | 17 (2.1%) |
+
+- Remaining frontend rejections by first diagnostic (79): local types 27
+  (`WithPadding` unions 5, `*mut MyStr` 3, `&mut dyn Iterator` 2, `Arc`/`Rc`/`Box` of
+  `dyn` or slices 14, async 2), core and std calls 15 (float math `exp`, `exp2`,
+  `log`, `log2`, `log10`, `powf`, `powi`: 13, which need a tight enclosure for the
+  tolerances they assert), constants 10 (thread-locals, `extern` statics), unsize
+  coercions 5, transmutes in the crate 4, `fn` pointer comparison 2, expressions
+  5, unsafe calls 1 (`mem::uninitialized`), `Box<dyn>` with drop glue 1.
+- Limitation: coverage of the added C++ lines unmeasured.
+
+## Closure to `fn` pointer increment
+
+`let f: fn(u8) -> u8 = |x| x + 1;` was rejected (`closure coerced to a fn
+pointer`). rustc only admits the coercion for a closure without captures, and
+its codegen takes the address of `Instance::resolve_closure(.., FnOnce)`, a
+`ClosureOnceShim`. The driver records that instance as the target of
+`Op::FunctionAddress` and lowers it with `closure_pointer_shim`: a function
+with the pointer's parameters that declares a local of the closure type
+(zero-sized), takes `&` of it (`Op::Ref`) and calls the closure body with that
+reference and its own parameters. No irep2 extension and no C++ change: the
+existing `FunctionAddress`, `Ref` and `Call` statements carry it. A closure
+whose body or types are not lowered is rejected by the normal diagnostics
+(`unsupported_closure_fn_pointer_body`). The old fixture
+`unsupported_closure_fn_pointer` became `closure_fn_pointer_basic_pass`.
+
+- Z3 (Bitwuzla could not be built: the CaDiCaL archive download is refused
+  with 403, so Bitwuzla was not run): 896/896 Rust fixtures pass through the
+  README loop's `testing_tool.py`, including the 6 added or changed here.
+- `ctest -LE regression`: 971/971 pass. No file outside `src/rust-frontend` changed, so no other regression label was run.
+- GOTO (`closure_fn_pointer_arg_order_fail`, `--goto-functions-only`):
+  `ASSIGN sub=(unsigned char (*)(unsigned char, unsigned char))(&rust::main::{closure#0}::{fn pointer shim});`,
+  then in the shim `ASSIGN _4=&_3; FUNCTION_CALL: _0=rust::main::{closure#0}(_4, _1, _2)`
+  with `_3` the empty closure struct; the body keeps `ASSERT !_6_overflow`.
+- Native oracle: 5/5 agree (`closure_fn_pointer_pass` 11568 runs; each `_fail`
+  fixture panics at ESBMC's line with its message). Kani 0.68.0: 5/5 agree.
+- Mutation (copy of driver.rs, rebuilt, restored): reversing the shim's
+  argument order makes `closure_fn_pointer_pass` and
+  `closure_fn_pointer_arg_order_fail` fail their expectations.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-20, 799
+  harnesses, 317 dropped, conversion only: `--goto-functions-only`, Z3, 30 s),
+  master `2aa499d40` against this PR: identical outcomes for all 799 (frontend
+  77 (9.6%), rustc 433 (54.2%), resource-limited 26 (3.3%), other 263 (32.9%)).
+  No harness stops at this construct alone: `ThreadLocalRef/main` builds
+  `LocalKey` statics whose function pointer is a closure, so after this PR it
+  still stops at the borrow of the `LocalKey` static and then needs
+  `#[thread_local]` statics, which are single-threaded globals here.
+- Frontend rejections on master by first diagnostic (77): local types 27
+  (`WithPadding` unions 7, `Rc`/`Arc`/`Box` of `dyn` or slices and `dyn Any`,
+  async 2), calls 23 (float `exp`, `exp2`, `log*`, `powf` 11, `print!`/`format!`
+  macros 4, 8 others), constants 9 (thread-local and `extern` statics),
+  unsize coercions 5, expressions 5, transmutes in the crate 4, `fn` pointer
+  comparison 2, unsafe call 1, `Box<dyn>` with drop glue 1.
+- Limitation: closures with captures cannot coerce (rustc rejects them);
+  `fn` pointer comparison stays rejected. Coverage of the added C++ lines is
+  not applicable (no C++ changed).

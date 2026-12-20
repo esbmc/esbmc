@@ -442,8 +442,10 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_literal(elem) || type.is_bool() || type.is_floatbv() ||
-         (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_none_literal(elem) || is_bool_type(probe) ||
+         is_floatbv_type(probe) ||
+         (is_bv_type(probe) && !type_utils::is_char_type(type));
 }
 
 bool is_nonempty_constants(const nlohmann::json &elements)
@@ -661,8 +663,9 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
+  const type2tc probe = python_expr::scalar_probe_type(type);
   if (
-    type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv() ||
+    is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
     type == type_handler_.get_list_type())
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
@@ -1030,7 +1033,9 @@ BigInt string_handler::get_string_size(const exprt &expr)
   if (!expr.type().is_array())
   {
     // For non-array types in f-strings, convert them first to get actual size
-    if (expr.is_constant() && type_utils::is_integer_type(expr.type()))
+    if (
+      expr.is_constant() &&
+      is_bv_type(python_expr::scalar_probe_type(expr.type())))
     {
       // Convert the actual integer to string to get real size
       BigInt value = constant_int_value(expr);
@@ -1739,7 +1744,8 @@ exprt string_handler::constant_to_string(const exprt &expr)
   if (t == none_type())
     return converter_.get_string_builder().build_string_literal("None");
 
-  if (type_utils::is_integer_type(t))
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
   {
     BigInt value = constant_int_value(expr);
     std::string str_value = integer2string(value);
@@ -1862,7 +1868,8 @@ exprt string_handler::convert_to_string(const exprt &expr)
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_bool_to_str", bool_type(), expr);
 
-  if (type_utils::is_integer_type(t))
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_int_to_str", long_long_int_type(), expr);
 
@@ -2162,7 +2169,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   if (lhs.type().is_array() && !rhs.type().is_array())
   {
     // LHS is array, RHS is single char - promote RHS to string array
-    if (type_utils::is_integer_type(rhs.type()))
+    const type2tc rhs_probe = python_expr::scalar_probe_type(rhs.type());
+    if (is_signedbv_type(rhs_probe) || is_unsignedbv_type(rhs_probe))
     {
       typet string_type = type_handler_.build_array(char_type(), 2);
       exprt str_array = gen_zero(string_type);
@@ -2174,7 +2182,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   else if (!lhs.type().is_array() && rhs.type().is_array())
   {
     // RHS is array, LHS is single char - promote LHS to string array
-    if (type_utils::is_integer_type(lhs.type()))
+    const type2tc lhs_probe = python_expr::scalar_probe_type(lhs.type());
+    if (is_signedbv_type(lhs_probe) || is_unsignedbv_type(lhs_probe))
     {
       // Extract index/dereference to avoid nested dereferences
       exprt lhs_value = lhs;
@@ -2842,7 +2851,8 @@ exprt string_handler::handle_int_conversion(
   // Handle int() with different argument types
 
   // If argument is already an integer type, return as is
-  if (type_utils::is_integer_type(arg.type()))
+  const type2tc arg_probe = python_expr::scalar_probe_type(arg.type());
+  if (is_signedbv_type(arg_probe) || is_unsignedbv_type(arg_probe))
   {
     return arg;
   }
@@ -2954,7 +2964,8 @@ exprt string_handler::handle_chr_conversion(
   exprt codepoint_expr = codepoint_arg;
 
   // If not already an integer, try to convert it
-  if (!type_utils::is_integer_type(codepoint_expr.type()))
+  const type2tc probe = python_expr::scalar_probe_type(codepoint_expr.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
   {
     // If it's a float, truncate to integer
     if (codepoint_expr.type().is_floatbv())
@@ -3006,6 +3017,19 @@ exprt string_handler::handle_ord_conversion(
     build_call_expr(*ord_symbol, long_long_int_type(), {str_addr});
   ord_call.location() = location;
   return ord_call;
+}
+
+// Whether @p value is a call to the builtin chr(), which returns one code point
+// or raises, whatever bytes hold it (#7552). `*` counts a star import, which
+// may rebind chr.
+static bool
+is_builtin_chr_call(const nlohmann::json &ast, const nlohmann::json &value)
+{
+  return value.value("_type", "") == "Call" &&
+         value["func"].value("_type", "") == "Name" &&
+         value["func"].value("id", "") == "chr" &&
+         json_utils::count_name_bindings(ast, "chr") == 0 &&
+         json_utils::count_name_bindings(ast, "*") == 0;
 }
 
 exprt string_handler::try_handle_len_string_fast_path(
@@ -3086,6 +3110,19 @@ exprt string_handler::type_or_parameter_length(
       ? converter_.find_symbol(
           to_symbol_expr(arg_expr).get_identifier().as_string())
       : nullptr;
+  if (is_builtin_chr_call(converter_.get_ast_json(), call_json["args"][0]))
+  {
+    // Counting bytes gives 0 for chr(0) and 2 to 4 above 0x7F. The call is
+    // still evaluated, for its range check.
+    if (converter_.in_type_probe())
+      return from_integer(1, size_type());
+    if (converter_.can_emit_operand_statement())
+    {
+      converter_.hoist_side_effecting_operand(
+        arg_expr, call_json["args"][0], "$chr_len$");
+      return from_integer(1, size_type());
+    }
+  }
   if (
     !converter_.has_non_ascii_str_literal() && (!param || !param->is_parameter))
     return nil_exprt();
@@ -3220,11 +3257,9 @@ bool string_handler::is_single_binding(const std::string &var_name)
   return assign_count == 1 && !has_augassign;
 }
 
-// Whether @p var_name's only binding in @p ast is a call to the builtin chr(),
-// which returns one code point or raises, whatever bytes hold it (#7552). The
-// binding is read directly: get_var_value follows `b = a` to a's first
-// binding, which need not be its only one. `*` counts a star import, which may
-// rebind chr.
+// Whether @p var_name's only binding in @p ast is a call to the builtin chr().
+// The binding is read directly: get_var_value follows `b = a` to a's first
+// binding, which need not be its only one.
 static bool binds_only_builtin_chr(
   const nlohmann::json &ast,
   const std::string &function,
@@ -3232,12 +3267,8 @@ static bool binds_only_builtin_chr(
 {
   const nlohmann::json decl =
     json_utils::find_var_decl(var_name, function, ast);
-  return decl.contains("value") && decl["value"].value("_type", "") == "Call" &&
-         decl["value"]["func"].value("_type", "") == "Name" &&
-         decl["value"]["func"].value("id", "") == "chr" &&
-         json_utils::count_name_bindings(ast, var_name) == 1 &&
-         json_utils::count_name_bindings(ast, "chr") == 0 &&
-         json_utils::count_name_bindings(ast, "*") == 0;
+  return decl.contains("value") && is_builtin_chr_call(ast, decl["value"]) &&
+         json_utils::count_name_bindings(ast, var_name) == 1;
 }
 
 exprt string_handler::try_len_fast_path_from_name_arg(

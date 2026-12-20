@@ -473,16 +473,43 @@ void goto_loopst::function_summaryt::bind_arguments(
   written_pointers = std::move(bound);
 }
 
-void goto_loopst::function_summaryt::drop_callee_locals(
-  const goto_functiont &callee)
+using local_namest = std::unordered_set<irep_idt, irep_id_hash>;
+
+static local_namest callee_local_names(const goto_functiont &callee)
 {
-  std::unordered_set<irep_idt, irep_id_hash> locals;
+  local_namest locals;
   if (is_code_type(callee.type))
     for (const irep_idt &name : to_code_type(callee.type).argument_names)
       locals.insert(name);
   for (const auto &instr : callee.body.instructions)
     if (instr.is_decl())
       locals.insert(to_code_decl2t(instr.code).value);
+  return locals;
+}
+
+// A write through the address of the callee's own variable, `*(T *)&tmp`,
+// changes storage that dies when the call returns.
+static bool
+writes_callee_local(const expr2tc &target, const local_namest &locals)
+{
+  if (!is_dereference2t(target))
+    return false;
+  expr2tc ptr = to_dereference2t(target).value;
+  while (is_typecast2t(ptr))
+    ptr = to_typecast2t(ptr).from;
+  if (!is_address_of2t(ptr))
+    return false;
+  expr2tc obj = to_address_of2t(ptr).ptr_obj;
+  while (is_member2t(obj) || is_index2t(obj))
+    obj = is_member2t(obj) ? to_member2t(obj).source_value
+                           : to_index2t(obj).source_value;
+  return is_symbol2t(obj) && locals.count(to_symbol2t(obj).thename);
+}
+
+void goto_loopst::function_summaryt::drop_callee_locals(
+  const goto_functiont &callee)
+{
+  const local_namest locals = callee_local_names(callee);
 
   for (loopst::loop_varst *vars : {&modified, &unmodified})
     for (auto it = vars->begin(); it != vars->end();)
@@ -611,6 +638,14 @@ void goto_loopst::note_pointer_write(
   written_ptrs.push_back(extract_queried_pointer(target));
 }
 
+/// The calls --loop-write-check puts around a loop's abstract iteration: symex
+/// reads them, they have no body and write nothing.
+static bool is_loop_region_marker(const irep_idt &name)
+{
+  return name == "c:@F@__ESBMC_loop_region_begin" ||
+         name == "c:@F@__ESBMC_loop_region_end";
+}
+
 bool goto_loopst::summarise_call(
   const code_function_call2t &call,
   std::vector<irep_idt> &in_progress,
@@ -628,6 +663,8 @@ bool goto_loopst::summarise_call(
   collect_loop_symbols(call.ret, local.modified);
 
   const irep_idt &callee = to_symbol2t(call.function).thename;
+  if (is_loop_region_marker(callee))
+    return true;
   for (const expr2tc &arg : written_arguments(callee, call.operands))
   {
     local.writes_through_pointer = true;
@@ -685,6 +722,7 @@ bool goto_loopst::compute_function_summary(
   bool complete = true;
   function_summaryt local;
   std::vector<expr2tc> written_ptrs;
+  const local_namest locals = callee_local_names(it->second);
 
   for (const auto &instr : it->second.body.instructions)
   {
@@ -695,7 +733,8 @@ bool goto_loopst::compute_function_summary(
     if (instr.is_assign())
     {
       const expr2tc &target = to_code_assign2t(instr.code).target;
-      note_pointer_write(target, local, written_ptrs);
+      if (!writes_callee_local(target, locals))
+        note_pointer_write(target, local, written_ptrs);
       collect_lhs_symbols(target, local);
     }
     else if (instr.is_function_call())
@@ -802,6 +841,8 @@ void goto_loopst::get_modified_variables(
     add_loop_var(*loop, function_call.ret, true);
 
     const irep_idt &identifier = to_symbol2t(function_call.function).thename;
+    if (is_loop_region_marker(identifier))
+      return;
     for (const expr2tc &arg :
          written_arguments(identifier, function_call.operands))
     {

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <goto-programs/goto_program.h>
 #include <goto-symex/equation/symex_target.h>
 #include <list>
@@ -433,7 +434,14 @@ public:
   {
   };
 
-  runtime_encoded_equationt(const namespacet &_ns, smt_convt &conv);
+  using scratch_solver_factoryt = std::function<std::unique_ptr<smt_convt>()>;
+
+  /// With a @p scratch factory, a question whose cone of influence holds no
+  /// pointer is decided in a fresh solver holding only that cone.
+  runtime_encoded_equationt(
+    const namespacet &_ns,
+    smt_convt &conv,
+    scratch_solver_factoryt scratch = nullptr);
   ~runtime_encoded_equationt() override;
 
   void push_ctx() override;
@@ -449,9 +457,14 @@ public:
 
   tvt ask_solver_question(const expr2tc &question);
 
+  /// True and sets @p verdict when @p question was decided in a scratch solver;
+  /// false leaves the persistent solver to decide it.
+  bool ask_scratch_solver(const expr2tc &question, tvt &verdict);
+
   smt_convt &conv;
   struct solver_statet;
   std::unique_ptr<solver_statet> solver_state;
+  scratch_solver_factoryt scratch_solver;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
   /// First step flushed so far; steps spliced in front of it were not encoded.

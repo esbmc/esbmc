@@ -4109,19 +4109,19 @@ exprt python_list::handle_range_slice(
     //   - missing bound → step-direction default
     //   - present bound → val (signed); if val < 0 add size at runtime so the
     //     fix also covers non-literal negative bounds like xs[5:b:-1].
-    exprt resolved;
-    if (!slice_node.contains(name) || slice_node[name].is_null())
-    {
-      if (negative_step)
-        resolved = is_upper ? from_integer(-1, signed_t)
-                            : signed_sub(size_signed, one_s);
-      else
-        resolved = is_upper ? size_signed : zero_s;
-    }
+    //   - an Optional[int] bound holding None → the same default (#12348)
+    exprt missing;
+    if (negative_step)
+      missing =
+        is_upper ? from_integer(-1, signed_t) : signed_sub(size_signed, one_s);
     else
+      missing = is_upper ? size_signed : zero_s;
+    exprt resolved = missing;
+    if (slice_node.contains(name) && !slice_node[name].is_null())
     {
+      exprt is_none;
       exprt val_signed =
-        build_typecast(converter_.get_expr(slice_node[name]), signed_t);
+        build_typecast(slice_bound_value(slice_node[name], is_none), signed_t);
       exprt size_plus_val = signed_add(size_signed, val_signed);
       // val < 0 ? size + val : val  (V.3: built in IREP2).
       expr2tc val2, spv2;
@@ -4129,6 +4129,8 @@ exprt python_list::handle_range_slice(
       migrate_expr(size_plus_val, spv2);
       resolved = migrate_expr_back(
         if2tc(signed_t2, lessthan2tc(val2, gen_zero(signed_t2)), spv2, val2));
+      // is_none is false, and folds away, for a bound that is not Optional.
+      resolved = if_exprt(is_none, missing, resolved);
     }
 
     // Step 2: clamp to the CPython-defined window for this step direction.
@@ -4353,6 +4355,26 @@ exprt python_list::handle_range_slice(
   return build_symbol(sliced_list);
 }
 
+/// Slice-assignment bound \p name of \p slice_node as a \p type value, and in
+/// \p present the int flag the list model takes for it: 0 for a missing bound
+/// or an Optional[int] bound holding None (#12348).
+exprt python_list::slice_assign_bound(
+  const nlohmann::json &slice_node,
+  const char *name,
+  const typet &type,
+  exprt &present)
+{
+  present = from_integer(0, int_type());
+  if (!slice_node.contains(name) || slice_node[name].is_null())
+    return from_integer(0, type);
+  exprt is_none;
+  exprt e = slice_bound_value(slice_node[name], is_none);
+  e = remove_function_calls_recursive(e, slice_node);
+  present = is_none.is_false() ? from_integer(1, int_type())
+                               : typecast_exprt(not_exprt(is_none), int_type());
+  return build_typecast(e, type);
+}
+
 void python_list::handle_slice_assignment(
   const exprt &list_expr,
   const nlohmann::json &slice_node,
@@ -4426,17 +4448,9 @@ void python_list::handle_slice_assignment(
       if (rev_fn)
       {
         const typet i64r = signedbv_typet(64);
-        auto rev_bound = [&](const char *name, bool &present) -> exprt {
-          present = slice_node.contains(name) && !slice_node[name].is_null();
-          if (!present)
-            return from_integer(0, i64r);
-          exprt e = converter_.get_expr(slice_node[name]);
-          e = remove_function_calls_recursive(e, slice_node);
-          return build_typecast(e, i64r);
-        };
-        bool rlo = false, rup = false;
-        exprt rlower = rev_bound("lower", rlo);
-        exprt rupper = rev_bound("upper", rup);
+        exprt rlo, rup;
+        exprt rlower = slice_assign_bound(slice_node, "lower", i64r, rlo);
+        exprt rupper = slice_assign_bound(slice_node, "upper", i64r, rup);
 
         exprt rev_call = build_call_expr(
           *rev_fn,
@@ -4444,9 +4458,9 @@ void python_list::handle_slice_assignment(
           {list_expr.type().is_pointer() ? list_expr
                                          : build_address_of(list_expr),
            rlower,
-           from_integer(rlo ? 1 : 0, int_type()),
+           rlo,
            rupper,
-           from_integer(rup ? 1 : 0, int_type())});
+           rup});
         rev_call.location() = location;
         converter_.add_instruction(
           converter_.convert_expression_to_code(rev_call));
@@ -4501,17 +4515,9 @@ void python_list::handle_slice_assignment(
       "List slice assignment requires a list right-hand side");
 
   const typet i64 = signedbv_typet(64);
-  auto bound_expr = [&](const char *name, bool &present) -> exprt {
-    present = slice_node.contains(name) && !slice_node[name].is_null();
-    if (!present)
-      return from_integer(0, i64);
-    exprt e = converter_.get_expr(slice_node[name]);
-    e = remove_function_calls_recursive(e, slice_node);
-    return build_typecast(e, i64);
-  };
-  bool has_lower = false, has_upper = false;
-  exprt lower = bound_expr("lower", has_lower);
-  exprt upper = bound_expr("upper", has_upper);
+  exprt has_lower, has_upper;
+  exprt lower = slice_assign_bound(slice_node, "lower", i64, has_lower);
+  exprt upper = slice_assign_bound(slice_node, "upper", i64, has_upper);
 
   const symbolt *fn =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_slice_assign");
@@ -4602,9 +4608,9 @@ void python_list::handle_slice_assignment(
     bool_type(),
     {list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr),
      lower,
-     from_integer(has_lower ? 1 : 0, int_type()),
+     has_lower,
      upper,
-     from_integer(has_upper ? 1 : 0, int_type()),
+     has_upper,
      from_integer(step_val, i64),
      rhs.type().is_pointer() ? rhs : build_address_of(rhs),
      list_type_id,

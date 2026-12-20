@@ -116,7 +116,8 @@ public:
   /// for, and nil for an atomic-section event or a halt. A write that updates
   /// part of an object also reads it: \p old names the value it updates.
   /// \p footprint is the element or field of the object the access touches,
-  /// with its indices renamed, or nil for all of it. \p touches is when an
+  /// with its indices renamed, or nil for all of it; for a lock event on a
+  /// heap object, the byte offset of the mutex it names. \p touches is when an
   /// access through a pointer that may reach several objects reaches this
   /// one, or nil if it always does.
   virtual void event(
