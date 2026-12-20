@@ -2385,12 +2385,90 @@ does. Unit tests were not built (no C++ changed); coverage unmeasured.
 
 ### Challenge 20 (char `str::pattern`): harnesses measured
 
-Status: in progress (this PR, `vrs/ch20-char-searcher-harnesses`). Chosen by
-evidence: Ch20 and Ch21 are the only unmeasured challenges that are `core`-only
-with no `alloc`; Ch21 needs substring searchers (`TwoWaySearcher`, `memchr`
-word reads) and Ch20 needs the char searchers (`CharSearcher`,
-`MultiCharEqSearcher` and its array, slice and predicate wrappers), whose
-bodies are byte scans and `char_indices`. The harness list comes from
-verify-rust-std PRs #537, #620, #722 and #740 (fetched as `pull/N/head` on
-verify-rust-std `d515b96d0bfd`). Ch22's open PR (esbmc#12632) measures `str`
-iterators; this one does not touch them. The measurement follows.
+Status: done in this PR (`vrs/ch20-char-searcher-harnesses`): measurement only,
+no frontend change and no fixture. Chosen by evidence: Ch20 is `core`-only with
+no `alloc` and no open PR, and its searchers are byte scans and `char_indices`.
+Ch22's open PR (esbmc#12632) measures `str` iterators; this one does not touch
+them. The harness list was read from verify-rust-std PRs #537, #620, #722 and
+#740 (fetched as `pull/N/head`, verify-rust-std `d515b96d0bfd`).
+
+Measured 2026-12-20 on ESBMC master `3de37148d9` (version 8.9.0, Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`), `esbmc --incremental-bmc main.rs`
+(Bitwuzla 0.9.0, built outside CMake: CaDiCaL rel-2.1.2 from `git clone`, the
+tarball URL is refused) and `esbmc --incremental-bmc --z3 main.rs` (Z3 4.13.3),
+3 jobs at a time, 240 s and 6 GB each. `--incremental-bmc` is required: plain BMC
+does not terminate on `core::str::from_utf8` of a symbolic-length slice
+(`run_utf8_validation`, over 150000 unwindings in 300 s) and `--unwind` is
+rejected by the frontend.
+
+**Method.** `scripts/vrs/ch20_harnesses.py` writes 100 crates. The searchers
+(`CharSearcher`; `MultiCharEqSearcher` behind `[char; 2]`, `&[char; 2]`,
+`&[char]` and a closure) are private and `Pattern` is unstable, so a harness
+calls the stable `str` method that builds and consumes one (`find`, `rfind`,
+`contains`, `starts_with`, `ends_with`, `split_once`, `rsplit_once`,
+`strip_prefix`, `strip_suffix`, `trim_start_matches`, `trim_end_matches`,
+`trim_matches`, `matches`, `rmatches`, `match_indices`, `split`) on a
+`&str` of 0 to 5 bytes (`from_utf8` of 5 nondeterministic bytes and a
+nondeterministic length, assumed `Ok`) with one or two nondeterministic chars as
+the pattern. The code under test is core's own: nothing is copied. Each harness
+asserts the result against a naive reference over `char_indices` (so a returned
+index must be the exact first, last or counted match, hence on a char boundary)
+and `is_char_boundary` of every index returned. 80 crates expect SUCCESSFUL; 20
+`_fail` crates state a wrong specification (4 shapes x 5 pattern kinds) and
+expect FAILED. Kani's harnesses state a type invariant on the private searcher
+fields (`Invariant::is_safe`) and call `next_match` and the other five methods
+on arbitrary invariant-satisfying states; that needs a verbatim copy of
+`CharSearcher` and `MultiCharEqSearcher` and is not done here. CBMC and Kani were
+not run: "expected" is the challenge text's verdict. **Every result is bounded**
+(haystacks of at most 5 bytes). The challenge says "The verification must be
+unbounded", so none of this solves it, and a submission would also need the
+type-invariant criteria on the private state.
+
+| Group | Crates | Expected | Bitwuzla | Z3 |
+|---|---|---|---|---|
+| `contains`, `find`, `rfind`, `starts_with`, `ends_with` for `[char; 2]`, `&[char; 2]`, `&[char]`, closure (20) | 20 | SUCCESSFUL | 20 SUCCESSFUL, 7 to 69 s (604 s in all) | 20 no verdict at 240 s |
+| `find_none_<kind>_fail` for `[char; 2]`, `&[char; 2]`, `&[char]`, closure | 4 | FAILED | 4 FAILED, 1 to 2 s | 4 no verdict at 240 s |
+| the same five methods and every other method for `char` (`CharSearcher`) | 20 | | rejected | rejected |
+| `split_once`, `rsplit_once`, `strip_suffix`, `trim_*_matches`, `matches`, `rmatches`, `match_indices`, `split`, and the `_fail` crates built on them, for the other four kinds | 48 | | rejected | rejected |
+| `strip_prefix` and `strip_prefix_always_fail` for the other four kinds | 8 | | rejected | rejected |
+
+24 of 100 crates give a verdict under Bitwuzla (24%), all the expected one; 0
+under Z3 (0%, resource limit); 76 are rejected by the frontend under both. No
+wrong verdict. Negating the specification (`find_none_*_fail`) and mutating the
+reference (`find_array`: `Some(i + 1)`; `starts_with_array`: `!=`) read FAILED
+under Bitwuzla. A native run of every crate against the oracle's `esbmc.rs`
+(300 random seeds each) gives no panic for the 80 expected-SUCCESSFUL crates;
+only 10 of the 20 `_fail` crates panic natively, because random chars rarely
+match the haystack, so this is a sanity check and not confirmation. Kani not run.
+The forward condition closes every SUCCESSFUL run ("solution found by the
+forward condition", k = 6): the result is complete for haystacks of at most 5
+bytes.
+
+**Z3.** The 24 crates Bitwuzla decides are not decided by Z3 in 240 s, including
+`find_none_array_5_fail` (Bitwuzla 1.1 s): `--incremental-bmc --z3` stays in the
+solver at k = 3 (864 VCCs, 302 after simplification). This is solver cost on the
+UTF-8 validation constraints, not a frontend difference; not filed as an issue
+because no verdict is wrong.
+
+**First stopping constructs** (all `unsupported Rust expression`, in core code
+called from the harness; sources from the pinned rustc's `rust-src`):
+
+| Crates | core site | Construct |
+|---|---|---|
+| 54 | `str/traits.rs:190` (`SliceIndex<str> for Range<usize>::get_unchecked`) | `slice as *const [u8]`: cast of `*const str` to `*const [u8]` |
+| 14 | `str/converts.rs:213` (`from_utf8_unchecked_mut`, reached from `char::encode_utf8` in `CharSearcher::into_searcher`) | `&mut *(v as *mut [u8] as *mut str)` |
+| 8 | `str/traits.rs:528` (`RangeFrom<usize>::get_unchecked`) | `(slice as *const [u8]).len()`: the same `*const str` to `*const [u8]` cast |
+
+All 20 `char` crates stop at `encode_utf8` or, for those that slice first, at the
+`get_unchecked` cast before it, so the `char` pattern needs both. The first
+increment by the ranking is the pointer cast between `*const str`/`*mut str` and
+`*const [u8]`/`*mut [u8]` (62 crates, then 14 behind it, plus the same cast in
+Ch21's and Ch22's searchers); `&str` and `&[u8]` already share one
+representation in the frontend, so the cast must keep the length and check
+nothing else. Not implemented here.
+
+**Next increment by the ranking.** The `str` to `[u8]` raw pointer cast, then
+`char::encode_utf8` (`from_utf8_unchecked_mut`), then a Z3 strategy for
+`from_utf8`-built haystacks (a haystack built with `char::encode_utf8` as in
+Kani's `symbolic_utf8_str` avoids the validation loop), then verbatim copies of
+the two searchers for the type-invariant criteria.
