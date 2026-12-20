@@ -225,6 +225,13 @@ def same_kani_property(message, esbmc_message):
     return same_property(message, esbmc_message)
 
 
+EXTERN_BLOCK = re.compile(r'extern\s+"C"\s*\{([^}]*)\}')
+EXTERN_STATIC = re.compile(
+    r"\bstatic\s+(?:mut\s+)?(\w+)\s*:\s*(bool|[iu](?:8|16|32|64|128|size)|f32|f64)\s*;")
+ZERO = {t: ("false" if t == "bool" else "0.0" if t[0] == "f" else "0")
+        for t in "bool f32 f64 u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize".split()}
+
+
 def parse_desc(path):
     lines = path.read_text().splitlines()
     patterns = lines[3:]
@@ -276,6 +283,28 @@ class Fixture:
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.cex = None
 
+    def source_path(self, workdir):
+        """The fixture source; one declaring `extern` statics is copied with a
+        definition for each (assigned the next input at the start of `main`,
+        as ESBMC's nondet global is assigned at entry). Lines are kept."""
+        text = (self.dir / self.source).read_text()
+        names = [
+            m for block in EXTERN_BLOCK.findall(text) for m in EXTERN_STATIC.findall(block)
+        ]
+        if not names:
+            return self.dir / self.source
+        defs = "".join(
+            f'\n#[allow(non_upper_case_globals)] #[export_name = "{n}"] '
+            f"static mut __oracle_{n}: {t} = {ZERO[t]};" for n, t in names)
+        sets = "".join(f"__oracle_{n} = esbmc::any_{t}(); " for n, t in names)
+        text, count = re.subn(r"fn main\(\) \{", "fn main() { unsafe { " + sets + "} ", text, count=1)
+        if count != 1:
+            raise RuntimeError("no `fn main() {` to initialise the extern statics")
+        out = Path(workdir) / f"{self.name}_src" / self.source
+        out.parent.mkdir(exist_ok=True)
+        out.write_text(text + defs)
+        return out
+
     def compile(self, workdir):
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
@@ -283,7 +312,7 @@ class Fixture:
         proc = subprocess.run([
             self.args.rustc, *RUSTFLAGS, *sanitizer, "--extern", f"esbmc={rlib}", "-o",
             str(binary),
-            str(self.dir / self.source)
+            str(self.source_path(workdir))
         ],
                               capture_output=True,
                               text=True,
