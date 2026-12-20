@@ -84,7 +84,7 @@ lvalue_legacy_type(const expr2tc &e, const namespacet &ns, bool &atomic)
   return t;
 }
 
-static bool accesses_atomic_object(const expr2tc &access, const namespacet &ns)
+bool accesses_atomic_object(const expr2tc &access, const namespacet &ns)
 {
   bool atomic = false;
   lvalue_legacy_type(access, ns, atomic);

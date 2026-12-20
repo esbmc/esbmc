@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust closure coerced to a fn pointer at .*main\.rs:2:
+unsupported Rust call at .*alloc/src/macros\.rs
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

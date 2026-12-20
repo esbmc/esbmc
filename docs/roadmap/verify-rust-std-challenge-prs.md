@@ -2090,6 +2090,69 @@ not run. `rustfmt` clean; `clang-format` clean; coverage unmeasured.
 (`ptr_rotate` under a symbolic length) and the other unsupported core calls of
 the Ch17 table, then another challenge by shape.
 
+### Challenge 17: `get_disjoint_unchecked_mut` with range indices
+
+Measured 2026-12-20 on ESBMC master `2aa499d40e` plus this PR, Rust
+`nightly-2026-05-01`, Linux x86_64, LLVM 18, Bitwuzla 0.9.0 (built with CaDiCaL
+2.1.2 cloned through git: the release tarball returns HTTP 403) and Z3 4.13.3.
+Not a challenge measurement: no Ch17 harness crate was regenerated. CBMC was
+not run. All results are on `[u8; 4]` and are bounded by that array.
+
+**What this PR changes in the frontend.** `<[T]>::get_disjoint_unchecked_mut`
+with `Range<usize>` and `RangeInclusive<usize>` indices is admitted in the
+crate's `unsafe` code, as `usize` indices were. Core's body asserts each range
+is in bounds (`get_unchecked_mut`'s `assert_unsafe_precondition!`) but not that
+the ranges are disjoint. The driver's `distinct_indices` statement now carries
+the index kind in `variant` (0 `usize`, 1 `Range`, 2 `RangeInclusive`) and
+`rust_mir.cpp` asserts, per pair, the negation of core's
+`GetDisjointMutIndex::is_overlapping` (`library/core/src/slice/mod.rs`):
+`a.start < b.end && b.start < a.end`, with `<=` for `RangeInclusive`. An empty
+range inside another overlaps it (core's comment); at either end it does not.
+GOTO excerpt (`unsafe_get_disjoint_range_overlap_fail`, `--goto-functions-only`):
+`ASSERT !(_7[0].start < _7[1].end && _7[1].start < _7[0].end) // get_disjoint_unchecked_mut: indices overlap`;
+`unsafe_get_disjoint_inclusive_adjacent_fail`: the same with `<=`.
+
+| Fixtures (8 new, 1 removed) | Expected | Bitwuzla | Z3 |
+|---|---|---|---|
+| `range_pass` (symbolic `s <= m <= e <= 4`), `range_edge_pass` (`[2..2, 0..2, 2..4]`), `inclusive_pass` | SUCCESSFUL | 3 | 3 |
+| `range_overlap_fail`, `range_symbolic_fail`, `range_empty_middle_fail`, `inclusive_adjacent_fail` | FAILED at `indices overlap` | 4 | 4 |
+| `range_oob_fail` (`2..5` of 4) | FAILED at core's precondition | 1 | 1 |
+
+All 13 `unsafe_get_disjoint_*` fixtures pass under both solvers; the whole
+`rust-frontend` directory passes under Bitwuzla (898 of 898 after fixing the
+`oob_fail` pattern) and under `--z3` except `string_from_pass`, which takes 85 s
+under Z3 here against a 60 s cap and reads SUCCESSFUL (the change does not reach
+it). Unit tests 979 of 979. Mutation (build per mutant): no assertion emitted,
+6 `_fail` fixtures read SUCCESSFUL; `<=` for `Range`, `range_pass` and
+`range_edge_pass` read FAILED; `<` for `RangeInclusive`,
+`inclusive_adjacent_fail` reads SUCCESSFUL. The removed
+`unsupported_get_disjoint_unchecked_mut_range` fixture pinned the rejection.
+
+Independent evidence. Native oracle: agrees on the 3 pass fixtures (12,197,
+1 and 10,013 runs); a duplicate or overlapping range does not panic natively,
+so it cannot replay the `_fail` fixtures, and `range_oob_fail` panics at core's
+line with ESBMC's message. Kani 0.68.0: agrees on the 3 pass fixtures, reads
+SUCCESSFUL on the 4 overlap fixtures (it does not model `&mut` aliasing) and
+FAILED at a different check on `range_oob_fail`. Miri (`nightly-2026-05-01`)
+reports `Undefined Behavior: trying to retag ... Unique permission` for
+`range_overlap_fail`, `inclusive_adjacent_fail` and the symbolic counterexample
+(`s=2, m=3, e=3`), the precondition panic for `range_oob_fail`, and is clean on
+`range_edge_pass`. **Miri does not flag `range_empty_middle_fail`**: a
+zero-length `&mut` inside another range retags no bytes. The assertion follows
+core's documented rule (the checked `get_disjoint_mut` returns
+`OverlappingIndices` there), which is the contract a verify-rust-std harness
+would use, so it is stricter than Miri's UB model, not a false alarm against
+the library's contract. `clang-format`, `rustfmt` clean; coverage unmeasured.
+
+Not covered: `core::range::Range` and `RangeInclusive` (the new range types),
+`usize`-sized arrays of more than the pairwise-assert cost allows (the
+assertion count is N(N-1)/2), the Ch17 harness crates (not regenerated), Kani's
+contracts as such.
+
+**Next increment by the ranking.** `rotate_*` (`ptr_rotate` under a symbolic
+length), the other unsupported core calls of the Ch17 table, then
+`small_sort_general_with_scratch` for Ch8.
+
 ### Challenge 8 (SmallSort): `sort13_optimal`, `small_sort_general_with_scratch`, `small_sort_network`
 
 Status: in progress (this PR). Chosen by the ranking in "Challenge 8

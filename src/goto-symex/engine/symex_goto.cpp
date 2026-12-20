@@ -148,6 +148,11 @@ void goto_symext::for_each_path_condition(
     else
       visit(cond);
   };
+  for (const auto &assumed : cur_state->assumed_conditions)
+    if (
+      assumed.guard.size() <= end &&
+      conjuncts.prefix(assumed.guard.size()) == assumed.guard)
+      split(assumed.condition);
   for (size_t i = end > max_scanned ? end - max_scanned : 0; i < end; ++i)
   {
     expr2tc cond = conjuncts[i];
