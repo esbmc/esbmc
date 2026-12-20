@@ -902,13 +902,17 @@ void python_converter::guard_attribute_on_none(
   bool is_self)
 {
   const typet &type = base.type();
+  const bool optional = type_utils::is_optional_struct(type);
   if (
-    is_self || !type.is_pointer() || has_side_effect(base) ||
+    is_self || !(type.is_pointer() || optional) || has_side_effect(base) ||
     !can_emit_runtime_guard())
     return;
 
   exprt is_none("=", bool_type());
-  is_none.copy_to_operands(base, gen_zero(type));
+  if (optional)
+    is_none = member_exprt(base, "is_none", bool_type());
+  else
+    is_none.copy_to_operands(base, gen_zero(type));
   emit_guarded_raise(
     is_none,
     "AttributeError",
