@@ -216,7 +216,11 @@ list_elem_info python_list::get_list_element_info(
     {
       total_size = config.ansi_c.pointer_width() / 8;
     }
-    if (total_size == 0)
+    // The empty tuple has no bytes; copying a pointer's width out of it reads
+    // past its end.
+    if (
+      total_size == 0 &&
+      !converter_.get_tuple_handler().is_tuple_type(elem_symbol.get_type()))
       total_size = config.ansi_c.pointer_width() / 8;
 
     elem_size = from_integer(total_size, size_type());
