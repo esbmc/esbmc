@@ -4085,11 +4085,30 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   return have_lo && have_hi && lo <= hi && hi <= max;
 }
 
+static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
+
+/// Bounds on `c ? a : b`: those of \p a, under \p c, and of \p b, joined.
+static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi)
+{
+  BigInt alo, ahi, blo, bhi;
+  bool taken;
+  {
+    const simplify_assumptions holds(sel.cond);
+    taken = non_negative_bound(sel.true_value, alo, ahi);
+  }
+  if (!taken || !non_negative_bound(sel.false_value, blo, bhi))
+    return false;
+  lo = alo < blo ? alo : blo;
+  hi = ahi > bhi ? ahi : bhi;
+  return true;
+}
+
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
 /// in them without wrapping: built from non-negative constants, symbols the
 /// simplify_assumptions bound, `%` and `&`
-/// by a constant, and `+`, `*` and casts of operands so bounded. False when
-/// no such bounds are known.
+/// by a constant, `?:` of two so bounded values (the true one under its
+/// condition), and `+`, `*` and casts of operands so bounded. False when no
+/// such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
@@ -4125,6 +4144,8 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
     return non_negative_bound(band.side_1, alo, hi) ||
            non_negative_bound(band.side_2, alo, hi);
   }
+  case expr2t::if_id:
+    return selected_bound(to_if2t(e), lo, hi);
   case expr2t::add_id:
     if (
       !non_negative_bound(to_add2t(e).side_1, alo, ahi) ||
