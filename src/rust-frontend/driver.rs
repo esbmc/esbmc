@@ -1046,11 +1046,22 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
 }
-// An item of `alloc::rc`, or a method of a trait impl for one of its types:
-// `Rc` and `Weak` methods and the `RcInnerPtr` methods that touch the counts.
+// An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
+// of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods
+// that touch the counts.
 fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    let in_rc = |def: DefId| tcx.def_path_str(def).starts_with("std::rc::");
+    let in_rc = |def: DefId| {
+        let path = tcx.def_path_str(def);
+        path.starts_with("std::rc::") || path.starts_with("std::sync::")
+    };
+    // `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange,
+    // which may fail spuriously without bound.
+    let retries = matches!(
+        tcx.opt_item_name(def).as_ref().map(|n| n.as_str()),
+        Some("downgrade" | "upgrade")
+    ) && tcx.def_path_str(def).starts_with("std::sync::");
     tcx.crate_name(def.krate).as_str() == "alloc"
+        && !retries
         && (in_rc(def)
             || tcx.impl_of_assoc(def).is_some_and(|i| {
                 matches!(
@@ -5352,6 +5363,14 @@ fn lower<'tcx>(
                         projection.extend(BOX_POINTER);
                         t.op = Op::Free;
                         t.arg = ctx.slot(local, projection);
+                        t.target = target.as_usize();
+                    }
+                    // `hint::spin_loop` ends in the x86 `pause` instruction, a
+                    // scheduling hint with no effect on the program state.
+                    ("core", _, [], Some(target))
+                        if tcx.is_foreign_item(id) && tcx.item_name(id).as_str() == "pause" =>
+                    {
+                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     // A process abort ends the run abnormally, so a path that

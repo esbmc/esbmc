@@ -1,0 +1,6 @@
+CORE
+github_12594_fail.goto
+--binary --z3
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +11 +dereference failure: write access to const object `DUMMY'$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$
