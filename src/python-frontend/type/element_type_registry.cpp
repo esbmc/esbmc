@@ -27,6 +27,15 @@ bool is_float_type(const typet &t)
 {
   return is_floatbv_type(python_expr::scalar_probe_type(t));
 }
+
+// A char comes from indexing a str; it is stored as a one-character str
+// (python_list::get_list_element_info), so it is read back as one.
+typet stored_element_type(const typet &t)
+{
+  if (t == char_type())
+    return array_typet(char_type(), from_integer(2, size_type()));
+  return t;
+}
 } // namespace
 
 void element_type_registry::record(
@@ -35,7 +44,7 @@ void element_type_registry::record(
   const typet &elem_type,
   type_slot slot)
 {
-  map_for(slot)[id].emplace_back(elem_id, elem_type);
+  map_for(slot)[id].emplace_back(elem_id, stored_element_type(elem_type));
 }
 
 void element_type_registry::assign(
