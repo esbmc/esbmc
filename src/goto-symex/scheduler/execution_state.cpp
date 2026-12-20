@@ -1156,15 +1156,32 @@ void chosen_objects(
     objects.insert(symbol2tc(e->type, to_symbol2t(e).thename));
 }
 
+/// The pointer arguments whose targets the memory intrinsic \p call reads
+/// inside symex, with no dereference in the program (#7826).
+std::vector<expr2tc> intrinsic_read_pointers(const code_function_call2t &call)
+{
+  if (!is_symbol2t(call.function))
+    return {};
+  const irep_idt &id = to_symbol2t(call.function).thename;
+  if (id == "c:@F@__ESBMC_memcpy" || id == "c:@F@__ESBMC_memmove")
+    return {call.operands[1]};
+  if (id == "c:@F@__ESBMC_memcmp")
+    return {call.operands[0], call.operands[1]};
+  if (id == "c:@F@__ESBMC_memchr")
+    return {call.operands[0]};
+  return {};
+}
+
 /// The shared globals \p instruction reads by name, at L0, each with the
 /// elements and fields of it that it reads, and the accesses through a
-/// pointer it makes, each with the elements and fields it names.
+/// pointer it makes, each with the pointer and the element or field it
+/// names, or nil for every byte of the pointer's target.
 void partial_order_reads(
   const goto_programt::instructiont &instruction,
   const namespacet &ns,
   const std::set<irep_idt> &shared_locals,
   std::map<expr2tc, std::set<expr2tc>> &reads,
-  std::vector<expr2tc> &dereferences)
+  std::vector<std::pair<expr2tc, expr2tc>> &dereferences)
 {
   std::function<void(const expr2tc &)> walk, walk_lvalue;
   walk = [&](const expr2tc &e) {
@@ -1174,7 +1191,7 @@ void partial_order_reads(
       return walk_lvalue(to_address_of2t(e).ptr_obj);
     if (is_dereference2t(whole_object(e)))
     {
-      dereferences.push_back(e);
+      dereferences.emplace_back(to_dereference2t(whole_object(e)).value, e);
       return walk_lvalue(e);
     }
     if (
@@ -1217,6 +1234,8 @@ void partial_order_reads(
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
     walk(call.function);
+    for (const expr2tc &ptr : intrinsic_read_pointers(call))
+      dereferences.emplace_back(ptr, expr2tc());
     for (const expr2tc &arg : call.operands)
       walk(arg);
     if (!is_nil_expr(call.ret))
@@ -1245,7 +1264,7 @@ void execution_statet::record_shared_reads(
     return;
 
   std::map<expr2tc, std::set<expr2tc>> reads;
-  std::vector<expr2tc> dereferences;
+  std::vector<std::pair<expr2tc, expr2tc>> dereferences;
   partial_order_reads(instruction, ns, shared_locals, reads, dereferences);
   std::erase_if(reads, [this](const auto &read) {
     return constant_globals.count(to_symbol2t(read.first).thename);
@@ -1263,14 +1282,13 @@ void execution_statet::record_shared_reads(
   // widened before a dereference of it looks up its value set.
   for (auto it = dereferences.rbegin(); it != dereferences.rend(); ++it)
   {
-    const expr2tc &access = *it;
-    const expr2tc &ptr = to_dereference2t(whole_object(access)).value;
+    const auto &[ptr, access] = *it;
     const std::set<expr2tc> pointees = shared_pointees(ptr);
     for (const expr2tc &sym : pointees)
     {
       if (!reads.count(sym))
         widen_pointer_value_set(sym);
-      reads[sym].insert(access);
+      reads[sym].insert(is_nil_expr(access) ? sym : access);
       live_claims.emplace_back(ptr, sym);
       through[sym].push_back(pointees.size() > 1 ? ptr : expr2tc());
     }
