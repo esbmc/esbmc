@@ -2435,8 +2435,8 @@ Mutations: reverting the closure-constant fix makes `chars_nth_{pass,fail}`
 report `invalid Rust MIR`; reverting the cast makes the four
 `char_encode_utf8` and `str_split_char` fixtures stop at `converts.rs:213`.
 `unsupported_str_range` and `unsupported_str_from_utf8_mut` now verify and are
-replaced by `str_range_*` and `str_from_utf8_mut_pass`. 955 of 955
-`rust-frontend` fixtures pass under Bitwuzla; 954 of 955 under `--z3` within the
+replaced by `str_range_*` and `str_from_utf8_mut_pass`. 976 of 976 (after merging master with esbmc#12630)
+`rust-frontend` fixtures pass under Bitwuzla; 975 of 976 under `--z3` within the
 45 s budget (`string_from_pass`, esbmc#12514). Native oracle agrees on 10 of the
 12 new fixtures; on `str_range_boundary_fail` and `str_range_bounds_fail` the
 verdict and line agree and the text differs (core's constant-evaluation arm
