@@ -231,8 +231,7 @@ list_elem_info python_list::get_list_element_info(
   else if (
     const type2tc sym_type = migrate_symbol_type(elem_symbol);
     is_pointer_type(sym_type) &&
-    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype) &&
-    to_pointer_type(sym_type).subtype != migrate_type(bool_type()))
+    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
   {
     const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
     elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
