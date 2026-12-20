@@ -247,6 +247,12 @@ private:
   std::string get_argument_type(const Json &arg);
   std::string get_dict_literal_type(const Json &dict_value);
   std::string get_call_type(const Json &arg);
+  /// Whether a call of @p name in this module reaches the builtin: no def
+  /// of the module shadows it.
+  bool reaches_builtin(const std::string &name) const
+  {
+    return json_utils::try_find_function(ast_["body"], name).empty();
+  }
   std::string module_call_type(const Json &call);
   std::string
   specialised_call_type(const std::string &func_name, const Json &call);

@@ -902,13 +902,17 @@ void python_converter::guard_attribute_on_none(
   bool is_self)
 {
   const typet &type = base.type();
+  const bool optional = type_utils::is_optional_struct(type);
   if (
-    is_self || !type.is_pointer() || has_side_effect(base) ||
+    is_self || !(type.is_pointer() || optional) || has_side_effect(base) ||
     !can_emit_runtime_guard())
     return;
 
   exprt is_none("=", bool_type());
-  is_none.copy_to_operands(base, gen_zero(type));
+  if (optional)
+    is_none = member_exprt(base, "is_none", bool_type());
+  else
+    is_none.copy_to_operands(base, gen_zero(type));
   emit_guarded_raise(
     is_none,
     "AttributeError",
@@ -1114,8 +1118,10 @@ exprt python_converter::lower_short_circuit_boolop(
   const typet &type = operands.front().type();
   const auto same_type = [&](const exprt &e) { return e.type() == type; };
   const typet cond_type = truthy(operands.front()).type();
-  const bool plain_cond = cond_type.is_bool() || cond_type.is_floatbv() ||
-                          type_utils::is_integer_type(cond_type);
+  const type2tc cond_probe = python_expr::scalar_probe_type(cond_type);
+  const bool plain_cond =
+    is_bool_type(cond_probe) || is_floatbv_type(cond_probe) ||
+    is_signedbv_type(cond_probe) || is_unsignedbv_type(cond_probe);
   if (plain_cond && std::all_of(operands.begin(), operands.end(), same_type))
     return emit_guarded_boolop(
       logical_expr, effects, truthy, get_location_from_decl(element));
@@ -1662,9 +1668,10 @@ std::string python_converter::get_python_type_category(const typet &t) const
 
   // Python's numeric tower coerces within itself; complex is checked first
   // because it is a struct and would otherwise fall through to class_inst.
+  const type2tc probe = python_expr::scalar_probe_type(t);
   if (
-    is_complex_type(t) || t.is_bool() || t.is_floatbv() ||
-    type_utils::is_integer_type(t))
+    is_complex_type(t) || is_bool_type(probe) || is_floatbv_type(probe) ||
+    is_signedbv_type(probe) || is_unsignedbv_type(probe))
     return "numeric";
 
   // Any remaining non-string array (e.g. bytes literal `b'A'`).

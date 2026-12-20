@@ -428,10 +428,15 @@ public:
   /**
    * @brief Read a struct value of type @p type from a dict item's value
    * pointer @p obj_value. A class instance is stored by reference, as a list
-   * stores it (#7685); any other struct is stored by value.
+   * stores it (#7685); any other struct is stored by value. With
+   * @p as_reference, an instance is read as that reference, as a list read
+   * gives it, so a name bound to it shares the instance.
    * @return The value, or nil when @p type is not a struct
    */
-  exprt read_struct_value(const exprt &obj_value, const typet &type);
+  exprt read_struct_value(
+    const exprt &obj_value,
+    const typet &type,
+    bool as_reference = false);
 
   /// The value type a dict literal not bound to an annotated name takes, such
   /// as one passed straight to an annotated parameter (#8016).

@@ -2191,7 +2191,7 @@ void goto_convertt::remove_assignment(
     // C11 compound assignments on _Atomic are RMW: the read and write must
     // happen in a single indivisible atomic section (no context-switch window
     // between the load and the store, unlike plain "x = x op y").
-    if (is_atomic_symbol(skip_promotion(lhs), ns))
+    if (is_atomic_lvalue(skip_promotion(lhs), ns))
       convert_assign_rmw_atomic(lhs, rhs, expr.location(), dest);
     else
     {
@@ -2312,7 +2312,7 @@ void goto_convertt::remove_pre(
 
   // C11 pre-increment/decrement on _Atomic is a sequentially-consistent RMW:
   // the load and store must be indivisible.
-  if (is_atomic_symbol(expr.op0(), ns))
+  if (is_atomic_lvalue(expr.op0(), ns))
     convert_assign_rmw_atomic(expr.op0(), rhs, expr.location(), dest);
   else
   {
@@ -2359,7 +2359,7 @@ void goto_convertt::remove_post(
   // C11 post-increment/decrement on _Atomic is a sequentially-consistent RMW.
   // The old value and the store must be captured inside a single atomic section
   // so no other thread can observe an intermediate state.
-  if (is_atomic_symbol(expr.op0(), ns))
+  if (is_atomic_lvalue(expr.op0(), ns))
   {
     if (result_is_used)
     {
