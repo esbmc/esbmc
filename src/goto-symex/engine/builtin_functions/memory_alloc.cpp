@@ -196,6 +196,8 @@ void goto_symext::copy_single_element(
 {
   expr2tc old_elem =
     old_is_array ? index2tc(elem_type, old_base_array, idx) : old_base_array;
+  if (old_elem->type != new_elem_type)
+    old_elem = typecast2tc(new_elem_type, old_elem);
   expr2tc new_elem = index2tc(new_elem_type, new_array, idx);
 
   cur_state->rename(old_elem);
@@ -340,9 +342,13 @@ void goto_symext::copy_old_objects(
     bool old_is_array;
     analyze_old_object(
       item.object, old_elem_type, old_base_array, old_is_array);
-    // The new object takes the first object's element type; an object of
-    // another element type is not copied, leaving the new contents nondet.
-    if (old_elem_type != elem_type)
+    // The new object takes the first object's element type. An integer of the
+    // same width and the other signedness is copied through a cast; an object
+    // of any other element type is not copied, leaving the new contents nondet.
+    if (
+      old_elem_type != elem_type &&
+      !(is_bv_type(old_elem_type) && is_bv_type(elem_type) &&
+        old_elem_type->get_width() == elem_type->get_width()))
       continue;
 
     guard2tc copy_guard = guard;
@@ -350,9 +356,9 @@ void goto_symext::copy_old_objects(
     copy_memory_content(
       old_base_array,
       new_array,
-      calculate_old_element_count(old_base_array, elem_type, old_is_array),
+      calculate_old_element_count(old_base_array, old_elem_type, old_is_array),
       new_elem_count,
-      elem_type,
+      old_elem_type,
       old_is_array,
       copy_guard);
   }

@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13523,6 +13523,21 @@ prints `std::out_of_range`). Not done: Bitwuzla, SV-COMP, reverse iterators
 (`basic_string_view` has no `rbegin`), a timing comparison. Next run: WI-4 or
 WI-6.
 
+### M9 (WI-5, twenty-ninth step) — 2026-12-19, `front()` and `back()` of an empty `std::deque` were not checked
+
+Linux x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`353500c21`. Probes of `optional`, `unique_ptr`, `bitset`, `array::at`, `list`,
+`vector` and `mdspan` misuse all fail as they should; `std::deque<int> d;
+d.front()` and `d.back()` verified, because they read `buf[1]` and `buf[_size]`
+inside the fixed buffer. Both overloads of each now assert `_size != 0`
+("front() on empty deque", "back() on empty deque"), as `pop_front` already did.
+Regression tests: `esbmc-cpp11/cpp/deque_{front,back}_empty_fail` report
+`VERIFICATION SUCCESSFUL` on master and `FAILED` with the change;
+`deque_front_back_live` passes both ways. `ctest -R 'deque|queue|stack'`: 176
+regression tests pass (two unit tests were not built). Not done: Bitwuzla,
+SV-COMP, a timing comparison, `std::queue` (PR #12463 pins its `front()`).
+Next run: WI-4 or WI-6.
+
 ### M9 (WI-5, twenty-eighth step) — 2026-12-18, a dereference outside a `std::flat_set` was not checked
 
 Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
@@ -13578,6 +13593,26 @@ two iterators, the pointer conversion, a `span<const int>`) passes both ways.
 `ctest -R 'span|string_view|cpp_version|3387|4270'` (115 tests): all pass.
 Not done: Bitwuzla, SV-COMP, a timing comparison, `std::array` and the
 container adapters (not probed). Next run: WI-4 or WI-6.
+
+### M9 (WI-5, thirtieth step) — 2026-12-18, `stack`, `queue` and `priority_queue` already check an empty access
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`fa631425f`. The two previous steps left the container adapters unprobed.
+`stack::top()` and `pop()`, `queue::front()`, `back()` and `pop()`, and
+`priority_queue::top()` and `pop()` on an empty adapter each report
+`VERIFICATION FAILED` (`assertion !empty()`, `stack underflow`, `queue
+underflow`, `the queue is empty`), over `deque`, `vector` and `list` as the
+underlying container for `stack`. A push, top, pop sequence on all three
+adapters verifies. Adapters hold no iterators, so no iterator check applies. No
+model changed. Regression tests pin the verdicts:
+`esbmc-cpp11/cpp/adapter_{stack_top_empty,queue_front_empty,priority_queue_top_empty}_fail`
+and `adapter_adapters_live`; they pass on master as built. They are pins, so no
+fail-before-fix run exists and no mutation check was made. Seen and not
+changed: `stack` and `queue` are fixed-capacity models (`STACK_CAPACITY` 20),
+so a 25-element push reports `stack overflow`, a bound of the model and not
+an iterator question. Not done: Bitwuzla, SV-COMP, a timing comparison,
+`flat_set`/`flat_map` (open PR #12451). WI-5's container list is now covered.
+Next run: WI-4 or WI-6's `builtin_overflow_generic` against Bitwuzla.
 
 ### M9 (WI-6, fifth step) — 2026-12-18, `gcse` under the equivalence check: the time is the main solve
 
@@ -13643,6 +13678,27 @@ Not done: `github_2513` and `github_9785_int_base_stores_fail` separated,
 `floats` labels, SV-COMP, the `slice` and `interval-guard` parity jobs. Next
 run: `builtin_overflow_generic` against Bitwuzla and the tactic path, else WI-4
 or WI-6's slicer half.
+
+### M9 (WI-6, seventh step) — 2026-12-19, `builtin_overflow_generic`: the Z3 tactic chain stalls on a widening multiply
+
+Linux x86-64, Release, Z3 4.13.3 only (Bitwuzla not built here), Ubuntu 24.04,
+LLVM 22, 4 cores, master `353500c21`. The formula `--smt-formula-only` writes
+for the test (12 KB) goes to Python's Z3 4.13.3 under the tactic chain
+`z3_convt` builds (`simplify`, `solve-eqs`, `simplify`, `smt | qfnra-nlsat`):
+the same parameters answer `unsat` in 0.03 s on some runs and stay `unknown`
+past 20 s on others, so the `smt` tactic's lazy bit-blasting of `(unsigned long
+long)c * d > UINT_MAX` is a heuristic cliff. The `qfbv` tactic answers `unsat`
+in 0.1 s on all five runs. In process the chain did not finish in 30 s on three
+of three runs. `z3_convt` now runs `qfbv` when the probe `is-qfbv` holds after
+the preprocessing, and the old chain otherwise. `builtin_overflow_generic`
+with `--z3` goes from over 90 s to 0.66 s; `builtin_overflow_generic_z3` pins
+it. `ctest -L 'esbmc/'` (Z3, `--timeout 45`, `-j4`, 10 minute cap) ran
+1,228 of 4,238 tests in one run and 432 of the remaining 3,010 in a second;
+the rest was not run. Failures: the boolector tests (not built), and
+`github_11421_fail`, `github_1172-3`, `github_1352-{,fail-,success-}32bit`,
+which fail the same way on master. Not done: Bitwuzla, SV-COMP, the other
+regression suites, a timing comparison over the corpus. Next run: WI-4, or the
+rest of the corpus under the new tactic.
 
 ### M9 (WI-6, second step) — 2026-12-16, what the weekly CI runs say about the equivalence check and the oracles
 
@@ -13761,6 +13817,32 @@ meaningful only with the pool's `.cpp` included, a loop bound of at least 2 for
 a one-character string, and the pool shrunk. No source changed. Not done:
 Bitwuzla, peak RSS, a smaller `MAX_CHUNKS`-sized `chunk_t` to cut the 29k
 assignments, a driver that avoids `delete_deep`, SV-COMP.
+
+### M9 (WI-4, peak memory) — 2026-12-19, the `irep_idt` driver dies in encoding, not in the solver
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, 15 GB,
+master `fcd76e0a4`. Driver of 2026-12-13 (`irep_idt a("x"), b("x");
+__ESBMC_assert(a == b, ...)` with `string_pool.cpp` included), shadow
+`string_pool.h` with `MAX_CHUNKS` = 16, `--std c++23 --z3 --no-unwinding-assertions`,
+`-I` paths of §13. Peak RSS is `ru_maxrss` of the child (there is no
+`/usr/bin/time` in the image).
+
+The 2026-12-13 entry said the solver phase was the wall and left peak RSS
+open. `--unwind 3`: symex completes with 53,658 VCCs, 272 remain after
+simplification and the slicer leaves 1,084 assignments. "Encoding to solver
+time" is 54.6 s, and the run is killed at 13.6 GB (the limit of this
+container) 40 s after "Solving with solver Z3", 95 s in all. `--unwind 2`:
+52,565 VCCs, 192 remaining, 760 assignments, encoding 55.0 s, killed at 13.6
+GB. With `--no-slice` (`--unwind 3`, 28,452 assignments) encoding takes 174.4 s
+and the run is killed again. So the wall is the size of the formula the
+encoder builds from fewer than 1,100 assignments, and it is the same at
+`--unwind` 2 and 3, so it does not come from the loop bound. Which assignment
+makes it is not known.
+
+Not done: a profile of the encoder on this driver (which type, array or
+`chunk_t` member, is encoded), peak RSS under a limit large enough to finish,
+Bitwuzla, SV-COMP. No source changed. Next run: WI-4's encoder profile, or WI-6's
+slicer half once #12512 is in.
 
 ### M9 (WI-5, eleventh step) — 2026-12-14, a dereference of an erased `std::multiset` reverse iterator was not checked
 
@@ -14036,6 +14118,89 @@ cost from the solver's, the later labels (`floats`, `floats-regression`),
 Bitwuzla, SV-COMP, the `slice` and `interval-guard` parity jobs. Next run: time
 one of the 14 (`gcse`) with the third step's per-`check()` timing, else WI-4.
 
+### M9 (WI-6, eighth step) — 2026-12-19, `floats` and `floats-regression` under the equivalence check: no violation
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only (no Bitwuzla, no Boolector), Ubuntu 24.04, LLVM 18, 4 cores, master
+`5e0c30363`. The fourth step left the two float labels undone. `ctest -j4 -L
+'^(floats|floats-regression)/$'` with `ESBMC_REGRESS_TIMEOUT_MAX=900`, cut at
+the 10-minute cap: 230 of 231 tests finished, 211 pass, 16 skip, 3 fail. **No
+test reports `simplifier changed the meaning of an expression`**, so no new
+unsound fold.
+
+- The 3 failures take 0.1 s each and name a solver this build lacks:
+  `floats/fp2bv_quiet_nan` (`--bitwuzla`) and
+  `floats-regression/nn-{logistic,tanh}_5_unsafe` (`--boolector`).
+- `floats-regression/nn-log_3_unsafe` was still running at the cap. Run alone
+  with the same binary and a 500 s limit it reached "Solving with solver Z3"
+  after 0.002 s of encoding and was killed in the solver, with no violation
+  printed. Its sibling `nn-log_0_safe` takes 117 s, the slowest test that
+  finished. So the slow part is the solve, as for `gcse` (fifth step), not the
+  check. No run without the check was made.
+- The next slowest finished tests are `trunc_nondet_2` 37 s, `Float4_1` 28 s and
+  `Float25` 24 s.
+
+Not done: `nn-log_3_unsafe` to a verdict, Bitwuzla, SV-COMP, the `slice` and
+`interval-guard` parity jobs. Next run: WI-4 or the parity jobs.
+
+### M9 (WI-6, ninth step) — 2026-12-19, the `slice` and `interval-guard` parity jobs: no divergence in the first 600 tests
+
+Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla), Ubuntu 24.04, LLVM 18, 4
+cores, master `5e0c30363`. The two weekly legs of `aux-symex-oracles.yml` that
+earlier steps left undone, run as the workflow runs them (`oracle_flag_parity.py
+--suite regression/esbmc --timeout 30 --jobs 4`, no baseline) but with `--limit
+600`, the first 600 of the 3,877 CORE tests: the full sweep reads about 100 tests
+per 80 s here and does not fit the 10-minute cap.
+
+| Leg | Flags | Agreed | Diverged | Skipped | Timed out on both |
+|---|---|---|---|---|---|
+| slice | `--b=--no-slice` | 575 | 0 | 120 | `builtin_overflow_generic` |
+| interval-guard | `--b=--no-interval-symex-guard` | 581 | 0 | 0 | `builtin_overflow_generic` |
+
+The slice leg skips 120 tests whose `test.desc` already names `--no-slice`. It
+reports 20 tests with no verdict on either leg (the CWE and option-error tests)
+and four `array_loop_summary_*_fail` tests that finish as FAILED by default and
+time out under `--no-slice`; the budget cuts the second run, so these are not
+divergences. `builtin_overflow_generic` times out on both legs of both sweeps
+because this tree has no #12502.
+
+Not done: tests 601 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: WI-4,
+or the same two legs over the next 600 tests (the script has no offset; add one
+first).
+
+### M9 (WI-6, tenth step) — 2026-12-19, the `qfbv` tactic over the rest of `esbmc/`: no new failure
+
+Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla, no Boolector), Ubuntu 24.04,
+LLVM 18, 4 cores, master `949e5008d`. The seventh step ran 1,660 of the 4,251
+`esbmc/` tests under the `qfbv` branch of `z3_convt`. `ctest -L 'esbmc/' -I
+1661,,1 -j4 --timeout 45`, cut at the 10-minute cap, ran 1,004 of the remaining
+2,591: 999 pass, 2 skip (`github_7891_mfp8{,_fail}`), 3 fail. The failures name
+a solver this build lacks: `github_536_boolector` (`--boolector`) and
+`github_8706{,_fail}` (`--bitwuzla`), each in 0.1 s. No test timed out. Not
+done: the last 1,587 tests of that range, a timing comparison against the old
+chain, Bitwuzla, SV-COMP, the other suites. Next run: WI-4 (open PR #12526) or
+the rest of this range from test 2665.
+
+### M9 (WI-6, eleventh step) — 2026-12-19, the `slice` and `interval-guard` parity jobs over tests 601 to 1,200: no divergence
+
+Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla), Ubuntu 24.04, LLVM 18, 4
+cores, master `8790a0daa`. The ninth step ran the first 600 tests and noted that
+`oracle_flag_parity.py` had no offset. This step adds `--offset N`, which drops
+N tests after the skip filters and before `--limit`, and runs `--offset 600
+--limit 600 --timeout 30 --jobs 2` on both legs at once (about 9 minutes each).
+
+| Leg | Flags | Agreed | Diverged | No verdict | Timed out | Skipped | Abstract |
+|---|---|---|---|---|---|---|---|
+| slice | `--b=--no-slice` | 588 | 0 | 12 | 0 | 122 | 110 |
+| interval-guard | `--b=--no-interval-symex-guard` | 591 | 0 | 9 | 0 | 0 | 112 |
+
+The no-verdict tests reach none on either leg (for example `github_10880`,
+`gcc_aligned_attr_padding`), so they are not divergences. Skipped and abstract
+counts are over the whole suite, as the script prints them.
+
+Not done: tests 1,201 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: the
+same legs with `--offset 1200`, or WI-4.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -14052,6 +14217,7 @@ not the point. What matters is the ratio when the size doubles: about 2 is
 linear, about 4 is quadratic. Assignment counts are deterministic and
 solver-independent; they are quoted wherever they settle the question. The
 probes and commands are in §16.6.
+
 
 ### 16.1 The claim, item by item
 

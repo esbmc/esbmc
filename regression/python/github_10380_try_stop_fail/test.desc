@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  FAILED       \[global.assertion.8\]             line 12  uncaught exception: StopIteration$

@@ -1134,6 +1134,7 @@ private:
     codet &target_block);
 
   std::optional<typet> call_dict_value_type(const nlohmann::json &call);
+  nlohmann::json called_def(const nlohmann::json &call) const;
   typet param_list_dict_value_type(const std::string &list);
 
   bool is_call_bound_dict(const nlohmann::json &name);
@@ -4042,6 +4043,13 @@ private:
   static std::string op_to_rdunder(const std::string &op);
   /// Rewrite @p cond into a call to its class's __bool__ when there is one.
   exprt apply_bool_dunder(exprt cond, const locationt &location);
+  /// An instance held by value whose class defines neither __bool__ nor
+  /// __len__, so it is always true.
+  bool is_always_true_instance(const exprt &value);
+  /// The truth of an Optional or of an always-true instance; any other value
+  /// comes back unchanged.
+  exprt
+  optional_or_instance_truth(const exprt &value, const locationt &location);
 
   /// `is` on a tagged value that folds to a constant; nil when it does not.
   exprt fold_tagged_identity(

@@ -275,6 +275,7 @@ const clang_c_adjust_irep2::arm clang_c_adjust_irep2::arms[] = {
   {ARM(adjust_expression_statement), is_code_expression2t},
   {ARM(adjust_comma_type), is_code_comma2t},
   {ARM(adjust_struct), is_constant_struct2t},
+  {ARM(adjust_union), is_constant_union2t},
   {ARM(adjust_array_subtype), is_constant_array2t},
   {ARM(adjust_decl_init), is_code_decl2t},
   {ARM(adjust_ptr_mem), is_ptr_mem2t},
@@ -533,7 +534,8 @@ bool clang_c_adjust_irep2::adjust_float_builtin(
     compare_unscore_builtin(name, "isfinite") ||
     compare_unscore_builtin(name, "finite"))
     expr = isfinite2tc(arg);
-  else if (compare_float_suffix(name, "sqrt"))
+  else if (
+    compare_float_suffix(name, "sqrt") && !config.ansi_c.use_fixed_for_float)
     // The legacy node carries no rounding_mode attribute, so migrate_expr
     // synthesises this symbol for it -- the same one adjust_complex_arith
     // names.
@@ -918,6 +920,28 @@ void clang_c_adjust_irep2::adjust_struct(expr2tc &expr)
   // it stands rather than build one the type cannot describe.
   if (ops.size() == st.members.size())
     expr = constant_struct2tc(padded, ops);
+}
+
+/// A union literal names the converter's inline type, recorded before
+/// add_padding gave the tag its `union_pad#` member. Retype it to the tag's
+/// layout so it is as wide as the variable it initialises.
+void clang_c_adjust_irep2::adjust_union(expr2tc &expr)
+{
+  const type2tc t = ns.follow(expr->type);
+  if (!is_union_type(t))
+    return;
+
+  const symbolt *s =
+    ns.lookup(irep_idt("tag-" + to_union_type(t).name.as_string()));
+  if (s == nullptr || !s->get_type().is_union())
+    return;
+
+  const type2tc padded = s->get_type2();
+  if (expr->type == padded)
+    return;
+
+  const constant_union2t &cu = to_constant_union2t(expr);
+  expr = constant_union2tc(padded, cu.init_field, cu.datatype_members);
 }
 
 /// adjust_struct retypes an element to its tag's padded layout, which leaves

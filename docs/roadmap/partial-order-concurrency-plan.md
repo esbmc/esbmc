@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-18):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-20):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -8,12 +8,21 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
+global pointers to a local of any function or thread, also stored
+through a pointer in a callee,
+global pointers and thread arguments that point to a `__thread` global,
+shared locals with pointer fields and glibc's union `pthread_cond_t`,
+heap objects with pointer fields,
 races on two parts of an array or struct read in one statement,
-locks that are fields of a global struct,
+locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
-locks on a mutex in a heap object,
+also a global pointer to a global mutex,
+locks on a mutex in a heap object, also at an offset that is not a constant,
+recursive and error-checking ones included,
+or a field of a struct a pointer points to,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 glibc's union `sem_t` and `pthread_barrier_t`, and global unions,
+races on union members, `_Atomic` ones included,
 races through pointers to global arrays and structs and on an element
 whose index is read through a pointer,
 `pthread_mutex_destroy` under `--lock-order-check`,
@@ -21,17 +30,23 @@ condition variable and rwlock attributes, `thrd_current`,
 assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
+user functions whose names start as a thread call's do,
 extern pointers with no definition, such as glibc's `stdin`,
 pointer fields of a global struct, arrays of pointers, the address of a
 function without a body,
-string literals in a global pointer or a pointer field,
+string literals in a global pointer or a pointer field, the address of a
+global pointer,
+pointer fields in a global union, as the kernel's `spinlock_t` holds,
+thread results that point to a global or a heap object,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
 merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
 The removal of #11284's encoding (part of the SV-COMP wrapper's PR) is in
-review. Phase 0 is done, with the measurements below (§4), and the
+review. Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
+verdict differs from the default's (§4, phase 4).
+Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
@@ -52,8 +67,9 @@ write, and accesses to an `_Atomic` object never race. A failed
 assumption, `abort()` included, stops only its own thread, also from inside
 a callee, and a join on a thread that ends returns. A thread's argument
 may be a value or a global's address, and a thread id may be stored in and
-read from a global, also by a thread spawned after its joiner. A join may read the value its thread ends with, if no
-thread ends with a pointer other than null.
+read from a global, also by a thread spawned after its joiner. A join may read the value its thread ends with, also a
+pointer to a global or a heap object.
+A global that no code changes after its initialiser is not an event.
 Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
@@ -69,7 +85,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-18.
+**Last updated:** 2026-12-20.
 
 ## 1. Goal
 
@@ -253,8 +269,30 @@ Of the 9 runs in sv-benchmarks `eb5dbd4` that stopped at such a mutex
 `unreach-call` and `twostage_3-race` `no-data-race` are now FALSE, as
 expected, in under 5 s and 18 s, and the default times out on both;
 `twostage_3` `no-data-race` times out in both modes. The 6
-`per-thread-array-join-counter*` runs still stop: their mutex array has a
+`per-thread-array-join-counter*` runs stopped: their mutex array has a
 size that is not a constant.
+
+A lock may also name a heap mutex at an offset that is not a constant, as
+`&ms[i]` with `ms = malloc(n * sizeof(pthread_mutex_t))`. The lock events of
+a heap object's mutexes share one name and carry the offset, and the memory
+model pairs two of them only when their offsets are equal
+(`partial_order_{,race_,deadlock_}heap_mutex_index*`). A recursive or
+error-checking mutex may lie at such an offset: a thread's depths on a heap
+object's mutexes are one array indexed by offset, so two index expressions
+that name one mutex share its depth
+(`partial_order_{recursive,errorcheck}_heap_mutex_index*`).
+
+A lock on a field of a heap struct a pointer points to, as `&s->mutex` with
+`s` from `container_of`, aborted symex, since the value set of `&s->mutex`
+is unknown; the lock now looks up `s` and adds the field's byte offset
+(`partial_order_{,race_}heap_mutex_member*`). The 2 runs that stopped there,
+`goblint-regression/06-symbeq_{14,15}` `no-data-race` (sv-benchmarks
+`eb5dbd4`, Z3 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`), are now
+SUCCESSFUL, as expected, in 1.4 and 0.8 s; the default at `--context-bound
+3` gives the same. On `partial_order_heap_mutex_member_fail` and
+`partial_order_heap_mutex_member_field_fail` the default reports no
+violation, also with `--no-por`, though it finds the lost update when the
+struct is a global; `--partial-order` finds it.
 
 ### Phase 2 — properties (3–4 weeks)
 
@@ -402,6 +440,15 @@ the `11_time_var_mutex` fix, and 4 false data races on an `atomic_uint`
 excludes. Fixed: the race check skips an object whose type is `_Atomic`
 (`partial_order_atomic_object_race*`).
 
+An access to a union member named the whole union, so two accesses to an
+`_Atomic` member raced, as on `pthread-atomic-qualifier/atomic-qual-union-member`
+(sv-benchmarks `eb5dbd4`), and so did a struct field next to a union field.
+Fixed: the member stays in the access, and two members of one union overlap
+(`partial_order_race_atomic_union_member*`, `partial_order_union_member_value*`).
+Of the 2021 `unreach-call` and `no-data-race` runs of `Concurrency.set`
+(Z3 4.13.3, `--unwind 3 --no-unwinding-assertions`), master decides 1100 in
+10 s; rerun at 20 s with the fix, that task's verdict is the only change.
+
 Clocks were 32-bit bitvectors. They now have the fewest bits that hold one
 value per event and a stop time above them all. With Z3 (one core,
 2026-11-27), the §2 counter with an atomic section takes 0.2, 0.2, 0.5 and
@@ -455,6 +502,16 @@ The 7 disagreements are the 6 semantic differences above and
 `11_bluetooth`. `--partial-order` times out on `03_wronglock_01`, which the
 default decides in 1.7 s, still runs out of memory on `03_microbenchmark`,
 and decides `02_phase_02` in 0.3 s, where the default times out.
+
+A global of number type that no code assigns after its initialiser, and
+whose address no code takes, is not an event: every thread reads its initial
+value, and symex propagates it as the default does. `03_wronglock_01`
+bounds its spawn and join loops by two such globals, so each read was a
+fresh value and symex unwound the loops without end
+(`partial_order_constant_global*`). On `esbmc-unix{,2}` (Z3 4.8.12, 8 s
+each, 2026-12-20), `03_wronglock_01` and `04_bzip2smp_01` are now FAILED,
+as expected, in 0.6 and 2.7 s, where they timed out; no other verdict
+changes, and the 482 tests decided before take 319 s against 332 s.
 
 `--partial-order` runs under `--incremental-bmc` and `--falsification`: each
 bound is one `--partial-order` run, and the forward condition proves the
@@ -548,7 +605,7 @@ times out on 28 and runs out of memory on `safe008_power.opt`; the default
 decides 45 (median 0.3 s). Both decide 26 and agree on all of them.
 Taking a global pointer's address in a global or static initialiser, which
 runs in `__ESBMC_main`, is rejected too; it had hidden a write through the
-address (#11234, `partial_order_reject_pointer_address_{init,static}`).
+address (#11234). Both are accepted now; see phase 5, item 4.
 
 `pthread_create` passes a thread argument other than NULL if it is a value,
 which the thread receives as it was at the spawn, or a global's address, which
@@ -572,9 +629,18 @@ matches against every thread (#11231, `partial_order_join_late_spawn*`).
 `pthread_join` may take a result pointer other than NULL. The value a thread
 returns or passes to `pthread_exit` is a write event on a hidden object of
 its own, and a join reads it after its JOIN event. Symex runs the joined
-thread after its joiner, so the value has no value set there: if a join
-reads a result, a thread may not end with a pointer other than null
-(`partial_order_join_result*`, `partial_order_reject_join_result_pointer`).
+thread after its joiner, so the value has no value set there. A thread's
+end value now records its targets, as a write to a global pointer does, and
+a join reads them; a target the join missed makes the pass stale, so symex
+runs again. A join into a global pointer adds them to its targets. A thread
+that ends with a pointer to a local is rejected
+(`partial_order_join_result_{pointer,pointer_stored,heap}*`,
+`partial_order_reject_join_result_local`). On `pthread-join-result`
+(sv-benchmarks `eb5dbd4`, Z3 4.8.12, `--32 --unwind 5
+--no-unwinding-assertions`), `lookup-wrong-key` is FAILED, as expected, in
+1.1 s, as the default at `--context-bound 3`, and `shared-buffer` under
+`--data-races-check-only` reports its expected race in both modes;
+`dangling-local` stops at the scope check.
 Of the 20 `esbmc-unix{,2}` tests that read a join result, 10 include
 `pthread.h`; 2 now pass the scope check, and both modes agree on them.
 `pthread-join-result/count-scale` enters scope and is FAILED, as expected;
@@ -791,6 +857,17 @@ sv-benchmarks `eb5dbd4` that lock through a pointer enters scope yet
 pointer assigned other than a global's address, the 6 `pthread-divine`
 barrier tasks at a thread argument, and one at a mutex kind.
 
+A global pointer may hold a global mutex's, spinlock's or rwlock's address,
+as `pthread_mutex_t *mp = &m1`: a lock through it names the mutex, so the
+mutex is a target like a global's address and records no event of its own
+(`partial_order_mutex_pointer_to_global*`,
+`partial_order_race_mutex_pointer_to_global*`). On
+`goblint-regression/28-race_reach_51-mutexptr_racefree` (sv-benchmarks
+`eb5dbd4`, Z3 4.13.3, `--unwind 3 --no-unwinding-assertions`), the one
+`unreach-call` task in the concurrency directories that stopped there,
+`--partial-order` proves `unreach-call` in 0.8 s and `no-data-race` in
+4.9 s; the default times out on both at 120 s.
+
 A mutex, spinlock or rwlock may be an element of a global array. Each
 element is a lock object of its own; a lock at a symbolic index is one
 event per element, under the condition that the index names it
@@ -957,6 +1034,15 @@ heap objects on each pass so the names match. A heap object a spawned
 thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
+A heap object may hold pointers, as a list node does: its pointer fields
+are tracked as a global struct's are, and a read before any write to one
+keeps its thread's own value set. A call's result stored in a shared
+pointer, as `q.tail = fifo_node_init(...)`, may leave another of its
+pointer fields unset (`partial_order_{,race_}heap_pointer_field*`,
+`partial_order_call_result_pointer_field*`). The two `pthread-divine`
+`divinefifo*` `no-data-race` runs (sv-benchmarks `eb5dbd4`, `--64 --unwind
+3 --no-unwinding-assertions`, Z3 4.8.12) enter scope; `--partial-order`
+runs out of memory on both, and `--context-bound 3` times out at 120 s.
 
 Done, item 4, fourth part: a thread argument may be a pointer. At the spawn,
 symex reads its value set: a heap object main allocates becomes an event
@@ -983,6 +1069,44 @@ and through parameters, and shares each local it reaches
 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`, the wrapper's options,
 60 s): every verdict is right, in 1.8 to 8.7 s, against 0.6 to 29 s for the
 default at `--context-bound 3`.
+
+A global pointer may hold a local's address too, as `my_dev = &data->dev`
+in `ldv-races/race-3_*-container_of-global`: the scope check follows it back
+in the same way, and the pointer's targets name the local's level-1
+instance. A function's end now ends its shared locals as well as its
+parameters, since one that ends in a return has no DEAD for them, and an
+access through a shared pointer claims the local live with the value the
+pointer is read at; both were missed before, also for thread arguments
+(`partial_order_{,race_}global_pointer_local*`,
+`partial_order_global_pointer_thread_local*`,
+`partial_order_thread_arg_callee_return_local*`). The 5 `unreach-call` and
+`no-data-race` runs of `race-3_*` enter scope (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, the wrapper's options): every verdict is right,
+in 2.1 to 13.8 s, against 1.0 to 70.7 s for the default at
+`--context-bound 3`.
+
+A global pointer or a thread argument may also hold a `__thread` global's
+address. Symex names each thread's instance by its level-1 name, as it names
+a local's, so the instance is shared as a local is; it lives as long as its
+thread, and no liveness is claimed on it, as the default claims none
+(`partial_order_{,race_}thread_local_address*`,
+`partial_order_thread_arg_thread_local*`). On
+`pthread-race-challenges/thread-local-value-race` (sv-benchmarks `eb5dbd4`,
+Z3 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`), the one
+`Concurrency.set` task that stopped there, `--partial-order` reports the
+expected race in 1.3 s; the default at `--context-bound 3` reports
+SUCCESSFUL in 37 s, as it does on `partial_order_race_thread_local_address_fail`.
+
+A shared local may hold pointers, as a thread's argument struct points to
+main's barrier in `pthread-divine` and `bounded_buffer`: a local whose
+pointer is stored in a shared local is shared too, and a struct may hold
+glibc's `pthread_cond_t`, a union (`partial_order_{,race_}thread_arg_local_pointer_field*`,
+`partial_order_local_glibc_cond*`). The 8 `unreach-call` and `no-data-race`
+runs of the 6 `pthread-divine` barrier tasks and `bounded_buffer` enter
+scope (Z3 4.13.3, `--32 --unwind 3 --no-unwinding-assertions`, 60 s); each
+gets the default's answer: 5 time out in both modes, and on the 3
+`*_3t` tasks both report SUCCESSFUL in 0.6 s against an expected race the
+bound does not reach.
 
 Done, item 4, fifth part: a heap object that threads share may be freed.
 Symex runs main, and so its free, before the threads, so the operational
@@ -1137,6 +1261,18 @@ is right, in 1.5, 1.5 and 21.7 s against 3.8, 3.2 and 2.5 s for the default;
 `read_nvram_write_nvram-race` under `--data-races-check-only` reports its
 expected race in 41 s, where the default times out.
 
+A global pointer's address may be taken, as `insert(p, &A)` adds to a list
+whose head is the global `A`, also in an initialiser. A write through it
+records the pointer's new targets, as a write to the pointer by name does
+(`partial_order_pointer_address*`, `partial_order_race_pointer_address*`).
+`goblint-regression/28-race_reach_94-alloc_region_racing`, the one
+`unreach-call` task of sv-benchmarks `eb5dbd4` in the concurrency
+directories that stopped there, enters scope (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, the wrapper's options): `unreach-call` is FAILED
+in 4.8 s, as the default gives in 0.8 s, and `no-data-race` is SUCCESSFUL
+in 52 s, where the default at `--context-bound 3` times out at 120 s. Both
+are the expected verdicts.
+
 A global array may hold pointers, as elements or in its structs' fields.
 All of an array's elements share one name and one value set, as they do in
 the value-set analysis: a read of any element may see every target any
@@ -1153,6 +1289,54 @@ expected FALSE, and both modes miss them: `lists_racing` spawns its threads
 after a 256-iteration loop, so no bound here reaches them, and
 `workstealqueue_mutex-1` times out in both modes at `--unwind 6` and 12
 (90 s). The other 6 stop at a struct that holds an array of mutexes.
+
+A global struct may hold an array of mutexes or condition variables, as it
+already could one of each: a lock names the element, also at a symbolic
+index, and the array is not data (`partial_order_struct_field_mutex_array*`,
+`partial_order_struct_field_cond_array*`,
+`partial_order_race_struct_field_mutex_array*`). The 6 tasks above that
+stopped at such a struct were not measured with this change.
+
+A global union may hold pointers, in its arms or their structs. Each
+pointer field is tracked by its path, as a struct's is; the value set
+already gives a pointer in one arm the targets written through an arm that
+overlaps it (`partial_order_{,race_}union_pointer*`). The 12
+`unreach-call` and `no-data-race` runs of the 6 `ldv-linux-3.14-races`
+tasks stopped at a `struct mutex`, whose `spinlock_t` is such a union. They
+now enter scope; neither mode reaches a verdict on any of them (Z3
+4.8.12, `--unwind 3 --no-unwinding-assertions`, 60 s, 5 GB): each times
+out or runs out of memory, as the default at `--context-bound 3` does.
+
+A user function whose name starts as a thread call's does, as
+`pthread-protocols/monitor-semaphore`'s `sem_wait_permit`, is an ordinary
+call; it was rejected as an unsupported `sem_` call. A user function named
+`pthread_*` stays rejected, since symex matches those names by prefix
+(`partial_order_{,race_}user_sync_prefix*`,
+`partial_order_reject_user_pthread_prefix`). The task enters scope and
+times out at 120 s in both modes (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, `--data-races-check-only`).
+
+The 362 `unreach-call` and `no-data-race` runs of the 194 `weaver` and
+`weaver-mutants` tasks, which the last `Concurrency.set` scan did not
+reach, all enter scope (sv-benchmarks `eb5dbd4`, Z3 4.13.3, `--32 --unwind
+3 --no-unwinding-assertions`, the wrapper's check flags, 8 s, 2026-12-19).
+On `unreach-call`, `--partial-order` decides 112 of 185 (median 1.1 s) and
+the default at `--context-bound 3` decides 45 (median 1.7 s), all 45 among
+the 112 and with the same verdicts. Its 9 wrong TRUEs are tasks whose
+violation the bound cuts off: the default gives the same answer on the 6
+`chl-*` ones it decides and, at 60 s, on 2 of the other 3. On `no-data-race`,
+with `--data-races-check-only --no-assertions`, it proves 62 of the 176
+race-free runs and times out on the rest, including the one racy run.
+A local whose address is stored through a pointer, as a callee's `*slot = p`
+or libvsync's `q->buf[i] = v` does, is shared too: the analysis that finds
+the locals a thread may reach now follows such a store, which may land in a
+shared global (`partial_order_{,race_}deref_pointer_store*`). This was the
+last scope rejection on a scan of `Concurrency.set` (sv-benchmarks `eb5dbd4`,
+Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`, 8 s; 303 `weaver` runs
+were not reached):
+`libvsync/bounded_mpmc_check_full` now enters scope, and neither mode decides
+it (ILP32, 5 GB, 60 s): `--partial-order` runs out of memory in the solver,
+and the default at `--context-bound 3` times out.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

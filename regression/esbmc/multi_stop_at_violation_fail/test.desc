@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --unlimited-k-steps --max-inductive-step 3 --multi-property --multi-stop-at-violation
+^VERIFICATION FAILED$
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+9\s+x stays below 3

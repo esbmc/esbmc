@@ -587,6 +587,20 @@ const struct group_opt_templ all_cmd_options[] = {
     {"multi-fail-fast",
      boost::program_options::value<int>()->value_name("n"),
      "Stop after first n VCC violations in multi-property mode"},
+    {"loop-write-check",
+     NULL,
+     "Check that a write through a pointer in a loop checked against its\n"
+     "invariant lands in storage the loop-head havoc covered (needs\n"
+     "--loop-invariant-check)"},
+    {"loop-declared-assigns",
+     NULL,
+     "Havoc only what a CBMC loop contract's assigns clause names (and the\n"
+     "loop's own variables), as CBMC does, and check the writes stay inside\n"
+     "(implies --loop-write-check; needs --loop-invariant-check)"},
+    {"multi-stop-at-violation",
+     NULL,
+     "End a k-step strategy at the first k with a violated property, after\n"
+     "reporting every property violated there (needs --multi-property)"},
     {"no-slice-name",
      boost::program_options::value<std::vector<std::string>>()->value_name(
        "name"),

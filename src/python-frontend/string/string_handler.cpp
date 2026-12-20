@@ -442,8 +442,10 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_literal(elem) || type.is_bool() || type.is_floatbv() ||
-         (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_none_literal(elem) || is_bool_type(probe) ||
+         is_floatbv_type(probe) ||
+         (is_bv_type(probe) && !type_utils::is_char_type(type));
 }
 
 bool is_nonempty_constants(const nlohmann::json &elements)
@@ -661,8 +663,9 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
+  const type2tc probe = python_expr::scalar_probe_type(type);
   if (
-    type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv() ||
+    is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
     type == type_handler_.get_list_type())
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
@@ -1030,7 +1033,9 @@ BigInt string_handler::get_string_size(const exprt &expr)
   if (!expr.type().is_array())
   {
     // For non-array types in f-strings, convert them first to get actual size
-    if (expr.is_constant() && type_utils::is_integer_type(expr.type()))
+    if (
+      expr.is_constant() &&
+      is_bv_type(python_expr::scalar_probe_type(expr.type())))
     {
       // Convert the actual integer to string to get real size
       BigInt value = constant_int_value(expr);
@@ -1739,7 +1744,8 @@ exprt string_handler::constant_to_string(const exprt &expr)
   if (t == none_type())
     return converter_.get_string_builder().build_string_literal("None");
 
-  if (type_utils::is_integer_type(t))
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
   {
     BigInt value = constant_int_value(expr);
     std::string str_value = integer2string(value);
@@ -1862,7 +1868,8 @@ exprt string_handler::convert_to_string(const exprt &expr)
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_bool_to_str", bool_type(), expr);
 
-  if (type_utils::is_integer_type(t))
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_int_to_str", long_long_int_type(), expr);
 
@@ -2162,7 +2169,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   if (lhs.type().is_array() && !rhs.type().is_array())
   {
     // LHS is array, RHS is single char - promote RHS to string array
-    if (type_utils::is_integer_type(rhs.type()))
+    const type2tc rhs_probe = python_expr::scalar_probe_type(rhs.type());
+    if (is_signedbv_type(rhs_probe) || is_unsignedbv_type(rhs_probe))
     {
       typet string_type = type_handler_.build_array(char_type(), 2);
       exprt str_array = gen_zero(string_type);
@@ -2174,7 +2182,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   else if (!lhs.type().is_array() && rhs.type().is_array())
   {
     // RHS is array, LHS is single char - promote LHS to string array
-    if (type_utils::is_integer_type(lhs.type()))
+    const type2tc lhs_probe = python_expr::scalar_probe_type(lhs.type());
+    if (is_signedbv_type(lhs_probe) || is_unsignedbv_type(lhs_probe))
     {
       // Extract index/dereference to avoid nested dereferences
       exprt lhs_value = lhs;
@@ -2842,7 +2851,8 @@ exprt string_handler::handle_int_conversion(
   // Handle int() with different argument types
 
   // If argument is already an integer type, return as is
-  if (type_utils::is_integer_type(arg.type()))
+  const type2tc arg_probe = python_expr::scalar_probe_type(arg.type());
+  if (is_signedbv_type(arg_probe) || is_unsignedbv_type(arg_probe))
   {
     return arg;
   }
@@ -2954,7 +2964,8 @@ exprt string_handler::handle_chr_conversion(
   exprt codepoint_expr = codepoint_arg;
 
   // If not already an integer, try to convert it
-  if (!type_utils::is_integer_type(codepoint_expr.type()))
+  const type2tc probe = python_expr::scalar_probe_type(codepoint_expr.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
   {
     // If it's a float, truncate to integer
     if (codepoint_expr.type().is_floatbv())

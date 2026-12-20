@@ -4,6 +4,7 @@
 // mirror the Rust to keep the two implementations easy to diff.
 
 #include <goto-programs/cbmc_adapter.h>
+#include <goto-programs/goto_convert_class.h>
 #include <util/config/config.h>
 #include <util/lang/c_types.h>
 #include <util/message/message.h>
@@ -2294,6 +2295,21 @@ bool uses_history_variable(const irept &i)
   return false;
 }
 
+// __CPROVER_object_upto(ptr, size): the storage from ptr up to size bytes, how
+// a Kani loop contract names a slice it may write.
+static bool is_object_upto(const irept &target)
+{
+  if (
+    target.id() != "side_effect" ||
+    target.find("statement").id() != "function_call" ||
+    target.get_sub().size() != 2)
+    return false;
+  const irept &function = target.get_sub()[0];
+  return function.id() == "symbol" &&
+         function.get("identifier") == "__CPROVER_object_upto" &&
+         target.get_sub()[1].get_sub().size() == 2;
+}
+
 // goto-cc and Kani keep a loop's invariant as a comment on its back edge's
 // guard, which fix_expression does not visit. Only the loop-invariant modes
 // read it, so leave it alone otherwise. Dropping an invariant is sound: the
@@ -2327,6 +2343,42 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
     return;
   }
   instruction.add("loop_invariant") = fixed;
+
+  // A loop's assigns clause drives the frame rule and, under
+  // --loop-declared-assigns, the havoc. A target ESBMC cannot express drops the
+  // whole clause; a __CPROVER_object_upto range is expressible only for the
+  // havoc.
+  const irept &assigns = guard.find("#spec_assigns");
+  const bool declared = config.options.get_bool_option("loop-declared-assigns");
+  if (
+    assigns.is_nil() ||
+    !(declared || config.options.get_bool_option("loop-frame-rule")))
+    return;
+
+  irept targets;
+  try
+  {
+    for (irept target : assigns.get_sub())
+    {
+      if (
+        !is_lvalue(static_cast<const exprt &>(target)) &&
+        !(declared && is_object_upto(target)))
+      {
+        log_warning(
+          "CBMC adapter: ignoring a loop assigns clause: a target is not an "
+          "lvalue");
+        return;
+      }
+      fix_expression(target);
+      targets.get_sub().push_back(target);
+    }
+  }
+  catch (const std::string &e)
+  {
+    log_warning("CBMC adapter: ignoring a loop assigns clause: {}", e);
+    return;
+  }
+  instruction.add("loop_assigns") = targets;
 }
 
 irept instruction_to_esbmc_irep(

@@ -2,6 +2,7 @@
 #include <unordered_set>
 #include <cassert>
 #include <functional>
+#include <optional>
 #include <goto-programs/goto_functions.h>
 #include <goto-symex/engine/goto_symex.h>
 #include <goto-symex/state/goto_symex_state.h>
@@ -841,10 +842,12 @@ struct runtime_encoded_equationt::solver_statet
 
 runtime_encoded_equationt::runtime_encoded_equationt(
   const namespacet &_ns,
-  smt_convt &_conv)
+  smt_convt &_conv,
+  scratch_solver_factoryt scratch)
   : symex_target_equationt(_ns),
     conv(_conv),
-    solver_state(std::make_unique<solver_statet>())
+    solver_state(std::make_unique<solver_statet>()),
+    scratch_solver(std::move(scratch))
 {
   solver_state->states.emplace_back();
   solver_state->states.back().assumpt_expr = gen_true_expr();
@@ -1003,12 +1006,142 @@ std::shared_ptr<symex_targett> runtime_encoded_equationt::clone() const
     "runtime_encoded_equationt shouldn't be "
     "cloned when it contains data");
   return std::shared_ptr<symex_targett>(
-    new runtime_encoded_equationt(ns, conv));
+    new runtime_encoded_equationt(ns, conv, scratch_solver));
+}
+
+namespace
+{
+/// What two solves of a question, with it and with its negation asserted,
+/// say about it; nullopt when both are unsatisfiable.
+std::optional<tvt> question_verdict(smt_resultt asserted, smt_resultt negated)
+{
+  if (
+    asserted == P_ERROR || asserted == P_SMTLIB || negated == P_ERROR ||
+    negated == P_SMTLIB)
+  {
+    log_error("Solver returned error while asking question");
+    abort();
+  }
+  if (asserted == P_SATISFIABLE && negated == P_SATISFIABLE)
+    return tvt(tvt::TV_UNKNOWN);
+  if (asserted == P_SATISFIABLE)
+    return tvt(tvt::TV_TRUE);
+  if (negated == P_SATISFIABLE)
+    return tvt(tvt::TV_FALSE);
+  return std::nullopt;
+}
+
+/// Whether @p e or its type needs the pointer, byte or union model, whose
+/// encoding depends on what else the solver has seen.
+bool needs_memory_model(
+  const expr2tc &e,
+  std::unordered_set<const expr2t *> &seen)
+{
+  if (!e || !seen.insert(e.get()).second)
+    return false;
+  if (
+    holds_pointer(e->type) || is_union_type(e->type) || is_address_of2t(e) ||
+    is_byte_extract2t(e) || is_byte_update2t(e) || is_dereference2t(e))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&](const expr2tc &op) { found = found || needs_memory_model(op, seen); });
+  return found;
+}
+
+void collect_symbols(
+  const expr2tc &e,
+  std::unordered_set<const expr2t *> &seen,
+  std::unordered_set<std::string> &names)
+{
+  if (!e || !seen.insert(e.get()).second)
+    return;
+  if (is_symbol2t(e))
+    names.insert(to_symbol2t(e).get_symbol_name());
+  e->foreach_operand(
+    [&](const expr2tc &op) { collect_symbols(op, seen, names); });
+}
+
+/// A cone past this many assignments costs more to encode again than the
+/// persistent solver costs to solve, which has them encoded already.
+constexpr size_t max_scratch_cone = 100;
+} // namespace
+
+bool runtime_encoded_equationt::ask_scratch_solver(
+  const expr2tc &question,
+  tvt &verdict)
+{
+  if (!scratch_solver)
+    return false;
+
+  const expr2tc &path = solver_state->states.back().assumpt_expr;
+  std::unordered_set<const expr2t *> seen;
+  if (needs_memory_model(question, seen) || needs_memory_model(path, seen))
+    return false;
+
+  // Every assignment the question or the path assumptions depend on, found by
+  // walking the SSA steps back from them. Leaving a constraint out only lets
+  // the solver choose more, so a verdict from the cone also holds for the
+  // whole path.
+  std::unordered_set<std::string> needed;
+  std::unordered_set<const expr2t *> collected;
+  collect_symbols(question, collected, needed);
+  collect_symbols(path, collected, needed);
+  std::vector<SSA_stept *> cone;
+  for (auto it = SSA_steps.rbegin(); it != SSA_steps.rend(); ++it)
+  {
+    if (!it->is_assignment() || it->ignore)
+      continue;
+    if (!needed.count(to_symbol2t(it->lhs).get_symbol_name()))
+      continue;
+    if (needs_memory_model(it->cond, seen))
+      return false;
+    collect_symbols(it->cond, collected, needed);
+    cone.push_back(&*it);
+    if (cone.size() > max_scratch_cone)
+      return false;
+  }
+
+  const std::unique_ptr<smt_convt> scratch = scratch_solver();
+  smt_convt &solver = *scratch;
+  equation_conversion_statet state;
+  state.assumpt_expr = gen_true_expr();
+  unsigned output_count = 0;
+  for (auto it = cone.rbegin(); it != cone.rend(); ++it)
+    ::convert_internal_step(
+      ns,
+      false,
+      false,
+      output_count,
+      solver,
+      state,
+      **it,
+      assertion_modet::Violated);
+
+  solver.convert_ast(question);
+  solver.assert_expr(path);
+  solver.push_ctx();
+  solver.assert_expr(question);
+  const smt_resultt asserted = solver.dec_solve();
+  solver.pop_ctx();
+  solver.push_ctx();
+  solver.assert_expr(not2tc(question));
+  const smt_resultt negated = solver.dec_solve();
+  solver.pop_ctx();
+
+  const std::optional<tvt> result = question_verdict(asserted, negated);
+  if (!result)
+    throw dual_unsat_exception();
+  verdict = *result;
+  return true;
 }
 
 tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
 {
-  tvt final_res;
+  flush_latest_instructions();
+  tvt scratch_verdict;
+  if (ask_scratch_solver(question, scratch_verdict))
+    return scratch_verdict;
 
   // So - we have a formula, we want to work out whether it's true, false, or
   // unknown. Before doing anything, first push a context, as we'll need to
@@ -1019,7 +1152,9 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // AST is cached above the two probe scopes below; otherwise each probe's
   // pop_ctx would drop the cache entry and force a re-conversion.
   assert(is_bool_type(question));
+  conv.begin_step(gen_true_expr(), question);
   conv.convert_ast(question);
+  conv.end_step();
 
   // The proposition also needs to be guarded with the in-program assumptions,
   // which are not necessarily going to be part of the state guard.
@@ -1031,43 +1166,16 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // results are true, false, both.
   push_ctx();
   conv.assert_expr(question);
-  smt_resultt res1 = conv.dec_solve();
+  const smt_resultt asserted = conv.dec_solve();
   pop_ctx();
   push_ctx();
   conv.assert_expr(not2tc(question));
-  smt_resultt res2 = conv.dec_solve();
+  const smt_resultt negated = conv.dec_solve();
   pop_ctx();
 
-  // So; which result?
-  if (
-    res1 == P_ERROR || res1 == P_SMTLIB || res2 == P_ERROR || res2 == P_SMTLIB)
-  {
-    log_error("Solver returned error while asking question");
-    abort();
-  }
-  else if (res1 == P_SATISFIABLE && res2 == P_SATISFIABLE)
-  {
-    // Both ways are satisfiable; result is unknown.
-    final_res = tvt(tvt::TV_UNKNOWN);
-  }
-  else if (res1 == P_SATISFIABLE && res2 == P_UNSATISFIABLE)
-  {
-    // Truth of question is satisfiable; other not; so we're true.
-    final_res = tvt(tvt::TV_TRUE);
-  }
-  else if (res1 == P_UNSATISFIABLE && res2 == P_SATISFIABLE)
-  {
-    // Truth is unsat, false is sat, proposition is false
-    final_res = tvt(tvt::TV_FALSE);
-  }
-  else
-  {
-    pop_ctx();
+  const std::optional<tvt> verdict = question_verdict(asserted, negated);
+  pop_ctx();
+  if (!verdict)
     throw dual_unsat_exception();
-  }
-
-  // We have our result; pop off the questions / formula we've asked.
-  pop_ctx();
-
-  return final_res;
+  return *verdict;
 }

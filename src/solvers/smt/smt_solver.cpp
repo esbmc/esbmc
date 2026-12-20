@@ -4030,6 +4030,8 @@ expr2tc smt_solver_baset::get_by_ast_uncached(const type2tc &type, smt_astt a)
   case type2t::unsignedbv_id:
   case type2t::signedbv_id:
   case type2t::fixedbv_id:
+    if (!has_bv_value(a))
+      return expr2tc();
     return get_by_value(type, get_bv(a, is_signedbv_type(type)));
 
   case type2t::floatbv_id:
@@ -4334,12 +4336,33 @@ expr2tc smt_solver_baset::value_of(const expr2tc &expr)
   if (has_term(expr))
     return is_index2t(expr) ? get(expr) : get_by_type(expr);
 
+  auto operand_values = [this](expr2tc res) {
+    res->Foreach_operand([this](expr2tc &e) {
+      if (is_nil_expr(e))
+        return;
+      expr2tc v = value_of(e);
+      if (!is_nil_expr(v))
+        e = v;
+    });
+    return res;
+  };
+
   switch (expr->expr_id)
   {
   case expr2t::index_id:
     if (has_term(to_index2t(expr).source_value))
       return get(expr);
     break;
+
+  case expr2t::overflow_id:
+  {
+    // The flag reads its operand's arithmetic, which the operand's own value
+    // folds away and migrate_expr_back cannot print; read the arithmetic's
+    // sides instead, which overflow2t::do_simplify folds.
+    expr2tc res = overflow2tc(operand_values(to_overflow2t(expr).operand));
+    simplify(res);
+    return res;
+  }
 
   case expr2t::member_id:
   {
@@ -4408,14 +4431,7 @@ expr2tc smt_solver_baset::value_of(const expr2tc &expr)
   default:;
   }
 
-  expr2tc res = expr;
-  res->Foreach_operand([this](expr2tc &e) {
-    if (is_nil_expr(e))
-      return;
-    expr2tc v = value_of(e);
-    if (!is_nil_expr(v))
-      e = v;
-  });
+  expr2tc res = operand_values(expr);
   simplify(res);
   return res;
 }

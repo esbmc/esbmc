@@ -719,4 +719,7 @@ protected:
   void get_alloc_size(typet &alloc_type, exprt &alloc_size);
 };
 
+/// True for a symbol, a dereference, or an index or member chain over one.
+bool is_lvalue(const exprt &expr);
+
 #endif

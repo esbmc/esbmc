@@ -226,6 +226,12 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="skip this many tests (after the skip filters) before --limit",
+    )
+    parser.add_argument(
         "--baseline",
         help="file of test names already triaged as diverging (one per line, "
         "'#' comments allowed). New divergences fail; a baselined test that "
@@ -246,6 +252,7 @@ def main():
         if t not in skipped and APPROXIMATE_ENCODINGS & set(t.test_args.split())
     ]
     tests = [t for t in tests if t not in skipped and t not in abstract]
+    tests = tests[args.offset :]
     if args.limit:
         tests = tests[: args.limit]
 

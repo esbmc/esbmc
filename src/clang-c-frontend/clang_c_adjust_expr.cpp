@@ -1981,8 +1981,11 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
     }
     else if (compare_float_suffix(identifier, "sqrt"))
     {
-      // Skip Python user-defined functions
-      if (!has_prefix(id2string(to_symbol_expr(f_op).identifier()), "py:"))
+      // Skip Python user-defined functions. Under --fixedbv the call keeps
+      // the Babylonian body in libm/sqrt.c: ieee_sqrt needs a floatbv operand.
+      if (
+        !config.ansi_c.use_fixed_for_float &&
+        !has_prefix(id2string(to_symbol_expr(f_op).identifier()), "py:"))
       {
         exprt new_expr("ieee_sqrt", expr.type());
         new_expr.operands() = expr.arguments();
