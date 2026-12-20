@@ -164,9 +164,17 @@ protected:
   // Insert HAVOC and ASSUME at \p loop_head, which must be the loop head's own
   // instruction, so that everything the guard evaluates runs after the havoc
   // (inserts side_effects between the HAVOC block and the ASSUME).
-  /// Havoc the objects the loop writes through a pointer.
+  /// Havoc the objects the loop writes through a pointer, or, when \p declared
+  /// is set, what the loop contract's assigns clause names.
   void havoc_pointees(
     const loopst &loop,
+    const locationt &loc,
+    goto_programt &dest,
+    const std::vector<expr2tc> *declared) const;
+
+  /// Havoc what a loop contract's assigns clause names.
+  void havoc_declared(
+    const std::vector<expr2tc> &targets,
     const locationt &loc,
     goto_programt &dest) const;
 
@@ -175,7 +183,8 @@ protected:
     const loopst &loop,
     const std::vector<expr2tc> &invariants,
     const std::vector<expr2tc> &loop_assigns,
-    const goto_programt &side_effects);
+    const goto_programt &side_effects,
+    const std::vector<expr2tc> *declared);
 
   // Insert inductive step verification and loop termination
   // (prepends side_effects before the ASSERT)
