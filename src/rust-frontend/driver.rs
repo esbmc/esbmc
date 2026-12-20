@@ -174,6 +174,7 @@ enum Op {
     Zero = 98,
     DistinctIndices = 99,
     MaybeUninitArray = 100,
+    NulTerminated = 101,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -4247,6 +4248,7 @@ fn lower<'tcx>(
                             | "from_ptr"
                             | "from_u32_unchecked"
                             | "from_size_align_unchecked"
+                            | "from_bytes_with_nul_unchecked"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                     && !(tcx.item_name(id).as_str() == "drop_in_place"
                         && tcx.crate_name(id.krate).as_str() == "core"
@@ -4370,6 +4372,34 @@ fn lower<'tcx>(
                                 ..Default::default()
                             });
                         }
+                    }
+                }
+                // `CStr::from_bytes_with_nul_unchecked` in the crate's `unsafe`
+                // code: the safety contract is a single trailing nul and no
+                // other, which core compiles out of the runtime body.
+                if let [bytes] = &args[..] {
+                    if ctx.user_unsafe
+                        && !term
+                            .source_info
+                            .span
+                            .in_external_macro(tcx.sess.source_map())
+                        && krate == "core"
+                        && name
+                            .as_str()
+                            .ends_with("CStr::from_bytes_with_nul_unchecked")
+                    {
+                        let bytes = ctx.operand(&bytes.node)?;
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::NulTerminated,
+                            line,
+                            lhs: bytes,
+                            rhs: ctx.slot(index, vec![]),
+                            ..Default::default()
+                        });
                     }
                 }
                 // `as_ref` and `as_mut` of a raw slice pointer: the reference

@@ -207,7 +207,10 @@ enum class rust_opt : uint32_t
   distinct_indices = 99,
   // lhs, an array of T (variant 0) or of MaybeUninit<T> (1), as the array of
   // the other: each element is wrapped in, or read out of, its `value`.
-  maybe_uninit_array = 100
+  maybe_uninit_array = 100,
+  // lhs, a `&[u8]`; rhs, a usize scratch local. Asserted: the slice is
+  // nonempty, its last byte is nul and no other byte is.
+  nul_terminated = 101
 };
 
 template <typename T>
