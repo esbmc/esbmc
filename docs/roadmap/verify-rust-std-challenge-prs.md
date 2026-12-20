@@ -2092,7 +2092,60 @@ the Ch17 table, then another challenge by shape.
 
 ### Challenge 8 (SmallSort): `sort13_optimal`, `small_sort_general_with_scratch`, `small_sort_network`
 
-Status: in progress (this PR). Chosen by the ranking in "Challenge 8
-(SmallSort): harnesses measured" (next increment): these three functions are
-the ones of `smallsort.rs` not yet measured natively. Results will be bounded
-(small arrays, `u8`/`u32`) and monomorphic; none solves the challenge.
+Measured 2026-12-20 on ESBMC master `2aa499d40` (Linux x86_64, LLVM 18), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Bitwuzla 0.9.0 (built here
+from a git clone of CaDiCaL 2.1.2 in place of the refused `github.com` archive)
+and Z3 4.8.12, `esbmc main.rs` and `esbmc --z3 main.rs`, 6 GB address-space cap,
+280 s per crate (one to three at a time; the out-of-memory rows were run with
+three at a time). Chosen as the "next increment" of the Challenge 8 table above.
+`scripts/vrs/ch8_harnesses.py` now also cuts `sort13_optimal`,
+`small_sort_general_with_scratch` and `small_sort_network` verbatim from
+`smallsort.rs` (edits as before, plus the two scratch-length constants and
+`MaybeUninit` in the `use` line) and writes 28 more crates. CBMC and Kani were
+not run: "expected" is the challenge text's verdict. **Every result is bounded
+(13 to 20 elements, `u8`/`u32`, slice length 0..=N) and monomorphic; none
+solves the challenge.**
+
+| Group (crates) | Expected | Bitwuzla | Z3 |
+|---|---|---|---|
+| `sort13_optimal` `u8` (1): sorted, permutation of 13 tags | SUCCESSFUL | SUCCESSFUL, 3.4 s | no verdict at 280 s |
+| `sort13_optimal` `u32` (1) | SUCCESSFUL | no verdict at 280 s | not run |
+| `sort13_optimal_short_fail` (12-element slice, `abort`), `_wrong_order_fail` (4) | FAILED | 4 FAILED, 0.1 to 3.7 s | `short_fail` 2 FAILED, 0.1 s; `wrong_order_fail_u32` no verdict at 280 s |
+| `small_sort_network` (5: N = 8, 13, 20, symbolic length) and `_wrong_order_fail` (5) | SUCCESSFUL / FAILED | 10 out of memory at 6 GB (also with `--incremental-bmc`, except `wrong_order_fail_u8_8`: FAILED, 17 s) | `u8_8` pass and fail: out of memory |
+| `small_sort_general_with_scratch` (12: N = 8, 16; pass, `_short_scratch_fail`, `_wrong_order_fail`) | SUCCESSFUL / FAILED | 12 rejected | 12 rejected |
+
+Bitwuzla: 7 of 28 crates (25%) have the expected verdict (6 FAILED, 1
+SUCCESSFUL), none the opposite one, 12 are rejected by the frontend, 9 hit a
+resource limit. The rejection is one construct for all 12: core's
+`array::IntoIter::new` (reached by `for offset in [0, len_div_2]` in
+`small_sort_general_with_scratch`) transmutes `[T; N]` to `[MaybeUninit<T>; N]`,
+`unsupported Rust expression at core/src/array/iter.rs:68:50` (esbmc#12589,
+reproducer inline in the issue). `small_sort_network` is solver cost: the loop
+over the symbolic length with `insertion_sort_shift_left`, `sort9_optimal`,
+`sort13_optimal` and `bidirectional_merge` in one formula; as for Ch8
+`insertion_sort_shift_left` N = 8, plain BMC and `--incremental-bmc` do not
+finish within 6 GB.
+
+Mutant (Bitwuzla): removing both `swap_if_less(v_base, 5, 6, ...)` calls from
+the `sort13_optimal` copy makes the `u8` crate FAILED (0.6 s). Native `rustc`
+against `oracle/esbmc.rlib`: all 28 crates compile; the 13 pass crates run 200
+seeded inputs each without a panic; every `_fail` crate panics for some seeded
+inputs (`sort13_optimal_short_fail`: all 200). Kani not run.
+
+**What this PR changes in the frontend.** Nothing: no fixture, no C++. It adds
+the generator extension and this measurement.
+
+**Not covered.** `small_sort_general_with_scratch` and `small_sort_general` (a
+`MaybeUninit` scratch, blocked by esbmc#12589), proofs for `sort13_optimal` on
+`u32` and for any length of `small_sort_network` (Z3 or Bitwuzla), the
+`small_sort` trait impls, non-`Copy` elements, Kani's contracts as such.
+
+**What a submission would need.** As for the earlier Challenge 8 rows: the
+challenge is open and asks for unbounded proofs for arbitrary `T`; contracts
+would live in `core::slice::sort` and run through the ESBMC workflow on
+goto-binaries, so these are evidence on copies, not a submission.
+
+**Next increment by the ranking.** esbmc#12589 (by-value array iteration: the
+`[T; N]` to `[MaybeUninit<T>; N]` transmute, then `assume_init_read` and the
+iterator's `Drop`), which blocks 12 of the 28 crates; then a strategy for the
+symbolic-length insertion loop that is not plain BMC.
