@@ -564,7 +564,7 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
     invariants,
     loop_assigns,
     side_effects,
-    declared);
+    declared ? &loop_assigns : nullptr);
 
   // 3. Insert inductive step verification and loop termination
   for (const goto_programt::targett back_edge : back_edges)
@@ -1000,8 +1000,11 @@ bool goto_loop_invariantt::pointees_havocable(const loopst &loop) const
 void goto_loop_invariantt::havoc_pointees(
   const loopst &loop,
   const locationt &loc,
-  goto_programt &dest) const
+  goto_programt &dest,
+  const std::vector<expr2tc> *declared) const
 {
+  if (declared)
+    return havoc_declared(*declared, loc, dest);
   const expr2tc havoc_object = havoc_object_function();
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
   for (const expr2tc &ptr : loop.get_pointer_array_write_ptrs())
@@ -1062,7 +1065,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   const std::vector<expr2tc> &invariants,
   const std::vector<expr2tc> &loop_assigns,
   const goto_programt &side_effects,
-  bool declared)
+  const std::vector<expr2tc> *declared)
 {
   // The havoc models an arbitrary iteration, so it belongs at the loop head,
   // where the base case and the inductive step already anchor the invariant --
@@ -1101,10 +1104,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // Before Step 2: a pointer the loop reassigns is havoc'd there, and writing
   // through it afterwards would reach an arbitrary object rather than the
   // storage this loop writes.
-  if (declared)
-    havoc_declared(loop_assigns, loop_head->location, dest);
-  else
-    havoc_pointees(loop, loop_head->location, dest);
+  havoc_pointees(loop, loop_head->location, dest, declared);
 
   // =========================================================
   // Step 2: Standard Havoc — assign nondet to all modified variables
