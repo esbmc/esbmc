@@ -3717,25 +3717,24 @@ void code_contractst::emit_ptr_deref_assertions(
   }
 }
 
-std::vector<code_contractst::global_ptr_snapshot_t>
-code_contractst::materialize_global_ptr_snapshots(
-  const std::vector<expr2tc> &assigns_targets,
-  goto_programt &wrapper,
-  const locationt &location,
-  const std::string &func_name)
+namespace
 {
-  std::function<bool(const expr2tc &, const irep_idt &)> mentions =
-    [&](const expr2tc &e, const irep_idt &id) -> bool {
-    if (!e)
-      return false;
-    if (is_symbol2t(e) && to_symbol2t(e).thename == id)
-      return true;
-    for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
-      if (mentions(*e->get_sub_expr(i), id))
-        return true;
+/// True if \p e contains a symbol named \p id.
+bool expr_mentions_symbol(const expr2tc &e, const irep_idt &id)
+{
+  if (!e)
     return false;
-  };
+  if (is_symbol2t(e) && to_symbol2t(e).thename == id)
+    return true;
+  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+    if (expr_mentions_symbol(*e->get_sub_expr(i), id))
+      return true;
+  return false;
+}
 
+/// User-visible global variables of pointer type.
+std::vector<symbolt> collect_global_pointer_symbols(const contextt &context)
+{
   std::vector<symbolt> globals;
   context.foreach_operand([&](const symbolt &s) {
     if (!s.lvalue || s.is_type || !s.static_lifetime || s.is_extern)
@@ -3745,24 +3744,44 @@ code_contractst::materialize_global_ptr_snapshots(
     if (is_pointer_type(migrate_symbol_type(s)))
       globals.push_back(s);
   });
+  return globals;
+}
 
+/// The pointee of \p gtype whose value can be snapshotted, or an empty
+/// type when there is none (void, code, nil or array pointees).
+type2tc snapshot_pointee(const type2tc &gtype, const namespacet &ns)
+{
+  type2tc pointee = to_pointer_type(gtype).subtype;
+  if (is_symbol_type(pointee))
+    pointee = ns.follow(pointee);
+  if (
+    is_empty_type(pointee) || is_code_type(pointee) || is_nil_type(pointee) ||
+    is_array_type(pointee))
+    return type2tc();
+  return pointee;
+}
+} // namespace
+
+std::vector<code_contractst::global_ptr_snapshot_t>
+code_contractst::materialize_global_ptr_snapshots(
+  const std::vector<expr2tc> &assigns_targets,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name)
+{
   std::vector<global_ptr_snapshot_t> result;
-  for (const symbolt &g : globals)
+  for (const symbolt &g : collect_global_pointer_symbols(context))
   {
     const type2tc gtype = migrate_symbol_type(g);
-    type2tc pointee = to_pointer_type(gtype).subtype;
-    if (is_symbol_type(pointee))
-      pointee = ns.follow(pointee);
-    if (
-      is_empty_type(pointee) || is_code_type(pointee) || is_nil_type(pointee) ||
-      is_array_type(pointee))
+    const type2tc pointee = snapshot_pointee(gtype, ns);
+    if (!pointee)
       continue;
 
     const expr2tc sym = symbol2tc(gtype, g.id);
     if (
       std::any_of(
         assigns_targets.begin(), assigns_targets.end(), [&](const expr2tc &t) {
-          return mentions(t, g.id);
+          return expr_mentions_symbol(t, g.id);
         }))
       continue;
 
