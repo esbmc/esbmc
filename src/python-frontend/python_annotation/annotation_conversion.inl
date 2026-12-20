@@ -1019,7 +1019,7 @@ std::string python_annotation<Json>::get_call_type(const Json &arg)
     if (!copied.empty())
       return copied;
 
-    if (builtin_functions().count(func_name))
+    if (builtin_functions().count(func_name) && reaches_builtin(func_name))
       return get_builtin_call_type(arg);
 
     const std::string per_call = specialised_call_type(func_name, arg);
@@ -2651,7 +2651,7 @@ std::optional<std::string>
 python_annotation<Json>::named_call_type(const Json &call, const Json &body)
 {
   const std::string &func_name = call["func"]["id"];
-  if (type_utils::is_builtin_type(func_name))
+  if (type_utils::is_builtin_type(func_name) && reaches_builtin(func_name))
     return get_builtin_call_type(call);
   try
   {
@@ -3587,7 +3587,8 @@ std::string python_annotation<Json>::get_type_from_call(const Json &element)
       return copied;
 
     if (
-      is_user_class || type_utils::is_builtin_type(func_id) ||
+      is_user_class ||
+      (type_utils::is_builtin_type(func_id) && reaches_builtin(func_id)) ||
       type_utils::is_consensus_type(func_id) ||
       type_utils::is_python_exceptions(func_id))
       return func_id;
