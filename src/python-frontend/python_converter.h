@@ -2243,6 +2243,11 @@ private:
   get_module_member(const std::string &var_name, const nlohmann::json &element);
   void reject_method_value(const std::string &class_name, const std::string &m)
     const;
+  bool bound_to_exception_of_one_string(const nlohmann::json &node) const;
+  exprt read_undefined_attribute(
+    const nlohmann::json &element,
+    const std::string &class_name,
+    const std::string &attr_name);
   /// Per module, what each attribute holds; nullopt when the module reaches
   /// attributes by a hook such as setattr.
   std::map<

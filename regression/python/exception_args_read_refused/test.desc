@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: Reading an exception's args is supported only on a name bound once to a builtin exception built from one string$
