@@ -182,6 +182,28 @@ public:
                              ///< an assigns target reached by another name
   };
 
+  /// \brief Snapshot of the object a static-lifetime pointer points at, for
+  /// globals the assigns clause does not mention (#11938).
+  struct global_ptr_snapshot_t
+  {
+    expr2tc ptr_snap;   ///< The pointer's pre-call value
+    expr2tc valid_snap; ///< Whether it pointed at a live object pre-call
+    expr2tc val_snap;   ///< The pointee's pre-call value
+    type2tc pointee;
+    std::string label;
+  };
+
+  std::vector<global_ptr_snapshot_t> materialize_global_ptr_snapshots(
+    const std::vector<expr2tc> &assigns_targets,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name);
+
+  void emit_global_ptr_assertions(
+    const std::vector<global_ptr_snapshot_t> &snapshots,
+    goto_programt &wrapper,
+    const locationt &location);
+
   /// \brief Snapshot for array element assigns compliance (Phase 2B).
   /// For __ESBMC_assigns(arr[i], arr[k]), use one nondet witness index j to
   /// check that no element arr[j] outside the declared indices was modified.
