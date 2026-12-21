@@ -1510,7 +1510,8 @@ exprt dynamic_type_handler::build_addsub_literal(
   const exprt &literal,
   bool tagged_is_left)
 {
-  const bool float_literal = literal.type().is_floatbv();
+  const bool float_literal =
+    is_floatbv_type(python_expr::scalar_probe_type(literal.type()));
   if (!float_literal && !is_int_or_bool_type(literal.type()))
     throw std::runtime_error(
       "operator '" + op +

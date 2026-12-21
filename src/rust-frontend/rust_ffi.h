@@ -225,7 +225,10 @@ enum class rust_opt : uint32_t
   // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
   // index.
   count_chars = 104,
-  rc_raw = 105
+  rc_raw = 105,
+  // lhs, a pointer: asserted to point to the start of a heap object of
+  // `overflow` bytes (`Box::from_raw`).
+  box_raw = 106
 };
 
 template <typename T>
