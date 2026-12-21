@@ -2292,8 +2292,9 @@ std::optional<exprt> python_converter::try_dispatch_bool_mask_variable_index(
   }
   if (mask_type.is_array())
   {
-    if (is_bool_type(
-          python_expr::scalar_probe_type(ns.follow(mask_type.subtype()))))
+    if (
+      is_bool_type(
+        python_expr::scalar_probe_type(ns.follow(mask_type.subtype()))))
     {
       exprt mask_array = array;
       if (array_type.is_pointer())
