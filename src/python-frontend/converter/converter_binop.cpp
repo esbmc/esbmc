@@ -1545,36 +1545,26 @@ bool python_converter::is_list_value(const typet &type) const
          (type.is_pointer() && type.subtype() == list_type);
 }
 
-/// len(value) != 0, or false when the list is None (a null pointer). The size
-/// query stays inside the expression, so a `while` test runs it each time.
+/// bool(value), false when the list is None (a null pointer). The query stays
+/// inside the expression, so a `while` test runs it each time.
 exprt python_converter::list_truthiness(
   const exprt &value,
   const locationt &location)
 {
-  const symbolt *size_func =
-    symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-  if (!size_func)
+  const symbolt *truthy_func =
+    symbol_table_.find_symbol("c:@F@__ESBMC_list_truthy");
+  if (!truthy_func)
     throw std::runtime_error(
-      "__ESBMC_list_size not found for list truthiness check");
+      "__ESBMC_list_truthy not found for list truthiness check");
 
   expr2tc list2;
   migrate_expr(value, list2);
   if (!is_pointer_type(list2->type))
     list2 = address_of2tc(list2->type, list2);
-  exprt cond = migrate_expr_back(notequal2tc(
-    side_effect_function_call2tc(
-      migrate_type(size_type()), symbol_expr2tc(*size_func), {list2}),
-    gen_zero(migrate_type(size_type()))));
+  exprt cond = migrate_expr_back(side_effect_function_call2tc(
+    get_bool_type(), symbol_expr2tc(*truthy_func), {list2}));
   cond.location() = location;
-  cond.op0().location() = location; // re-attach the size call location
-  // A value with side effects is not read again.
-  if (!value.type().is_pointer() || has_side_effect(value))
-    return cond;
-  const exprt not_none =
-    migrate_expr_back(notequal2tc(list2, gen_zero(list2->type)));
-  exprt guarded = and_exprt(not_none, cond);
-  guarded.location() = location;
-  return guarded;
+  return cond;
 }
 
 exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
