@@ -1317,7 +1317,7 @@ exprt dynamic_type_handler::build_literal_compare_call(
       "comparing a dynamically-typed variable against this literal type is "
       "not yet supported");
 
-  const bool float_literal = literal.type().is_floatbv();
+  const bool float_literal = is_floatbv_type(scalar_probe_type(literal.type()));
   exprt lit_value = build_typecast(
     literal,
     float_literal ? double_type()
@@ -1504,6 +1504,41 @@ exprt dynamic_type_handler::build_sub_literal(
      float_type_id()});
 }
 
+exprt dynamic_type_handler::build_addsub_literal(
+  const std::string &op,
+  const exprt &tagged,
+  const exprt &literal,
+  bool tagged_is_left)
+{
+  const bool float_literal = literal.type().is_floatbv();
+  if (!float_literal && !is_int_or_bool_type(literal.type()))
+    throw std::runtime_error(
+      "operator '" + op +
+      "' between a dynamically-typed variable and this literal type is not "
+      "yet supported");
+
+  const symbolt *func = converter_.symbol_table().find_symbol(
+    "c:@F@__python_scalar_addsub_num_obj");
+  assert(func && "__python_scalar_addsub_num_obj not found in symbol table");
+
+  const typet long_long = signedbv_typet(config.ansi_c.long_long_int_width);
+  return build_call_expr(
+    *func,
+    type_handler_.get_tagged_object_type(),
+    {build_address_of(tagged),
+     is_number_arg(tagged),
+     float_literal ? from_integer(BigInt(0), long_long)
+                   : build_typecast(literal, long_long),
+     float_literal
+       ? build_typecast(literal, double_type())
+       : build_typecast(from_integer(BigInt(0), long_long), double_type()),
+     from_integer(BigInt(float_literal ? 1 : 0), int_type()),
+     from_integer(BigInt(tagged_is_left ? 1 : 0), int_type()),
+     from_integer(BigInt(op == "Sub" ? 1 : 0), int_type()),
+     type_handler_.tagged_scalar_type_id(long_long_int_type()),
+     float_type_id()});
+}
+
 /// The scalar.c function and result type of `/`, `//` (#10555), `*` or `%`
 /// on numbers, with @p suffix ("" for a literal operand, "_dyn" for two tags).
 static std::pair<std::string, typet>
@@ -1624,6 +1659,16 @@ exprt dynamic_type_handler::build_div_literal(
      float_type_id()});
 }
 
+bool dynamic_type_handler::yields_tagged_number(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs) const
+{
+  return (op == "Add" || op == "Sub") &&
+         !type_handler_.is_string_type(lhs.type()) &&
+         !type_handler_.is_string_type(rhs.type());
+}
+
 exprt dynamic_type_handler::handle_arithmetic(
   const std::string &op,
   const exprt &lhs,
@@ -1632,8 +1677,10 @@ exprt dynamic_type_handler::handle_arithmetic(
 {
   const bool lhs_tagged = type_handler_.is_tagged_scalar_type(lhs.type());
   const bool rhs_tagged = type_handler_.is_tagged_scalar_type(rhs.type());
-  // `/` always gives a float, so its helpers read a float payload.
-  if (op != "Div")
+  // `/` always gives a float, so its helpers read a float payload. `+` and `-`
+  // give a tagged number whenever a float is possible (#10459).
+  const bool tagged_number_result = yields_tagged_number(op, lhs, rhs);
+  if (op != "Div" && !tagged_number_result)
     refuse_float_tag_operation(lhs, rhs, location);
   claim_numeric_operands(op, lhs, rhs, location);
 
@@ -1644,9 +1691,14 @@ exprt dynamic_type_handler::handle_arithmetic(
     if (op == "Add")
       return build_add_tagged(lhs, rhs);
     if (op == "Sub")
-      return build_sub_tagged(lhs, rhs);
+      return tagged_number_result ? build_sub_obj_tagged(lhs, rhs)
+                                  : build_sub_tagged(lhs, rhs);
     return build_div_tagged(op, lhs, rhs, location);
   }
+
+  if (tagged_number_result)
+    return lhs_tagged ? build_addsub_literal(op, lhs, rhs, true)
+                      : build_addsub_literal(op, rhs, lhs, false);
 
   if (op == "Add")
     return lhs_tagged ? build_add_literal(lhs, rhs, /*tagged_is_left=*/true)
@@ -1712,6 +1764,25 @@ exprt dynamic_type_handler::build_sub_tagged(const exprt &lhs, const exprt &rhs)
      is_number_arg(lhs),
      build_address_of(rhs),
      is_number_arg(rhs),
+     float_type_id()});
+}
+
+exprt dynamic_type_handler::build_sub_obj_tagged(
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const symbolt *sub_func =
+    converter_.symbol_table().find_symbol("c:@F@__python_scalar_sub_obj_dyn");
+  assert(sub_func && "__python_scalar_sub_obj_dyn not found in symbol table");
+
+  return build_call_expr(
+    *sub_func,
+    type_handler_.get_tagged_object_type(),
+    {build_address_of(lhs),
+     is_number_arg(lhs),
+     build_address_of(rhs),
+     is_number_arg(rhs),
+     type_handler_.tagged_scalar_type_id(long_long_int_type()),
      float_type_id()});
 }
 
@@ -2072,7 +2143,7 @@ exprt dynamic_type_handler::build_numeric_conversion(
   const typet &result_type,
   const locationt &location)
 {
-  const bool to_float = result_type.is_floatbv();
+  const bool to_float = is_floatbv_type(scalar_probe_type(result_type));
   const typet int_t = signedbv_typet(config.ansi_c.long_long_int_width);
 
   // Built as a statement expression, so the operand, the ValueError and the
@@ -2206,8 +2277,8 @@ void dynamic_type_handler::refuse_float_tag_operation(
   const bool rhs_tagged = type_handler_.is_tagged_scalar_type(rhs.type());
   if (
     !converter_.can_emit_runtime_guard() ||
-    (!lhs_tagged && lhs.type().is_floatbv()) ||
-    (!rhs_tagged && rhs.type().is_floatbv()))
+    (!lhs_tagged && is_floatbv_type(scalar_probe_type(lhs.type()))) ||
+    (!rhs_tagged && is_floatbv_type(scalar_probe_type(rhs.type()))))
     throw std::runtime_error(
       "arithmetic or comparison on a dynamically-typed variable that may "
       "hold a float is not yet supported");

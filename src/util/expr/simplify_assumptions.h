@@ -35,6 +35,19 @@ public:
       (*current_canonical)(e);
   }
 
+  /// The live conditions, and \p cond besides.
+  explicit simplify_assumptions(const expr2tc &cond)
+    : previous(current),
+      previous_canonical(current_canonical),
+      extended([cond, outer = current](const visitort &visit) {
+        visit(cond);
+        if (outer)
+          (*outer)(visit);
+      })
+  {
+    current = &extended;
+  }
+
   simplify_assumptions(const simplify_assumptions &) = delete;
   simplify_assumptions &operator=(const simplify_assumptions &) = delete;
 
@@ -50,4 +63,5 @@ private:
   static thread_local const canonicalt *current_canonical;
   const sourcet *previous;
   const canonicalt *previous_canonical;
+  sourcet extended;
 };
