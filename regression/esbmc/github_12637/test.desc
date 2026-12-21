@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property
+^VERIFICATION SUCCESSFUL$
+^\*\* 0 of [0-9]+ properties failed, [0-9]+ passed\r?$
+\A(?![\s\S]*UNKNOWN)[\s\S]*\Z

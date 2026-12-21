@@ -83,18 +83,17 @@ void property_verdict_tablet::record(
   it->second.loc.condition = condition;
 }
 
-void property_verdict_tablet::promote_unchecked_to_passed()
+void property_verdict_tablet::promote_unchecked_to_passed(bool whole_run)
 {
   if (incomplete)
     return;
 
   std::lock_guard lock(mutex);
-  for (const std::string &property : recorded_this_round)
-  {
-    property_resultt &result = results.at(property);
-    if (result.verdict == property_verdictt::NotChecked)
+  for (auto &[property, result] : results)
+    if (
+      result.verdict == property_verdictt::NotChecked &&
+      (whole_run || recorded_this_round.count(property)))
       result.verdict = property_verdictt::Passed;
-  }
 }
 
 void property_verdict_tablet::begin_round()
