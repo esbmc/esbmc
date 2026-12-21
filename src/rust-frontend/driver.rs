@@ -1072,14 +1072,16 @@ fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 )
             }))
 }
-// An item of std's `Mutex`: the lock, its poison flag and the futex word, or a
+// An item of std's `Mutex` or `RwLock`: the lock, its poison flag and the futex word, or a
 // method of a trait impl for `Mutex` or `MutexGuard`.
 fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let in_mutex = |def: DefId| {
         let path = tcx.def_path_str(def);
         path.starts_with("std::sync::poison::")
             || path.starts_with("std::sys::sync::mutex::")
+            || path.starts_with("std::sys::sync::rwlock::")
             || path.starts_with("std::sync::Mutex")
+            || path.starts_with("std::sync::RwLock")
     };
     in_mutex(def)
         || tcx.impl_of_assoc(def).is_some_and(|i| {
@@ -2417,6 +2419,25 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         ]);
         Ok(statements)
     }
+    // The function being lowered was reached from std's futex `RwLock`, whose
+    // weak compare-exchanges sit in retry loops: a spurious failure only adds
+    // a retry, so it is not modelled (it would make the loops unbounded).
+    fn in_rwlock(&self) -> bool {
+        let ids = self.ids.borrow();
+        let mut index = self.index;
+        loop {
+            let (instance, parent, _) = ids[index];
+            let path = self.tcx.def_path_str(instance.def_id());
+            if path.starts_with("std::sys::sync::rwlock::") || path.starts_with("std::sync::RwLock")
+            {
+                return true;
+            }
+            if parent == index {
+                return false;
+            }
+            index = parent;
+        }
+    }
     // An atomic intrinsic on `*args[0]` of type `T`: it reads the old value
     // into the destination, then stores the new one. Threads are rejected,
     // so every ordering acts as sequentially consistent.
@@ -2526,7 +2547,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             "atomic_cxchg" | "atomic_cxchgweak" => {
                 let (old, ok) = (field(0), field(1));
                 let mut statements = vec![assign(Op::Use, old, target, unit)];
-                if name == "atomic_cxchg" {
+                if name == "atomic_cxchg" || self.in_rwlock() {
                     statements.push(assign(Op::Eq, ok, old, value(0)?));
                 } else {
                     let (equal, spurious) =
@@ -5422,6 +5443,25 @@ fn lower<'tcx>(
                     // `unlock` wakes a waiter only when the state is CONTENDED, which
                     // only `lock_contended` sets.
                     ("std", "std::sys::sync::mutex::futex::Mutex::wake", [_], Some(target)) => {
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // Without contention, `read` and `write` reach their slow path
+                    // only on a lock the thread holds itself, and then they never
+                    // return.
+                    (
+                        "std",
+                        "std::sys::sync::rwlock::futex::RwLock::read_contended"
+                        | "std::sys::sync::rwlock::futex::RwLock::write_contended",
+                        [_],
+                        _,
+                    ) => {
+                        t.op = Op::Panic;
+                        message = "deadlock: RwLock locked by the current thread".into();
+                    }
+                    // Reached only with a waiting bit set, which only the slow paths
+                    // above set.
+                    ("std", "std::sys::sync::rwlock::futex::RwLock::wake_writer_or_readers", [_, _], Some(target)) => {
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
