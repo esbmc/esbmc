@@ -1108,8 +1108,9 @@ void python_converter::convert_lambda_call(
   {
     call.arguments().push_back(call_as_value(get_expr(arg)));
     const typet &type = call.arguments().back().type();
+    const type2tc probe = python_expr::scalar_probe_type(type);
     types.push_back(
-      type.is_signedbv() || type.is_floatbv() || type.is_bool()
+      is_signedbv_type(probe) || is_floatbv_type(probe) || is_bool_type(probe)
         ? std::optional<typet>(type)
         : std::nullopt);
   }
@@ -1827,12 +1828,39 @@ void python_converter::coerce_struct_argument(
   }
 }
 
+// Which key of a dict holds which class is recorded only where the dict is
+// stored, so a def given one that holds instances of two classes would read
+// each value as one class.
+void python_converter::refuse_mixed_instance_dict_argument(
+  const nlohmann::json &call)
+{
+  const auto check = [&](const nlohmann::json &arg) {
+    if (
+      json_utils::is_name(arg) &&
+      dict_handler_
+          ->stored_instance_classes(
+            resolve_name_symbol_id(arg["id"].get<std::string>()), "")
+          .size() > 1 &&
+      !called_def(call).empty())
+      dict_handler_->refuse(
+        "Unsupported: a dict that holds instances of more than one class "
+        "passed to a function",
+        get_location_from_decl(arg));
+  };
+  for (const nlohmann::json &arg : call["args"])
+    check(arg);
+  for (const nlohmann::json &kw :
+       call.value("keywords", nlohmann::json::array()))
+    check(kw["value"]);
+}
+
 exprt python_converter::get_function_call(const nlohmann::json &element)
 {
   if (!element.contains("func") || element["_type"] != "Call")
     throw std::runtime_error("Invalid function call");
 
   track_numpy_view_call_escape(element);
+  refuse_mixed_instance_dict_argument(element);
 
   // A callable instance: `c(args)` where c is an object whose class defines
   // __call__. Calling the instance directly treats it as a function and aborts
@@ -2539,7 +2567,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       to_code_function_call(to_code(call_expr));
     const typet &return_type = code_call.type();
 
-    if (return_type.is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(return_type)))
     {
       side_effect_expr_function_callt side_effect_call;
       side_effect_call.function() = code_call.function();

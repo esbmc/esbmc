@@ -1369,6 +1369,7 @@ private:
     bool &contains_non_boolean);
 
   exprt get_value_expr(const nlohmann::json &node);
+  exprt constructed_boolop_operand(const nlohmann::json &operand);
   exprt get_boolop_operand(
     const nlohmann::json &operand,
     std::vector<code_blockt> &effects);
@@ -3045,6 +3046,9 @@ private:
   void get_unfolded_function_definition(const nlohmann::json &function_node);
   /// Records the storage of every view passed to a call that is not folded.
   void track_numpy_view_call_escape(const nlohmann::json &call);
+  /// Refuses a call of a def that passes a dict holding instances of more
+  /// than one class.
+  void refuse_mixed_instance_dict_argument(const nlohmann::json &call);
   void reject_escaped_numpy_view_read(const nlohmann::json &node) const;
   void reject_escaped_numpy_view_write(const nlohmann::json &target) const;
   /// Rejects value reads and writes of storage that escaped to an unknown
@@ -4642,6 +4646,8 @@ private:
   unsigned conditional_expr_depth_ = 0;
   // Converting an and/or operand into the block of effects it owns.
   bool in_operand_effects_block_ = false;
+  // The block an and/or is converted in, outside every operand's block.
+  code_blockt *boolop_statement_block_ = nullptr;
   /// Detach for a constant-shape view: copies what it sees into a dense
   /// snapshot and repoints it there. Returns the snapshot's id.
   std::vector<exprt> read_strided_view_elements(

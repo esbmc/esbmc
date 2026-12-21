@@ -7218,3 +7218,21 @@ fails 18 of the first 123 of the 187 `regression/numpy/*(dtype|uint|int8|int16|f
 pass with none failing (the run was stopped there to stay inside the time cap). Not run: Bitwuzla (not built here), the rest of the numpy
 label, the python label, SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows unrelated lines; the changed lines
 follow the surrounding style).
+
+## 230. The lambda argument, bool-call and dunder scalar tests read the IREP2 type (2026-12-21)
+
+Five more sites tested the legacy type: the argument types a lambda is specialised on (`signedbv`, `floatbv`, `bool`) in
+`converter_funcall.cpp`, the bool test on a call's return type in the same file, the nondet type chosen after an unsupported
+mixed-class arithmetic in `dunder_nondet_for_mixed` (`converter_dunder.cpp`), `dunder_result_truth`'s bool test, and the 64-bit
+signed test in `converter_funcdef.cpp`. Each now probes with `scalar_probe_type` and tests the IREP2 kind, as entries 193 to 229
+do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. Widths are still
+read from the legacy type. The unsupported-construct refusal is unchanged.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 346 `regression/python` directories whose `main.py` contains `lambda`,
+`__len__`, `__bool__`, `__eq__` or `__add__` is identical to the unchanged binary's, apart from timings, `__file__`, `unpack`,
+`compvar` and temporary paths. Making the five tests never match changes the GOTO of 25 of them and fails six
+(`github_5444_dictcomp_lambda_fail`, `github_5444_dictcomp_scope`, `github_8474_lambda{,_fail}`, `github_9126_lambda{,_fail}`), all
+through the lambda argument test; the bool-call, dunder and funcdef tests are pinned by the GOTO diff only. Unit tests 1071/1071;
+`check_python_tests.sh` passes; 345 of those 346 tests passed and none failed (the run was stopped at the 10-minute cap with one unfinished).
+Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines
+follow the surrounding style).
