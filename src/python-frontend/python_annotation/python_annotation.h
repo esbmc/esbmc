@@ -507,6 +507,8 @@ private:
   bool is_missing_method_call(const Json &value);
   bool stores_call_on_unannotated_param(const Json &element);
   std::string returned_optional_scalar(const Json &function, const Json &body);
+  bool returns_name_stored_none(const Json &function, const Json &body);
+  bool may_return_none(const Json &function);
   void collect_name_stores(
     const std::string &name,
     const Json &body,
