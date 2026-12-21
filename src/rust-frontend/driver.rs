@@ -1169,7 +1169,8 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         })
 }
 // An associated item of alloc's `BinaryHeap`, its `PeekMut` guard or its
-// `Hole` (the sift functions and the iterators over the heap).
+// `Hole` (the sift functions and the iterators over the heap), or of its
+// `VecDeque` and that type's iterators.
 fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
         .is_some_and(|i| {
@@ -1181,7 +1182,7 @@ fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 && tcx.def_path(adt.did()).data.iter().any(|d| {
                     d.data
                         .get_opt_name()
-                        .is_some_and(|n| n.as_str() == "binary_heap")
+                        .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
                 })
         })
 }
@@ -1436,9 +1437,9 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
-// A copy in a `core` body between raw pointers to integers is one `memcpy` or
-// `memmove`, so it is modelled without a loop. alloc's growth of a `Vec`
-// copies a symbolic size from another alignment and stays unmodelled.
+// A copy in a `core` or `VecDeque` body between raw pointers to integers is one
+// `memcpy` or `memmove`, so it is modelled without a loop. alloc's growth of a
+// `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_integer_copy<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -1446,7 +1447,18 @@ fn core_integer_copy<'tcx>(
     dst: &Ty<'tcx>,
 ) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
-    tcx.crate_name(body.source.def_id().krate).as_str() == "core" && integer(src) && integer(dst)
+    let owner = body.source.def_id();
+    let in_vec_deque = || {
+        tcx.def_path(owner).data.iter().any(|d| {
+            d.data
+                .get_opt_name()
+                .is_some_and(|n| n.as_str() == "vec_deque")
+        })
+    };
+    let krate = tcx.crate_name(owner.krate);
+    (krate.as_str() == "core" || krate.as_str() == "alloc" && in_vec_deque())
+        && integer(src)
+        && integer(dst)
 }
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
