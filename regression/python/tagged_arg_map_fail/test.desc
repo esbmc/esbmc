@@ -1,4 +1,5 @@
-KNOWNBUG
+CORE
 main.py
 
 ^VERIFICATION FAILED$
+^  assertion return_value\$___python_scalar_eq_str\$[0-9]+ == 1$
