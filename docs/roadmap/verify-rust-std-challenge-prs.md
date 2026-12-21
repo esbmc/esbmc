@@ -2938,6 +2938,82 @@ native-frontend harnesses on the real library, evidence and not a submission.
 Next by the ranking: `Box::default` and `clone` (6), the `Box<MaybeUninit<T>>`
 `write`/`new_uninit` forms (6), `Box<str>` and `Box<[T]>` constructors (10).
 
+### Challenge 25 (`VecDeque`): harnesses measured (PR vrs/vecdeque-methods)
+
+Measured 2026-12-21 on ESBMC master `77c0f879f` plus this PR (version 8.9.0,
+Linux x86_64, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3,
+verify-rust-std `670550ea1d32` for the challenge text only: the harnesses run
+alloc's MIR from the pinned toolchain, nothing is copied), `esbmc main.rs` and
+`esbmc --z3 main.rs`, 120 s per crate, 3 jobs. Challenge 25 is open (tracking
+issue #286). Chosen by evidence: `VecDeque` is already lowered from alloc's MIR
+and the challenge's second table is public methods, so a probe shows which
+constructs stand in the way. `scripts/vrs/ch25_harnesses.py` writes 70 crates
+(35 per queue layout: built with `push_back`, and with `push_front` so the ring
+wraps) over a `VecDeque<u8>` of 3 nondeterministic elements: `get`, `get_mut`,
+`swap`, `truncate`, `make_contiguous`, `as_slices`, `as_mut_slices`,
+`rotate_left`, `rotate_right`, `insert`, `remove`, `split_off`, `append`,
+`retain_mut`, `resize_with`, `reserve`, `reserve_exact`, `try_reserve`,
+`shrink_to`, `drain`, `range`, `iter`, `pop_*` and growth from capacity 1; each
+has a pass crate and, for most, a `_fail` crate (wrong value, or a violated
+precondition such as an index past the end). The challenge's unsafe helpers
+(`push_unchecked`, `buffer_read`, `buffer_write`, `copy`, `wrap_copy`,
+`copy_slice`, `write_iter`, `handle_capacity_increase`, ...) are private; they
+run when these methods call them, with their `assert_unsafe_precondition!` and
+the frontend's pointer checks, but they are not harnessed separately. These are
+not Kani's `proof_for_contract` harnesses and carry no contracts; CBMC was not
+run, so "expected" is the documented behaviour. **Bounded evidence:** the
+challenge requires unbounded verification for a generic `T`; every crate has 3
+elements of `u8`, so no result solves the challenge.
+
+| Result (70 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 64 (91.4%) | 70 (100%) | 70 (100%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend | 2 (`drain`, `drain_pf`) | 0 | 0 |
+| no verdict in 120 s | 4 (`retain_mut` family) | 0 (with `--incremental-bmc`) | 0 (with `--incremental-bmc`) |
+
+On master 64 of 70 read as expected, 2 are rejected and 4 do not finish. Times: 0.2 to 0.8 s per crate for the 66 plain
+crates under both solvers. The four `retain_mut` crates do not terminate under
+plain BMC: the first loop of `retain_mut` leaves `cur` symbolic, so the second
+loop's bound is unknown to symex and it unwinds without limit (the `Vec` of a
+nondet length limitation in COVERAGE.md). With `--incremental-bmc --max-k-step
+10` they finish through the forward condition at k = 4: 1.1 to 3.2 s
+(Bitwuzla) and 1.9 to 13.5 s (Z3); the forward condition means all paths were
+unwound, so the result holds for these 3 elements.
+
+**Stopping construct.** `VecDeque::drain`'s drop calls
+`join_head_and_tail_wrapping`, a function nested in the body of `DropGuard::drop`
+(`drain.rs:189`). The allow-list admitted the methods of `VecDeque` and
+`BinaryHeap` by their impl's type, so a free `fn` item inside such a method was
+rejected (`unsupported Rust call ... in alloc code`). It is now admitted when
+its path is inside those modules and its parent is a function.
+
+Native check: all 70 crates compile with the pinned rustc against
+`oracle/esbmc.rs`; each pass crate ran 8 to 20 seeded inputs without a panic and
+each `_fail` crate panics on its seeds (`retain_mut_fail`: 18 of 20, the rest
+draw only elements above 100). The four new fixtures agree with the oracle (14096 runs
+each for the pass fixtures) and with Kani 0.68.0 (4 of 4 agree, `oracle/run_oracle.py --kani`).
+
+Re-run after merging master (`343337630`): 70 of 70 crates again as expected
+under Bitwuzla (at most 3.2 s) and Z3 (at most 16.8 s; the `retain_mut` family
+with the flags above); 1067 of 1069 fixtures pass under each solver with
+`--modes CORE` (4 jobs, 120 s), the other two being the `THOROUGH`
+`binary_heap_concrete_{pass,fail}`, which give the expected verdict under both
+solvers when run on their own. With master's `driver.rs` the four new fixtures
+fail (rejected).
+
+**Not covered.** `VecDeque` of a type with drop glue or of a generic `T`, more
+than 3 elements, `extend`, `iter_mut`, `range_mut`, `try_reserve_exact`,
+`rotate_*_inner`, `from_contiguous_raw_parts_in` (private), `abort_shrink`
+(private), Kani's contracts as such.
+
+**What a submission would need.** As for Challenge 30: contracts on the
+functions in `alloc::collections::vec_deque` passing the ESBMC `--binary`
+workflow, unbounded and generic in `T`. These crates are native-frontend
+harnesses on the real library; evidence, not a submission.
+
+Next by the ranking: `Vec` (Ch23, Ch24) and `RawVec` (Ch19), unmeasured natively; `String` (Ch10) with the frontend's `Vec`/`String` support.
+
 ### Challenge 29 (`Box`): `default`, `clone` and `Box::write` (PR vrs/box-uninit-default-clone)
 
 Measured 2026-12-21 on ESBMC master `a18345653` plus this PR (version 8.9.0,
