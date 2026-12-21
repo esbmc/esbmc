@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: operator .Add. between a dynamically-typed variable and this literal type is not yet supported$

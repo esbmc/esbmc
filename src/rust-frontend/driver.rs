@@ -180,6 +180,7 @@ enum Op {
     Memrchr = 103,
     CountChars = 104,
     RcRaw = 105,
+    BoxRaw = 106,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -845,6 +846,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || vec_method(tcx, def)
                         || binary_heap_item(tcx, def)
                         || rc_item(tcx, def)
+                        || box_raw_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -927,6 +929,62 @@ fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRe
                 | "std::rc::Rc::<T>::decrement_strong_count"
                 | "std::rc::Weak::<T>::from_raw"
         )
+        && fn_args
+            .type_at(0)
+            .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+}
+// `Box::into_raw`, `Box::from_raw` and the methods that use them or
+// `into_raw_with_allocator`, of a box with the global allocator: alloc's own
+// bodies run.
+fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::boxed::Box::<T>::into_raw"
+                | "std::boxed::Box::<T>::from_raw"
+                | "std::boxed::Box::<T, A>::from_raw_in"
+                | "std::boxed::Box::<T, A>::into_raw_with_allocator"
+                | "std::boxed::Box::<T, A>::leak"
+                | "std::boxed::Box::<T, A>::into_pin"
+                | "std::boxed::Box::<T>::pin"
+        )
+        || box_deref_method(tcx, def)
+        || pin_box_from(tcx, def)
+}
+// `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
+fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.item_name(def).as_str() == "from"
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            matches!(
+                tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                ty::Adt(pin, args) if tcx.is_lang_item(pin.did(), LangItem::Pin)
+                    && matches!(args.type_at(0).kind(), ty::Adt(b, _) if b.is_box())
+            )
+        })
+}
+// `Deref::deref` and `DerefMut::deref_mut` of a box, which `Pin<Box<T>>`
+// calls: `&**self`.
+fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            matches!(
+                tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                ty::Adt(adt, _) if adt.is_box()
+            )
+        })
+        && tcx
+            .trait_item_of(def)
+            .and_then(|m| tcx.trait_of_assoc(m))
+            .is_some_and(|t| {
+                tcx.is_lang_item(t, LangItem::Deref) || tcx.is_lang_item(t, LangItem::DerefMut)
+            })
+}
+// `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
+// that the pointer is the start of a heap object of `T`'s size.
+fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.def_path_str(def) == "std::boxed::Box::<T>::from_raw"
         && fn_args
             .type_at(0)
             .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
@@ -1111,7 +1169,8 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         })
 }
 // An associated item of alloc's `BinaryHeap`, its `PeekMut` guard or its
-// `Hole` (the sift functions and the iterators over the heap).
+// `Hole` (the sift functions and the iterators over the heap), or of its
+// `VecDeque` and that type's iterators.
 fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
         .is_some_and(|i| {
@@ -1123,7 +1182,7 @@ fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 && tcx.def_path(adt.did()).data.iter().any(|d| {
                     d.data
                         .get_opt_name()
-                        .is_some_and(|n| n.as_str() == "binary_heap")
+                        .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
                 })
         })
 }
@@ -1378,9 +1437,9 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
-// A copy in a `core` body between raw pointers to integers is one `memcpy` or
-// `memmove`, so it is modelled without a loop. alloc's growth of a `Vec`
-// copies a symbolic size from another alignment and stays unmodelled.
+// A copy in a `core` or `VecDeque` body between raw pointers to integers is one
+// `memcpy` or `memmove`, so it is modelled without a loop. alloc's growth of a
+// `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_integer_copy<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -1388,7 +1447,18 @@ fn core_integer_copy<'tcx>(
     dst: &Ty<'tcx>,
 ) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
-    tcx.crate_name(body.source.def_id().krate).as_str() == "core" && integer(src) && integer(dst)
+    let owner = body.source.def_id();
+    let in_vec_deque = || {
+        tcx.def_path(owner).data.iter().any(|d| {
+            d.data
+                .get_opt_name()
+                .is_some_and(|n| n.as_str() == "vec_deque")
+        })
+    };
+    let krate = tcx.crate_name(owner.krate);
+    (krate.as_str() == "core" || krate.as_str() == "alloc" && in_vec_deque())
+        && integer(src)
+        && integer(dst)
 }
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
@@ -2793,6 +2863,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                     != Some(false)
                 && *to.kind() != ty::Char
+                && !(thin_pointer(self.tcx, *to)
+                    && wrapped(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, false)
+                        .is_some())
                 && !(*to == self.tcx.types.usize
                     && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
                 && o.ty(&self.body.local_decls, self.tcx) != *to)
@@ -4450,6 +4523,7 @@ fn lower<'tcx>(
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
+                    && !box_from_raw(tcx, id, fn_args)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
@@ -4667,6 +4741,28 @@ fn lower<'tcx>(
                             variant: offset as usize,
                             ..Default::default()
                         });
+                    }
+                }
+                // `Box::from_raw` takes the pointer `into_raw` returned: the
+                // start of a heap object of `T`'s size.
+                if let [pointer, ..] = &args[..] {
+                    if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
+                        let env = ty::TypingEnv::fully_monomorphized();
+                        let layout = tcx
+                            .layout_of(env.as_query_input(fn_args.type_at(0)))
+                            .map_err(|_| ())
+                            .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
+                        if layout.size.bytes() != 0 {
+                            let pointer = ctx.operand(&pointer.node)?;
+                            ctx.flush(&mut stmts, line);
+                            stmts.push(Statement {
+                                op: Op::BoxRaw,
+                                line,
+                                lhs: pointer,
+                                overflow: layout.size.bytes() as usize,
+                                ..Default::default()
+                            });
+                        }
                     }
                 }
                 // `as_ref` and `as_mut` of a raw slice pointer: the reference
