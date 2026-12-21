@@ -874,6 +874,7 @@ exprt python_list::contains_number(const exprt &item, const exprt &list)
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains_number");
   assert(func);
   const locationt loc = converter_.get_location_from_decl(list_value_);
+  refuse_skipped_eq(list, item, "'in'", loc);
 
   // A bool is stored as an int, the width list_push gives it.
   const typet value_type =
@@ -927,19 +928,33 @@ void python_list::refuse_skipped_eq(
     converter_.refuse_skipped_element_dunder(id, dunders, operation, loc);
 }
 
-exprt python_list::contains(const exprt &item, const exprt &list)
+bool python_list::may_equal_other_number_type(
+  const exprt &item,
+  const exprt &list) const
 {
-  refuse_skipped_eq(
-    list, item, "'in'", converter_.get_location_from_decl(list_value_));
-
-  // Not type_handler::is_numeric_scalar_type: contains_number holds an int in
-  // 64 bits, which would truncate a wider one.
+  // Not type_handler::is_numeric_scalar_type: the model holds an int in 64
+  // bits, which would truncate a wider one.
   const std::vector<typet> number_types = {
     long_long_int_type(), double_type(), bool_type()};
   if (
-    std::find(number_types.begin(), number_types.end(), item.type()) !=
+    std::find(number_types.begin(), number_types.end(), item.type()) ==
     number_types.end())
-    return contains_number(item, list);
+    return false;
+  return !list.is_symbol() || elem_types().uniform_element_type(
+                                list.identifier().as_string()) != item.type();
+}
+
+exprt python_list::contains(const exprt &item, const exprt &list)
+{
+  return may_equal_other_number_type(item, list)
+           ? contains_number(item, list)
+           : contains_same_type(item, list);
+}
+
+exprt python_list::contains_same_type(const exprt &item, const exprt &list)
+{
+  refuse_skipped_eq(
+    list, item, "'in'", converter_.get_location_from_decl(list_value_));
 
   // Get type and size information for the item
   list_elem_info item_info = get_list_element_info(list_value_, item);
@@ -1104,7 +1119,6 @@ exprt python_list::contains(const exprt &item, const exprt &list)
 
   return result;
 }
-
 
 // list.count(x) / list.index(x): both pass (list, &value, type_id, size) to a
 // C model that walks the list comparing elements (same plumbing as remove), and

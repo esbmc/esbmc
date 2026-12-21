@@ -623,6 +623,14 @@ public:
   exprt compare(const exprt &l1, const exprt &l2, const std::string &op);
 
   exprt contains(const exprt &item, const exprt &list);
+
+  /// `item in list` comparing only elements of the item's own type. A dict
+  /// looks its keys up this way, as its find_index does.
+  exprt contains_same_type(const exprt &item, const exprt &list);
+
+  /// Whether @p list may hold a number of another type than the int, float or
+  /// bool @p item, which can still equal it (1 == 1.0).
+  bool may_equal_other_number_type(const exprt &item, const exprt &list) const;
   bool holds_list_lookalike(
     const std::string &list_id,
     bool if_unrecorded,
