@@ -1,0 +1,5 @@
+CORE
+main.c
+--deadlock-check
+^  assertion pthread_mutex_unlock\(&m\) != EPERM$
+^VERIFICATION FAILED$
