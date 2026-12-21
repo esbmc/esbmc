@@ -2649,3 +2649,228 @@ expected verdict, the 3 timeouts remain, none is rejected. 984 of 984
 
 Next by the ranking: the three Bitwuzla timeouts and the Z3 and Bitwuzla cost of `run_utf8_validation` over symbolic bytes (6 crates), which is
 a solver question, not a frontend construct.
+
+### Challenge 31 (`BinaryHeap`): harnesses measured
+
+Status: draft, `vrs/binary-heap` (esbmc#12665). Measured 2026-12-21 on ESBMC master
+`276220675` plus this PR (version 8.9.0, Linux x86_64, Rust `nightly-2026-05-01`,
+verify-rust-std `a53917f2dab`, Bitwuzla 0.9.0 and Z3 built in this run; CaDiCaL
+2.1.2 for Bitwuzla came from `git clone`, the archive URL returns HTTP 403),
+`esbmc --incremental-bmc main.rs`, 3 jobs at a time, 180 s and 6 GB per crate.
+Challenge 31 is open (tracking issue #746); CBMC was not run, "expected" is the
+verdict the specification gives.
+
+**Choice.** Chosen by evidence: the first probe (`BinaryHeap::new()`) stopped at
+the frontend's allow-list for `alloc` (`lowerable`), not at a missing construct.
+alloc's own MIR for `BinaryHeap`, `PeekMut` and `Hole` is exported (generic
+code), so `push`, `pop`, the sifts, `rebuild`, `append` and `into_sorted_vec`
+run unmodified. Nothing is copied from alloc.
+
+**Harnesses.** `scripts/vrs/ch31_harnesses.py` writes 20 crates per size over
+`BinaryHeap<u8>` with N nondeterministic elements (N in 2 and 3), and a user
+`Bad(u8)` whose `Ord` is nondeterministic (the challenge requires safety for
+any `Ord`). They reach the target functions only through the public API (`Hole::*`,
+`sift_*`, `rebuild*` are private). Bounded to N elements and to `u8`: **this does
+not solve Challenge 31, which requires arbitrary length and generic `T`.**
+
+| Result (Bitwuzla) | N = 2 | N = 3 |
+|---|---|---|
+| `push_peek`, `pop_order` (descending, sum preserved), `into_sorted_vec`, `from_vec`, `append`, `extend`, `peek_mut_deref_mut`, `peek_mut_pop`, `peek_mut_forget` (leaked guard leaves length 1), `bad_ord_push_pop`, `bad_ord_from_vec`, `retain` | expected SUCCESSFUL, 12 of 12 (5 to 38 s) | 11 of 12 (12 to 94 s); `retain_3` no verdict at 180 s |
+| `_fail` crates (`push_peek`, `pop_order`, `into_sorted_vec`, `peek_mut_deref_mut`) | 3 of 3 FAILED (4 to 6 s; `push_peek_fail_2` not run) | 4 of 4 FAILED (12 to 20 s) |
+| `bad_ord_peek_mut`, `clear_into_vec` | rejected | rejected |
+| `drain_sorted`, `into_iter_sorted` | rejected by rustc: the features are not in `-Zallow-features` | same |
+
+No wrong verdict. Before this PR every crate stopped at `BinaryHeap::new` (the
+`alloc` allow-list). Remaining stops: `bad_ord_peek_mut` (`into_sorted_vec` of
+the struct `Bad`, core `ptr/mod.rs:642`), `clear_into_vec` (`BinaryHeap::clear`
+drains through `vec::Drain`, whose drop is not lowered; unlowered `Drop::drop`),
+and the two unstable sorted iterators.
+
+**Z3.** The same crates were not decided under Z3 within 290 s, N = 2 included:
+only `bad_ord_from_vec` finished (66 s) of the nondeterministic crates tried
+(`bad_ord_from_vec`, `push_peek`, `pop_order`, `pop_order_fail`, `into_sorted_vec`,
+`into_sorted_vec_fail`, `peek_mut_deref_mut`, `peek_mut_deref_mut_fail`). The `rust-frontend` CI job runs every fixture under Z3 with a 45 s budget,
+so the nondeterministic crates are not fixtures. The two fixtures in this PR
+(`binary_heap_concrete_{pass,fail}`: three concrete pushes and pops) run in 22 s
+and 10 s under Bitwuzla; under Z3 neither finished in 100 s. This is the Z3
+cost of Vec growth and validation already recorded for Challenge 22, not a
+verdict difference. **Gate not met: the fixtures do not pass under `--z3` in
+the CI budget.**
+
+**What this PR changes.** `binary_heap_item` admits alloc's `BinaryHeap`,
+`PeekMut`, `Hole` and the iterators of that module (and their closures, through
+`typeck_root_def_id`). `Hole::drop`'s `copy_nonoverlapping` is lowered like the
+crate's own: a non-overlap assertion, bounds and alignment through dereferences,
+then one `memcpy`. Before, it was an assertion `copy_nonoverlapping is not modelled`
+(a FAILED verdict on every push, no false proof). GOTO excerpt, `Hole::drop`
+(`--goto-functions-only`):
+
+```
+ASSERT !(SAME-OBJECT(src, dst)) || POINTER_OFFSET(src) + 1 * 1 <= POINTER_OFFSET(dst)
+       || POINTER_OFFSET(dst) + 1 * 1 <= POINTER_OFFSET(src) // copy_nonoverlapping ranges overlap
+OTHER *src;  OTHER *dst;
+FUNCTION_CALL: memcpy((void *)dst, (void *)src, 1 * 1)
+```
+
+Mutation: dropping the `modelled` clause makes `binary_heap_concrete_pass` read
+FAILED (`copy_nonoverlapping is not modelled`); dropping the allow-list entry
+makes it stop at `unsupported Rust call`. The 998 `rust-frontend` fixtures pass
+under Bitwuzla. The native oracle agrees on both committed fixtures (the `_fail` panics at the
+same assertion) and, with a 3000-run cap, on the 8 N = 2 crates tried as
+fixtures earlier (8 of 8). Kani not run. Coverage unmeasured (Rust code only).
+
+**What a submission would need.** Contracts on `Hole::*`, `sift_*` and the safe
+abstractions in `alloc::collections::binary_heap` as Kani `proof_for_contract`
+harnesses passing verify-rust-std's ESBMC `--binary` workflow, with unbounded
+proofs over generic `T` and any `Ord`. The harnesses here are bounded evidence.
+
+Next by the ranking: Z3 cost of the heap fixtures; `vec::Drain` drop (`clear`);
+`into_sorted_vec` of a struct element; `retain_3`.
+### Challenge 26 (`Rc`): `from_raw` family (PR vrs/rc-raw-pointers)
+
+Measured 2026-12-21 on ESBMC master `f2c5caa9c` plus this PR (Linux x86_64,
+Rust `nightly-2026-05-01`, verify-rust-std `3211836afd7`, Bitwuzla 0.9.1 and Z3
+4.13 built in this run; CaDiCaL for Bitwuzla came from `git clone`, as the
+archive URL returns HTTP 403), `esbmc main.rs` and `esbmc --z3 main.rs`, 3 jobs,
+120 s and 6 GB per crate. `scripts/vrs/ch26_harnesses.py` writes 61 crates over
+`Rc` and `Weak` for three payload types (`u8`, `u32`, `i64`): `new`, `clone`,
+`try_unwrap`, `into_inner`, `get_mut`, `downgrade`/`upgrade`, `as_ptr`,
+`into_raw`/`from_raw`, `increment`/`decrement_strong_count`,
+`Weak::into_raw`/`from_raw`, `default`, `pin`, `ptr_eq`, `new_uninit`, plus
+`from(&[T])`, `from(Vec)`, `from(Box)`, `new_cyclic`, `downcast`, `make_mut`
+and `unwrap_or_clone` on `u8`. The harnesses call alloc's functions; no code is
+copied. They are not Kani's `proof_for_contract` harnesses and carry no
+contracts; CBMC was not run, so "expected" is the method's documented
+behaviour (a `_fail` crate violates a precondition or asserts a wrong value).
+These are all-input proofs for the payloads listed, for one allocation.
+
+| Result (61 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 40 (65.6%) | 52 (85.2%) | 52 (85.2%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend | 21 | 9 | 9 |
+
+Times: 0.1 to 1 s each. First stopping constructs left (9): `Rc::assume_init`
+after `new_uninit` (3, `unsupported Rust unsafe call`), `Rc<[T]>` from a slice or
+`Vec` (2) and `Rc<dyn Any>` (1) as locals, `Rc::from(Box)` (core `ptr/mod.rs`
+call, 1), `new_cyclic` (local type, 1), `make_mut` (alloc `rc.rs:2246`, 1).
+
+**What this PR changes.** The crate's `unsafe` code may call `Rc::from_raw`,
+`increment_strong_count`, `decrement_strong_count` and `rc::Weak::from_raw` of a
+sized `T`. alloc's bodies run, preceded by a check that the pointer is the data
+pointer of an `RcInner<T>` heap allocation (size 24 for `u32`, offset 16;
+`Weak::new`'s `usize::MAX` accepted). Without it a pointer into an array
+verified SUCCESSFUL (alloc's `byte_sub` landed inside the array and the count
+read its bytes); with it that program is FAILED. Not checked: that the heap
+object is an `Rc` and not another object of the same size and layout, and the
+challenge's assumption that a strong count is not decremented below one.
+Fixtures: `unsafe_rc_*` (13, pass and `_fail` pairs for each method, a
+dangling `Weak`, a pointer to a stack object, to an array element, two leaks, a
+use-after-free). 1009 of 1009 `rust-frontend` fixtures pass under Bitwuzla and
+under `--z3`. Reverting the driver change makes all 13 fail; disabling
+only the check makes `unsafe_rc_from_raw_interior_fail` and
+`unsafe_rc_from_raw_foreign_fail` fail. The native oracle agrees on 10 of 13:
+`unsafe_rc_from_raw_foreign_fail` crashes natively with SIGSEGV (the oracle
+expects a property message), and `unsafe_rc_from_raw_interior_fail` and
+`unsafe_rc_decrement_strong_count_uaf_fail` are undefined behaviour with no
+native symptom. Kani not run.
+
+**What a submission would need.** As for Challenge 30: contracts on the
+functions in `alloc::rc` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+
+Next by the ranking: `Rc::new_uninit` with `assume_init` (3), `Rc<[T]>`
+from slices (2), then Challenge 27 (`Arc`), which shares the shape.
+
+### Challenge 29 (`Box`): `into_raw` and `from_raw` (PR vrs/box-raw-pointers)
+
+Measured 2026-12-21 on ESBMC master `986e17c24` plus this PR (version 8.9.0,
+Linux x86_64, Rust `nightly-2026-05-01`, verify-rust-std `3211836afd7`,
+Bitwuzla 0.9.0 and Z3 built in this run; CaDiCaL for Bitwuzla came from
+`git clone`, the archive URL returns HTTP 403), `esbmc main.rs` and
+`esbmc --z3 main.rs`, 3 jobs, 120 s per crate. Chosen by evidence: of the
+challenges not yet measured natively, Ch29 needed the fewest new constructs
+(`Box` is already lowered); the first probe stopped at the `alloc` allow-list
+(`lowerable`), not at a missing construct. `scripts/vrs/ch29_harnesses.py`
+writes 65 crates over `Box` (payloads `u8`, `u32`, `i64`; slices on `u8` and
+`u32`): `new`, `into_raw`/`from_raw`, `from_non_null`, `leak`, `default`,
+`clone`, `pin`/`into_pin`, `new_uninit`/`new_zeroed` (and the slice forms),
+`write`, `assume_init`, `from(&[T])`, `into_array`, `Box<str>`, `downcast`,
+`ThinBox`. alloc's bodies run; nothing is copied. They are not Kani's
+`proof_for_contract` harnesses and carry no contracts; CBMC was not run, so
+"expected" is the documented behaviour (a `_fail` crate violates a
+precondition or asserts a wrong value). All-input proofs for one allocation.
+
+| Result (65 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 6 (9.2%) | 24 (36.9%) | 24 (36.9%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend | 59 | 41 | 41 |
+
+Times 0.1 to 1 s each. New: `into_raw`/`from_raw` (3 payloads), the
+`from_raw` of a stack object, of a pointer into an array and of an already
+freed box (`_fail`, 3 payloads each pair), `leak` (3), `Box::pin` and
+`into_pin` (6). First stopping constructs left (41): `Box::new_zeroed`,
+`new_uninit` + `write` (the `Box<MaybeUninit<T>>` methods, 6 plus 2 unsafe
+`assume_init` calls), `Box::default` (3), `clone` (3), `from(&[T])` (2),
+`Box<[T]>::clone` (2), `Box<str>` (4), `new_uninit_slice` and
+`new_zeroed_slice` (4), `Box::from(T)` (1), `Box<[T]>::try_into` array (4, core
+`convert/mod.rs:820`), `downcast` (2, `Box<dyn Any>` local), `from_non_null`
+(3, unstable feature `box_vec_non_null` not in `-Zallow-features`),
+`into_boxed_slice` (3, the harness is wrong: no such method on `Box<T>` in this
+toolchain) and `ThinBox` (1, feature `thin_box` not allowed).
+
+**What this PR changes.** `Box::into_raw`, `into_raw_with_allocator`,
+`from_raw_in`, `leak`, `into_pin`, `Box::pin`, `Deref`/`DerefMut` of a box and
+`From<Box<T>> for Pin<Box<T>>` are admitted from alloc (global allocator; their
+bodies run). The crate's `unsafe` code may call `Box::from_raw` of a sized `T`,
+preceded by a new `box_raw` statement that asserts, per the function's safety
+contract (the pointer came from the global allocator with `T`'s layout and is
+not freed): the pointer is in a dynamic object (`__ESBMC_is_dynamic`), the
+object is live (`VALID_OBJECT`), its size is `size_of::<T>()` and the offset is
+zero. A zero-sized `T` is not checked. In the crate's own body rustc emits a
+null-pointer check on `*box` that transmutes the `NonNull` inside the box to a
+raw pointer; that retyping of a single-field wrapper to its field is now
+allowed under `unsafe` (it was rejected as `transmute in the crate`). GOTO
+excerpt (`unsafe_box_into_raw_from_raw_pass`, `--goto-functions-only`):
+
+```
+ASSERT is_dynamic[POINTER_OBJECT(_6)] && VALID_OBJECT(_6)
+       && (unsigned long int)(DYNAMIC_SIZE(_6)) == 4
+       && (unsigned long int)(POINTER_OFFSET(_6)) == 0 // the pointer is not the start of a heap allocation of the box's size
+FUNCTION_CALL:  b=rust::std::boxed::Box::<u32>::from_raw(_6)
+```
+
+A first version without the `is_dynamic` conjunct read SUCCESSFUL for a pointer
+to a stack `u32` passed to `from_raw` and then `mem::forget`: `DYNAMIC_SIZE` of a
+named object is its size, so size and offset alone accept it. Fixtures:
+`unsafe_box_*` (12: pass and `_fail` pairs for `into_raw`/`from_raw`, `leak`,
+`pin`, and `_fail` for a stack pointer, a pointer into an array, an array of
+the wrong size, a freed box, a double `from_raw`, an unreleased `into_raw`).
+All 1033 `rust-frontend` directories were run under Bitwuzla and Z3 with
+4 jobs: 1029 pass under each; not passing: `oracle` (not a fixture),
+`binary_heap_concrete_{pass,fail}` under Z3 (over the 45 s budget, 100 s without
+verdict; known, see Challenge 31), `memrchr_rfind_pass` and `string_from_pass`
+(time out only under 4-job load, 44 s and 3 s to 88 s when run alone).
+**Gate not met: those two heap fixtures do not pass under `--z3` in the CI
+budget; they do not use the code this PR changes.** Mutation: making `box_raw`
+a no-op makes `unsafe_box_from_raw_{stack,interior,size,freed}_fail` fail and
+the other eight fixtures still pass; before this PR all 12 stopped at the
+allow-list. The native oracle agrees on 7 of 12: the four pointer-check
+fixtures are undefined behaviour with no native symptom (the process exits
+normally) and `unsafe_box_from_raw_twice_fail` aborts natively with a double
+free (SIGABRT) where the oracle expects a panic. Kani not run. Coverage
+unmeasured (Rust and 24 lines of C++ added).
+
+**Not checked.** The layout's alignment (dynamic objects are aligned) and that
+the heap object was allocated by `Box` and not by another allocation of the same
+size; `from_raw_in` of another allocator, `from_non_null` (unstable feature) and
+the `MaybeUninit` methods (`assume_init` needs initialisation checking, which the
+frontend does not model) stay rejected.
+
+**What a submission would need.** As for Challenge 30: contracts on the
+functions in `alloc::boxed` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+
+Next by the ranking: `Box::default` and `clone` (6), the `Box<MaybeUninit<T>>`
+`write`/`new_uninit` forms (6), `Box<str>` and `Box<[T]>` constructors (10).

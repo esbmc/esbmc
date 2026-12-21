@@ -242,10 +242,6 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step);
  */
 void check_replace_invalid_assignment(std::string &assignment);
 
-bool is_valid_witness_expr(
-  const namespacet &ns,
-  const irep_container<expr2t> &exp);
-
 /// The ')' of the __VERIFIER_nondet_*() call starting at @p call, read from
 /// the source; nullopt when the text there is not such a call. A YAML
 /// function_return waypoint sits on it (#9881).
