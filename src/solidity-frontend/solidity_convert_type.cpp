@@ -736,21 +736,6 @@ bool solidity_convertert::get_elementary_type_name_int(
   return false;
 }
 
-bool solidity_convertert::get_elementary_type_name_bytesn(
-  SolidityGrammar::ElementaryTypeNameT &type,
-  typet &out)
-{
-  /*
-    bytes1 has size of 8 bits (possible values 0x00 to 0xff),
-    which you can implicitly convert to uint8 (unsigned integer of size 8 bits)
-    but not to int8
-  */
-  const unsigned int byte_num = SolidityGrammar::bytesn_type_name_to_size(type);
-  out = unsignedbv_typet(byte_num * 8);
-
-  return false;
-}
-
 bool solidity_convertert::get_elementary_type_name(
   const nlohmann::json &type_name,
   typet &new_type)

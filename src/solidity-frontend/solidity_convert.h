@@ -373,7 +373,6 @@ protected:
     const nlohmann::json &current_contract,
     const std::string contract_name,
     bool is_aux_ctor);
-  bool move_initializer_to_main(codet &func_body);
   bool move_inheritance_to_ctor(
     const nlohmann::json *based_contracts,
     const std::string contract_name,
@@ -563,9 +562,6 @@ protected:
     const typet &t,
     const locationt &l,
     exprt &new_expr);
-  void get_malloc_function_call(
-    const locationt &loc,
-    side_effect_expr_function_callt &_call);
   void get_calloc_function_call(
     const locationt &loc,
     side_effect_expr_function_callt &_call);
@@ -575,10 +571,6 @@ protected:
   void get_str_assign_function_call(
     const locationt &loc,
     side_effect_expr_function_callt &_call);
-  void get_memcpy_function_call(
-    const locationt &loc,
-    side_effect_expr_function_callt &_call);
-  bool is_esbmc_library_function(const std::string &id);
   bool get_empty_array_ref(const nlohmann::json &ast_node, exprt &new_expr);
   void get_unique_name(
     const std::string &name_prefix,
@@ -1069,9 +1061,6 @@ private:
     SolidityGrammar::ElementaryTypeNameT &type,
     typet &out);
   bool get_elementary_type_name_int(
-    SolidityGrammar::ElementaryTypeNameT &type,
-    typet &out);
-  bool get_elementary_type_name_bytesn(
     SolidityGrammar::ElementaryTypeNameT &type,
     typet &out);
 
