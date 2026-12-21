@@ -1714,6 +1714,23 @@ static bool is_erased_operand(const exprt &e, const typet &list_type)
          (e.type().subtype().id() == "empty" || e.type() == list_type);
 }
 
+// Whether two objects at different addresses are equal is \p unknown, but an
+// object equals itself.
+static exprt compare_by_identity(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const exprt &unknown)
+{
+  if (op != "Eq" && op != "NotEq")
+    return unknown;
+  const exprt equal = or_exprt(
+    equality_exprt(
+      typecast_exprt(lhs, any_type()), typecast_exprt(rhs, any_type())),
+    unknown);
+  return op == "Eq" ? equal : not_exprt(equal);
+}
+
 // Sound over-approximation for a relational comparison that cannot be lowered
 // to a typed binop. Returns nil when the comparison lowers normally.
 static exprt relational_nondet_fallback(
@@ -1763,7 +1780,11 @@ static exprt relational_nondet_fallback(
   if (
     lhs.type() != rhs.type() && is_erased_operand(lhs, list_type) &&
     is_erased_operand(rhs, list_type))
-    return nondet_comparison("comparison of a type-erased value with a list");
+    return compare_by_identity(
+      op,
+      lhs,
+      rhs,
+      nondet_comparison("comparison of a type-erased value with a list"));
 
   // One side is a pointer-backed value (e.g. a list/dict variable reassigned
   // across incompatible types in the same scope) and the other is not.
