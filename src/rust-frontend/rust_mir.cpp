@@ -3227,7 +3227,8 @@ void convertert::box_raw(const rust_statementt &object)
           equality2tc(
             typecast2tc(size_type2(), dynamic_size2tc(pointer)), size),
           equality2tc(
-            typecast2tc(size_type2(), pointer_offset2tc(size_type2(), pointer)),
+            typecast2tc(
+              size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
             gen_zero(size_type2()))))),
     "the pointer is not the start of a heap allocation of the box's size",
     location(object.line)));
