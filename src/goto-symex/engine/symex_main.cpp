@@ -29,6 +29,11 @@
 
 bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 {
+  // A claim proved here becomes an assumption, so --check-vacuity would see
+  // only its instances on dead paths and call it vacuous (#12667).
+  if (check_vacuity)
+    return false;
+
   auto rte = std::dynamic_pointer_cast<runtime_encoded_equationt>(target);
   expr2tc question = equality2tc(gen_true_expr(), expr);
   try
