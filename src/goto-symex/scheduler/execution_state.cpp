@@ -2731,11 +2731,13 @@ expr2tc execution_statet::track_owner(
     expr2tc nested =
       and2tc(owner.recursive, greaterthan2tc(depth, lock ? zero : one));
     simplify(nested);
-    // An error-checking mutex refuses a lock by its owner and an unlock by
-    // any other thread, with EDEADLK and EPERM.
-    expr2tc refuses = and2tc(
-      owner.errorcheck,
-      lock ? greaterthan2tc(depth, zero) : equality2tc(depth, zero));
+    // An error-checking mutex refuses a lock by its owner with EDEADLK, and
+    // either kind refuses an unlock by any other thread with EPERM.
+    expr2tc refuses =
+      lock
+        ? and2tc(owner.errorcheck, greaterthan2tc(depth, zero))
+        : and2tc(
+            or2tc(owner.errorcheck, owner.recursive), equality2tc(depth, zero));
     simplify(refuses);
     const expr2tc outer = !lock                ? zero
                           : is_nil_expr(taken) ? one

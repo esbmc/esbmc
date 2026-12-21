@@ -541,13 +541,15 @@ __ESBMC_HIDE:;
   return 1;
 }
 
-/* An errorcheck mutex reports EPERM rather than trapping when the caller does
- * not own it, which includes unlocking a mutex nobody holds. */
+/* An errorcheck or recursive mutex reports EPERM rather than trapping when the
+ * caller does not own it, which includes unlocking a mutex nobody holds (POSIX
+ * pthread_mutex_unlock). */
 static _Bool __ESBMC_mutex_unlock_denied(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
   return __ESBMC_mutex_owner_tracking &&
-         __ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK &&
+         (__ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK ||
+          __ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_RECURSIVE) &&
          (__ESBMC_mutex_lock_field(*mutex) != 1 ||
           __ESBMC_mutex_owner_field(*mutex) != (int)__ESBMC_get_thread_id());
 }
