@@ -193,8 +193,18 @@ public:
   simplify_assumptions::sourcet path_conditions() const
   {
     return [this](const simplify_assumptions::visitort &visit) {
-      for_each_path_condition(visit);
+      for_each_path_condition([this, &visit](const expr2tc &cond) {
+        expr2tc canonical = cond;
+        chase_copies(canonical);
+        visit(canonical);
+      });
     };
+  }
+
+  /** What path_conditions() states conditions over: copies resolved. */
+  simplify_assumptions::canonicalt canonicaliser() const
+  {
+    return [this](expr2tc &e) { chase_copies(e); };
   }
 
   /**

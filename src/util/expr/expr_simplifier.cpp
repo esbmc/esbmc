@@ -4008,6 +4008,8 @@ static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
 
 thread_local const simplify_assumptions::sourcet
   *simplify_assumptions::current = nullptr;
+thread_local const simplify_assumptions::canonicalt
+  *simplify_assumptions::current_canonical = nullptr;
 
 /// The bound `e <= v` (\p upper) or `e >= v` that the ordering \p cmp gives
 /// \p e, which is compared with \p kv on its left or right; false for any
@@ -4079,8 +4081,10 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
   bool have_lo = is_unsignedbv_type(e), have_hi = false;
   lo = 0;
+  expr2tc key = e;
+  simplify_assumptions::canonicalise(key);
   simplify_assumptions::for_each([&](const expr2tc &cond) {
-    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+    narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
   });
   return have_lo && have_hi && lo <= hi && hi <= max;
 }
