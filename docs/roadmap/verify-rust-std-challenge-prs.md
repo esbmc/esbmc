@@ -2937,3 +2937,72 @@ native-frontend harnesses on the real library, evidence and not a submission.
 
 Next by the ranking: `Box::default` and `clone` (6), the `Box<MaybeUninit<T>>`
 `write`/`new_uninit` forms (6), `Box<str>` and `Box<[T]>` constructors (10).
+
+### Challenge 29 (`Box`): `default`, `clone` and `Box::write` (PR vrs/box-uninit-default-clone)
+
+Measured 2026-12-21 on ESBMC master `a18345653` plus this PR (version 8.9.0,
+Linux x86_64, Rust `nightly-2026-05-01`, verify-rust-std `3211836afd7`,
+Bitwuzla 0.9.0 and Z3 built in this run; CaDiCaL for Bitwuzla came from `git
+clone`, the archive URL returns HTTP 403), `esbmc main.rs` and `esbmc --z3
+main.rs`, 2 jobs, 120 s per crate. `scripts/vrs/ch29_harnesses.py` now writes 74
+crates (65 as before; the `clone` crates check distinctness by writing through
+the clone, because `ptr::eq` of two objects fails the different-object
+comparison assertion, and `default`, `clone` and `new_uninit` + `Box::write`
+gained `_fail` crates). alloc's bodies run; nothing is copied. Not Kani's
+harnesses, no contracts, CBMC not run: "expected" is the documented behaviour.
+All-input proofs for one allocation.
+
+| Result (74 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 24 (32.4%) | 42 (56.8%) | 42 (56.8%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend | 50 | 32 | 32 |
+
+Times 0.1 to 1 s each. New: `Box::default` (3 payloads, pass and `_fail`),
+`Box::clone` (3, pass and `_fail`), `Box::write` after `new_uninit` (3, pass and
+`_fail`). Left (32), by first stopping construct: `assume_init` called from the
+crate (3 `new_uninit_assume_init`), `new_zeroed` (3), `new_zeroed_slice` and
+`new_uninit_slice` (4), `Box<[T]>`/`Box<str>` clone, default, from and
+`into_bytes` (7), `try_into`/`into_array` (4), `from_non_null` (3),
+`into_boxed_slice` (3, the harness is wrong: no such method on `Box<T>`),
+`downcast` (2), `Box::from(T)` (1), `ThinBox` (1).
+
+**What this PR changes.** `Box::write` (on `Box<MaybeUninit<T>>`),
+`<Box<T> as Default>::default`, `<Box<T, A> as Clone>::clone`, `new_uninit_in`
+and `try_new_uninit_in` are admitted from alloc for a sized `T` and the global
+allocator. Each initialises the box before alloc's `assume_init`, so no
+uninitialised read follows. GOTO excerpt (`box_clone_user_pass`,
+`--goto-functions-only`): `b=<Box<Counter> as Clone>::clone(_9)` calls
+`boxed=Box::<Counter>::new_uninit_in(_3)` and `<Counter as CopySpec>::clone_one(_6, self)`,
+whose body is `src=<Counter as Clone>::clone(..); ASSIGN *dst=src;` (the user's
+`clone` runs, then a write through the new allocation, with the dereference
+checks). Fixtures (17): `box_default_{pass,fail,user_pass,user_fail,leak_pass,leak_fail}`,
+`box_clone_{pass,fail,alias_fail,user_pass,user_fail,leak_pass,leak_fail}`,
+`box_init_write_{pass,fail}` and the two `unsupported_box_*` that pin what stays
+rejected. All 1061 `rust-frontend` directories, after merging master (`b5ce3ac01`),
+under Bitwuzla and under `--z3` (4 jobs): 1059 pass under each; the other two are
+`binary_heap_concrete_{pass,fail}`, which the `--modes CORE` runner skips (their
+`test.desc` is `THOROUGH`; exit 10 in 0.06 s; unchanged). Before the merge,
+`string_from_pass` timed out under `--z3` with 4 jobs and passed alone (3 s
+Bitwuzla, 85 s Z3). Mutation: removing `box_init_item` from
+`lowerable` makes the nine tested pass and `_fail` fixtures fail (rejected). The
+native oracle agrees on all 15 run-time fixtures; `box_default_leak_fail` needed a
+non-inlined `leak()` followed by a stack-scribbling call before LeakSanitizer
+saw the leak natively (a constant-folded or stack-reachable pointer reads as no
+leak). Kani 0.68.0 (`--kani` oracle) agrees on the 13 fixtures it can check (the
+two leak `_fail` fixtures have no Kani leak check). No C++ added: coverage not
+applicable.
+
+**Not admitted, and why.** `Box::assume_init` called from the crate: the
+frontend does not track initialisation, so `Box::<u32>::new_uninit()` followed by
+`assume_init` and a read would verify with a nondeterministic value instead of
+failing as undefined behaviour. `new_zeroed` would need the same call. Both stay
+rejected (`unsupported_box_assume_init`, `unsupported_box_new_zeroed`).
+
+**What a submission would need.** As for Challenge 30: contracts on the
+functions in `alloc::boxed` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+
+Next by the ranking: `Box<[T]>`/`Box<str>` clone, default and `from` (7), the
+`new_uninit_slice` and `new_zeroed_slice` forms (4), then initialisation
+tracking for `assume_init` (6 crates).
