@@ -8431,6 +8431,17 @@ exprt numpy_call_expr::runtime_singular_values_of(
   return double_array(sigmas);
 }
 
+// The square matrix numpy.linalg reads with hermitian=True: the lower
+// triangle mirrored.
+template <typename T>
+static std::vector<std::vector<T>> mirrored_lower(std::vector<std::vector<T>> m)
+{
+  for (std::size_t i = 0; i < m.size(); ++i)
+    for (std::size_t j = i + 1; j < m.size(); ++j)
+      m[i][j] = m[j][i];
+  return m;
+}
+
 // svd(hermitian=True, compute_uv=False) of a square matrix known only at run
 // time: the singular values of the lower triangle mirrored, which is what
 // eigvalsh reads. eigvalsh raises nothing for a non-finite triangle and
@@ -8438,10 +8449,7 @@ exprt numpy_call_expr::runtime_singular_values_of(
 exprt numpy_call_expr::runtime_hermitian_values(
   const std::vector<std::vector<exprt>> &m)
 {
-  std::vector<std::vector<exprt>> lower = m;
-  for (std::size_t i = 0; i < m.size(); ++i)
-    for (std::size_t j = 0; j < m.size(); ++j)
-      lower[i][j] = m[std::max(i, j)][std::min(i, j)];
+  std::vector<std::vector<exprt>> lower = mirrored_lower(m);
   const exprt finite = entries_finite(lower);
   for (auto &row : lower)
     for (exprt &entry : row)
@@ -9437,16 +9445,9 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigen_decomposition(m);
   if (function == "eigvals")
     return eigenvalues(m);
-  if (svd_flag("hermitian", false))
-  {
-    std::vector<std::vector<double>> effective = m;
-    for (std::size_t i = 0; i < m.size(); ++i)
-      for (std::size_t j = i + 1; j < m.size(); ++j)
-        effective[i][j] = m[j][i];
-    return svd_values_only() ? singular_values(effective)
-                             : svd_factors(effective);
-  }
-  return svd_values_only() ? singular_values(m) : svd_factors(m);
+  const std::vector<std::vector<double>> read =
+    svd_flag("hermitian", false) ? mirrored_lower(m) : m;
+  return svd_values_only() ? singular_values(read) : svd_factors(read);
 }
 
 // The value of svd's boolean keyword `name` (the preprocessor binds the
