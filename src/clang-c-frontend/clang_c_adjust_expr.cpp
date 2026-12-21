@@ -899,6 +899,21 @@ void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
   const typet o_type0 = ns.follow(op0.type());
   const typet o_type1 = ns.follow(op1.type());
 
+  // adjust_address_of rewrites &a to &a[0], so a pointer-to-array operand has
+  // the element pointer type and the offset would be scaled by the element,
+  // not by the array. Restore the type clang gave the sum (#12691).
+  if (expr.id() == "+" || expr.id() == "-")
+  {
+    const typet expr_type = ns.follow(expr.type());
+    if (expr_type.is_pointer() && ns.follow(expr_type.subtype()).is_array())
+    {
+      if (o_type0.is_pointer() && o_type0 != expr_type)
+        gen_typecast(ns, op0, expr.type());
+      else if (o_type1.is_pointer() && o_type1 != expr_type && expr.id() == "+")
+        gen_typecast(ns, op1, expr.type());
+    }
+  }
+
   if (!is_bit_precise_operation(expr.type(), op0, op1, ns))
     gen_typecast_arithmetic(ns, op0, op1);
 
