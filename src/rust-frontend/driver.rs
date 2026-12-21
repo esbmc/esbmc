@@ -847,6 +847,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || binary_heap_item(tcx, def)
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
+                        || box_init_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -955,6 +956,20 @@ fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         )
         || box_deref_method(tcx, def)
         || pin_box_from(tcx, def)
+}
+// `Box::write`, `Box::default` and `Box::clone` of a box with the global
+// allocator: each allocates with `new_uninit` and writes the value before it
+// calls `assume_init`, so the box is initialised.
+fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::boxed::Box::<std::mem::MaybeUninit<T>, A>::write"
+                | "<std::boxed::Box<T> as std::default::Default>::default"
+                | "<std::boxed::Box<T, A> as std::clone::Clone>::clone"
+                | "std::boxed::Box::<T, A>::new_uninit_in"
+                | "std::boxed::Box::<T, A>::try_new_uninit_in"
+        )
 }
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
