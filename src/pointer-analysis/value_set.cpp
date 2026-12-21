@@ -1137,21 +1137,6 @@ void value_sett::get_value_set_rec(
   if (is_concat2t(expr))
   {
     get_byte_stitching_value_set(expr, dest, suffix, original_type);
-
-    /* A pointer rebuilt from exactly the bytes of a pointer member, as Kani
-     * reads a &str out of a static allocation (#12633), is keyed under that
-     * member's path. */
-    const auto bytes = stitched_bytes(expr);
-    if (
-      bytes && suffix.empty() &&
-      expr->type->get_width() == config.ansi_c.pointer_width())
-      for (const std::string &path : member_paths_at_offset(
-             bytes->first->type,
-             bytes->second,
-             pointer_type2tc(get_empty_type()),
-             ns,
-             true))
-        get_value_set_rec_cached(bytes->first, dest, path, original_type);
     return;
   }
 
@@ -1377,6 +1362,21 @@ void value_sett::get_byte_stitching_value_set(
     const concat2t &ref = to_concat2t(expr);
     get_byte_stitching_value_set(ref.side_1, dest, suffix, original_type);
     get_byte_stitching_value_set(ref.side_2, dest, suffix, original_type);
+
+    /* A pointer rebuilt from exactly the bytes of a pointer member, as Kani
+     * reads a &str out of a static allocation (#12633), is keyed under that
+     * member's path. */
+    if (
+      suffix.empty() &&
+      expr->type->get_width() == config.ansi_c.pointer_width())
+      if (const auto bytes = stitched_bytes(expr))
+        for (const std::string &path : member_paths_at_offset(
+               bytes->first->type,
+               bytes->second,
+               pointer_type2tc(get_empty_type()),
+               ns,
+               true))
+          get_value_set_rec_cached(bytes->first, dest, path, original_type);
     return;
   }
 
