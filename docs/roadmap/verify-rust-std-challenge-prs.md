@@ -2874,3 +2874,13 @@ native-frontend harnesses on the real library, evidence and not a submission.
 
 Next by the ranking: `Box::default` and `clone` (6), the `Box<MaybeUninit<T>>`
 `write`/`new_uninit` forms (6), `Box<str>` and `Box<[T]>` constructors (10).
+
+### Challenge 29 (`Box`): `new_uninit`, `new_zeroed`, `default`, `clone` (PR vrs/box-uninit-default-clone)
+
+Status: in progress (this PR). Baseline measured 2026-12-21 on ESBMC master
+`a18345653` (Linux x86_64, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 built
+in this run, CaDiCaL from `git clone`), `scripts/vrs/ch29_harnesses.py`, 65
+crates, 120 s each: 24 give the expected verdict (the Challenge 29 table
+above), 41 are rejected. Item: the `Box<T>` constructors `new_uninit`,
+`new_zeroed`, `Box::default` and `Box::clone` of a sized `T`, with
+`write` and `assume_init` (14 of the 41).
