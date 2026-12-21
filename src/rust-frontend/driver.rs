@@ -177,6 +177,7 @@ enum Op {
     MaybeUninitArray = 100,
     UnsizeTailStruct = 101,
     NulTerminated = 102,
+    Memrchr = 103,
     CountChars = 104,
 }
 #[repr(C)]
@@ -834,7 +835,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
                 "core" => true,
-                "std" => float_method(),
+                "std" => float_method() || sync_item(tcx, def),
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
                 "alloc" => {
                     tcx.trait_item_of(def)
@@ -1070,6 +1071,23 @@ fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     ty::Adt(adt, _) if in_rc(adt.did())
                 )
             }))
+}
+// An item of std's `Mutex`: the lock, its poison flag and the futex word, or a
+// method of a trait impl for `Mutex` or `MutexGuard`.
+fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let in_mutex = |def: DefId| {
+        let path = tcx.def_path_str(def);
+        path.starts_with("std::sync::poison::")
+            || path.starts_with("std::sys::sync::mutex::")
+            || path.starts_with("std::sync::Mutex")
+    };
+    in_mutex(def)
+        || tcx.impl_of_assoc(def).is_some_and(|i| {
+            matches!(
+                tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                ty::Adt(adt, _) if in_mutex(adt.did())
+            )
+        })
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
 // and pointer casts, except the growth and the free that the driver replaces.
@@ -2049,10 +2067,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && !self.tcx.is_foreign_item(def_id) =>
             {
                 let memory = self.tcx.eval_static_initializer(def_id).ok()?;
-                memory
-                    .inner()
-                    .mutability
-                    .is_not()
+                // std's count of panicking threads is written only while a
+                // panic unwinds, which `-Cpanic=abort` does not model: it stays 0.
+                (memory.inner().mutability.is_not()
+                    || self.tcx.def_path_str(def_id) == "std::rt::panic_count::GLOBAL_PANIC_COUNT")
                     .then(|| self.tcx.reserve_and_set_memory_alloc(memory))
             }
             _ => None,
@@ -5380,6 +5398,33 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "abort".into();
                     }
+                    // A single-threaded `Mutex` is contended only when the thread
+                    // already holds it, and then `lock` never returns.
+                    ("std", "std::sys::sync::mutex::futex::Mutex::lock_contended", [_], _) => {
+                        t.op = Op::Panic;
+                        message = "deadlock: Mutex locked by the current thread".into();
+                    }
+                    // Reached only when the panic count is non-zero; a panic aborts
+                    // (`-Cpanic=abort`), so no thread is panicking and a mutex is
+                    // never poisoned.
+                    ("std", "std::rt::panic_count::is_zero_slow_path", [], Some(target)) => {
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: FfiOperand::bits(Type::Boolean, 1),
+                            ..Default::default()
+                        });
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `unlock` wakes a waiter only when the state is CONTENDED, which
+                    // only `lock_contended` sets.
+                    ("std", "std::sys::sync::mutex::futex::Mutex::wake", [_], Some(target)) => {
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
                     // The allocation models below never fail, so the only
                     // error left to report is a capacity overflow.
                     ("alloc", "alloc::raw_vec::handle_error", [_], None) => {
@@ -5533,6 +5578,27 @@ fn lower<'tcx>(
                         ctx.arena.borrow_mut().operands.push(operands);
                         ctx.flush(&mut stmts, line);
                         stmts.push(count);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `memrchr` is not inline, so rustc exports no MIR for it.
+                    ("core", "core::slice::memchr::memrchr", [needle, text], Some(target)) => {
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let operands: Box<[FfiOperand]> = Box::new([ctx.slot(index, vec![])]);
+                        let search = Statement {
+                            op: Op::Memrchr,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: ctx.operand(&needle.node)?,
+                            rhs: ctx.operand(&text.node)?,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        };
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(search);
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }

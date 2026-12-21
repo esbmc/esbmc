@@ -104,8 +104,10 @@ public:
   /// properties hold -- a monolithic UNSAT refutes the disjunction of every
   /// claim violation, so each claim holds -- and never after a merely bounded
   /// round such as a k-induction base case. Does nothing while
-  /// is_incomplete().
-  void promote_unchecked_to_passed();
+  /// is_incomplete(). With \p whole_run it also raises the entries of earlier
+  /// rounds, for a k-step strategy whose closing phase proved every k's claims
+  /// at once and no longer raises some of them.
+  void promote_unchecked_to_passed(bool whole_run = false);
 
   /// Records that a phase stopped before every property reached a verdict,
   /// disarming proofs until the next round completes.

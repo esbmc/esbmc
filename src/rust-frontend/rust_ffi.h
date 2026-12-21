@@ -218,6 +218,9 @@ enum class rust_opt : uint32_t
   // lhs, a `&[u8]`; rhs, a usize scratch local. Asserted: the slice is
   // nonempty, its last byte is nul and no other byte is.
   nul_terminated = 102,
+  // dst, an Option<usize>: the last index at which the `&[u8]` rhs holds the
+  // u8 lhs, else None. operands[0] is the usize loop index.
+  memrchr = 103,
   // dst, a usize: the number of bytes of the `&str` or `&[u8]` lhs that are
   // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
   // index.

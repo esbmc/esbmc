@@ -72,6 +72,7 @@ limitations.
 | slice equality on array or slice elements, slice ordering (`<`, `cmp`) | none | rejected | `unsupported_slice_eq_array` | `unsupported Rust call` / `expression` in core's `slice/cmp.rs` |
 | `core::str::count::{do_count_chars, char_count_general_case}` (not inline, so no exported MIR; reached by `str::chars().count()` and `Chars::count`) | `rust_opt::count_chars`: a byte loop over the `&str`/`&[u8]`, each byte read through a checked dereference, counting the bytes that are not UTF-8 continuation bytes | supported (PR vrs/str-count-chars) | `chars_count_pass`, `chars_count_fail`, `chars_count_long_fail`, `chars_count_nondet_pass`, `chars_count_nondet_fail` | the loop is bounded by the slice length, so a symbolic length needs `--incremental-bmc` (the nondet fixtures pin it); the result is exact, not an enclosure; core's word-at-a-time `do_count_chars` (`align_to` and `sum_bytes_in_usize`) is replaced by the same byte loop, which counts the same bytes (`count_chars` and its callees are not otherwise observable) |
 | `str` range slicing (`&s[a..b]`, `&s[a..]`, `&s[..b]`, `get` with a range), `str::from_utf8_mut`, `char::encode_utf8`, `str::split`, `split_inclusive`, `matches` and `match_indices` with a `char` pattern, `Chars::nth` | a raw pointer cast between `*mut [u8]` and `*mut str` (core's `from_utf8_unchecked_mut`) keeps the pointer's address and length, as `str` has `[u8]`'s representation; a closure constant lowers each upvar as a closure constant, so one that captures closures (`map_fold`'s, reached by `Chars::advance_by`) has one operand per field | supported (PR vrs/ch22-str-iter-harnesses) | `str_range_*`, `str_from_utf8_mut_pass`, `char_encode_utf8_*`, `str_split_char_*`, `chars_nth_*` | an out-of-range or non-char-boundary slice fails at core's `slice_error_fail`, whose constant-evaluation arm panics with `failed to slice string` (natively the message names the index; the oracle agrees on the verdict and line, not the text, for `str_range_boundary_fail` and `str_range_bounds_fail`); `str` ordering (`<`, `>=`) is a separate row. Loops in core's validation and `memchr` do not terminate without `--incremental-bmc` (the fixtures pin it). `rsplit`, `next_back` of a `char` searcher (`memchr::memrchr`) and `chars().count()` (`do_count_chars`) have no exported MIR and stay rejected |
+| `core::slice::memchr::memrchr` (not inline, so no exported MIR; reached by `CharSearcher::next_match_back`: `rfind`, `rsplit`, `rmatches`, `rsplit_once` with a `char` pattern) | `rust_opt::memrchr`: a byte loop from the end of the slice, each byte read through a checked dereference; `dst` is `Some(i)` for the greatest `i` with `text[i] == x`, else `None` | supported (PR vrs/memrchr) | `memrchr_rfind_pass`, `memrchr_rfind_fail`, `memrchr_rfind_nondet_pass`, `memrchr_rfind_nondet_fail` | the loop is bounded by the slice length, so it needs `--incremental-bmc` for a symbolic length (the fixtures pin it); the result is exact, not an enclosure. `StrSearcher::new` (`str::contains` with a `char` pattern) stays rejected |
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
 | `&dyn Trait`/`&mut dyn Trait` on crate-local traits (generic traits, auto-trait bounds such as `+ Send`, supertrait and default methods, generic impls): unsize coercion and dynamic method calls | a reference to `dyn Trait` is a `struct_type2t` `{data: pointer_type2t(empty_type2t), vtable: u64}`; the unsize coercion builds `constant_struct2t{typecast2t(&x), tag}`, the tag numbering each (dyn type, concrete type) coercion; a dyn call calls a dispatcher function that switches on `vtable` over every type coerced to that exact dyn type, `typecast2t`s `data` back to `&T` and calls T's method; any other tag reaches `code_assert2t(false)` | supported | `dyn_*` | the program is closed: every coercion is lowered before the dispatchers are final, and they are rebuilt until no function or coercion is new (at most rustc's recursion limit rounds, which no fixture reaches: rustc rejects the growing case first with E0275); a dyn value keeps its tag through an upcast (`dyn_key_pass`, `dyn_upcast_*`) |
 | `&dyn Sub` to `&dyn Super` upcasts (and `&mut`, chains) on crate-local traits | `dyn_upcast` statement: `constant_struct2t` of the target dyn type built from `member2t` of the source's `data` and `vtable`; the tag is the position of the concrete type in one list shared by all dyn types, so it is unchanged, and the program-closing step adds `(Super, C)` for every `(Sub, C)` coercion, transitively, so Super's dispatchers cover every value an upcast can produce | supported (this PR) | `dyn_upcast_pass`, `dyn_upcast_fail`, `dyn_upcast_mut_fail`, `dyn_upcast_chain_pass` | tags were per (dyn type, concrete type) pair and are now per concrete type, which changes no verdict (all 356 fixtures pass); the Box form is the next row |
@@ -168,6 +169,7 @@ limitations.
 | `mem::zeroed::<T>()` called from the crate's `unsafe` code, for a `T` whose all-zero bit pattern is valid (integers, `bool`, `char`, floats, thin raw pointers and raw slice pointers, and arrays, tuples and structs of them) | call-site lowering: the new `rust_opt::zero` terminator assigns `gen_zero(dst->type, true)` (`constant_int2t`, `constant_floatbv2t`, `NULL` pointer, `constant_struct2t`, `constant_array_of2t`); the driver admits only types for which `zero_valid` holds, including a layout check that rejects a struct with a restricted scalar range (`NonZero`, `NonNull`) | supported (this PR) | `unsafe_zeroed_*`, `unsupported_zeroed_*` | core's `assert_zero_valid` is replaced by the driver's check: a `T` that may not be all-zero (references, `Box`, `NonZero`, `NonNull`, `fn` pointers, `dyn` pointers, enums, unions) stays rejected as `unsupported Rust unsafe call`. Padding bytes of a struct are zero too |
 | `Rc<T>` and `rc::Weak<T>` of a sized `T` (including `T` with drop glue: `Box`, `Rc`, user `Drop`): `Rc::new`, `clone`, `strong_count`, `weak_count`, `ptr_eq` of one allocation, `Deref`, `downgrade`, `upgrade`, `get_mut`, `try_unwrap`, drop and the free on the last strong and weak drop; `Rc<Cell<_>>`, `Rc<RefCell<_>>` | alloc's `std::rc` bodies (and trait impls for its types) lowered from MIR like core's, over `NonNull`, `Cell` and the existing `Box` allocation model; core's `drop_in_place` of a sized pointee with drop glue is a call of rustc's drop-glue shim on the pointer; `intrinsics::abort` (a count overflow in `inc_strong`) is `Op::Panic` `abort` | supported (this PR) | `rc_*`, `unsupported_rc_dyn`, `unsupported_rc_make_mut` | the counts are real fields, so a dropped clone, a forgotten `Rc` (leak check) and a missing last free are all visible; `Rc<dyn Trait>` and `Rc::make_mut` are rejected; `Rc::ptr_eq` of two different allocations fails the existing different-object pointer comparison assertion |
 | `Arc<T>` of a sized `T` (including `T` with drop glue and `Arc<AtomicU8>` and the like): `Arc::new`, `clone`, `strong_count`, `weak_count`, `ptr_eq` of one allocation, `Deref`, `get_mut`, `into_inner`, `try_unwrap`, drop and the free on the last strong and weak drop; `Arc<Cell<_>>`, `Arc<RefCell<_>>` | alloc's `std::sync` bodies lowered from MIR like `Rc`'s, over `NonNull` and the single-threaded atomics; core's `x86 pause` (the end of `hint::spin_loop`) is a no-op `Op::Goto` | supported (this PR) | `arc_*`, `unsupported_arc_*` | the counts are real atomics, so a dropped clone, a forgotten `Arc` (leak check) and a missing last free are visible; `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange that may fail spuriously without bound (see Open limitations), so they are rejected; `Arc<dyn Trait>` and `Arc::make_mut` are rejected; threads are not modelled |
+| `std::sync::Mutex<T>` of a sized `T` without contention: `new`, `lock`, `try_lock`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop; `Arc<Mutex<T>>` | std's `Mutex`, `poison::Flag` and futex `Mutex` bodies lowered from MIR; the contended path and the wake are modelled | supported (this PR) | `mutex_*`, `unsupported_rwlock`, `unsupported_condvar` | no threads, so a held lock cannot be released: `lock` on a held mutex is a failing "deadlock" property; no panic unwinds, so a mutex is never poisoned; `RwLock`, `Condvar`, `Once`, `OnceLock` and threads are rejected |
 
 ## Kani suite
 
@@ -3783,3 +3785,57 @@ Rust call`. No C++ and no irep2 change.
 - Next run: `Mutex<T>` and `RwLock<T>` without contention, or a bounded
   model of a spuriously failing weak compare-exchange so that `downgrade`
   and `Weak::upgrade` can be admitted.
+
+## `Mutex<T>` increment
+
+std's `Mutex` is lowered from its MIR, as `Rc` and `Arc` are: `lowerable`
+admits the `std::sync::Mutex*`, `std::sync::poison::` and
+`std::sys::sync::mutex::` items and the methods of trait impls for `Mutex` and
+`MutexGuard` (`sync_item`). The lock word is core's single-threaded `AtomicU32`.
+Three driver changes, no C++ and no irep2 change:
+
+- `futex::Mutex::lock_contended` is `Op::Panic` with message `deadlock: Mutex
+  locked by the current thread`. With no threads, the compare-exchange in `lock`
+  fails only when the thread already holds the lock, and natively `lock` then
+  hangs (std documents a panic or a deadlock). A hang is not a safety violation
+  in Rust, so this reports a path that never terminates as a failed property.
+- `futex::Mutex::wake` is a no-op: `unlock` reaches it only when the state is
+  CONTENDED, which only `lock_contended` sets.
+- `Flag::guard` and `Flag::done` read std's `panicking()`: the static
+  `std::rt::panic_count::GLOBAL_PANIC_COUNT` is admitted as a constant (it is
+  written only while a panic unwinds, which `-Cpanic=abort` does not model, so
+  it stays 0) and the cold `is_zero_slow_path` call, reachable only with a
+  non-zero count, returns `true`. A mutex is therefore never poisoned.
+
+- Fixtures (new, 12): `mutex_{lock,unlock,try_lock,into_inner,static,arc,drop_glue}_pass`
+  (`mutex_unlock_pass` would fail as a deadlock if `Drop` did not unlock;
+  `mutex_drop_glue_pass` is a `Mutex<Box<u8>>`), `mutex_{value,try_lock}_fail`,
+  `mutex_relock_fail`, `unsupported_rwlock`, `unsupported_condvar`.
+- Rust fixtures: 988/988 under Bitwuzla and 988/988 under Z3 (976 before), full suite run with 3 fixtures at a time and a 120 s limit.
+- Native oracle: 9/9 verdict fixtures agree (every 8-bit input for the passing
+  ones; each `_fail` panics at ESBMC's line with its message). Kani 0.68.0: 9/9
+  agree. `mutex_relock_fail` is not given to the oracle: natively it hangs
+  (`timeout 5` exits 124), which is the behaviour the property stands for.
+- GOTO (`mutex_relock_fail`, `--goto-functions-only`): `Mutex::lock` is
+  `_5 = atomic_compare_exchange::<u32>(&lock->inner.futex.v, 0, 1, Acquire,
+  Relaxed)`, then `IF !(_5.discriminant == 0) THEN ASSERT 0 // deadlock:
+  Mutex locked by the current thread` and otherwise `Flag::guard(&lock->poison)`
+  and `map_result` building the guard.
+- Mutation: dropping `sync_item` from the `std` arm of `lowerable` rejects all 10
+  verdict fixtures; turning the `lock_contended` panic into a goto makes
+  `mutex_relock_fail` SUCCESSFUL and changes no other fixture.
+- Kani suite: of the 704 `.rs` files under `tests/kani` (Kani checkout
+  `41d68ea`), 4 (0.6%) name `Mutex` (`SizeAndAlignOfDst/{main,main_assert,main_assert_fixme}`,
+  `Drop/drop_slice`); all four need `Arc<Mutex<dyn Trait>>` or `Arc<Mutex<[T]>>`
+  unsizing, which stays rejected, so no harness changes outcome. `RwLock` and
+  `Condvar` occur in none. The suite was not re-run with `oracle/adapt_kani.py`.
+- Limitations: `RwLock`, `Condvar`, `Once`, `OnceLock`, `LazyLock`, `Barrier`,
+  `mpsc` and `thread::spawn` are rejected; `Mutex<dyn Trait>` and `Mutex<[T]>`
+  coercions are rejected. `Mutex::lock` on a held mutex is reported as a
+  failure although it is a hang rather than undefined behaviour; once threads
+  are supported, a held lock may be released by another thread and this
+  property must become a wait. A poisoned mutex is unreachable, so the
+  `PoisonError` paths are never exercised. Coverage of added C++ lines: not
+  applicable (no C++ changed).
+- Next run: `RwLock<T>` without contention (the same futex shape, with reader
+  counts), or `Arc<dyn Trait>`.
