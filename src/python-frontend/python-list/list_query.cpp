@@ -850,13 +850,6 @@ exprt python_list::contains_list(const exprt &item, const exprt &list)
   converter_.add_instruction(code_declt(build_symbol(ret)));
 
   const type_handler &th = converter_.get_type_handler();
-  auto hash_of = [&th](const typet &t) {
-    constant_exprt id(size_type());
-    id.set_value(integer2binary(
-      std::hash<std::string>{}(th.type_to_string(t)),
-      config.ansi_c.address_width));
-    return id;
-  };
 
   // The inner lists' element types are not recorded, so keep list_eq's
   // int/float path open: [1] in [[1.0]] holds in Python.
@@ -866,9 +859,9 @@ exprt python_list::contains_list(const exprt &item, const exprt &list)
   call.arguments() = {
     list,
     item,
-    hash_of(list.type()),
+    th.tagged_scalar_type_id(list.type()),
     from_integer(get_list_compare_depth(), size_type()),
-    hash_of(double_type())};
+    th.tagged_scalar_type_id(double_type())};
   call.type() = bool_type();
   call.location() = converter_.get_location_from_decl(list_value_);
   converter_.add_instruction(call);
@@ -902,23 +895,16 @@ exprt python_list::contains_number(const exprt &item, const exprt &list)
   converter_.add_instruction(code_declt(build_symbol(ret)));
 
   const type_handler &th = converter_.get_type_handler();
-  auto hash_of = [&th](const typet &t) {
-    constant_exprt id(size_type());
-    id.set_value(integer2binary(
-      std::hash<std::string>{}(th.type_to_string(t)),
-      config.ansi_c.address_width));
-    return id;
-  };
   code_function_callt call;
   call.function() = build_symbol(*func);
   call.lhs() = build_symbol(ret);
   call.arguments() = {
     list,
     build_address_of(build_symbol(value)),
-    hash_of(value_type),
-    hash_of(long_long_int_type()),
-    hash_of(double_type()),
-    hash_of(bool_type())};
+    th.tagged_scalar_type_id(value_type),
+    th.tagged_scalar_type_id(long_long_int_type()),
+    th.tagged_scalar_type_id(double_type()),
+    th.tagged_scalar_type_id(bool_type())};
   call.type() = bool_type();
   call.location() = loc;
   converter_.add_instruction(call);
