@@ -268,6 +268,13 @@ void esbmc_parseoptionst::configure_sv_comp_threads(
     options.set_option("smt-symex-guard", true);
     options.set_option("smt-during-symex", true);
   }
+  // --parallel-solving jobs would all solve on that one context (#12669).
+  if (options.get_bool_option("parallel-solving"))
+  {
+    log_status("--parallel-solving: not sharing a solver across schedules");
+    options.set_option("smt-symex-guard", false);
+    options.set_option("smt-during-symex", false);
+  }
   // A solver flag still takes precedence over the default.
   if (!cmdline.isset("default-solver") && solver_built_in("bitwuzla"))
     options.set_option("default-solver", "bitwuzla");
