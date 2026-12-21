@@ -1,4 +1,4 @@
-CORE
+THOROUGH
 main.rs
 --incremental-bmc
 ^VERIFICATION FAILED$
