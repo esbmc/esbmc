@@ -2649,3 +2649,11 @@ expected verdict, the 3 timeouts remain, none is rejected. 984 of 984
 
 Next by the ranking: the three Bitwuzla timeouts and the Z3 and Bitwuzla cost of `run_utf8_validation` over symbolic bytes (6 crates), which is
 a solver question, not a frontend construct.
+
+### Challenge 31 (`BinaryHeap`): harnesses measured
+
+Status: in progress (this PR, `vrs/binary-heap`). Chosen by evidence: the first
+probe (`BinaryHeap::new()`) stopped at the frontend's allow-list for `alloc`
+(`lowerable`), not at a missing construct; alloc's own MIR for `BinaryHeap`,
+`PeekMut` and `Hole` is exported (generic code), so the sift functions run
+unmodified. verify-rust-std `a53917f2dab`.
