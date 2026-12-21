@@ -2493,8 +2493,8 @@ claims it) for `split_char_next_back_{4,8}` and
 
 Fixtures: `chars_count_{pass,fail,long_fail,nondet_pass,nondet_fail}` (literal
 strings of 8 and 64 bytes, so both callees run, and a three-byte nondeterministic
-UTF-8 string). 978 of 978 `rust-frontend` fixtures pass under Bitwuzla and under
-`--z3` (45 s budget raised to 120 s here). The native oracle agrees on all five;
+UTF-8 string). 980 of 980 `rust-frontend` fixtures pass under Bitwuzla and under
+`--z3` (120 s budget here instead of 45 s). The native oracle agrees on all five;
 Kani not run. Reversing the continuation test (`0xC0` to `0x80`) fails all five.
 `unsupported_str_chars_count` is removed: the construct now verifies.
 
