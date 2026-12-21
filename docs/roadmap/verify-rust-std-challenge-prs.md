@@ -2650,6 +2650,82 @@ expected verdict, the 3 timeouts remain, none is rejected. 984 of 984
 Next by the ranking: the three Bitwuzla timeouts and the Z3 and Bitwuzla cost of `run_utf8_validation` over symbolic bytes (6 crates), which is
 a solver question, not a frontend construct.
 
+### Challenge 31 (`BinaryHeap`): harnesses measured
+
+Status: draft, `vrs/binary-heap` (esbmc#12665). Measured 2026-12-21 on ESBMC master
+`276220675` plus this PR (version 8.9.0, Linux x86_64, Rust `nightly-2026-05-01`,
+verify-rust-std `a53917f2dab`, Bitwuzla 0.9.0 and Z3 built in this run; CaDiCaL
+2.1.2 for Bitwuzla came from `git clone`, the archive URL returns HTTP 403),
+`esbmc --incremental-bmc main.rs`, 3 jobs at a time, 180 s and 6 GB per crate.
+Challenge 31 is open (tracking issue #746); CBMC was not run, "expected" is the
+verdict the specification gives.
+
+**Choice.** Chosen by evidence: the first probe (`BinaryHeap::new()`) stopped at
+the frontend's allow-list for `alloc` (`lowerable`), not at a missing construct.
+alloc's own MIR for `BinaryHeap`, `PeekMut` and `Hole` is exported (generic
+code), so `push`, `pop`, the sifts, `rebuild`, `append` and `into_sorted_vec`
+run unmodified. Nothing is copied from alloc.
+
+**Harnesses.** `scripts/vrs/ch31_harnesses.py` writes 20 crates per size over
+`BinaryHeap<u8>` with N nondeterministic elements (N in 2 and 3), and a user
+`Bad(u8)` whose `Ord` is nondeterministic (the challenge requires safety for
+any `Ord`). They reach the target functions only through the public API (`Hole::*`,
+`sift_*`, `rebuild*` are private). Bounded to N elements and to `u8`: **this does
+not solve Challenge 31, which requires arbitrary length and generic `T`.**
+
+| Result (Bitwuzla) | N = 2 | N = 3 |
+|---|---|---|
+| `push_peek`, `pop_order` (descending, sum preserved), `into_sorted_vec`, `from_vec`, `append`, `extend`, `peek_mut_deref_mut`, `peek_mut_pop`, `peek_mut_forget` (leaked guard leaves length 1), `bad_ord_push_pop`, `bad_ord_from_vec`, `retain` | expected SUCCESSFUL, 12 of 12 (5 to 38 s) | 11 of 12 (12 to 94 s); `retain_3` no verdict at 180 s |
+| `_fail` crates (`push_peek`, `pop_order`, `into_sorted_vec`, `peek_mut_deref_mut`) | 3 of 3 FAILED (4 to 6 s; `push_peek_fail_2` not run) | 4 of 4 FAILED (12 to 20 s) |
+| `bad_ord_peek_mut`, `clear_into_vec` | rejected | rejected |
+| `drain_sorted`, `into_iter_sorted` | rejected by rustc: the features are not in `-Zallow-features` | same |
+
+No wrong verdict. Before this PR every crate stopped at `BinaryHeap::new` (the
+`alloc` allow-list). Remaining stops: `bad_ord_peek_mut` (`into_sorted_vec` of
+the struct `Bad`, core `ptr/mod.rs:642`), `clear_into_vec` (`BinaryHeap::clear`
+drains through `vec::Drain`, whose drop is not lowered; unlowered `Drop::drop`),
+and the two unstable sorted iterators.
+
+**Z3.** The same crates were not decided under Z3 within 290 s, N = 2 included:
+only `bad_ord_from_vec` finished (66 s) of the nondeterministic crates tried
+(`bad_ord_from_vec`, `push_peek`, `pop_order`, `pop_order_fail`, `into_sorted_vec`,
+`into_sorted_vec_fail`, `peek_mut_deref_mut`, `peek_mut_deref_mut_fail`). The `rust-frontend` CI job runs every fixture under Z3 with a 45 s budget,
+so the nondeterministic crates are not fixtures. The two fixtures in this PR
+(`binary_heap_concrete_{pass,fail}`: three concrete pushes and pops) run in 22 s
+and 10 s under Bitwuzla; under Z3 neither finished in 100 s. This is the Z3
+cost of Vec growth and validation already recorded for Challenge 22, not a
+verdict difference. **Gate not met: the fixtures do not pass under `--z3` in
+the CI budget.**
+
+**What this PR changes.** `binary_heap_item` admits alloc's `BinaryHeap`,
+`PeekMut`, `Hole` and the iterators of that module (and their closures, through
+`typeck_root_def_id`). `Hole::drop`'s `copy_nonoverlapping` is lowered like the
+crate's own: a non-overlap assertion, bounds and alignment through dereferences,
+then one `memcpy`. Before, it was an assertion `copy_nonoverlapping is not modelled`
+(a FAILED verdict on every push, no false proof). GOTO excerpt, `Hole::drop`
+(`--goto-functions-only`):
+
+```
+ASSERT !(SAME-OBJECT(src, dst)) || POINTER_OFFSET(src) + 1 * 1 <= POINTER_OFFSET(dst)
+       || POINTER_OFFSET(dst) + 1 * 1 <= POINTER_OFFSET(src) // copy_nonoverlapping ranges overlap
+OTHER *src;  OTHER *dst;
+FUNCTION_CALL: memcpy((void *)dst, (void *)src, 1 * 1)
+```
+
+Mutation: dropping the `modelled` clause makes `binary_heap_concrete_pass` read
+FAILED (`copy_nonoverlapping is not modelled`); dropping the allow-list entry
+makes it stop at `unsupported Rust call`. The 998 `rust-frontend` fixtures pass
+under Bitwuzla. The native oracle agrees on both committed fixtures (the `_fail` panics at the
+same assertion) and, with a 3000-run cap, on the 8 N = 2 crates tried as
+fixtures earlier (8 of 8). Kani not run. Coverage unmeasured (Rust code only).
+
+**What a submission would need.** Contracts on `Hole::*`, `sift_*` and the safe
+abstractions in `alloc::collections::binary_heap` as Kani `proof_for_contract`
+harnesses passing verify-rust-std's ESBMC `--binary` workflow, with unbounded
+proofs over generic `T` and any `Ord`. The harnesses here are bounded evidence.
+
+Next by the ranking: Z3 cost of the heap fixtures; `vec::Drain` drop (`clear`);
+`into_sorted_vec` of a struct element; `retain_3`.
 ### Challenge 26 (`Rc`): `from_raw` family (PR vrs/rc-raw-pointers)
 
 Measured 2026-12-21 on ESBMC master `f2c5caa9c` plus this PR (Linux x86_64,
