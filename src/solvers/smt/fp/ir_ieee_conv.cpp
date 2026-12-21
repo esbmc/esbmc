@@ -1174,9 +1174,11 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
     smt_astt negative = ctx->mk_xor(is_negative(side1), is_negative(side2));
     smt_astt inf_quotient = ctx->mk_and(inf1, ctx->mk_not(inf2));
     smt_astt zero_quotient = ctx->mk_and(inf2, ctx->mk_not(inf1));
+    // An integer quotient within the significand range is representable,
+    // e.g. x / x or 6.0 / 3.0 for a symbolic x.
     smt_astt flushed = round_to_format(
       real_result,
-      nullptr,
+      ctx->mk_isint(real_result),
       {side1, side2},
       fbv_type,
       rounding_mode,
