@@ -14259,6 +14259,33 @@ either leg.
 Not done: tests 2,401 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: the
 same legs with `--offset 2400`, or WI-4.
 
+### M9 (WI-6, fifteenth step) — 2026-12-21, the `slice` and `interval-guard` parity jobs over tests 2,401 to 3,000: no divergence
+
+Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla), Ubuntu 24.04, LLVM 18, 4
+cores, master `7254788f5`. Both legs ran `--offset 2400 --limit 600 --timeout 30
+--jobs 2` at once.
+
+| Leg | Flags | Agreed | Diverged | No verdict | Timed out | Skipped | Abstract |
+|---|---|---|---|---|---|---|---|
+| slice | `--b=--no-slice` | 511 | 0 | 86 | 3 | 124 | 110 |
+| interval-guard | `--b=--no-interval-symex-guard` | 536 | 0 | 54 | 10 | 0 | 112 |
+
+The slice leg's timeouts are `github_9785_int_base_stores{,_fail}` (both legs,
+over 300 s on master too, as the 2026-12-20 Q6 entry records) and
+`irep2_only_builtin_inf_abs`: A is `VERIFICATION SUCCESSFUL`, B (`--no-slice`)
+was still solving after 150 s when re-run alone, so it is slow, not divergent.
+The interval-guard leg's timeouts are the five tests that exist to exercise the
+guard (`github_interval_guard`, `interval_symex_guard_{fail,nested,never_enters,two_loops}`),
+where B has no loop bound and does not finish, plus `github_9785_int_base_stores{,_fail}`,
+`irep2_only_builtin_inf_abs`, `memtrack_buffer_two_routes` and
+`neon_convert_nondet_direct`, which time out on both legs. The kernel killed a
+process for memory during the run, so some of those may be load; the retry
+budget was spent on the interval-guard leg (4 tests not retried). None is a
+verdict divergence. The no-verdict tests reach none on either leg.
+
+Not done: tests 3,001 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: the
+same legs with `--offset 3000`, or WI-4.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
