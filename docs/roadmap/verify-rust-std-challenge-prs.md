@@ -3082,3 +3082,8 @@ native-frontend harnesses on the real library, evidence and not a submission.
 Next by the ranking: `Box<[T]>`/`Box<str>` clone, default and `from` (7), the
 `new_uninit_slice` and `new_zeroed_slice` forms (4), then initialisation
 tracking for `assume_init` (6 crates).
+
+### Challenge 24 (`Vec` part 2): harnesses measured (PR vrs/fix-12755-vec-collect)
+
+Status: in progress (this PR). Item: `Vec` from iterators (`collect`, `extend`,
+`extract_if`) and the crash esbmc#12755.
