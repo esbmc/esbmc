@@ -52,6 +52,18 @@ static bool is_stable_value(const expr2tc &expr)
     });
     return ok;
   }
+  case expr2t::if_id:
+  {
+    const if2t &sel = to_if2t(*b);
+    bool ok = is_comparison_expr(sel.cond);
+    if (ok)
+      sel.cond->foreach_operand([&ok](const expr2tc &e) {
+        if (ok && !is_stable_value(e))
+          ok = false;
+      });
+    return ok && is_stable_value(sel.true_value) &&
+           is_stable_value(sel.false_value);
+  }
   default:
     return false;
   }
