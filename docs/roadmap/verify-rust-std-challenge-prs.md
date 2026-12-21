@@ -2781,3 +2781,10 @@ native-frontend harnesses on the real library, evidence and not a submission.
 
 Next by the ranking: `Rc::new_uninit` with `assume_init` (3), `Rc<[T]>`
 from slices (2), then Challenge 27 (`Arc`), which shares the shape.
+
+### Challenge 27 (`Arc`): `from_raw` family (PR vrs/arc-raw-pointers)
+
+Status: in progress (this PR). Chosen as the next increment of the Challenge 26
+ranking: `ArcInner<T>` has the layout of `RcInner<T>` (two counts, then the
+value), so the `rc_raw` check of the `Rc` PR applies to `Arc::from_raw`,
+`increment_strong_count`, `decrement_strong_count` and `sync::Weak::from_raw`.
