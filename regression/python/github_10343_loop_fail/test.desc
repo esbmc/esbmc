@@ -2,3 +2,5 @@ CORE
 main.py
 
 ^VERIFICATION FAILED$
+^Violated property:$
+^  assertion seen == 2$
