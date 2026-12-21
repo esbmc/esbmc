@@ -3448,7 +3448,9 @@ exprt string_handler::read_tagged_str_receiver(
   const nlohmann::json &call_json)
 {
   if (!converter_.get_type_handler().is_tagged_scalar_type(receiver.type()))
-    return receiver;
+    return call_json["func"]["value"]["_type"] == "Attribute"
+             ? converter_.guard_method_receiver(receiver, method, call_json)
+             : receiver;
 
   const std::string refusal =
     "calling '" + method +

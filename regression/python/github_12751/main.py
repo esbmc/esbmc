@@ -2,11 +2,13 @@ import random
 
 
 class D:
+
     def val(self):
         return 2
 
 
 class H:
+
     def __init__(self, flag):
         self.c: D | None = None
         if flag:

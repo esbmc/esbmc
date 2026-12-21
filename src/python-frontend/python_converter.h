@@ -535,6 +535,15 @@ public:
     const nlohmann::json &element,
     bool is_self = false);
 
+  /// @p receiver of a call of @p method, raising AttributeError when it is
+  /// None. The raise is part of the returned value, so it runs where the
+  /// receiver is evaluated: after an earlier argument's calls, and only when an
+  /// and/or operand or a comprehension's filter lets the call run.
+  exprt guard_method_receiver(
+    const exprt &receiver,
+    const std::string &method,
+    const nlohmann::json &element);
+
   bool is_attribute_base_expression(const nlohmann::json &node);
 
   codet get_compound_store(
