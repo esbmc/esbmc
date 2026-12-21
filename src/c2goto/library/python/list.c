@@ -1682,12 +1682,10 @@ bool __ESBMC_list_contains_number(
     }
     else
     {
-      const double f = item_is_float ? item_float : elem_float;
-      const int64_t n = item_is_float ? elem_int : item_int;
-      // 2^63 bounds the doubles an int64 can equal; the cast is then exact.
       if (
-        f >= -9223372036854775808.0 && f < 9223372036854775808.0 &&
-        (double)(int64_t)f == f && (int64_t)f == n)
+        __ESBMC_int_float_eq(
+          item_is_float ? elem_int : item_int,
+          item_is_float ? item_float : elem_float))
         return true;
     }
   }
