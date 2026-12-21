@@ -1,0 +1,5 @@
+CORE
+main.c
+--interval-analysis --unwind 10
+^VERIFICATION FAILED$
+assertion count == 1$

@@ -232,6 +232,8 @@ public:
     goto_programt::const_targett call,
     const irep_idt &callee,
     const ai_baset &ai);
+  /// Forgets every symbol @p callee may write.
+  void forget_written(const irep_idt &callee, const ai_baset &ai);
   /// Forgets what a write to the lvalue \p target may change, through a
   /// pointer as havoc_through_pointer does.
   void havoc_target(const expr2tc &target, const ai_baset *ai = nullptr);

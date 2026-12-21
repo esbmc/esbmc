@@ -1104,16 +1104,19 @@ void interval_domaint::apply_return(
   const irep_idt &caller = ai.function_of(call);
   const irep_idt &callee = to_symbol2t(code.function).thename;
 
+  restore_unwritten(call, callee, ai);
+
   // The callee's exit state may hold a nested activation's values for the
-  // caller's own locals.
+  // caller's own locals. Within the call cycle it is not final either: the
+  // cycle's fixed point is still running and does not revisit this return
+  // when the exit state grows, so what the callee writes is unknown (#12676).
   if (const std::vector<expr2tc> *locals = ai.reentered_locals(caller, callee))
   {
+    forget_written(callee, ai);
     for (const expr2tc &decl : *locals)
       havoc_rec(decl);
     havoc_arguments(caller, ns);
   }
-  else
-    restore_unwritten(call, callee, ai);
 
   if (is_nil_expr(code.ret))
     return;
@@ -1178,6 +1181,25 @@ void interval_domaint::restore_unwritten(
   for (const auto &[id, value] : *before.intervals)
     if (unwritten(id))
       (*intervals)[id] = value;
+}
+
+void interval_domaint::forget_written(
+  const irep_idt &callee,
+  const ai_baset &ai)
+{
+  const ai_baset::writest &writes = ai.writes_of(callee);
+  if (writes.anything)
+  {
+    clear_state();
+    return;
+  }
+  const auto &taken = *ai.address_taken();
+  copy_if_needed();
+  for (auto it = intervals->begin(); it != intervals->end();)
+    it = writes.symbols.count(it->first) ||
+             (writes.through_pointer && taken.count(it->first))
+           ? intervals->erase(it)
+           : std::next(it);
 }
 
 template <class Interval>
