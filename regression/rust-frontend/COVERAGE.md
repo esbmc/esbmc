@@ -174,7 +174,7 @@ limitations.
 | `std::sync::RwLock<T>` of a sized `T` without contention: `new`, `read`, `write`, `try_read`, `try_write`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop, `static` locks, `RwLock<Box<_>>` | std's `RwLock`, `poison::Flag` and futex `RwLock` bodies lowered from MIR; the contended paths panic and the wake is a no-op; weak compare-exchanges inside the lock are strong | supported (this PR) | `rwlock_*` | no threads: `read` on a write-locked lock and `write` on a locked lock are failing "deadlock" properties; no panic unwinds, so the lock is never poisoned; `downgrade` is unstable and rejected; `Condvar`, `Once`, `OnceLock` and threads are rejected |
 
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
-| `VecDeque<T>` of sized `T` without drop glue: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | in progress (this PR) | `vec_deque_*` | |
+| `VecDeque<T>` of sized `T` without drop glue: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | in progress (this PR): admitted and lowered; `push_back` after `with_capacity(4)` does not terminate under Z3 (see the VecDeque note) | none yet | |
 
 ## Kani suite
 
@@ -3903,3 +3903,23 @@ only; no C++ and no irep2 change:
   (no C++ changed).
 - Next run: `Arc<dyn Trait>`, or re-measure the Kani ranking with
   `oracle/adapt_kani.py` and take its top rejected construct.
+
+## VecDeque increment (in progress)
+
+Driver-only so far: `binary_heap_item` also admits alloc's `vec_deque` items, and
+`core_integer_copy` also accepts `ptr::copy` of integers inside a `vec_deque`
+body (its `wrap_copy`/`handle_capacity_increase`). `VecDeque::new`, `with_capacity`
+and `capacity` verify. `push_back` on `VecDeque::<u8>::with_capacity(4)` reaches
+`grow` and `handle_capacity_increase` although `len == 0 < cap == 4`: the guard
+`len == cap` in `push_back_mut` is not folded by symex (the same `Vec::push`
+shape is), so the memmove loop unwinds without bound (130000 iterations, timeout
+under Z3). Cause not found; next step is to compare the SSA of
+`VecDeque::push_back_mut`'s `is_full` with `Vec::push`'s. No fixture added,
+because none verifies yet. Measured this run (Kani `main`, `adapt_kani.py`,
+`--z3 --timeout 20`): 799 harnesses, 317 dropped (not plain), 482 run: match 268
+(33.5% of 799), differs 8, resource-limited 17, frontend 78, rustc 428 (counts
+as printed by the script, whose percentages are of all 799). Frontend
+rejections by construct: local type 28, call 22 (10 of them `exp`/`ln`/`log*`/`powf`),
+extern fn call 8, constant 5, transmute 4, expression 3, unsize 2+2, fn pointer
+comparison 2, unsafe call 1, `Box<dyn>` with drop glue 1. Bitwuzla was not built
+(CaDiCaL 2.x download refused), so only Z3 was available.
