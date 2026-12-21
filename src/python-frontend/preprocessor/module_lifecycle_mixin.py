@@ -104,6 +104,11 @@ class ModuleLifecycleMixin:
                     ast.fix_missing_locations(func)
                 node.body = helper_functions + node.body
 
+            if self.range_getitem_helper_added:
+                helper = self._create_range_getitem_helper()
+                self.ensure_all_locations(helper)
+                node.body = [helper] + node.body
+
             if self._needs_dataclass_field_helper:
                 helper_class = self._build_dataclass_field_helper_class(node)
                 node.body = [helper_class] + node.body
