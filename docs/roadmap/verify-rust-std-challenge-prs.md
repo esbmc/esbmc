@@ -2979,11 +2979,12 @@ whose body is `src=<Counter as Clone>::clone(..); ASSIGN *dst=src;` (the user's
 checks). Fixtures (17): `box_default_{pass,fail,user_pass,user_fail,leak_pass,leak_fail}`,
 `box_clone_{pass,fail,alias_fail,user_pass,user_fail,leak_pass,leak_fail}`,
 `box_init_write_{pass,fail}` and the two `unsupported_box_*` that pin what stays
-rejected. All 1049 `rust-frontend` directories under Bitwuzla and under `--z3`
-(4 jobs): every fixture passes except `binary_heap_concrete_{pass,fail}`, which the
-`--modes CORE` runner skips (their `test.desc` is `THOROUGH`, exit 10 in 0.06 s;
-unchanged) and `string_from_pass` under `--z3` with 4 jobs (timed out; passes
-alone in 3 s Bitwuzla and 85 s Z3). Mutation: removing `box_init_item` from
+rejected. All 1061 `rust-frontend` directories, after merging master (`b5ce3ac01`),
+under Bitwuzla and under `--z3` (4 jobs): 1059 pass under each; the other two are
+`binary_heap_concrete_{pass,fail}`, which the `--modes CORE` runner skips (their
+`test.desc` is `THOROUGH`; exit 10 in 0.06 s; unchanged). Before the merge,
+`string_from_pass` timed out under `--z3` with 4 jobs and passed alone (3 s
+Bitwuzla, 85 s Z3). Mutation: removing `box_init_item` from
 `lowerable` makes the nine tested pass and `_fail` fixtures fail (rejected). The
 native oracle agrees on all 15 run-time fixtures; `box_default_leak_fail` needed a
 non-inlined `leak()` followed by a stack-scribbling call before LeakSanitizer
