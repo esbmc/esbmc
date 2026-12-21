@@ -2697,8 +2697,21 @@ cost of Vec growth and validation already recorded for Challenge 22, not a
 verdict difference. **Gate not met: the fixtures do not pass under `--z3` in
 the CI budget.**
 
-**CI job after the move to `THOROUGH`** (esbmc#12721), status: in progress (this
-PR).
+**Z3 re-measured** (esbmc#12719, fixed by esbmc#12715; fixtures restored to `CORE`
+by esbmc#12735). esbmc#12721 had moved both fixtures to `THOROUGH`, which the CI
+job's `--modes CORE` runner reports as exit 10, so the job failed on every PR and
+no CI job ran them. Since esbmc#12715 (allocation-failure paths are no longer
+explored for `.rs` inputs) Z3 decides both. 2026-12-21, master `343337630`,
+`--z3 --incremental-bmc`, 3 to 4 runs at a time:
+
+| Z3 | `binary_heap_concrete_pass` | `binary_heap_concrete_fail` |
+|---|---|---|
+| 4.8.12 (the CI job's) | SUCCESSFUL, 43 to 46 s (4 runs) | FAILED, 1 s |
+| 4.13.3 | SUCCESSFUL, 5 s | FAILED, 1 s |
+| 4.16.0 | SUCCESSFUL, 16 s | FAILED, 1 s |
+
+Under Bitwuzla 0.9.0 they take 9 s and 1 s. The N = 2 and N = 3 crates above were
+not re-measured under Z3.
 
 **What this PR changes.** `binary_heap_item` admits alloc's `BinaryHeap`,
 `PeekMut`, `Hole` and the iterators of that module (and their closures, through

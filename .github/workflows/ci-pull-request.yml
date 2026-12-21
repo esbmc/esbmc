@@ -89,13 +89,9 @@ jobs:
         # --ir before the Rust option guard runs.
         for tool in "$esbmc" "$esbmc --z3"; do
           for descriptor in regression/rust-frontend/*/test.desc; do
-            # Z3 does not finish the THOROUGH fixtures (#12719).
-            if [[ "$tool" == *--z3 && "$(head -n 1 "$descriptor")" == THOROUGH ]]; then
-              continue
-            fi
             name=$(basename "$(dirname "$descriptor")")
             python3 regression/testing_tool.py --tool="$tool" \
-              --regression=rust-frontend --file="$name" --modes CORE THOROUGH \
+              --regression=rust-frontend --file="$name" --modes CORE \
               --timeout 120 || { echo "::error::$name failed with $tool"; status=1; }
           done
         done
