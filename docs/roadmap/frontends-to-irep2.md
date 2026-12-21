@@ -7236,3 +7236,21 @@ through the lambda argument test; the bool-call, dunder and funcdef tests are pi
 `check_python_tests.sh` passes; 345 of those 346 tests passed and none failed (the run was stopped at the 10-minute cap with one unfinished).
 Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines
 follow the surrounding style).
+
+## 232. The operator-mapping and tagged-literal float tests read the IREP2 type (2026-12-21)
+
+`map_operator` (`converter_internal.h`) chose `lshr` for an unsigned right shift and the `ieee_*` operators for a float with
+`type.is_unsignedbv()` and `type.is_floatbv()`; `dynamic_type_handler::build_addsub_literal` told a float literal from an int or
+bool one with `literal.type().is_floatbv()`. Each now probes with `scalar_probe_type` and tests the IREP2 kind, as entries 193 to
+230 do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. A literal that is
+neither float, int nor bool is still refused with the same message.
+
+Evidence, Z3 only: `--goto-functions-only` output of 500 `regression/python` directories (those whose `main.py` contains `>>`, a
+float literal, `float`, `lambda`, `__add__` or `dynamic`) is identical to the unchanged binary's, apart from `__file__`,
+`unpack` and `compvar` lines. Making `map_operator`'s probe the empty type changes the GOTO of `cmath_inverse_pure_imag_fail`
+but no verdict, so that site is pinned by the GOTO diff only. Making the `build_addsub_literal` test never match makes the new
+`dynamic_type_tag_float_literal_add` and `_fail` report the unsupported-literal error instead of a verdict;
+`dynamic_type_tag_none_literal_add_unsupported` pins the refusal of a literal of another kind. Unit tests 1071/1071; `check_python_tests.sh` passes. Of the 151 `cmath`, `complex` and `dynamic_type_scalar_tag_(add|sub)` regression tests run
+under `-j4`, six `complex_*` ones failed on this memory-limited machine (a worker was killed); two of them,
+re-run alone, give no verdict with the unchanged binary either. Not run: Bitwuzla (not built here), the full python label,
+SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows unrelated lines; the changed lines follow the surrounding style).
