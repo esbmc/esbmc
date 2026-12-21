@@ -966,6 +966,54 @@ Violated property:
 VERIFICATION FAILED
 ```
 
+### Include paths and macros
+
+ESBMC parses C with clang, and these options reach clang's preprocessor:
+
+- `-I path` (`--include`) searches `path` before the system headers.
+- `--idirafter path` searches `path` after them, so it can supply a header the
+  host lacks without hiding one it has. With `stubs/linux/limits.h` and
+  `stubs/stdint.h`, `--idirafter stubs` lets a program that includes
+  `<linux/limits.h>` parse on macOS and still reads the system `<stdint.h>`;
+  `-I stubs` would read the stub `<stdint.h>` instead.
+- `-D NAME` or `-D NAME=VALUE` (`--define`) defines a macro, as a compiler's
+  `-D` does.
+- `--sysroot path` reads the system headers from `path/usr/include` instead of
+  the sysroot ESBMC was built with (on macOS, the SDK found at build time).
+- `--nostdinc` drops the system headers. ESBMC's own headers for its C library
+  models (`stdio.h`, `stdlib.h`, `string.h`, `pthread.h` and others) and
+  clang's (`stdint.h`, `stddef.h`, `float.h` and others) are still found; any
+  other, such as `assert.h` or `unistd.h`, must come from `-I` or
+  `--idirafter`.
+- `-W` passes a warning option to clang: `-Wno-array-bounds` silences that
+  warning, and `-Werror=return-type` makes it an error, which stops the run
+  with `PARSING ERROR`. `-Wc,OPT1,OPT2` passes each option after `c,` to clang
+  unchanged.
+
+`--verbosity clang:9` prints the clang command line and the order in which it
+searches the include directories.
+
+A macro can pick the configuration to verify:
+
+```c
+// buf.c
+#ifndef BUF_SIZE
+#define BUF_SIZE 4
+#endif
+int main(void)
+{
+  char buf[BUF_SIZE];
+  for (int i = 0; i < 8; i++)
+    buf[i] = 0;
+  return buf[0];
+}
+```
+
+```sh
+esbmc buf.c                 # VERIFICATION FAILED: array `buf' upper bound
+esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
+```
+
 ## Reading a CBMC goto-binary
 
 `--binary` reads a goto-binary instead of source code, including one written by
