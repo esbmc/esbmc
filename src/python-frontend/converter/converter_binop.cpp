@@ -3241,10 +3241,8 @@ static bool
 is_none_arithmetic(const std::string &op, const exprt &lhs, const exprt &rhs)
 {
   if (rhs.type() == none_type())
-    return true;
-  return lhs.type() == none_type() &&
-         !(op == "Mod" && type_utils::is_string_type(lhs.type())) &&
-         op != "In" && op != "NotIn";
+    return !(op == "Mod" && type_utils::is_string_type(lhs.type()));
+  return lhs.type() == none_type() && op != "In" && op != "NotIn";
 }
 
 static void reject_opaque_array_operator(
