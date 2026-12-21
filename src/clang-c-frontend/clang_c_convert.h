@@ -156,7 +156,6 @@ protected:
 
   void collect_address_taken_labels(const clang::Stmt &body);
 
-  bool convert_builtin_types();
   virtual bool convert_top_level_decl();
 
   /**

@@ -67,25 +67,6 @@ bool clang_c_convertert::convert()
   return false;
 }
 
-bool clang_c_convertert::convert_builtin_types()
-{
-  // Convert va_list_tag
-  const clang::Decl *q_va_list_decl = ASTContext->getVaListTagDecl();
-  if (q_va_list_decl)
-  {
-    exprt dummy;
-    if (get_decl(*q_va_list_decl, dummy))
-      return true;
-  }
-
-  // TODO: clang offers several informations from the target architecture,
-  // such as primitive type's size, much like our configt class. We could
-  // offer an option in the future to query them from the target system.
-  // See clang/Basic/TargetInfo.h for what clang has to offer
-
-  return false;
-}
-
 bool clang_c_convertert::convert_top_level_decl()
 {
   if (AST)
