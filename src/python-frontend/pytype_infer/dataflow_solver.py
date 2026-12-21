@@ -1580,6 +1580,22 @@ def initialize_environments(func_node, cfg, context):
         context,
     )
 
+    key = function_key(func_node, context)
+
+    print(
+        "[PYTYPE ENTRY ENV]",
+        key,
+        "=>",
+        entry_env,
+    )
+
+    print(
+        "[PYTYPE ENTRY OBSERVATIONS]",
+        key,
+        "=>",
+        context.function_param_observations.get(key),
+    )
+
     if n > 0:
         in_envs[0] = entry_env.copy()
 
@@ -2306,6 +2322,7 @@ def subscript_root_name(expr, ) -> str | None:
     return None
 
 
+
 def transfer_annassign(
     stmt,
     env,
@@ -2319,40 +2336,46 @@ def transfer_annassign(
 
     final_type = declared_type
 
-    if isinstance(
-            declared_type,
-        (
-            AnyType,
-            Unknown,
-        ),
-    ):
-        if stmt.value is not None:
-            inferred_type = infer_type_from_expr(
-                stmt.value,
-                env,
-                context,
-            )
+    numeric_types = (
+        BoolType,
+        IntType,
+        FloatType,
+        ComplexType,
+    )
 
-            if not isinstance(
-                    inferred_type,
-                (
-                    AnyType,
-                    Unknown,
-                ),
-            ):
+    if stmt.value is not None:
+
+        inferred_type = infer_type_from_expr(
+            stmt.value,
+            env,
+            context,
+        )
+
+        if inferred_type is not None and not isinstance(
+            inferred_type,
+            (AnyType, Unknown, Bottom, TopType),
+        ):
+            if (
+                isinstance(declared_type, (AnyType, Unknown))
+                or (( isinstance(declared_type, numeric_types)
+                and isinstance(inferred_type, StrType)) or (isinstance(declared_type, StrType)
+        and isinstance(inferred_type, numeric_types))
+
+            )):
                 final_type = inferred_type
 
-    if isinstance(
-            stmt.target,
-            ast.Name,
-    ):
+        print(
+                "[ANNASSIGN DEBUG]",
+                ast.unparse(stmt.value),
+                "declared:", declared_type,
+                "inferred:", inferred_type,
+            )
+
+    if isinstance(stmt.target, ast.Name):
         env[stmt.target.id] = final_type
         return env
 
-    if isinstance(
-            stmt.target,
-            ast.Attribute,
-    ):
+    if isinstance(stmt.target, ast.Attribute):
         assign_attribute_type(
             stmt.target,
             final_type,
@@ -3021,6 +3044,9 @@ def infer_binop_type(expr, env, context):
 
             return Unknown()
 
+    if isinstance(expr.op, ast.Mod) and isinstance(left, StrType):
+        return StrType()    
+
     numeric_result = infer_numeric_binop_type(
         left,
         right,
@@ -3126,7 +3152,7 @@ def infer_binop_type(expr, env, context):
 
         return IntType()
 
-    # Remaining real arithmetic.
+    # Remaining real arithmetic
     if (isinstance(left, FloatType) or isinstance(right, FloatType)):
         return FloatType()
 
@@ -3194,6 +3220,14 @@ def infer_call_type(expr, env, context):
     func = expr.func
 
     if isinstance(func, ast.Name):
+        
+        if (func.id == "chr"
+            and func.id not in env
+            and func.id not in context.known_classes
+            and func.id not in context.function_returns
+        ):
+            return StrType()
+        
         return infer_named_call_type(
             func.id,
             expr,
@@ -3226,6 +3260,17 @@ def infer_call_type(expr, env, context):
                 obj_type.class_name,
                 func.attr,
                 context,
+            )
+
+            print(
+                "[PYTYPE METHOD RESOLUTION]",
+                ast.unparse(expr),
+                "receiver=",
+                obj_type,
+                "method_key=",
+                method_key,
+                "return=",
+                context.function_returns.get(method_key),
             )
 
             if (method_key is not None and method_key in context.function_returns):

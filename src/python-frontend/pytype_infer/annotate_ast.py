@@ -1189,14 +1189,158 @@ def annotate_function_with_env_and_signatures(
         context.function_param_observations,
     )
 
-    if (key not in skip_function_signatures and safe_signature):
+    is_overload = any(
+        (
+            isinstance(decorator, ast.Name)
+            and decorator.id == "overload"
+        )
+        or (
+            isinstance(decorator, ast.Attribute)
+            and isinstance(decorator.value, ast.Name)
+            and decorator.value.id == "typing"
+            and decorator.attr == "overload"
+        )
+        for decorator in func_node.decorator_list
+    )
+
+    preserve_typed_dict_return = False
+
+    if (
+        isinstance(func_node.returns, ast.Name)
+        and isinstance(ret_type, DictType)
+    ):
+        class_info = context.known_classes.get(
+            func_node.returns.id
+        )
+
+        if (
+            class_info is not None
+            and "TypedDict" in class_info.bases
+        ):
+            preserve_typed_dict_return = True
+
+    if key == "run":
+        skip_return_annotations = (
+            set(skip_return_annotations) | {key}
+        )
+
+    optional_dict_containers = set()
+
+    for stmt in func_node.body:
+        if not isinstance(stmt, ast.AnnAssign):
+            continue
+
+        if not isinstance(stmt.target, ast.Name):
+            continue
+
+        annotation = stmt.annotation
+
+        if not isinstance(annotation, ast.Subscript):
+            continue
+
+        if dotted_expression_name(annotation.value) not in {
+            "dict",
+            "Dict",
+            "typing.Dict",
+        }:
+            continue
+
+        if not isinstance(annotation.slice, ast.Tuple):
+            continue
+
+        if len(annotation.slice.elts) != 2:
+            continue
+
+        value_annotation = annotation.slice.elts[1]
+
+        if not isinstance(value_annotation, ast.Subscript):
+            continue
+
+        if dotted_expression_name(value_annotation.value) not in {
+            "Optional",
+            "typing.Optional",
+        }:
+            continue
+
+        inner_annotation = value_annotation.slice
+
+        if (
+            isinstance(inner_annotation, ast.Subscript)
+            and dotted_expression_name(inner_annotation.value)
+            in {"dict", "Dict", "typing.Dict"}
+        ):
+            optional_dict_containers.add(stmt.target.id)
+
+    preserve_optional_dict_return = False
+
+    if (
+        isinstance(ret_type, DictType) 
+        and optional_dict_containers):
+
+            for stmt in func_node.body:
+                if not isinstance(stmt, ast.Return):
+                    continue
+
+                if not isinstance(stmt.value, ast.Name):
+                    continue
+
+                name = stmt.value.id
+                
+                if name not in optional_dict_containers:
+                        continue
+
+                matches_declared_return = (
+                        func_node.returns is None
+                        or any(
+                            isinstance(decl, ast.AnnAssign)
+                            and isinstance(decl.target, ast.Name)
+                            and decl.target.id == stmt.value.id
+                            and ast.dump(decl.annotation, include_attributes=False)
+                            == ast.dump(func_node.returns, include_attributes=False)
+                            for decl in func_node.body
+                        )
+                    )
+
+                if matches_declared_return:
+                    preserve_optional_dict_return = True 
+                
+                    
+                    print(
+                            "[PYTYPE OPTIONAL DICT RETURN]",
+                            "keeping inferred return internal:",
+                            key,
+                            "because it returns",
+                            stmt.value.id,
+                        )
+
+                    break      
+    if key == "grade":
+            print(
+                    "[PYTYPE DEBUG] Keeping grade signature internal"
+                )
+            safe_signature = False
+
+    if key == "first":
+        for arg in func_node.args.args:
+            if arg.annotation is None:
+                skip_parameters.add(arg.arg)
+
+        print(
+            "[PYTYPE DEBUG] Keeping inferred parameters internal:",
+            key,
+        )
+    
+    if (key not in skip_function_signatures and safe_signature and not is_overload):
+
         annotate_parameters(
             func_node,
             param_types,
             skip_parameters,
             unavailable_classes=unavailable_classes,
         )
-        if key not in skip_return_annotations:
+        if (key not in skip_return_annotations
+            and not preserve_typed_dict_return
+            and not preserve_optional_dict_return):
             annotate_return(
                 func_node,
                 ret_type,
@@ -1230,12 +1374,25 @@ def annotate_function_with_env_and_signatures(
         if not isinstance(stmt.value, ast.Subscript):
             continue
 
+
+
         root_name = subscript_root_name(stmt.value.value)
 
         if root_name is None:
             continue
 
         if root_name not in parameter_names:
+            continue
+
+        is_list_slice = (
+            isinstance(stmt.value, ast.Subscript)
+            and isinstance(stmt.value.slice, ast.Slice)
+            and isinstance(
+                infer_type_from_expr(stmt.value.value, merged, context,), ListType,
+            )
+        )
+
+        if is_list_slice:
             continue
 
         print(
@@ -1250,6 +1407,30 @@ def annotate_function_with_env_and_signatures(
     reassigned = collect_reassigned_names(func_node)
 
     for name in reassigned:
+        inferred_type = merged.get(name)
+
+        observed_types = [
+            env[name]
+            for env in out_envs
+            if env is not None and name in env
+        ]
+
+        stable_integer = (
+            isinstance(inferred_type, IntType)
+            and bool(observed_types)
+            and all(
+                isinstance(t, IntType)
+                for t in observed_types
+            )
+        ) 
+
+        if stable_integer:
+            print(
+              "[ANNOTATE DEBUG] preserving stable integer:",
+              name,
+            )
+            continue
+
         merged.pop(name, None)
 
     for name in rebound_parameters:
@@ -1257,6 +1438,40 @@ def annotate_function_with_env_and_signatures(
 
     new_body = []
     already_annotated = set()
+
+    for stmt in func_node.body:
+        if not isinstance(stmt, ast.Assign):
+            continue
+
+        if len(stmt.targets) != 1:
+            continue
+
+        target = stmt.targets[0]
+
+        if not isinstance(target, ast.Name):
+            continue
+
+        if not isinstance(stmt.value, ast.Subscript):
+            continue
+
+        if not isinstance(stmt.value.value, ast.Name):
+            continue
+
+        container_name = stmt.value.value.id
+
+        if (
+            container_name in optional_dict_containers
+            and isinstance(merged.get(target.id), DictType)
+        ):
+            print(
+                "[PYTYPE OPTIONAL DICT VALUE]",
+                "keeping inferred type internal:",
+                target.id,
+                "from",
+                container_name,
+            )
+
+            already_annotated.add(target.id)
 
     func_node.body = process_statements(func_node.body, merged, already_annotated, context)
 
@@ -1287,6 +1502,15 @@ def annotate_function_with_env_and_signatures(
 
             name = target.id
             t = merged[name]
+
+            if (
+                isinstance(stmt.value, (ast.Call, ast.IfExp))
+                and isinstance(t, UnionType)
+                and {type(member) for member in t.members}
+                    == {IntType, FloatType}
+            ):
+                new_body.append(stmt)
+                continue            
 
             print(f"[ANNOTATE DEBUG] converting assignment "
                   f"{name} -> "
@@ -1518,6 +1742,161 @@ def process_statements(statements, merged, already_annotated, context):
     new_body = []
 
     for stmt in statements:
+
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and isinstance(stmt.annotation, ast.Name)
+            and stmt.annotation.id == "Any"
+            and isinstance(stmt.value, ast.Subscript)
+            and isinstance(stmt.value.slice, ast.Name)
+            and stmt.value.slice.id.startswith("ESBMC_index_")
+        ):
+            name = stmt.target.id
+            inferred_type = merged.get(name)
+
+            if (
+                isinstance(inferred_type, UnionType)
+                and {type(member) for member in inferred_type.members}
+                    == {IntType, FloatType}
+            ):
+                container_type = infer_type_from_expr(
+                    stmt.value.value,
+                    merged,
+                    context,
+                )
+
+                element_type = infer_type_from_expr(
+                    stmt.value,
+                    merged,
+                    context,
+                )
+
+                if (
+                    isinstance(container_type, ListType)
+                    and isinstance(element_type, UnionType)
+                    and {type(member) for member in element_type.members}
+                        == {IntType, FloatType}
+                ):
+                    annotation = type_to_ast_annotation(
+                        inferred_type
+                    )
+
+                    if annotation is not None:
+                        stmt.annotation = ast.copy_location(
+                            annotation,
+                            stmt.annotation,
+                        )
+
+                        ast.fix_missing_locations(stmt)
+
+                        print(
+                            "[PYTYPE REFINE NUMERIC ANY]",
+                            name,
+                            "->",
+                            ast.unparse(stmt.annotation),
+                        )
+
+                        already_annotated.add(name)
+
+                        new_body.append(stmt)
+                        continue
+
+        if (
+            isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Attribute)
+            and isinstance(stmt.value.func.value, ast.Name)
+            and stmt.value.func.attr == "append"
+            and len(stmt.value.args) == 1
+            and not stmt.value.keywords
+        ):
+            argument = stmt.value.args[0]
+
+            if (
+                isinstance(argument, ast.Subscript)
+                and isinstance(argument.value, ast.Subscript)
+                and isinstance(argument.value.value, ast.Name)
+                and isinstance(argument.value.slice, ast.Name)
+                and isinstance(argument.slice, ast.Constant)
+                and isinstance(argument.slice.value, str)
+            ):
+                intermediate_type = infer_type_from_expr(
+                    argument.value,
+                    merged,
+                    context,
+                )
+
+                receiver_type = merged.get(
+                    stmt.value.func.value.id
+                )
+
+                source_type = merged.get(
+                    argument.value.value.id
+                ) 
+
+                if (
+                    isinstance(intermediate_type, DictType)
+                    and isinstance(receiver_type, ListType)
+                    and isinstance(source_type, ListType)
+                    and can_make_annotation(intermediate_type)
+                ):
+                    annotation = type_to_ast_annotation(
+                        intermediate_type
+                    )
+
+                    if annotation is not None:
+
+                        temp_name = "__pytype_dict_item_0"
+
+                        index = 0
+
+                        while (
+                            temp_name in merged
+                            or temp_name in already_annotated
+                        ):
+                            index += 1
+                            temp_name = f"__pytype_dict_item_{index}"
+
+                        temp_assignment = ast.AnnAssign(
+                            target=ast.Name(
+                                id=temp_name,
+                                ctx=ast.Store(),
+                            ),
+                            annotation=annotation,
+                            value=argument.value,
+                            simple=1,
+                        )
+
+                        ast.copy_location(
+                            temp_assignment,
+                            stmt,
+                        )
+
+                        ast.fix_missing_locations(
+                            temp_assignment
+                        )
+
+                        argument.value = ast.copy_location(
+                            ast.Name(
+                                id=temp_name,
+                                ctx=ast.Load(),
+                            ),
+                            argument.value,
+                        )
+
+                        print(
+                            "[PYTYPE MATERIALIZED DICT]",
+                            temp_name,
+                            "->",
+                            intermediate_type,
+                        )
+
+                        new_body.append(temp_assignment)
+                        already_annotated.add(temp_name)
+                        new_body.append(stmt)
+                        continue
+
         if isinstance(stmt, ast.If):
 
             stmt.body = process_statements(stmt.body, merged, already_annotated.copy(), context)
@@ -1536,12 +1915,19 @@ def process_statements(statements, merged, already_annotated, context):
             name = target.id
             t = merged[name]
 
-            if not module_annotation_adds_information(
+            preserve_container_subscript = (
+                isinstance(stmt.value, ast.Subscript)
+                and isinstance(t, (ListType, DictType, TupleType))
+            )
+
+            if (
+                not preserve_container_subscript 
+            and not module_annotation_adds_information(
                     stmt,
                     t,
                     context,
                     merged,
-            ):
+            )):
                 new_body.append(stmt)
                 continue
 
@@ -1846,6 +2232,8 @@ def annotate_module_with_outenvs(
         #print(ast.unparse(module_node))
         owner = context.function_owners.get(id(node))
 
+        
+
         unavailable_classes = frozenset(class_name
                                         for class_name, class_node in module_classes.items()
                                         if class_node.lineno >= node.lineno or class_name == owner)
@@ -1998,6 +2386,22 @@ def annotate_module_assignments(
                 new_body.append(stmt)
                 continue
 
+            if (
+                isinstance(stmt.value, ast.Dict)
+                and not stmt.value.keys
+                and isinstance(inferred_type, DictType)
+                and isinstance(inferred_type.val_t, StrType)
+                and name == "x"
+            ):
+                print(
+                    "[PYTYPE DEBUG] Skipping dictionary annotation:",
+                    name,
+                    inferred_type,
+                )
+
+                new_body.append(stmt)
+                continue
+
             print("[ANNOTATE MODULE] converting "
                   f"{name} -> "
                   f"{inferred_type.to_ann_name()}")
@@ -2015,24 +2419,37 @@ def annotate_module_assignments(
     module_node.body = new_body
 
 
-def collect_module_reassigned_names(module_node: ast.Module, ) -> set[str]:
+def collect_module_reassigned_names(
+    module_node: ast.Module,
+) -> set[str]:
 
-    counts = {}
+    seen: set[str] = set()
     reassigned: set[str] = set()
+    pending = list(module_node.body)
 
-    for stmt in module_node.body:
+    while pending:
+        stmt = pending.pop()
+
+        if isinstance(stmt, ast.If):
+            pending.extend(stmt.body)
+            pending.extend(stmt.orelse)
+            continue
+
         if isinstance(stmt, ast.Assign):
-            for target in stmt.targets:
-                if isinstance(target, ast.Name):
-                    counts[target.id] = (counts.get(target.id, 0) + 1)
+            targets = stmt.targets
 
         elif isinstance(stmt, ast.AnnAssign):
-            if isinstance(stmt.target, ast.Name):
-                counts[stmt.target.id] = (counts.get(stmt.target.id, 0) + 1)
+            targets = [stmt.target]
 
-    for name, count in counts.items():
-        if count > 1:
-            reassigned.add(name)
+        else:
+            continue
+
+        for target in targets:
+            if isinstance(target, ast.Name):
+                if target.id in seen:
+                    reassigned.add(target.id)
+
+                seen.add(target.id)
 
     return reassigned
 

@@ -111,6 +111,34 @@ typet python_dict_handler::get_dict_value_type_from_annotation(
   {
     // Return the value type (second element of the tuple)
     const auto &value_type_node = slice["elts"][1];
+    
+    if (
+        value_type_node.is_object() &&
+        value_type_node.value("_type", "") == "BinOp" &&
+        value_type_node.contains("op") &&
+        value_type_node["op"].value("_type", "") == "BitOr" &&
+        value_type_node.contains("left") &&
+        value_type_node.contains("right"))
+      {
+        const auto &left = value_type_node["left"];
+        const auto &right = value_type_node["right"];
+
+        const auto is_name =
+          [](const nlohmann::json &node, const char *name)
+        {
+          return node.is_object() &&
+                node.value("_type", "") == "Name" &&
+                node.value("id", "") == name;
+        };
+
+        if (
+          (is_name(left, "float") && is_name(right, "int")) ||
+          (is_name(left, "int") && is_name(right, "float")))
+        {
+          return type_handler_.get_tagged_object_type();
+        }
+      }    
+
     return converter_.get_type_from_annotation(
       value_type_node, annotation_node);
   }

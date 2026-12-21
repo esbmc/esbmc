@@ -6,6 +6,8 @@ from preprocessor.numpy_annotations import drop_ndarray_annotations
 from preprocessor.numpy_path_bindings import lower_numpy_path_bindings
 from preprocessor.numpy_returned_views import lower_numpy_returned_views
 from preprocessor.path_dependent_attributes import lower_path_dependent_attributes
+from preprocessor.receiver_classes import refuse_path_dependent_receivers
+from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor import *
 
 

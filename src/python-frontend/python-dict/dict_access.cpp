@@ -388,6 +388,13 @@ exprt python_dict_handler::handle_dict_subscript(
   exprt obj_value =
     build_member(deref_obj, "value", pointer_typet(empty_typet()));
 
+  if (type_handler_.is_tagged_scalar_type(resolved_type))
+  {
+    return build_dereference(
+      build_symbol(obj_var),
+      type_handler_.get_tagged_object_type());
+  }
+
   check_value_type(check_type, deref_obj, resolved_type, location);
 
   // A tagged value is already a PyObject header, unlike other values whose
