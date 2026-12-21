@@ -351,6 +351,41 @@ std::optional<std::pair<size_t, size_t>> match_leading_component(
   return std::make_pair(no, len);
 }
 
+/* The object and offset whose bytes [offset, offset + n) @p expr reassembles,
+ * in little-endian order, when it is a concat of byte extracts from one object
+ * at constant offsets. */
+static std::optional<std::pair<expr2tc, BigInt>>
+stitched_bytes(const expr2tc &expr)
+{
+  std::vector<const byte_extract2t *> leaves;
+  std::function<bool(const expr2tc &)> collect = [&](const expr2tc &e) {
+    if (is_concat2t(e))
+      return collect(to_concat2t(e).side_1) && collect(to_concat2t(e).side_2);
+    if (!is_byte_extract2t(e) || e->type->get_width() != 8)
+      return false;
+    leaves.push_back(&to_byte_extract2t(e));
+    return true;
+  };
+  if (!collect(expr))
+    return std::nullopt;
+
+  const byte_extract2t &low = *leaves.back();
+  if (!is_constant_int2t(low.source_offset))
+    return std::nullopt;
+  const BigInt offset = to_constant_int2t(low.source_offset).value;
+  for (size_t i = 0; i < leaves.size(); ++i)
+  {
+    const byte_extract2t &be = *leaves[i];
+    if (
+      be.big_endian || be.source_value != low.source_value ||
+      !is_constant_int2t(be.source_offset) ||
+      to_constant_int2t(be.source_offset).value !=
+        offset + BigInt(leaves.size() - 1 - i))
+      return std::nullopt;
+  }
+  return std::make_pair(low.source_value, offset);
+}
+
 /* The suffixes naming a `target` held at @p offset in `type`, or held anywhere
  * in it when @p offset_known is false. A union contributes every member the
  * offset lands in, as the member2t arm of get_value_set_rec_cached does, since
@@ -1327,6 +1362,21 @@ void value_sett::get_byte_stitching_value_set(
     const concat2t &ref = to_concat2t(expr);
     get_byte_stitching_value_set(ref.side_1, dest, suffix, original_type);
     get_byte_stitching_value_set(ref.side_2, dest, suffix, original_type);
+
+    /* A pointer rebuilt from exactly the bytes of a pointer member, as Kani
+     * reads a &str out of a static allocation (#12633), is keyed under that
+     * member's path. */
+    if (
+      suffix.empty() &&
+      expr->type->get_width() == config.ansi_c.pointer_width())
+      if (const auto bytes = stitched_bytes(expr))
+        for (const std::string &path : member_paths_at_offset(
+               bytes->first->type,
+               bytes->second,
+               pointer_type2tc(get_empty_type()),
+               ns,
+               true))
+          get_value_set_rec_cached(bytes->first, dest, path, original_type);
     return;
   }
 
