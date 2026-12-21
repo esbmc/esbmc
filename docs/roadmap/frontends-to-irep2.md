@@ -7237,7 +7237,7 @@ through the lambda argument test; the bool-call, dunder and funcdef tests are pi
 Not run: Bitwuzla (not built here), the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines
 follow the surrounding style).
 
-## 232. The operator-mapping and tagged-literal float tests read the IREP2 type (2026-12-21)
+## 231. The operator-mapping and tagged-literal float tests read the IREP2 type (2026-12-21)
 
 `map_operator` (`converter_internal.h`) chose `lshr` for an unsigned right shift and the `ieee_*` operators for a float with
 `type.is_unsignedbv()` and `type.is_floatbv()`; `dynamic_type_handler::build_addsub_literal` told a float literal from an int or
@@ -7254,3 +7254,21 @@ but no verdict, so that site is pinned by the GOTO diff only. Making the `build_
 under `-j4`, six `complex_*` ones failed on this memory-limited machine (a worker was killed); two of them,
 re-run alone, give no verdict with the unchanged binary either. Not run: Bitwuzla (not built here), the full python label,
 SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows unrelated lines; the changed lines follow the surrounding style).
+
+## 232. The complex() and char-subtype scalar tests read the IREP2 type (2026-12-21)
+
+Four sites in `function_call/builtins.cpp` tested the legacy type: the `__float__` result in `complex()` (floatbv), the
+`__index__` result (signedbv, unsignedbv, bool), the unsigned-byte-array test that rejects a `bytes` argument, and
+`is_char_subtype` (8-bit signed or unsigned). Each now probes with `scalar_probe_type` and tests the IREP2 kind, as entries 193
+to 230 do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. Widths are
+still read from the legacy type. The `TypeError` and `NotImplementedError` refusals are unchanged. The fixedbv term in the
+`min`/`max` operand check stays legacy: IREP2 has no `is_fixedbv_type`.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 136 `regression/python` directories whose `main.py` contains `complex(`
+is identical to the unchanged binary's, apart from timings, `__file__`, `temp_` and temporary paths. Making the four probes the
+empty type changes the GOTO of `complex_constructor_extended` and fails it (it pins the `__float__` and `__index__` results); the
+byte-array and char-subtype sites are pinned by the GOTO diff only. The unmutated `complex_constructor_extended`, `complex_builtins`,
+`complex_keyword_args`, `complex_string_parsing`, `complex_runtime_success_01..03` and `github_12387{,_fail}`, `github_9392{,_fail}`
+tests pass; the first 78 of 144 `complex|cmath` tests pass serially and three heavy `complex_cmath_log*` ones timed out under load but
+pass in 3.5 s alone with the same verdict as the unchanged binary. Not run: Bitwuzla (not built here), the unit tests and `check_python_tests.sh` (cut off at the time cap), the full python label, SV-COMP,
+coverage gate, clang-format 23 (local is 18; the changed lines follow the surrounding style).
