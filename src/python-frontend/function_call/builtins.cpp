@@ -2460,7 +2460,8 @@ exprt function_call_expr::handle_complex() const
       const typet &float_t = float_result.type();
       const bool is_python_float =
         float_t == double_type() ||
-        (float_t.is_floatbv() && to_floatbv_type(float_t).get_width() == 64);
+        (is_floatbv_type(python_expr::scalar_probe_type(float_t)) &&
+         to_floatbv_type(float_t).get_width() == 64);
       if (!is_python_float)
         return raise_type_error("__float__ returned non-float");
       return make_complex(float_result, zero());
@@ -2472,8 +2473,10 @@ exprt function_call_expr::handle_complex() const
       if (is_cpp_throw(index_result))
         return index_result;
       const typet &index_t = index_result.type();
-      const bool is_python_int =
-        index_t.is_signedbv() || index_t.is_unsignedbv() || index_t.is_bool();
+      const type2tc index_probe = python_expr::scalar_probe_type(index_t);
+      const bool is_python_int = is_signedbv_type(index_probe) ||
+                                 is_unsignedbv_type(index_probe) ||
+                                 is_bool_type(index_probe);
       if (!is_python_int)
         return raise_type_error("__index__ returned non-int");
       if (index_result.type() != double_type())
@@ -2487,7 +2490,7 @@ exprt function_call_expr::handle_complex() const
     if (!type.is_array())
       return false;
     const typet &subtype = type.subtype();
-    return subtype.is_unsignedbv() &&
+    return is_unsignedbv_type(python_expr::scalar_probe_type(subtype)) &&
            to_unsignedbv_type(subtype).get_width() == 8;
   };
 
@@ -2708,9 +2711,12 @@ exprt function_call_expr::handle_complex() const
     // contents. Typecasting such a value to double generates an ill-typed
     // SMT expression that aborts the encoder, so reject it explicitly.
     auto is_char_subtype = [](const typet &t) {
+      const type2tc probe = python_expr::scalar_probe_type(t);
       return t == char_type() ||
-             (t.is_signedbv() && to_signedbv_type(t).get_width() == 8) ||
-             (t.is_unsignedbv() && to_unsignedbv_type(t).get_width() == 8);
+             (is_signedbv_type(probe) &&
+              to_signedbv_type(t).get_width() == 8) ||
+             (is_unsignedbv_type(probe) &&
+              to_unsignedbv_type(t).get_width() == 8);
     };
     const typet &vt = value.type();
     const bool is_textual_array =
