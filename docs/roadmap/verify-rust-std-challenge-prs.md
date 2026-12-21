@@ -2384,6 +2384,84 @@ fixture is undefined behaviour that does not panic natively, and Kani reports
 SUCCESSFUL for it (it does not flag the read), so neither confirms it; Miri
 does. Unit tests were not built (no C++ changed); coverage unmeasured.
 
+### Challenge 20 (char `str::pattern`): harnesses measured
+
+Status: done in this PR (`vrs/ch20-char-searcher-harnesses`): measurement only,
+no frontend change and no fixture. Chosen by evidence: Ch20 is `core`-only with
+no `alloc` and no open PR, and its searchers are byte scans and `char_indices`.
+The harness list was read from verify-rust-std PRs #537, #620, #722 and #740
+(fetched as `pull/N/head`, verify-rust-std `d515b96d0bfd`).
+
+Measured 2026-12-20 and 2026-12-21 on Linux x86_64, LLVM 18, Rust
+`nightly-2026-05-01`, `esbmc --incremental-bmc main.rs` (Bitwuzla 0.9.0, built
+outside CMake: CaDiCaL rel-2.1.2 from `git clone`, the tarball URL is refused)
+and `esbmc --incremental-bmc --z3 main.rs` (Z3 4.13.3), 3 jobs at a time, 240 s
+and 6 GB each. `--incremental-bmc` is required: plain BMC does not terminate on
+`core::str::from_utf8` of a symbolic-length slice (`run_utf8_validation`, over
+150000 unwindings in 300 s) and `--unwind` is rejected by the frontend.
+
+**Method.** `scripts/vrs/ch20_harnesses.py` writes 100 crates. The searchers
+(`CharSearcher`; `MultiCharEqSearcher` behind `[char; 2]`, `&[char; 2]`,
+`&[char]` and a closure) are private and `Pattern` is unstable, so a harness
+calls the stable `str` method that builds and consumes one (`find`, `rfind`,
+`contains`, `starts_with`, `ends_with`, `split_once`, `rsplit_once`,
+`strip_prefix`, `strip_suffix`, `trim_start_matches`, `trim_end_matches`,
+`trim_matches`, `matches`, `rmatches`, `match_indices`, `split`) on a
+`&str` of 0 to 5 bytes (`from_utf8` of 5 nondeterministic bytes and a
+nondeterministic length, assumed `Ok`) with one or two nondeterministic chars as
+the pattern. The code under test is core's own: nothing is copied. Each harness
+asserts the result against a naive reference over `char_indices` (so a returned
+index must be the exact first, last or counted match, hence on a char boundary)
+and `is_char_boundary` of every index returned. 80 crates expect SUCCESSFUL; 20
+`_fail` crates state a wrong specification (4 shapes x 5 pattern kinds) and
+expect FAILED. Kani's harnesses state a type invariant on the private searcher
+fields (`Invariant::is_safe`) and call `next_match` and the other five methods
+on arbitrary invariant-satisfying states; that needs a verbatim copy of
+`CharSearcher` and `MultiCharEqSearcher` and is not done here. CBMC and Kani were
+not run: "expected" is the challenge text's verdict. **Every result is bounded**
+(haystacks of at most 5 bytes). The challenge says "The verification must be
+unbounded", so none of this solves it, and a submission would also need the
+type-invariant criteria on the private state.
+
+**On ESBMC master `c4b542e348`** (includes esbmc#12632, the `*mut [u8]` to
+`*mut str` cast and `char::encode_utf8`), Bitwuzla:
+
+| Result (100 crates) | Crates |
+|---|---|
+| expected verdict | 78 (78%): 58 SUCCESSFUL, 20 FAILED, 1 to 189 s (3159 s in all) |
+| different verdict | 0 |
+| no verdict in 240 s | 18: `matches`, `rmatches` (4 kinds each, not `char`), `match_indices` (5 kinds), `split` (5 kinds) |
+| rejected by the frontend | 4: `pattern.rs:507` `memchr::memrchr` has no exported MIR (`rfind_char`, `rmatches_char`, `rsplit_once_char`), `pattern.rs:976` `StrSearcher::new` called from `char::is_contained_in` (`contains_char`) |
+
+The 18 timeouts are the methods that loop over every match; the single-match
+methods all finish. On master before esbmc#12632 (`3de37148d9`, 100 crates)
+Bitwuzla gave the expected verdict on 24 and the frontend rejected 76: 62 at the
+`*const str` to `*const [u8]` cast in `str/traits.rs:190` and `:528`
+(`get_unchecked` of a range) and 14 at `from_utf8_unchecked_mut`
+(`converts.rs:213`, reached from `char::encode_utf8`). No run on either master
+gave a wrong verdict. Z3 was run only on `3de37148d9`: 0 of the 24 crates
+Bitwuzla decided finished in 240 s, including `find_none_array_5_fail`
+(Bitwuzla 1.1 s), where Z3 stays in the solver at k = 3 (864 VCCs, 302 after
+simplification). That is solver cost on the UTF-8 validation constraints, as for
+Ch22's 33 Z3 timeouts, and not a frontend difference; Z3 was not re-run on
+`c4b542e348`.
+
+Negating the specification (`find_none_*_fail`) and mutating the reference
+(`find_array`: `Some(i + 1)`; `starts_with_array`: `!=`) read FAILED. A native
+run of every crate against the oracle's `esbmc.rs` (300 random seeds each) gives
+no panic for the 80 expected-SUCCESSFUL crates; only 10 of the 20 `_fail` crates
+panic natively, because random chars rarely match the haystack, so this is a
+sanity check and not confirmation. Kani not run. The forward condition closes
+every SUCCESSFUL run ("solution found by the forward condition", k = 6 on the
+runs inspected): the result is complete for haystacks of at most 5 bytes.
+
+**Next increment by the ranking.** `memchr::memrchr` (a checked byte loop; 3
+crates and Ch22's `CharSearcher::next_match_back`), `StrSearcher::new` for
+`char::is_contained_in` (1 crate, and every `&str` pattern of Ch21), a strategy
+for the looping methods (18 timeouts; a smaller haystack or loop-bound
+invariants), a Z3 strategy for `from_utf8`-built haystacks, then verbatim copies
+of the two searchers for the type-invariant criteria.
+
 ### Challenge 22 (`str` iterators): harnesses measured
 
 Measured 2026-12-20 on ESBMC master `7254788f5` plus esbmc#12632 (version 8.9.0,
