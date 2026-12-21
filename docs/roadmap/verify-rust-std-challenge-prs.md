@@ -2456,3 +2456,13 @@ read. These harnesses are evidence, not a submission.
 Next by the ranking: `memchr::memrchr` and `do_count_chars` (a checked byte
 loop, as `write_bytes` is lowered; unblocks 8 crates), then Z3 cost of the
 validation loop.
+
+### Challenge 22: `str::chars().count()` (`count_chars`)
+
+Status: in progress (this PR). `Chars::count` and `str::chars().count()` reach
+`core::str::count::{do_count_chars, char_count_general_case}` from the inline
+`count_chars`; neither is inline, so rustc exports no MIR and the frontend
+rejects both (4 of the 56 crates of the Challenge 22 measurement above). Chosen
+by the ranking at the end of that section; not claimed by another open PR
+(`vrs/memrchr` esbmc#12647 lowers `memrchr`, `feat/rust-*` and `lean/*` do not
+touch `core::str::count`).
