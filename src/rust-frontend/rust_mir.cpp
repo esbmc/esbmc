@@ -2800,8 +2800,10 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     constant_int2tc(size_type2(), type_byte_size(element)));
   if (!overlapping)
   {
-    const expr2tc from = pointer_offset2tc(size_type2(), source);
-    const expr2tc to = pointer_offset2tc(size_type2(), target);
+    const expr2tc from =
+      typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), source));
+    const expr2tc to =
+      typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), target));
     auto check = loc;
     check.comment("copy_nonoverlapping ranges overlap");
     body.push_back(code_assert2tc(
@@ -2861,8 +2863,10 @@ void convertert::copy_loop(
       and2tc(
         same_object2tc(source, target),
         greaterthan2tc(
-          pointer_offset2tc(size_type2(), target),
-          pointer_offset2tc(size_type2(), source))),
+          typecast2tc(
+            size_type2(), pointer_offset2tc(signed_size_type2(), target)),
+          typecast2tc(
+            size_type2(), pointer_offset2tc(signed_size_type2(), source)))),
       code_goto2tc(label + "_back", loc),
       expr2tc(),
       loc));
@@ -3185,7 +3189,8 @@ void convertert::rc_raw(const rust_statementt &object)
       typecast2tc(size_type2(), dynamic_size2tc(pointer)),
       number(object.overflow)),
     equality2tc(
-      typecast2tc(size_type2(), pointer_offset2tc(size_type2(), pointer)),
+      typecast2tc(
+        size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
       number(object.variant)));
   const expr2tc dangling =
     equality2tc(typecast2tc(size_type2(), pointer), gen_ulong(UINT64_MAX));
