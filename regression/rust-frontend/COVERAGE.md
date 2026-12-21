@@ -3972,7 +3972,8 @@ harness needs only this.
 - Rust fixtures: 1092/1092 under Bitwuzla 0.9.0 and 1092/1092 under Z3 4.8.12.
   `binary_heap_concrete_{pass,fail}` are `THOROUGH` and were run in that mode;
   `--modes CORE` skips them and the README loop counts that as a failure
-  (#12735).
+  (#12735). `ctest -LE regression`: 974/974. No file outside
+  `src/rust-frontend` changed, so no other regression label was run.
 - Native oracle: 21/21 agree (every 8-bit input, 10011 runs for the `i32` one).
   Kani 0.68.0: 20/20 agree (`recursive_leak_fail` is not given to Kani). The
   tree fixtures need `--unwind 4` in Kani.
