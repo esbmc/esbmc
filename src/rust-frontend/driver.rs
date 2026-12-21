@@ -842,6 +842,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .and_then(|m| tcx.trait_of_assoc(m))
                         .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t))
                         || vec_method(tcx, def)
+                        || binary_heap_item(tcx, def)
                         || rc_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || string_helper(tcx, def)
@@ -1087,6 +1088,23 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
                 ty::Adt(adt, _) if in_mutex(adt.did())
             )
+        })
+}
+// An associated item of alloc's `BinaryHeap`, its `PeekMut` guard or its
+// `Hole` (the sift functions and the iterators over the heap).
+fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
+        .is_some_and(|i| {
+            let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
+            let ty::Adt(adt, _) = self_ty.kind() else {
+                return false;
+            };
+            tcx.crate_name(adt.did().krate).as_str() == "alloc"
+                && tcx.def_path(adt.did()).data.iter().any(|d| {
+                    d.data
+                        .get_opt_name()
+                        .is_some_and(|n| n.as_str() == "binary_heap")
+                })
         })
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
@@ -4016,6 +4034,7 @@ fn lower<'tcx>(
                         let modelled = string_helper(tcx, body.source.def_id())
                             || tcx.def_path_str(body.source.def_id())
                                 == "std::vec::Vec::<T, A>::append_elements"
+                            || binary_heap_item(tcx, body.source.def_id())
                             || core_integer_copy(
                                 tcx,
                                 body,
