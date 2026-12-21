@@ -2697,6 +2697,9 @@ cost of Vec growth and validation already recorded for Challenge 22, not a
 verdict difference. **Gate not met: the fixtures do not pass under `--z3` in
 the CI budget.**
 
+**CI job after the move to `THOROUGH`** (esbmc#12721), status: in progress (this
+PR).
+
 **What this PR changes.** `binary_heap_item` admits alloc's `BinaryHeap`,
 `PeekMut`, `Hole` and the iterators of that module (and their closures, through
 `typeck_root_def_id`). `Hole::drop`'s `copy_nonoverlapping` is lowered like the
