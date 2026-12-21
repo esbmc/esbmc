@@ -4075,7 +4075,10 @@ static void narrow_by_comparison(
   }
 }
 
-/// Bounds on the symbol \p e from the conditions the simplifier may assume.
+static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
+
+/// Bounds on the symbol \p e from the conditions the simplifier may assume,
+/// or, when it copies a `?:`, those of the `?:`.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
@@ -4083,6 +4086,8 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   lo = 0;
   expr2tc key = e;
   simplify_assumptions::canonicalise(key);
+  if (is_if2t(key))
+    return selected_bound(to_if2t(key), lo, hi);
   simplify_assumptions::for_each([&](const expr2tc &cond) {
     narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
   });
