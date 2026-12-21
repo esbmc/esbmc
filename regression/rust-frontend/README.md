@@ -65,16 +65,20 @@ From the repository root:
 ctest --test-dir build -R '^regression/rust-frontend/' --output-on-failure
 ```
 
-To run each fixture with both solvers:
+To run each fixture with both solvers, except the `THOROUGH` ones, which Z3 does
+not finish (#12719):
 
 ```sh
 ESBMC="$PWD/build/src/esbmc/esbmc"
 export LOG_DIR="$(mktemp -d)"
 for solver in "" --z3; do
   for descriptor in regression/rust-frontend/*/test.desc; do
+    if [ -n "$solver" ] && [ "$(head -n 1 "$descriptor")" = THOROUGH ]; then
+      continue
+    fi
     name=$(basename "$(dirname "$descriptor")")
     python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
-      --regression=rust-frontend --file="$name" --modes CORE --timeout 45 || exit 1
+      --regression=rust-frontend --file="$name" --modes CORE THOROUGH --timeout 45 || exit 1
   done
   grep -A 20 '^\[Counterexample\]' "$LOG_DIR/rust-frontend_symbolic_sum_fail"
 done
@@ -95,8 +99,8 @@ The shared driver handles `--preprocess` before language selection: it invokes
 the C preprocessor when the old frontend is enabled and otherwise emits no
 preprocessed source. Neither result is a Rust verification.
 
-The `Linux / Rust frontend regressions` PR job runs every fixture under both
-solvers.
+The `Linux / Rust frontend regressions` PR job runs every fixture under
+Bitwuzla, and every fixture except the `THOROUGH` ones under Z3.
 
 `oracle/run_oracle.py` checks each expected verdict independently of ESBMC's
 translation: it runs the fixture natively against a test-only `esbmc` crate
