@@ -53,8 +53,13 @@ static bool is_python_scalar_instance(
   const type2tc &expected,
   const namespacet &ns)
 {
-  return base_type_eq(type, expected, ns) ||
-         (is_bool_type(type) && expected == long_long_int_type2());
+  if (base_type_eq(type, expected, ns))
+    return true;
+  if (expected != long_long_int_type2())
+    return false;
+  // A literal past 64 bits keeps a wider signed type under --ir.
+  return is_bool_type(type) ||
+         (is_signedbv_type(type) && type->get_width() > expected->get_width());
 }
 
 /// Whether an object of type @p type has the attribute @p name: an instance
