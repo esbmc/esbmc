@@ -8,7 +8,8 @@ The copy is exact only while nothing can observe the name, so any use of the fac
 a direct module-level call, and any reflection anywhere in the module, keeps the module unchanged.
 
 A call `func(a)(b)` of a factory that only returns a lambda needs no closure at all: it is one
-call of a def taking the parameters of both, which is typed from its arguments (#10343).
+call of a def taking the parameters of both, which is typed from its arguments (#10343). Each such
+call gets a def of its own. The arguments are names or constants, so none can change another.
 """
 
 import ast
@@ -16,10 +17,11 @@ import copy
 
 from preprocessor.binding_sites import binding_sites
 from preprocessor.class_copies import _constructor_calls, _observes_classes
-from preprocessor.function_value_dispatch import _liftable_lambda, _takes_positional
+from preprocessor.function_value_dispatch import _takes_positional
 
-# Builtins that see the names a frame or the module holds.
-_FRAME_READS = {"locals", "vars", "dir", "eval", "exec", "globals"}
+# What a lambda's body may hold to be merged: arithmetic and comparisons of names and constants.
+_MERGEABLE = (ast.BinOp, ast.UnaryOp, ast.Compare, ast.Name, ast.Constant, ast.operator,
+              ast.unaryop, ast.cmpop, ast.expr_context)
 
 
 def _returns_closure(fn):
@@ -55,16 +57,18 @@ def _copy_factory(module, fn, sites):
 
 
 def _returned_lambda(fn):
-    """The lambda that `fn` only returns, when its body can move to another def, or None."""
+    """The lambda that `fn` only returns, when its body is mergeable, or None."""
     body = fn.body[ast.get_docstring(fn) is not None:]
     value = body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
-    movable = isinstance(value, ast.Lambda) and not fn.decorator_list and _liftable_lambda(value)
-    return value if movable else None
+    mergeable = isinstance(value, ast.Lambda) and not fn.decorator_list and all(
+        isinstance(n, _MERGEABLE) for n in ast.walk(value.body))
+    return value if mergeable else None
 
 
-def _merged_factory(fn, lam, name):
-    """The def `name`, which takes the parameters of `fn`, then of `lam`, and returns `lam`'s
-    result."""
+def _merged_factory(fn, name):
+    """The def `name`, which takes the parameters of `fn`, then of the lambda it returns, and
+    returns the lambda's result."""
+    lam = _returned_lambda(fn)
     merged = copy.deepcopy(fn)
     merged.name, merged.returns = name, None
     merged.args.args += copy.deepcopy(lam.args.args)
@@ -73,37 +77,33 @@ def _merged_factory(fn, lam, name):
 
 
 def _fits(fn, inner, call):
-    """Whether `inner` and `call` pass `fn` and its lambda one positional argument for each
+    """Whether `inner` and `call` pass `fn` and its lambda one name or constant for each
     parameter, all of different names."""
     lam = _returned_lambda(fn)
     names = [a.arg for a in fn.args.args + lam.args.args]
     return (_takes_positional(fn, len(inner.args)) and _takes_positional(lam, len(call.args))
             and len(set(names)) == len(names) and not inner.keywords + call.keywords
-            and not any(isinstance(a, ast.Starred) for a in inner.args + call.args))
+            and all(isinstance(a, (ast.Name, ast.Constant)) for a in inner.args + call.args))
 
 
 def merge_applied_closure_factories(module):
     """Turn each `func(a)(b)` of a factory that only returns a lambda into one call."""
-    if any(isinstance(n, ast.Name) and n.id in _FRAME_READS for n in ast.walk(module)):
-        return
     sites = binding_sites(module)
     factories = {
         s.name: s
-        for s in module.body if isinstance(s, ast.FunctionDef) and sites[s.name] == 1
-        and not sites[f"{s.name}__esbmc_merged"] and _returned_lambda(s)
+        for s in module.body
+        if isinstance(s, ast.FunctionDef) and sites[s.name] == 1 and _returned_lambda(s)
     }
-    applied = set()
+    count = 0
     for call in ast.walk(module):
         inner = call.func if isinstance(call, ast.Call) else None
         fn = factories.get(getattr(getattr(inner, "func", None), "id", None))
-        if fn and _fits(fn, inner, call):
-            applied.add(fn.name)
+        name = fn and f"{fn.name}__esbmc_merged_{count}"
+        if fn and not sites[name] and _fits(fn, inner, call):
+            count += 1
             call.args = inner.args + call.args
-            call.func = ast.copy_location(ast.Name(f"{fn.name}__esbmc_merged", ast.Load()), inner)
-    for name in applied:
-        fn = factories[name]
-        merged = _merged_factory(fn, _returned_lambda(fn), f"{name}__esbmc_merged")
-        module.body.insert(module.body.index(fn) + 1, merged)
+            call.func = ast.copy_location(ast.Name(name, ast.Load()), inner)
+            module.body.insert(module.body.index(fn) + 1, _merged_factory(fn, name))
 
 
 def copy_closure_factories_per_call_site(module):

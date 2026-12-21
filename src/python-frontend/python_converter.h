@@ -3681,6 +3681,7 @@ private:
   exprt tag_runtime_str(
     const std::string &op,
     const exprt &operand,
+    const exprt &tagged,
     const nlohmann::json &element);
   exprt handle_tagged_scalar_binop(
     const std::string &op,
