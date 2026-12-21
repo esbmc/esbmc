@@ -1,0 +1,5 @@
+regression/python/github_10207_bytearray
+regression/python/github_10207_bytearray_fail
+regression/python/github_10207_bytearray_range_fail
+regression/python/github_10207_bytearray_unsupported
+regression/python/bytearray_unsupported

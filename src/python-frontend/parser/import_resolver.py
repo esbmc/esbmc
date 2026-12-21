@@ -170,6 +170,7 @@ def _is_imported_model(module_name: str) -> bool:
         "sys",
         "subprocess",
         "array",
+        "esbmc_bytearray",
     }
     return module_name in models
 
