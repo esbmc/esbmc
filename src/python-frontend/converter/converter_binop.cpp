@@ -1316,10 +1316,50 @@ void python_converter::refuse_lossy_any_boolop_operand(
   }
 }
 
+// A stored and/or value has one C type. When its operands are not all
+// instances of one class, a bool cast to an instance is not one, and an Any
+// holding a false instance is a non-null pointer, so it would read as true.
+void python_converter::refuse_lossy_instance_boolop_operand(
+  const exprt &logical_expr,
+  const typet &result_type,
+  const nlohmann::json &element)
+{
+  if (&element != assigned_value_ && &element != returned_value_)
+    return;
+  const auto class_of = [this](const typet &t) {
+    const typet &value = t.is_pointer() ? t.subtype() : t;
+    return is_user_class_struct_type(value) ? class_name_of(value)
+                                            : std::string();
+  };
+  const exprt::operandst &operands = logical_expr.operands();
+  std::set<std::string> classes;
+  for (const exprt &operand : operands)
+    classes.insert(class_of(operand.type()));
+  if (classes.size() < 2)
+    return;
+  const bool instance_result = !class_of(result_type).empty();
+  for (std::size_t i = 0; i < operands.size(); ++i)
+  {
+    // An `or` stops at an earlier operand only when that operand is true.
+    const bool result_when_false =
+      logical_expr.is_and() || i + 1 == operands.size();
+    if (
+      (instance_result && operands[i].type().is_bool()) ||
+      (result_when_false && instance_may_be_false(operands[i])))
+      throw std::runtime_error(
+        "an and/or whose value may be a class instance next to another type "
+        "is not supported");
+  }
+}
+
 exprt python_converter::boolop_string_truthiness(
   const exprt &value,
   const locationt &location)
 {
+  // An instance's __bool__ runs only where the operand is tested.
+  const exprt bool_call = instance_bool_call(value, location);
+  if (bool_call.is_not_nil())
+    return bool_call;
   exprt cond = apply_string_truthiness(
     optional_or_instance_truth(value, location), location);
   // A str parameter may hold None, which is false; strlen must not read it.
@@ -1525,6 +1565,7 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
       return build_boolean_chain(logical_expr);
     refuse_bool_with_list_operand(logical_expr);
     refuse_lossy_any_boolop_operand(logical_expr, t, element);
+    refuse_lossy_instance_boolop_operand(logical_expr, t, element);
     // Result expression starts from last operand as default else branch.
     const type2tc t2 = migrate_type(t);
     exprt result_expr = logical_expr.operands().back();
