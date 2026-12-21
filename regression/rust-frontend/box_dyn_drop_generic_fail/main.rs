@@ -1,5 +1,5 @@
-// The drop-glue check sees the instantiated type: `Loud`'s `Drop` would
-// never run if the box were freed directly.
+// The coercion is in generic code: `Loud`'s `Drop` runs through the dyn
+// value, and would be missed if the box were freed directly.
 trait T {
     fn f(&self) -> u8;
 }
