@@ -24,11 +24,11 @@ N = 3
 PRE = "use std::collections::VecDeque;\n\n"
 
 
-def build(front=False):
+def build(push_front=False):
     s = "    let a: [u8; N] = [" + ", ".join(["esbmc::any_u8()"] * N) + "];\n"
     s += "    let mut d: VecDeque<u8> = VecDeque::new();\n"
     s += "    let mut i = 0;\n    while i < N {\n"
-    s += "        d.push_front(a[i]);\n" if front else "        d.push_back(a[i]);\n"
+    s += "        d.push_front(a[i]);\n" if push_front else "        d.push_back(a[i]);\n"
     s += "        i += 1;\n    }\n"
     return s
 
@@ -36,20 +36,22 @@ def build(front=False):
 CRATES = {}
 
 
-def add(name, body, front=False):
-    CRATES[name] = PRE + f"const N: usize = {N};\n\nfn main() {{\n" + build(front) + body + "}\n"
+def add(name, body, push_front=False):
+    CRATES[name] = PRE + f"const N: usize = {N};\n\nfn main() {{\n" + build(
+        push_front) + body + "}\n"
 
 
 for tag, front in (("", False), ("_pf", True)):
-    ref = "a[N - 1 - {i}]" if front else "a[{i}]"
-    r = lambda i: ref.format(i=i)
-    add("get" + tag, f"""    assert!(d.get(0) == Some(&{r(0)}));
+    r = ("a[N - 1 - {}]" if front else "a[{}]").format
+    add(
+        "get" + tag, f"""    assert!(d.get(0) == Some(&{r(0)}));
     assert!(d.get(N - 1) == Some(&{r(N - 1)}));
     assert!(d.get(N).is_none());
 """, front)
-    add("get_fail" + tag, f"""    assert!(d.get(N).is_some());
+    add("get_fail" + tag, """    assert!(d.get(N).is_some());
 """, front)
-    add("get_mut" + tag, f"""    let v = esbmc::any_u8();
+    add(
+        "get_mut" + tag, f"""    let v = esbmc::any_u8();
     if let Some(x) = d.get_mut(1) {{
         *x = v;
     }} else {{
@@ -58,7 +60,8 @@ for tag, front in (("", False), ("_pf", True)):
     assert!(d[1] == v && d[0] == {r(0)} && d[2] == {r(2)});
     assert!(d.get_mut(N).is_none());
 """, front)
-    add("get_mut_fail" + tag, """    let v = esbmc::any_u8();
+    add(
+        "get_mut_fail" + tag, """    let v = esbmc::any_u8();
     if let Some(x) = d.get_mut(1) {
         *x = v;
     }
@@ -69,7 +72,8 @@ for tag, front in (("", False), ("_pf", True)):
 """, front)
     add("swap_oob_fail" + tag, """    d.swap(0, N);
 """, front)
-    add("truncate" + tag, f"""    d.truncate(1);
+    add(
+        "truncate" + tag, f"""    d.truncate(1);
     assert!(d.len() == 1 && d[0] == {r(0)});
     d.truncate(5);
     assert!(d.len() == 1);
@@ -77,37 +81,42 @@ for tag, front in (("", False), ("_pf", True)):
     add("truncate_fail" + tag, """    d.truncate(1);
     assert!(d.len() == 2);
 """, front)
-    add("make_contiguous" + tag, f"""    let s = d.make_contiguous();
+    add(
+        "make_contiguous" + tag, f"""    let s = d.make_contiguous();
     assert!(s.len() == N && s[0] == {r(0)} && s[1] == {r(1)} && s[2] == {r(2)});
 """, front)
     add("make_contiguous_fail" + tag, """    let s = d.make_contiguous();
     assert!(s[0] == a[1]);
 """, front)
-    add("as_slices" + tag, f"""    let (x, y) = d.as_slices();
+    add("as_slices" + tag, """    let (x, y) = d.as_slices();
     assert!(x.len() + y.len() == N);
 """, front)
     add("as_mut_slices" + tag, """    let (x, y) = d.as_mut_slices();
     assert!(x.len() + y.len() == N);
 """, front)
-    add("rotate_left" + tag, f"""    d.rotate_left(1);
+    add(
+        "rotate_left" + tag, f"""    d.rotate_left(1);
     assert!(d[0] == {r(1)} && d[1] == {r(2)} && d[2] == {r(0)});
 """, front)
     add("rotate_left_fail" + tag, f"""    d.rotate_left(1);
     assert!(d[0] == {r(0)});
 """, front)
-    add("rotate_right" + tag, f"""    d.rotate_right(1);
+    add(
+        "rotate_right" + tag, f"""    d.rotate_right(1);
     assert!(d[0] == {r(2)} && d[1] == {r(0)} && d[2] == {r(1)});
 """, front)
     add("rotate_oob_fail" + tag, """    d.rotate_left(N + 1);
 """, front)
-    add("insert" + tag, f"""    let v = esbmc::any_u8();
+    add(
+        "insert" + tag, f"""    let v = esbmc::any_u8();
     d.insert(1, v);
     assert!(d.len() == N + 1);
     assert!(d[0] == {r(0)} && d[1] == v && d[2] == {r(1)} && d[3] == {r(2)});
 """, front)
     add("insert_oob_fail" + tag, """    d.insert(N + 1, 0);
 """, front)
-    add("remove" + tag, f"""    let x = d.remove(1);
+    add(
+        "remove" + tag, f"""    let x = d.remove(1);
     assert!(x == Some({r(1)}));
     assert!(d.len() == N - 1 && d[0] == {r(0)} && d[1] == {r(2)});
     assert!(d.remove(N).is_none());
@@ -115,18 +124,21 @@ for tag, front in (("", False), ("_pf", True)):
     add("remove_fail" + tag, """    let x = d.remove(1);
     assert!(x == Some(a[0]));
 """, front)
-    add("split_off" + tag, f"""    let t = d.split_off(1);
+    add(
+        "split_off" + tag, f"""    let t = d.split_off(1);
     assert!(d.len() == 1 && t.len() == N - 1);
     assert!(d[0] == {r(0)} && t[0] == {r(1)} && t[1] == {r(2)});
 """, front)
     add("split_off_oob_fail" + tag, """    let t = d.split_off(N + 1);
 """, front)
-    add("append" + tag, f"""    let mut e: VecDeque<u8> = VecDeque::new();
+    add(
+        "append" + tag, f"""    let mut e: VecDeque<u8> = VecDeque::new();
     e.push_back(7);
     d.append(&mut e);
     assert!(e.is_empty() && d.len() == N + 1 && d[N] == 7 && d[0] == {r(0)});
 """, front)
-    add("retain_mut" + tag, f"""    d.retain_mut(|x| *x > 100);
+    add(
+        "retain_mut" + tag, f"""    d.retain_mut(|x| *x > 100);
     let mut k = 0;
     let mut i = 0;
     while i < N {{
@@ -142,26 +154,31 @@ for tag, front in (("", False), ("_pf", True)):
     add("retain_mut_fail" + tag, """    d.retain_mut(|x| *x > 100);
     assert!(d.len() == N);
 """, front)
-    add("resize_with" + tag, f"""    d.resize_with(N + 2, || 9);
+    add(
+        "resize_with" + tag, f"""    d.resize_with(N + 2, || 9);
     assert!(d.len() == N + 2 && d[N] == 9 && d[N + 1] == 9 && d[0] == {r(0)});
     d.resize_with(1, || 9);
     assert!(d.len() == 1);
 """, front)
-    add("reserve" + tag, f"""    d.reserve(10);
+    add(
+        "reserve" + tag, f"""    d.reserve(10);
     assert!(d.capacity() >= N + 10);
     assert!(d.len() == N && d[0] == {r(0)} && d[N - 1] == {r(N - 1)});
 """, front)
-    add("reserve_exact" + tag, f"""    d.reserve_exact(10);
+    add(
+        "reserve_exact" + tag, f"""    d.reserve_exact(10);
     assert!(d.capacity() >= N + 10);
     assert!(d[0] == {r(0)} && d[N - 1] == {r(N - 1)});
 """, front)
     add("try_reserve" + tag, f"""    assert!(d.try_reserve(10).is_ok());
     assert!(d[0] == {r(0)});
 """, front)
-    add("shrink_to" + tag, f"""    d.shrink_to(0);
+    add(
+        "shrink_to" + tag, f"""    d.shrink_to(0);
     assert!(d.len() == N && d[0] == {r(0)} && d[N - 1] == {r(N - 1)});
 """, front)
-    add("drain" + tag, f"""    let mut it = d.drain(1..);
+    add(
+        "drain" + tag, f"""    let mut it = d.drain(1..);
     assert!(it.next() == Some({r(1)}));
     assert!(it.next() == Some({r(2)}));
     assert!(it.next().is_none());
@@ -171,17 +188,19 @@ for tag, front in (("", False), ("_pf", True)):
     add("range" + tag, f"""    let mut it = d.range(1..);
     assert!(it.next() == Some(&{r(1)}));
 """, front)
-    add("pop" + tag, f"""    assert!(d.pop_front() == Some({r(0)}));
+    add(
+        "pop" + tag, f"""    assert!(d.pop_front() == Some({r(0)}));
     assert!(d.pop_back() == Some({r(2)}));
     assert!(d.len() == 1 && d[0] == {r(1)});
 """, front)
-    add("push_grow" + tag, f"""    let mut e: VecDeque<u8> = VecDeque::with_capacity(1);
+    add(
+        "push_grow" + tag, """    let mut e: VecDeque<u8> = VecDeque::with_capacity(1);
     let mut i = 0;
-    while i < N {{
+    while i < N {
         e.push_front(a[i]);
         e.push_back(a[i]);
         i += 1;
-    }}
+    }
     assert!(e.len() == 2 * N);
     assert!(e[0] == a[N - 1] && e[N] == a[0]);
 """, front)
