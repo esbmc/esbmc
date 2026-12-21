@@ -574,6 +574,7 @@ private:
   void valid_range(const rust_statementt &object);
   void distinct_indices(const rust_statementt &object);
   void nul_terminated(const rust_statementt &object);
+  void memrchr(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1864,6 +1865,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::nul_terminated:
     nul_terminated(object);
     return;
+  case rust_opt::memrchr:
+    memrchr(object);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -3086,6 +3090,71 @@ void convertert::nul_terminated(const rust_statementt &object)
     code_assert2tc(notequal2tc(at(index), gen_zero(element)), loc),
     expr2tc(),
     loc));
+}
+
+// `core::slice::memchr::memrchr(x, text)`: `Some(i)` for the greatest `i` with
+// `text[i] == x`, else `None`. Not inline, so rustc exports no MIR for it. Each
+// byte is read through its own dereference, which symex checks.
+void convertert::memrchr(const rust_statementt &object)
+{
+  validate_slice(object.operands);
+  if (object.operands.size != 1)
+    invalid("memrchr takes a loop index");
+  const auto [needle, needle_kind] = operand(object.lhs);
+  const expr2tc slice = operand(object.rhs).first;
+  const auto [dst, dst_type] = place(object.dst);
+  const expr2tc index = place(object.operands.data[0]).first;
+  if (needle_kind != rust_typet::u8 || !is_struct_type(slice->type))
+    invalid("memrchr operands");
+  const auto &members = to_struct_type(slice->type).members;
+  const auto &info = mir.types.data[dst_type];
+  if (
+    members.size() != 2 || !is_pointer_type(members[0]) ||
+    to_pointer_type(members[0]).subtype != needle->type ||
+    info.kind != rust_typet::enum_ || info.fields.size != 3 ||
+    text(info.field_names.data[1]) != "None" ||
+    text(info.field_names.data[2]) != "Some")
+    invalid("memrchr operands");
+  const expr2tc data = member2tc(members[0], slice, "data");
+  const expr2tc len = member2tc(size_type2(), slice, "len");
+  const auto option = [&](size_t variant, const std::vector<expr2tc> &payload) {
+    std::vector<expr2tc> fields{constant(
+      kind(info.fields.data[0]),
+      info.discriminants.data[2 * variant],
+      info.discriminants.data[2 * variant + 1])};
+    for (size_t i = 1; i < 3; ++i)
+      fields.push_back(
+        i == variant + 1 ? padded_value(types[info.fields.data[i]], payload)
+                         : gen_zero(types[info.fields.data[i]]));
+    return padded_value(types[dst_type], fields);
+  };
+  const auto loc = location(object.line);
+  const std::string label =
+    "memrchr" + std::to_string(object.operands.data[0].value);
+  body.push_back(code_assign2tc(index, len, loc));
+  body.push_back(
+    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_ifthenelse2tc(
+    equality2tc(index, gen_zero(size_type2())),
+    code_goto2tc(label + "_none", loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_assign2tc(
+    index, sub2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_ifthenelse2tc(
+    equality2tc(
+      dereference2tc(needle->type, add2tc(members[0], data, index)), needle),
+    code_block2tc(std::vector<expr2tc>{
+      code_assign2tc(dst, option(1, {index}), loc),
+      code_goto2tc(label + "_end", loc)}),
+    expr2tc(),
+    loc));
+  body.push_back(code_goto2tc(label, loc));
+  body.push_back(
+    code_label2tc(label + "_none", code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_assign2tc(dst, option(0, {}), loc));
+  body.push_back(
+    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }
 
 // `__ESBMC_memset` sets the range in one assignment when symex can; otherwise

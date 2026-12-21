@@ -2459,7 +2459,7 @@ validation loop.
 
 ### Challenge 20: re-measured on master, `memrchr`
 
-Status: in progress (this PR, `vrs/memrchr`). Challenge 20's open measurement PR
+Status: done in this PR (`vrs/memrchr`, esbmc#12647). Challenge 20's open measurement PR
 (esbmc#12639) was taken on master `3de37148d9`, before esbmc#12632 lowered the
 `*const str` and `*const [u8]` casts. Re-measured 2026-12-21 on master
 `c4b542e348` (version 8.9.0, Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`),
@@ -2479,4 +2479,41 @@ The 4 rejected crates stop at `core::slice::memchr::memrchr` (`rfind_char`,
 `rmatches_char`, `rsplit_once_char`, through `CharSearcher::next_match_back`) and
 at `StrSearcher::new` (`contains_char`, `str/pattern.rs:976`). The 18 timeouts are
 `matches_*`, `rmatches_*`, `match_indices_*` and `split_*` crates (Bitwuzla).
+
+**This PR.** `core::slice::memchr::memrchr` is lowered (`rust_opt::memrchr`, a
+byte loop from the end of the slice with a checked dereference per byte; `Some(i)`
+for the greatest `i` with `text[i] == x`, else `None`). The three `memrchr`
+crates now verify under Bitwuzla (`--incremental-bmc`, same flags): `rfind_char_5`
+54 s, `rsplit_once_char_5` 69 s, `rmatches_char_5` 183 s, all SUCCESSFUL, so 81 of
+100 crates give the expected verdict on this branch; `contains_char_5` stays
+rejected (`StrSearcher::new` has no exported MIR). Z3 was not re-run on the
+crates (the Ch20 PR found it decides none of them within 240 s). Bounded: haystacks
+of at most 5 bytes.
+
+Fixtures: `memrchr_rfind_pass` (concrete haystacks, multi-byte chars, `rsplit_once`,
+`rmatches`), `memrchr_rfind_nondet_pass` (a 2-byte ASCII haystack against a
+reference loop, every input), and the `_fail` pair (a wrong index; a first-match
+reference). All four verify as expected under Bitwuzla and Z3; the 980 fixtures of
+`regression/rust-frontend` pass under both. Mutation: comparing with `!=` instead
+of `==` in the loop makes both `_pass` fixtures FAILED. Native oracle agrees on all
+four (`memrchr_rfind_nondet_pass`: 65536 runs, exhaustive). Kani not run.
+
+GOTO excerpt (`rfind('b')` in `memrchr_rfind_pass`, `--goto-functions-only`):
+
+```
+ASSIGN const#83=val.len;
+7: IF const#83 == 0 THEN GOTO 9
+   ASSIGN const#83=const#83 - 1;
+   IF !(val.data[const#83] == last_byte) THEN GOTO 8
+   ASSIGN _14={ .discriminant=1, .None={}, .Some={ .0=const#83 } };
+   GOTO 10
+8: GOTO 7
+9: ASSIGN _14={ .discriminant = 0 };
+```
+
+Soundness: the loop reads only indices below `len`; an invalid `text` pointer fails
+the dereference check. The result is the function's exact specification (core's
+documentation: "the last index matching the byte `x` in `text`"), not an
+enclosure. Coverage unmeasured. Not covered: `do_count_chars`, `StrSearcher::new`,
+and the 18 crates that time out at 240 s under Bitwuzla.
 
