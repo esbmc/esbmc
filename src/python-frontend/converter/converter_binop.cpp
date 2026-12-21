@@ -1337,14 +1337,10 @@ void python_converter::refuse_lossy_any_boolop_operand(
   const bool stored = &element == assigned_value_ || (has_bool && returned);
   const typet list_type = type_handler_.get_list_type();
   const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
-  const auto is_list_or_none = [&](const exprt &e) {
-    return is_list(e) || e.type() == none_type();
-  };
   // The call has the one type inferred for the function, and is compared as it.
   if (
     returned && result_type == any_type() &&
-    std::any_of(operands.begin(), operands.end(), is_list) &&
-    !std::all_of(operands.begin(), operands.end(), is_list_or_none))
+    std::any_of(operands.begin(), operands.end(), is_list))
     throw std::runtime_error(
       "returning an and/or whose value is a list or another type is not "
       "supported");
@@ -1529,6 +1525,58 @@ exprt python_converter::with_binding(code_blockt binding, const exprt &value)
   return bound;
 }
 
+/// In \p logical_expr, None next to a list is the null list, as in
+/// `xs if c else None`.
+void python_converter::type_none_operands_as_list(exprt &logical_expr) const
+{
+  const typet list_type = type_handler_.get_list_type();
+  exprt::operandst &operands = logical_expr.operands();
+  const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
+  const auto is_none = [](const exprt &e) { return e.type() == none_type(); };
+  if (std::any_of(operands.begin(), operands.end(), is_list))
+    std::replace_if(
+      operands.begin(), operands.end(), is_none, gen_zero(list_type));
+}
+
+bool python_converter::is_list_value(const typet &type) const
+{
+  const typet list_type = type_handler_.get_list_type();
+  return type == list_type ||
+         (type.is_pointer() && type.subtype() == list_type);
+}
+
+/// len(value) != 0, or false when the list is None (a null pointer). The size
+/// query stays inside the expression, so a `while` test runs it each time.
+exprt python_converter::list_truthiness(
+  const exprt &value,
+  const locationt &location)
+{
+  const symbolt *size_func =
+    symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
+  if (!size_func)
+    throw std::runtime_error(
+      "__ESBMC_list_size not found for list truthiness check");
+
+  expr2tc list2;
+  migrate_expr(value, list2);
+  if (!is_pointer_type(list2->type))
+    list2 = address_of2tc(list2->type, list2);
+  exprt cond = migrate_expr_back(notequal2tc(
+    side_effect_function_call2tc(
+      migrate_type(size_type()), symbol_expr2tc(*size_func), {list2}),
+    gen_zero(migrate_type(size_type()))));
+  cond.location() = location;
+  cond.op0().location() = location; // re-attach the size call location
+  // A value with side effects is not read again.
+  if (!value.type().is_pointer() || has_side_effect(value))
+    return cond;
+  const exprt not_none =
+    migrate_expr_back(notequal2tc(list2, gen_zero(list2->type)));
+  exprt guarded = and_exprt(not_none, cond);
+  guarded.location() = location;
+  return guarded;
+}
+
 exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
 {
   // `and`/`or` short-circuit: a later operand may not execute. get_named_expr
@@ -1542,33 +1590,8 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
     python_frontend::map_operator(op, bool_type()), bool_type());
   bool contains_non_boolean = false;
   auto get_truthy_condition = [&](const exprt &value_expr) -> exprt {
-    typet list_type = type_handler_.get_list_type();
-    if (
-      value_expr.type() == list_type ||
-      (value_expr.type().is_pointer() &&
-       value_expr.type().subtype() == list_type))
-    {
-      const symbolt *size_func =
-        symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-      if (!size_func)
-        throw std::runtime_error(
-          "__ESBMC_list_size not found for list condition check");
-
-      // Build len(x) != 0 in IREP2, back-migrating once (V.3).
-      expr2tc arg2;
-      migrate_expr(value_expr, arg2);
-      if (!is_pointer_type(arg2->type))
-        arg2 = address_of2tc(arg2->type, arg2);
-      expr2tc zero2 = gen_zero(migrate_type(size_type()));
-
-      expr2tc size_call2 = side_effect_function_call2tc(
-        migrate_type(size_type()), symbol_expr2tc(*size_func), {arg2});
-      exprt cond = migrate_expr_back(notequal2tc(size_call2, zero2));
-      const locationt loc = get_location_from_decl(element);
-      cond.location() = loc;
-      cond.op0().location() = loc; // re-attach the size_call location
-      return cond;
-    }
+    if (is_list_value(value_expr.type()))
+      return list_truthiness(value_expr, get_location_from_decl(element));
 
     return boolop_string_truthiness(
       value_expr, get_location_from_decl(element));
@@ -1617,6 +1640,7 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
   // Shockingly enough, a BoolOp may not return a boolean.
   if (contains_non_boolean)
   {
+    type_none_operands_as_list(logical_expr);
     typet t = extract_type_from_boolean_op(logical_expr).type();
     // Are we dealing with an actual bool expression?
     if (t.is_bool())

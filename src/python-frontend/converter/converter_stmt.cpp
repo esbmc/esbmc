@@ -10685,11 +10685,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   // else \p value unchanged. The size query stays inside the condition so
   // `while heap:` re-evaluates it every iteration.
   auto size_truthiness = [&](const exprt &value, const locationt &location) {
-    typet list_type = type_handler_.get_list_type();
-    const bool is_dict = dict_handler_->is_dict_type(value.type());
-    if (
-      !is_dict && value.type() != list_type &&
-      !(value.type().is_pointer() && value.type().subtype() == list_type))
+    if (is_list_value(value.type()))
+      return list_truthiness(value, location);
+    if (!dict_handler_->is_dict_type(value.type()))
       return value;
 
     const symbolt *size_func =
@@ -10700,16 +10698,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     // The call is built directly in IREP2; it carries no IREP2 location, so
     // the location is re-attached to the back-migrated operand below.
-    expr2tc size_arg2;
-    if (is_dict)
-    {
-      expr2tc dict2;
-      migrate_expr(value, dict2);
-      size_arg2 = member2tc(migrate_type(list_type), dict2, "keys");
-    }
-    else
-      migrate_expr(
-        value.type().is_pointer() ? value : address_of_exprt(value), size_arg2);
+    expr2tc dict2;
+    migrate_expr(value, dict2);
+    const expr2tc size_arg2 =
+      member2tc(migrate_type(type_handler_.get_list_type()), dict2, "keys");
     expr2tc size_call2 = side_effect_function_call2tc(
       migrate_type(size_type()), symbol_expr2tc(*size_func), {size_arg2});
     exprt cond = migrate_expr_back(
