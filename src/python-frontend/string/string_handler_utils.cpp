@@ -143,26 +143,6 @@ const nlohmann::json *required_arg_node_or_throw(
   return node;
 }
 
-long long optional_constant_int_arg_or_default(
-  const nlohmann::json *arg_node,
-  long long default_value,
-  python_converter &converter)
-{
-  if (arg_node == nullptr)
-    return default_value;
-
-  long long value = 0;
-  if (!json_utils::extract_constant_integer(
-        *arg_node,
-        converter.get_current_func_name(),
-        converter.get_ast_json(),
-        value))
-  {
-    return default_value;
-  }
-  return value;
-}
-
 long long required_constant_int_arg(
   const nlohmann::json &arg_node,
   const std::string &error_message,
