@@ -4064,10 +4064,17 @@ private:
   /// An instance held by value whose class defines neither __bool__ nor
   /// __len__, so it is always true.
   bool is_always_true_instance(const exprt &value);
-  /// The truth of an Optional or of an always-true instance; any other value
-  /// comes back unchanged.
+  /// The truth of an Optional, or of an instance that is always true or whose
+  /// class defines __bool__ or __len__; any other value comes back unchanged.
   exprt
   optional_or_instance_truth(const exprt &value, const locationt &location);
+  /// The truth of an instance whose class defines __bool__ or __len__, as a
+  /// call that runs where @p value is tested; a reference holding None is
+  /// false. Nil for any other value, or one with a side effect.
+  exprt instance_bool_call(const exprt &value, const locationt &location);
+  /// Whether @p e is an instance whose class may make it false: it defines
+  /// __bool__ or __len__.
+  bool instance_may_be_false(const exprt &e);
 
   /// `is` on a tagged value that folds to a constant; nil when it does not.
   exprt fold_tagged_identity(
@@ -4107,9 +4114,13 @@ private:
     const exprt &logical_expr,
     const typet &result_type,
     const nlohmann::json &element) const;
+  void refuse_lossy_instance_boolop_operand(
+    const exprt &logical_expr,
+    const typet &result_type,
+    const nlohmann::json &element);
 
-  /// The truthiness of a str and/or operand: false for None or "", else true.
-  /// Any other value comes back unchanged.
+  /// The truthiness of a str and/or operand: false for None or "", else true;
+  /// an instance's is its __bool__. Any other value comes back unchanged.
   exprt boolop_string_truthiness(const exprt &value, const locationt &location);
 
   /// Rewrite a string @p str into `strlen(str) != 0`, its truthiness; any

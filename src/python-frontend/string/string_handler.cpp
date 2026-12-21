@@ -663,6 +663,8 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
+  if (type == none_type())
+    return converter_.get_string_builder().build_string_literal("None");
   const type2tc probe = python_expr::scalar_probe_type(type);
   if (
     is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
@@ -921,6 +923,30 @@ exprt string_handler::build_nondet_string(const locationt &location)
   exprt first_elem =
     build_index(symbol_expr(nondet_str_symbol), from_integer(0, size_type()));
   return build_address_of(first_elem);
+}
+
+/// str() of a value whose type was lost: the value itself where it is a str,
+/// "None" where it is None, and any string otherwise.
+exprt string_handler::untyped_to_string(
+  const exprt &value,
+  const locationt &location)
+{
+  expr2tc value2, str2;
+  migrate_expr(value, value2);
+  migrate_expr(gen_zero(type_handler_.get_typet("str", 0)), str2);
+  const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
+  const exprt none_str = bind_string_to_tmp(
+    converter_.get_string_builder().build_string_literal("None"),
+    "$none_str$",
+    location);
+  const exprt other = build_nondet_string_fallback(location);
+  return if_exprt(
+    is_str,
+    build_typecast(value, gen_pointer_type(char_type())),
+    if_exprt(
+      equality_exprt(value, gen_zero(value.type())),
+      get_array_base_address(none_str),
+      other));
 }
 
 exprt string_handler::build_nondet_string_fallback(const locationt &location)

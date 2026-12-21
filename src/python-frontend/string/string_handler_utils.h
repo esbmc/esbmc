@@ -43,11 +43,6 @@ const nlohmann::json *required_arg_node_or_throw(
   std::size_t positional_index,
   const std::string &error_message);
 
-long long optional_constant_int_arg_or_default(
-  const nlohmann::json *arg_node,
-  long long default_value,
-  python_converter &converter);
-
 long long required_constant_int_arg(
   const nlohmann::json &arg_node,
   const std::string &error_message,

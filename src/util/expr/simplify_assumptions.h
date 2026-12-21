@@ -22,6 +22,18 @@ public:
     current = previous;
   }
 
+  /// The live conditions, and \p cond besides.
+  explicit simplify_assumptions(const expr2tc &cond)
+    : previous(current),
+      extended([cond, outer = current](const visitort &visit) {
+        visit(cond);
+        if (outer)
+          (*outer)(visit);
+      })
+  {
+    current = &extended;
+  }
+
   simplify_assumptions(const simplify_assumptions &) = delete;
   simplify_assumptions &operator=(const simplify_assumptions &) = delete;
 
@@ -35,4 +47,5 @@ public:
 private:
   static thread_local const sourcet *current;
   const sourcet *previous;
+  sourcet extended;
 };

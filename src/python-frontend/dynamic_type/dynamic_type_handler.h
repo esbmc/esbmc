@@ -360,6 +360,24 @@ private:
     const locationt &location);
   exprt build_add_tagged(const exprt &lhs, const exprt &rhs);
   exprt build_sub_tagged(const exprt &lhs, const exprt &rhs);
+
+  /// `lhs - rhs` on two tags as a tagged number, which holds a float when
+  /// either operand does.
+  exprt build_sub_obj_tagged(const exprt &lhs, const exprt &rhs);
+
+  /// `+` or `-` of a tag and an int, bool or float operand as a tagged number.
+  exprt build_addsub_literal(
+    const std::string &op,
+    const exprt &tagged,
+    const exprt &literal,
+    bool tagged_is_left);
+
+  /// Whether `+` or `-` on these operands is a tagged number: a float is
+  /// possible, from a tag that may hold one or a native float operand.
+  bool yields_tagged_number(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs) const;
   exprt build_div_tagged(
     const std::string &op,
     const exprt &lhs,

@@ -1,0 +1,6 @@
+CORE
+main.py
+--multi-property
+^VERIFICATION FAILED$
+line 8 +assertion !\(ISNONE\(0, 0\)\)
+^\*\* 1 of [0-9]+ properties failed

@@ -193,47 +193,14 @@ private:
 class Contractors
 {
 private:
-  Contractor *c;
   std::list<Contractor *> contractors;
 
 public:
-  Contractors()
-  {
-    c = nullptr;
-  }
   ~Contractors()
   {
-    if (c != nullptr)
-    {
-      if (c->get_outer() != nullptr)
-        delete (c->get_outer());
-      if (c->get_inner() != nullptr)
-        delete (c->get_inner());
-      delete (c);
-    }
     for (auto cont : contractors)
       delete (cont);
   }
-  Contractor *get_contractors_up_to_loc(unsigned int loc)
-  {
-    c = new Contractor();
-
-    auto size = contractors.size();
-    ibex::Array<ibex::Ctc> outer[size];
-    ibex::Array<ibex::Ctc> inner[size];
-    for (auto const &ctc : contractors)
-      if (ctc->get_location() < loc)
-      {
-        outer->add(*(ctc->get_outer()));
-        inner->add(*(ctc->get_inner()));
-      }
-
-    c->set_outer(new ibex::CtcCompo(*outer));
-    c->set_inner(new ibex::CtcUnion(*inner));
-    c->set_location(0);
-    return c;
-  }
-
   Contractor *get_contractors()
   {
     Contractor *c = new Contractor();

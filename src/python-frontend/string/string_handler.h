@@ -111,6 +111,7 @@ public:
   exprt format_fstring_part(const nlohmann::json &value);
 
   exprt build_nondet_string_fallback(const locationt &location);
+  exprt untyped_to_string(const exprt &value, const locationt &location);
 
   /// A bounded, NUL-terminated str of nondet content, as nondet_str() gives.
   exprt build_nondet_string(const locationt &location);

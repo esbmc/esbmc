@@ -254,6 +254,15 @@ public:
   /// Report @p message as unsupported where the read runs and end the path.
   void refuse(const std::string &message, const locationt &location);
 
+  /// The class of the instances a read of @p dict_expr at @p slice_node can
+  /// see, or @p read_type when it sees none. Refuses a read that can see two
+  /// classes.
+  typet stored_instance_type(
+    const exprt &dict_expr,
+    const nlohmann::json &slice_node,
+    const typet &read_type,
+    const locationt &location);
+
   /**
    * @brief Handles dictionary subscript assignment (e.g., `dict['key'] =
    * value`).

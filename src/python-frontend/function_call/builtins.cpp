@@ -2008,6 +2008,28 @@ exprt function_call_expr::handle_callable() const
   return false_exprt();
 }
 
+exprt function_call_expr::handle_typing_introspection() const
+{
+  const auto &args = call_["args"];
+  const std::string &name = function_id_.get_function();
+  if (args.size() != 1)
+    return converter_.get_exception_handler().gen_exception_raise(
+      "TypeError", name + "() takes exactly one argument");
+
+  // Only a builtin or user class, never a generic alias, resolves statically.
+  const std::string cls = args[0]["_type"] == "Name" ? args[0]["id"] : "";
+  if (
+    !type_utils::is_builtin_type(cls) &&
+    !json_utils::is_class(cls, converter_.ast()))
+    return converter_.get_exception_handler().gen_exception_raise(
+      "NotImplementedError", name + "() is only supported for a plain class");
+
+  if (name == "get_origin")
+    return gen_zero(none_type());
+  return converter_.get_expr(
+    {{"_type", "Tuple"}, {"elts", nlohmann::json::array()}});
+}
+
 exprt function_call_expr::handle_pow() const
 {
   const auto &args = call_["args"];

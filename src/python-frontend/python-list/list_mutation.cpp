@@ -211,7 +211,11 @@ list_elem_info python_list::get_list_element_info(
     {
       total_size = config.ansi_c.pointer_width() / 8;
     }
-    if (total_size == 0)
+    // The empty tuple has no bytes; copying a pointer's width out of it reads
+    // past its end.
+    if (
+      total_size == 0 &&
+      !converter_.get_tuple_handler().is_tuple_type(elem_symbol.get_type()))
       total_size = config.ansi_c.pointer_width() / 8;
 
     elem_size = from_integer(total_size, size_type());
@@ -223,8 +227,7 @@ list_elem_info python_list::get_list_element_info(
   else if (
     const type2tc sym_type = migrate_symbol_type(elem_symbol);
     is_pointer_type(sym_type) &&
-    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype) &&
-    to_pointer_type(sym_type).subtype != migrate_type(bool_type()))
+    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
   {
     const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
     elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
@@ -2040,6 +2043,34 @@ exprt python_list::build_remove_list_call(
   const nlohmann::json &op,
   const exprt &elem)
 {
+  exprt raise = converter_.get_exception_handler().gen_exception_raise(
+    "ValueError", "list.remove(x): x not in list");
+  codet throw_code("expression");
+  throw_code.operands().push_back(raise);
+
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+  {
+    const symbolt *remove_at =
+      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove_at");
+    assert(remove_at);
+    const locationt loc = converter_.get_location_from_decl(op);
+    const exprt index =
+      find_number(elem, build_symbol(list), "list.remove()", loc);
+    code_function_callt remove_call;
+    remove_call.function() = build_symbol(*remove_at);
+    remove_call.arguments() = {build_symbol(list), index};
+    remove_call.type() = bool_type();
+    remove_call.location() = loc;
+
+    code_ifthenelset guard;
+    guard.cond() = is_absent(index);
+    guard.then_case() = throw_code;
+    guard.else_case() = remove_call;
+    guard.location() = loc;
+    guard.location().property("skipped");
+    return guard;
+  }
+
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.remove()", elem_info.location);
@@ -2079,11 +2110,6 @@ exprt python_list::build_remove_list_call(
   remove_call.type() = bool_type();
   remove_call.location() = elem_info.location;
   converter_.add_instruction(remove_call);
-
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "ValueError", "list.remove(x): x not in list");
-  codet throw_code("expression");
-  throw_code.operands().push_back(raise);
 
   code_ifthenelset guard;
   // V.3: build the "not removed" guard (x not in list) in IREP2.

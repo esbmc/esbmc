@@ -2,6 +2,7 @@
 #include <util/arith/arith_tools.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
 #include <python-frontend/numpy/numpy_dtype.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/type/type_utils.h>
@@ -1044,8 +1045,10 @@ static bool is_retyped_numpy_array(const typet &type)
     type_utils::is_bytes_array(type))
     return false;
   const typet leaf = type_utils::array_scalar_type(type);
-  return is_complex_type(leaf) || leaf.is_floatbv() || leaf.is_signedbv() ||
-         leaf.is_unsignedbv() || leaf.is_bool();
+  const type2tc probe = python_expr::scalar_probe_type(leaf);
+  return is_complex_type(leaf) || is_floatbv_type(probe) ||
+         is_signedbv_type(probe) || is_unsignedbv_type(probe) ||
+         is_bool_type(probe);
 }
 
 static bool binds_name_to(

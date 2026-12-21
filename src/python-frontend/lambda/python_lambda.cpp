@@ -243,9 +243,11 @@ static bool declares_body_return_type(const typet &actual)
   const bool is_optional_struct =
     actual.is_struct() &&
     actual.get("tag").as_string().find("Optional_") != std::string::npos;
+  const type2tc probe = python_expr::scalar_probe_type(actual);
   return (actual.is_pointer() && actual.subtype().is_code()) ||
-         is_optional_struct || actual.is_signedbv() || actual.is_unsignedbv() ||
-         actual.is_bool() || type_utils::is_string_type(actual);
+         is_optional_struct || is_signedbv_type(probe) ||
+         is_unsignedbv_type(probe) || is_bool_type(probe) ||
+         type_utils::is_string_type(actual);
 }
 
 symbolt python_lambda::create_symbol(

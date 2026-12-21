@@ -3,6 +3,8 @@
 #include <irep2/irep2.h>
 #include <nlohmann/json.hpp>
 #include <python-frontend/type/element_type_registry.h>
+#include <util/arith/arith_tools.h>
+#include <util/lang/c_types.h>
 #include <util/irep/type.h>
 #include <util/irep/expr.h>
 #include <util/irep/std_code.h>
@@ -623,6 +625,14 @@ public:
   exprt compare(const exprt &l1, const exprt &l2, const std::string &op);
 
   exprt contains(const exprt &item, const exprt &list);
+
+  /// `item in list` comparing only elements of the item's own type. A dict
+  /// looks its keys up this way, as its find_index does.
+  exprt contains_same_type(const exprt &item, const exprt &list);
+
+  /// Whether @p list may hold a number of another type than the int, float or
+  /// bool @p item, which can still equal it (1 == 1.0).
+  bool may_equal_other_number_type(const exprt &item, const exprt &list) const;
   bool holds_list_lookalike(
     const std::string &list_id,
     bool if_unrecorded,
@@ -632,6 +642,18 @@ public:
     const symbolt &item_copy,
     const exprt &list) const;
   exprt contains_list(const exprt &item, const exprt &list);
+
+  /// The index in list[start:end] of the first element equal by value to the
+  /// int, bool or float @p item (1 matches 1.0), or SIZE_MAX (is_absent).
+  exprt find_number(
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const exprt &start = from_integer(0, long_long_int_type()),
+    const exprt &end = from_integer(INT64_MAX, long_long_int_type()));
+  static exprt is_absent(const exprt &index);
+  exprt raise_if_absent(const exprt &index, const locationt &loc);
 
   std::optional<exprt> repeat_variable_list(
     const nlohmann::json &left_node,

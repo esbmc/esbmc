@@ -1,4 +1,5 @@
 #include "python_dict_internal.h"
+#include <map>
 #include <set>
 
 using namespace python_expr;
@@ -146,6 +147,45 @@ void python_dict_handler::refuse_untyped_aggregate_read(
         location);
 }
 
+/// The type a read of @p dict_expr at @p slice_node resolved as @p read_type
+/// yields: the class of the instances it can see, as recorded where they were
+/// stored, or @p read_type when it sees none. A read that can see instances
+/// of two classes is refused: one C type would read the one's object as the
+/// other's.
+typet python_dict_handler::stored_instance_type(
+  const exprt &dict_expr,
+  const nlohmann::json &slice_node,
+  const typet &read_type,
+  const locationt &location)
+{
+  const std::string vals_id =
+    dict_expr.is_symbol()
+      ? get_internal_list_id(dict_expr.identifier().as_string(), false)
+      : std::string();
+  const element_type_registry::entries *entries =
+    vals_id.empty() ? nullptr
+                    : converter_.get_element_type_registry().find(
+                        vals_id, type_slot::dict_value_types);
+  if (!entries)
+    return read_type;
+  const std::string key = dict_key_id(slice_node, converter_.get_ast_json());
+  std::map<std::string, typet> classes;
+  for (const element_type_registry::entry &e : *entries)
+  {
+    const typet &t = e.second.is_pointer() ? e.second.subtype() : e.second;
+    if (
+      (key.empty() || e.first.empty() || e.first == key) &&
+      converter_.is_user_class_struct_type(t))
+      classes.emplace(converter_.class_name_of(t), t);
+  }
+  if (classes.size() > 1)
+    refuse(
+      "Unsupported: a dict read of a value that may be an instance of more "
+      "than one class",
+      location);
+  return classes.empty() ? read_type : classes.begin()->second;
+}
+
 /// Whether a read of @p dict_expr at @p slice_node, whose recorded values are
 /// @p entries, yields the stored item as a tagged scalar: every value is
 /// tagged, the values it can see are not all of @p read_type's kind, or the
@@ -195,6 +235,9 @@ exprt python_dict_handler::handle_dict_subscript(
   typet resolved_type = expected_type;
   if (resolved_type.is_nil() || resolved_type.is_empty())
     resolved_type = resolve_expected_type_for_dict_subscript(dict_expr);
+  // An instance is read as the class it was stored as, not the first value's.
+  resolved_type =
+    stored_instance_type(dict_expr, slice_node, resolved_type, location);
 
   exprt key_expr = get_key_expr(slice_node);
 
@@ -642,7 +685,8 @@ void python_dict_handler::handle_dict_subscript_assign(
   python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists = list_handler_check.contains(key_expr, keys_member);
+  exprt key_exists =
+    list_handler_check.contains_same_type(key_expr, keys_member);
 
   // Create the "key exists" branch: update existing value
   code_blockt update_block;
@@ -825,7 +869,8 @@ exprt python_dict_handler::handle_dict_membership(
 
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", key_expr.location());
-  exprt contains_result = list_handler.contains(key_expr, keys_member);
+  exprt contains_result =
+    list_handler.contains_same_type(key_expr, keys_member);
 
   if (negated)
   {
@@ -858,7 +903,8 @@ void python_dict_handler::handle_dict_delete(
   python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists = list_handler_check.contains(key_expr, keys_member);
+  exprt key_exists =
+    list_handler_check.contains_same_type(key_expr, keys_member);
 
   // Create KeyError exception for when key doesn't exist
   std::string exc_type_str = "KeyError";
