@@ -1,0 +1,6 @@
+regression/python/github_10343_str_operand
+regression/python/github_10343_str_operand_fail
+regression/python/github_10343_factory_by_branch
+regression/python/github_10343_factory_by_branch_fail
+regression/python/tagged_arg_lambda_factory
+regression/python/tagged_arg_lambda_factory_fail
