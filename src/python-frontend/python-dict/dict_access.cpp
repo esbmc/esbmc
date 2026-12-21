@@ -685,7 +685,8 @@ void python_dict_handler::handle_dict_subscript_assign(
   python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists = list_handler_check.contains(key_expr, keys_member);
+  exprt key_exists =
+    list_handler_check.contains_same_type(key_expr, keys_member);
 
   // Create the "key exists" branch: update existing value
   code_blockt update_block;
@@ -868,7 +869,8 @@ exprt python_dict_handler::handle_dict_membership(
 
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", key_expr.location());
-  exprt contains_result = list_handler.contains(key_expr, keys_member);
+  exprt contains_result =
+    list_handler.contains_same_type(key_expr, keys_member);
 
   if (negated)
   {
@@ -901,7 +903,8 @@ void python_dict_handler::handle_dict_delete(
   python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists = list_handler_check.contains(key_expr, keys_member);
+  exprt key_exists =
+    list_handler_check.contains_same_type(key_expr, keys_member);
 
   // Create KeyError exception for when key doesn't exist
   std::string exc_type_str = "KeyError";
