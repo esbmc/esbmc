@@ -4,7 +4,9 @@
 #include <cctype>
 #include <set>
 
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_utils.h>
+#include <irep2/irep2_utils.h>
 #include <util/lang/c_types.h>
 #include <util/irep/std_types.h>
 
@@ -92,15 +94,16 @@ std::optional<numpy_dtypet> numpy_dtype_from_name(const std::string &name)
 std::optional<numpy_dtypet> numpy_dtype_of_element(const typet &element)
 {
   using kindt = numpy_dtypet::kindt;
-  if (element.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(element);
+  if (is_bool_type(probe))
     return numpy_dtypet{kindt::boolean, 8};
-  if (element.is_signedbv())
+  if (is_signedbv_type(probe))
     return numpy_dtypet{
       kindt::signed_integer, to_signedbv_type(element).get_width()};
-  if (element.is_unsignedbv())
+  if (is_unsignedbv_type(probe))
     return numpy_dtypet{
       kindt::unsigned_integer, to_unsignedbv_type(element).get_width()};
-  if (element.is_floatbv())
+  if (is_floatbv_type(probe))
     return numpy_dtypet{kindt::floating, to_floatbv_type(element).get_width()};
   if (is_complex_type(element))
     return numpy_dtypet{

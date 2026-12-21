@@ -7201,3 +7201,20 @@ Evidence, Z3 only: `--goto-functions-only` output of the 815 `regression/python`
 bool arm are pinned by the GOTO diff only. Unit tests 1071/1071; `check_python_tests.sh` passes. `list-slice-step-reverse`
 needs Bitwuzla (not built here) and `dynamic_type_scalar_tag_list_slice_fail` does not finish in 250 s on master either. Not run:
 Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).
+
+## 229. The numpy dtype element tests read the IREP2 type (2026-12-21)
+
+`numpy_dtype_of_element` (the kind of a numpy element type: bool, signed, unsigned, float) and `is_retyped_numpy_array`
+(whether an array's leaf is a numeric numpy scalar) tested the legacy type with `is_bool`, `is_signedbv`, `is_unsignedbv` and
+`is_floatbv`. Each now probes the type once with `scalar_probe_type` and tests the IREP2 kind, as entries 193 to 228 do. The
+widths are still read from the legacy type. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python
+frontend builds none. The complex test stays legacy (a struct tag). No new unsupported-construct path: a type matching no
+kind still yields `nullopt` and is refused by the callers as before.
+
+Evidence, Z3 only: unit tests 1071/1071; no new test was needed, existing ones pin both sites. Making both probes the empty type (never matches)
+fails 18 of the first 123 of the 187 `regression/numpy/*(dtype|uint|int8|int16|float32|astype|invert|complex)` tests (for example
+`advanced_dtype_integer_success`, `advanced_dtype_narrow_call_fail`, `elementwise_dtype_promotion_edge`); making only
+`is_retyped_numpy_array`'s probe empty fails `advanced_dtype_view_success`. Unmutated, the first 1167 tests of `regression/numpy`
+pass with none failing (the run was stopped there to stay inside the time cap). Not run: Bitwuzla (not built here), the rest of the numpy
+label, the python label, SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows unrelated lines; the changed lines
+follow the surrounding style).
