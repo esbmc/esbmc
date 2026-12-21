@@ -9,6 +9,7 @@ reaching the converter, which would answer differently from CPython.
 
 import ast
 
+from preprocessor.not_callable_values import _preamble
 from preprocessor.rejection import attach_location
 
 _MODULE = "esbmc_bytearray"
@@ -221,9 +222,9 @@ class _UnmodelledOps(ast.NodeVisitor):
             if isinstance(op, (ast.Eq, ast.NotEq)) \
                     and self._is_bytearray(left) != self._is_bytearray(right):
                 self._refuse(node, "comparing a bytearray with another type is not modelled")
-            if isinstance(op, (ast.In, ast.NotIn)) and self._is_bytearray(right) and (
-                    self._is_bytearray(left) or
-                (isinstance(left, ast.Constant) and isinstance(left.value, (bytes, str)))):
+            text = isinstance(left, ast.Constant) and isinstance(left.value, (bytes, str))
+            if isinstance(op, (ast.In, ast.NotIn)) and self._is_bytearray(right) \
+                    and (text or self._is_bytearray(left)):
                 self._refuse(node, "a bytearray subsequence test is not modelled")
         self.generic_visit(node)
 
@@ -278,15 +279,8 @@ def lower_bytearray(module, module_name):
 
 def _import_model(module):
     """Import the model after the module's docstring and __future__ imports."""
-    body = module.body
-    position = 0
-    while position < len(body) and (
-        (isinstance(body[position], ast.Expr) and isinstance(body[position].value, ast.Constant)
-         and isinstance(body[position].value.value, str)) or
-        (isinstance(body[position], ast.ImportFrom) and body[position].module == "__future__")):
-        position += 1
-    body.insert(
-        position,
+    module.body.insert(
+        _preamble(module),
         ast.ImportFrom(module=_MODULE,
                        names=[ast.alias(name=_CLASS),
                               ast.alias(name=_ZEROS)],
