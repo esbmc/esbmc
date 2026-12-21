@@ -3397,8 +3397,8 @@ exprt function_call_expr::handle_list_sort() const
   sort_call.type() = empty_typet();
   sort_call.location() = converter_.get_location_from_decl(call_);
 
-  // For reverse=True, sort ascending then reverse in place via the existing
-  // __ESBMC_list_reverse model. Wrap both calls in a code_blockt.
+  // For reverse=True, reverse, sort ascending and reverse back, as sorted()
+  // does: the sort is stable, so equal elements keep their order.
   if (reverse.is_false())
     return sort_call;
 
@@ -3415,19 +3415,24 @@ exprt function_call_expr::handle_list_sort() const
   reverse_call.location() = converter_.get_location_from_decl(call_);
 
   code_blockt block;
-  block.copy_to_operands(sort_call);
   if (reverse.is_true())
   {
-    converter_.get_element_type_registry().reverse(list_id);
-    block.copy_to_operands(reverse_call);
+    block.copy_to_operands(reverse_call, sort_call, reverse_call);
+    return block;
   }
-  else
-  {
-    code_ifthenelset reverse_if;
-    reverse_if.cond() = reverse;
-    reverse_if.then_case() = reverse_call;
-    block.copy_to_operands(reverse_if);
-  }
+
+  // reverse= is tested twice, so it is evaluated once into a temporary.
+  const symbolt &flag =
+    converter_.create_tmp_symbol(call_, "$reverse$", bool_typet(), exprt());
+  code_declt decl(symbol_expr(flag));
+  decl.location() = reverse_call.location();
+  code_assignt assign(symbol_expr(flag), reverse);
+  assign.location() = reverse_call.location();
+  code_ifthenelset reverse_if;
+  reverse_if.cond() = symbol_expr(flag);
+  reverse_if.then_case() = reverse_call;
+  block.copy_to_operands(decl, assign, reverse_if);
+  block.copy_to_operands(sort_call, reverse_if);
   return block;
 }
 
