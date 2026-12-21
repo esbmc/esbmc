@@ -1028,17 +1028,6 @@ bool is_valid_witness_step(const namespacet &ns, const goto_trace_stept &step)
      lhsexpr.find("stderr") & lhsexpr.find("sys_")) == std::string::npos);
 }
 
-bool is_valid_witness_expr(
-  const namespacet &ns,
-  const irep_container<expr2t> &exp)
-{
-  languagest languages(ns, configured_language());
-  std::string value;
-  languages.from_expr(migrate_expr_back(exp), value, presentationt::WITNESS);
-  return (value.find("__ESBMC") & value.find("stdin") & value.find("stdout") &
-          value.find("stderr") & value.find("sys_")) == std::string::npos;
-}
-
 BigInt get_line_number(
   const std::string &verified_file,
   BigInt relative_line_number,
