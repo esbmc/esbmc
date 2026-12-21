@@ -588,6 +588,15 @@ increment granularity. ESBMC stops with an error if `--k-step` or
 `--base-k-step` is not smaller than `--max-k-step`, or if `--base-k-step` is
 below 1.
 
+Under `--k-induction`, `--bidirectional` carries each failed inductive step
+into the next. When the step's counterexample violates an assertion inside a
+loop, ESBMC reads the value each of the loop's variables had where the
+counterexample entered the loop, and inserts before the loop's back edge an
+assertion that the loop does not reach that state. Only the inductive step
+checks it, so it is never reported as a property of the program
+([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
+when one of those variables is an array or a pointer.
+
 ### Extracting a transition system (experimental)
 
 ```sh
@@ -780,6 +789,18 @@ esbmc file.c --floatbv --round-to-zero
 Only the initial value is rewritten, so a program calling `fesetround()` still
 changes the mode from that point on.
 
+## Taylor series in the `exp` and `log` models
+
+ESBMC's models of `exp`, `expm1`, `log`, `log1p` and `log2` compute a truncated
+Taylor series, and so do the models built on them, such as `pow`, `sinh` and
+`acosh`. `--fp-taylor-terms N` sets the number of terms, from 2 to 12 (default
+8). More terms are more accurate and cost more to solve.
+
+Too few terms can change a verdict. For `double y = exp(0.5);` followed by
+`assert(y > 1.6487 && y < 1.6488);` (e^0.5 = 1.64872...), ESBMC reports
+`VERIFICATION FAILED` with `--fp-taylor-terms 2` and `VERIFICATION SUCCESSFUL`
+with 3 or more.
+
 ## Floating-point to integer conversion
 
 C11 6.3.1.4p1 and [conv.fpint]/1 make a conversion undefined when the integral
@@ -952,6 +973,54 @@ Violated property:
   !overflow("*", a, b)
 ...
 VERIFICATION FAILED
+```
+
+### Include paths and macros
+
+ESBMC parses C with clang, and these options reach clang's preprocessor:
+
+- `-I path` (`--include`) searches `path` before the system headers.
+- `--idirafter path` searches `path` after them, so it can supply a header the
+  host lacks without hiding one it has. With `stubs/linux/limits.h` and
+  `stubs/stdint.h`, `--idirafter stubs` lets a program that includes
+  `<linux/limits.h>` parse on macOS and still reads the system `<stdint.h>`;
+  `-I stubs` would read the stub `<stdint.h>` instead.
+- `-D NAME` or `-D NAME=VALUE` (`--define`) defines a macro, as a compiler's
+  `-D` does.
+- `--sysroot path` reads the system headers from `path/usr/include` instead of
+  the sysroot ESBMC was built with (on macOS, the SDK found at build time).
+- `--nostdinc` drops the system headers. ESBMC's own headers for its C library
+  models (`stdio.h`, `stdlib.h`, `string.h`, `pthread.h` and others) and
+  clang's (`stdint.h`, `stddef.h`, `float.h` and others) are still found; any
+  other, such as `assert.h` or `unistd.h`, must come from `-I` or
+  `--idirafter`.
+- `-W` passes a warning option to clang: `-Wno-array-bounds` silences that
+  warning, and `-Werror=return-type` makes it an error, which stops the run
+  with `PARSING ERROR`. `-Wc,OPT1,OPT2` passes each option after `c,` to clang
+  unchanged.
+
+`--verbosity clang:9` prints the clang command line and the order in which it
+searches the include directories.
+
+A macro can pick the configuration to verify:
+
+```c
+// buf.c
+#ifndef BUF_SIZE
+#define BUF_SIZE 4
+#endif
+int main(void)
+{
+  char buf[BUF_SIZE];
+  for (int i = 0; i < 8; i++)
+    buf[i] = 0;
+  return buf[0];
+}
+```
+
+```sh
+esbmc buf.c                 # VERIFICATION FAILED: array `buf' upper bound
+esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
 ```
 
 ## Reading a CBMC goto-binary
@@ -1262,6 +1331,31 @@ conversion with no field width. `--no-abnormal-memory-leak` limits
 `--memory-leak-check` to normal termination, so memory still allocated when the
 program calls `abort()` is not reported as leaked.
 
+`--conv-assert-to-assume` assumes some checks instead of asserting them, so a
+path that would fail one is dropped rather than reported. It covers the checks
+on a dereference through a pointer (including the bounds of the array it points
+into), the checks on `free`, and the claims of `--uninitialised-vars-check`. A
+bounds check on a direct `a[i]` is still asserted. A `VERIFICATION SUCCESSFUL`
+under it says nothing about the dropped paths:
+
+```c
+#include <assert.h>
+_Bool nondet_bool(void);
+int main(void)
+{
+  int x;
+  if (nondet_bool())
+    x = 1;
+  int y = x;
+  assert(y == 1);
+  return 0;
+}
+```
+
+`esbmc file.c --uninitialised-vars-check` fails `use of uninitialized variable:
+x` and `assertion y == 1`; adding `--conv-assert-to-assume` drops the path that
+skips `x = 1`, and the run reports `VERIFICATION SUCCESSFUL`.
+
 ## Per-property results
 
 Every verification run ends with a `** Results:` block naming each property,
@@ -1373,6 +1467,9 @@ Two options shorten the counterexample. `--cex-only` prints only the state
 with the violated property, without the assignments that lead to it.
 `--simplify-trace` drops assignments to variables that do not come from the
 input files and heads each state with `file F line N function f` only.
+`--compact-trace`, despite its name, lengthens it: it is the same as
+`--no-slice`, which turns off slicing, so the trace keeps every assignment on
+the path, including those the violated property does not depend on.
 
 `--show-call-sites` lists every call in the GOTO program, one per line as
 `caller -> callee(arguments) [file:line]`, including the calls inside ESBMC's
@@ -1398,6 +1495,31 @@ A violation names the declaration that crossed the bound:
 ```
 Total stack limit property was violated when declaring buf
 ```
+
+Both count declared objects, including the caller's temporary for a returned
+value, as if the callee built that value in place. `--no-return-value-opt` also
+adds the returned value to the frame at each `return` and checks the bound
+there. With `--stack-limit 1000`:
+
+```c
+struct big { char data[64]; }; /* 512 bits */
+
+struct big make(void)
+{
+  struct big b = {0};
+  return b;
+}
+
+int main(void)
+{
+  make();
+  return 0;
+}
+```
+
+passes on its own; with `--no-return-value-opt` the `return b;` takes `make`'s
+frame to 1024 bits and fails (`[make.assertion.2] line 6 Stack limit property
+was violated`).
 
 ## Multiple Property Verification
 
@@ -1453,6 +1575,40 @@ a run that neither violated nor proved anything ends `VERIFICATION UNKNOWN`.
 `--falsification` does not stop after a violation, because a larger k can raise
 claims that no smaller k did; with `--unlimited-k-steps` it runs until killed
 and prints no table, so give it `--max-k-step`.
+
+`--multi-stop-at-violation` ends a k-step run at the first k with a violated
+property instead. Every property violated at that k is reported, and a claim no
+k up to it reached is listed `UNKNOWN`
+([#12548](https://github.com/esbmc/esbmc/pull/12548)). It has an effect only
+with `--multi-property`; the default for a Kani goto-binary sets both. In this
+loop, `early` fails at k = 3 and `deep` only at k = 6:
+
+```c
+_Bool nondet_bool(void);
+
+int main(void)
+{
+  unsigned x = 0;
+  while (nondet_bool())
+  {
+    x = x + 1;
+    __ESBMC_assert(x < 3, "early: x stays below 3");
+    if (x == 6)
+      __ESBMC_assert(0, "deep: reached only after six iterations");
+  }
+  return 0;
+}
+```
+
+```
+$ esbmc main.c --k-induction --max-k-step 8 --multi-property --multi-stop-at-violation
+  FAILED       [main.assertion.1]  line  9  early: x stays below 3
+  UNKNOWN      [main.assertion.2]  line 11  deep: reached only after six iterations
+VERIFICATION FAILED
+```
+
+Without `--multi-stop-at-violation`, the run goes on to k = 7 and reports both
+claims `FAILED`.
 
 Two assertions at the same position with the same description, such as the two
 bound checks of `a[i] + a[j]`, get one row each, and rows that would otherwise
@@ -1638,6 +1794,20 @@ instruction number and source location it came from. Two options add to it:
 
 `--smt-model` prints the model the solver returns when it finds a violation,
 for the solvers that support it, as SMT-LIB `define-fun` lines.
+
+`--show-vcc` prints the verification conditions that remain after
+simplification and stops before the solver runs. Each is listed under its
+claim's location and description: the constraints it depends on, numbered
+`{-1}`, `{-2}`, and so on, then a line of dashes and the claim itself as `{1}`:
+
+```
+file main.c line 10 column 3 function main
+assertion *p == 7
+{-1} alloc&0#1 == ARRAY_OF(0)
+...
+|--------------------------
+{1} execution_statet::\guard_exec?0!0 => ...
+```
 
 Three more views of the GOTO program print and stop:
 

@@ -2781,3 +2781,228 @@ native-frontend harnesses on the real library, evidence and not a submission.
 
 Next by the ranking: `Rc::new_uninit` with `assume_init` (3), `Rc<[T]>`
 from slices (2), then Challenge 27 (`Arc`), which shares the shape.
+
+### Challenge 27 (`Arc`): `from_raw` family (PR vrs/arc-raw-pointers)
+
+Measured 2026-12-21 on ESBMC master `986e17c24a` plus this PR (Linux x86_64,
+Rust `nightly-2026-05-01`, Z3 4.13 from Ubuntu 24.04 packages, LLVM 18),
+`esbmc --z3 main.rs`, one job, 100 to 120 s per crate. **Z3 only**: Bitwuzla was
+not built in this run (CaDiCaL archive HTTP 403), so the PR stays a draft.
+`scripts/vrs/ch27_harnesses.py` is `ch26_harnesses.py` over `Arc` and
+`sync::Weak` (61 crates, payloads `u8`, `u32`, `i64`); alloc's bodies run, no
+code is copied. They are not Kani's `proof_for_contract` harnesses and carry no
+contracts; CBMC was not run, so "expected" is the method's documented behaviour
+(a `_fail` crate violates a precondition or asserts a wrong value). All-input
+proofs for one allocation.
+
+| Result (61 crates) | Master | This PR, Z3 |
+|---|---|---|
+| expected verdict | 37 (60.7%) | 46 (75.4%) |
+| wrong verdict | 0 | 0 |
+| rejected by the frontend | 24 | 15 |
+
+First stopping constructs left (15): `Arc::downgrade` (3) and `sync::Weak::upgrade`
+and the `Weak` round trip (3), which are deliberately not lowered (a weak
+compare-exchange retry loop, COVERAGE.md); `Arc::new_uninit` with `assume_init`
+(3, `unsupported Rust unsafe call`); `Arc<[T]>` from a slice or `Vec` (2) and
+`Arc<dyn Any + Send + Sync>` (1) as local types; `Arc::from(Box)` and `make_mut`
+(alloc `sync.rs:2183`, 2); `new_cyclic` (local type, 1).
+
+**What this PR changes.** `Arc::from_raw`, `increment_strong_count`,
+`decrement_strong_count` and `sync::Weak::from_raw` of a sized `T` are admitted
+in the crate's `unsafe` code, with the `rc_raw` check of the `Rc` PR:
+`ArcInner<T>` is `repr(C)` with two counts before the value, as `RcInner<T>`.
+The path filter for alloc items now accepts `alloc::sync::` (alloc's private
+`sync::data_offset` prints so; `rc::data_offset` prints as `std::rc::`), without
+which `from_raw` stopped at `data_offset`. The assertion text is "Rc or Arc
+allocation" and the two `unsafe_rc_*` descriptors follow. GOTO excerpt
+(`unsafe_arc_from_raw_pass`): `ASSERT DYNAMIC_SIZE(_10) == 24 &&
+POINTER_OFFSET(_10) == 16 || (unsigned long)_10 == 0xFFFF...FFFF` before
+`FUNCTION_CALL a = Arc::<u32>::from_raw(_10)`.
+
+Fixtures: 12 `unsafe_arc_*` (the `unsafe_rc_*` set ported, minus the two that
+need `downgrade`, plus `unsafe_arc_weak_from_raw_foreign_fail`). Z3: all 12 and
+the 13 `unsafe_rc_*` pass; the full `rust-frontend` directory (1033 fixtures)
+passes except `binary_heap_concrete_{pass,fail}`, which exceed 120 s under Z3 in
+this container (the ledger already lists the Z3 cost of the heap fixtures;
+they are not touched by this change, not re-run on master). Bitwuzla: not run.
+Mutation: replacing the assertion by `true` makes `unsafe_arc_from_raw_foreign_fail`,
+`unsafe_arc_from_raw_interior_fail` and `unsafe_arc_weak_from_raw_foreign_fail`
+fail; reverting the driver change makes every `Arc::from_raw` fixture stop at
+the unsafe-call rejection. Native oracle: 8 of 12 agree; the four others
+(`foreign` SIGSEGV natively, `interior`, `uaf`, `weak foreign`) are undefined
+behaviour with no native-panic symptom, as for the `Rc` fixtures. Kani not run.
+Not checked: that the heap object is an `Arc` and not another object of the
+same size and layout; the strong count's lower bound.
+
+**What a submission would need.** As for Challenge 26: contracts on the
+functions in `alloc::sync` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+Nothing was opened on verify-rust-std.
+
+Next by the ranking: `new_uninit`/`assume_init` for `Rc` and `Arc` (6),
+`Rc<[T]>`/`Arc<[T]>` from slices (4), then `Arc::downgrade`/`upgrade`
+(6 crates in each of Ch26 and Ch27) if a sound retry-free lowering of the weak
+compare-exchange exists.
+
+### Challenge 29 (`Box`): `into_raw` and `from_raw` (PR vrs/box-raw-pointers)
+
+Measured 2026-12-21 on ESBMC master `986e17c24` plus this PR (version 8.9.0,
+Linux x86_64, Rust `nightly-2026-05-01`, verify-rust-std `3211836afd7`,
+Bitwuzla 0.9.0 and Z3 built in this run; CaDiCaL for Bitwuzla came from
+`git clone`, the archive URL returns HTTP 403), `esbmc main.rs` and
+`esbmc --z3 main.rs`, 3 jobs, 120 s per crate. Chosen by evidence: of the
+challenges not yet measured natively, Ch29 needed the fewest new constructs
+(`Box` is already lowered); the first probe stopped at the `alloc` allow-list
+(`lowerable`), not at a missing construct. `scripts/vrs/ch29_harnesses.py`
+writes 65 crates over `Box` (payloads `u8`, `u32`, `i64`; slices on `u8` and
+`u32`): `new`, `into_raw`/`from_raw`, `from_non_null`, `leak`, `default`,
+`clone`, `pin`/`into_pin`, `new_uninit`/`new_zeroed` (and the slice forms),
+`write`, `assume_init`, `from(&[T])`, `into_array`, `Box<str>`, `downcast`,
+`ThinBox`. alloc's bodies run; nothing is copied. They are not Kani's
+`proof_for_contract` harnesses and carry no contracts; CBMC was not run, so
+"expected" is the documented behaviour (a `_fail` crate violates a
+precondition or asserts a wrong value). All-input proofs for one allocation.
+
+| Result (65 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 6 (9.2%) | 24 (36.9%) | 24 (36.9%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend | 59 | 41 | 41 |
+
+Times 0.1 to 1 s each. New: `into_raw`/`from_raw` (3 payloads), the
+`from_raw` of a stack object, of a pointer into an array and of an already
+freed box (`_fail`, 3 payloads each pair), `leak` (3), `Box::pin` and
+`into_pin` (6). First stopping constructs left (41): `Box::new_zeroed`,
+`new_uninit` + `write` (the `Box<MaybeUninit<T>>` methods, 6 plus 2 unsafe
+`assume_init` calls), `Box::default` (3), `clone` (3), `from(&[T])` (2),
+`Box<[T]>::clone` (2), `Box<str>` (4), `new_uninit_slice` and
+`new_zeroed_slice` (4), `Box::from(T)` (1), `Box<[T]>::try_into` array (4, core
+`convert/mod.rs:820`), `downcast` (2, `Box<dyn Any>` local), `from_non_null`
+(3, unstable feature `box_vec_non_null` not in `-Zallow-features`),
+`into_boxed_slice` (3, the harness is wrong: no such method on `Box<T>` in this
+toolchain) and `ThinBox` (1, feature `thin_box` not allowed).
+
+**What this PR changes.** `Box::into_raw`, `into_raw_with_allocator`,
+`from_raw_in`, `leak`, `into_pin`, `Box::pin`, `Deref`/`DerefMut` of a box and
+`From<Box<T>> for Pin<Box<T>>` are admitted from alloc (global allocator; their
+bodies run). The crate's `unsafe` code may call `Box::from_raw` of a sized `T`,
+preceded by a new `box_raw` statement that asserts, per the function's safety
+contract (the pointer came from the global allocator with `T`'s layout and is
+not freed): the pointer is in a dynamic object (`__ESBMC_is_dynamic`), the
+object is live (`VALID_OBJECT`), its size is `size_of::<T>()` and the offset is
+zero. A zero-sized `T` is not checked. In the crate's own body rustc emits a
+null-pointer check on `*box` that transmutes the `NonNull` inside the box to a
+raw pointer; that retyping of a single-field wrapper to its field is now
+allowed under `unsafe` (it was rejected as `transmute in the crate`). GOTO
+excerpt (`unsafe_box_into_raw_from_raw_pass`, `--goto-functions-only`):
+
+```
+ASSERT is_dynamic[POINTER_OBJECT(_6)] && VALID_OBJECT(_6)
+       && (unsigned long int)(DYNAMIC_SIZE(_6)) == 4
+       && (unsigned long int)(POINTER_OFFSET(_6)) == 0 // the pointer is not the start of a heap allocation of the box's size
+FUNCTION_CALL:  b=rust::std::boxed::Box::<u32>::from_raw(_6)
+```
+
+A first version without the `is_dynamic` conjunct read SUCCESSFUL for a pointer
+to a stack `u32` passed to `from_raw` and then `mem::forget`: `DYNAMIC_SIZE` of a
+named object is its size, so size and offset alone accept it. Fixtures:
+`unsafe_box_*` (12: pass and `_fail` pairs for `into_raw`/`from_raw`, `leak`,
+`pin`, and `_fail` for a stack pointer, a pointer into an array, an array of
+the wrong size, a freed box, a double `from_raw`, an unreleased `into_raw`).
+All 1033 `rust-frontend` directories were run under Bitwuzla and Z3 with
+4 jobs: 1029 pass under each; not passing: `oracle` (not a fixture),
+`binary_heap_concrete_{pass,fail}` under Z3 (over the 45 s budget, 100 s without
+verdict; known, see Challenge 31), `memrchr_rfind_pass` and `string_from_pass`
+(time out only under 4-job load, 44 s and 3 s to 88 s when run alone).
+**Gate not met: those two heap fixtures do not pass under `--z3` in the CI
+budget; they do not use the code this PR changes.** Mutation: making `box_raw`
+a no-op makes `unsafe_box_from_raw_{stack,interior,size,freed}_fail` fail and
+the other eight fixtures still pass; before this PR all 12 stopped at the
+allow-list. The native oracle agrees on 7 of 12: the four pointer-check
+fixtures are undefined behaviour with no native symptom (the process exits
+normally) and `unsafe_box_from_raw_twice_fail` aborts natively with a double
+free (SIGABRT) where the oracle expects a panic. Kani not run. Coverage
+unmeasured (Rust and 24 lines of C++ added).
+
+**Not checked.** The layout's alignment (dynamic objects are aligned) and that
+the heap object was allocated by `Box` and not by another allocation of the same
+size; `from_raw_in` of another allocator, `from_non_null` (unstable feature) and
+the `MaybeUninit` methods (`assume_init` needs initialisation checking, which the
+frontend does not model) stay rejected.
+
+**What a submission would need.** As for Challenge 30: contracts on the
+functions in `alloc::boxed` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+
+Next by the ranking: `Box::default` and `clone` (6), the `Box<MaybeUninit<T>>`
+`write`/`new_uninit` forms (6), `Box<str>` and `Box<[T]>` constructors (10).
+
+### Challenge 29 (`Box`): `default`, `clone` and `Box::write` (PR vrs/box-uninit-default-clone)
+
+Measured 2026-12-21 on ESBMC master `a18345653` plus this PR (version 8.9.0,
+Linux x86_64, Rust `nightly-2026-05-01`, verify-rust-std `3211836afd7`,
+Bitwuzla 0.9.0 and Z3 built in this run; CaDiCaL for Bitwuzla came from `git
+clone`, the archive URL returns HTTP 403), `esbmc main.rs` and `esbmc --z3
+main.rs`, 2 jobs, 120 s per crate. `scripts/vrs/ch29_harnesses.py` now writes 74
+crates (65 as before; the `clone` crates check distinctness by writing through
+the clone, because `ptr::eq` of two objects fails the different-object
+comparison assertion, and `default`, `clone` and `new_uninit` + `Box::write`
+gained `_fail` crates). alloc's bodies run; nothing is copied. Not Kani's
+harnesses, no contracts, CBMC not run: "expected" is the documented behaviour.
+All-input proofs for one allocation.
+
+| Result (74 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 24 (32.4%) | 42 (56.8%) | 42 (56.8%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend | 50 | 32 | 32 |
+
+Times 0.1 to 1 s each. New: `Box::default` (3 payloads, pass and `_fail`),
+`Box::clone` (3, pass and `_fail`), `Box::write` after `new_uninit` (3, pass and
+`_fail`). Left (32), by first stopping construct: `assume_init` called from the
+crate (3 `new_uninit_assume_init`), `new_zeroed` (3), `new_zeroed_slice` and
+`new_uninit_slice` (4), `Box<[T]>`/`Box<str>` clone, default, from and
+`into_bytes` (7), `try_into`/`into_array` (4), `from_non_null` (3),
+`into_boxed_slice` (3, the harness is wrong: no such method on `Box<T>`),
+`downcast` (2), `Box::from(T)` (1), `ThinBox` (1).
+
+**What this PR changes.** `Box::write` (on `Box<MaybeUninit<T>>`),
+`<Box<T> as Default>::default`, `<Box<T, A> as Clone>::clone`, `new_uninit_in`
+and `try_new_uninit_in` are admitted from alloc for a sized `T` and the global
+allocator. Each initialises the box before alloc's `assume_init`, so no
+uninitialised read follows. GOTO excerpt (`box_clone_user_pass`,
+`--goto-functions-only`): `b=<Box<Counter> as Clone>::clone(_9)` calls
+`boxed=Box::<Counter>::new_uninit_in(_3)` and `<Counter as CopySpec>::clone_one(_6, self)`,
+whose body is `src=<Counter as Clone>::clone(..); ASSIGN *dst=src;` (the user's
+`clone` runs, then a write through the new allocation, with the dereference
+checks). Fixtures (17): `box_default_{pass,fail,user_pass,user_fail,leak_pass,leak_fail}`,
+`box_clone_{pass,fail,alias_fail,user_pass,user_fail,leak_pass,leak_fail}`,
+`box_init_write_{pass,fail}` and the two `unsupported_box_*` that pin what stays
+rejected. All 1061 `rust-frontend` directories, after merging master (`b5ce3ac01`),
+under Bitwuzla and under `--z3` (4 jobs): 1059 pass under each; the other two are
+`binary_heap_concrete_{pass,fail}`, which the `--modes CORE` runner skips (their
+`test.desc` is `THOROUGH`; exit 10 in 0.06 s; unchanged). Before the merge,
+`string_from_pass` timed out under `--z3` with 4 jobs and passed alone (3 s
+Bitwuzla, 85 s Z3). Mutation: removing `box_init_item` from
+`lowerable` makes the nine tested pass and `_fail` fixtures fail (rejected). The
+native oracle agrees on all 15 run-time fixtures; `box_default_leak_fail` needed a
+non-inlined `leak()` followed by a stack-scribbling call before LeakSanitizer
+saw the leak natively (a constant-folded or stack-reachable pointer reads as no
+leak). Kani 0.68.0 (`--kani` oracle) agrees on the 13 fixtures it can check (the
+two leak `_fail` fixtures have no Kani leak check). No C++ added: coverage not
+applicable.
+
+**Not admitted, and why.** `Box::assume_init` called from the crate: the
+frontend does not track initialisation, so `Box::<u32>::new_uninit()` followed by
+`assume_init` and a read would verify with a nondeterministic value instead of
+failing as undefined behaviour. `new_zeroed` would need the same call. Both stay
+rejected (`unsupported_box_assume_init`, `unsupported_box_new_zeroed`).
+
+**What a submission would need.** As for Challenge 30: contracts on the
+functions in `alloc::boxed` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+
+Next by the ranking: `Box<[T]>`/`Box<str>` clone, default and `from` (7), the
+`new_uninit_slice` and `new_zeroed_slice` forms (4), then initialisation
+tracking for `assume_init` (6 crates).

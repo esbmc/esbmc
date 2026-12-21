@@ -577,6 +577,7 @@ private:
   void memrchr(const rust_statementt &object);
   void count_chars(const rust_statementt &object);
   void rc_raw(const rust_statementt &object);
+  void box_raw(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1876,6 +1877,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::rc_raw:
     rc_raw(object);
     return;
+  case rust_opt::box_raw:
+    box_raw(object);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -2800,8 +2804,10 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     constant_int2tc(size_type2(), type_byte_size(element)));
   if (!overlapping)
   {
-    const expr2tc from = pointer_offset2tc(size_type2(), source);
-    const expr2tc to = pointer_offset2tc(size_type2(), target);
+    const expr2tc from =
+      typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), source));
+    const expr2tc to =
+      typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), target));
     auto check = loc;
     check.comment("copy_nonoverlapping ranges overlap");
     body.push_back(code_assert2tc(
@@ -2861,8 +2867,10 @@ void convertert::copy_loop(
       and2tc(
         same_object2tc(source, target),
         greaterthan2tc(
-          pointer_offset2tc(size_type2(), target),
-          pointer_offset2tc(size_type2(), source))),
+          typecast2tc(
+            size_type2(), pointer_offset2tc(signed_size_type2(), target)),
+          typecast2tc(
+            size_type2(), pointer_offset2tc(signed_size_type2(), source)))),
       code_goto2tc(label + "_back", loc),
       expr2tc(),
       loc));
@@ -3185,13 +3193,44 @@ void convertert::rc_raw(const rust_statementt &object)
       typecast2tc(size_type2(), dynamic_size2tc(pointer)),
       number(object.overflow)),
     equality2tc(
-      typecast2tc(size_type2(), pointer_offset2tc(size_type2(), pointer)),
+      typecast2tc(
+        size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
       number(object.variant)));
   const expr2tc dangling =
     equality2tc(typecast2tc(size_type2(), pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
     or2tc(in_allocation, dangling),
-    "the pointer is not the data pointer of an Rc allocation",
+    "the pointer is not the data pointer of an Rc or Arc allocation",
+    location(object.line)));
+}
+
+// `Box::from_raw` takes a pointer from `Box::into_raw` (or an allocation of
+// `T`'s layout from the global allocator): the start of a live heap object of
+// `object.overflow` bytes.
+void convertert::box_raw(const rust_statementt &object)
+{
+  const expr2tc pointer = operand(object.lhs).first;
+  if (!is_pointer_type(pointer->type))
+    invalid("box_raw of a non-pointer");
+  const expr2tc size = constant_int2tc(size_type2(), BigInt(object.overflow));
+  const expr2tc is_dynamic = index2tc(
+    get_bool_type(),
+    symbol2tc(
+      array_type2tc(get_bool_type(), expr2tc(), true), "c:@__ESBMC_is_dynamic"),
+    pointer_object2tc(pointer_type2(), pointer));
+  body.push_back(assertion(
+    and2tc(
+      is_dynamic,
+      and2tc(
+        valid_object2tc(pointer),
+        and2tc(
+          equality2tc(
+            typecast2tc(size_type2(), dynamic_size2tc(pointer)), size),
+          equality2tc(
+            typecast2tc(
+              size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
+            gen_zero(size_type2()))))),
+    "the pointer is not the start of a heap allocation of the box's size",
     location(object.line)));
 }
 

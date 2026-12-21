@@ -5326,6 +5326,20 @@ fold_same_object_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
   return diff.is_zero() == eq ? gen_true_expr() : gen_false_expr();
 }
 
+// `(T)&obj` against 0, where the cast is as wide as the pointer: the numeric
+// address of a declared object is not zero, unless a narrower cast truncates
+// it.
+static bool is_nonzero_address_cmp(const expr2tc &cast, const expr2tc &zero)
+{
+  if (
+    !is_typecast2t(cast) || !is_bv_type(cast) || !is_constant_int2t(zero) ||
+    !to_constant_int2t(zero).value.is_zero())
+    return false;
+  const expr2tc &from = to_typecast2t(cast).from;
+  return address_of_is_provably_non_null(from) &&
+         cast->type->get_width() >= from->type->get_width();
+}
+
 // Returns a Boolean constant when a pointer comparison is decidable,
 // nil otherwise. `eq` selects the polarity. A pointer value is an
 // (object, offset) pair. No object lives at address zero, so
@@ -5335,6 +5349,8 @@ fold_same_object_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
 static expr2tc
 simplify_pointer_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
 {
+  if (is_nonzero_address_cmp(s1, s2) || is_nonzero_address_cmp(s2, s1))
+    return eq ? gen_false_expr() : gen_true_expr();
   if (!is_pointer_type(s1) && !is_pointer_type(s2))
     return expr2tc();
   bool n1 = is_null_pointer_value(s1);
