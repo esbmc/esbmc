@@ -2989,8 +2989,9 @@ Bitwuzla, 85 s Z3). Mutation: removing `box_init_item` from
 native oracle agrees on all 15 run-time fixtures; `box_default_leak_fail` needed a
 non-inlined `leak()` followed by a stack-scribbling call before LeakSanitizer
 saw the leak natively (a constant-folded or stack-reachable pointer reads as no
-leak). Kani not run (not installed in this container). No C++ added: coverage
-not applicable.
+leak). Kani 0.68.0 (`--kani` oracle) agrees on the 13 fixtures it can check (the
+two leak `_fail` fixtures have no Kani leak check). No C++ added: coverage not
+applicable.
 
 **Not admitted, and why.** `Box::assume_init` called from the crate: the
 frontend does not track initialisation, so `Box::<u32>::new_uninit()` followed by
