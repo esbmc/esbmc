@@ -1,6 +1,8 @@
 #include <python-frontend/model_path.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 #include <filesystem>
 #include <python-frontend/symbol_id.h>
 #include <util/arith/arith_tools.h>
@@ -83,7 +85,8 @@ void python_converter::update_symbol(const exprt &expr) const
         // Convert binary string to integer. binary2integer accepts any width,
         // so we don't lose precision on bignum constants emitted by the
         // --ir-gated ** widening for #1964 Part 2 / #4642.
-        const bool is_signed = expr_type.is_signedbv();
+        const bool is_signed =
+          is_signedbv_type(python_expr::scalar_probe_type(expr_type));
         const BigInt int_val = binary2integer(binary_value_str, is_signed);
 
         // Create a new constant expression with the converted value and type.

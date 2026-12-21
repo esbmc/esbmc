@@ -7272,3 +7272,19 @@ byte-array and char-subtype sites are pinned by the GOTO diff only. The unmutate
 tests pass; the first 78 of 144 `complex|cmath` tests pass serially and three heavy `complex_cmath_log*` ones timed out under load but
 pass in 3.5 s alone with the same verdict as the unchanged binary. Not run: Bitwuzla (not built here), the unit tests and `check_python_tests.sh` (cut off at the time cap), the full python label, SV-COMP,
 coverage gate, clang-format 23 (local is 18; the changed lines follow the surrounding style).
+
+## 233. The bool-mask, view-hoist and update_symbol type tests read the IREP2 type (2026-12-21)
+
+Three more legacy type tests now probe with `scalar_probe_type`: the bool element test in
+`try_dispatch_bool_mask_variable_index` (`converter_expr.cpp`), the bool test on a Name operand in `freeze_numpy_view_operand`
+(`converter_view_hoist.cpp`), and the signedness read in `update_symbol` (`converter_symbols.cpp`). Same type ids as the legacy
+tests; the Python frontend builds no `c_enum`. Widths and the retyping of the symbol value stay legacy. Nothing unsupported is
+newly accepted.
+
+Evidence, Z3 only: `--goto-functions-only` output of the first 389 of the 836 `regression/numpy` directories whose name contains `mask`, `view`,
+`where` or `compress` is identical to the unchanged binary's, apart from timings, `__file__`, `unpack`, `compvar` and temporary
+paths. Making the three tests never match changes the GOTO of 28 of them (all `*mask*`) and fails all 28 with a conversion error,
+so the mask test is pinned by regression tests; the view-hoist and `update_symbol` sites are pinned by the GOTO diff only (no
+sampled test reaches them with a different result). Unit tests 1071/1071; `regression/numpy/.*mask` 36/36. Not run: Bitwuzla (not
+built here), the full numpy and python labels (10-minute cap), SV-COMP, coverage gate, `check_python_tests.sh` (no test files
+changed), clang-format 23 (local is 18, applied to the changed lines only).
