@@ -1046,11 +1046,22 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
 }
-// An item of `alloc::rc`, or a method of a trait impl for one of its types:
-// `Rc` and `Weak` methods and the `RcInnerPtr` methods that touch the counts.
+// An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
+// of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods
+// that touch the counts.
 fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    let in_rc = |def: DefId| tcx.def_path_str(def).starts_with("std::rc::");
+    let in_rc = |def: DefId| {
+        let path = tcx.def_path_str(def);
+        path.starts_with("std::rc::") || path.starts_with("std::sync::")
+    };
+    // `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange,
+    // which may fail spuriously without bound.
+    let retries = matches!(
+        tcx.opt_item_name(def).as_ref().map(|n| n.as_str()),
+        Some("downgrade" | "upgrade")
+    ) && tcx.def_path_str(def).starts_with("std::sync::");
     tcx.crate_name(def.krate).as_str() == "alloc"
+        && !retries
         && (in_rc(def)
             || tcx.impl_of_assoc(def).is_some_and(|i| {
                 matches!(
@@ -1782,6 +1793,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
         }
     }
+    // A zero-sized closure value: one operand per upvar, each a closure
+    // constant, or none when it captures nothing.
+    fn closure_constant(&self, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ty::Closure(_, args) = t.kind() else {
+            return None;
+        };
+        let operands: Box<[FfiOperand]> = args
+            .as_closure()
+            .upvar_tys()
+            .iter()
+            .map(|upvar| upvar.is_closure().then(|| self.closure_constant(upvar))?)
+            .collect::<Option<Vec<_>>>()?
+            .into();
+        let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
+        self.pending.borrow_mut().last_mut().unwrap().operands = Slice::from_slice(&operands);
+        self.arena.borrow_mut().operands.push(operands);
+        Some(temp)
+    }
     // A scalar constant is an operand; a tuple, struct, enum or array constant
     // is built field by field into a fresh local, and a reference constant
     // borrows a static copy of its pointee.
@@ -1874,9 +1903,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.arena.borrow_mut().operands.push(operands);
             return Some(temp);
         }
-        // A closure constant captures nothing.
+        // A closure constant has no data: each upvar is itself a closure
+        // constant (`map_fold`'s closure holds two).
         if t.is_closure() {
-            return self.build(t, 0, Op::Aggregate, FfiOperand::default());
+            return self.closure_constant(t);
         }
         let parts = self
             .tcx
@@ -2946,15 +2976,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
-            // `*const [u8]` as `*const CStr` or `*const [i8]`: a slice newtype
-            // has the slice's layout, so the pointer keeps its address and
-            // length. A `str` pointer is not cast this way.
+            // `*const [u8]` as `*const CStr`, `*const [i8]` or `*const str`
+            // (core's `from_utf8_unchecked_mut`): a slice newtype and `str`
+            // have the slice's layout, so the pointer keeps its address and
+            // length.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
                     (ty::RawPtr(from, _), ty::RawPtr(to, _))
-                        if (from.is_slice() || slice_newtype(self.tcx, *from).is_some())
-                            && (to.is_slice() || slice_newtype(self.tcx, *to).is_some())
+                        if (from.is_slice() || from.is_str() || slice_newtype(self.tcx, *from).is_some())
+                            && (to.is_slice() || to.is_str() || slice_newtype(self.tcx, *to).is_some())
                 ) =>
             {
                 s.op = Op::Cast;
@@ -5332,6 +5363,14 @@ fn lower<'tcx>(
                         projection.extend(BOX_POINTER);
                         t.op = Op::Free;
                         t.arg = ctx.slot(local, projection);
+                        t.target = target.as_usize();
+                    }
+                    // `hint::spin_loop` ends in the x86 `pause` instruction, a
+                    // scheduling hint with no effect on the program state.
+                    ("core", _, [], Some(target))
+                        if tcx.is_foreign_item(id) && tcx.item_name(id).as_str() == "pause" =>
+                    {
+                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     // A process abort ends the run abnormally, so a path that

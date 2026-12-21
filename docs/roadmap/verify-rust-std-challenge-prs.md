@@ -1812,6 +1812,7 @@ from the Ch17 table, and a bound for the `Split` drain loops.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12632 | `vrs/ch22-str-iter-harnesses` | this PR (fixes esbmc#12635): Ch22 (`str` iterators) measured with the native frontend (56 crates, bounded; 26 to 45 with the expected verdict under Bitwuzla, 15 under Z3, none wrong), `scripts/vrs/ch22_harnesses.py`; `*mut [u8]` to `*mut str` casts and closure constants of closures lowered (`str[a..b]`, `str::from_utf8_mut`, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern, `Chars::nth`). 12 fixtures replace 2 `unsupported_*` ones: 955 of 955 `rust-frontend` fixtures under Bitwuzla, 954 of 955 under `--z3` |
 | esbmc#12608 | `vrs/cstr-from-bytes-with-nul-unchecked` | this PR: `CStr::from_bytes_with_nul_unchecked` in the crate's unsafe code with its safety contract (nonempty, last byte nul, no other nul) asserted at the call site; 4 `unsafe_cstr_unchecked_*` fixtures; Ch13 38 to 40 of 46 crates with the expected verdict |
 | esbmc#12579 | `vrs/ch8-smallsort-harnesses` | this PR: Ch8 (SmallSort) measured with the native frontend (47 crates, bounded, `u8`/`u32`; 45 of 47 with the expected verdict under Bitwuzla, 42 of 47 under Z3, none wrong, none rejected), `scripts/vrs/ch8_harnesses.py`. No frontend change, no fixture |
 | esbmc#12572 | `vrs/unsafe-get-disjoint-unchecked-mut` | this PR (draft until Bitwuzla is run): `<[T]>::get_disjoint_unchecked_mut` of `usize` indices in the crate's unsafe code, with an assertion that the indices are pairwise distinct (Ch17); 6 fixtures, 885 of 885 `rust-frontend` fixtures under Z3 |
@@ -2382,3 +2383,154 @@ and `unsupported_vec_into_iter_zst` fail. Native oracle agrees on
 fixture is undefined behaviour that does not panic natively, and Kani reports
 SUCCESSFUL for it (it does not flag the read), so neither confirms it; Miri
 does. Unit tests were not built (no C++ changed); coverage unmeasured.
+
+### Challenge 20 (char `str::pattern`): harnesses measured
+
+Status: done in this PR (`vrs/ch20-char-searcher-harnesses`): measurement only,
+no frontend change and no fixture. Chosen by evidence: Ch20 is `core`-only with
+no `alloc` and no open PR, and its searchers are byte scans and `char_indices`.
+The harness list was read from verify-rust-std PRs #537, #620, #722 and #740
+(fetched as `pull/N/head`, verify-rust-std `d515b96d0bfd`).
+
+Measured 2026-12-20 and 2026-12-21 on Linux x86_64, LLVM 18, Rust
+`nightly-2026-05-01`, `esbmc --incremental-bmc main.rs` (Bitwuzla 0.9.0, built
+outside CMake: CaDiCaL rel-2.1.2 from `git clone`, the tarball URL is refused)
+and `esbmc --incremental-bmc --z3 main.rs` (Z3 4.13.3), 3 jobs at a time, 240 s
+and 6 GB each. `--incremental-bmc` is required: plain BMC does not terminate on
+`core::str::from_utf8` of a symbolic-length slice (`run_utf8_validation`, over
+150000 unwindings in 300 s) and `--unwind` is rejected by the frontend.
+
+**Method.** `scripts/vrs/ch20_harnesses.py` writes 100 crates. The searchers
+(`CharSearcher`; `MultiCharEqSearcher` behind `[char; 2]`, `&[char; 2]`,
+`&[char]` and a closure) are private and `Pattern` is unstable, so a harness
+calls the stable `str` method that builds and consumes one (`find`, `rfind`,
+`contains`, `starts_with`, `ends_with`, `split_once`, `rsplit_once`,
+`strip_prefix`, `strip_suffix`, `trim_start_matches`, `trim_end_matches`,
+`trim_matches`, `matches`, `rmatches`, `match_indices`, `split`) on a
+`&str` of 0 to 5 bytes (`from_utf8` of 5 nondeterministic bytes and a
+nondeterministic length, assumed `Ok`) with one or two nondeterministic chars as
+the pattern. The code under test is core's own: nothing is copied. Each harness
+asserts the result against a naive reference over `char_indices` (so a returned
+index must be the exact first, last or counted match, hence on a char boundary)
+and `is_char_boundary` of every index returned. 80 crates expect SUCCESSFUL; 20
+`_fail` crates state a wrong specification (4 shapes x 5 pattern kinds) and
+expect FAILED. Kani's harnesses state a type invariant on the private searcher
+fields (`Invariant::is_safe`) and call `next_match` and the other five methods
+on arbitrary invariant-satisfying states; that needs a verbatim copy of
+`CharSearcher` and `MultiCharEqSearcher` and is not done here. CBMC and Kani were
+not run: "expected" is the challenge text's verdict. **Every result is bounded**
+(haystacks of at most 5 bytes). The challenge says "The verification must be
+unbounded", so none of this solves it, and a submission would also need the
+type-invariant criteria on the private state.
+
+**On ESBMC master `c4b542e348`** (includes esbmc#12632, the `*mut [u8]` to
+`*mut str` cast and `char::encode_utf8`), Bitwuzla:
+
+| Result (100 crates) | Crates |
+|---|---|
+| expected verdict | 78 (78%): 58 SUCCESSFUL, 20 FAILED, 1 to 189 s (3159 s in all) |
+| different verdict | 0 |
+| no verdict in 240 s | 18: `matches`, `rmatches` (4 kinds each, not `char`), `match_indices` (5 kinds), `split` (5 kinds) |
+| rejected by the frontend | 4: `pattern.rs:507` `memchr::memrchr` has no exported MIR (`rfind_char`, `rmatches_char`, `rsplit_once_char`), `pattern.rs:976` `StrSearcher::new` called from `char::is_contained_in` (`contains_char`) |
+
+The 18 timeouts are the methods that loop over every match; the single-match
+methods all finish. On master before esbmc#12632 (`3de37148d9`, 100 crates)
+Bitwuzla gave the expected verdict on 24 and the frontend rejected 76: 62 at the
+`*const str` to `*const [u8]` cast in `str/traits.rs:190` and `:528`
+(`get_unchecked` of a range) and 14 at `from_utf8_unchecked_mut`
+(`converts.rs:213`, reached from `char::encode_utf8`). No run on either master
+gave a wrong verdict. Z3 was run only on `3de37148d9`: 0 of the 24 crates
+Bitwuzla decided finished in 240 s, including `find_none_array_5_fail`
+(Bitwuzla 1.1 s), where Z3 stays in the solver at k = 3 (864 VCCs, 302 after
+simplification). That is solver cost on the UTF-8 validation constraints, as for
+Ch22's 33 Z3 timeouts, and not a frontend difference; Z3 was not re-run on
+`c4b542e348`.
+
+Negating the specification (`find_none_*_fail`) and mutating the reference
+(`find_array`: `Some(i + 1)`; `starts_with_array`: `!=`) read FAILED. A native
+run of every crate against the oracle's `esbmc.rs` (300 random seeds each) gives
+no panic for the 80 expected-SUCCESSFUL crates; only 10 of the 20 `_fail` crates
+panic natively, because random chars rarely match the haystack, so this is a
+sanity check and not confirmation. Kani not run. The forward condition closes
+every SUCCESSFUL run ("solution found by the forward condition", k = 6 on the
+runs inspected): the result is complete for haystacks of at most 5 bytes.
+
+**Next increment by the ranking.** `memchr::memrchr` (a checked byte loop; 3
+crates and Ch22's `CharSearcher::next_match_back`), `StrSearcher::new` for
+`char::is_contained_in` (1 crate, and every `&str` pattern of Ch21), a strategy
+for the looping methods (18 timeouts; a smaller haystack or loop-bound
+invariants), a Z3 strategy for `from_utf8`-built haystacks, then verbatim copies
+of the two searchers for the type-invariant criteria.
+
+### Challenge 22 (`str` iterators): harnesses measured
+
+Measured 2026-12-20 on ESBMC master `7254788f5` plus esbmc#12632 (version 8.9.0,
+Linux x86_64, Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Bitwuzla
+0.9.0 built outside CMake with CaDiCaL fetched through git, Z3 4.13.3),
+`esbmc main.rs --incremental-bmc` (Bitwuzla) and `--z3`, 150 s and a 6 GB
+address-space cap per crate, 3 jobs. Challenge 22 is open (tracking issue #279);
+its criteria are `Chars::{next, advance_by, next_back, as_str}`,
+`SplitInternal`, `MatchIndicesInternal`, `MatchesInternal` and
+`SplitAsciiWhitespace::remainder` over `str` of arbitrary length. Chosen because
+it is `core::str::iter` only (no `alloc`) and `chars` and `from_utf8` were
+already lowered. `scripts/vrs/ch22_harnesses.py` writes 56 crates (28 per bound
+`N` in 4 and 8): a nondeterministic prefix of an `N`-byte array assumed valid
+UTF-8 through `core::str::from_utf8`, passed to `Chars`, `CharIndices`, `Bytes`,
+`Lines`, `split`, `split_inclusive`, `matches`, `match_indices` (`char` pattern),
+`split_ascii_whitespace`; the specification is safe Rust over the bytes (the
+`char` re-encodes to the bytes consumed, `as_str` is the unconsumed bytes). A
+`_fail` crate asserts something false. CBMC was not run; "expected" is the
+challenge text's verdict. These are not Kani's contracts, the harnesses call the
+public iterators (`SplitInternal`, `MatchIndicesInternal` and `advance_by` are
+reached through them; `get_end`, `remainder` and `__iterator_get_unchecked` are
+not called), and **every result is bounded to strings of at most `N` bytes: the
+challenge requires arbitrary length, so none of this solves it**. `Chars::nth`
+stands in for `advance_by` (unstable).
+
+| Result (56 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 26 (46.4%) | 45 (80.4%) | 15 (26.8%) |
+| rejected by the frontend | 30 | 8 | 8 |
+| timeout (150 s) | 0 | 3 | 33 |
+| wrong verdict | 0 | 0 | 0 |
+
+Stopping constructs on master, by crates: `*mut [u8] as *mut str` in
+`from_utf8_unchecked_mut` (`converts.rs:213`, reached by `char::encode_utf8`,
+so every `char`-pattern `split`, `matches`, `match_indices`, `lines`, and by
+`Chars::next_back`) 24; `Chars::nth` 2 (`invalid Rust MIR: aggregate does not
+match the type`, esbmc#12635: a closure constant that captures closures,
+`map_fold`'s, reached by `Chars::advance_by`'s `sum` over `[bool; 32]`);
+`str::chars().count()` (`count.rs:33`, `do_count_chars`/`char_count_general_case`
+have no exported MIR) 4. This PR lowers the first two. Left: `chars().count()` 4,
+`CharSearcher::next_match_back` (`pattern.rs:507`, `memchr::memrchr` has no
+exported MIR; `rsplit`, `split(..).next_back()`, `match_indices(..).next_back()`)
+4, and Bitwuzla timeouts `chars_nth_8`, `chars_rev_8`, `matches_next_8`. Z3 times
+out on 33 crates that Bitwuzla finishes in 3 to 150 s: the solver cost of
+`run_utf8_validation` over symbolic bytes, not a frontend construct. Bitwuzla
+times for the 45: 0.3 to 94 s.
+
+Mutations: reverting the closure-constant fix makes `chars_nth_{pass,fail}`
+report `invalid Rust MIR`; reverting the cast makes the four
+`char_encode_utf8` and `str_split_char` fixtures stop at `converts.rs:213`.
+`unsupported_str_range` and `unsupported_str_from_utf8_mut` now verify and are
+replaced by `str_range_*` and `str_from_utf8_mut_pass`. 976 of 976 (after merging master with esbmc#12630)
+`rust-frontend` fixtures pass under Bitwuzla; 975 of 976 under `--z3` within the
+45 s budget (`string_from_pass`, esbmc#12514). Native oracle agrees on 10 of the
+12 new fixtures; on `str_range_boundary_fail` and `str_range_bounds_fail` the
+verdict and line agree and the text differs (core's constant-evaluation arm
+says `failed to slice string`). Kani not run.
+
+**What this PR changes in the frontend.** A raw pointer cast between `*mut [u8]`
+and `*mut str` keeps address and length (a `str` is a `[u8]`); a closure
+constant lowers each upvar as a closure constant. `str[a..b]`, `get` with a
+range, `str::from_utf8_mut` and `char::encode_utf8` now verify.
+
+**What a submission would need.** Challenge 22 is open and unbounded. Its
+contracts would live in `core::str::iter` and run through the ESBMC workflow on
+goto-binaries (`--binary`); an unbounded proof over `str` of any length needs
+loop invariants over the UTF-8 decoding loops, which this frontend does not
+read. These harnesses are evidence, not a submission.
+
+Next by the ranking: `memchr::memrchr` and `do_count_chars` (a checked byte
+loop, as `write_bytes` is lowered; unblocks 8 crates), then Z3 cost of the
+validation loop.

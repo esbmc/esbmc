@@ -1,0 +1,4 @@
+CORE
+github_12594.goto
+--binary --z3
+^VERIFICATION SUCCESSFUL$
