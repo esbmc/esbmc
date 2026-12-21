@@ -1,6 +1,7 @@
 #pragma once
 
 #include <python-frontend/json_utils.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_utils.h>
 #include <util/message/message.h>
 #include <util/irep/std_types.h>
@@ -106,12 +107,14 @@ inline std::string map_operator(const std::string &op, const typet &type)
       return std::tolower(c);
     });
 
+  const type2tc probe = python_expr::scalar_probe_type(type);
+
   // A right shift of an unsigned value fills with zeros, not the sign bit.
-  if (type.is_unsignedbv() && lower_op == "rshift")
+  if (is_unsignedbv_type(probe) && lower_op == "rshift")
     return "lshr";
 
   // If the type is floating-point, use IEEE-specific operators.
-  if (type.is_floatbv())
+  if (is_floatbv_type(probe))
   {
     static const std::unordered_map<std::string, std::string> float_ops = {
       {"add", "ieee_add"},
