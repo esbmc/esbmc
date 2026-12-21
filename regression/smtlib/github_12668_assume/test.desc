@@ -1,0 +1,5 @@
+CORE
+main.c
+--smtlib --smtlib-solver-prog "z3 -in" --smt-symex-assume
+REQUIRES z3_binary
+^VERIFICATION SUCCESSFUL$
