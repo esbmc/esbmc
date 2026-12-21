@@ -2755,7 +2755,8 @@ narrow_element_at_depth(const typet &array, std::size_t depth)
     element = element.subtype();
   }
   const bool python_integer_width =
-    element.is_signedbv() && to_signedbv_type(element).get_width() == 64;
+    is_signedbv_type(python_expr::scalar_probe_type(element)) &&
+    to_signedbv_type(element).get_width() == 64;
   if (
     element.is_array() || !type_utils::is_numpy_scalar_type(element) ||
     python_integer_width)

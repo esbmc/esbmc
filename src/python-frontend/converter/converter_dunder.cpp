@@ -664,8 +664,9 @@ exprt python_converter::refuse_mixed_constructor_arg(
   end_path_as_unsupported(message, loc);
   const typet &number =
     holds_mixed_constructor_arg(lhs) ? rhs.type() : lhs.type();
+  const type2tc probe = python_expr::scalar_probe_type(number);
   return side_effect_expr_nondett(
-    number.is_signedbv() || number.is_floatbv()
+    is_signedbv_type(probe) || is_floatbv_type(probe)
       ? number
       : type_handler::python_int_typet());
 }
@@ -1074,7 +1075,7 @@ exprt python_converter::dunder_result_truth(
   const exprt &result,
   const locationt &location)
 {
-  if (result.type().is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(result.type())))
     return result;
   const exprt size =
     result.is_symbol() ? result : store_call_result(result, location, "len");

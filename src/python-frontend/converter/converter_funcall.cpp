@@ -1108,8 +1108,9 @@ void python_converter::convert_lambda_call(
   {
     call.arguments().push_back(call_as_value(get_expr(arg)));
     const typet &type = call.arguments().back().type();
+    const type2tc probe = python_expr::scalar_probe_type(type);
     types.push_back(
-      type.is_signedbv() || type.is_floatbv() || type.is_bool()
+      is_signedbv_type(probe) || is_floatbv_type(probe) || is_bool_type(probe)
         ? std::optional<typet>(type)
         : std::nullopt);
   }
@@ -2539,7 +2540,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       to_code_function_call(to_code(call_expr));
     const typet &return_type = code_call.type();
 
-    if (return_type.is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(return_type)))
     {
       side_effect_expr_function_callt side_effect_call;
       side_effect_call.function() = code_call.function();
