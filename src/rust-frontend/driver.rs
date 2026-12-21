@@ -915,7 +915,8 @@ fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 .starts_with("std::slice::<impl [T]>::to_vec"))
 }
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
-// `rc::Weak::from_raw` of a sized `T` with the global allocator: alloc's own
+// `rc::Weak::from_raw`, and the same four of `Arc` and `sync::Weak` (`ArcInner`
+// has the layout of `RcInner`), of a sized `T` with the global allocator: alloc's own
 // bodies run, so the offset back to the allocation and the count updates are
 // checked by the pointer checks.
 fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
@@ -926,6 +927,10 @@ fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRe
                 | "std::rc::Rc::<T>::increment_strong_count"
                 | "std::rc::Rc::<T>::decrement_strong_count"
                 | "std::rc::Weak::<T>::from_raw"
+                | "std::sync::Arc::<T>::from_raw"
+                | "std::sync::Arc::<T>::increment_strong_count"
+                | "std::sync::Arc::<T>::decrement_strong_count"
+                | "std::sync::Weak::<T>::from_raw"
         )
         && fn_args
             .type_at(0)
@@ -1073,7 +1078,9 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
 fn rc_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let in_rc = |def: DefId| {
         let path = tcx.def_path_str(def);
-        path.starts_with("std::rc::") || path.starts_with("std::sync::")
+        path.starts_with("std::rc::")
+            || path.starts_with("std::sync::")
+            || path.starts_with("alloc::sync::")
     };
     // `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange,
     // which may fail spuriously without bound.
@@ -4644,7 +4651,7 @@ fn lower<'tcx>(
                         });
                     }
                 }
-                // `Rc::from_raw` and the other raw-pointer methods of `Rc` take
+                // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
                 // then the value), which alloc's body does not check.
                 if let [pointer, ..] = &args[..] {

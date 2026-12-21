@@ -2784,7 +2784,63 @@ from slices (2), then Challenge 27 (`Arc`), which shares the shape.
 
 ### Challenge 27 (`Arc`): `from_raw` family (PR vrs/arc-raw-pointers)
 
-Status: in progress (this PR). Chosen as the next increment of the Challenge 26
-ranking: `ArcInner<T>` has the layout of `RcInner<T>` (two counts, then the
-value), so the `rc_raw` check of the `Rc` PR applies to `Arc::from_raw`,
-`increment_strong_count`, `decrement_strong_count` and `sync::Weak::from_raw`.
+Measured 2026-12-21 on ESBMC master `986e17c24a` plus this PR (Linux x86_64,
+Rust `nightly-2026-05-01`, Z3 4.13 from Ubuntu 24.04 packages, LLVM 18),
+`esbmc --z3 main.rs`, one job, 100 to 120 s per crate. **Z3 only**: Bitwuzla was
+not built in this run (CaDiCaL archive HTTP 403), so the PR stays a draft.
+`scripts/vrs/ch27_harnesses.py` is `ch26_harnesses.py` over `Arc` and
+`sync::Weak` (61 crates, payloads `u8`, `u32`, `i64`); alloc's bodies run, no
+code is copied. They are not Kani's `proof_for_contract` harnesses and carry no
+contracts; CBMC was not run, so "expected" is the method's documented behaviour
+(a `_fail` crate violates a precondition or asserts a wrong value). All-input
+proofs for one allocation.
+
+| Result (61 crates) | Master | This PR, Z3 |
+|---|---|---|
+| expected verdict | 37 (60.7%) | 46 (75.4%) |
+| wrong verdict | 0 | 0 |
+| rejected by the frontend | 24 | 15 |
+
+First stopping constructs left (15): `Arc::downgrade` (3) and `sync::Weak::upgrade`
+and the `Weak` round trip (3), which are deliberately not lowered (a weak
+compare-exchange retry loop, COVERAGE.md); `Arc::new_uninit` with `assume_init`
+(3, `unsupported Rust unsafe call`); `Arc<[T]>` from a slice or `Vec` (2) and
+`Arc<dyn Any + Send + Sync>` (1) as local types; `Arc::from(Box)` and `make_mut`
+(alloc `sync.rs:2183`, 2); `new_cyclic` (local type, 1).
+
+**What this PR changes.** `Arc::from_raw`, `increment_strong_count`,
+`decrement_strong_count` and `sync::Weak::from_raw` of a sized `T` are admitted
+in the crate's `unsafe` code, with the `rc_raw` check of the `Rc` PR:
+`ArcInner<T>` is `repr(C)` with two counts before the value, as `RcInner<T>`.
+The path filter for alloc items now accepts `alloc::sync::` (alloc's private
+`sync::data_offset` prints so; `rc::data_offset` prints as `std::rc::`), without
+which `from_raw` stopped at `data_offset`. The assertion text is "Rc or Arc
+allocation" and the two `unsafe_rc_*` descriptors follow. GOTO excerpt
+(`unsafe_arc_from_raw_pass`): `ASSERT DYNAMIC_SIZE(_10) == 24 &&
+POINTER_OFFSET(_10) == 16 || (unsigned long)_10 == 0xFFFF...FFFF` before
+`FUNCTION_CALL a = Arc::<u32>::from_raw(_10)`.
+
+Fixtures: 12 `unsafe_arc_*` (the `unsafe_rc_*` set ported, minus the two that
+need `downgrade`, plus `unsafe_arc_weak_from_raw_foreign_fail`). Z3: all 12 and
+the 13 `unsafe_rc_*` pass; the full `rust-frontend` directory (1033 fixtures)
+passes except `binary_heap_concrete_{pass,fail}`, which exceed 120 s under Z3 in
+this container (the ledger already lists the Z3 cost of the heap fixtures;
+they are not touched by this change, not re-run on master). Bitwuzla: not run.
+Mutation: replacing the assertion by `true` makes `unsafe_arc_from_raw_foreign_fail`,
+`unsafe_arc_from_raw_interior_fail` and `unsafe_arc_weak_from_raw_foreign_fail`
+fail; reverting the driver change makes every `Arc::from_raw` fixture stop at
+the unsafe-call rejection. Native oracle: 8 of 12 agree; the four others
+(`foreign` SIGSEGV natively, `interior`, `uaf`, `weak foreign`) are undefined
+behaviour with no native-panic symptom, as for the `Rc` fixtures. Kani not run.
+Not checked: that the heap object is an `Arc` and not another object of the
+same size and layout; the strong count's lower bound.
+
+**What a submission would need.** As for Challenge 26: contracts on the
+functions in `alloc::sync` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+Nothing was opened on verify-rust-std.
+
+Next by the ranking: `new_uninit`/`assume_init` for `Rc` and `Arc` (6),
+`Rc<[T]>`/`Arc<[T]>` from slices (4), then `Arc::downgrade`/`upgrade`
+(6 crates in each of Ch26 and Ch27) if a sound retry-free lowering of the weak
+compare-exchange exists.

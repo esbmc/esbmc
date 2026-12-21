@@ -3191,7 +3191,7 @@ void convertert::rc_raw(const rust_statementt &object)
     equality2tc(typecast2tc(size_type2(), pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
     or2tc(in_allocation, dangling),
-    "the pointer is not the data pointer of an Rc allocation",
+    "the pointer is not the data pointer of an Rc or Arc allocation",
     location(object.line)));
 }
 
