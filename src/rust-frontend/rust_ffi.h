@@ -217,7 +217,11 @@ enum class rust_opt : uint32_t
   unsize_tail_struct = 101,
   // lhs, a `&[u8]`; rhs, a usize scratch local. Asserted: the slice is
   // nonempty, its last byte is nul and no other byte is.
-  nul_terminated = 102
+  nul_terminated = 102,
+  // dst, a usize: the number of bytes of the `&str` or `&[u8]` lhs that are
+  // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
+  // index.
+  count_chars = 104
 };
 
 template <typename T>

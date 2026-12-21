@@ -177,6 +177,7 @@ enum Op {
     MaybeUninitArray = 100,
     UnsizeTailStruct = 101,
     NulTerminated = 102,
+    CountChars = 104,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -5507,6 +5508,33 @@ fn lower<'tcx>(
                         };
                         t.op = Op::Panic;
                         message = text;
+                    }
+                    // Neither is inline, so rustc exports no MIR for them;
+                    // `count_chars` calls one or the other by length.
+                    (
+                        "core",
+                        "core::str::count::do_count_chars"
+                        | "core::str::count::char_count_general_case",
+                        [text],
+                        Some(target),
+                    ) => {
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let operands: Box<[FfiOperand]> = Box::new([ctx.slot(index, vec![])]);
+                        let count = Statement {
+                            op: Op::CountChars,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: ctx.operand(&text.node)?,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        };
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(count);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
                     }
                     // Shared by every `ilog2` and `ilog10`; not inline, so
                     // rustc exports no MIR for it.
