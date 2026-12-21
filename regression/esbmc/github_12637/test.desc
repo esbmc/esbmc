@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property
+^VERIFICATION SUCCESSFUL$
+^\*\* 0 of 24 properties failed, 24 passed$

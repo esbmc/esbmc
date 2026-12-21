@@ -104,8 +104,11 @@ public:
   /// properties hold -- a monolithic UNSAT refutes the disjunction of every
   /// claim violation, so each claim holds -- and never after a merely bounded
   /// round such as a k-induction base case. Does nothing while
-  /// is_incomplete().
-  void promote_unchecked_to_passed();
+  /// is_incomplete(). With \p whole_table, also raises the entries no base
+  /// case round raised: a closed forward condition has exhausted every loop,
+  /// so a claim only an inductive step's havoc reaches cannot be violated. One
+  /// a base case raised may have been skipped after a violation, so stays.
+  void promote_unchecked_to_passed(bool whole_table = false);
 
   /// Records that a phase stopped before every property reached a verdict,
   /// disarming proofs until the next round completes.
@@ -116,10 +119,7 @@ public:
   void begin_round();
 
   /// Records that the round's base case solved every claim it raised.
-  void complete_round()
-  {
-    incomplete = false;
-  }
+  void complete_round();
 
   /// Whether a phase since the last clear() or complete_round() stopped short,
   /// or the round's base case has not completed.
@@ -155,6 +155,7 @@ private:
   mutable std::mutex mutex;
   std::map<std::string, property_resultt> results;
   std::set<std::string> recorded_this_round;
+  std::set<std::string> recorded_by_base_case;
   std::atomic<bool> violation{false};
   std::atomic<bool> incomplete{false};
 };

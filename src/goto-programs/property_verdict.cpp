@@ -83,18 +83,22 @@ void property_verdict_tablet::record(
   it->second.loc.condition = condition;
 }
 
-void property_verdict_tablet::promote_unchecked_to_passed()
+void property_verdict_tablet::promote_unchecked_to_passed(bool whole_table)
 {
   if (incomplete)
     return;
 
   std::lock_guard lock(mutex);
-  for (const std::string &property : recorded_this_round)
-  {
-    property_resultt &result = results.at(property);
+  auto promote = [](property_resultt &result) {
     if (result.verdict == property_verdictt::NotChecked)
       result.verdict = property_verdictt::Passed;
-  }
+  };
+  for (const std::string &property : recorded_this_round)
+    promote(results.at(property));
+  if (whole_table)
+    for (auto &[property, result] : results)
+      if (!recorded_by_base_case.count(property))
+        promote(result);
 }
 
 void property_verdict_tablet::begin_round()
@@ -102,6 +106,14 @@ void property_verdict_tablet::begin_round()
   std::lock_guard lock(mutex);
   recorded_this_round.clear();
   incomplete = true;
+}
+
+void property_verdict_tablet::complete_round()
+{
+  std::lock_guard lock(mutex);
+  recorded_by_base_case.insert(
+    recorded_this_round.begin(), recorded_this_round.end());
+  incomplete = false;
 }
 
 void property_verdict_tablet::note_incomplete()
@@ -189,6 +201,7 @@ void property_verdict_tablet::clear()
   std::lock_guard lock(mutex);
   results.clear();
   recorded_this_round.clear();
+  recorded_by_base_case.clear();
   violation = false;
   incomplete = false;
 }

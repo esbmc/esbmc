@@ -2639,7 +2639,8 @@ smt_resultt bmct::start_bmc()
   // violation, so on a genuinely conclusive run each claim holds. Anything
   // weaker leaves the properties this phase never separated out as NotChecked.
   if (all_properties_proved(res))
-    goto_functionst::property_verdicts.promote_unchecked_to_passed();
+    goto_functionst::property_verdicts.promote_unchecked_to_passed(
+      options.get_bool_option("forward-condition"));
 
   // The report describes the whole run, so an iterative strategy prints it
   // with its final verdict rather than once per k. --multi-property has
