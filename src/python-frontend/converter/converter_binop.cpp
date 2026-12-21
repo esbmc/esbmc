@@ -1333,11 +1333,23 @@ void python_converter::refuse_lossy_any_boolop_operand(
     std::any_of(operands.begin(), operands.end(), [](const exprt &e) {
       return e.type().is_bool();
     });
-  const bool stored =
-    &element == assigned_value_ || (has_bool && &element == returned_value_);
+  const bool returned = &element == returned_value_;
+  const bool stored = &element == assigned_value_ || (has_bool && returned);
+  const typet list_type = type_handler_.get_list_type();
+  const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
+  const auto is_list_or_none = [&](const exprt &e) {
+    return is_list(e) || e.type() == none_type();
+  };
+  // The call has the one type inferred for the function, and is compared as it.
+  if (
+    returned && result_type == any_type() &&
+    std::any_of(operands.begin(), operands.end(), is_list) &&
+    !std::all_of(operands.begin(), operands.end(), is_list_or_none))
+    throw std::runtime_error(
+      "returning an and/or whose value is a list or another type is not "
+      "supported");
   if (result_type != any_type() || !stored)
     return;
-  const typet list_type = type_handler_.get_list_type();
   for (std::size_t i = 0; i < operands.size(); ++i)
   {
     // An `or` stops at an earlier operand only when that operand is true.
@@ -1672,12 +1684,19 @@ type_untyped_nondet_operand(const std::string &op, exprt &lhs, exprt &rhs)
     rhs.type() = lhs.type();
 }
 
+static bool is_erased_operand(const exprt &e, const typet &list_type)
+{
+  return e.type().is_pointer() &&
+         (e.type().subtype().id() == "empty" || e.type() == list_type);
+}
+
 // Sound over-approximation for a relational comparison that cannot be lowered
 // to a typed binop. Returns nil when the comparison lowers normally.
 static exprt relational_nondet_fallback(
   const std::string &op,
   const exprt &lhs,
   const exprt &rhs,
+  const typet &list_type,
   const locationt &loc)
 {
   auto nondet_comparison = [&loc](const char *reason) {
@@ -1714,6 +1733,13 @@ static exprt relational_nondet_fallback(
   };
   if (type_utils::is_ordered_comparison(op) && is_erased(lhs) && is_erased(rhs))
     return nondet_comparison("ordered comparison between type-erased values");
+
+  // `xs or 'a'` holds a list or a str as a void*. Compared with a list, only
+  // the addresses would be: two equal lists would differ.
+  if (
+    lhs.type() != rhs.type() && is_erased_operand(lhs, list_type) &&
+    is_erased_operand(rhs, list_type))
+    return nondet_comparison("comparison of a type-erased value with a list");
 
   // One side is a pointer-backed value (e.g. a list/dict variable reassigned
   // across incompatible types in the same scope) and the other is not.
@@ -3384,12 +3410,6 @@ exprt python_converter::char_operand_type_error(
       name(lhs.type()) + "' and '" + name(rhs.type()) + "'");
 }
 
-static bool is_erased_operand(const exprt &e, const typet &list_type)
-{
-  return e.type().is_pointer() &&
-         (e.type().subtype().id() == "empty" || e.type() == list_type);
-}
-
 static bool is_integer_operand(const exprt &e)
 {
   return e.type().is_signedbv() || e.type().is_unsignedbv();
@@ -4024,7 +4044,7 @@ exprt python_converter::get_binary_operator_expr(
     // returning nondet bool lets symbolic execution explore both outcomes
     // and keeps safety verification sound (we cannot conclude SAFE when
     // the real comparison would fail). See #4807.
-    exprt fallback = relational_nondet_fallback(op, lhs, rhs, loc);
+    exprt fallback = relational_nondet_fallback(op, lhs, rhs, list_type, loc);
     if (fallback.is_not_nil())
       return fallback;
   }

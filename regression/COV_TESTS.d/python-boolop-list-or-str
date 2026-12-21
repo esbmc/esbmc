@@ -1,0 +1,3 @@
+regression/python/boolop_list_or_str
+regression/python/boolop_list_or_str_fail
+regression/python/boolop_list_or_str_return_refused
