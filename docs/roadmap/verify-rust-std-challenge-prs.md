@@ -2649,3 +2649,12 @@ expected verdict, the 3 timeouts remain, none is rejected. 984 of 984
 
 Next by the ranking: the three Bitwuzla timeouts and the Z3 and Bitwuzla cost of `run_utf8_validation` over symbolic bytes (6 crates), which is
 a solver question, not a frontend construct.
+
+### Challenge 26 (`Rc`): `from_raw` family (in progress, PR vrs/rc-raw-pointers)
+
+Status: in progress (this PR). `scripts/vrs/ch26_harnesses.py` writes 61 crates over
+`Rc`/`Weak`. First measurement (Bitwuzla, ESBMC master `f2c5caa9c`): 40 of 61
+had a verdict, all as expected; 15 stop at `unsupported Rust unsafe call`
+(`Rc::from_raw`, `increment_strong_count`, `decrement_strong_count`,
+`Weak::from_raw`), 3 more at `Rc::assume_init`, the rest at `Rc<[T]>`, `Rc<dyn Any>` and `new_cyclic` locals.
+
