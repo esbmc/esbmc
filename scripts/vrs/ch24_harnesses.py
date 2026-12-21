@@ -21,8 +21,8 @@ from pathlib import Path
 CRATES = {}
 
 
-def add(name, body, prelude="", items=""):
-    CRATES[name] = prelude + items + "fn main() {\n" + body + "}\n"
+def add(name, body, prelude=""):
+    CRATES[name] = prelude + "fn main() {\n" + body + "}\n"
 
 
 for T in ("u8", "u32"):
@@ -30,10 +30,10 @@ for T in ("u8", "u32"):
     VEC = ELEMENTS + "    let v = vec![a[0], a[1], a[2]];\n"
     ITER = VEC + "    let mut it = v.into_iter();\n"
 
-    def pair(name, setup, good, bad, prelude="", items=""):
+    def pair(name, setup, good, bad, prelude=""):
         # pylint: disable=cell-var-from-loop
-        add(f"{name}_{T}", setup + good, prelude, items)
-        add(f"{name}_{T}_fail", setup + bad, prelude, items)
+        add(f"{name}_{T}", setup + good, prelude)
+        add(f"{name}_{T}_fail", setup + bad, prelude)
 
     pair("as_slice", ITER + "    it.next();\n    let s = it.as_slice();\n",
          "    assert!(s.len() == 2 && s[0] == a[1] && s[1] == a[2]);\n",
