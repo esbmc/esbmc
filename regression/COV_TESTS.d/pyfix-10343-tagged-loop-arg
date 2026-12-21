@@ -1,4 +1,4 @@
 regression/python/github_10343_loop
 regression/python/github_10343_loop_fail
-regression/python/github_10343_map
-regression/python/github_10343_map_fail
+regression/python/tagged_arg_map
+regression/python/tagged_arg_map_fail
