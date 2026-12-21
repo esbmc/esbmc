@@ -6721,6 +6721,31 @@ exprt python_converter::handle_string_literal_rhs(
   return str_array;
 }
 
+symbolt python_converter::create_assigned_symbol(
+  const std::string &module,
+  const std::string &name,
+  const symbol_id &sid,
+  const locationt &location,
+  const typet &type,
+  bool is_global) const
+{
+  // A `global` name whose module binding comes later in the source is still
+  // the module's variable (#4669).
+  symbolt symbol = create_symbol(
+    module,
+    name,
+    is_global ? sid.global_to_string() : sid.to_string(),
+    location,
+    type);
+  symbol.lvalue = true;
+  // Module-level Python globals are not file-local (see
+  // preregister_global_variables). Function-local annotated assigns stay
+  // file-local.
+  symbol.file_local = !current_func_name_.empty() && !is_global;
+  symbol.is_extern = false;
+  return symbol;
+}
+
 bool python_converter::is_global_variable(const symbol_id &sid) const
 {
   for (const std::string &s : global_declarations)
@@ -8903,18 +8928,13 @@ void python_converter::get_var_assign(
     {
       std::string module_name = location_begin.get_file().as_string();
 
-      symbolt symbol = create_symbol(
+      symbolt symbol = create_assigned_symbol(
         module_name,
         name,
-        sid.to_string(),
+        sid,
         location_begin,
-        current_element_type);
-      symbol.lvalue = true;
-      // Module-level Python globals are not file-local (see
-      // preregister_global_variables). Function-local annotated assigns
-      // stay file-local.
-      symbol.file_local = !current_func_name_.empty();
-      symbol.is_extern = false;
+        current_element_type,
+        is_global);
 
       bool symbol_created = (lhs_symbol == nullptr);
       lhs_symbol = symbol_table_.move_symbol_to_context(symbol);
