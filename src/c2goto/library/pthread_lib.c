@@ -541,15 +541,29 @@ __ESBMC_HIDE:;
   return 1;
 }
 
-/* An errorcheck mutex reports EPERM rather than trapping when the caller does
- * not own it, which includes unlocking a mutex nobody holds. */
+/* An errorcheck or recursive mutex reports EPERM when the caller does not own
+ * it, which includes unlocking a mutex nobody holds (POSIX
+ * pthread_mutex_unlock). Using a destroyed mutex is undefined: denying it would
+ * leave a recursive one at -1, where the next lock prunes the path. */
 static _Bool __ESBMC_mutex_unlock_denied(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
   return __ESBMC_mutex_owner_tracking &&
-         __ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK &&
+         (__ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK ||
+          (__ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_RECURSIVE &&
+           __ESBMC_mutex_lock_field(*mutex) != -1)) &&
          (__ESBMC_mutex_lock_field(*mutex) != 1 ||
           __ESBMC_mutex_owner_field(*mutex) != (int)__ESBMC_get_thread_id());
+}
+
+/* The usage check of the unlock variants below. Unlocking a recursive mutex
+ * nobody holds returns EPERM, but is still reported as a likely bug. */
+static _Bool __ESBMC_mutex_unlock_allowed(pthread_mutex_t *mutex, _Bool denied)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_mutex_lock_field(*mutex) ||
+         (denied &&
+          __ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK);
 }
 
 /* Every routine below has exactly one __ESBMC_atomic_end on every path: symex
@@ -598,7 +612,7 @@ __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
   __ESBMC_assert(
-    denied || __ESBMC_mutex_lock_field(*mutex), "must hold lock upon unlock");
+    __ESBMC_mutex_unlock_allowed(mutex, denied), "must hold lock upon unlock");
   if (!denied)
     __ESBMC_mutex_release(mutex);
   /* Release must be a switch point: sync-typed fields are not (#9653). */
@@ -655,7 +669,7 @@ __ESBMC_HIDE:;
   _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
 
   __ESBMC_assert(
-    denied || __ESBMC_mutex_lock_field(*mutex), "must hold lock upon unlock");
+    __ESBMC_mutex_unlock_allowed(mutex, denied), "must hold lock upon unlock");
 
   if (!denied && __ESBMC_mutex_release(mutex))
   {
