@@ -780,6 +780,18 @@ esbmc file.c --floatbv --round-to-zero
 Only the initial value is rewritten, so a program calling `fesetround()` still
 changes the mode from that point on.
 
+## Taylor series in the `exp` and `log` models
+
+ESBMC's models of `exp`, `expm1`, `log`, `log1p` and `log2` compute a truncated
+Taylor series, and so do the models built on them, such as `pow`, `sinh` and
+`acosh`. `--fp-taylor-terms N` sets the number of terms, from 2 to 12 (default
+8). More terms are more accurate and cost more to solve.
+
+Too few terms can change a verdict. For `double y = exp(0.5);` followed by
+`assert(y > 1.6487 && y < 1.6488);` (e^0.5 = 1.64872...), ESBMC reports
+`VERIFICATION FAILED` with `--fp-taylor-terms 2` and `VERIFICATION SUCCESSFUL`
+with 3 or more.
+
 ## Floating-point to integer conversion
 
 C11 6.3.1.4p1 and [conv.fpint]/1 make a conversion undefined when the integral
@@ -1262,6 +1274,31 @@ conversion with no field width. `--no-abnormal-memory-leak` limits
 `--memory-leak-check` to normal termination, so memory still allocated when the
 program calls `abort()` is not reported as leaked.
 
+`--conv-assert-to-assume` assumes some checks instead of asserting them, so a
+path that would fail one is dropped rather than reported. It covers the checks
+on a dereference through a pointer (including the bounds of the array it points
+into), the checks on `free`, and the claims of `--uninitialised-vars-check`. A
+bounds check on a direct `a[i]` is still asserted. A `VERIFICATION SUCCESSFUL`
+under it says nothing about the dropped paths:
+
+```c
+#include <assert.h>
+_Bool nondet_bool(void);
+int main(void)
+{
+  int x;
+  if (nondet_bool())
+    x = 1;
+  int y = x;
+  assert(y == 1);
+  return 0;
+}
+```
+
+`esbmc file.c --uninitialised-vars-check` fails `use of uninitialized variable:
+x` and `assertion y == 1`; adding `--conv-assert-to-assume` drops the path that
+skips `x = 1`, and the run reports `VERIFICATION SUCCESSFUL`.
+
 ## Per-property results
 
 Every verification run ends with a `** Results:` block naming each property,
@@ -1398,6 +1435,31 @@ A violation names the declaration that crossed the bound:
 ```
 Total stack limit property was violated when declaring buf
 ```
+
+Both count declared objects, including the caller's temporary for a returned
+value, as if the callee built that value in place. `--no-return-value-opt` also
+adds the returned value to the frame at each `return` and checks the bound
+there. With `--stack-limit 1000`:
+
+```c
+struct big { char data[64]; }; /* 512 bits */
+
+struct big make(void)
+{
+  struct big b = {0};
+  return b;
+}
+
+int main(void)
+{
+  make();
+  return 0;
+}
+```
+
+passes on its own; with `--no-return-value-opt` the `return b;` takes `make`'s
+frame to 1024 bits and fails (`[make.assertion.2] line 6 Stack limit property
+was violated`).
 
 ## Multiple Property Verification
 
