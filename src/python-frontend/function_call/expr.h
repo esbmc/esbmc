@@ -435,11 +435,13 @@ private:
    * a class defining __call__).
    */
   exprt handle_callable() const;
+  exprt handle_typing_introspection() const;
   bool is_callable_name(const std::string &name) const;
 
   exprt handle_type_call() const;
   exprt tagged_scalar_class(const exprt &tagged) const;
   bool is_str_of_type_call() const;
+  bool is_typing_introspection_call() const;
   exprt handle_str_of_type_call() const;
   std::string
   exact_instance_class(const nlohmann::json &arg, const exprt &expr) const;
