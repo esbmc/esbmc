@@ -946,8 +946,9 @@ void runtime_encoded_equationt::pop_ctx()
   SSA_stepst::iterator it = scoped_end_points.back();
   cvt_progress = it;
 
-  if (SSA_steps.size() != 0)
-    ++it;
+  // A context pushed before any step was encoded saved end(): drop every step.
+  // Incrementing end() is undefined, though std::list wraps it to begin().
+  it = it == SSA_steps.end() ? SSA_steps.begin() : std::next(it);
 
   SSA_steps.erase(it, SSA_steps.end());
 
