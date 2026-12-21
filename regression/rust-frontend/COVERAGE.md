@@ -170,7 +170,7 @@ limitations.
 | `Rc<T>` and `rc::Weak<T>` of a sized `T` (including `T` with drop glue: `Box`, `Rc`, user `Drop`): `Rc::new`, `clone`, `strong_count`, `weak_count`, `ptr_eq` of one allocation, `Deref`, `downgrade`, `upgrade`, `get_mut`, `try_unwrap`, drop and the free on the last strong and weak drop; `Rc<Cell<_>>`, `Rc<RefCell<_>>` | alloc's `std::rc` bodies (and trait impls for its types) lowered from MIR like core's, over `NonNull`, `Cell` and the existing `Box` allocation model; core's `drop_in_place` of a sized pointee with drop glue is a call of rustc's drop-glue shim on the pointer; `intrinsics::abort` (a count overflow in `inc_strong`) is `Op::Panic` `abort` | supported (this PR) | `rc_*`, `unsupported_rc_dyn`, `unsupported_rc_make_mut` | the counts are real fields, so a dropped clone, a forgotten `Rc` (leak check) and a missing last free are all visible; `Rc<dyn Trait>` and `Rc::make_mut` are rejected; `Rc::ptr_eq` of two different allocations fails the existing different-object pointer comparison assertion |
 | `Arc<T>` of a sized `T` (including `T` with drop glue and `Arc<AtomicU8>` and the like): `Arc::new`, `clone`, `strong_count`, `weak_count`, `ptr_eq` of one allocation, `Deref`, `get_mut`, `into_inner`, `try_unwrap`, drop and the free on the last strong and weak drop; `Arc<Cell<_>>`, `Arc<RefCell<_>>` | alloc's `std::sync` bodies lowered from MIR like `Rc`'s, over `NonNull` and the single-threaded atomics; core's `x86 pause` (the end of `hint::spin_loop`) is a no-op `Op::Goto` | supported (this PR) | `arc_*`, `unsupported_arc_*` | the counts are real atomics, so a dropped clone, a forgotten `Arc` (leak check) and a missing last free are visible; `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange that may fail spuriously without bound (see Open limitations), so they are rejected; `Arc<dyn Trait>` and `Arc::make_mut` are rejected; threads are not modelled |
 | `std::sync::Mutex<T>` of a sized `T` without contention: `new`, `lock`, `try_lock`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop; `Arc<Mutex<T>>` | std's `Mutex`, `poison::Flag` and futex `Mutex` bodies lowered from MIR; the contended path and the wake are modelled | supported (this PR) | `mutex_*`, `unsupported_rwlock`, `unsupported_condvar` | no threads, so a held lock cannot be released: `lock` on a held mutex is a failing "deadlock" property; no panic unwinds, so a mutex is never poisoned; `RwLock`, `Condvar`, `Once`, `OnceLock` and threads are rejected |
-| `std::sync::RwLock<T>` of a sized `T` without contention: `new`, `read`, `write`, `try_read`, `try_write`, `get_mut`, `into_inner`, guard `Deref`/`DerefMut`/drop | std's `RwLock` and futex `RwLock` bodies lowered from MIR; contended paths modelled | in progress (this PR) | `rwlock_*` | no threads: a lock that cannot be taken is a failing property |
+| `std::sync::RwLock<T>` of a sized `T` without contention: `new`, `read`, `write`, `try_read`, `try_write`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop, `static` locks, `RwLock<Box<_>>` | std's `RwLock`, `poison::Flag` and futex `RwLock` bodies lowered from MIR; the contended paths panic and the wake is a no-op; weak compare-exchanges inside the lock are strong | supported (this PR) | `rwlock_*` | no threads: `read` on a write-locked lock and `write` on a locked lock are failing "deadlock" properties; no panic unwinds, so the lock is never poisoned; `downgrade` is unstable and rejected; `Condvar`, `Once`, `OnceLock` and threads are rejected |
 
 ## Kani suite
 
@@ -3811,7 +3811,7 @@ Three driver changes, no C++ and no irep2 change:
 - Fixtures (new, 12): `mutex_{lock,unlock,try_lock,into_inner,static,arc,drop_glue}_pass`
   (`mutex_unlock_pass` would fail as a deadlock if `Drop` did not unlock;
   `mutex_drop_glue_pass` is a `Mutex<Box<u8>>`), `mutex_{value,try_lock}_fail`,
-  `mutex_relock_fail`, `unsupported_rwlock`, `unsupported_condvar`.
+  `mutex_relock_fail`, `unsupported_condvar` (`unsupported_rwlock` was removed by the `RwLock<T>` increment).
 - Rust fixtures: 988/988 under Bitwuzla and 988/988 under Z3 (976 before), full suite run with 3 fixtures at a time and a 120 s limit.
 - Native oracle: 9/9 verdict fixtures agree (every 8-bit input for the passing
   ones; each `_fail` panics at ESBMC's line with its message). Kani 0.68.0: 9/9
@@ -3840,3 +3840,62 @@ Three driver changes, no C++ and no irep2 change:
   applicable (no C++ changed).
 - Next run: `RwLock<T>` without contention (the same futex shape, with reader
   counts), or `Arc<dyn Trait>`.
+
+## `RwLock<T>` increment
+
+std's `RwLock` is lowered from its MIR, as `Mutex` is: `sync_item` also admits
+the `std::sys::sync::rwlock::` and `std::sync::RwLock*` items. Driver changes
+only; no C++ and no irep2 change:
+
+- `futex::RwLock::{read_contended,write_contended}` are `Op::Panic` with message
+  `deadlock: RwLock locked by the current thread`. Without threads, `read` takes
+  the slow path only when the lock is write-locked (or holds 2^30 - 2 readers)
+  and `write` only when it is locked, by the thread itself, and then neither
+  returns. As for `Mutex`, a hang is reported as a failed property.
+- `futex::RwLock::wake_writer_or_readers` is a no-op: it is reached only with a
+  waiting bit set, which only the slow paths set.
+- `compare_exchange_weak` is lowered as a strong exchange when the function
+  being lowered was reached from std's `RwLock` (`Lower::in_rwlock` walks the
+  caller chain of the instance list). Every weak exchange there is in a retry
+  loop (`read`'s slow path, `write_contended`, `Atomic::try_update` under
+  `try_read`/`try_write`), so a spurious failure only adds a retry. Modelling
+  it would make `try_write` unbounded and `write` report a false deadlock. A
+  weak exchange written in the crate keeps its spurious failure
+  (`atomic_cas_weak_fail`).
+
+- Fixtures (new, 10; `unsupported_rwlock` removed):
+  `rwlock_{read_write,two_readers,try,into_inner,static,drop_glue}_pass`,
+  `rwlock_{value,try_write}_fail`, `rwlock_{write_while_read,read_while_write}_fail`.
+- Rust fixtures: 1004/1005 under Z3 with 4 fixtures at a time and a 120 s limit
+  (`string_from_pass` took 125 s alone with Z3, unrelated to this change; it
+  passes in 120 s+ and was not slowed by it). **Bitwuzla was not run**: it needs
+  CaDiCaL 2.x, whose download the environment refuses (apt has 1.7.4), so the
+  Bitwuzla column of the gate is open and the change is not described as verified
+  under it.
+- Native oracle: 8/8 verdict fixtures agree (every 8-bit input for the
+  passing ones; each `_fail` panics at ESBMC's line with its message). Kani
+  0.68.0: 8/8 agree. `rwlock_{write_while_read,read_while_write}_fail` are not
+  agreements: natively they hang (20 s timeout), which is the behaviour the
+  property stands for, as for `mutex_relock_fail`.
+- GOTO (`rwlock_write_while_read_fail`, `--goto-functions-only`): `write` is
+  `_5 = atomic_compare_exchange_weak::<u32>(&lock->inner.state.v, 0,
+  1073741823, Acquire, Relaxed)`, then `IF _3 == 0 THEN GOTO 2` (`Flag::guard`
+  and `map_result` building the guard) and otherwise `ASSERT 0 // deadlock:
+  RwLock locked by the current thread`.
+- Mutation: with the weak exchange left spurious, `rwlock_read_write_pass`
+  reports a false deadlock and `rwlock_try_pass` does not terminate; with the
+  `write_contended` arm renamed, `rwlock_write_while_read_fail` and
+  `rwlock_read_write_pass` are rejected as `unsupported Rust call`.
+- Kani suite: no `.rs` file under `tests/kani` names `RwLock`, so no harness
+  changes outcome; the suite was not re-run. The ranking was not re-measured
+  this run (no Kani checkout adaptation was run).
+- Limitations: `Condvar`, `Once`, `OnceLock`, `LazyLock`, `Barrier`, `mpsc`,
+  `thread::spawn` and `RwLock::downgrade` are rejected; `RwLock<dyn Trait>` and
+  `RwLock<[T]>` coercions are rejected. `RwLock::read` while write-locked and
+  `write` while locked are reported as failures although they are hangs; once
+  threads are supported they must become waits. Counts above 2^30 - 2 readers
+  are unreachable without `mem::forget` loops and report the same message. A
+  poisoned lock is unreachable. Coverage of added C++ lines: not applicable
+  (no C++ changed).
+- Next run: `Arc<dyn Trait>`, or re-measure the Kani ranking with
+  `oracle/adapt_kani.py` and take its top rejected construct.
