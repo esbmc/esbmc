@@ -3045,6 +3045,9 @@ private:
   void get_unfolded_function_definition(const nlohmann::json &function_node);
   /// Records the storage of every view passed to a call that is not folded.
   void track_numpy_view_call_escape(const nlohmann::json &call);
+  /// Refuses a call of a def that passes a dict holding instances of more
+  /// than one class.
+  void refuse_mixed_instance_dict_argument(const nlohmann::json &call);
   void reject_escaped_numpy_view_read(const nlohmann::json &node) const;
   void reject_escaped_numpy_view_write(const nlohmann::json &target) const;
   /// Rejects value reads and writes of storage that escaped to an unknown

@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 5
+^ *FAILED +\[global\.assertion\.[0-9]+\] +line +19 +assertion return_value\$_read\$[0-9]+ == 1\.0$
+^VERIFICATION FAILED$

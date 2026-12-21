@@ -147,29 +147,21 @@ void python_dict_handler::refuse_untyped_aggregate_read(
         location);
 }
 
-/// The type a read of @p dict_expr at @p slice_node resolved as @p read_type
-/// yields: the class of the instances it can see, as recorded where they were
-/// stored, or @p read_type when it sees none. A read that can see instances
-/// of two classes is refused: one C type would read the one's object as the
-/// other's.
-typet python_dict_handler::stored_instance_type(
-  const exprt &dict_expr,
-  const nlohmann::json &slice_node,
-  const typet &read_type,
-  const locationt &location)
+/// The classes of the instances stored in the dict @p dict_id under @p key,
+/// or under any key when @p key is empty, as recorded where they were stored.
+std::map<std::string, typet> python_dict_handler::stored_instance_classes(
+  const std::string &dict_id,
+  const std::string &key)
 {
   const std::string vals_id =
-    dict_expr.is_symbol()
-      ? get_internal_list_id(dict_expr.identifier().as_string(), false)
-      : std::string();
+    dict_id.empty() ? std::string() : get_internal_list_id(dict_id, false);
   const element_type_registry::entries *entries =
     vals_id.empty() ? nullptr
                     : converter_.get_element_type_registry().find(
                         vals_id, type_slot::dict_value_types);
-  if (!entries)
-    return read_type;
-  const std::string key = dict_key_id(slice_node, converter_.get_ast_json());
   std::map<std::string, typet> classes;
+  if (!entries)
+    return classes;
   for (const element_type_registry::entry &e : *entries)
   {
     const typet &t = e.second.is_pointer() ? e.second.subtype() : e.second;
@@ -178,6 +170,22 @@ typet python_dict_handler::stored_instance_type(
       converter_.is_user_class_struct_type(t))
       classes.emplace(converter_.class_name_of(t), t);
   }
+  return classes;
+}
+
+/// The type a read of @p dict_expr at @p slice_node resolved as @p read_type
+/// yields: the class of the instances it can see, or @p read_type when it
+/// sees none. A read that can see instances of two classes is refused: one C
+/// type would read the one's object as the other's.
+typet python_dict_handler::stored_instance_type(
+  const exprt &dict_expr,
+  const nlohmann::json &slice_node,
+  const typet &read_type,
+  const locationt &location)
+{
+  const std::map<std::string, typet> classes = stored_instance_classes(
+    dict_expr.is_symbol() ? dict_expr.identifier().as_string() : std::string(),
+    dict_key_id(slice_node, converter_.get_ast_json()));
   if (classes.size() > 1)
     refuse(
       "Unsupported: a dict read of a value that may be an instance of more "
