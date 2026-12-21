@@ -575,6 +575,7 @@ private:
   void distinct_indices(const rust_statementt &object);
   void nul_terminated(const rust_statementt &object);
   void memrchr(const rust_statementt &object);
+  void count_chars(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1868,6 +1869,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::memrchr:
     memrchr(object);
     return;
+  case rust_opt::count_chars:
+    count_chars(object);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -3154,6 +3158,58 @@ void convertert::memrchr(const rust_statementt &object)
   body.push_back(
     code_label2tc(label + "_none", code_block2tc(std::vector<expr2tc>{}), loc));
   body.push_back(code_assign2tc(dst, option(0, {}), loc));
+  body.push_back(
+    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
+}
+
+// `core::str::count::{do_count_chars, char_count_general_case}(text)`: the
+// number of bytes that are not UTF-8 continuation bytes (`0b10xx_xxxx`). Not
+// inline, so rustc exports no MIR for them. Each byte is read through its own
+// dereference, which symex checks.
+void convertert::count_chars(const rust_statementt &object)
+{
+  validate_slice(object.operands);
+  if (object.operands.size != 1)
+    invalid("count_chars takes a loop index");
+  const expr2tc text = operand(object.lhs).first;
+  const expr2tc dst = place(object.dst).first;
+  const expr2tc index = place(object.operands.data[0]).first;
+  if (!is_struct_type(text->type))
+    invalid("count_chars of a non-slice");
+  const auto &members = to_struct_type(text->type).members;
+  if (members.size() != 2 || !is_pointer_type(members[0]))
+    invalid("count_chars of a non-slice");
+  const type2tc &element = to_pointer_type(members[0]).subtype;
+  if (!is_unsignedbv_type(element) || element->get_width() != 8)
+    invalid("count_chars of a non-byte slice");
+  const expr2tc data = member2tc(members[0], text, "data");
+  const expr2tc len = member2tc(size_type2(), text, "len");
+  const expr2tc byte = dereference2tc(element, add2tc(members[0], data, index));
+  const auto byte_constant = [&](unsigned value) {
+    return constant_int2tc(element, BigInt(value));
+  };
+  const auto loc = location(object.line);
+  const std::string label =
+    "count_chars" + std::to_string(object.operands.data[0].value);
+  body.push_back(code_assign2tc(dst, gen_zero(size_type2()), loc));
+  body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
+  body.push_back(
+    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_ifthenelse2tc(
+    equality2tc(index, len),
+    code_goto2tc(label + "_end", loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_ifthenelse2tc(
+    not2tc(and2tc(
+      greaterthanequal2tc(byte, byte_constant(0x80)),
+      lessthan2tc(byte, byte_constant(0xC0)))),
+    code_assign2tc(dst, add2tc(size_type2(), dst, gen_one(size_type2())), loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_assign2tc(
+    index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_goto2tc(label, loc));
   body.push_back(
     code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }

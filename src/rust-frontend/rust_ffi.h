@@ -220,7 +220,11 @@ enum class rust_opt : uint32_t
   nul_terminated = 102,
   // dst, an Option<usize>: the last index at which the `&[u8]` rhs holds the
   // u8 lhs, else None. operands[0] is the usize loop index.
-  memrchr = 103
+  memrchr = 103,
+  // dst, a usize: the number of bytes of the `&str` or `&[u8]` lhs that are
+  // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
+  // index.
+  count_chars = 104
 };
 
 template <typename T>

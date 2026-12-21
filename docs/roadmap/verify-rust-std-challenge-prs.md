@@ -2595,3 +2595,57 @@ documentation: "the last index matching the byte `x` in `text`"), not an
 enclosure. Coverage unmeasured. Not covered: `do_count_chars`, `StrSearcher::new`,
 and the 18 crates that time out at 240 s under Bitwuzla.
 
+### Challenge 22: `str::chars().count()` (`count_chars`)
+
+Measured 2026-12-21 on ESBMC master `c4b542e34` plus this PR (Linux x86_64,
+Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Bitwuzla 0.9.0 and
+Z3 4.13.3 built in this run; CaDiCaL 2.1.2 for Bitwuzla came from `git clone`
+because the archive URL returns HTTP 403 through the proxy),
+`esbmc main.rs --incremental-bmc` (Bitwuzla), 150 s and a 6 GB address-space
+cap per crate, 3 jobs, the 56 crates of `scripts/vrs/ch22_harnesses.py`.
+Bounded to strings of at most `N` bytes (4 and 8): **this does not solve
+Challenge 22, which requires arbitrary length.**
+
+`Chars::count` reaches `core::str::count::{do_count_chars,
+char_count_general_case}` from the inline `count_chars`; neither is inline, so
+rustc exports no MIR. `rust_opt::count_chars` lowers both to one checked byte
+loop that counts the bytes outside `0x80..=0xBF`; core's word-at-a-time
+`do_count_chars` (`align_to`, `sum_bytes_in_usize`) is not reproduced, and the
+two compute the same count.
+
+| Result (56 crates) | Before (esbmc#12632) | This PR, Bitwuzla |
+|---|---|---|
+| expected verdict | 45 (80.4%) | 49 (87.5%) |
+| rejected by the frontend | 8 | 4 |
+| timeout (150 s) | 3 | 3 |
+| wrong verdict | 0 | 0 |
+
+Bitwuzla: `chars_count_4` 12 s, `chars_count_8` 128 s, the two `_fail`
+crates 1 s. Z3 on the four `chars_count` crates (150 s): the `_fail` crates
+FAILED in 54 s and 36 s; the two passing crates time out, the validation-loop
+cost already recorded above (33 of 56 crates time out under Z3). Left, unchanged:
+`CharSearcher::next_match_back` (`pattern.rs:507`, `memrchr`; esbmc#12647
+claims it) for `split_char_next_back_{4,8}` and
+`match_indices_next_back_{4,8}`, and the Bitwuzla timeouts `chars_nth_8`,
+`chars_rev_8`, `matches_next_8`.
+
+Fixtures: `chars_count_{pass,fail,long_fail,nondet_pass,nondet_fail}` (literal
+strings of 8 and 64 bytes, so both callees run, and a three-byte nondeterministic
+UTF-8 string). 980 of 980 `rust-frontend` fixtures pass under Bitwuzla and under
+`--z3` (120 s budget here instead of 45 s). The native oracle agrees on all five;
+Kani not run. Reversing the continuation test (`0xC0` to `0x80`) fails all five.
+`unsupported_str_chars_count` is removed: the construct now verifies.
+
+**What a submission would need.** As for the rest of Challenge 22: contracts in
+`core::str::iter` through the ESBMC `--binary` workflow, and an unbounded proof
+of the UTF-8 decoding loops, which needs loop invariants this frontend does not
+read. These harnesses are bounded evidence.
+
+After merging master (esbmc#12647, `memrchr`) into this branch, the four
+`next_back` crates verify under Bitwuzla (`split_char_next_back_4` 18 s, `_8`
+138 s, `match_indices_next_back_4` 6 s, `_8` 39 s): 53 of 56 (94.6%) have the
+expected verdict, the 3 timeouts remain, none is rejected. 984 of 984
+`rust-frontend` fixtures pass under Bitwuzla and `--z3` on the merged head.
+
+Next by the ranking: the three Bitwuzla timeouts and the Z3 and Bitwuzla cost of `run_utf8_validation` over symbolic bytes (6 crates), which is
+a solver question, not a frontend construct.
