@@ -1179,19 +1179,25 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Hole` (the sift functions and the iterators over the heap), or of its
 // `VecDeque` and that type's iterators.
 fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let in_collection = |def: DefId| {
+        tcx.crate_name(def.krate).as_str() == "alloc"
+            && tcx.def_path(def).data.iter().any(|d| {
+                d.data
+                    .get_opt_name()
+                    .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
+            })
+    };
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
         .is_some_and(|i| {
             let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
-            let ty::Adt(adt, _) = self_ty.kind() else {
-                return false;
-            };
-            tcx.crate_name(adt.did().krate).as_str() == "alloc"
-                && tcx.def_path(adt.did()).data.iter().any(|d| {
-                    d.data
-                        .get_opt_name()
-                        .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
-                })
+            matches!(self_ty.kind(), ty::Adt(adt, _) if in_collection(adt.did()))
         })
+        // A function nested in such a method body (`Drain`'s
+        // `join_head_and_tail_wrapping`).
+        || (tcx.impl_of_assoc(def).is_none()
+            && tcx.opt_parent(def).is_some_and(|p| {
+                tcx.def_kind(p).is_fn_like() && in_collection(def)
+            }))
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
 // and pointer casts, except the growth and the free that the driver replaces.
