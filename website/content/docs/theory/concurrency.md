@@ -101,6 +101,49 @@ and a write to such a local was not a context-switch point either, so `--no-por`
 missed it too. `std::mutex` and `std::condition_variable` locals hit the same
 case ([#7826](https://github.com/esbmc/esbmc/pull/7826)).
 
+## Skipping switches on read-only globals
+
+```sh
+esbmc file.c --cswitch-skip-readonly-globals
+```
+
+A read of a global is a point where the search lets another thread run. When
+no thread writes that global, switching there shows nothing new: every thread
+reads the same value. `--cswitch-skip-readonly-globals` (off by default)
+collects before the search the globals that some instruction may write, and
+does not stop at a read of any other. A write is never skipped. When collecting:
+
+- a write in the entry function before it can start its first thread does not
+  count, as no other thread exists yet;
+- a write through a pointer counts for every global whose address is taken,
+  `const` objects aside;
+- a local whose address is taken always counts as written.
+
+`--sv-comp` turns the option on for a program that can start a thread, unless
+`--termination` is set.
+
+For example, take two threads that each run `worker`, joined by `main` before
+`assert(count <= 2)`:
+
+```c
+int limit = 2; /* read by the threads, written by none */
+int count = 0;
+
+void *worker(void *arg)
+{
+  int l = limit;
+  if (count < l)
+    count++;
+  return 0;
+}
+```
+
+The `Schedule reduction` line goes from `schedules_explored 538` to
+`schedules_explored 417` with the option, and the verdict stays the same. If
+`main` sets `limit` before it creates the threads, the numbers are the same.
+If a worker writes `limit`, the search explores 1967 schedules with the option
+or without it.
+
 ## State hashing
 
 ```sh
