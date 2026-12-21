@@ -177,7 +177,7 @@ limitations.
 | `std::sync::RwLock<T>` of a sized `T` without contention: `new`, `read`, `write`, `try_read`, `try_write`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop, `static` locks, `RwLock<Box<_>>` | std's `RwLock`, `poison::Flag` and futex `RwLock` bodies lowered from MIR; the contended paths panic and the wake is a no-op; weak compare-exchanges inside the lock are strong | supported (this PR) | `rwlock_*` | no threads: `read` on a write-locked lock and `write` on a locked lock are failing "deadlock" properties; no panic unwinds, so the lock is never poisoned; `downgrade` is unstable and rejected; `Condvar`, `Once`, `OnceLock` and threads are rejected |
 
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
-| `VecDeque<T>` of sized `T` without drop glue: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | in progress (this PR): admitted and lowered; `push_back` after `with_capacity(4)` does not terminate under Z3 (see the VecDeque note) | none yet | |
+| `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
 
 ## Kani suite
 
@@ -3907,7 +3907,7 @@ only; no C++ and no irep2 change:
 - Next run: `Arc<dyn Trait>`, or re-measure the Kani ranking with
   `oracle/adapt_kani.py` and take its top rejected construct.
 
-## VecDeque increment (in progress)
+## VecDeque increment
 
 Driver-only so far: `binary_heap_item` also admits alloc's `vec_deque` items, and
 `core_integer_copy` also accepts `ptr::copy` of integers inside a `vec_deque`
@@ -3951,3 +3951,43 @@ change.
   not folded, as for VecDeque `push_back`); `Vec::drain`, `retain`, `extend`
   on iterators, `sort` stay rejected.
 - Next run: `Vec::insert` once esbmc#12715 lands, then slice `sort`.
+
+Cause of the non-terminating `push_back` after `with_capacity(4)`: the
+allocator returned `nondet ? &dynamic_1_array[0] : 0` (malloc may fail) and
+core's `NonNull::new` tests `(usize)ptr == 0`, which symex could not decide, so
+`Result<RawVec, _>` merged an Ok and an Err value and `cap` became symbolic.
+`len == cap` in `push_back_mut` then took the `grow` branch under a symbolic
+guard, and `handle_capacity_increase`'s `memmove` loop (symbolic count)
+unwound without bound on that infeasible path. Two changes:
+
+- `src/esbmc/parseoptions/driver.cpp`: for `.rs` inputs set
+  `force-malloc-success` and `force-realloc-success`. The frontend already
+  assumes `ptr != NULL` after every allocation, so no execution is lost.
+- `src/util/expr/expr_simplifier.cpp`: `(T)&obj ==/!= 0` folds when the cast is
+  at least as wide as the pointer (a narrower cast can truncate to zero). The
+  simplifier already treats `&obj` as non-NULL and states that no object lives
+  at address zero. Unit tests in `unit/irep2/null_cmp_fold.test.cpp` cover the
+  fold, the narrow cast and a non-address pointer.
+
+Fixtures: `vecdeque_pass` (growth from capacity 2 through five elements, front
+and back pushes and pops, a nondet byte), `vecdeque_value_fail`,
+`vecdeque_index_fail` (`Out of bounds access`), `vecdeque_pop_empty_fail`.
+Without either change `vecdeque_pass` and `vecdeque_value_fail` give no verdict
+in 60 s. Rust fixtures under Z3: 1036/1036 (Bitwuzla could not be built in this
+run: CaDiCaL's download was refused). Native oracle: 4/4 agree (`vecdeque_pass`
+exhaustive over 256 inputs). Kani not installed. Unit tests: 974/974. The 754
+`esbmc`-label regressions whose names mention ptr, pointer, addr, null, malloc
+or intptr pass; the full `esbmc` label (9796 tests) does not fit the 10-minute
+cap.
+
+Kani `main` (checkout `3100197`), `oracle/adapt_kani.py --z3 --timeout 20`, 4
+jobs: 799 harnesses, 317 dropped (not plain), 482 run: match 270 (33.8% of
+799), differs 8 (1.0%), resource-limited 12 (1.5%), frontend 78 (9.8%), rustc
+431 (53.9%). The previous run read 268, 8, 17, 78, 428. The kernel killed a
+worker for memory during this run, so differences of a few harnesses are noise.
+`push_back` and `with_capacity` growth now terminate; Kani's own `VecDeque`
+harnesses were not examined separately.
+
+Open: `VecDeque` of types with drop glue, iterators, `extend`, `make_contiguous`,
+`insert`/`remove` are not tested. A `Vec` or `VecDeque` of a nondet length
+still unwinds with the length.

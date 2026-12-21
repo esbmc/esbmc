@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  called `Option::unwrap\(\)` on a `None` value$
+^VERIFICATION FAILED$
