@@ -588,6 +588,15 @@ increment granularity. ESBMC stops with an error if `--k-step` or
 `--base-k-step` is not smaller than `--max-k-step`, or if `--base-k-step` is
 below 1.
 
+Under `--k-induction`, `--bidirectional` carries each failed inductive step
+into the next. When the step's counterexample violates an assertion inside a
+loop, ESBMC reads the value each of the loop's variables had where the
+counterexample entered the loop, and inserts before the loop's back edge an
+assertion that the loop does not reach that state. Only the inductive step
+checks it, so it is never reported as a property of the program
+([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
+when one of those variables is an array or a pointer.
+
 ### Extracting a transition system (experimental)
 
 ```sh
@@ -1458,6 +1467,9 @@ Two options shorten the counterexample. `--cex-only` prints only the state
 with the violated property, without the assignments that lead to it.
 `--simplify-trace` drops assignments to variables that do not come from the
 input files and heads each state with `file F line N function f` only.
+`--compact-trace`, despite its name, lengthens it: it is the same as
+`--no-slice`, which turns off slicing, so the trace keeps every assignment on
+the path, including those the violated property does not depend on.
 
 `--show-call-sites` lists every call in the GOTO program, one per line as
 `caller -> callee(arguments) [file:line]`, including the calls inside ESBMC's
@@ -1563,6 +1575,40 @@ a run that neither violated nor proved anything ends `VERIFICATION UNKNOWN`.
 `--falsification` does not stop after a violation, because a larger k can raise
 claims that no smaller k did; with `--unlimited-k-steps` it runs until killed
 and prints no table, so give it `--max-k-step`.
+
+`--multi-stop-at-violation` ends a k-step run at the first k with a violated
+property instead. Every property violated at that k is reported, and a claim no
+k up to it reached is listed `UNKNOWN`
+([#12548](https://github.com/esbmc/esbmc/pull/12548)). It has an effect only
+with `--multi-property`; the default for a Kani goto-binary sets both. In this
+loop, `early` fails at k = 3 and `deep` only at k = 6:
+
+```c
+_Bool nondet_bool(void);
+
+int main(void)
+{
+  unsigned x = 0;
+  while (nondet_bool())
+  {
+    x = x + 1;
+    __ESBMC_assert(x < 3, "early: x stays below 3");
+    if (x == 6)
+      __ESBMC_assert(0, "deep: reached only after six iterations");
+  }
+  return 0;
+}
+```
+
+```
+$ esbmc main.c --k-induction --max-k-step 8 --multi-property --multi-stop-at-violation
+  FAILED       [main.assertion.1]  line  9  early: x stays below 3
+  UNKNOWN      [main.assertion.2]  line 11  deep: reached only after six iterations
+VERIFICATION FAILED
+```
+
+Without `--multi-stop-at-violation`, the run goes on to k = 7 and reports both
+claims `FAILED`.
 
 Two assertions at the same position with the same description, such as the two
 bound checks of `a[i] + a[j]`, get one row each, and rows that would otherwise
@@ -1748,6 +1794,20 @@ instruction number and source location it came from. Two options add to it:
 
 `--smt-model` prints the model the solver returns when it finds a violation,
 for the solvers that support it, as SMT-LIB `define-fun` lines.
+
+`--show-vcc` prints the verification conditions that remain after
+simplification and stops before the solver runs. Each is listed under its
+claim's location and description: the constraints it depends on, numbered
+`{-1}`, `{-2}`, and so on, then a line of dashes and the claim itself as `{1}`:
+
+```
+file main.c line 10 column 3 function main
+assertion *p == 7
+{-1} alloc&0#1 == ARRAY_OF(0)
+...
+|--------------------------
+{1} execution_statet::\guard_exec?0!0 => ...
+```
 
 Three more views of the GOTO program print and stop:
 
