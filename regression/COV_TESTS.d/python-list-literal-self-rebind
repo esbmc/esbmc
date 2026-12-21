@@ -1,1 +1,2 @@
 regression/python/list_literal_self_rebind
+regression/python/list_literal_self_rebind_fail
