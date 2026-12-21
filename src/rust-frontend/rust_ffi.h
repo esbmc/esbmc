@@ -224,7 +224,8 @@ enum class rust_opt : uint32_t
   // dst, a usize: the number of bytes of the `&str` or `&[u8]` lhs that are
   // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
   // index.
-  count_chars = 104
+  count_chars = 104,
+  rc_raw = 105
 };
 
 template <typename T>

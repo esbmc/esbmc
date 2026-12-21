@@ -2726,3 +2726,58 @@ proofs over generic `T` and any `Ord`. The harnesses here are bounded evidence.
 
 Next by the ranking: Z3 cost of the heap fixtures; `vec::Drain` drop (`clear`);
 `into_sorted_vec` of a struct element; `retain_3`.
+### Challenge 26 (`Rc`): `from_raw` family (PR vrs/rc-raw-pointers)
+
+Measured 2026-12-21 on ESBMC master `f2c5caa9c` plus this PR (Linux x86_64,
+Rust `nightly-2026-05-01`, verify-rust-std `3211836afd7`, Bitwuzla 0.9.1 and Z3
+4.13 built in this run; CaDiCaL for Bitwuzla came from `git clone`, as the
+archive URL returns HTTP 403), `esbmc main.rs` and `esbmc --z3 main.rs`, 3 jobs,
+120 s and 6 GB per crate. `scripts/vrs/ch26_harnesses.py` writes 61 crates over
+`Rc` and `Weak` for three payload types (`u8`, `u32`, `i64`): `new`, `clone`,
+`try_unwrap`, `into_inner`, `get_mut`, `downgrade`/`upgrade`, `as_ptr`,
+`into_raw`/`from_raw`, `increment`/`decrement_strong_count`,
+`Weak::into_raw`/`from_raw`, `default`, `pin`, `ptr_eq`, `new_uninit`, plus
+`from(&[T])`, `from(Vec)`, `from(Box)`, `new_cyclic`, `downcast`, `make_mut`
+and `unwrap_or_clone` on `u8`. The harnesses call alloc's functions; no code is
+copied. They are not Kani's `proof_for_contract` harnesses and carry no
+contracts; CBMC was not run, so "expected" is the method's documented
+behaviour (a `_fail` crate violates a precondition or asserts a wrong value).
+These are all-input proofs for the payloads listed, for one allocation.
+
+| Result (61 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 40 (65.6%) | 52 (85.2%) | 52 (85.2%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend | 21 | 9 | 9 |
+
+Times: 0.1 to 1 s each. First stopping constructs left (9): `Rc::assume_init`
+after `new_uninit` (3, `unsupported Rust unsafe call`), `Rc<[T]>` from a slice or
+`Vec` (2) and `Rc<dyn Any>` (1) as locals, `Rc::from(Box)` (core `ptr/mod.rs`
+call, 1), `new_cyclic` (local type, 1), `make_mut` (alloc `rc.rs:2246`, 1).
+
+**What this PR changes.** The crate's `unsafe` code may call `Rc::from_raw`,
+`increment_strong_count`, `decrement_strong_count` and `rc::Weak::from_raw` of a
+sized `T`. alloc's bodies run, preceded by a check that the pointer is the data
+pointer of an `RcInner<T>` heap allocation (size 24 for `u32`, offset 16;
+`Weak::new`'s `usize::MAX` accepted). Without it a pointer into an array
+verified SUCCESSFUL (alloc's `byte_sub` landed inside the array and the count
+read its bytes); with it that program is FAILED. Not checked: that the heap
+object is an `Rc` and not another object of the same size and layout, and the
+challenge's assumption that a strong count is not decremented below one.
+Fixtures: `unsafe_rc_*` (13, pass and `_fail` pairs for each method, a
+dangling `Weak`, a pointer to a stack object, to an array element, two leaks, a
+use-after-free). 1009 of 1009 `rust-frontend` fixtures pass under Bitwuzla and
+under `--z3`. Reverting the driver change makes all 13 fail; disabling
+only the check makes `unsafe_rc_from_raw_interior_fail` and
+`unsafe_rc_from_raw_foreign_fail` fail. The native oracle agrees on 10 of 13:
+`unsafe_rc_from_raw_foreign_fail` crashes natively with SIGSEGV (the oracle
+expects a property message), and `unsafe_rc_from_raw_interior_fail` and
+`unsafe_rc_decrement_strong_count_uaf_fail` are undefined behaviour with no
+native symptom. Kani not run.
+
+**What a submission would need.** As for Challenge 30: contracts on the
+functions in `alloc::rc` passing the ESBMC `--binary` workflow; these are
+native-frontend harnesses on the real library, evidence and not a submission.
+
+Next by the ranking: `Rc::new_uninit` with `assume_init` (3), `Rc<[T]>`
+from slices (2), then Challenge 27 (`Arc`), which shares the shape.

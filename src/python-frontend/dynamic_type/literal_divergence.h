@@ -927,8 +927,33 @@ inline std::string kind_after_statement(
   return count_bindings(stmt, name) == 0 ? prior : "";
 }
 
-// True if some top-level `If` in `scope_body`, or a conditional expression
-// bound to `name`, assigns `name` genuinely incompatible literal kinds. An
+// Whether `name` is bound once, in `scope_body`, to an element of a list or
+// tuple literal of incompatible kinds, as the lowering of a `for` loop or a
+// comprehension over such a literal binds its target.
+inline bool name_reads_divergent_literal(
+  const std::string &name,
+  const nlohmann::json &scope_body)
+{
+  const nlohmann::json *element = single_assigned_value(scope_body, name);
+  if (
+    element == nullptr || element->value("_type", "") != "Subscript" ||
+    (*element)["value"].value("_type", "") != "Name")
+    return false;
+  const nlohmann::json *list =
+    single_assigned_value(scope_body, (*element)["value"].value("id", ""));
+  if (
+    list == nullptr ||
+    (list->value("_type", "") != "List" && list->value("_type", "") != "Tuple"))
+    return false;
+  std::unordered_set<std::string> kinds;
+  for (const auto &elt : (*list)["elts"])
+    kinds.insert(classify_literal_value_kind(elt, scope_body));
+  return !kinds.count("") && kinds_diverge(kinds);
+}
+
+// True if some top-level `If` in `scope_body`, a conditional expression bound
+// to `name`, or the literal list `name` reads an element of, gives `name`
+// genuinely incompatible literal kinds. An
 // `If` whose branches do not all assign `name` joins them with the kind
 // bound before it.
 inline bool scope_assigns_divergent_literal_types(
@@ -938,6 +963,8 @@ inline bool scope_assigns_divergent_literal_types(
 {
   if (!scope_body.is_array())
     return false;
+  if (name_reads_divergent_literal(name, scope_body))
+    return true;
 
   std::string prior_kind;
   for (const auto &stmt : scope_body)
