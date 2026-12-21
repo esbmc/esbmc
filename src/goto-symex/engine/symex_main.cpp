@@ -125,17 +125,19 @@ void goto_symext::claim(
 
   flush_deferred_assumptions();
 
-  // Perform incremental SMT-based verification if enabled
-  if (
-    options.get_bool_option("smt-symex-assert") &&
-    check_incremental(new_expr, msg))
-    return; // claim fully resolved by incremental solving
-
+  // A hypothesis is assumed, never asked: asking it would make the step
+  // assert a copy the solver can refute (#12666).
   if (claim_is_induction_hypothesis())
   {
     assume(claim_expr);
     return;
   }
+
+  // Perform incremental SMT-based verification if enabled
+  if (
+    options.get_bool_option("smt-symex-assert") &&
+    check_incremental(new_expr, msg))
+    return; // claim fully resolved by incremental solving
 
   symex_witness_assert(new_expr, msg, user_assertion);
 
