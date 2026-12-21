@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: Unsupported: a dict read of a value that may be an instance of more than one class$

@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-20, WI-6: the slice and interval-guard parity legs over tests 1,801 to 2,400, no divergence; Q6: an ASSUME's bound folds the integer-to-pointer cast; WI-6: the qfbv tactic over the last 1,592 esbmc/ tests, no new failure; 2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-20, Q6: a conditional's bounds fold the integer-to-pointer cast; Q6: the integer-to-pointer fold bounds an index shifted left by a constant; WI-6: the slice and interval-guard parity legs over tests 1,801 to 2,400, no divergence; Q6: an ASSUME's bound folds the integer-to-pointer cast; WI-6: the qfbv tactic over the last 1,592 esbmc/ tests, no new failure; 2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14259,6 +14259,33 @@ either leg.
 Not done: tests 2,401 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: the
 same legs with `--offset 2400`, or WI-4.
 
+### M9 (WI-6, fifteenth step) — 2026-12-21, the `slice` and `interval-guard` parity jobs over tests 2,401 to 3,000: no divergence
+
+Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla), Ubuntu 24.04, LLVM 18, 4
+cores, master `7254788f5`. Both legs ran `--offset 2400 --limit 600 --timeout 30
+--jobs 2` at once.
+
+| Leg | Flags | Agreed | Diverged | No verdict | Timed out | Skipped | Abstract |
+|---|---|---|---|---|---|---|---|
+| slice | `--b=--no-slice` | 511 | 0 | 86 | 3 | 124 | 110 |
+| interval-guard | `--b=--no-interval-symex-guard` | 536 | 0 | 54 | 10 | 0 | 112 |
+
+The slice leg's timeouts are `github_9785_int_base_stores{,_fail}` (both legs,
+over 300 s on master too, as the 2026-12-20 Q6 entry records) and
+`irep2_only_builtin_inf_abs`: A is `VERIFICATION SUCCESSFUL`, B (`--no-slice`)
+was still solving after 150 s when re-run alone, so it is slow, not divergent.
+The interval-guard leg's timeouts are the five tests that exist to exercise the
+guard (`github_interval_guard`, `interval_symex_guard_{fail,nested,never_enters,two_loops}`),
+where B has no loop bound and does not finish, plus `github_9785_int_base_stores{,_fail}`,
+`irep2_only_builtin_inf_abs`, `memtrack_buffer_two_routes` and
+`neon_convert_nondet_direct`, which time out on both legs. The kernel killed a
+process for memory during the run, so some of those may be load; the retry
+budget was spent on the interval-guard leg (4 tests not retried). None is a
+verdict divergence. The no-verdict tests reach none on either leg.
+
+Not done: tests 3,001 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: the
+same legs with `--offset 3000`, or WI-4.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -16476,6 +16503,49 @@ in one arm of an `if`, the store after the merge) keep 14 symbols and the
 formula test to 0 symbols, so it is a mutation of that test. `ctest -R 'q6_|q5_|assume|intptr|uintptr|github_9221|github_9785'`: 185 pass, 2 fail, `github_9785_int_base_stores{,_fail}`, which exceed 300 s with the master binary too. Not done:
 Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the heap and parameter
 pointer without `--force-malloc-success`, `a & ~7`.
+
+**The fold, bounded through a shift (2026-12-20, Linux x86-64, Release, Z3
+4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master `b838b789d`).** Probed 17
+shapes of `(T *)((uintptr_t)g + k)` with `--smt-formula-only --output -` and
+counted `int_to_ptr`. Two still built the chain: `b + (i << 2)` under `i < 8`
+(14 symbols) and `b + 4 * (i < 8 ? i : 0)` (14). `non_negative_bound` knew
+`*` but not `<<`; it now bounds `x << k` for a constant `k` below the width as
+`x * 2^k`, within the type's range. The conditional is not taken: its arms are
+renamed copies of `i`, and the condition is not visible to the bound. Probe: C
+blocks of `if (i < 16) s += *(int *)((uintptr_t)g_k + (i << 2))`, each over its
+own `int g_k[16]`, `s != 123456789 || nondet_int()` asserted,
+`--no-pointer-check --no-bounds-check --no-align-check --no-slice --z3`,
+"Runtime decision procedure", one run each, master / change, C = 8 / 16: 5.17 /
+0.025 s and 57.3 / 0.10 s; `VERIFICATION SUCCESSFUL` all four.
+`q6_shl_bound_formula` has 53 `int_to_ptr` symbols on master and 0 with the
+change, and fails its regex on master; `q6_shl_bound{,_fail}` and
+`q6_shl_bound_outside_fail` (`i < 32` over `int a[16]`, which may land in `b`)
+give the same verdict on both binaries. `ctest -R 'q6_|q5_|intptr|uintptr'`
+114/114; `ctest -R 'q6_|q5_|assume|intptr|uintptr|shl|shift|github_9221|pointer_arith'`
+239 run, none failed; `ctest -L 'esbmc/' -j4 --timeout 45` cut at the 10-minute
+cap after 976 of 4,267 tests: `02_eureka23` and `gcc_popcount_01` fail, which
+need Boolector. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof,
+the conditional above, `a & ~7` and the heap and parameter pointer.
+
+**The fold, bounded through `c ? a : b` (2026-12-20, Linux x86-64, Release, Z3
+only, Ubuntu 24.04, LLVM 18, 4 cores, master `7254788f5`).** `non_negative_bound`
+now reads a conditional as the join of its arms' bounds, the true arm under its
+own condition (a nested `simplify_assumptions` scope), so
+`(uintptr_t)g + 4 * (i < 16 ? i : 0)` folds. Probe: C blocks of
+`s += *(int *)((uintptr_t)g_c + 4 * (i < 16 ? i : 0))`, each over its own
+`int g_c[16]`, `s != 123456789 || nondet_int()` asserted, `--z3
+--no-pointer-check --no-bounds-check --no-align-check --no-slice`, "Runtime
+decision procedure", one run each, master / change, C = 8 / 16: 5.94 / 0.03 s
+and 51.4 / 0.10 s; `VERIFICATION SUCCESSFUL` all four. `q6_ite_bound_formula`
+has 14 `int_to_ptr` symbols for one store on master and 0 with the change, and
+fails its regex on master; `q6_ite_bound{,_fail}` pass both ways;
+`q6_ite_bound_outside_fail` (false arm 32 over `int a[16]`, `b[64]` beside it)
+keeps its chain and `VERIFICATION FAILED`. A copy `j = i < 16 ? i : 0` held in
+a symbol is not folded: the bound is read from the expression, and the symbol
+carries no assumption. `ctest -R 'q6_|q5_|intptr|uintptr|github_9221|simplif|
+cast|assume'`: 548 pass, 5 skipped. Not done: `esbmc/` broad run, Bitwuzla,
+SV-COMP, the full corpus, the Mode C proof, a bound through a copy held in a
+symbol, `a & ~7`, the heap and parameter pointer.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

@@ -952,6 +952,12 @@ exprt function_call_expr::handle_bool_call(
   if (value_expr.statement() == "cpp-throw")
     return value_expr;
 
+  // An and/or value is as true as the operand it picks.
+  const exprt chosen = converter_.chosen_branch_truthiness(
+    value_expr, converter_.get_location_from_decl(call_));
+  if (chosen.is_not_nil())
+    return chosen;
+
   // A custom object defining __bool__ decides its own truthiness; otherwise
   // the value's own type (numeric/pointer) is cast to bool below.
   exprt dunder_result = converter_.dispatch_unary_dunder_operator(
@@ -1662,34 +1668,6 @@ exprt function_call_expr::build_constant_from_arg() const
     }
   }
 
-  // Handle int(): convert string literal to int with validation
-  else if (func_name == "int" && is_string_arg(arg))
-  {
-    const std::string &str_val = arg["value"].get<std::string>();
-
-    // check if string contains only digits (and optional leading sign)
-    bool is_valid = !str_val.empty();
-    size_t start_pos = 0;
-    if (str_val[0] == '+' || str_val[0] == '-')
-    {
-      start_pos = 1;
-      if (str_val.length() == 1)
-        is_valid = false;
-    }
-    for (size_t i = start_pos; i < str_val.length() && is_valid; i++)
-      if (!std::isdigit(str_val[i]))
-        is_valid = false;
-
-    if (!is_valid)
-      throw std::runtime_error(
-        "ValueError: invalid literal for int() with base 10: '" + str_val +
-        "'");
-
-    // If valid, convert normally
-    int int_val = std::stoi(str_val);
-    arg["value"] = int_val;
-  }
-
   size_t arg_size = 1;
 
   // Handle int(): convert float to int
@@ -1829,6 +1807,9 @@ exprt function_call_expr::build_constant_from_arg() const
       const typet &vt = value_expr.type();
       if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
+      if (value_expr.is_symbol() && vt == any_type())
+        return converter_.get_string_handler().untyped_to_string(
+          value_expr, converter_.get_location_from_decl(call_));
     }
 
     // A string literal argument folds to its length below.
@@ -4665,6 +4646,14 @@ bool function_call_expr::is_builtin_name_call(const std::string &name) const
          function_id_.get_prefix() == "py:" && call_["func"]["_type"] == "Name";
 }
 
+bool function_call_expr::is_typing_introspection_call() const
+{
+  const std::string &f = function_id_.get_function();
+  return (f == "get_origin" || f == "get_args") &&
+         call_["func"]["_type"] == "Name" &&
+         json_utils::is_imported_from(converter_.ast(), "typing", f);
+}
+
 bool function_call_expr::is_iter_on_builtin_call() const
 {
   if (call_["func"]["_type"] != "Attribute")
@@ -5817,6 +5806,11 @@ function_call_expr::get_dispatch_table()
      },
      [this]() { return handle_callable(); },
      "callable() builtin"},
+
+    // typing.get_origin() / typing.get_args() on a plain class
+    {[this]() { return is_typing_introspection_call(); },
+     [this]() { return handle_typing_introspection(); },
+     "typing.get_origin/get_args"},
 
     // ascii() builtin
     {[this]() {
