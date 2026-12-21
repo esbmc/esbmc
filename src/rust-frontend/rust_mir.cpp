@@ -3144,9 +3144,10 @@ void convertert::memrchr(const rust_statementt &object)
   body.push_back(code_ifthenelse2tc(
     equality2tc(
       dereference2tc(needle->type, add2tc(members[0], data, index)), needle),
-    code_block2tc(std::vector<expr2tc>{
-      code_assign2tc(dst, option(1, {index}), loc),
-      code_goto2tc(label + "_end", loc)}),
+    code_block2tc(
+      std::vector<expr2tc>{
+        code_assign2tc(dst, option(1, {index}), loc),
+        code_goto2tc(label + "_end", loc)}),
     expr2tc(),
     loc));
   body.push_back(code_goto2tc(label, loc));
