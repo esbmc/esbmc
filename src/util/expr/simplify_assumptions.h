@@ -35,16 +35,17 @@ public:
       (*current_canonical)(e);
   }
 
-  /// The live conditions, and \p cond besides.
+  /// The live conditions, and \p cond besides, on the same canonical basis.
   explicit simplify_assumptions(const expr2tc &cond)
-    : previous(current),
-      previous_canonical(current_canonical),
-      extended([cond, outer = current](const visitort &visit) {
-        visit(cond);
-        if (outer)
-          (*outer)(visit);
-      })
+    : previous(current), previous_canonical(current_canonical)
   {
+    expr2tc canonical = cond;
+    canonicalise(canonical);
+    extended = [canonical, outer = current](const visitort &visit) {
+      visit(canonical);
+      if (outer)
+        (*outer)(visit);
+    };
     current = &extended;
   }
 
