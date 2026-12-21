@@ -2504,14 +2504,34 @@ exprt python_converter::tagged_identity(
            : fold_tagged_identity(op, lhs, rhs, left, right, element);
 }
 
+/// \p operand of a comparison or `+` with a tagged value, itself tagged when it
+/// is a `char *` str: the literal helpers need a constant length, the two-tag
+/// ones bound their loops (#10343). Other operands and operators are unchanged.
+exprt python_converter::tag_runtime_str(
+  const std::string &op,
+  const exprt &operand,
+  const nlohmann::json &element)
+{
+  if (
+    !operand.type().is_pointer() ||
+    !type_handler_.is_string_type(operand.type()) ||
+    (op != "Add" && !type_utils::is_relational_op(op)) ||
+    !can_emit_operand_statement())
+    return operand;
+  return dynamic_type_handler_.build_tagged_value(
+    operand, get_location_from_decl(element), *current_block);
+}
+
 exprt python_converter::handle_tagged_scalar_binop(
   const std::string &op,
-  const exprt &lhs,
-  const exprt &rhs,
+  const exprt &untagged_lhs,
+  const exprt &untagged_rhs,
   const nlohmann::json &left,
   const nlohmann::json &right,
   const nlohmann::json &element)
 {
+  const exprt lhs = tag_runtime_str(op, untagged_lhs, element);
+  const exprt rhs = tag_runtime_str(op, untagged_rhs, element);
   if (op == "Eq" || op == "NotEq")
     return tagged_equality(op, lhs, rhs, left, right);
   if (type_utils::is_ordered_comparison(op))

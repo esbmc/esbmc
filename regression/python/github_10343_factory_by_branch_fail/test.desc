@@ -1,5 +1,6 @@
 CORE
 main.py
-
+--multi-property
 ^VERIFICATION FAILED$
+^\s*FAILED\s+\[global\.assertion\.\d+\]\s+line\s+14\s+assertion
 ^\s*FAILED\s+\[global\.assertion\.\d+\]\s+line\s+16\s+assertion

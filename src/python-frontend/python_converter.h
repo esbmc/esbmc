@@ -3678,10 +3678,14 @@ private:
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);
+  exprt tag_runtime_str(
+    const std::string &op,
+    const exprt &operand,
+    const nlohmann::json &element);
   exprt handle_tagged_scalar_binop(
     const std::string &op,
-    const exprt &lhs,
-    const exprt &rhs,
+    const exprt &untagged_lhs,
+    const exprt &untagged_rhs,
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);

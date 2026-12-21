@@ -11,6 +11,6 @@ if use_int:
 else:
     r = make("a")("b")
 if use_int:
-    assert r == 3
+    assert r == 4
 else:
     assert r != "ba"

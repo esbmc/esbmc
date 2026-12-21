@@ -11,3 +11,4 @@ if use_int:
 else:
     x, y = "a", "b"
 r = add(x, y)
+assert r == "ba"
