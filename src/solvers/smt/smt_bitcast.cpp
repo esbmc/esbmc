@@ -931,8 +931,29 @@ smt_astt smt_solver_baset::int_mode_fp_from_bits(
     ir_ieee_api->merge_preds(chosen, same, key.first, value);
     value = chosen;
   }
+  for (const auto &c : int_mode_fp_constants)
+    if (c.width == width)
+      assert_ast(mk_implies(mk_eq(bits, c.bits), mk_eq(value, c.value)));
   int_mode_fp_bits_of.insert({{value, width}, {bits, ctx_level}});
   return value;
+}
+
+void smt_solver_baset::int_mode_note_fp_constant(
+  smt_astt value,
+  const ieee_floatt &c)
+{
+  // Bounded so a program with many literals pays a fixed cost per float.
+  constexpr size_t max_constants = 64;
+  if (
+    !ir_ieee || int_mode_fp_constants.size() >= max_constants ||
+    (c.is_zero() && c.get_sign()))
+    return;
+  const unsigned width = c.spec.width();
+  smt_astt bits = mk_smt_int(c.pack());
+  for (const auto &[key, entry] : int_mode_fp_bits_of)
+    if (key.second == width)
+      assert_ast(mk_implies(mk_eq(entry.first, bits), mk_eq(key.first, value)));
+  int_mode_fp_constants.push_back({value, bits, width, ctx_level});
 }
 
 /** The --ir leg of convert_bitcast to an integer type. Null when bits need
