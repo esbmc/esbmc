@@ -1828,12 +1828,39 @@ void python_converter::coerce_struct_argument(
   }
 }
 
+// Which key of a dict holds which class is recorded only where the dict is
+// stored, so a def given one that holds instances of two classes would read
+// each value as one class.
+void python_converter::refuse_mixed_instance_dict_argument(
+  const nlohmann::json &call)
+{
+  const auto check = [&](const nlohmann::json &arg) {
+    if (
+      json_utils::is_name(arg) &&
+      dict_handler_
+          ->stored_instance_classes(
+            resolve_name_symbol_id(arg["id"].get<std::string>()), "")
+          .size() > 1 &&
+      !called_def(call).empty())
+      dict_handler_->refuse(
+        "Unsupported: a dict that holds instances of more than one class "
+        "passed to a function",
+        get_location_from_decl(arg));
+  };
+  for (const nlohmann::json &arg : call["args"])
+    check(arg);
+  for (const nlohmann::json &kw :
+       call.value("keywords", nlohmann::json::array()))
+    check(kw["value"]);
+}
+
 exprt python_converter::get_function_call(const nlohmann::json &element)
 {
   if (!element.contains("func") || element["_type"] != "Call")
     throw std::runtime_error("Invalid function call");
 
   track_numpy_view_call_escape(element);
+  refuse_mixed_instance_dict_argument(element);
 
   // A callable instance: `c(args)` where c is an object whose class defines
   // __call__. Calling the instance directly treats it as a function and aborts

@@ -82,6 +82,7 @@
 #include <util/irep/expr.h>
 #include <nlohmann/json.hpp>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -253,6 +254,11 @@ public:
 
   /// Report @p message as unsupported where the read runs and end the path.
   void refuse(const std::string &message, const locationt &location);
+
+  /// The classes, by name, of the instances stored in the dict @p dict_id
+  /// under @p key, or under any key when @p key is empty.
+  std::map<std::string, typet>
+  stored_instance_classes(const std::string &dict_id, const std::string &key);
 
   /// The class of the instances a read of @p dict_expr at @p slice_node can
   /// see, or @p read_type when it sees none. Refuses a read that can see two
