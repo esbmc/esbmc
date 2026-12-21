@@ -179,6 +179,7 @@ enum Op {
     NulTerminated = 102,
     Memrchr = 103,
     CountChars = 104,
+    RcRaw = 105,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -911,6 +912,23 @@ fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             || tcx
                 .def_path_str(def)
                 .starts_with("std::slice::<impl [T]>::to_vec"))
+}
+// `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
+// `rc::Weak::from_raw` of a sized `T` with the global allocator: alloc's own
+// bodies run, so the offset back to the allocation and the count updates are
+// checked by the pointer checks.
+fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::rc::Rc::<T>::from_raw"
+                | "std::rc::Rc::<T>::increment_strong_count"
+                | "std::rc::Rc::<T>::decrement_strong_count"
+                | "std::rc::Weak::<T>::from_raw"
+        )
+        && fn_args
+            .type_at(0)
+            .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
 }
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -4391,6 +4409,7 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
+                    && !rc_raw_method(tcx, id, fn_args)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
@@ -4581,6 +4600,31 @@ fn lower<'tcx>(
                             line,
                             lhs: bytes,
                             rhs: ctx.slot(index, vec![]),
+                            ..Default::default()
+                        });
+                    }
+                }
+                // `Rc::from_raw` and the other raw-pointer methods of `Rc` take
+                // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
+                // then the value), which alloc's body does not check.
+                if let [pointer, ..] = &args[..] {
+                    if ctx.user_unsafe && rc_raw_method(tcx, id, fn_args) {
+                        let env = ty::TypingEnv::fully_monomorphized();
+                        let layout = tcx
+                            .layout_of(env.as_query_input(fn_args.type_at(0)))
+                            .map_err(|_| ())
+                            .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
+                        let align = layout.align.abi.bytes().max(8);
+                        let offset = 16u64.next_multiple_of(layout.align.abi.bytes());
+                        let size = (offset + layout.size.bytes()).next_multiple_of(align);
+                        let pointer = ctx.operand(&pointer.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::RcRaw,
+                            line,
+                            lhs: pointer,
+                            overflow: size as usize,
+                            variant: offset as usize,
                             ..Default::default()
                         });
                     }
