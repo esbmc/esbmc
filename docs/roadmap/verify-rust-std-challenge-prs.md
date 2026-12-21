@@ -2937,3 +2937,11 @@ native-frontend harnesses on the real library, evidence and not a submission.
 
 Next by the ranking: `Box::default` and `clone` (6), the `Box<MaybeUninit<T>>`
 `write`/`new_uninit` forms (6), `Box<str>` and `Box<[T]>` constructors (10).
+
+### Challenge 25 (`VecDeque`): harnesses measured (PR vrs/vecdeque-methods)
+
+Status: in progress (this PR). Chosen by evidence: `VecDeque` is already
+lowered from alloc's MIR, and the challenge's second table is public methods
+(`get`, `swap`, `truncate`, `insert`, `remove`, `drain`, `make_contiguous`,
+`rotate_*`, ...), so a probe shows which constructs stand in the way.
+`scripts/vrs/ch25_harnesses.py` writes the crates; the measurement follows.
