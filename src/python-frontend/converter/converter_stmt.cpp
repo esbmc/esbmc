@@ -2752,6 +2752,24 @@ bool python_converter::is_basic_numpy_view_subscript_escape(
   return !contains_cpp_throw(probe) && probe.type().is_array();
 }
 
+exprt python_converter::convert_into_block(
+  const nlohmann::json &node,
+  code_blockt &block)
+{
+  code_blockt *saved_block = std::exchange(current_block, &block);
+  try
+  {
+    exprt converted = get_expr(node);
+    current_block = saved_block;
+    return converted;
+  }
+  catch (...)
+  {
+    current_block = saved_block;
+    throw;
+  }
+}
+
 exprt python_converter::probe_expr(const nlohmann::json &node)
 {
   code_blockt scratch_block;
@@ -4926,7 +4944,12 @@ typet python_converter::resolve_any_subscript_array_type(
   // must fall through unchanged (resp. propagate its own real error) rather
   // than be pre-empted by the 3-D source check below, which only applies
   // once we know the result itself is an array.
-  exprt subscript_probe = get_expr(ast_node["value"]);
+  // Each probe converts into a block of its own, so a call in the subscript,
+  // as in `x.popitem()[0]`, runs once: what the subscript probe emits is kept
+  // only when it is reused as the RHS below (#9743).
+  code_blockt subscript_block;
+  exprt subscript_probe =
+    convert_into_block(ast_node["value"], subscript_block);
   if (contains_cpp_throw(subscript_probe))
     return current_type;
 
@@ -4955,7 +4978,8 @@ typet python_converter::resolve_any_subscript_array_type(
     }
   }
 
-  exprt source_probe = get_expr(source_node);
+  code_blockt source_block;
+  exprt source_probe = convert_into_block(source_node, source_block);
   if (!contains_cpp_throw(source_probe))
   {
     typet source_type = ns.follow(source_probe.type());
@@ -4994,6 +5018,7 @@ typet python_converter::resolve_any_subscript_array_type(
 
   // Reuse this exact conversion as the RHS later instead of converting the
   // same Subscript node again from scratch.
+  add_instructions(subscript_block);
   cached_any_subscript_rhs_ = subscript_probe;
   has_cached_any_subscript_rhs_ = true;
 
