@@ -2456,3 +2456,27 @@ read. These harnesses are evidence, not a submission.
 Next by the ranking: `memchr::memrchr` and `do_count_chars` (a checked byte
 loop, as `write_bytes` is lowered; unblocks 8 crates), then Z3 cost of the
 validation loop.
+
+### Challenge 20: re-measured on master, `memrchr`
+
+Status: in progress (this PR, `vrs/memrchr`). Challenge 20's open measurement PR
+(esbmc#12639) was taken on master `3de37148d9`, before esbmc#12632 lowered the
+`*const str` and `*const [u8]` casts. Re-measured 2026-12-21 on master
+`c4b542e348` (version 8.9.0, Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`),
+`esbmc --incremental-bmc main.rs` (Bitwuzla 0.9.0 through CMake, CaDiCaL cloned
+with git), 3 jobs at a time, 240 s and 6 GB each, same 100 crates as
+`scripts/vrs/ch20_harnesses.py` of that PR. Bounded to haystacks of at most 5
+bytes; not a solution to the challenge.
+
+| Result (100 crates) | #12639 on `3de37148d9` | master `c4b542e348` |
+|---|---|---|
+| expected verdict | 24 | 78 (58 SUCCESSFUL, 20 FAILED of the `_fail` crates) |
+| rejected by the frontend | 76 | 4 |
+| no verdict at 240 s | 0 (Z3 not counted) | 18 |
+| wrong verdict | 0 | 0 |
+
+The 4 rejected crates stop at `core::slice::memchr::memrchr` (`rfind_char`,
+`rmatches_char`, `rsplit_once_char`, through `CharSearcher::next_match_back`) and
+at `StrSearcher::new` (`contains_char`, `str/pattern.rs:976`). The 18 timeouts are
+`matches_*`, `rmatches_*`, `match_indices_*` and `split_*` crates (Bitwuzla).
+
