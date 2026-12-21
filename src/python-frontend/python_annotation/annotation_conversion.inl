@@ -3076,7 +3076,8 @@ std::string python_annotation<Json>::get_function_return_type(
     {
       // Found a non-None return type; check for mixed value+None returns
       if (!inferred_return_holds_none(
-            inferred_type, has_return_none(func_elem["body"])))
+            inferred_type,
+            may_return_none(func_elem)))
       {
         // Mixed returns: leave unannotated so converter handles via Optional
         functions_in_analysis_.erase(func_name);
@@ -8488,6 +8489,52 @@ std::string python_annotation<Json>::returned_optional_scalar(
           return optional;
   }
   return "";
+}
+
+/// Whether `function` returns None on some path: by a bare or `None` return,
+/// or by returning a name stored None.
+template <class Json>
+bool python_annotation<Json>::may_return_none(const Json &function)
+{
+  return has_return_none(function["body"]) ||
+         returns_name_stored_none(function, function["body"]);
+}
+
+/// Whether `function` returns a name that one of its paths stores None in,
+/// so the result is None on that path whatever the other stores hold (#9055).
+template <class Json>
+bool python_annotation<Json>::returns_name_stored_none(
+  const Json &function,
+  const Json &body)
+{
+  for (const Json &stmt : body)
+  {
+    const std::string kind = stmt.value("_type", "");
+    if (kind == "FunctionDef" || kind == "ClassDef")
+      continue;
+    if (
+      kind == "Return" && stmt["value"].is_object() &&
+      stmt["value"].value("_type", "") == "Name")
+    {
+      std::vector<const Json *> stores;
+      collect_name_stores(
+        stmt["value"]["id"].template get<std::string>(),
+        function["body"],
+        stores);
+      if (std::any_of(stores.begin(), stores.end(), [](const Json *store) {
+            const Json &value = (*store)["value"];
+            return value.value("_type", "") == "Constant" &&
+                   value["value"].is_null();
+          }))
+        return true;
+    }
+    for (const char *key : {"body", "orelse", "finalbody", "handlers", "cases"})
+      if (
+        stmt.contains(key) && stmt[key].is_array() &&
+        returns_name_stored_none(function, stmt[key]))
+        return true;
+  }
+  return false;
 }
 
 /// The plain `name = value` statements in `body` and its nested blocks,

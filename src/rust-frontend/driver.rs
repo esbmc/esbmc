@@ -847,6 +847,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || binary_heap_item(tcx, def)
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
+                        || box_init_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -955,6 +956,20 @@ fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         )
         || box_deref_method(tcx, def)
         || pin_box_from(tcx, def)
+}
+// `Box::write`, `Box::default` and `Box::clone` of a box with the global
+// allocator: each allocates with `new_uninit` and writes the value before it
+// calls `assume_init`, so the box is initialised.
+fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::boxed::Box::<std::mem::MaybeUninit<T>, A>::write"
+                | "<std::boxed::Box<T> as std::default::Default>::default"
+                | "<std::boxed::Box<T, A> as std::clone::Clone>::clone"
+                | "std::boxed::Box::<T, A>::new_uninit_in"
+                | "std::boxed::Box::<T, A>::try_new_uninit_in"
+        )
 }
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -1179,19 +1194,25 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Hole` (the sift functions and the iterators over the heap), or of its
 // `VecDeque` and that type's iterators.
 fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let in_collection = |def: DefId| {
+        tcx.crate_name(def.krate).as_str() == "alloc"
+            && tcx.def_path(def).data.iter().any(|d| {
+                d.data
+                    .get_opt_name()
+                    .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
+            })
+    };
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
         .is_some_and(|i| {
             let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
-            let ty::Adt(adt, _) = self_ty.kind() else {
-                return false;
-            };
-            tcx.crate_name(adt.did().krate).as_str() == "alloc"
-                && tcx.def_path(adt.did()).data.iter().any(|d| {
-                    d.data
-                        .get_opt_name()
-                        .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
-                })
+            matches!(self_ty.kind(), ty::Adt(adt, _) if in_collection(adt.did()))
         })
+        // A function nested in such a method body (`Drain`'s
+        // `join_head_and_tail_wrapping`).
+        || (tcx.impl_of_assoc(def).is_none()
+            && tcx.opt_parent(def).is_some_and(|p| {
+                tcx.def_kind(p).is_fn_like() && in_collection(def)
+            }))
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
 // and pointer casts, except the growth and the free that the driver replaces.

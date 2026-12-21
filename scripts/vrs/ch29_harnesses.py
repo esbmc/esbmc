@@ -88,8 +88,32 @@ fn main() {{
 fn main() {{
     let x = esbmc::any_{t}();
     let a = Box::new(x);
+    let mut b = a.clone();
+    assert!(*a == *b);
+    *b = x.wrapping_add(1);
+    assert!(*a == x && *b != x);
+}}
+''')
+    case(f"clone_{t}_fail", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Box::new(x);
     let b = a.clone();
-    assert!(*a == *b && !std::ptr::eq(&*a, &*b));
+    assert!(*a != *b);
+}}
+''')
+    case(f"default_{t}_fail", f'''
+fn main() {{
+    let b: Box<{t}> = Box::default();
+    assert!(*b == 1);
+}}
+''')
+    case(f"new_uninit_write_{t}_fail", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let b = Box::<{t}>::new_uninit();
+    let b = Box::write(b, x);
+    assert!(*b != x);
 }}
 ''')
     case(f"into_pin_{t}", f'''
