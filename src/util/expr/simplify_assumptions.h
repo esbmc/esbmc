@@ -12,14 +12,27 @@ public:
   using visitort = std::function<void(const expr2tc &)>;
   using sourcet = std::function<void(const visitort &)>;
 
-  explicit simplify_assumptions(const sourcet &source) : previous(current)
+  /// Rewrites an expression onto the basis the source's conditions are in,
+  /// so a symbol that copies another is looked up as that other.
+  using canonicalt = std::function<void(expr2tc &)>;
+
+  simplify_assumptions(const sourcet &source, const canonicalt &canonical)
+    : previous(current), previous_canonical(current_canonical)
   {
     current = &source;
+    current_canonical = &canonical;
   }
 
   ~simplify_assumptions()
   {
     current = previous;
+    current_canonical = previous_canonical;
+  }
+
+  static void canonicalise(expr2tc &e)
+  {
+    if (current_canonical)
+      (*current_canonical)(e);
   }
 
   simplify_assumptions(const simplify_assumptions &) = delete;
@@ -34,5 +47,7 @@ public:
 
 private:
   static thread_local const sourcet *current;
+  static thread_local const canonicalt *current_canonical;
   const sourcet *previous;
+  const canonicalt *previous_canonical;
 };

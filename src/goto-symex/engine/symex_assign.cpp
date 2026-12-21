@@ -726,7 +726,8 @@ void goto_symext::symex_assign_symbol(
   // The step is guarded by the path guard, so its values are read only where
   // it holds (plan §16, Q6).
   const simplify_assumptions::sourcet source = path_conditions();
-  const simplify_assumptions under_path_guard(source);
+  const simplify_assumptions::canonicalt canonical = canonicaliser();
+  const simplify_assumptions under_path_guard(source, canonical);
 
   // The step records the guard read in the state before the write, as the rhs
   // reads it; unrenamed, its L1 names would be free in the formula.

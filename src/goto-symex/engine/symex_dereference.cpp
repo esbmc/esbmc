@@ -317,7 +317,8 @@ void goto_symext::dereference(
 
   // The access is made under the path guard (plan §16, Q6).
   const simplify_assumptions::sourcet source = path_conditions();
-  const simplify_assumptions under_path_guard(source);
+  const simplify_assumptions::canonicalt canonical = canonicaliser();
+  const simplify_assumptions under_path_guard(source, canonical);
   dereferencet dereference(ns, new_context, options, symex_dereference_state);
   if (block_assertions)
     dereference.set_block_assertions();

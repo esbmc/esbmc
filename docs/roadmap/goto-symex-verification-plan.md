@@ -16477,6 +16477,27 @@ formula test to 0 symbols, so it is a mutation of that test. `ctest -R 'q6_|q5_|
 Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the heap and parameter
 pointer without `--force-malloc-success`, `a & ~7`.
 
+**The fold, bounded through a copy (2026-12-21, Linux x86-64, Release, Z3
+4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master `c4b542e34`).** The bound
+looked up a symbol by name, so `unsigned j = i; assume(i < 16); ... 4 * j` and
+`if (j < 16) ... 4 * i` built the chain (11 `int_to_ptr` symbols for one
+cast). The simplifier's scope now carries a canonicaliser: the symbol is
+chased through `copy_definitions` before it is looked up, and the path
+conditions are chased the same way, so both sides name one value. Probe: C
+blocks of `unsigned j = i; if (i < 16) s += *(int *)((uintptr_t)g_k + 4 * j)`,
+each over its own `int g_k[16]`, `s != 123456789 || nondet_int()` asserted,
+`--no-pointer-check --no-bounds-check --no-align-check --no-slice --z3`,
+"Runtime decision procedure", one run each, master / change, C = 4 / 8: 1.05 /
+0.006 s and 4.67 / 0.020 s (C = 16 on master was stopped after 600 s);
+`VERIFICATION SUCCESSFUL` all four. `q6_copy_bound_formula` has 53
+`int_to_ptr` symbols on master and 0 with the change, and fails its regex on
+master; `q6_copy_bound{,_fail}` and `q6_copy_bound_outside_fail` (`i < 8` over
+`int g[4]`, which may land in `h`) give the same verdict on both binaries.
+`ctest -R 'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith'`:
+568 pass. Not done: Bitwuzla, SV-COMP, the full `esbmc/` corpus, the Mode C
+proof, a copy through `?:` (`j = i < N ? i : 0`, whose value is not a
+`copy_definitions` entry), `a & ~7`, and the heap and parameter pointer.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
