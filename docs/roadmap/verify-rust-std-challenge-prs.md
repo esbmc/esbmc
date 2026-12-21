@@ -2781,3 +2781,12 @@ native-frontend harnesses on the real library, evidence and not a submission.
 
 Next by the ranking: `Rc::new_uninit` with `assume_init` (3), `Rc<[T]>`
 from slices (2), then Challenge 27 (`Arc`), which shares the shape.
+
+### Challenge 29 (`Box`): `into_raw` and `from_raw` (PR vrs/box-raw-pointers)
+
+Status: in progress (this PR). Chosen by evidence: of the unmeasured native
+challenges, Ch29 needs the fewest constructs (`Box` exists in the frontend);
+the first measurement (65 crates from `scripts/vrs/ch29_harnesses.py`, master
+`986e17c24`) gives 6 with the expected verdict (`Box::new`), the rest stop at
+the `alloc` allow-list (`Box::into_raw`, `from_raw`, `leak`, `default`, `clone`,
+`pin`, `new_zeroed`, slices, `str`).
