@@ -5838,6 +5838,9 @@ typet python_converter::annotated_tuple_member_elem_type(const exprt &value)
     return typet();
   const nlohmann::json tuple_decl = json_utils::find_var_decl(
     tuple->name.as_string(), current_function_name(), ast());
+  // A temporary holding a call's result has no declaration in the AST.
+  if (!tuple_decl.is_object())
+    return typet();
   nlohmann::json member;
   member["annotation"] = tuple_decl.value("annotation", nlohmann::json());
   if (!only_unpacked(ast(), tuple->name.as_string(), *this))
