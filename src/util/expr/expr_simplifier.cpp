@@ -4042,7 +4042,34 @@ static bool ordering_bound(
   return true;
 }
 
-/// Tighten [\p lo, \p hi] by \p cmp when it orders \p e against a constant.
+/// Whether the bound \p v on \p side also bounds \p e, which is \p side itself
+/// or what it casts; \p non_negative when it shows that \p e >= 0 too.
+static bool bounds_operand(
+  const expr2tc &side,
+  const expr2tc &e,
+  bool upper,
+  const BigInt &v,
+  bool &non_negative)
+{
+  non_negative = false;
+  if (side == e)
+    return true;
+  if (
+    !is_typecast2t(side) || to_typecast2t(side).from != e ||
+    !is_bv_type(side) || !is_bv_type(e))
+    return false;
+  const unsigned from = e->type->get_width(), to = side->type->get_width();
+  if (is_signedbv_type(e) == is_signedbv_type(side))
+    return to >= from;
+  if (is_unsignedbv_type(e))
+    return to > from;
+  // A negative e converts to 2^to - 2^(from - 1) or more.
+  non_negative = true;
+  return upper && to >= from && v < power(2, to) - power(2, from - 1);
+}
+
+/// Tighten [\p lo, \p hi] by \p cmp when it orders \p e, or a cast of it,
+/// against a constant.
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4055,18 +4082,21 @@ static void narrow_by_comparison(
     return;
   const expr2tc &side_1 = *cmp->get_sub_expr(0);
   const expr2tc &side_2 = *cmp->get_sub_expr(1);
-  const bool e_left = side_1 == e;
+  const bool e_left = is_constant_int2t(side_2);
   const expr2tc &k = e_left ? side_2 : side_1;
-  bool upper;
+  bool upper, non_negative;
   BigInt v;
   if (
-    (!e_left && side_2 != e) || !is_constant_int2t(k) ||
-    !ordering_bound(cmp, e_left, to_constant_int2t(k).value, upper, v))
+    !is_constant_int2t(k) ||
+    !ordering_bound(cmp, e_left, to_constant_int2t(k).value, upper, v) ||
+    !bounds_operand(e_left ? side_1 : side_2, e, upper, v, non_negative))
     return;
   if (upper)
   {
     hi = have_hi && hi < v ? hi : v;
     have_hi = true;
+    // lo starts at 0, so there is nothing to tighten.
+    have_lo |= non_negative;
   }
   else if (v >= 0)
   {
