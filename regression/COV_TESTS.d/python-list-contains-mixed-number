@@ -1,2 +1,4 @@
 regression/python/list_contains_mixed_number
 regression/python/list_contains_mixed_number_fail
+regression/python/list_index_remove_mixed_number
+regression/python/list_index_remove_mixed_number_fail

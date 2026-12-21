@@ -868,48 +868,63 @@ exprt python_list::contains_list(const exprt &item, const exprt &list)
   return build_symbol(ret);
 }
 
-exprt python_list::contains_number(const exprt &item, const exprt &list)
+exprt python_list::find_number(
+  const exprt &item,
+  const exprt &list,
+  const std::string &operation,
+  const locationt &loc,
+  const exprt &start,
+  const exprt &end)
 {
+  refuse_skipped_eq(list, item, operation, loc);
   const symbolt *func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains_number");
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_find_number");
   assert(func);
-  const locationt loc = converter_.get_location_from_decl(list_value_);
-  refuse_skipped_eq(list, item, "'in'", loc);
 
   // A bool is stored as an int, the width list_push gives it.
-  const typet value_type =
-    item.type() == double_type() ? double_type() : long_long_int_type();
+  const bool is_float = item.type() == double_type();
+  const typet value_type = is_float ? double_type() : long_long_int_type();
   symbolt &value =
-    converter_.create_tmp_symbol(list_value_, "$in_item$", value_type, exprt());
+    converter_.create_tmp_symbol(list_value_, "$number$", value_type, exprt());
   code_declt decl(build_symbol(value));
   decl.location() = loc;
   converter_.add_instruction(decl);
-  code_assignt assign(build_symbol(value), build_typecast(item, value_type));
+  code_assignt assign(
+    build_symbol(value),
+    build_typecast(to_value_expr(item, converter_.name_space()), value_type));
   assign.location() = loc;
   converter_.add_instruction(assign);
 
-  symbolt &ret = converter_.create_tmp_symbol(
-    list_value_,
-    "contains_tmp",
-    bool_type(),
-    migrate_expr_back(gen_false_expr()));
-  converter_.add_instruction(code_declt(build_symbol(ret)));
+  symbolt &index = converter_.create_tmp_symbol(
+    list_value_, "$number_index$", size_type(), gen_zero(size_type()));
+  code_declt index_decl(build_symbol(index));
+  index_decl.location() = loc;
+  converter_.add_instruction(index_decl);
 
   const type_handler &th = converter_.get_type_handler();
   code_function_callt call;
   call.function() = build_symbol(*func);
-  call.lhs() = build_symbol(ret);
+  call.lhs() = build_symbol(index);
   call.arguments() = {
     list,
     build_address_of(build_symbol(value)),
-    th.tagged_scalar_type_id(value_type),
+    gen_boolean(is_float),
     th.tagged_scalar_type_id(long_long_int_type()),
     th.tagged_scalar_type_id(double_type()),
-    th.tagged_scalar_type_id(bool_type())};
-  call.type() = bool_type();
+    th.tagged_scalar_type_id(bool_type()),
+    start,
+    end};
+  call.type() = size_type();
   call.location() = loc;
   converter_.add_instruction(call);
-  return build_symbol(ret);
+  return build_symbol(index);
+}
+
+exprt python_list::is_absent(const exprt &index)
+{
+  const constant_exprt size_max(
+    power(2, bv_width(size_type())) - 1, size_type());
+  return build_equal(index, size_max);
 }
 
 void python_list::refuse_skipped_eq(
@@ -946,9 +961,10 @@ bool python_list::may_equal_other_number_type(
 
 exprt python_list::contains(const exprt &item, const exprt &list)
 {
-  return may_equal_other_number_type(item, list)
-           ? contains_number(item, list)
-           : contains_same_type(item, list);
+  if (!may_equal_other_number_type(item, list))
+    return contains_same_type(item, list);
+  return not_exprt(is_absent(find_number(
+    item, list, "'in'", converter_.get_location_from_decl(list_value_))));
 }
 
 exprt python_list::contains_same_type(const exprt &item, const exprt &list)
@@ -1168,11 +1184,35 @@ exprt python_list::build_count_list_call(
   return build_count_index_list_call(list, op, elem, "c:@F@__ESBMC_list_count");
 }
 
+/// Raises a catchable ValueError when list.index() found nothing.
+exprt python_list::raise_if_absent(const exprt &index, const locationt &loc)
+{
+  exprt raise = converter_.get_exception_handler().gen_exception_raise(
+    "ValueError", "list.index(x): x not in list");
+  codet throw_code("expression");
+  throw_code.operands().push_back(raise);
+
+  code_ifthenelset guard;
+  guard.cond() = is_absent(index);
+  guard.then_case() = throw_code;
+  guard.location() = loc;
+  guard.location().property("skipped");
+  converter_.add_instruction(guard);
+  return index;
+}
+
 exprt python_list::build_index_list_call(
   const symbolt &list,
   const nlohmann::json &op,
   const exprt &elem)
 {
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+  {
+    const locationt loc = converter_.get_location_from_decl(op);
+    return raise_if_absent(
+      find_number(elem, build_symbol(list), "list.index()", loc), loc);
+  }
+
   // list.index(x): locate x with the non-asserting try_find_index (returns
   // SIZE_MAX when absent) and raise a ValueError from the frontend on the
   // not-found path, so `try/except ValueError` can catch it — instead of the
@@ -1214,27 +1254,7 @@ exprt python_list::build_index_list_call(
   find_call.location() = elem_info.location;
   converter_.add_instruction(find_call);
 
-  // if (idx == SIZE_MAX) raise ValueError("list.index(x): x not in list")
-  const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-  const constant_exprt size_max(size_max_val, size_type());
-  expr2tc idx2, max2;
-  migrate_expr(build_symbol(idx), idx2);
-  migrate_expr(size_max, max2);
-  exprt not_found = migrate_expr_back(equality2tc(idx2, max2));
-
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "ValueError", "list.index(x): x not in list");
-  codet throw_code("expression");
-  throw_code.operands().push_back(raise);
-
-  code_ifthenelset guard;
-  guard.cond() = not_found;
-  guard.then_case() = throw_code;
-  guard.location() = elem_info.location;
-  guard.location().property("skipped");
-  converter_.add_instruction(guard);
-
-  return build_symbol(idx);
+  return raise_if_absent(build_symbol(idx), elem_info.location);
 }
 
 exprt python_list::build_index_range_list_call(
@@ -1244,6 +1264,14 @@ exprt python_list::build_index_range_list_call(
   const exprt &start,
   const exprt &end)
 {
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+  {
+    const locationt loc = converter_.get_location_from_decl(op);
+    return raise_if_absent(
+      find_number(elem, build_symbol(list), "list.index()", loc, start, end),
+      loc);
+  }
+
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.index()", elem_info.location);
@@ -1287,24 +1315,5 @@ exprt python_list::build_index_range_list_call(
   find_call.location() = elem_info.location;
   converter_.add_instruction(find_call);
 
-  const BigInt size_max_val = power(2, bv_width(size_type())) - 1;
-  const constant_exprt size_max(size_max_val, size_type());
-  expr2tc idx2, max2;
-  migrate_expr(build_symbol(idx), idx2);
-  migrate_expr(size_max, max2);
-  exprt not_found = migrate_expr_back(equality2tc(idx2, max2));
-
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "ValueError", "list.index(x): x not in list");
-  codet throw_code("expression");
-  throw_code.operands().push_back(raise);
-
-  code_ifthenelset guard;
-  guard.cond() = not_found;
-  guard.then_case() = throw_code;
-  guard.location() = elem_info.location;
-  guard.location().property("skipped");
-  converter_.add_instruction(guard);
-
-  return build_symbol(idx);
+  return raise_if_absent(build_symbol(idx), elem_info.location);
 }

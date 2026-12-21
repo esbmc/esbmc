@@ -1600,98 +1600,6 @@ bool __ESBMC_list_contains(
   return false;
 }
 
-// Reads a stored int, bool or float as Python compares numbers: as an
-// integer, or as a double when *is_float is set. Returns false for any other
-// kind of value.
-static inline bool __ESBMC_read_number(
-  const void *value,
-  size_t type_id,
-  size_t size,
-  size_t int_id,
-  size_t float_id,
-  size_t bool_id,
-  int64_t *as_int,
-  double *as_float,
-  bool *is_float)
-{
-  if (size != 8)
-    return false;
-  *is_float = type_id == float_id;
-  if (*is_float)
-    *as_float = *(const double *)value;
-  else if (type_id == int_id || type_id == bool_id)
-    *as_int = *(const int64_t *)value;
-  else
-    return false;
-  return true;
-}
-
-// `item in l` for an int, bool or float item: 1 in [1.0] and True in [1] hold
-// in Python, so a number matches an element of another numeric type. An int
-// equals a float only when the float is that exact integer.
-bool __ESBMC_list_contains_number(
-  const PyListObject *l,
-  const void *item,
-  size_t item_type_id,
-  size_t int_id,
-  size_t float_id,
-  size_t bool_id)
-{
-  if (!l || !item)
-    return false;
-  int64_t item_int = 0, elem_int = 0;
-  double item_float = 0, elem_float = 0;
-  bool item_is_float = false, elem_is_float = false;
-  if (!__ESBMC_read_number(
-        item,
-        item_type_id,
-        8,
-        int_id,
-        float_id,
-        bool_id,
-        &item_int,
-        &item_float,
-        &item_is_float))
-    return false;
-
-  size_t i = 0;
-  while (i < l->size)
-  {
-    const PyObject *elem = &l->items[i];
-    ++i;
-    if (!__ESBMC_read_number(
-          elem->value,
-          elem->type_id,
-          elem->size,
-          int_id,
-          float_id,
-          bool_id,
-          &elem_int,
-          &elem_float,
-          &elem_is_float))
-      continue;
-    if (item_is_float && elem_is_float)
-    {
-      if (item_float == elem_float)
-        return true;
-    }
-    else if (!item_is_float && !elem_is_float)
-    {
-      if (item_int == elem_int)
-        return true;
-    }
-    else
-    {
-      if (
-        __ESBMC_int_float_eq(
-          item_is_float ? elem_int : item_int,
-          item_is_float ? item_float : elem_float))
-        return true;
-    }
-  }
-  return false;
-}
-
 // `item in l` for a list-valued item: an element matches when it is a list
 // equal to item, not when its stored pointer bytes match (#9960).
 bool __ESBMC_list_contains_list(
@@ -1769,6 +1677,19 @@ size_t __ESBMC_list_index(
   return 0;
 }
 
+// Normalizes a bound of list.index(x, start[, end]) like a CPython slice bound:
+// a negative one counts from the end, then it is clamped to [0, n].
+static inline int64_t __ESBMC_list_search_bound(int64_t bound, int64_t n)
+{
+  if (bound < 0)
+  {
+    bound += n;
+    if (bound < 0)
+      bound = 0;
+  }
+  return bound > n ? n : bound;
+}
+
 size_t __ESBMC_list_index_range(
   const PyListObject *l,
   const void *item,
@@ -1780,26 +1701,9 @@ size_t __ESBMC_list_index_range(
   if (!l || !item)
     return 0;
 
-  // Normalize start/end like CPython slice bounds: a negative bound counts
-  // from the end, then start and end each clamp to [0, size]. The search
-  // covers l[start:end] for list.index(x, start[, end]).
   int64_t n = (int64_t)l->size;
-  if (start < 0)
-  {
-    start += n;
-    if (start < 0)
-      start = 0;
-  }
-  if (start > n)
-    start = n;
-  if (end < 0)
-  {
-    end += n;
-    if (end < 0)
-      end = 0;
-  }
-  if (end > n)
-    end = n;
+  start = __ESBMC_list_search_bound(start, n);
+  end = __ESBMC_list_search_bound(end, n);
 
   size_t i = (size_t)start;
   while (i < (size_t)end)
@@ -1814,6 +1718,53 @@ size_t __ESBMC_list_index_range(
   // Not found in l[start:end]. Return the SIZE_MAX sentinel so the frontend can
   // raise a catchable ValueError (the dict KeyError / list.remove pattern);
   // asserting here would be an uncatchable property violation instead.
+  return SIZE_MAX;
+}
+
+// The index in l[start:end] of the first element equal to an int, bool or float
+// item, or SIZE_MAX. Python compares numbers by value whatever their type, so
+// 1, 1.0 and True match one another. An int or bool item is held as int64_t.
+size_t __ESBMC_list_find_number(
+  const PyListObject *l,
+  const void *item,
+  bool item_is_float,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id,
+  int64_t start,
+  int64_t end)
+{
+  if (!l || !item)
+    return SIZE_MAX;
+
+  int64_t n = (int64_t)l->size;
+  start = __ESBMC_list_search_bound(start, n);
+  end = __ESBMC_list_search_bound(end, n);
+
+  size_t i = (size_t)start;
+  while (i < (size_t)end)
+  {
+    const PyObject *elem = &l->items[i];
+    const bool elem_is_float = elem->type_id == float_id;
+    if (
+      elem->size == 8 &&
+      (elem_is_float || elem->type_id == int_id || elem->type_id == bool_id))
+    {
+      if (item_is_float != elem_is_float)
+      {
+        if (
+          __ESBMC_int_float_eq(
+            *(const int64_t *)(item_is_float ? elem->value : item),
+            *(const double *)(item_is_float ? item : elem->value)))
+          return i;
+      }
+      else if (
+        item_is_float ? *(const double *)elem->value == *(const double *)item
+                      : *(const int64_t *)elem->value == *(const int64_t *)item)
+        return i;
+    }
+    ++i;
+  }
   return SIZE_MAX;
 }
 

@@ -3,6 +3,8 @@
 #include <irep2/irep2.h>
 #include <nlohmann/json.hpp>
 #include <python-frontend/type/element_type_registry.h>
+#include <util/arith/arith_tools.h>
+#include <util/lang/c_types.h>
 #include <util/irep/type.h>
 #include <util/irep/expr.h>
 #include <util/irep/std_code.h>
@@ -641,9 +643,17 @@ public:
     const exprt &list) const;
   exprt contains_list(const exprt &item, const exprt &list);
 
-  /// `item in list` for an int, bool or float item, which equals an element
-  /// of another numeric type with the same value (1 in [1.0]).
-  exprt contains_number(const exprt &item, const exprt &list);
+  /// The index in list[start:end] of the first element equal by value to the
+  /// int, bool or float @p item (1 matches 1.0), or SIZE_MAX (is_absent).
+  exprt find_number(
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const exprt &start = from_integer(0, long_long_int_type()),
+    const exprt &end = from_integer(INT64_MAX, long_long_int_type()));
+  static exprt is_absent(const exprt &index);
+  exprt raise_if_absent(const exprt &index, const locationt &loc);
 
   std::optional<exprt> repeat_variable_list(
     const nlohmann::json &left_node,
