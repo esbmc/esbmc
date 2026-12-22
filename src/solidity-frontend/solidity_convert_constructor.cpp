@@ -387,30 +387,6 @@ bool solidity_convertert::move_initializer_to_ctor(
     based_contracts, current_contract, contract_name, false);
 }
 
-// move library initializer and bind-name initializer to main
-bool solidity_convertert::move_initializer_to_main(codet &func_body)
-{
-  side_effect_expr_function_callt call;
-  get_library_function_call_no_args(
-    "initialize", "c:@F@initialize", empty_typet(), locationt(), call);
-  convert_expression_to_code(call);
-  func_body.move_to_operands(call);
-
-  for (auto str : contractNamesList)
-  {
-    std::string fname, fid;
-    get_bind_cname_func_name(str, fname, fid);
-    if (context.find_symbol(fid) == nullptr)
-      return true;
-    exprt func = symbol_expr(*context.find_symbol(fid));
-    side_effect_expr_function_callt _call;
-    _call.function() = func;
-    convert_expression_to_code(_call);
-    func_body.move_to_operands(_call);
-  }
-  return false;
-}
-
 // convert the initialization of the state variable
 // into the equivalent assignmment in the ctor
 // for inheritance_ctor, we skip the builtin assignment

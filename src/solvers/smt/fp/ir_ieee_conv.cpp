@@ -1228,8 +1228,10 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
       a,
       flushed,
       ctx->mk_and(ctx->mk_not(div_by_zero), ctx->mk_not(zero_quotient)));
-    smt_astt signed_zero = ctx->mk_and(
-      ctx->mk_and(ctx->mk_not(div_by_zero), zero_quotient), negative);
+    // IEEE 754-2019 6.3: a quotient is negative iff exactly one operand is.
+    smt_astt exact_zero = ctx->mk_or(zero_quotient, ctx->mk_eq(side1, zero));
+    smt_astt signed_zero =
+      ctx->mk_and(ctx->mk_and(ctx->mk_not(div_by_zero), exact_zero), negative);
     store_neg_zero_pred(
       a, combine_nan_preds(get_neg_zero_pred(a), signed_zero));
     return a;
@@ -1414,5 +1416,7 @@ smt_astt ir_ieee_convt::encode_ieee_rem(const expr2tc &expr)
     combine_nan_preds(get_nan_pred(x), get_nan_pred(y)), invalid);
   if (nan_p)
     store_nan_pred(result, nan_p);
+  // IEEE 754-2019 5.3.1: a zero remainder has the sign of x.
+  store_zero_sign(result, x, false);
   return result;
 }
