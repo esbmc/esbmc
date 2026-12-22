@@ -281,7 +281,6 @@ const static std::vector<std::string> solidity_c_models = {
   "bytes_dynamic_pop",
   "bytes_dynamic_to_uint",
   "bytes_dynamic_to_string",
-  "bytes_pool_init",
   // mapping (solidity_mapping.c)
   "map_get_raw",
   "map_set_raw",

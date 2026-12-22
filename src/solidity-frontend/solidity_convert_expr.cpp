@@ -1046,9 +1046,7 @@ bool solidity_convertert::get_literal_expr(
           from_integer(std::stoul(expected_size), uint_type()));
       if (!is_static)
       {
-        exprt dynamic_pool;
-        if (get_dynamic_pool(current_contractName, dynamic_pool))
-          return true;
+        const exprt dynamic_pool = get_dynamic_pool();
         set_sol_type(str_call.type(), SolidityGrammar::SolType::BYTES_DYN);
         str_call.arguments().push_back(dynamic_pool);
       }
@@ -1843,7 +1841,7 @@ bool solidity_convertert::get_contract_member_call_expr(
         log_error("cannot get mapping key/value type");
         return true;
       }
-      gen_mapping_key_typecast(current_contractName, pos, location, key_t);
+      gen_mapping_key_typecast(pos, location, key_t);
 
       if (!is_bound)
       {
@@ -2070,7 +2068,7 @@ bool solidity_convertert::get_index_access_expr(
         log_error("cannot get mapping key/value type");
         return true;
       }
-      gen_mapping_key_typecast(current_contractName, pos, location, key_t);
+      gen_mapping_key_typecast(pos, location, key_t);
 
       if (!is_new_expr)
       {
@@ -2184,9 +2182,7 @@ bool solidity_convertert::get_index_access_expr(
     // dynamic bytes
     else
     {
-      exprt dynamic_pool;
-      if (get_dynamic_pool(current_contractName, dynamic_pool))
-        return true;
+      const exprt dynamic_pool = get_dynamic_pool();
 
       if (!is_bytes_set)
       {
@@ -2339,9 +2335,7 @@ bool solidity_convertert::get_new_object_expr(
 
       call.arguments().push_back(size_expr);
 
-      member_exprt pool_member;
-      if (get_dynamic_pool(expr, pool_member))
-        return true;
+      const exprt pool_member = get_dynamic_pool();
       call.arguments().push_back(pool_member);
 
       // assert(b[0] ==  (new bytes(4))[0]);
@@ -2749,9 +2743,7 @@ bool solidity_convertert::get_binary_operator_expr(
 
       if (is_dynamic)
       {
-        exprt pool_member;
-        if (get_dynamic_pool(expr, pool_member))
-          return true;
+        const exprt pool_member = get_dynamic_pool();
         call_expr.arguments().push_back(pool_member);
       }
 

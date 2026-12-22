@@ -796,9 +796,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           get_library_function_call_no_args(
             fname, "c:@F@" + fname, empty_typet(), l, mem);
 
-          exprt pool_member;
-          if (get_dynamic_pool(expr, pool_member))
-            return true;
+          const exprt pool_member = get_dynamic_pool();
           mem.arguments().push_back(address_of_exprt(base));
           if (name == "push")
           {
@@ -897,9 +895,7 @@ bool solidity_convertert::get_sol_builtin_ref(
         else if (base_name == "bytes")
         {
           // bytes.concat: fold into nested binary bytes_dynamic_concat calls
-          exprt pool_member;
-          if (get_dynamic_pool(expr, pool_member))
-            return true;
+          const exprt pool_member = get_dynamic_pool();
 
           const symbolt *sym = context.find_symbol("c:@F@bytes_dynamic_concat");
           if (!sym)

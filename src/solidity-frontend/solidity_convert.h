@@ -638,7 +638,6 @@ protected:
     SolidityGrammar::SolType &key_sol_type,
     SolidityGrammar::SolType &val_sol_type);
   void gen_mapping_key_typecast(
-    const std::string &c_name,
     exprt &pos,
     const locationt &l,
     const typet &key_type);
@@ -917,9 +916,7 @@ protected:
   bool is_bytesN_type(const typet &t);
   exprt make_aux_var(exprt &val, const locationt &location);
   void get_bytesN_size(const exprt &src_expr, exprt &len_expr);
-  bool has_contract_bytes(const nlohmann::json &json);
-  bool get_dynamic_pool(const std::string &c_name, exprt &pool);
-  bool get_dynamic_pool(const nlohmann::json &expr, exprt &pool);
+  exprt get_dynamic_pool();
 
   contextt &context;
   namespacet ns;

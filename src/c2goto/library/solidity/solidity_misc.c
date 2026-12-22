@@ -26,6 +26,7 @@ extern uint256_t block_timestamp;
 extern unsigned int _gaslimit;
 extern unsigned int sol_max_cnt;
 extern unsigned int esbmc_array_count;
+extern BytesPool sol_bytes_pool;
 
 uint256_t _max(unsigned int bitwidth, bool is_signed)
 {
@@ -122,4 +123,5 @@ __ESBMC_HIDE:;
 
   sol_max_cnt = 0;
   esbmc_array_count = 0;
+  sol_bytes_pool.pool_cursor = 0;
 }

@@ -1097,7 +1097,7 @@ void solidity_convertert::convert_type_expr(
   const namespacet &ns,
   exprt &src_expr,
   const exprt &dest_expr,
-  const nlohmann::json &expr)
+  const nlohmann::json & /*expr*/)
 {
   log_debug("solidity", "\t@@@ Performing type conversion");
 
@@ -1146,9 +1146,7 @@ void solidity_convertert::convert_type_expr(
       if (src_expr.is_struct())
         src_expr = make_aux_var(src_expr, src_expr.location());
 
-      exprt pool_member;
-      if (get_dynamic_pool(expr, pool_member))
-        abort();
+      const exprt pool_member = get_dynamic_pool();
 
       // e.g. Bytes2 x; Bytes4(x); -> bytes_static_truncate(&x, 2)
       // Bytes2 y; Bytes4 x = Bytes4(y);
@@ -1258,9 +1256,7 @@ void solidity_convertert::convert_type_expr(
         set_sol_type(call.type(), SolidityGrammar::SolType::BYTES_DYN);
 
         // resolve pool_data: this.dynamic_pool
-        exprt pool_member;
-        if (get_dynamic_pool(expr, pool_member))
-          abort();
+        const exprt pool_member = get_dynamic_pool();
         call.arguments().push_back(pool_member);
 
         src_expr = make_aux_var(call, loc);
@@ -1324,9 +1320,7 @@ void solidity_convertert::convert_type_expr(
           call);
         call.arguments().push_back(src_expr);
 
-        exprt pool_member;
-        if (get_dynamic_pool(expr, pool_member))
-          abort();
+        const exprt pool_member = get_dynamic_pool();
         call.arguments().push_back(pool_member);
       }
       else
@@ -1373,9 +1367,7 @@ void solidity_convertert::convert_type_expr(
           fn_call);
         fn_call.arguments().push_back(src_expr);
 
-        exprt pool_member;
-        if (get_dynamic_pool(expr, pool_member))
-          abort();
+        const exprt pool_member = get_dynamic_pool();
         fn_call.arguments().push_back(pool_member);
 
         call = fn_call;

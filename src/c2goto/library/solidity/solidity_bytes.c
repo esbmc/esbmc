@@ -8,11 +8,8 @@
 #include <assert.h>
 #include "solidity_types.h"
 
-typedef struct BytesPool
-{
-  unsigned char *pool;
-  size_t pool_cursor;
-} BytesPool;
+__attribute__((annotate("__ESBMC_inf_size"))) unsigned char sol_pool_data[1];
+BytesPool sol_bytes_pool = {sol_pool_data, 0};
 
 typedef struct BytesStatic
 {
@@ -502,11 +499,4 @@ __ESBMC_HIDE:;
   {
     return bytes_static_extend_from_dynamic(src, new_len, pool);
   }
-}
-
-BytesPool bytes_pool_init(unsigned char *pool_data)
-{
-__ESBMC_HIDE:;
-  BytesPool pool = {pool_data, 0};
-  return pool;
 }
