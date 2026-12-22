@@ -849,6 +849,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
                         || vec_macro_helper(tcx, def)
+                        || vec_iterator_item(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
@@ -974,7 +975,7 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
-        && tcx.item_name(def).as_str() == "from"
+        && tcx.opt_item_name(def).is_some_and(|n| n.as_str() == "from")
         && tcx.impl_of_assoc(def).is_some_and(|i| {
             matches!(
                 tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
@@ -1145,6 +1146,19 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
 }
+// An item of the `alloc::vec` modules that collect an iterator into a `Vec` or
+// remove elements from one through an iterator.
+fn vec_iterator_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && [
+            "::vec::spec_from_iter::",
+            "::vec::in_place_collect::",
+            "::vec::extract_if::",
+        ]
+        .iter()
+        .any(|module| path.starts_with(module))
+}
 // An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
 // of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods
 // that touch the counts.
@@ -1194,19 +1208,25 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Hole` (the sift functions and the iterators over the heap), or of its
 // `VecDeque` and that type's iterators.
 fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let in_collection = |def: DefId| {
+        tcx.crate_name(def.krate).as_str() == "alloc"
+            && tcx.def_path(def).data.iter().any(|d| {
+                d.data
+                    .get_opt_name()
+                    .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
+            })
+    };
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
         .is_some_and(|i| {
             let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
-            let ty::Adt(adt, _) = self_ty.kind() else {
-                return false;
-            };
-            tcx.crate_name(adt.did().krate).as_str() == "alloc"
-                && tcx.def_path(adt.did()).data.iter().any(|d| {
-                    d.data
-                        .get_opt_name()
-                        .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
-                })
+            matches!(self_ty.kind(), ty::Adt(adt, _) if in_collection(adt.did()))
         })
+        // A function nested in such a method body (`Drain`'s
+        // `join_head_and_tail_wrapping`).
+        || (tcx.impl_of_assoc(def).is_none()
+            && tcx.opt_parent(def).is_some_and(|p| {
+                tcx.def_kind(p).is_fn_like() && in_collection(def)
+            }))
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
 // and pointer casts, except the growth and the free that the driver replaces.
@@ -1459,9 +1479,9 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
-// A copy in a `core` or `VecDeque` body between raw pointers to integers is one
-// `memcpy` or `memmove`, so it is modelled without a loop. alloc's growth of a
-// `Vec` copies a symbolic size from another alignment and stays unmodelled.
+// A copy in a `core`, `VecDeque` or `vec_iterator_item` body between raw
+// pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
+// loop. alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_integer_copy<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -1478,7 +1498,9 @@ fn core_integer_copy<'tcx>(
         })
     };
     let krate = tcx.crate_name(owner.krate);
-    (krate.as_str() == "core" || krate.as_str() == "alloc" && in_vec_deque())
+    (krate.as_str() == "core"
+        || krate.as_str() == "alloc" && in_vec_deque()
+        || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
 }

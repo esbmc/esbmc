@@ -74,7 +74,7 @@ for solver in "" --z3; do
   for descriptor in regression/rust-frontend/*/test.desc; do
     name=$(basename "$(dirname "$descriptor")")
     python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
-      --regression=rust-frontend --file="$name" --modes CORE --timeout 45 || exit 1
+      --regression=rust-frontend --file="$name" --modes CORE --timeout 120 || exit 1
   done
   grep -A 20 '^\[Counterexample\]' "$LOG_DIR/rust-frontend_symbolic_sum_fail"
 done

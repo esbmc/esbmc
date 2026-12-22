@@ -20,15 +20,6 @@
 #include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 
-/// Whether \p e denotes a place whose address can be taken. Dereference
-/// lowering can turn a member read through an untyped allocation into a value
-/// rebuilt from bytes, and that has no address.
-static bool is_lvalue(const expr2tc &e)
-{
-  return is_symbol2t(e) || is_member2t(e) || is_index2t(e) ||
-         is_dereference2t(e);
-}
-
 /// A literal holding one lvalue per element: an array member, or a vector a
 /// dereference rebuilt lane by lane (#7907).
 static bool is_elementwise_literal(const expr2tc &e)
