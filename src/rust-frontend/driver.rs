@@ -5345,8 +5345,14 @@ fn lower<'tcx>(
                     // core's `drop_in_place` of a sized pointee or a slice with
                     // drop glue (`Rc::drop_slow` dropping its value, `Vec`
                     // dropping its elements) runs the glue on the pointer.
+                    // A closure in the crate's `unsafe` code gets here too, so a
+                    // slice, whose elements are not checked, needs a library
+                    // body.
                     ("core", _, [pointer], Some(target))
                         if tcx.item_name(id).as_str() == "drop_in_place"
+                            && (ctx.entry.is_some()
+                                || thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                                    .is_some())
                             && dropped_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
                                 .is_some_and(|pointee| {
                                     matches!(
