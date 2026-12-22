@@ -1030,7 +1030,6 @@ bool solidity_convertert::get_literal_expr(
   {
   case SolidityGrammar::ElementaryTypeNameT::INT_LITERAL:
   {
-    assert(literal_type != nullptr);
     bool is_hex = false;
     if (the_value.length() >= 2 && the_value.substr(0, 2) == "0x")
       is_hex = true;
@@ -1046,7 +1045,9 @@ bool solidity_convertert::get_literal_expr(
         return true;
       set_sol_type(new_expr.type(), SolidityGrammar::SolType::INT_CONST);
     }
-    else if (convert_integer_literal(literal_type, the_value, new_expr))
+    else if (
+      convert_integer_literal(
+        literal_type.is_null() ? literal : literal_type, the_value, new_expr))
       return true;
 
     break;
