@@ -51,7 +51,8 @@ public:
     const std::string &input,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   static exprt build_split_list(
     python_converter &converter,
@@ -59,7 +60,8 @@ public:
     const exprt &input_expr,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   exprt get();
 

@@ -283,6 +283,14 @@ public:
     return t.is_array() && get_cpp_type(t) == "bytes";
   }
 
+  // A `bytes` value, or a `bytes` parameter of unknown length, which decays to
+  // a pointer to its elements.
+  static bool is_bytes_value(const typet &t)
+  {
+    return is_bytes_array(t) ||
+           (t.is_pointer() && t.subtype() == long_long_int_type());
+  }
+
   static bool is_float_vs_char(const exprt &a, const exprt &b)
   {
     const auto &type_a = a.type();
