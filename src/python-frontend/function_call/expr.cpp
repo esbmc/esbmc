@@ -1060,6 +1060,40 @@ static void fold_str_of_none(const nlohmann::json &call, nlohmann::json &arg)
     arg["value"] = "None";
 }
 
+/// Rewrite the bytes argument of `str(b, encoding)` to `b.decode(encoding)`,
+/// which is what CPython computes.
+static void fold_str_of_bytes(
+  python_converter &converter,
+  const nlohmann::json &call,
+  nlohmann::json &arg)
+{
+  const nlohmann::json &args = call["args"];
+  const nlohmann::json keywords =
+    call.value("keywords", nlohmann::json::array());
+  const bool positional = args.size() == 2 && keywords.empty();
+  const bool by_keyword = args.size() == 1 && keywords.size() == 1 &&
+                          keywords[0].value("arg", "") == "encoding";
+  if (
+    (!positional && !by_keyword) ||
+    !(arg.contains("encoded_bytes") ||
+      (arg.value("_type", "") == "Name" &&
+       type_utils::is_bytes_array(converter.get_expr(arg).type()))))
+    return;
+  nlohmann::json decode = {
+    {"_type", "Call"},
+    {"func",
+     {{"_type", "Attribute"},
+      {"value", arg},
+      {"attr", "decode"},
+      {"ctx", {{"_type", "Load"}}}}},
+    {"args",
+     positional ? nlohmann::json::array({args[1]}) : nlohmann::json::array()},
+    {"keywords", keywords}};
+  converter.copy_location_fields_from_decl(call, decode);
+  converter.copy_location_fields_from_decl(call, decode["func"]);
+  arg = decode;
+}
+
 /// Whether @p name is a builtin class that the module never rebinds.
 static bool is_builtin_class(const std::string &name, const nlohmann::json &ast)
 {
@@ -1787,6 +1821,7 @@ exprt function_call_expr::build_constant_from_arg() const
   else if (func_name == "str")
   {
     fold_str_of_none(call_, arg);
+    fold_str_of_bytes(converter_, call_, arg);
 
     // Try __str__ dispatch for custom objects with __str__ defined.
     exprt value_expr = converter_.get_expr(arg);
