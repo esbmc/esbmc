@@ -3616,6 +3616,12 @@ bool solidity_convertert::get_conditional_operator_expr(
   if (get_type_description(expr["typeDescriptions"], t))
     return true;
 
+  // a static array in memory or storage is a pointer to its first element
+  if (
+    get_sol_type(t) == SolidityGrammar::SolType::ARRAY_LITERAL &&
+    then.type().is_pointer() && else_expr.type().is_pointer())
+    t = then.type();
+
   exprt if_expr("if", t);
   if_expr.copy_to_operands(cond, then, else_expr);
 
