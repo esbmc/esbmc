@@ -883,6 +883,44 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+// POSIX timed locks: a lock that can be taken at once is taken; otherwise the
+// wait either succeeds before the timeout or fails with ETIMEDOUT.
+int pthread_mutex_timedlock(
+  pthread_mutex_t *__restrict mutex,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_mutex_trylock(mutex) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_mutex_lock(mutex);
+}
+
+int pthread_rwlock_timedrdlock(
+  pthread_rwlock_t *__restrict lock,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_rwlock_tryrdlock(lock) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_rwlock_rdlock(lock);
+}
+
+int pthread_rwlock_timedwrlock(
+  pthread_rwlock_t *__restrict lock,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_rwlock_trywrlock(lock) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_rwlock_wrlock(lock);
+}
+
 /************************ barrier mainpulation routines ***********************/
 
 int pthread_barrierattr_init(pthread_barrierattr_t *attr)
@@ -1256,6 +1294,23 @@ __ESBMC_HIDE:;
     __ESBMC_thread_key_destructors[__ESBMC_next_thread_key] = destructor;
     // store the newly created key value at *key
     *key = __ESBMC_next_thread_key++;
+    result = 0;
+  }
+  __ESBMC_atomic_end();
+  return result;
+}
+
+// POSIX pthread_key_delete: the destructor of a deleted key is no longer called
+// at thread exit. Values already bound stay in place, which is harmless since
+// using a deleted key is undefined.
+int pthread_key_delete(pthread_key_t key)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  int result = EINVAL;
+  if (key < __ESBMC_next_thread_key)
+  {
+    __ESBMC_thread_key_destructors[key] = NULL;
     result = 0;
   }
   __ESBMC_atomic_end();
