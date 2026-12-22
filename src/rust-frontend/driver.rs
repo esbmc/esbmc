@@ -1616,7 +1616,7 @@ fn core_integer_copy<'tcx>(
     let in_vec_shift = || {
         matches!(
             tcx.def_path_str(owner).as_str(),
-            "std::vec::Vec::<T, A>::remove"
+            "std::vec::Vec::<T, A>::insert_mut"
                 | "std::vec::Vec::<T, A>::try_remove"
                 | "std::vec::Vec::<T, A>::swap_remove"
         )
