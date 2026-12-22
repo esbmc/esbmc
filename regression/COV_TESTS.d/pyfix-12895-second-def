@@ -3,3 +3,5 @@ regression/python/github_12895_fail
 regression/python/github_12895_kinds
 regression/python/github_12895_kinds_fail
 regression/python/github_12895_refused
+regression/python/github_12895_header_refused
+regression/python/github_12895_walrus_fail

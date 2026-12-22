@@ -12,6 +12,7 @@ binding.
 
 import ast
 import builtins
+import copy
 import importlib
 
 from preprocessor.binding_sites import binding_sites
@@ -25,6 +26,10 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 # Statements built from these alone run no function of the program.
 _QUIET = (ast.Import, ast.ImportFrom, ast.alias, ast.Pass, ast.Expr, ast.Assign, ast.Constant,
           ast.Name, ast.expr_context)
+
+# Nor do annotations built from these, such as `dict[str, a.B] | None`.
+_QUIET_ANNOTATION = _QUIET + (ast.Attribute, ast.Subscript, ast.Tuple, ast.List, ast.BinOp,
+                              ast.BitOr)
 
 
 def _imported_module(node):
@@ -108,14 +113,21 @@ def _split_reads(root, name):
 def _runs_no_function(stmt):
     if not isinstance(stmt, _FUNCTIONS):
         return all(isinstance(n, _QUIET) for n in ast.walk(stmt))
-    evaluated = [stmt.returns, *stmt.args.defaults, *stmt.args.kw_defaults]
-    evaluated += [a.annotation for a in ast.walk(stmt.args) if isinstance(a, ast.arg)]
-    return not stmt.decorator_list and all(e is None or isinstance(e, _QUIET) for e in evaluated)
+    defaults = [*stmt.args.defaults, *stmt.args.kw_defaults]
+    annotations = [
+        stmt.returns, *(a.annotation for a in ast.walk(stmt.args) if isinstance(a, ast.arg))
+    ]
+    return not stmt.decorator_list and all(
+        isinstance(n, quiet)
+        for exprs, quiet in ((defaults, _QUIET), (annotations, _QUIET_ANNOTATION))
+        for e in exprs if e for n in ast.walk(e))
 
 
-def _is_overload(function):
+def _keeps_its_name(function):
+    """Whether the converter gives a meaning to the name of `function`: that of
+    an overload stub, or a prefix that makes any call of it a nondet value."""
     names = [getattr(d, "id", getattr(d, "attr", None)) for d in function.decorator_list]
-    return "overload" in names
+    return "overload" in names or function.name.startswith("nondet_")
 
 
 def _recursive_calls(function, name):
@@ -135,12 +147,14 @@ def _all_called(root, reads):
 
 
 def _may_read_early(body, name, last):
-    """Whether a function that reads `name` may run before `body[last]`."""
-    for index, stmt in enumerate(body[:last]):
-        first = index + isinstance(stmt, _FUNCTIONS)
-        if _split_reads(stmt, name)[1] and not all(map(_runs_no_function, body[first:last])):
-            return True
-    return False
+    """Whether a function that reads `name` may run before `body[last]` binds
+    it. The defaults and decorators of a def run first, its body does not."""
+    header = copy.copy(body[last])
+    header.body = []
+    stmts = [*body[:last], header]
+    return any(
+        _split_reads(stmt, name)[1] and not all(map(_runs_no_function, stmts[index:]))
+        for index, stmt in enumerate(stmts))
 
 
 def _rename_defs(module, name, sites, module_name):
@@ -176,10 +190,14 @@ def rename_rebound_defs(module, module_name):
     its name."""
     defs = {}
     for index, stmt in enumerate(module.body):
-        if isinstance(stmt, _FUNCTIONS) and not _is_overload(stmt):
+        if isinstance(stmt, _FUNCTIONS) and not _keeps_its_name(stmt):
             defs.setdefault(stmt.name, []).append(index)
     module.body = [_unwrap_guarded_import(stmt, defs) for stmt in module.body]
-    declarations = [n for n in ast.walk(module) if isinstance(n, ast.Global)]
+    # These bind a module-level name from inside a nested scope.
+    declarations = [
+        getattr(n, "target", n) for n in ast.walk(module)
+        if isinstance(n, (ast.Global, ast.NamedExpr))
+    ]
     bound = binding_sites(module, [*_own_scope_nodes(module), *declarations])
     for name, sites in defs.items():
         imports = [i for i, stmt in enumerate(module.body) if _import_binds(stmt, name)]
