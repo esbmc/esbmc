@@ -3232,3 +3232,93 @@ in `alloc::vec` passing the ESBMC `--binary` workflow, unbounded and generic in
 Next by the ranking (each blocks 4 crates): `split_off` (its helper has the shape
 of `remove`'s, and its copy the shape of `append_elements`'), then
 `Vec::from_raw_parts` with its allocation contract asserted, then `drain`.
+
+### Native frontend: accesses of `()` through a pointer (esbmc#12758)
+
+Status: done in this PR (`vrs/fix-12758-vec-unit-push`, esbmc#12765). Chosen by
+the rule that a wrong verdict outranks a missing feature: `push`, `pop` and
+indexing are Ch23 (`Vec` part 1) targets and that challenge asks for a generic
+`T`, which includes zero-sized types.
+
+Measured 2026-12-22 on ESBMC master `b28599600` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Z3 4.13.3, Bitwuzla 0.9.0 built
+outside CMake from `git clone` of Bitwuzla 0.9.0 and CaDiCaL rel-2.1.2), `esbmc
+main.rs` and `esbmc --z3 main.rs`. Kani 0.68.0 is the reference verdict.
+
+| Program | Kani | Before (both solvers) | After (both solvers) |
+|---|---|---|---|
+| `Vec<()>`: `push`, `pop`, indexing, `v[0] = ()` | SUCCESSFUL | FAILED (`array bounds violated`) | SUCCESSFUL |
+| `Vec` of `((), ())`, `[(); 2]`, `struct W(())`: `push`, `pop` | SUCCESSFUL | FAILED, same claim | SUCCESSFUL |
+| `ptr::null_mut::<()>()`: `write`, `read` | SUCCESSFUL | FAILED (`NULL pointer`) | SUCCESSFUL |
+| `Vec<()>`: index equal to the length | FAILED (index) | FAILED (wrong claim) | FAILED (`index out of bounds`) |
+| `&*p` of a null `*mut ()` | FAILED | FAILED | FAILED |
+| `*r` and `*r = ()` through a null `&()` or `&mut ()` (made by a pointer cast) | FAILED with `-Z valid-value-checks`, SUCCESSFUL without | FAILED | FAILED (`null reference or box`) |
+| write one past the end of `[(u8, ()); 2]` | FAILED | FAILED | FAILED |
+| `vec![(); 4]`; `VecDeque<()>` `push_*` and `pop_front` | SUCCESSFUL | rejected | rejected |
+| `<*mut ()>::as_ref` of null, asserted `Some` | FAILED | rejected | rejected |
+
+Every address is valid for an access of size zero (`core::ptr`, "Safety"), but
+the frontend gives `()` one byte. The driver now reads such a pointee, or a field
+of it, as its zero-sized constant and writes it to a local, when the whole pointee
+has size 0, alignment 1, holds a `()` and is inhabited. A reference or a box is
+never null, so an access through one first asserts that (new `non_null` op;
+without it a null `&()` read SUCCESSFUL). `()` still occupies a byte inside larger
+types (esbmc#12622 stays open).
+
+Ten fixtures: `vec_unit_{pass,len_fail,index_fail,collect_pass,collect_fail}`,
+`unsafe_unit_{ptr_pass,ref_null_fail,field_ptr_end_fail,null_ref_fail,null_mut_ref_fail}`.
+Mutation, both solvers: without the driver change `vec_unit_*`,
+`unsafe_unit_ptr_pass` and `unsafe_unit_null_*` fail; without the size-0 condition
+`unsafe_unit_field_ptr_end_fail` fails; without rustc's null assertion
+`unsafe_unit_ref_null_fail` fails; without `non_null` both `unsafe_unit_null_*`
+fail. The native oracle agrees with six; the two `unsafe_unit_null_*` are
+undefined behaviour with no native symptom, which Kani 0.68.0 reports only with
+`-Z valid-value-checks`. Kani agrees with the verdict of the other six (it words
+three of the failing checks differently). Coverage of the 9 added
+C++ lines: unmeasured. No challenge harness set was re-measured.
+
+Re-run after merging master `446302405` (esbmc#12756, esbmc#12731 and esbmc#12748):
+1136 of 1136 `rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s,
+`CORE` and `THOROUGH`), unit tests 982 of 982. `collect` and `extend` of a
+`Vec<()>` now verify; `vec_unit_collect_{pass,fail}` pin that, fail with master's
+driver under both solvers, and agree with the native oracle and Kani.
+`Vec::<()>::remove` and `swap_remove` are rejected.
+
+Re-run after merging master `d1597d7ef` (esbmc#12806 and esbmc#12807): 1178 of
+1178 `rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s, `CORE`;
+`memrchr_rfind_pass` and, under Z3, `chars_count_nondet_fail` timed out while the
+build shared the machine and pass alone in 55 to 64 s), unit tests 984 of 984.
+With master's `src/rust-frontend` 8 of the 10 fixtures fail under both solvers, as
+listed above. The native oracle agrees with 8 of 10; the other two are
+`unsafe_unit_null_*`. `retain` and `dedup` of a `Vec<()>` now verify;
+`spare_capacity_mut` and `extend_from_within` are rejected.
+`Vec::<()>::append` of a non-empty vector is a false alarm (`array bounds
+violated` in `append_elements`, both solvers, on master too; Kani and native
+execution accept it): its `copy_nonoverlapping` copies a byte per `()`
+(esbmc#12914).
+
+**Limits.** Reading `[(); N]` through a pointer builds an `N`-element constant
+(1 s for N = 100,000; N = 10,000,000 runs out of memory). A zero-sized type of
+alignment above 1 that holds a `()` still gives the false alarm. The null check
+of a `Box<()>` has no fixture: the program that forms a null box stops at the
+crash below.
+
+**Found on the way, not fixed (esbmc#12794).** ESBMC crashes on a read of a
+pointer through a one-field struct, on master too: Bitwuzla SIGSEGV in
+`bitwuzla_convt::mk_eq`, `--z3` `Sorts (_ BitVec 64) and struct_type_tag-W are
+incompatible`. Native execution and Kani accept the program; the C equivalent
+verifies.
+
+```rust
+#[repr(transparent)]
+struct W(*mut u8);
+fn main() {
+    let mut x = 5u8;
+    let p: *mut u8 = &raw mut x;
+    let w = unsafe { (&p as *const *mut u8 as *const W).read() };
+    assert!(unsafe { *w.0 } == 5);
+}
+```
+
+Next by priority: the crash esbmc#12794 (esbmc#12805 is open for it), then the
+`append` false alarm esbmc#12914, then `vec![(); n]` and `VecDeque<()>`.

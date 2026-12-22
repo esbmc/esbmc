@@ -181,6 +181,7 @@ enum Op {
     CountChars = 104,
     RcRaw = 105,
     BoxRaw = 106,
+    NonNull = 107,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1877,6 +1878,43 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && base.ty(self.body, self.tcx).ty.is_union()
         })
     }
+    // The type of `*p`, or of a field of it, when `*p` is zero-sized, of
+    // alignment 1, and holds a `()`. An access of size zero is valid at every
+    // address (`core::ptr`, "Safety"), but the frontend gives `()` one byte, so
+    // such an access does not use the pointer.
+    fn unit_pointee(&self, p: Place<'tcx>) -> Option<Ty<'tcx>> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let (ProjectionElem::Deref, fields) = p.projection.split_first()? else {
+            return None;
+        };
+        let pointer = self.body.local_decls[p.local].ty;
+        let pointee = pointer.builtin_deref(true)?;
+        if !fields
+            .iter()
+            .all(|e| matches!(e, ProjectionElem::Field(..)))
+            || !holds_unit_member(self.tcx, pointee, 0)
+        {
+            return None;
+        }
+        let layout = self.tcx.layout_of(env.as_query_input(pointee)).ok()?;
+        if !layout.is_zst() || layout.align.abi.bytes() != 1 || layout.is_uninhabited() {
+            return None;
+        }
+        // A reference or a box (whose pointer is transmuted from its `NonNull`)
+        // is never null; a raw pointer may be for an access of size zero.
+        let raw = pointer.is_raw_ptr()
+            && !matches!(self.assigned(p.local.into()),
+                Some(Rvalue::Cast(CastKind::Transmute, from, _))
+                    if !from.ty(&self.body.local_decls, self.tcx).is_raw_ptr());
+        if !raw {
+            self.pending.borrow_mut().push(Statement {
+                op: Op::NonNull,
+                lhs: self.local(p.local.into()).ok()?,
+                ..Default::default()
+            });
+        }
+        Some(p.ty(self.body, self.tcx).ty)
+    }
     // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
@@ -1970,7 +2008,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 ty: Type::Unit,
                 ..Default::default()
             }),
-            Operand::Copy(p) | Operand::Move(p) => Ok(self.local(*p)?),
+            Operand::Copy(p) | Operand::Move(p) => match self.unit_pointee(*p) {
+                Some(t) => self
+                    .materialize(ConstValue::ZeroSized, t)
+                    .map_or_else(|| self.fail(self.body.span, "zero-sized read"), Ok),
+                None => self.local(*p),
+            },
             // Named constants such as `i8::MIN` arrive unevaluated.
             Operand::Constant(c) => {
                 let env = ty::TypingEnv::fully_monomorphized();
@@ -3010,7 +3053,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         span: rustc_span::Span,
     ) -> Result<Statement, String> {
         let mut s = Statement {
-            dst: self.local(dst)?,
+            dst: match self.unit_pointee(dst).and_then(|t| self.temp(t, 0)) {
+                Some(temp) => self.slot(temp, vec![]),
+                None => self.local(dst)?,
+            },
             ..Default::default()
         };
         // A transmute is lowered by representation, which core's callers keep
