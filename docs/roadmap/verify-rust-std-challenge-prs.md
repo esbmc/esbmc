@@ -1808,6 +1808,10 @@ frontend, so the next increments are other challenges by shape: a ZST probe of
 `slice::Iter` (`[(); N]`), `get_disjoint_unchecked_mut` and `copy_from_slice`
 from the Ch17 table, and a bound for the `Split` drain loops.
 
+### Native frontend: copies of `()` elements (esbmc#12914)
+
+Status: in progress (this PR, `vrs/fix-12914-unit-copy`).
+
 ### PRs
 
 | PR | Branch | Status |
