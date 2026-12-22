@@ -606,6 +606,7 @@ impl<'tcx> Types<'tcx> {
                     || inner.is_str()
                     || inner.is_trait()
                     || slice_newtype(tcx, *inner).is_some()
+                    || dyn_tail(tcx, *inner).is_some()
                     || inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized()) =>
             {
                 return Some(TypeInfo {
@@ -683,7 +684,9 @@ impl<'tcx> Types<'tcx> {
                         Some((f.name.to_string(), field.ok()?))
                     })
                     .collect::<Option<_>>()?;
-                let tail = fields.last().is_some_and(|(_, f)| f.is_slice());
+                let tail = fields.last().is_some_and(|(_, f)| {
+                    f.is_slice() || f.is_trait() || dyn_tail(tcx, *f).is_some()
+                });
                 (if tail { Type::TailStruct } else { Type::Struct }, fields)
             }
             _ => return None,
@@ -811,9 +814,33 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
             def.repr().pack.is_none()
                 && !def.repr().simd()
                 && def.all_fields().all(|f| inner(f.ty(tcx, args)))
+                && (!maybe_unsized(tcx, *def) || declared_order(tcx, t))
         }
         _ => true,
     }
+}
+// Whether the last field of a struct is unsized in some instance. A reference
+// to that instance finds the other fields where declaration order puts them.
+fn maybe_unsized<'tcx>(tcx: TyCtxt<'tcx>, def: ty::AdtDef<'tcx>) -> bool {
+    def.non_enum_variant().tail_opt().is_some_and(|f| {
+        let t = tcx.type_of(f.did).instantiate_identity().skip_norm_wip();
+        !t.is_sized(tcx, ty::TypingEnv::post_analysis(tcx, def.did()))
+    })
+}
+// Whether rustc places the fields of the struct `t` in declaration order, each
+// at the first multiple of its alignment.
+fn declared_order<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
+    let Ok(layout) = tcx.layout_of(cx.typing_env.as_query_input(t)) else {
+        return false;
+    };
+    let mut end = rustc_abi::Size::ZERO;
+    (0..layout.fields.count()).all(|i| {
+        let field = layout.field(&cx, i);
+        let start = end.align_to(field.align.abi);
+        end = start + field.size;
+        layout.fields.offset(i) == start
+    })
 }
 // Whether a value of type `t` holds no pointer.
 fn pointer_free<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
@@ -1297,6 +1324,96 @@ fn tail_unsize<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
         (Some(ty::Array(a, _)), Some(ty::Slice(b))) if a == b
     )
 }
+// The `dyn` type at the end of the unsized struct `t` (`RcInner<dyn Trait>`,
+// `Mutex<dyn Trait>`).
+fn dyn_tail<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let last = last_field(tcx, t)?;
+    if last.is_trait() {
+        Some(last)
+    } else {
+        dyn_tail(tcx, last)
+    }
+}
+// How many single-field structs `from`'s pointee, which ends in a `dyn`, nests
+// around the pointee of the raw pointer or `NonNull` `to`.
+fn dyn_field_depth<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<usize> {
+    let ty::RawPtr(outer, _) = *from.kind() else {
+        return None;
+    };
+    let inner = match to.kind() {
+        ty::RawPtr(inner, _) => *inner,
+        ty::Adt(def, args) if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()) => {
+            args.type_at(0)
+        }
+        _ => return None,
+    };
+    dyn_tail(tcx, outer)?;
+    wrapped(tcx, outer, inner, false)
+}
+// The path from a pointer or smart pointer to the thin or wide pointer it
+// holds, and that pointer's pointee before and after the unsize coercion from
+// `from` to `to` (`Rc<S>` to `Rc<dyn Trait>`). None if a smart pointer has
+// another field that is not zero-sized.
+fn coerced_pointer<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    from: Ty<'tcx>,
+    to: Ty<'tcx>,
+) -> Option<(Vec<Projection>, Ty<'tcx>, Ty<'tcx>)> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    match (from.kind(), to.kind()) {
+        (ty::Pat(from, _), ty::Pat(to, _)) => coerced_pointer(tcx, *from, *to),
+        (ty::Ref(_, from, _) | ty::RawPtr(from, _), ty::Ref(_, to, _) | ty::RawPtr(to, _)) => {
+            Some((vec![], *from, *to))
+        }
+        (ty::Adt(def, from_args), ty::Adt(other, to_args)) if def == other && def.is_struct() => {
+            let mut fields = Vec::new();
+            for (i, f) in def.non_enum_variant().fields.iter().enumerate() {
+                let field = |args| {
+                    let field = ty::Unnormalized::new(f.ty(tcx, args));
+                    tcx.try_normalize_erasing_regions(env, field).ok()
+                };
+                let from = field(from_args)?;
+                if !tcx.layout_of(env.as_query_input(from)).ok()?.is_zst() {
+                    fields.push((i as u32, from, field(to_args)?));
+                }
+            }
+            let [(i, from, to)] = fields[..] else {
+                return None;
+            };
+            let (mut path, from, to) = coerced_pointer(tcx, from, to)?;
+            path.insert(0, Projection::Field(i));
+            Some((path, from, to))
+        }
+        _ => None,
+    }
+}
+// The size and alignment of the `t` whose `dyn` tail holds a `concrete`, by
+// the rule codegen applies to the size and alignment in the vtable. None for a
+// packed struct, whose tail is not aligned.
+fn dyn_layout<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    concrete: Ty<'tcx>,
+) -> Option<(rustc_abi::Size, rustc_abi::Align)> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    if t.is_trait() {
+        let layout = tcx.layout_of(env.as_query_input(concrete)).ok()?;
+        return Some((layout.size, layout.align.abi));
+    }
+    if matches!(t.kind(), ty::Adt(def, _) if def.repr().packed()) {
+        return None;
+    }
+    let (size, tail_align) = dyn_layout(tcx, last_field(tcx, t)?, concrete)?;
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    let offset = layout.fields.offset(layout.fields.count().checked_sub(1)?);
+    let align = tail_align.max(layout.align.abi);
+    Some(((offset.align_to(tail_align) + size).align_to(align), align))
+}
+// `size_of_val` or `align_of_val` of a value whose type ends in a `dyn`.
+fn dyn_layout_intrinsic(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
+    matches!(def, ty::InstanceKind::Intrinsic(id)
+        if matches!(tcx.item_name(id).as_str(), "size_of_val" | "align_of_val"))
+}
 // `mem::zeroed::<T>()`.
 fn mem_zeroed(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "core"
@@ -1730,10 +1847,15 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
-// The pointee whose drop glue `drop_in_place` runs: a sized type or a slice.
+// The pointee whose drop glue `drop_in_place` runs: a sized type, a slice, a
+// `dyn` value or a struct that ends in one.
 fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     match t.kind() {
-        ty::RawPtr(pointee, _) if pointee.is_slice() => Some(*pointee),
+        ty::RawPtr(pointee, _)
+            if pointee.is_slice() || pointee.is_trait() || dyn_tail(tcx, *pointee).is_some() =>
+        {
+            Some(*pointee)
+        }
         _ => thin_pointee(tcx, t),
     }
 }
@@ -2567,7 +2689,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => None,
         };
         // A dyn constant's coercion is never lowered, so its tag is unknown.
-        if pointee.is_trait() {
+        if pointee.is_trait() || dyn_tail(self.tcx, pointee).is_some() {
             return None;
         }
         let (place, object) = match (value, element) {
@@ -3485,7 +3607,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     o.ty(&self.body.local_decls, self.tcx).kind(),
-                    ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str() || inner.is_trait()
+                    ty::RawPtr(inner, _) if inner.is_slice()
+                        || inner.is_str()
+                        || inner.is_trait()
+                        || dyn_tail(self.tcx, *inner).is_some()
                 ) && thin_pointer(self.tcx, *to) =>
             {
                 s.op = Op::Cast;
@@ -3506,12 +3631,33 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // `UnsafeCell::get` of a cell with a `dyn` value: the pointer to a
+            // single-field struct as the pointer, or the `NonNull`, to that
+            // field.
+            Rvalue::Cast(CastKind::PtrToPtr | CastKind::Transmute, o, to)
+                if dyn_field_depth(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                    .is_some() =>
+            {
+                let from = o.ty(&self.body.local_decls, self.tcx);
+                let depth = dyn_field_depth(self.tcx, from, *to).unwrap_or_default();
+                let (id, mut projection) = self.operand_place(o)?;
+                projection.push(Projection::Deref);
+                projection.extend(std::iter::repeat_n(Projection::Field(0), depth));
+                s.op = Op::Ref;
+                s.lhs = self.slot(id, projection);
+                if to.is_adt() {
+                    let (id, mut projection) = self.place(dst)?;
+                    projection.push(Projection::Field(0));
+                    s.dst = self.slot(id, projection);
+                }
+            }
             // `*const dyn T` as `*mut dyn T` (and the identity cast after an
             // unsize coercion) keeps the pointer and its tag.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
-                    (ty::RawPtr(from, _), ty::RawPtr(to, _)) if from.is_trait() && from == to
+                    (ty::RawPtr(from, _), ty::RawPtr(to, _)) if from == to
+                        && (from.is_trait() || dyn_tail(self.tcx, *from).is_some())
                 ) =>
             {
                 s.op = Op::Use;
@@ -3589,121 +3735,64 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.dst = pointer(dst)?;
                 s.lhs = pointer(*p)?;
             }
-            // `Box<dyn Sub>` to `Box<dyn Super>` upcasts the pointer the box
-            // holds as a reference is upcast below.
-            Rvalue::Cast(
-                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
-                Operand::Copy(p) | Operand::Move(p),
-                to,
-            ) if boxed(self.tcx, p.ty(&self.body.local_decls, self.tcx).ty)
-                .zip(boxed(self.tcx, *to))
-                .is_some_and(|(from, to)| from.is_trait() && to.is_trait()) =>
-            {
-                let from = p.ty(&self.body.local_decls, self.tcx).ty;
-                let (Some(sub), Some(sup)) = (boxed(self.tcx, from), boxed(self.tcx, *to)) else {
-                    return self.fail(span, "unsize coercion");
-                };
-                let pointer = |place| {
-                    let (id, mut projection) = self.place(place)?;
-                    projection.extend(BOX_POINTER);
-                    Ok::<_, String>(self.slot(id, projection))
-                };
-                s.dst = pointer(dst)?;
-                s.lhs = pointer(*p)?;
-                if from == *to {
-                    s.op = Op::Use;
-                    return Ok(s);
-                }
-                let mut types = self.types.borrow_mut();
-                if types.index(self.tcx, sub).is_none() || types.index(self.tcx, sup).is_none() {
-                    drop(types);
-                    return self.fail(span, "unsize coercion");
-                }
-                types.dyn_upcasts.push((sub, sup));
-                drop(types);
-                s.op = Op::DynUpcast;
-            }
-            // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
-            // in both the source and the destination box.
-            Rvalue::Cast(
-                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
-                Operand::Copy(p) | Operand::Move(p),
-                to,
-            ) if boxed(self.tcx, *to).is_some_and(|t| t.is_trait()) => {
-                let from = p.ty(&self.body.local_decls, self.tcx).ty;
-                let (Some(concrete), Some(object)) = (boxed(self.tcx, from), boxed(self.tcx, *to))
-                else {
-                    return self.fail(span, "unsize coercion");
-                };
-                // Joining `if` and `match` arms coerces between equal types.
-                if from == *to {
-                    s.op = Op::Use;
-                    s.lhs = self.operand(&Operand::Copy(*p))?;
-                    return Ok(s);
-                }
-                let env = ty::TypingEnv::fully_monomorphized();
-                if !concrete.is_sized(self.tcx, env)
-                    || forwards_dyn(concrete, object)
-                    || self.types.borrow_mut().index(self.tcx, *to).is_none()
-                {
-                    return self.fail(span, "unsize coercion");
-                }
-                let pointer = |place| {
-                    let (id, mut projection) = self.place(place)?;
-                    projection.extend(BOX_POINTER);
-                    Ok::<_, String>(self.slot(id, projection))
-                };
-                s.op = Op::Unsize;
-                s.dst = pointer(dst)?;
-                s.lhs = pointer(*p)?;
-                s.rhs = self.dyn_tag(object, concrete);
-            }
-            // The tag of (trait, concrete type) selects the methods a dyn
-            // call runs; an upcast keeps the tag.
+            // A coercion to `dyn Trait`, or to a struct that ends in one, of a
+            // reference, a raw pointer, or the pointer a `Box`, `Rc`, `Arc` or
+            // `Weak` holds. The tag of the concrete type selects the methods a
+            // dyn call runs; an upcast keeps the tag.
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
                 o,
                 to,
             ) => {
-                let (
-                    ty::Ref(_, from, _) | ty::RawPtr(from, _),
-                    ty::Ref(_, to, _) | ty::RawPtr(to, _),
-                ) = (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind())
-                else {
+                let from = o.ty(&self.body.local_decls, self.tcx);
+                let Some((path, source, target)) = coerced_pointer(self.tcx, from, *to) else {
                     return self.fail(span, "unsize coercion");
                 };
-                if !to.is_trait() {
-                    return self.fail(span, "unsize coercion");
-                }
-                // Joining `if` arms coerces between equal erased dyn types.
-                if from == to {
+                // Joining `if` and `match` arms coerces between equal types.
+                if source == target {
                     s.op = Op::Use;
                     s.lhs = self.operand(o)?;
                     return Ok(s);
                 }
-                if from.is_trait() {
-                    let mut types = self.types.borrow_mut();
-                    if types.index(self.tcx, *from).is_none()
-                        || types.index(self.tcx, *to).is_none()
-                    {
-                        drop(types);
-                        return self.fail(span, "unsize coercion");
-                    }
-                    types.dyn_upcasts.push((*from, *to));
-                    drop(types);
-                    s.op = Op::DynUpcast;
-                    s.lhs = self.operand(o)?;
-                    return Ok(s);
-                }
-                if !from.is_sized(self.tcx, ty::TypingEnv::fully_monomorphized())
-                    || forwards_dyn(*from, *to)
-                    || self.types.borrow_mut().index(self.tcx, *to).is_none()
+                let env = ty::TypingEnv::fully_monomorphized();
+                let (concrete, object) = self
+                    .tcx
+                    .struct_lockstep_tails_for_codegen(source, target, env);
+                let upcast = concrete.is_trait() && object.is_trait();
+                let mut types = self.types.borrow_mut();
+                if !object.is_trait()
+                    || !(upcast || concrete.is_sized(self.tcx, env))
+                    || (!upcast && forwards_dyn(concrete, object))
+                    || types.index(self.tcx, source).is_none()
+                    || types.index(self.tcx, target).is_none()
                 {
+                    drop(types);
                     return self.fail(span, "unsize coercion");
                 }
-                s.op = Op::Unsize;
-                s.lhs = self.operand(o)?;
-                s.rhs = self.dyn_tag(*to, *from);
+                if upcast {
+                    types.dyn_upcasts.push((concrete, object));
+                }
+                drop(types);
+                if path.is_empty() {
+                    s.lhs = self.operand(o)?;
+                } else {
+                    let pointer = |(id, mut projection): (usize, Vec<Projection>)| {
+                        projection.extend(path.iter().copied());
+                        self.slot(id, projection)
+                    };
+                    s.dst = pointer(self.place(dst)?);
+                    s.lhs = pointer(self.operand_place(o)?);
+                }
+                s.op = if upcast {
+                    Op::DynUpcast
+                } else if target.is_trait() {
+                    Op::Unsize
+                } else {
+                    Op::UnsizeTailStruct
+                };
+                if !upcast {
+                    s.rhs = self.dyn_tag(object, concrete);
+                }
             }
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::ReifyFnPointer(_), _),
@@ -3970,7 +4059,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     loop {
         while functions.len() < ids.len() {
             let index = functions.len();
-            if dispatched_by_tag(ids[index].0) {
+            if dispatched_by_tag(tcx, ids[index].0) {
                 functions.push(None);
                 continue;
             }
@@ -4005,8 +4094,21 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             return Err("unsupported Rust dyn coercion recursion".into());
         }
         for index in 0..state.0 {
-            if dispatched_by_tag(ids[index].0) {
-                functions[index] = Some(dispatch(tcx, index, &mut ids, &mut types)?);
+            if dispatched_by_tag(tcx, ids[index].0) {
+                let (instance, _, call) = ids[index];
+                functions[index] = Some(match (instance.def, call) {
+                    (ty::InstanceKind::Intrinsic(_), Some(call)) => {
+                        dispatch_layout(tcx, instance, call, &mut types).ok_or_else(|| {
+                            format!(
+                                "unsupported Rust size of a dyn value at {}",
+                                tcx.sess
+                                    .source_map()
+                                    .span_to_diagnostic_string(call.source_callsite())
+                            )
+                        })?
+                    }
+                    _ => dispatch(tcx, index, &mut ids, &mut types)?,
+                });
             }
         }
     }
@@ -4020,12 +4122,118 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     Ok((functions, types.list))
 }
 // A dyn call, or the drop glue of a `dyn` value: `dispatch` builds its body.
-fn dispatched_by_tag(instance: ty::Instance<'_>) -> bool {
+fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
     match instance.def {
         ty::InstanceKind::Virtual(..) => true,
+        def @ ty::InstanceKind::Intrinsic(_) => dyn_layout_intrinsic(tcx, def),
         ty::InstanceKind::DropGlue(_, dropped) => dropped.is_some_and(|t| t.is_trait()),
         _ => false,
     }
+}
+// The concrete types coerced to `object`, each with its tag.
+fn dyn_cases<'tcx>(types: &Types<'tcx>, object: Ty<'tcx>) -> Vec<(usize, Ty<'tcx>)> {
+    types
+        .dyn_sources
+        .iter()
+        .filter(|(t, _)| *t == object)
+        .map(|&(_, concrete)| {
+            let tag = types.dyn_tags.iter().position(|&t| t == concrete);
+            (tag.unwrap(), concrete)
+        })
+        .collect()
+}
+// The body of `size_of_val` or `align_of_val` of a value that is or ends in a
+// `dyn`: a switch on the tag, returning each concrete type's constant.
+fn dispatch_layout<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: ty::Instance<'tcx>,
+    call: rustc_span::Span,
+    types: &mut Types<'tcx>,
+) -> Option<Function> {
+    let pointee = instance.args.type_at(0);
+    let source_map = tcx.sess.source_map();
+    let line = source_map.lookup_char_pos(call.source_callsite().lo()).line;
+    let mut path = vec![Projection::Deref];
+    let mut object = pointee;
+    while !object.is_trait() {
+        path.push(Projection::Field(components(tcx, object).len() as u32 - 1));
+        object = last_field(tcx, object)?;
+    }
+    path.push(Projection::Field(1));
+    let mut locals = Vec::new();
+    for (i, t) in [tcx.types.usize, Ty::new_imm_ptr(tcx, pointee)]
+        .into_iter()
+        .enumerate()
+    {
+        locals.push(Local {
+            ty: types.index(tcx, t)?,
+            name: format!("_{i}"),
+            ..Default::default()
+        });
+    }
+    let path: Box<[Projection]> = path.into();
+    let tag = FfiOperand {
+        is_local: 1,
+        value: 1,
+        projection: Slice::from_slice(&path),
+        ..Default::default()
+    };
+    let mut arena = Arena::default();
+    arena.projections.push(path);
+    let result = FfiOperand {
+        is_local: 1,
+        ..Default::default()
+    };
+    let block = |statements, terminator, targets| Block {
+        statements,
+        terminator,
+        message: String::new(),
+        targets,
+        args: vec![],
+    };
+    let jump = |op| Terminator {
+        op,
+        line,
+        ..Default::default()
+    };
+    let cases = dyn_cases(types, object);
+    let size = tcx.item_name(instance.def_id()).as_str() == "size_of_val";
+    let mut returns = Vec::new();
+    for &(_, concrete) in &cases {
+        let (bytes, align) = dyn_layout(tcx, pointee, concrete)?;
+        let value = if size { bytes.bytes() } else { align.bytes() };
+        returns.push(block(
+            vec![Statement {
+                op: Op::Use,
+                line,
+                dst: result,
+                lhs: FfiOperand::bits(scalar(tcx.types.usize)?, value.into()),
+                ..Default::default()
+            }],
+            jump(Op::Return),
+            vec![],
+        ));
+    }
+    let switch = Terminator {
+        arg: tag,
+        otherwise: cases.len() + 1,
+        ..jump(Op::Switch)
+    };
+    let targets = cases.iter().enumerate().map(|(i, &(tag, _))| SwitchTarget {
+        value: tag as u64,
+        target: i + 1,
+        high: 0,
+    });
+    let mut blocks = vec![block(vec![], switch, targets.collect())];
+    blocks.extend(returns);
+    blocks.push(block(vec![], jump(Op::Unreachable), vec![]));
+    Some(Function {
+        name: tcx.def_path_str_with_args(instance.def_id(), instance.args),
+        arg_count: 1,
+        locals,
+        blocks,
+        _arena: arena,
+    })
 }
 // The body of a dyn call: a switch on the receiver's tag, calling the method
 // of each concrete type coerced to the receiver's trait. No other tag exists.
@@ -4092,16 +4300,7 @@ fn dispatch<'tcx>(
             ..Default::default()
         });
     }
-    let cases: Vec<(usize, Ty<'tcx>)> = types
-        .dyn_sources
-        .iter()
-        .enumerate()
-        .filter(|(_, (t, _))| *t == object)
-        .map(|(_, &(_, concrete))| {
-            let tag = types.dyn_tags.iter().position(|&t| t == concrete);
-            (tag.unwrap(), concrete)
-        })
-        .collect();
+    let cases = dyn_cases(types, object);
     let jump = |op: Op, target: usize| Terminator {
         op,
         line,
@@ -5657,6 +5856,23 @@ fn lower<'tcx>(
                         stmts.extend(atomic.into_iter().map(|s| Statement { line, ..s }));
                         t.op = Op::Goto;
                         t.target = target.as_usize();
+                    }
+                    // The size and alignment of a value that is or ends in a `dyn`
+                    // depend on its tag: `dispatch_layout` selects them.
+                    ("core", _, [pointer], Some(target))
+                        if dyn_layout_intrinsic(tcx, ty::InstanceKind::Intrinsic(id))
+                            && (fn_args.type_at(0).is_trait()
+                                || dyn_tail(tcx, fn_args.type_at(0)).is_some()) =>
+                    {
+                        let instance = ty::Instance {
+                            def: ty::InstanceKind::Intrinsic(id),
+                            args: fn_args,
+                        };
+                        t.op = Op::Call;
+                        t.dst = ctx.local(*destination)?;
+                        t.callee = ctx.function_index(instance, term.source_info.span)?;
+                        t.target = target.as_usize();
+                        call_args.push(ctx.operand(&pointer.node)?);
                     }
                     // Intrinsics with a defined result: cold_path does
                     // nothing, likely, unlikely and black_box return their argument,

@@ -1331,17 +1331,6 @@ static std::string strip_py_space(const std::string &s)
   return first < last ? std::string(first, last) : std::string();
 }
 
-// strtod does not know PEP 515, so drop the separators first (#7558).
-static bool parse_py_float(const std::string &s, double &out)
-{
-  std::string digits;
-  if (s.empty() || !type_utils::strip_pep515_underscores(s, digits))
-    return false;
-  char *end = nullptr;
-  out = std::strtod(digits.c_str(), &end);
-  return end == digits.c_str() + digits.size();
-}
-
 // bytes([i0, i1, ...]) or bytes((i0, ...)): constant ints in range(0, 256).
 static std::optional<std::vector<uint8_t>>
 constant_byte_elements(const nlohmann::json &arg)
@@ -1723,7 +1712,7 @@ exprt function_call_expr::build_constant_from_arg() const
       // Try to parse as regular float
       {
         double dval;
-        if (!parse_py_float(trimmed, dval))
+        if (!type_utils::parse_py_float(trimmed, dval))
         {
           std::string m =
             "could not convert string to float : '" + raw_val + "'";
@@ -2879,11 +2868,7 @@ exprt function_call_expr::handle_list_popleft() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  // build_pop_list_call infers the popped element's compile-time type from the
-  // back of the type map (it was written for pop()); for a homogeneous deque
-  // — the FIFO use case (e.g. breadth_first_search) — front and back share a
-  // type, so this is exact. A heterogeneous deque could mis-type the front
-  // element; that richer case is left to a future index-aware type map.
+  // pop(0) takes the front entry's type from the type map.
   python_list list_helper(converter_, call_);
   return list_helper.build_pop_list_call(
     *list_symbol, from_integer(0, signedbv_typet(64)), call_);
@@ -5187,23 +5172,23 @@ exprt function_call_expr::dispatch_math_call()
       try_bounded_math_call(math_function_name(function_id_.get_function())))
     return *bounded;
   const std::string func_name = math_function_name(function_id_.get_function());
-  if (calls_overflow_model(func_name))
-    return handle_general_function_call();
+  if (calls_raising_model(func_name))
+    return to_value_expr(handle_general_function_call(), converter_.ns);
   const exprt result = handle_math_function_dispatch();
   return may_overflow(func_name, result) ? handle_general_function_call()
                                          : result;
 }
 
-// These math.py models raise OverflowError themselves; as calls they also
+// These math.py models raise CPython's errors themselves; as calls they also
 // keep short-circuit evaluation of the expression around them. A literal
 // argument is folded instead (may_overflow), and exp/sinh/cosh of a run-time
 // number take bounded_math, which raises too.
-bool function_call_expr::calls_overflow_model(const std::string &f) const
+bool function_call_expr::calls_raising_model(const std::string &f) const
 {
   const nlohmann::json &args = call_["args"];
-  const bool modelled =
-    f == "ldexp" || ((f == "expm1" || f == "exp2") && args.size() == 1 &&
-                     !is_number_literal(args[0]));
+  const bool modelled = f == "ldexp" || f == "fmod" ||
+                        ((f == "expm1" || f == "exp2") && args.size() == 1 &&
+                         !is_number_literal(args[0]));
   if (!modelled || converter_.is_model_file(call_))
     return false;
   if (
@@ -5310,16 +5295,20 @@ exprt function_call_expr::handle_math_function_dispatch()
       call_, converter_, type_handler_, converter_.current_function_name());
   };
 
+  // A call such as max(l) is typed by its callee's return type.
+  auto arg_value = [&](const nlohmann::json &arg) -> exprt {
+    return to_value_expr(converter_.get_expr(arg), converter_.ns);
+  };
   auto require_one_arg = [&]() -> exprt {
     if (args.size() != 1)
       throw std::runtime_error(func_name + "() expects exactly 1 argument");
-    return converter_.get_expr(args[0]);
+    return arg_value(args[0]);
   };
 
   auto require_two_args = [&]() -> std::pair<exprt, exprt> {
     if (args.size() != 2)
       throw std::runtime_error(func_name + "() expects exactly 2 arguments");
-    return {converter_.get_expr(args[0]), converter_.get_expr(args[1])};
+    return {arg_value(args[0]), arg_value(args[1])};
   };
   auto validate_real_arg = [&](const exprt &arg_expr) -> std::optional<exprt> {
     if (is_cpp_throw_expr(arg_expr))

@@ -3329,9 +3329,10 @@ Status: done in this PR (`vrs/fix-12851-rust-layout`, esbmc#12946) except for
 enums with a niche tag, so esbmc#12851 stays open. Chosen by the rule that a wrong
 verdict outranks a missing feature: esbmc#12851 is a false proof, and Ch23 and Ch24
 ask for a generic `T`, which includes enums and reordered structs. esbmc#12914 (a
-false alarm) and esbmc#12850 (reads of uninitialised memory) remain.
+false alarm) and esbmc#12850 (reads of uninitialised memory) remain. All
+1284 `rust-frontend` fixtures pass under Bitwuzla and under Z3 (120 s).
 
-Measured 2026-12-22 on ESBMC 8.9.0, master `a3b1dd7d8` plus this PR, Linux x86_64,
+Measured 2026-12-22 on ESBMC 8.9.0, master `400349d15` plus this PR, Linux x86_64,
 LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std
 `a53917f2dab` (nothing is copied from it here). Kani 0.68.0 (CBMC 6.11.0) is the
 reference.
@@ -3347,9 +3348,9 @@ reference.
 
 Challenge harnesses: the 2950 crates of the 22 generators in `scripts/vrs/` for
 Ch1, 2, 3, 6, 7, 9, 11, 12, 13, 14, 16, 17, 18, 20, 22, 23, 24, 25, 26, 27, 29 and 31,
-plain `esbmc main.rs`, Bitwuzla, 12 s each, 4 jobs. This run used the
-commit before the last fix (references to structs ending in a slice), without the
-merge of master:
+plain `esbmc main.rs`, Bitwuzla, 12 s each, 4 jobs. This run
+used commit `043bd6666` and its master `83354e930`, before the later fixes for
+references to structs ending in a slice and for `dyn` tails:
 
 | Result (2950 crates) | Master | This PR |
 |---|---|---|
@@ -3361,7 +3362,7 @@ merge of master:
 The three crates that differ were over the limit on master; alone, both builds
 decide them: `ch31/pop_order_3` in 22.0 s before and 1.6 s after,
 `ch31/into_sorted_vec_3` in 9.9 s and 1.4 s, `ch2/write_bytes_u8` in 3.6 s and
-3.9 s. Under Z3 the final build gives the same verdict as Bitwuzla on 526 of the
+3.9 s. Under Z3 commit `9496b6080` gives the same verdict as Bitwuzla on 526 of the
 529 crates of Ch1, 2, 23, 24, 26, 27 and 29; three `ch2/write_bytes_*` exceed 12 s.
 Many crates need `--incremental-bmc`, which this comparison did not use, so the
 counts are below those of the challenges' own sections. Bounded evidence, as

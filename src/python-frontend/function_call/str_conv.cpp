@@ -1304,12 +1304,8 @@ function_call_expr::handle_str_symbol_to_float(const symbolt *sym) const
   if (!value_opt)
     return std::nullopt;
 
-  std::string digits;
-  const bool separators_ok =
-    type_utils::strip_pep515_underscores(*value_opt, digits);
-  char *end = nullptr;
-  double dval = separators_ok ? std::strtod(digits.c_str(), &end) : 0.0;
-  if (!separators_ok || !end || end != digits.c_str() + digits.size())
+  double dval;
+  if (!type_utils::parse_py_float(*value_opt, dval))
     return std::nullopt;
   return from_double(dval, type_handler_.get_typet("float", 0));
 }
