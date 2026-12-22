@@ -611,6 +611,9 @@ private:
    */
   exprt
   handle_min_max(const std::string &func_name, irep_idt comparison_op) const;
+  /// Binds the operands @p exprs of min()/max() once each when one has a
+  /// side effect, since the selection reads each of them twice.
+  void bind_min_max_operands(std::vector<exprt> &exprs) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(
     const std::vector<exprt> &exprs,

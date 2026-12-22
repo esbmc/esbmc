@@ -2675,10 +2675,11 @@ bool function_call_expr::is_min_max_call() const
   if (args.size() >= 2)
     return true;
 
-  // Handle single-argument case if it's a tuple
+  // Handle single-argument case if it's a tuple. Only its type is read, so it
+  // is probed: converting it would plant its calls a second time.
   if (args.size() == 1)
   {
-    exprt arg = converter_.get_expr(args[0]);
+    exprt arg = converter_.probe_expr(args[0]);
     const typet &arg_type = converter_.ns.follow(arg.type());
 
     // Check if it's a tuple (struct with tag-tuple prefix)
