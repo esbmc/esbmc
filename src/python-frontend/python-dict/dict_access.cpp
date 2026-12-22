@@ -41,6 +41,40 @@ void python_dict_handler::refuse_untyped_key(
       location);
 }
 
+bool python_dict_handler::may_hold_other_number_key(
+  const exprt &key,
+  const exprt &keys) const
+{
+  const exprt &dict = keys.op0();
+  if (!dict.is_symbol())
+    return false;
+  const std::string &keys_id =
+    get_internal_list_id(dict.identifier().as_string(), true);
+  if (!converter_.get_element_type_registry().find(keys_id))
+    return false;
+  const nlohmann::json no_node;
+  python_list list_handler(converter_, no_node);
+  return list_handler.may_equal_other_number_type(
+    key, symbol_exprt(keys_id, keys.type()));
+}
+
+codet python_dict_handler::key_lookup(
+  const code_function_callt &find_call,
+  const exprt &key,
+  const nlohmann::json &node)
+{
+  const exprt &keys = find_call.arguments().front();
+  if (!may_hold_other_number_key(key, keys))
+    return find_call;
+  python_list list_handler(converter_, node);
+  code_assignt assign(
+    find_call.lhs(),
+    list_handler.find_number(
+      key, keys, "dict key lookup", find_call.location()));
+  assign.location() = find_call.location();
+  return assign;
+}
+
 void python_dict_handler::refuse(
   const std::string &message,
   const locationt &location)
@@ -298,7 +332,7 @@ exprt python_dict_handler::handle_dict_subscript(
   find_call.arguments().push_back(key_info.elem_size);
   find_call.type() = size_type();
   find_call.location() = location;
-  converter_.add_instruction(find_call);
+  converter_.add_instruction(key_lookup(find_call, key_expr, slice_node));
 
   // If index == SIZE_MAX the key was not found: throw KeyError so that
   // try/except KeyError handlers can catch it (instead of failing the
