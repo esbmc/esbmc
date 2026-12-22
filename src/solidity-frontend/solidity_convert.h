@@ -701,6 +701,10 @@ protected:
   std::string get_array_size(const nlohmann::json &type_descrpt);
   typet get_padded_type(const typet &t) const;
   static bool is_static_array_by_reference(const typet &t);
+  exprt allocate_static_array(
+    const exprt &src,
+    const typet &dest_type,
+    const locationt &location);
   bool convert_array_argument(
     const nlohmann::json &param,
     const nlohmann::json &arg_json,

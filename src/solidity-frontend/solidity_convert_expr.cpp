@@ -1691,6 +1691,14 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
+      if (
+        init.type().is_array() && elem_type.is_pointer() &&
+        get_sol_type(init.type()) == SolidityGrammar::SolType::ARRAY_LITERAL)
+      {
+        locationt loc;
+        get_location_from_node(expr, loc);
+        init = allocate_static_array(init, elem_type, loc);
+      }
       c_implicit_typecast(init, elem_type, ns);
       inits.operands().at(i) = init;
     }
@@ -3078,6 +3086,14 @@ bool solidity_convertert::get_binary_operator_expr(
       new_expr = code_skipt();
       return false;
     }
+    else if (
+      rt.is_pointer() && lt.is_pointer() && has_sol_array_size(lt) &&
+      has_sol_array_size(rt) &&
+      (get_sol_array_size(lt) != get_sol_array_size(rt) ||
+       lt.subtype() != rt.subtype() ||
+       get_sol_bytesn_size(lt.subtype()) != get_sol_bytesn_size(rt.subtype())))
+      // e.g. uint[4] a; uint8[2] b; a = b;
+      rhs = allocate_static_array(rhs, lt, l);
     else if (
       rt_sol == SolidityGrammar::SolType::ARRAY ||
       rt_sol == SolidityGrammar::SolType::ARRAY_LITERAL)

@@ -433,6 +433,63 @@ bool solidity_convertert::is_static_array_by_reference(const typet &t)
          t.is_array() && !t.subtype().is_pointer() && !t.subtype().is_array();
 }
 
+// Allocate a static array of type @p dest_type that starts with the elements of
+// @p src, itself an array literal or a pointer to a static array
+exprt solidity_convertert::allocate_static_array(
+  const exprt &src,
+  const typet &dest_type,
+  const locationt &location)
+{
+  const typet elem_type = dest_type.subtype();
+  const unsigned long src_size = std::stoul(get_sol_array_size(src.type()));
+  const unsigned long dest_size = std::stoul(get_sol_array_size(dest_type));
+  const exprt from =
+    src.id() == irept::id_array ? src : make_aux_var(src, location);
+
+  exprt size_of;
+  get_size_of_expr(elem_type, size_of);
+  side_effect_expr_function_callt alloc;
+  get_calloc_function_call(location, alloc);
+  alloc.arguments() = {from_integer(dest_size, size_type()), size_of};
+  exprt value = alloc;
+  c_implicit_typecast(value, dest_type, ns);
+  const exprt to = make_aux_var(value, location);
+
+  for (unsigned long i = 0; i < dest_size; i++)
+  {
+    const exprt index = from_integer(i, size_type());
+    exprt elem;
+    if (i < src_size)
+    {
+      elem = from.id() == irept::id_array
+               ? from.operands()[i]
+               : index_exprt(from, index, src.type().subtype());
+      convert_type_expr(ns, elem, elem_type, empty_json);
+    }
+    else if (is_bytesN_type(elem_type))
+    {
+      side_effect_expr_function_callt zero;
+      get_library_function_call_no_args(
+        "bytes_static_init_zero",
+        "c:@F@bytes_static_init_zero",
+        elem_type,
+        location,
+        zero);
+      zero.arguments().push_back(
+        from_integer(std::stoul(get_sol_bytesn_size(elem_type)), size_type()));
+      elem = zero;
+    }
+    else
+      continue;
+    exprt assign = side_effect_exprt("assign", elem_type);
+    assign.copy_to_operands(index_exprt(to, index, elem_type), elem);
+    assign.location() = location;
+    convert_expression_to_code(assign);
+    move_to_front_block(assign);
+  }
+  return to;
+}
+
 bool solidity_convertert::convert_array_argument(
   const nlohmann::json &param,
   const nlohmann::json &arg_json,
@@ -719,8 +776,7 @@ void solidity_convertert::get_aux_array(
       new_src_expr.operands().end(),
       [](const exprt &op) {
         const exprt &value = op.is_typecast() ? op.op0() : op;
-        return value.is_constant() || value.id() == "struct" ||
-               value.id() == "string-constant";
+        return value.is_constant() || value.id() == "string-constant";
       }))
   {
     added_symbol.set_value(new_src_expr);
