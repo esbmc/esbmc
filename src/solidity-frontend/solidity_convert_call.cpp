@@ -1683,11 +1683,8 @@ bool solidity_convertert::get_typed_call_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // condition: _addr == ins.$address
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt cond = exprt("=", bool_t);
-    cond.operands().push_back(addr_expr);
-    cond.operands().push_back(mem_addr);
+    // condition: _addr holds a contract of type str
+    exprt cond = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(cond, then);
@@ -2252,13 +2249,10 @@ bool solidity_convertert::try_get_delegate_shadow_call(
     convert_expression_to_code(assign_succ);
     then.move_to_operands(assign_succ);
 
-    // Guard: _addr == _ESBMC_Object_cand.$address
+    // Guard: _addr holds a contract of type cand
     exprt static_ins;
     get_static_contract_instance_ref(cand.cname, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt cond = exprt("=", bool_t);
-    cond.operands().push_back(base);
-    cond.operands().push_back(mem_addr);
+    exprt cond = get_dispatch_guard(base, cand.cname, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(cond, then);
@@ -2519,13 +2513,10 @@ bool solidity_convertert::get_call_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(_equal, then);
@@ -2640,6 +2631,27 @@ bool solidity_convertert::model_transaction(
   convert_expression_to_code(front_block);
   convert_expression_to_code(back_block);
   return false;
+}
+
+// _ESBMC_is_contract_at(_addr, _ESBMC_Object_x.$address, "x")
+exprt solidity_convertert::get_dispatch_guard(
+  const exprt &addr,
+  const std::string &cname,
+  const exprt &static_ins)
+{
+  exprt cname_expr;
+  get_cname_expr(cname, cname_expr);
+  side_effect_expr_function_callt guard;
+  get_library_function_call_no_args(
+    "_ESBMC_is_contract_at",
+    "c:@F@_ESBMC_is_contract_at",
+    bool_t,
+    locationt(),
+    guard);
+  guard.arguments().push_back(addr);
+  guard.arguments().push_back(member_exprt(static_ins, "$address", addr_t));
+  guard.arguments().push_back(cname_expr);
+  return guard;
 }
 
 // `call(address _addr, uint _val)`
@@ -2791,14 +2803,10 @@ bool solidity_convertert::get_call_value_definition(
 
     code_blockt then;
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addrp_t);
-
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     // msg_value = _val;
     exprt assign_val = side_effect_exprt("assign", val_expr.type());
@@ -3016,14 +3024,10 @@ bool solidity_convertert::get_transfer_definition(
 
     code_blockt then;
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addrp_t);
-
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     // msg_value = _val;
     exprt assign_val = side_effect_exprt("assign", val_expr.type());
@@ -3262,14 +3266,10 @@ bool solidity_convertert::get_send_definition(
 
     code_blockt then;
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     // msg_value = _val;
     exprt assign_val = side_effect_exprt("assign", val_expr.type());
@@ -3518,11 +3518,8 @@ bool solidity_convertert::get_staticcall_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // _addr == _ESBMC_Object_str.$address
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    // _addr holds a contract of type str
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(_equal, then);
@@ -3633,13 +3630,10 @@ bool solidity_convertert::get_delegatecall_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(_equal, then);

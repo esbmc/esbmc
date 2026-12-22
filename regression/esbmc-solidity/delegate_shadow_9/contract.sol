@@ -27,7 +27,8 @@ contract Proxy {
     function test() public {
         x = 0;
         y = 0;
-        address(this).delegatecall(
+        Logic logic = new Logic();
+        address(logic).delegatecall(
             abi.encodeWithSignature("setBoth(uint256,uint256)", uint256(10), uint256(20))
         );
         // Expected: x == 10, y == 20. This assert says y == 999 which
