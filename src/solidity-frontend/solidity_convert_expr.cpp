@@ -17,6 +17,7 @@
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
 #include <fstream>
+#include <regex>
 
 bool solidity_convertert::get_expr(const nlohmann::json &expr, exprt &new_expr)
 {
@@ -1331,6 +1332,37 @@ static std::string sol_builtin_spelling(const nlohmann::json &callee)
                                  : std::string();
 }
 
+// The size in bytes of an encoding, or "" when it depends on the values
+static std::string get_abi_encoded_size(
+  const std::string &encoder,
+  const nlohmann::json &arguments)
+{
+  const bool packed = encoder == "encodePacked";
+  if (!packed && encoder != "encode")
+    return "";
+
+  size_t size = 0;
+  for (const auto &arg : arguments)
+  {
+    const std::string type =
+      arg["typeDescriptions"]["typeIdentifier"].get<std::string>();
+    std::smatch match;
+    size_t packed_size;
+    if (std::regex_match(type, match, std::regex("t_u?int(\\d+)")))
+      packed_size = std::stoul(match[1].str()) / 8;
+    else if (std::regex_match(type, match, std::regex("t_bytes(\\d+)")))
+      packed_size = std::stoul(match[1].str());
+    else if (type == "t_bool")
+      packed_size = 1;
+    else if (type == "t_address" || type == "t_address_payable")
+      packed_size = 20;
+    else
+      return "";
+    size += packed ? packed_size : 32;
+  }
+  return std::to_string(size);
+}
+
 bool solidity_convertert::get_call_expr(
   const nlohmann::json &expr,
   const nlohmann::json &literal_type,
@@ -1531,6 +1563,10 @@ bool solidity_convertert::get_call_expr(
           nondet_arg.statement("nondet");
           call.arguments().push_back(nondet_arg);
         }
+        call.set(
+          "#sol_abi_size",
+          get_abi_encoded_size(func_id_str.substr(9), expr["arguments"]));
+        call.set("#sol_abi_exact", found_arg && expr["arguments"].size() == 1);
       }
       else
       {

@@ -1103,6 +1103,44 @@ bool solidity_convertert::is_bytes_type(const typet &t)
   return false;
 }
 
+// msg.data, type(C).creationCode and the abi.encode* models are integers that
+// stand for a byte string
+static bool is_opaque_bytes(const typet &t)
+{
+  return t.is_unsignedbv() || t.is_signedbv();
+}
+
+exprt solidity_convertert::get_opaque_bytes(const exprt &call)
+{
+  // known only for an encoding of values of fixed size
+  const std::string size = call.get("#sol_abi_size").as_string();
+  if (size.empty())
+  {
+    if (call.id() == "sideeffect")
+    {
+      exprt arguments = call;
+      convert_expression_to_code(arguments);
+      move_to_front_block(arguments);
+    }
+    return nondet_bytes_dynamic_expr;
+  }
+
+  side_effect_expr_function_callt bytes;
+  get_library_function_call_no_args(
+    "bytes_dynamic_from_abi",
+    "c:@F@bytes_dynamic_from_abi",
+    byte_dynamic_t,
+    call.location(),
+    bytes);
+  bytes.arguments() = {
+    call,
+    call.get_bool("#sol_abi_exact") ? exprt(true_exprt())
+                                    : exprt(false_exprt()),
+    from_integer(std::stoul(size), size_type()),
+    get_dynamic_pool()};
+  return bytes;
+}
+
 void solidity_convertert::convert_type_expr(
   const namespacet &ns,
   exprt &src_expr,
@@ -1263,7 +1301,9 @@ void solidity_convertert::convert_type_expr(
       // bytes2(0x1234) -> int literal
 
       locationt loc = src_expr.location();
-      if (is_bytes_type(dest_type))
+      if (is_bytes_type(dest_type) && is_opaque_bytes(src_type))
+        src_expr = make_aux_var(get_opaque_bytes(src_expr), loc);
+      else if (is_bytes_type(dest_type))
       {
         side_effect_expr_function_callt call;
         get_library_function_call_no_args(

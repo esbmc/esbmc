@@ -261,6 +261,29 @@ __ESBMC_HIDE:;
   return b;
 }
 
+unsigned char nondet_uchar();
+
+/* The result of abi.encode/encodePacked as bytes. The model knows the content
+ * only when a single value is encoded: its last len bytes. */
+BytesDynamic bytes_dynamic_from_abi(
+  uint256_t value,
+  bool is_exact,
+  size_t len,
+  BytesPool *pool)
+{
+__ESBMC_HIDE:;
+  BytesDynamic b = {0};
+  b.offset = pool->pool_cursor;
+  b.length = len;
+  b.capacity = len;
+  b.initialized = 1;
+  for (size_t i = 0; i < len; i++)
+    pool->pool[b.offset + i] =
+      is_exact ? (unsigned char)(value >> (8 * (len - 1 - i))) : nondet_uchar();
+  pool->pool_cursor += len;
+  return b;
+}
+
 BytesStatic bytes_static_truncate_from_dynamic(
   const BytesDynamic *src,
   size_t new_len,

@@ -272,6 +272,7 @@ const static std::vector<std::string> solidity_c_models = {
   "bytes_dynamic_from_static",
   "bytes_dynamic_from_string",
   "bytes_dynamic_from_hex",
+  "bytes_dynamic_from_abi",
   "bytes_dynamic_concat",
   "bytes_dynamic_copy",
   "bytes_dynamic_set",

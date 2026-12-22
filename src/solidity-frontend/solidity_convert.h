@@ -926,9 +926,10 @@ protected:
   bool is_byte_type(const typet &t);
   bool is_bytes_type(const typet &t);
   bool is_bytesN_type(const typet &t);
-  exprt make_aux_var(exprt &val, const locationt &location);
+  exprt make_aux_var(const exprt &val, const locationt &location);
   void get_bytesN_size(const exprt &src_expr, exprt &len_expr);
   exprt get_dynamic_pool();
+  exprt get_opaque_bytes(const exprt &call);
 
   contextt &context;
   namespacet ns;

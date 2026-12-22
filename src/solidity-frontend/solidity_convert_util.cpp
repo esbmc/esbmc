@@ -825,7 +825,9 @@ bool solidity_convertert::get_empty_array_ref(
   return false;
 }
 
-exprt solidity_convertert::make_aux_var(exprt &val, const locationt &location)
+exprt solidity_convertert::make_aux_var(
+  const exprt &val,
+  const locationt &location)
 {
   // If val is already a symbol, no need to create an aux variable
   if (val.is_symbol())
