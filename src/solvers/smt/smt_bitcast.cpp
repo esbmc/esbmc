@@ -687,9 +687,9 @@ smt_astt smt_solver_baset::convert_bitcast_to_struct(
 {
   expr2tc new_from = from;
 
-  // Converting from fp to struct, we simply convert the fp to bv and use
-  // the bv to struct method to do the job for us
-  if (is_floatbv_type(new_from))
+  // Converting from fp or a pointer to struct, we simply convert it to bv and
+  // use the bv to struct method to do the job for us
+  if (is_floatbv_type(new_from) || is_pointer_type(new_from))
     new_from = bitcast2tc(get_uint_type(new_from->type->get_width()), new_from);
 
   // Converting from an array or another struct, we convert it to bv and use
