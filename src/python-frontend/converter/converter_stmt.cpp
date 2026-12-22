@@ -1548,6 +1548,16 @@ void python_converter::handle_assignment_type_adjustments(
     return;
   }
 
+  // The converse: a bool is narrower than an any-type member, so storing it
+  // uncast writes one byte of the slot and leaves the others nondeterministic.
+  if (
+    lhs.is_member() && lhs.type() == any_type() &&
+    is_bool_type(scalar_probe_type(rhs.type())))
+  {
+    rhs = typecast_exprt(rhs, lhs.type());
+    return;
+  }
+
   refuse_function_into_str(lhs_symbol, lhs, rhs);
 
   // Handle assignment of function to function pointer variable
