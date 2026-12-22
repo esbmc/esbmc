@@ -233,6 +233,18 @@ TEST_CASE("mutating a recorded sequence", "[python-frontend][types]")
     REQUIRE(registry.size("lst") == 0);
   }
 
+  SECTION("erase_at drops the entry it names")
+  {
+    registry.record("lst", "e0", int_type());
+    registry.record("lst", "e1", string_type());
+    registry.erase_at("lst", 3);
+    REQUIRE(registry.size("lst") == 2);
+
+    registry.erase_at("lst", 0);
+    REQUIRE(registry.size("lst") == 1);
+    REQUIRE(registry.element_type("lst") == string_type());
+  }
+
   SECTION("reverse mirrors an in-place reversal")
   {
     registry.record("lst", "e0", int_type());
