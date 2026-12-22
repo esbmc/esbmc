@@ -1548,6 +1548,9 @@ changed line were each reported as disagreements.
   dispatcher recursive; symex unwinds it without bound even when the
   recursion is infeasible, so plain BMC runs out of memory. No wrong
   verdict results, but no verdict either.
+  The same holds for an iterator adaptor around a `Box<dyn Iterator>` that is
+  boxed as `dyn Iterator` again (`it = Box::new(it.map(f))`);
+  `--incremental-bmc` decides it.
 - Unions of floats, `bool`, `char`, structs, references or `MaybeUninit` fields, and padded or packed unions are rejected.
 - `f16` and `f128` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains

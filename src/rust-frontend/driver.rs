@@ -914,25 +914,21 @@ fn forwards_dyn(concrete: Ty<'_>, object: Ty<'_>) -> bool {
             .or_else(|| concrete.boxed_ty())
             .is_some_and(|p| p.is_trait())
 }
+// The trait whose impl for `Box` in alloc holds the method `def`.
+fn box_impl_trait(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    let implementor = tcx.type_of(tcx.impl_of_assoc(def)?).instantiate_identity();
+    (tcx.crate_name(def.krate).as_str() == "alloc" && implementor.skip_normalization().is_box())
+        .then(|| tcx.trait_of_assoc(tcx.trait_item_of(def)?))?
+}
 // `Iterator`, `DoubleEndedIterator` and `ExactSizeIterator` of `Box<I>`, which
 // call `I`'s methods through the box.
 fn box_iterator_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.crate_name(def.krate).as_str() == "alloc"
-        && tcx.impl_of_assoc(def).is_some_and(|i| {
-            tcx.type_of(i)
-                .instantiate_identity()
-                .skip_normalization()
-                .is_box()
-        })
-        && tcx
-            .trait_item_of(def)
-            .and_then(|m| tcx.trait_of_assoc(m))
-            .is_some_and(|t| {
-                matches!(
-                    tcx.item_name(t).as_str(),
-                    "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator"
-                )
-            })
+    box_impl_trait(tcx, def).is_some_and(|t| {
+        matches!(
+            tcx.item_name(t).as_str(),
+            "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator"
+        )
+    })
 }
 // A crate-local function, or a core function whose MIR rustc exports;
 // intrinsics have none, or a fallback body a backend may replace. std's
@@ -1103,19 +1099,9 @@ fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Deref::deref` and `DerefMut::deref_mut` of a box, which `Pin<Box<T>>`
 // calls: `&**self`.
 fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.crate_name(def.krate).as_str() == "alloc"
-        && tcx.impl_of_assoc(def).is_some_and(|i| {
-            matches!(
-                tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
-                ty::Adt(adt, _) if adt.is_box()
-            )
-        })
-        && tcx
-            .trait_item_of(def)
-            .and_then(|m| tcx.trait_of_assoc(m))
-            .is_some_and(|t| {
-                tcx.is_lang_item(t, LangItem::Deref) || tcx.is_lang_item(t, LangItem::DerefMut)
-            })
+    box_impl_trait(tcx, def).is_some_and(|t| {
+        tcx.is_lang_item(t, LangItem::Deref) || tcx.is_lang_item(t, LangItem::DerefMut)
+    })
 }
 // `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
 // that the pointer is the start of a heap object of `T`'s size.
