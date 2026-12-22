@@ -3220,6 +3220,11 @@ terminate under plain BMC: the reallocated buffer has a symbolic size, so
 assertion on both copied bytes Z3 gives no verdict in 120 s (Bitwuzla does), so
 the fixture uses `n <= 1`.
 
+**Found on the way, both on master too and not fixed here.** A read of an
+uninitialised `Vec` element is not reported (esbmc#12850), so no SUCCESSFUL above
+excludes uninitialised reads, which the challenge requires. A valid read from a
+`Vec` of an enum with payloads is a false alarm (esbmc#12851).
+
 **What a submission would need.** As for Challenge 24: contracts on the functions
 in `alloc::vec` passing the ESBMC `--binary` workflow, unbounded and generic in
 `T`. These crates are evidence, not a submission.
