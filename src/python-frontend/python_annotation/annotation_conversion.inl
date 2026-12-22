@@ -2619,7 +2619,7 @@ std::string python_annotation<Json>::get_type_from_binary_expr(
 
   if (is_str_operation(stmt, type, body))
     return "str";
-  return promote_to_float_operand(stmt, type);
+  return arithmetic_result_type(stmt, type);
 }
 
 /// Whether `+` on an untyped left operand, or `*` on an int count, has a str
@@ -2788,10 +2788,11 @@ bool python_annotation<Json>::is_array_operand(
 }
 
 /// True division of an int or bool yields a float, and so does other
-/// arithmetic with a float operand, but the type above is read from the left
-/// operand alone (`n / 2` or `n * 0.5` with an int `n`).
+/// arithmetic with a float operand; other arithmetic on a bool yields an int.
+/// But the type above is read from the left operand alone (`n / 2` or
+/// `n * 0.5` with an int `n`, `b + b` with a bool `b`).
 template <class Json>
-std::string python_annotation<Json>::promote_to_float_operand(
+std::string python_annotation<Json>::arithmetic_result_type(
   const Json &stmt,
   const std::string &type)
 {
@@ -2805,9 +2806,9 @@ std::string python_annotation<Json>::promote_to_float_operand(
   const std::string op = expr["op"].value("_type", "");
   if (op == "Div")
     return "float";
-  return arithmetic.count(op) != 0 && get_operand_type(expr["right"]) == "float"
-           ? "float"
-           : type;
+  if (arithmetic.count(op) == 0)
+    return type;
+  return get_operand_type(expr["right"]) == "float" ? "float" : "int";
 }
 
 template <class Json>

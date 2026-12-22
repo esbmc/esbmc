@@ -7517,6 +7517,25 @@ void python_converter::reject_number_to_list_retype(
       "loop, or while another scope reads it, is not supported");
 }
 
+// A bool rebound to an arithmetic result in a branch or loop: retyping it in
+// place makes str() and isinstance() read an int on the paths that skip it.
+void python_converter::reject_bool_to_int_retype(
+  const symbolt *symbol,
+  const typet &type,
+  const nlohmann::json &assignment) const
+{
+  const nlohmann::json &value = assignment["value"];
+  // &, | and ^ on bools give a bool.
+  if (
+    block_nesting_ != function_body_depth_ + 1 && symbol &&
+    symbol->get_type().is_bool() && type.is_signedbv() &&
+    value.value("_type", "") == "BinOp" &&
+    value["op"]["_type"].get<std::string>().rfind("Bit", 0) != 0)
+    throw std::runtime_error(
+      "rebinding the bool '" + symbol->name.as_string() +
+      "' to an int inside a branch or loop is not supported");
+}
+
 // A NumPy array rebound to an array of another shape or dtype: the symbol
 // holds one type, so retyping it in place would retype every earlier read.
 bool python_converter::is_numpy_array_reshape_rebind(
@@ -9377,6 +9396,8 @@ void python_converter::get_var_assign(
         // into the new, type-matched symbol.
       }
     }
+
+    reject_bool_to_int_retype(lhs_symbol, rhs.type(), ast_node);
 
     // Python dynamic typing: if a variable already has a numeric type (e.g.
     // double from float()) and is being reassigned to a pointer/string type
