@@ -1,0 +1,5 @@
+regression/esbmc/github_12426_branch
+regression/esbmc/github_12426_later_object
+regression/esbmc/github_12426_later_object_fail
+regression/esbmc-unix/github_12426
+regression/esbmc-unix/github_12426_fail

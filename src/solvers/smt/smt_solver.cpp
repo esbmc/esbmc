@@ -378,6 +378,7 @@ void smt_solver_baset::pop_ctx()
   if (layout_needed_at && *layout_needed_at >= ctx_level)
     layout_needed_at.reset();
   pop_entries(ptr_eq_sites, ctx_level, &ptr_eq_sitet::closed_at);
+  pop_pointer_provenance();
 
   pointer_logic.pop_back();
   addr_space_sym_num.pop_back();
@@ -3697,14 +3698,19 @@ bool smt_solver_baset::is_unsat_assumption(smt_astt)
   abort();
 }
 
+void smt_solver_baset::close_int_to_ptr()
+{
+  close_int_to_ptr_objects();
+  close_ptr_eq_sites();
+}
+
 void smt_solver_baset::pre_solve()
 {
   // A new solve produces a fresh model; drop memoised l_get values.
   l_get_cache.clear();
   get_ast_cache.clear();
 
-  close_int_to_ptr_objects();
-  close_ptr_eq_sites();
+  close_int_to_ptr();
 
   // NB: always perform tuple constraint adding first, as it covers tuple
   // arrays too, and might end up generating more ASTs to be encoded in
