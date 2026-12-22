@@ -4311,13 +4311,19 @@ fn lower<'tcx>(
                 // is in range; the C++ side checks it first.
                 StatementKind::Intrinsic(intrinsic) => {
                     if let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**intrinsic {
-                        // `to_vec` copies into a fresh allocation and
-                        // `append_elements` into reserved spare capacity, so
-                        // those copies are modelled; core's growth copies
-                        // are not.
+                        // `to_vec` copies into a fresh allocation,
+                        // `append_elements` and `extend_from_within` into
+                        // reserved spare capacity, and `retain_mut` and
+                        // `dedup_by` copy one element at a time, so those
+                        // copies are modelled; core's growth copies are not.
                         let modelled = string_helper(tcx, body.source.def_id())
-                            || tcx.def_path_str(body.source.def_id())
-                                == "std::vec::Vec::<T, A>::append_elements"
+                            || matches!(
+                                tcx.def_path_str(body.source.def_id()).as_str(),
+                                "std::vec::Vec::<T, A>::append_elements"
+                                    | "std::vec::Vec::<T, A>::retain_mut"
+                                    | "std::vec::Vec::<T, A>::dedup_by"
+                                    | "<std::vec::Vec<T, A> as std::vec::ExtendFromWithinSpec>::spec_extend_from_within"
+                            )
                             || binary_heap_item(tcx, body.source.def_id())
                             || core_integer_copy(
                                 tcx,

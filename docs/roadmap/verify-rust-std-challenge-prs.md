@@ -1812,7 +1812,7 @@ from the Ch17 table, and a bound for the `Split` drain loops.
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#12779 (issue) | `vrs/fix-12779-vec-spare-capacity` | in progress (this PR): `Vec::spare_capacity_mut`, `extend_from_within`; Ch23 (`Vec` part 1) measurement |
+| esbmc#12807 | `vrs/fix-12779-vec-spare-capacity` | this PR (fixes esbmc#12779): `Vec::spare_capacity_mut`, `extend_from_within`, `retain_mut`, `retain`, `dedup_by` and `dedup` lowered; Ch23 (`Vec` part 1) measured with the native frontend (112 crates, bounded; 72 to 88 with the expected verdict under Bitwuzla and Z3, none wrong, 24 rejected), `scripts/vrs/ch23_harnesses.py`. 14 fixtures |
 | esbmc#12632 | `vrs/ch22-str-iter-harnesses` | this PR (fixes esbmc#12635): Ch22 (`str` iterators) measured with the native frontend (56 crates, bounded; 26 to 45 with the expected verdict under Bitwuzla, 15 under Z3, none wrong), `scripts/vrs/ch22_harnesses.py`; `*mut [u8]` to `*mut str` casts and closure constants of closures lowered (`str[a..b]`, `str::from_utf8_mut`, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern, `Chars::nth`). 12 fixtures replace 2 `unsupported_*` ones: 955 of 955 `rust-frontend` fixtures under Bitwuzla, 954 of 955 under `--z3` |
 | esbmc#12608 | `vrs/cstr-from-bytes-with-nul-unchecked` | this PR: `CStr::from_bytes_with_nul_unchecked` in the crate's unsafe code with its safety contract (nonempty, last byte nul, no other nul) asserted at the call site; 4 `unsafe_cstr_unchecked_*` fixtures; Ch13 38 to 40 of 46 crates with the expected verdict |
 | esbmc#12579 | `vrs/ch8-smallsort-harnesses` | this PR: Ch8 (SmallSort) measured with the native frontend (47 crates, bounded, `u8`/`u32`; 45 of 47 with the expected verdict under Bitwuzla, 42 of 47 under Z3, none wrong, none rejected), `scripts/vrs/ch8_harnesses.py`. No frontend change, no fixture |
@@ -3163,3 +3163,67 @@ generic in `T`. These crates are evidence, not a submission.
 Next by the ranking: fold the pointer comparison above (16 crates here, and every
 `for` loop over a `Vec`; shared code, so it needs an SV-COMP run); then `Vec`
 part 1 (Ch23) once esbmc#12731 lands, and `String` (Ch10), both unmeasured.
+
+### Challenge 23 (`Vec` part 1): harnesses measured (PR vrs/fix-12779-vec-spare-capacity)
+
+Measured 2026-12-22 on ESBMC master `f88674af3` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3,
+verify-rust-std `04af94553731` for the challenge text only: the harnesses run
+alloc's MIR from the pinned toolchain, nothing is copied; the commit moved from
+`e7675c71520` because the checkout is a fresh clone of main). 4 jobs, 30 s each.
+Challenge 23 is open (tracking issue #284). Chosen as the next increment of the
+Ch24 entry: `Vec::remove` and `swap_remove` have landed.
+
+`scripts/vrs/ch23_harnesses.py` writes 112 crates over a `Vec` of 3
+nondeterministic elements (`u8` and `u32`): 56 pass crates, each with a `_fail`
+twin. Private functions are reached through the public API that calls them
+(`append` for `append_elements`, `extend_from_within` for
+`spec_extend_from_within` and `split_at_spare_mut_with_len`, `resize` for
+`extend_with`). They are not Kani's `proof_for_contract` harnesses and carry no
+contracts. **Bounded evidence:** the challenge requires arbitrary length and a
+generic `T`, so no result solves it. Reference verdicts: Kani 0.68.0 (CBMC
+6.11.0, `#[kani::unwind(6)]`) on the same crates gives the expected verdict on
+112 of 112.
+
+| Result (112 crates), against Kani | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| same verdict, plain BMC | 72 (64.3%) | 80 (71.4%) | 80 (71.4%) |
+| same verdict, only with `--incremental-bmc --max-k-step 8` | 0 | 8 (7.1%) | 8 (7.1%) |
+| different verdict | 0 | 0 | 0 |
+| unmodelled copy (fails closed at `copy_nonoverlapping is not modelled`) | 8 (7.1%) | 0 | 0 |
+| rejected by the frontend | 32 (28.6%) | 24 (21.4%) | 24 (21.4%) |
+
+Plain runs take at most 1.8 s, the 8 incremental ones (`retain_mut`, `dedup_by`)
+at most 4.3 s; those 8 do not terminate under plain BMC. The passing ones are
+decided by the forward condition, so they hold for these 3 elements.
+
+First stopping construct, 4 crates each:
+
+| Function | Stops at |
+|---|---|
+| `spare_capacity_mut`, `extend_from_within` (fixed here) | `raw pointer aggregate type mismatch` (esbmc#12779) |
+| `insert` | `ptr::copy` in `insert_mut` (claimed by esbmc#12793) |
+| `drain` | call to `Vec::drain` in the crate |
+| `split_off` | call to its `assert_failed` helper (`vec/mod.rs:3093`) |
+| `into_boxed_slice` | `transmute` of a wide pointer in `NonNull::<[T]>::new_unchecked` (`non_null.rs:238`) |
+| `try_from` | call to `<[T; N]>::try_from(Vec<T>)` in the crate |
+| `from_raw_parts` | `unsafe` call to `Vec::from_raw_parts` in the crate |
+
+**Not covered.** `from_nonnull` and `from_nonnull_in` (`from_parts` and
+`from_parts_in` in the pinned toolchain), `into_raw_parts_with_alloc`,
+`push_within_capacity` and the public `split_at_spare_mut` need unstable features
+that are not in `-Zallow-features`; elements with drop glue.
+
+**Limits found.** `extend_from_within(..n)` with a nondeterministic `n` does not
+terminate under plain BMC: the reallocated buffer has a symbolic size, so
+`memcpy` runs its byte loop. `--incremental-bmc` decides it; with `n <= 2` and an
+assertion on both copied bytes Z3 gives no verdict in 120 s (Bitwuzla does), so
+the fixture uses `n <= 1`.
+
+**What a submission would need.** As for Challenge 24: contracts on the functions
+in `alloc::vec` passing the ESBMC `--binary` workflow, unbounded and generic in
+`T`. These crates are evidence, not a submission.
+
+Next by the ranking (each blocks 4 crates): `split_off` (its helper has the shape
+of `remove`'s, and its copy the shape of `append_elements`'), then
+`Vec::from_raw_parts` with its allocation contract asserted, then `drain`.

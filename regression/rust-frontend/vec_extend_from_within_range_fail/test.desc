@@ -2,4 +2,5 @@ CORE
 main.rs
 
 ^Violated property:$
+^  range end index \{\} out of range for slice of length \{\}$
 ^VERIFICATION FAILED$
