@@ -7272,3 +7272,38 @@ byte-array and char-subtype sites are pinned by the GOTO diff only. The unmutate
 tests pass; the first 78 of 144 `complex|cmath` tests pass serially and three heavy `complex_cmath_log*` ones timed out under load but
 pass in 3.5 s alone with the same verdict as the unchanged binary. Not run: Bitwuzla (not built here), the unit tests and `check_python_tests.sh` (cut off at the time cap), the full python label, SV-COMP,
 coverage gate, clang-format 23 (local is 18; the changed lines follow the surrounding style).
+
+## 233. The bool-mask, view-hoist and update_symbol type tests read the IREP2 type (2026-12-21)
+
+Three more legacy type tests now probe with `scalar_probe_type`: the bool element test in
+`try_dispatch_bool_mask_variable_index` (`converter_expr.cpp`), the bool test on a Name operand in `freeze_numpy_view_operand`
+(`converter_view_hoist.cpp`), and the signedness read in `update_symbol` (`converter_symbols.cpp`). Same type ids as the legacy
+tests; the Python frontend builds no `c_enum`. Widths and the retyping of the symbol value stay legacy. Nothing unsupported is
+newly accepted.
+
+Evidence, Z3 only: `--goto-functions-only` output of the first 389 of the 836 `regression/numpy` directories whose name contains `mask`, `view`,
+`where` or `compress` is identical to the unchanged binary's, apart from timings, `__file__`, `unpack`, `compvar` and temporary
+paths. Making the three tests never match changes the GOTO of 28 of them (all `*mask*`) and fails all 28 with a conversion error,
+so the mask test is pinned by regression tests; the view-hoist and `update_symbol` sites are pinned by the GOTO diff only (no
+sampled test reaches them with a different result). Unit tests 1071/1071; `regression/numpy/.*mask` 36/36. Not run: Bitwuzla (not
+built here), the full numpy and python labels (10-minute cap), SV-COMP, coverage gate, `check_python_tests.sh` (no test files
+changed), clang-format 23 (local is 18, applied to the changed lines only).
+
+## 234. The string handler's format, conversion and membership type tests read the IREP2 type (2026-12-21)
+
+The value-type tests left in `string/string_handler.cpp` now probe with `scalar_probe_type`: the format-spec dispatch
+(`apply_format_specification`, `format_runtime_padding`, `format_runtime_value`), the bool and float arms of `str()`, `int()` and
+`chr()`, the `int()` base test, the character test in `handle_string_membership`, the pointee test in
+`handle_single_char_comparison`, and the bool default in `get_string_size`. No `is_bool`, `is_floatbv`, `is_signedbv` or
+`is_unsignedbv` call remains in that file. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python
+frontend builds none. Widths, `is_char_type` and the expression-id tests stay legacy. The refusals of `chr()` and `int()` are unchanged.
+
+Evidence, Z3 only: `--goto-functions-only` output of 335 `regression/python` directories (format specs, `format`, `str`, `chr`,
+`int` with a base, `in` on strings) is identical to the unchanged binary's, apart from timings, `__file__`, `unpack`, `compvar` and
+temporary paths. Each of the 25 changed tests was then made never to match, one at a time. Existing tests' GOTO changes for 14 of
+them; the new `irep2_scalar_to_str{,_fail}` fail for three more (runtime `str(bool)`, `str(float)` and decimal padding). For the
+float-constant arm of `str()` and the membership test only the GOTO of a scratch program changed. No program tried pins the other six:
+`get_string_size`, the bool arm of the format alignment, `int(bool)`, the two `int()` base tests and the pointee test. Of those 335
+tests and the two new ones, 335 pass; `ir_ieee_str_big_int{,_fail}_cvc5` need CVC5 (not built here) and fail with the unchanged binary
+too. Unit tests 1074/1074. Not run: Bitwuzla (its CaDiCaL download is blocked here), the full python label, SV-COMP, coverage gate,
+clang-format 23 (local is 18, applied to the changed lines only).

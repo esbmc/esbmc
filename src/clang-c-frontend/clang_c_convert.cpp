@@ -67,25 +67,6 @@ bool clang_c_convertert::convert()
   return false;
 }
 
-bool clang_c_convertert::convert_builtin_types()
-{
-  // Convert va_list_tag
-  const clang::Decl *q_va_list_decl = ASTContext->getVaListTagDecl();
-  if (q_va_list_decl)
-  {
-    exprt dummy;
-    if (get_decl(*q_va_list_decl, dummy))
-      return true;
-  }
-
-  // TODO: clang offers several informations from the target architecture,
-  // such as primitive type's size, much like our configt class. We could
-  // offer an option in the future to query them from the target system.
-  // See clang/Basic/TargetInfo.h for what clang has to offer
-
-  return false;
-}
-
 bool clang_c_convertert::convert_top_level_decl()
 {
   if (AST)
@@ -2393,6 +2374,32 @@ void clang_c_convertert::set_neon_compare_zero_lane_type(
   type_code = from_integer(code, type_code.type());
 }
 
+bool clang_c_convertert::get_scoped_body(
+  const clang::Stmt &body,
+  exprt &new_expr)
+{
+  if (llvm::isa<clang::CompoundStmt>(&body))
+    return get_expr(body, new_expr);
+
+  code_blockt block, *old_block = current_block;
+  current_block = &block;
+  const bool failed = get_expr(body, new_expr);
+  current_block = old_block;
+  if (failed)
+    return true;
+
+  if (block.operands().empty())
+    return false;
+
+  convert_expression_to_code(new_expr);
+  block.operands().push_back(new_expr);
+  locationt location_end;
+  get_final_location_from_stmt(body, location_end);
+  block.end_location(location_end);
+  new_expr = block;
+  return false;
+}
+
 bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -3678,7 +3685,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     exprt then;
-    if (get_expr(*ifstmt.getThen(), then))
+    if (get_scoped_body(*ifstmt.getThen(), then))
       return true;
 
     convert_expression_to_code(then);
@@ -3691,7 +3698,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (else_stmt)
     {
       exprt else_expr;
-      if (get_expr(*else_stmt, else_expr))
+      if (get_scoped_body(*else_stmt, else_expr))
         return true;
 
       convert_expression_to_code(else_expr);
@@ -3786,7 +3793,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     codet body = code_skipt();
-    if (get_expr(*while_stmt.getBody(), body))
+    if (get_scoped_body(*while_stmt.getBody(), body))
       return true;
 
     convert_expression_to_code(body);
@@ -3838,7 +3845,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     codet body = code_skipt();
-    if (get_expr(*do_stmt.getBody(), body))
+    if (get_scoped_body(*do_stmt.getBody(), body))
       return true;
 
     convert_expression_to_code(body);
@@ -3882,7 +3889,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     codet body = code_skipt();
     const clang::Stmt *body_stmt = for_stmt.getBody();
     if (body_stmt)
-      if (get_expr(*body_stmt, body))
+      if (get_scoped_body(*body_stmt, body))
         return true;
 
     convert_expression_to_code(body);
