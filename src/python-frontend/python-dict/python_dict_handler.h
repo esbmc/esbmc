@@ -256,6 +256,9 @@ public:
     const exprt &key,
     const nlohmann::json &node);
 
+  /// Whether @p key is one of @p keys.
+  exprt contains_key(const exprt &key, const exprt &keys);
+
   /// Stop a read of unknown type that can see a value other than a scalar.
   void refuse_untyped_aggregate_read(
     const exprt &dict_expr,
