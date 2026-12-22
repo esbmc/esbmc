@@ -720,6 +720,13 @@ public:
     const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
     bool checked);
 
+  /** --partial-order: under \p when, claim that each of \p mutexes is held,
+   *  or is not if \p held_expected is false, and release none of them. */
+  void claim_without_release(
+    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    const expr2tc &when,
+    bool held_expected);
+
   /** --partial-order: claim that a mutex is held at the unlock about to be
    *  recorded under \p cond, as the operational model of
    *  --lock-order-check and --deadlock-check asserts, or with
@@ -759,11 +766,11 @@ public:
 
   /** --partial-order: a lock of a recursive mutex its owner already holds,
    *  and an unlock that leaves it held, nest instead of recording an event;
-   *  an error-checking mutex refuses a lock by its owner and an unlock by
-   *  another thread, which record none either. Narrows each condition in
-   *  \p mutexes to the calls that do record one, updates the active
-   *  thread's depth on each mutex, sets \p refused to the condition under
-   *  which the call is refused, and returns the one under which it nests.
+   *  an error-checking mutex refuses a lock by its owner, and either kind an
+   *  unlock by another thread, which record none either. Narrows each
+   *  condition in \p mutexes to the calls that do record one, updates the
+   *  active thread's depth on each mutex, sets \p refused to the condition
+   *  under which the call is refused, and returns the one under which it nests.
    *  A trylock that is not nested takes its mutex if \p taken holds. */
   expr2tc track_owner(
     std::vector<std::pair<expr2tc, expr2tc>> &mutexes,

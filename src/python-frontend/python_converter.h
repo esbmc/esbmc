@@ -673,6 +673,15 @@ public:
     return {};
   }
 
+  // The symbol an annotated assignment to `name` creates.
+  symbolt create_assigned_symbol(
+    const std::string &module,
+    const std::string &name,
+    const symbol_id &sid,
+    const locationt &location,
+    const typet &type,
+    bool is_global) const;
+
   symbolt create_symbol(
     const std::string &module,
     const std::string &name,
@@ -1461,6 +1470,7 @@ private:
   /// __len__, or raising TypeError as CPython does when it defines none.
   /// Returns nil when @p element is not such a call.
   exprt get_len_on_class_instance(const nlohmann::json &element);
+  bool is_reverse_iterator_len(const nlohmann::json &arg);
   static bool is_pure_read(const nlohmann::json &node);
   exprt
   get_len_on_list_element(const nlohmann::json &arg, const locationt &location);

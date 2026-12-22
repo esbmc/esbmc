@@ -324,6 +324,16 @@ bool python_converter::is_identity_function(
   return false;
 }
 
+// reversed() is modelled as a reversed list, which has a length, but Python
+// returns an iterator, which has none. A __reversed__ may return anything.
+bool python_converter::is_reverse_iterator_len(const nlohmann::json &arg)
+{
+  return json_utils::is_named_call(arg) && arg["func"]["id"] == "reversed" &&
+         arg["args"].size() == 1 && count_bindings(*ast_json, "len") == 0 &&
+         count_bindings(*ast_json, "reversed") == 0 &&
+         !is_class_instance(arg["args"][0]);
+}
+
 exprt python_converter::get_len_on_class_instance(const nlohmann::json &element)
 {
   if (
@@ -335,6 +345,16 @@ exprt python_converter::get_len_on_class_instance(const nlohmann::json &element)
 
   const nlohmann::json &arg = element["args"][0];
   const locationt location = get_location_from_decl(element);
+  if (is_reverse_iterator_len(arg))
+  {
+    exprt sequence = get_expr(arg["args"][0]);
+    convert_function_call_to_side_effect(sequence);
+    code_expressiont evaluate(sequence);
+    evaluate.location() = location;
+    current_block->copy_to_operands(evaluate);
+    return get_exception_handler().gen_exception_raise(
+      "TypeError", "object of type 'list_reverseiterator' has no len()");
+  }
   if (has_dunder_method(arg, "__len__"))
     return checked_len_result(
       get_expr(
