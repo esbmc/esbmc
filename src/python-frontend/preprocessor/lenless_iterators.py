@@ -11,13 +11,19 @@ import ast
 from preprocessor.binding_sites import binding_sites, has_star_import
 
 
+def _single_arg(node, name):
+    """The argument of `node` when it is `name(arg)`, else None."""
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
+            and len(node.args) == 1 and not node.keywords):
+        return node.args[0]
+    return None
+
+
 def _iterator_kind(value, sites):
     """The type name of the iterator `value` builds, or None."""
     if isinstance(value, ast.GeneratorExp):
         return "generator"
-    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-            and value.func.id == "reversed" and sites["reversed"] == 0 and len(value.args) == 1
-            and not value.keywords and isinstance(value.args[0], ast.List)):
+    if sites["reversed"] == 0 and isinstance(_single_arg(value, "reversed"), ast.List):
         return "list_reverseiterator"
     return None
 
@@ -34,10 +40,7 @@ def mark_lenless_len_calls(module):
         if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
     }
     for node in ast.walk(module):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id == "len" and len(node.args) == 1 and not node.keywords):
-            continue
-        arg = node.args[0]
+        arg = _single_arg(node, "len")
         if isinstance(arg, ast.Name):
             arg = held.get(arg.id) if sites[arg.id] == 1 else None
         kind = _iterator_kind(arg, sites)
