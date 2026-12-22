@@ -1,0 +1,5 @@
+CORE
+main.rs
+--memory-leak-check
+dereference failure: forgotten memory: dynamic_\d+_value$
+^VERIFICATION FAILED$

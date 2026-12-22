@@ -182,6 +182,7 @@ limitations.
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
 | `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
+| recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
 
 ## Kani suite
 
@@ -4050,3 +4051,66 @@ change.
   not folded, as for VecDeque `push_back`); `Vec::drain`, `retain`, `extend`
   on iterators, `sort` stay rejected.
 - Next run: `Vec::insert` once esbmc#12715 lands, then slice `sort`.
+
+## Recursive types increment
+
+A type that points to itself was rejected as `unsupported Rust local type`:
+building its type table entry visited the type again. `Types::entry` now leaves
+the pointee of a pointer or slice to a recursive type open, and `Types::index`
+adds it once the type that holds the pointer is complete. The C++ side gives
+such a pointer a `symbol_type2t` subtype and adds the type symbol, as the C
+frontend does for `struct node *`; operations that need the pointee's size or
+shape follow the symbol. No irep2 extension, and no change outside
+`src/rust-frontend`. If any part of a type is unsupported, the entries it added
+are removed, so an unused static of that type leaves no unfinished entry.
+
+The increment is not from the Kani ranking: linked lists and trees are basic
+Rust, and master rejected them without listing the limitation. No adapted Kani
+harness needs only this.
+
+- Fixtures (new, 23): `recursive_*` (20), `pointer_chain_pass`,
+  `unsupported_recursive_growing`, `unsupported_recursive_member`.
+- Rust fixtures: 1092/1092 under Bitwuzla 0.9.0 and 1092/1092 under Z3 4.8.12.
+  `binary_heap_concrete_{pass,fail}` are `THOROUGH` and were run in that mode;
+  `--modes CORE` skips them and the README loop counts that as a failure
+  (#12735). `ctest -LE regression`: 974/974. No file outside
+  `src/rust-frontend` changed, so no other regression label was run.
+- Native oracle: 21/21 agree (every 8-bit input, 10011 runs for the `i32` one).
+  Kani 0.68.0: 20/20 agree (`recursive_leak_fail` is not given to Kani). The
+  tree fixtures need `--unwind 4` in Kani.
+- GOTO (`recursive_list_fail`, `--goto-functions-only`): `Box<Node>` holds
+  `tag-Node * pointer`; `tail.0.pointer.pointer=MALLOC(tag-Node { unsigned char
+  value; unsigned char [7] anon_pad#1; tag-std::option::Option<...> ... })`,
+  `head={ .value=1, .next=_7 }`, `_18=_23->value`, with the null and alignment
+  claims of each dereference and `ASSERT 0 // assertion failed: next.value !=
+  200`.
+- Mutation (scratch drivers, preloaded): without the deferral, and with a wrong
+  pointee index, the 19 verdict fixtures written by then fail; without the
+  rollback `recursive_static_unlowered_pass` fails; with component levels bounded
+  by the recursion limit (128) `pointer_chain_pass` is rejected. On master
+  `unsupported_recursive_growing` does not terminate.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `bdacb49`, 799 harnesses,
+  317 dropped, conversion only: `--goto-functions-only`, 30 s), master
+  `adcc597a9` against this PR: no harness changes outcome. Converts 266 (33.3%),
+  resource-limited 24 (3.0%), rejected by the frontend 78 (9.8%), rejected by
+  rustc 431 (53.9%).
+- Frontend rejections by first diagnostic (78): local types 28 (`dyn` of std
+  traits, `Rc`/`Arc` of `dyn` or slices and coroutines 15, unions with padding 7,
+  custom DST pointers 5, `ArgParser` 1), float `exp`/`log`/`powf` 11, `extern`
+  function calls 8, constants 7, transmutes in the crate 4, `fn` pointer
+  comparison 2, the rest calls, unsize coercions and expressions.
+- Probes rejected or without a verdict, 35 of 87: `Vec` of elements with drop
+  glue (`Box`, `Vec`, `String`, `Box<dyn>`) 4, other `Vec` methods and iteration
+  8 (two of them give no verdict in 15 s), `dyn` of std traits 4, collections (`BTreeMap`, `HashMap`, `LinkedList`) 3,
+  `OnceLock`, `LazyLock` and thread-locals 3, threads and channels 2, others 11. `Vec::extend` of an array, `Iterator::collect` into a `Vec` and
+  `Vec::retain` end in an internal compiler error of rustc rather than a
+  diagnostic.
+- Limitations: plain BMC does not bound a `for` loop over a slice of a recursive
+  type (the simplifier keeps a cast to a pointer whose subtype is a symbol, so
+  the end test is not constant); `--incremental-bmc` and `--k-induction` prove
+  it. An `Rc<T>` whose `T` has an `Option<Box<_>>` or `Option<Rc<_>>` field fails
+  `the layout's size differs from the allocation's`: a false failure, also on
+  master and without recursion, since an enum here has no niche. `Vec<Node>` in
+  `Node` stops at the drop glue of `Vec` elements. Coverage of the added C++
+  lines unmeasured.
+- Next run: `Vec<T>` of elements with drop glue (`drop_in_place::<[T]>`).

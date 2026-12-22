@@ -80,6 +80,8 @@ KANI_UNWIND = {
     "ref_loop_kinduction_fail": 11,
     "recursion_pass": 12,
     "recursion_fail": 7,
+    "recursive_tree_pass": 4,
+    "recursive_tree_fail": 4,
     "generic_bound_pass": 10,
     "generic_bound_fail": 10,
     "box_recursion_pass": 5,
