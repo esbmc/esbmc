@@ -217,6 +217,40 @@ static bool is_noop_expression(const nlohmann::json &expr)
            is_identifier(expr["expression"])));
 }
 
+// Convert the body of a branch or loop. The statements its expressions queue
+// belong to the body, which need not be a block: `if (b) return (1, 2);`
+bool solidity_convertert::get_nested_statement(
+  const nlohmann::json &stmt,
+  codet &body)
+{
+  ScopeGuard<code_blockt> front_guard(expr_frontBlockDecl, code_blockt());
+  ScopeGuard<code_blockt> back_guard(expr_backBlockDecl, code_blockt());
+
+  exprt code;
+  if (get_statement(stmt, code))
+    return true;
+  convert_expression_to_code(code);
+  if (
+    expr_frontBlockDecl.operands().empty() &&
+    expr_backBlockDecl.operands().empty())
+  {
+    body = to_code(code);
+    return false;
+  }
+
+  code_blockt block;
+  block.location() = code.location();
+  for (const exprt &op : expr_frontBlockDecl.operands())
+    block.copy_to_operands(op);
+  block.copy_to_operands(code);
+  for (const exprt &op : expr_backBlockDecl.operands())
+    block.copy_to_operands(op);
+  for (exprt &op : block.operands())
+    convert_expression_to_code(op);
+  body = block;
+  return false;
+}
+
 bool solidity_convertert::get_statement(
   const nlohmann::json &stmt,
   exprt &new_expr)
@@ -578,10 +612,8 @@ bool solidity_convertert::get_statement(
     // 4. annotate body
     codet body = code_skipt();
     if (stmt.contains("body"))
-      if (get_statement(stmt["body"], body))
+      if (get_nested_statement(stmt["body"], body))
         return true;
-
-    convert_expression_to_code(body);
 
     code_fort code_for;
     code_for.init() = init;
@@ -602,11 +634,9 @@ bool solidity_convertert::get_statement(
       return true;
 
     // 2. Then: make a exprt for trueBody
-    exprt then;
-    if (get_statement(stmt["trueBody"], then))
+    codet then;
+    if (get_nested_statement(stmt["trueBody"], then))
       return true;
-
-    convert_expression_to_code(then);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(cond, then);
@@ -615,11 +645,10 @@ bool solidity_convertert::get_statement(
     // an "else" block
     if (stmt.contains("falseBody"))
     {
-      exprt else_expr;
-      if (get_statement(stmt["falseBody"], else_expr))
+      codet else_expr;
+      if (get_nested_statement(stmt["falseBody"], else_expr))
         return true;
 
-      convert_expression_to_code(else_expr);
       if_expr.copy_to_operands(else_expr);
     }
 
@@ -633,10 +662,8 @@ bool solidity_convertert::get_statement(
       return true;
 
     codet body = codet();
-    if (get_block(stmt["body"], body))
+    if (get_nested_statement(stmt["body"], body))
       return true;
-
-    convert_expression_to_code(body);
 
     code_whilet code_while;
     code_while.cond() = cond;
@@ -652,10 +679,8 @@ bool solidity_convertert::get_statement(
       return true;
 
     codet body = codet();
-    if (get_block(stmt["body"], body))
+    if (get_nested_statement(stmt["body"], body))
       return true;
-
-    convert_expression_to_code(body);
 
     code_dowhilet code_dowhile;
     code_dowhile.cond() = cond;

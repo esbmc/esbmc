@@ -403,6 +403,7 @@ protected:
     const nlohmann::json &expr,
     exprt &new_expr); // For Solidity's mutually inclusive: rule block and rule
                       // statement
+  bool get_nested_statement(const nlohmann::json &stmt, codet &body);
   bool get_statement(const nlohmann::json &block, exprt &new_expr);
   bool get_expr(const nlohmann::json &expr, exprt &new_expr);
   bool get_expr(
