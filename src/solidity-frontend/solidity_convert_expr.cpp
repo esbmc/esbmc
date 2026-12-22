@@ -705,7 +705,13 @@ bool solidity_convertert::get_expr(
     // 1. get source expr
     //! assume: only one argument
     assert(expr["arguments"].size() == 1);
-    if (get_expr(expr["arguments"][0], literal_type, from_expr))
+    // A literal takes the type of this conversion: in bytes32(bytes4(0x1234))
+    // the type wanted from the outer one does not apply to it.
+    const nlohmann::json &arg = expr["arguments"][0];
+    const nlohmann::json &arg_type = arg.value("nodeType", "") == "Literal"
+                                       ? expr["typeDescriptions"]
+                                       : arg["typeDescriptions"];
+    if (get_expr(arg, arg_type, from_expr))
       return true;
 
     // 2. get target type
