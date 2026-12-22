@@ -9,6 +9,7 @@ runs later, so a read there means the import.
 # pylint: disable=missing-function-docstring
 
 import ast
+import builtins
 import importlib
 
 from preprocessor.binding_sites import binding_sites
@@ -17,9 +18,11 @@ from preprocessor.unbound_locals import _own_scope_nodes
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
 # Statements built from these alone run no function of the program.
 _QUIET = (ast.Import, ast.ImportFrom, ast.alias, ast.Pass, ast.Expr, ast.Assign, ast.Constant,
-          ast.Name, ast.Tuple, ast.List, ast.expr_context)
+          ast.Name, ast.expr_context)
 
 
 def _imported_module(node):
@@ -60,37 +63,52 @@ def _import_binds(stmt, name):
     return any((a.asname or a.name) == name for a in stmt.names)
 
 
+def _scope_binds(node, name):
+    """Whether `name` is local to the scope `node` opens, nested scopes aside."""
+    if isinstance(node, _COMPREHENSIONS):
+        nodes = [n for generator in node.generators for n in ast.walk(generator.target)]
+    elif isinstance(node, ast.ClassDef):
+        nodes = _own_scope_nodes(node)
+    else:
+        nodes = list(ast.iter_child_nodes(node.args))
+        if not isinstance(node, ast.Lambda):
+            nodes += _own_scope_nodes(node)
+    return binding_sites(node, nodes)[name] > 0
+
+
 def _split_reads(root, name):
     """The reads of `name` in `root` that run with it, and those in a function
-    body, a generator or a scope with its own `name`, which may not."""
+    body, a generator or a class with its own `name`, which may not."""
     now, later = [], []
-
-    def binds(node):
-        return binding_sites(node)[name] > (getattr(node, "name", None) == name)
 
     def visit(node, reads):
         if isinstance(node, ast.Name) and node.id == name:
             reads.append(node)
-        own = isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.ClassDef)) and \
-            binds(node)
-        inner = later if own or isinstance(node, ast.GeneratorExp) else reads
-        for field, value in ast.iter_fields(node):
-            deferred = field == "body" and isinstance(node, _FUNCTIONS + (ast.Lambda, ))
-            if deferred and binds(node):
-                continue
-            for child in value if isinstance(value, list) else [value]:
-                if isinstance(child, ast.AST):
-                    visit(child, later if deferred else inner)
+        body = []
+        if isinstance(node, _COMPREHENSIONS) and _scope_binds(node, name):
+            visit(node.generators[0].iter, reads)
+            return
+        if isinstance(node, _FUNCTIONS + (ast.Lambda, )):
+            body = node.body if isinstance(node.body, list) else [node.body]
+            for child in [] if _scope_binds(node, name) else body:
+                visit(child, later)
+        elif isinstance(node, ast.GeneratorExp) or (isinstance(node, ast.ClassDef)
+                                                    and _scope_binds(node, name)):
+            reads = later
+        for child in ast.iter_child_nodes(node):
+            if child not in body:
+                visit(child, reads)
 
     visit(root, now)
     return now, later
 
 
 def _runs_no_function(stmt):
-    if isinstance(stmt, _FUNCTIONS):
-        return not stmt.decorator_list and not any(
-            isinstance(n, ast.Call) for n in ast.walk(stmt.args))
-    return all(isinstance(n, _QUIET) for n in ast.walk(stmt))
+    if not isinstance(stmt, _FUNCTIONS):
+        return all(isinstance(n, _QUIET) for n in ast.walk(stmt))
+    evaluated = [stmt.returns, *stmt.args.defaults, *stmt.args.kw_defaults]
+    evaluated += [a.annotation for a in ast.walk(stmt.args) if isinstance(a, ast.arg)]
+    return not stmt.decorator_list and all(e is None or isinstance(e, _QUIET) for e in evaluated)
 
 
 def _rename_defs(module, name, sites, module_name):
@@ -120,7 +138,8 @@ def rename_defs_rebound_by_imports(module, module_name):
     """Keep a def apart from the one `from` import that rebinds its name."""
     defs = {}
     for index, stmt in enumerate(module.body):
-        if isinstance(stmt, _FUNCTIONS):
+        # The converter runs the builtin for an import of its name, def or not.
+        if isinstance(stmt, _FUNCTIONS) and not hasattr(builtins, stmt.name):
             defs.setdefault(stmt.name, []).append(index)
     module.body = [_unwrap_guarded_import(stmt, defs) for stmt in module.body]
     declarations = [n for n in ast.walk(module) if isinstance(n, ast.Global)]

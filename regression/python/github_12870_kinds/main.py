@@ -12,10 +12,17 @@ def local(f):
     return f
 
 
+class C:
+
+    def f(self):
+        return 8
+
+
 old = f
 from lib import *
 
 assert (old(), f(), g(), local(7)) == (1, 2, 1, 7)
+assert C().f() == 8
 
 
 def h():

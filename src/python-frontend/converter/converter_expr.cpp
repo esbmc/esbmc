@@ -3082,7 +3082,12 @@ exprt python_converter::get_function_name(const nlohmann::json &value)
     if (
       (is_def || is_lambda) &&
       stmt.value("lineno", 0) < value.value("lineno", 0))
-      return string_builder_->build_string_literal(is_def ? name : "<lambda>");
+    {
+      // The preprocessor renames a def `f` to `f__esbmc_<why>`.
+      const std::string written = name.substr(0, name.find("__esbmc_"));
+      return string_builder_->build_string_literal(
+        is_def ? written : "<lambda>");
+    }
   }
   return nil_exprt();
 }
