@@ -982,6 +982,12 @@ public:
   handle_ord_conversion(const exprt &string_obj, const locationt &location);
 
 private:
+  exprt compare_str_or_none(
+    const std::string &op,
+    exprt &lhs,
+    exprt &rhs,
+    const nlohmann::json &element);
+
   python_converter &converter_;
   contextt &symbol_table_;
   type_handler &type_handler_;

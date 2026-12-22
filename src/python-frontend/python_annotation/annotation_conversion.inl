@@ -1580,7 +1580,8 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       for (const auto &val : arg["values"])
       {
         const std::string type = get_argument_type(val);
-        if (type.empty())
+        // A list or None is held as a nullable list.
+        if (type.empty() || type == "NoneType")
           continue;
         if (
           type.rfind("list", 0) != 0 ||

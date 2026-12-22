@@ -3278,10 +3278,26 @@ static expr2tc at_offset_zero(const expr2tc &offs, const expr2tc &accuml_guard)
   return and2tc(accuml_guard, equality2tc(offs, gen_long(offs->type, 0)));
 }
 
+/// The pointer @p value as the equally wide one-field struct @p type, possibly
+/// nested, or nil for any other type. Building the struct around the pointer
+/// keeps the object it points to when the struct is written. Unions, arrays and
+/// split fields would lose that object (#12813), so they are refused.
+static expr2tc wrap_pointer(const expr2tc &value, const type2tc &type)
+{
+  if (is_pointer_type(type) || is_bv_type(type))
+    return bitcast2tc(type, value);
+  if (!is_struct_type(type) || to_struct_type(type).members.size() != 1)
+    return expr2tc();
+  expr2tc field = wrap_pointer(value, to_struct_type(type).members[0]);
+  if (is_nil_expr(field))
+    return expr2tc();
+  return constant_struct2tc(type, std::vector<expr2tc>{field});
+}
+
 /// An element of a scalar array is a legal struct/union access at offset 0
 /// when the sizes match, as in build_reference_rec's constant-offset scalar
-/// case (#10891). A pointer is left out: the solver cannot bitcast it to a
-/// struct.
+/// case (#10891). The solver cannot bitcast a pointer to a struct, so a pointer
+/// is only accessed as a struct that wraps it (#12810).
 static void add_scalar_element_candidate(
   const expr2tc &value,
   const expr2tc &offs,
@@ -3290,11 +3306,13 @@ static void add_scalar_element_candidate(
   std::list<std::pair<expr2tc, expr2tc>> &output)
 {
   if (
-    !is_scalar_type(value->type) || is_pointer_type(value->type) ||
+    !is_scalar_type(value->type) ||
     value->type->get_width() != type->get_width())
     return;
-  expr2tc offs_is_zero = at_offset_zero(offs, accuml_guard);
-  output.emplace_back(offs_is_zero, bitcast2tc(type, value));
+  expr2tc element = is_pointer_type(value->type) ? wrap_pointer(value, type)
+                                                 : bitcast2tc(type, value);
+  if (!is_nil_expr(element))
+    output.emplace_back(at_offset_zero(offs, accuml_guard), element);
 }
 
 void dereferencet::add_rebuilt_struct_candidate(

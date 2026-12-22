@@ -158,6 +158,15 @@ size_t __ESBMC_list_size(const PyListObject *l)
   return l->size;
 }
 
+// bool(l): None is held as the null list. The early return keeps l->size a
+// constant for a concrete l, which `l ? l->size : 0` does not.
+_Bool __ESBMC_list_truthy(const PyListObject *l)
+{
+  if (l == NULL)
+    return 0;
+  return l->size != 0;
+}
+
 // ptr_free=1: payload has no pointer field. Pass 0 for opaque or
 // pointer-bearing structs. Both take the word-wise 16/24/32-byte paths below:
 // memcpy's byte copy cannot rebuild a pointer field, such as the list in a
