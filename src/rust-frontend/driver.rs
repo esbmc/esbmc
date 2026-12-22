@@ -3417,9 +3417,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     return Ok(s);
                 }
                 let mut types = self.types.borrow_mut();
-                if types.index(self.tcx, sub).is_none()
-                    || types.index(self.tcx, sup).is_none()
-                {
+                if types.index(self.tcx, sub).is_none() || types.index(self.tcx, sup).is_none() {
                     drop(types);
                     return self.fail(span, "unsize coercion");
                 }
