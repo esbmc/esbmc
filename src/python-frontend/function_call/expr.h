@@ -1213,7 +1213,6 @@ private:
     const typet &arg_type,
     const code_typet::argumentst &params,
     size_t param_idx) const;
-  bool reads_shared_storage(const exprt &e) const;
   void keep_argument(exprt &arg, bool hoist, code_blockt &planted);
   exprt convert_argument(
     const nlohmann::json &node,

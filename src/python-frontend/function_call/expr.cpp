@@ -8931,29 +8931,6 @@ typet function_call_expr::dict_param_value_type(const symbolt *func, size_t idx)
     fn["args"]["args"][idx].value("annotation", nlohmann::json()));
 }
 
-/// Whether a call may change the value \p e reads. A side effect is evaluated
-/// where it stands, and an address or an instance is passed as a reference.
-bool function_call_expr::reads_shared_storage(const exprt &e) const
-{
-  if (
-    e.id() == "sideeffect" || e.is_address_of() || e.type().is_code() ||
-    converter_.is_user_class_struct_type(e.type()))
-    return false;
-  if (e.is_symbol())
-  {
-    // A module-level variable has no static lifetime, but is not file local.
-    const symbolt *symbol = converter_.ns.lookup(e.identifier());
-    return symbol &&
-           (symbol->static_lifetime || !symbol->file_local ||
-            converter_.nonlocal_targets_.contains(symbol->id.as_string()));
-  }
-  return e.is_member() || e.is_index() || e.is_dereference() ||
-         std::any_of(
-           e.operands().begin(), e.operands().end(), [&](const exprt &op) {
-             return reads_shared_storage(op);
-           });
-}
-
 /// The characters a str argument \p arg points to, or \p arg itself.
 static const exprt &argument_value(const exprt &arg)
 {
@@ -9022,7 +8999,7 @@ exprt function_call_expr::convert_argument(
       runs_code) &&
     std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
       return has_side_effect(arg) ||
-             (effect && reads_shared_storage(argument_value(arg)));
+             (effect && converter_.reads_shared_storage(argument_value(arg)));
     });
   if (ordered && !effect)
     return next;
@@ -9031,7 +9008,7 @@ exprt function_call_expr::convert_argument(
   code_blockt kept;
   for (exprt &arg : args)
     if (
-      reads_shared_storage(argument_value(arg)) ||
+      converter_.reads_shared_storage(argument_value(arg)) ||
       (hoist && has_side_effect(arg)))
       keep_argument(arg, hoist, kept);
   block->operands().insert(

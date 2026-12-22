@@ -1396,6 +1396,7 @@ private:
     const exprt &operand,
     const nlohmann::json &element,
     code_blockt &binding);
+  bool reads_shared_storage(const exprt &e);
   static exprt with_binding(code_blockt binding, const exprt &value);
 
   exprt convert_boolop_operands(

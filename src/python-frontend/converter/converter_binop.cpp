@@ -1533,6 +1533,28 @@ exprt python_converter::bind_boolop_operand(
   return symbol_expr(tmp);
 }
 
+/// Whether a call may change the value \p e reads. A side effect is evaluated
+/// where it stands, and an address or an instance is passed as a reference.
+bool python_converter::reads_shared_storage(const exprt &e)
+{
+  if (
+    e.id() == "sideeffect" || e.is_address_of() || e.type().is_code() ||
+    is_user_class_struct_type(e.type()))
+    return false;
+  if (e.is_symbol())
+  {
+    // A module-level variable has no static lifetime, but is not file local.
+    const symbolt *symbol = ns.lookup(e.identifier());
+    return symbol && (symbol->static_lifetime || !symbol->file_local ||
+                      nonlocal_targets_.contains(symbol->id.as_string()));
+  }
+  return e.is_member() || e.is_index() || e.is_dereference() ||
+         std::any_of(
+           e.operands().begin(), e.operands().end(), [&](const exprt &op) {
+             return reads_shared_storage(op);
+           });
+}
+
 /// \p value evaluated after \p binding, where it stands.
 exprt python_converter::with_binding(code_blockt binding, const exprt &value)
 {

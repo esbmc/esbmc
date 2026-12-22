@@ -101,6 +101,64 @@ exprt tuple_handler::pad_string_element(const exprt &elem) const
   return padded;
 }
 
+/// Whether running \p code may write the variable \p var; \p shared tells
+/// whether a call can.
+static bool may_write(const exprt &code, const exprt &var, bool shared)
+{
+  if (shared && (code.is_function_call() || code.id() == "sideeffect"))
+    return true;
+  if (
+    code.is_code() && code.statement() == "assign" && code.op0().is_symbol() &&
+    code.op0().identifier() == var.identifier())
+    return true;
+  return std::any_of(
+    code.operands().begin(), code.operands().end(), [&](const exprt &op) {
+      return may_write(op, var, shared);
+    });
+}
+
+exprt tuple_handler::hold_value(
+  const nlohmann::json &element,
+  const exprt &value,
+  code_blockt &block)
+{
+  const exprt tmp = build_symbol(
+    converter_.create_tmp_symbol(element, "$tuple_elem$", value.type(), value));
+  const locationt loc = converter_.get_location_from_decl(element);
+  code_declt decl(tmp);
+  decl.location() = loc;
+  block.copy_to_operands(decl);
+  code_assignt assign(tmp, value);
+  assign.location() = loc;
+  block.copy_to_operands(assign);
+  return tmp;
+}
+
+void tuple_handler::keep_overwritten_elements(
+  const nlohmann::json &element,
+  std::vector<exprt> &elems,
+  size_t planted_from)
+{
+  exprt::operandst &planted = converter_.current_block->operands();
+  code_blockt kept;
+  for (exprt &elem : elems)
+  {
+    if (!elem.is_symbol())
+      continue;
+    const bool shared = converter_.reads_shared_storage(elem);
+    if (
+      std::any_of(
+        planted.begin() + planted_from, planted.end(), [&](const exprt &code) {
+          return may_write(code, elem, shared);
+        }))
+      elem = hold_value(element, elem, kept);
+  }
+  planted.insert(
+    planted.begin() + planted_from,
+    kept.operands().begin(),
+    kept.operands().end());
+}
+
 exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
 {
   assert(element.contains("_type") && element["_type"] == "Tuple");
@@ -113,8 +171,6 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   std::vector<typet> element_types;
   element_exprs.reserve(elts.size());
   element_types.reserve(elts.size());
-
-  locationt elem_loc = converter_.get_location_from_decl(element);
 
   // A tuple element that is itself a function call (e.g. ``(g(a), g(a))``)
   // comes back from get_expr as a code_function_callt (a code statement).
@@ -135,21 +191,17 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
     if (converter_.in_type_probe())
       return value_elem;
 
-    symbolt &tmp = converter_.create_tmp_symbol(
-      element, "$tuple_elem$", value_elem.type(), value_elem);
-    code_declt decl(build_symbol(tmp));
-    decl.location() = elem_loc;
-    converter_.add_instruction(decl);
-
-    code_assignt assign(build_symbol(tmp), value_elem);
-    assign.location() = elem_loc;
-    converter_.add_instruction(assign);
-    return build_symbol(tmp);
+    code_blockt spill;
+    const exprt tmp = hold_value(element, value_elem, spill);
+    converter_.add_instructions(spill);
+    return tmp;
   };
 
   // First pass: get all expressions to determine types
+  code_blockt *const block = converter_.current_block;
   for (size_t i = 0; i < elts.size(); i++)
   {
+    const size_t planted_from = block ? block->operands().size() : 0;
     // Clear current_lhs so that constructor calls inside tuple elements
     // (e.g. (A(), B())) create their own self temp variable instead of
     // inheriting the outer assignment target as self.
@@ -168,6 +220,8 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
       elem_expr = pad_string_element(elem_expr);
 
     elem_expr = materialize_tuple_elem(elem_expr);
+    if (block && !converter_.in_type_probe())
+      keep_overwritten_elements(element, element_exprs, planted_from);
     element_types.push_back(elem_expr.type());
     element_exprs.push_back(elem_expr);
   }

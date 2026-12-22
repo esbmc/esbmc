@@ -1,2 +1,6 @@
 regression/python/github_12771
 regression/python/github_12771_fail
+regression/python/github_12771_kinds
+regression/python/github_12771_kinds_fail
+regression/python/github_12771_walrus
+regression/python/github_12771_walrus_fail
