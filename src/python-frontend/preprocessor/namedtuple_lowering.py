@@ -10,6 +10,7 @@ import ast
 import builtins
 import keyword
 
+from preprocessor.binding_sites import has_star_import
 from preprocessor.rejection import attach_location
 # pylint: disable=invalid-name
 
@@ -152,15 +153,9 @@ def _constructed_class(site, parents, classes, functions):
     return None
 
 
-def _has_star_import(module):
-    return any(
-        isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
-        for n in ast.walk(module))
-
-
 def _instance_names(module, classes, bound):
     """Per name whose every binding is `name = N(...)`, the class N."""
-    if _has_star_import(module):
+    if has_star_import(module):
         return {}
     parents = {id(child): node for node in ast.walk(module) for child in ast.iter_child_nodes(node)}
     functions = {
