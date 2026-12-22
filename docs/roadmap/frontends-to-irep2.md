@@ -7288,3 +7288,22 @@ so the mask test is pinned by regression tests; the view-hoist and `update_symbo
 sampled test reaches them with a different result). Unit tests 1071/1071; `regression/numpy/.*mask` 36/36. Not run: Bitwuzla (not
 built here), the full numpy and python labels (10-minute cap), SV-COMP, coverage gate, `check_python_tests.sh` (no test files
 changed), clang-format 23 (local is 18, applied to the changed lines only).
+
+## 234. The string handler's format, conversion and membership type tests read the IREP2 type (2026-12-21)
+
+The value-type tests left in `string/string_handler.cpp` now probe with `scalar_probe_type`: the format-spec dispatch
+(`apply_format_specification`, `format_runtime_padding`, `format_runtime_value`), the bool and float arms of `str()`, `int()` and
+`chr()`, the `int()` base test, the character test in `handle_string_membership`, the pointee test in
+`handle_single_char_comparison`, and the bool default in `get_string_size`. No `is_bool`, `is_floatbv`, `is_signedbv` or
+`is_unsignedbv` call remains in that file. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python
+frontend builds none. Widths, `is_char_type` and the expression-id tests stay legacy. The refusals of `chr()` and `int()` are unchanged.
+
+Evidence, Z3 only: `--goto-functions-only` output of 335 `regression/python` directories (format specs, `format`, `str`, `chr`,
+`int` with a base, `in` on strings) is identical to the unchanged binary's, apart from timings, `__file__`, `unpack`, `compvar` and
+temporary paths. Each of the 25 changed tests was then made never to match, one at a time. Existing tests' GOTO changes for 14 of
+them; the new `irep2_scalar_to_str{,_fail}` fail for three more (runtime `str(bool)`, `str(float)` and decimal padding). For the
+float-constant arm of `str()` and the membership test only the GOTO of a scratch program changed. No program tried pins the other six:
+`get_string_size`, the bool arm of the format alignment, `int(bool)`, the two `int()` base tests and the pointee test. Of those 335
+tests and the two new ones, 335 pass; `ir_ieee_str_big_int{,_fail}_cvc5` need CVC5 (not built here) and fail with the unchanged binary
+too. Unit tests 1074/1074. Not run: Bitwuzla (its CaDiCaL download is blocked here), the full python label, SV-COMP, coverage gate,
+clang-format 23 (local is 18, applied to the changed lines only).

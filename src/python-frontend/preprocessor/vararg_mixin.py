@@ -3,6 +3,7 @@
 import ast
 import copy
 
+from preprocessor.binding_sites import has_star_import
 from preprocessor.kwargs_gets import kwargs_get_defaults, read_kwargs_gets_as_parameters
 
 
@@ -36,7 +37,7 @@ class VarargMixin:
         Only the entry module is scanned, so a module it imports is trusted not
         to construct its classes.
         """
-        if not self.is_entry_module or self._has_star_import(module):
+        if not self.is_entry_module or has_star_import(module):
             return
         parents, bind_counts, calls_to = self._index_module(module)
         if "type" in calls_to or any(map(self._constructs_without_name, parents)):
@@ -186,7 +187,7 @@ class VarargMixin:
         module without star imports qualifies.
         """
         self._vararg_alias_stmts = []
-        if not self.is_entry_module or self._has_star_import(module):
+        if not self.is_entry_module or has_star_import(module):
             return {}
         variadic = set()
         calls = {}
@@ -204,12 +205,6 @@ class VarargMixin:
                         and node.func.id == alias):
                     calls[node] = stmt.value.id
         return calls
-
-    @staticmethod
-    def _has_star_import(module):
-        return any(
-            isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
-            for node in ast.walk(module))
 
     def _vararg_alias_name(self, stmt, variadic):
         """The name `stmt` binds once to one of the `variadic` defs, or None."""

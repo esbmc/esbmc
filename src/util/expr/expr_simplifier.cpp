@@ -4296,6 +4296,101 @@ static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
   return fold_typecast_into_if(type, to_if2t(choice));
 }
 
+/// The A of the mask `a & -A`, with the other operand in \p sum and the mask
+/// in \p m; 0 unless A is a power of two above 1.
+static BigInt
+split_alignment_mask(const bitand2t &band, expr2tc &sum, BigInt &m)
+{
+  const bool on_right = is_constant_int2t(band.side_2);
+  if (!on_right && !is_constant_int2t(band.side_1))
+    return 0;
+  const BigInt modulus = power(2, config.ansi_c.pointer_width());
+  sum = on_right ? band.side_1 : band.side_2;
+  m = to_constant_int2t(on_right ? band.side_2 : band.side_1).value % modulus;
+  if (m.is_negative())
+    m += modulus;
+  const BigInt align = modulus - m;
+  return !m.is_zero() && align > 1 && is_power_of_two(align) ? align
+                                                             : BigInt(0);
+}
+
+/// `(uintptr_t)p + k` or `k + (uintptr_t)p` as p and k; a bare cast has k = 0.
+static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
+{
+  const auto is_address = [](const expr2tc &e) {
+    return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
+  };
+  if (is_address(sum))
+  {
+    addr = sum;
+    k = gen_zero(sum->type);
+    return true;
+  }
+  if (!is_add2t(sum))
+    return false;
+  const bool k_on_right = is_address(to_add2t(sum).side_1);
+  addr = k_on_right ? to_add2t(sum).side_1 : to_add2t(sum).side_2;
+  k = k_on_right ? to_add2t(sum).side_2 : to_add2t(sum).side_1;
+  return is_address(addr);
+}
+
+/// Whether the address-space model puts the base of \p root on a multiple of
+/// \p align (smt_solver_baset::init_pointer_obj).
+static bool base_is_aligned(const expr2tc &root, const BigInt &align)
+{
+  const symbolt *sym =
+    migrate_namespace_lookup->lookup(to_symbol2t(root).thename);
+  return sym && object_base_alignment(
+                  sym->get_type(),
+                  type_byte_size_expr(root->type, migrate_namespace_lookup),
+                  *migrate_namespace_lookup) >= align;
+}
+
+/// (T *)((uintptr_t)&x + k & -A) for a constant or bounded k, as the byte
+/// position of the sum rounded down to A inside x. The base of x is a multiple
+/// of its alignment, so when A divides it the mask acts on the position alone
+/// (plan section 16, Q6).
+static expr2tc
+fold_cast_of_aligned_mask(const type2tc &type, const bitand2t &band)
+{
+  expr2tc sum, addr, k, root;
+  BigInt m, offset;
+  if (
+    config.ansi_c.cheri || config.options.get_bool_option("int-encoding") ||
+    band.type->get_width() != config.ansi_c.pointer_width())
+    return expr2tc();
+  const BigInt align = split_alignment_mask(band, sum, m);
+  if (align.is_zero() || !split_address_sum(sum, addr, k))
+    return expr2tc();
+
+  try
+  {
+    if (
+      !address_root_and_offset(to_typecast2t(addr).from, root, offset) ||
+      !is_symbol2t(root) || is_code_type(root) || !base_is_aligned(root, align))
+      return expr2tc();
+    const expr2tc pos = position_in_object(
+      offset, k, true, type_byte_size(root->type, migrate_namespace_lookup));
+    if (is_nil_expr(pos))
+      return expr2tc();
+    const expr2tc rounded =
+      is_constant_int2t(pos)
+        ? constant_int2tc(
+            ptraddr_type2(),
+            to_constant_int2t(pos).value - to_constant_int2t(pos).value % align)
+        : bitand2tc(ptraddr_type2(), pos, constant_int2tc(ptraddr_type2(), m));
+    const type2tc bytes = pointer_type2tc(get_uint8_type());
+    return typecast2tc(
+      type,
+      add2tc(
+        bytes, typecast2tc(bytes, address_of2tc(root->type, root)), rounded));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
 static expr2tc
 fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
 {
@@ -4305,6 +4400,8 @@ fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
     return fold_typecast_into_if(type, to_if2t(simp));
   if (is_pointer_type(type) && (is_add2t(simp) || is_sub2t(simp)))
     return fold_cast_of_offset(type, simp);
+  if (is_pointer_type(type) && is_bitand2t(simp))
+    return fold_cast_of_aligned_mask(type, to_bitand2t(simp));
   return expr2tc();
 }
 
