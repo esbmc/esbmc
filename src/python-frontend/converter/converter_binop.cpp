@@ -3504,17 +3504,9 @@ exprt python_converter::get_binary_operator_expr(
       // A tuple built by tuple(<list>) is modelled as a list object, so a
       // list-vs-tuple pair may actually be tuple-vs-tuple; folding it to a
       // constant would wrongly decide the comparison (e.g. `tuple([1, 2])
-      // != (1, 2)` folding to True). Elementwise lowering of the mixed
-      // representations is not implemented, and letting the operands flow
-      // into the generic binop builder casts the tuple struct to a list
-      // pointer, which the SMT encoder rejects. Return a sound nondet bool,
-      // mirroring the unresolved-operand fallback below.
+      // != (1, 2)` folding to True).
       if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
-      {
-        side_effect_expr_nondett nondet(bool_type());
-        nondet.location() = get_location_from_decl(element);
-        return nondet;
-      }
+        return compare_tuple_with_list(op, lhs, rhs, element);
       // V.3: constant fold built in IREP2.
       return migrate_expr_back(
         op == "NotEq" ? gen_true_expr() : gen_false_expr());
@@ -5702,6 +5694,31 @@ exprt python_converter::concat_tuple_with_list(
   guarded.copy_to_operands(lazy_block);
   guarded.location() = value.location();
   return guarded;
+}
+
+/// `==` or `!=` of a list and a tuple. The list may hold what tuple(...)
+/// builds: they are equal when it is marked as a tuple and holds the same
+/// elements, since a list never equals a tuple.
+exprt python_converter::compare_tuple_with_list(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  const bool list_on_left = !tuple_handler_->is_tuple_type(lhs.type());
+  const exprt &list = list_on_left ? lhs : rhs;
+  if (in_rhs_type_probe_)
+    return gen_zero(bool_type());
+
+  python_list helper(*this, element);
+  const exprt held = hoist_side_effecting_operand(list, element, "$cmp$");
+  const exprt tuple_list = python_list::build_list_from_tuple(
+    *this, list_on_left ? rhs : lhs, element);
+  const exprt is_tuple = hoist_side_effecting_operand(
+    helper.build_is_tuple_call(held), element, "$is_tuple$");
+  const exprt equal =
+    and_exprt(is_tuple, helper.compare(held, tuple_list, "Eq"));
+  return op == "Eq" ? equal : exprt(not_exprt(equal));
 }
 
 exprt python_converter::handle_tuple_operations(

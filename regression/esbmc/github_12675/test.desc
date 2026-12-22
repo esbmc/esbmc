@@ -1,0 +1,4 @@
+CORE
+main.c
+--no-simplify --smt-during-symex --smt-symex-assert --smt-symex-assume
+^VERIFICATION SUCCESSFUL$
