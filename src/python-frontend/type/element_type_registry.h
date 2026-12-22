@@ -93,6 +93,13 @@ public:
   /// Erases the instance when its last entry goes, preserving the invariant.
   void pop_last(const std::string &id, type_slot slot = type_slot::elements);
 
+  /// Removes the entry at @p index, mirroring pop(index); a no-op when it is
+  /// out of bounds. Erases the instance when its last entry goes.
+  void erase_at(
+    const std::string &id,
+    size_t index,
+    type_slot slot = type_slot::elements);
+
   /// Mirrors an in-place reversal so later index-based lookups stay correct.
   /// A no-op for an unknown or single-element instance.
   void reverse(const std::string &id, type_slot slot = type_slot::elements);

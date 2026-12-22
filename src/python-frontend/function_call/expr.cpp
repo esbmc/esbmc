@@ -2868,11 +2868,7 @@ exprt function_call_expr::handle_list_popleft() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  // build_pop_list_call infers the popped element's compile-time type from the
-  // back of the type map (it was written for pop()); for a homogeneous deque
-  // — the FIFO use case (e.g. breadth_first_search) — front and back share a
-  // type, so this is exact. A heterogeneous deque could mis-type the front
-  // element; that richer case is left to a future index-aware type map.
+  // pop(0) takes the front entry's type from the type map.
   python_list list_helper(converter_, call_);
   return list_helper.build_pop_list_call(
     *list_symbol, from_integer(0, signedbv_typet(64)), call_);
