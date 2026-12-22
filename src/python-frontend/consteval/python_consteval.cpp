@@ -1,6 +1,7 @@
 #include <python-frontend/consteval/python_consteval.h>
 #include <big-int/bigint.hh>
 #include <python-frontend/math/python_round.h>
+#include <python-frontend/string/char_utils.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1084,7 +1085,12 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       return PyConstValue{
         PyConstValue::FLOAT, false, 0, val.get<double>(), "", {}};
     if (val.is_string())
-      return ascii_string_constant(val.get_ref<const std::string &>());
+    {
+      auto str = ascii_string_constant(val.get_ref<const std::string &>());
+      if (str)
+        str->from_bytes = node.contains("encoded_bytes");
+      return str;
+    }
     return std::nullopt;
   }
 
@@ -1169,7 +1175,12 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     if (
       op == "Add" && left->kind == PyConstValue::STRING &&
       right->kind == PyConstValue::STRING)
-      return PyConstValue::make_string(left->string_val + right->string_val);
+    {
+      auto sum =
+        PyConstValue::make_string(left->string_val + right->string_val);
+      sum.from_bytes = left->from_bytes;
+      return sum;
+    }
 
     // String repetition
     if (
@@ -1188,7 +1199,9 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       result.reserve(unit_len * static_cast<std::size_t>(repeat));
       for (long long i = 0; i < repeat; ++i)
         result += left->string_val;
-      return PyConstValue::make_string(result);
+      auto repeated = PyConstValue::make_string(result);
+      repeated.from_bytes = left->from_bytes;
+      return repeated;
     }
 
     // Integer arithmetic
@@ -1545,11 +1558,18 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         const std::string &s = recv->string_val;
         const std::string &m = node["func"]["attr"].get<std::string>();
         const auto &args_arr = node["args"];
+        const bool str_ws = !recv->from_bytes;
+        const auto is_space = [str_ws](unsigned char c) {
+          return python_char_utils::is_space(c, str_ws);
+        };
 
         auto unary = [&](auto &&op) -> std::optional<PyConstValue> {
           if (!args_arr.empty())
             return std::nullopt;
-          return op(s);
+          std::optional<PyConstValue> folded = op(s);
+          if (folded && folded->kind == PyConstValue::STRING)
+            folded->from_bytes = recv->from_bytes;
+          return folded;
         };
 
         if (m == "swapcase")
@@ -1638,8 +1658,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           return pred_all(
             [](unsigned char c) { return std::isalnum(c) != 0; }, false);
         if (m == "isspace")
-          return pred_all(
-            [](unsigned char c) { return std::isspace(c) != 0; }, false);
+          return pred_all(is_space, false);
         // isascii/isprintable return True on the empty string (unlike the
         // other predicates); isdecimal returns False. Over byte strings the
         // ASCII range coincides with CPython for isdecimal (the '0'..'9'
@@ -1795,13 +1814,14 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           size_t lo = 0;
           size_t hi = s.size();
           if (m != "rstrip")
-            while (lo < hi && std::isspace(static_cast<unsigned char>(s[lo])))
+            while (lo < hi && is_space(static_cast<unsigned char>(s[lo])))
               ++lo;
           if (m != "lstrip")
-            while (hi > lo &&
-                   std::isspace(static_cast<unsigned char>(s[hi - 1])))
+            while (hi > lo && is_space(static_cast<unsigned char>(s[hi - 1])))
               --hi;
-          return PyConstValue::make_string(s.substr(lo, hi - lo));
+          auto stripped = PyConstValue::make_string(s.substr(lo, hi - lo));
+          stripped.from_bytes = recv->from_bytes;
+          return stripped;
         }
 
         // Unsupported str method — fall through to the normal codegen path.

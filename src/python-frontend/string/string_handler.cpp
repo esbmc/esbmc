@@ -4368,17 +4368,21 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
         std::vector<std::string> parts;
         if (sep.empty())
         {
+          const bool str_ws = !type_utils::is_bytes_value(
+            converter_.get_expr((*call_to_resolve)["func"]["value"]).type());
+          auto is_space = [str_ws](char c) {
+            return python_char_utils::is_space(
+              static_cast<unsigned char>(c), str_ws);
+          };
           size_t i = 0;
           while (i < input.size())
           {
-            while (i < input.size() &&
-                   std::isspace(static_cast<unsigned char>(input[i])))
+            while (i < input.size() && is_space(input[i]))
               i++;
             if (i >= input.size())
               break;
             size_t start = i;
-            while (i < input.size() &&
-                   !std::isspace(static_cast<unsigned char>(input[i])))
+            while (i < input.size() && !is_space(input[i]))
               i++;
             parts.push_back(input.substr(start, i - start));
           }

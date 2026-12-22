@@ -851,21 +851,27 @@ std::optional<exprt> dispatch_split_method(
     }
   }
 
+  const exprt obj_expr = get_receiver_expr();
+  const bool bytes = type_utils::is_bytes_value(obj_expr.type());
   std::string input;
   if (!string_handler::extract_constant_string(receiver_json, converter, input))
-  {
-    exprt obj_expr = get_receiver_expr();
     return python_list::build_split_list(
       converter,
       call_json,
       obj_expr,
       parsed.separator,
       parsed.maxsplit,
-      from_right);
-  }
+      from_right,
+      bytes);
 
   return python_list::build_split_list(
-    converter, call_json, input, parsed.separator, parsed.maxsplit, from_right);
+    converter,
+    call_json,
+    input,
+    parsed.separator,
+    parsed.maxsplit,
+    from_right,
+    bytes);
 }
 
 std::optional<exprt> dispatch_no_arg_string_methods(
@@ -1925,7 +1931,9 @@ exprt string_handler::handle_string_isspace(
   exprt str_null = ensure_null_terminated_string(string_copy);
   exprt str_addr = get_array_base_address(str_null);
 
-  const char *isspace_str_symbol_id = "c:@F@__python_str_isspace";
+  const char *isspace_str_symbol_id =
+    type_utils::is_bytes_value(str_expr.type()) ? "c:@F@__python_bytes_isspace"
+                                                : "c:@F@__python_str_isspace";
   symbolt *isspace_str_symbol =
     find_cached_c_function_symbol(isspace_str_symbol_id);
   if (!isspace_str_symbol)
@@ -1959,11 +1967,16 @@ exprt string_handler::handle_char_isspace(
 
   // V.3: convert the C isspace() result to a boolean in IREP2 (isspace
   // returns non-zero for whitespace), back-migrating once. Operand order
-  // (call != 0) and the bool result type match the legacy node.
-  expr2tc call2, zero2;
+  // (call != 0) and the bool result type match the legacy node. str also
+  // counts \x1c-\x1f, which C isspace() does not.
+  expr2tc call2, zero2, c2;
   migrate_expr(call, call2);
   migrate_expr(from_integer(0, int_type()), zero2);
-  return migrate_expr_back(notequal2tc(call2, zero2));
+  migrate_expr(char_as_int, c2);
+  const expr2tc separator = and2tc(
+    greaterthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1c))),
+    lessthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1f))));
+  return migrate_expr_back(or2tc(notequal2tc(call2, zero2), separator));
 }
 
 exprt string_handler::handle_string_lstrip(
@@ -2005,11 +2018,11 @@ exprt string_handler::handle_string_lstrip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
           BigInt char_val = constant_int_value(ch);
-          char c = static_cast<char>(char_val.to_int64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.front()))
@@ -2103,8 +2116,9 @@ exprt string_handler::handle_string_lstrip(
   else
   {
     // Without chars argument: __python_str_lstrip(str) - default whitespace
-    std::string func_symbol_id =
-      ensure_string_function_symbol("__python_str_lstrip");
+    std::string func_symbol_id = ensure_string_function_symbol(
+      type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_lstrip"
+                                                  : "__python_str_lstrip");
 
     // Get the string pointer
     exprt str_ptr = str_expr;
@@ -2177,11 +2191,11 @@ exprt string_handler::handle_string_strip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
           BigInt char_val = constant_int_value(ch);
-          char c = static_cast<char>(char_val.to_int64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.front()))
@@ -2265,8 +2279,9 @@ exprt string_handler::handle_string_strip(
   }
 
   // Default behavior: strip whitespace
-  std::string func_symbol_id =
-    ensure_string_function_symbol("__python_str_strip");
+  std::string func_symbol_id = ensure_string_function_symbol(
+    type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_strip"
+                                                : "__python_str_strip");
 
   exprt str_ptr = str_expr;
 
@@ -2331,11 +2346,11 @@ exprt string_handler::handle_string_rstrip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
           BigInt char_val = constant_int_value(ch);
-          char c = static_cast<char>(char_val.to_int64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.back()))
@@ -2412,8 +2427,9 @@ exprt string_handler::handle_string_rstrip(
     return call;
   }
 
-  std::string func_symbol_id =
-    ensure_string_function_symbol("__python_str_rstrip");
+  std::string func_symbol_id = ensure_string_function_symbol(
+    type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_rstrip"
+                                                : "__python_str_rstrip");
 
   exprt str_ptr = str_expr;
 
@@ -3216,6 +3232,13 @@ exprt string_handler::handle_string_removesuffix(
   return result;
 }
 
+// The ASCII line boundaries of str.splitlines(); bytes take only \n and \r.
+static bool is_line_boundary(char c, bool bytes)
+{
+  return c == '\n' || c == '\r' ||
+         (!bytes && (c == '\v' || c == '\f' || (c >= 0x1c && c <= 0x1e)));
+}
+
 exprt string_handler::handle_string_splitlines(
   const nlohmann::json &call,
   const exprt &string_obj,
@@ -3245,11 +3268,12 @@ exprt string_handler::handle_string_splitlines(
     return result;
   }
 
+  const bool bytes = type_utils::is_bytes_value(string_obj.type());
   std::vector<std::string> parts;
   size_t start = 0;
   for (size_t i = 0; i < input.size(); ++i)
   {
-    if (input[i] == '\n' || input[i] == '\r')
+    if (is_line_boundary(input[i], bytes))
     {
       size_t term_len = 1;
       if (input[i] == '\r' && (i + 1) < input.size() && input[i + 1] == '\n')
