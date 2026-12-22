@@ -1977,6 +1977,19 @@ void python_converter::refuse_mixed_instance_dict_argument(
     check(kw["value"]);
 }
 
+/// The value the call builder already bound to argument \p i, else \p kw
+/// converted now: converting it again would run what it plants twice.
+static exprt keyword_argument_value(
+  python_converter &converter,
+  const exprt::operandst &args,
+  size_t i,
+  const nlohmann::json &kw)
+{
+  if (i < args.size() && !args[i].id().empty() && !args[i].is_nil())
+    return args[i];
+  return converter.get_expr(kw["value"]);
+}
+
 exprt python_converter::get_function_call(const nlohmann::json &element)
 {
   if (!element.contains("func") || element["_type"] != "Call")
@@ -2757,7 +2770,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       }
 
       exprt arg_expr = function_call_expr::fold_from_bytes_byteorder(
-        get_expr(kw["value"]),
+        keyword_argument_value(*this, args, it->second, kw),
         kw["value"],
         *func_symbol,
         params,

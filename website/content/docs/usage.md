@@ -1144,6 +1144,65 @@ esbmc buf.c                 # VERIFICATION FAILED: array `buf' upper bound
 esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
 ```
 
+## Library models, string literals and nested functions
+
+`--no-library` leaves out ESBMC's models of the C library, so a call to a
+library function such as `strlen` has no body and returns an unconstrained
+value. ESBMC warns about each symbol left without a definition
+(`WARNING: no definition for external symbol __ESBMC_alloc ...`). This check
+passes by default and fails with `--no-library`
+(`FAILED [main.assertion.1] line 7 assertion strlen(s) == 3`):
+
+```c
+#include <assert.h>
+#include <string.h>
+
+int main()
+{
+  char s[] = "abc";
+  assert(strlen(s) == 3);
+  return 0;
+}
+```
+
+`--no-string-literal` replaces each string literal with an array of zeros of
+the same size, which suits a program whose strings only fill buffers whose
+contents do not matter. A check that reads the string then fails: with the
+option, `const char *msg = "ready"; assert(msg[0] == 'r');` fails. The text of
+an assertion is a string literal too, so the results list the failed assertion
+without it (`FAILED [main.assertion.1] line 6 assertion`).
+
+`--gcc-nested-functions` accepts GCC's nested functions, which clang rejects.
+Before clang parses the file, ESBMC moves each nested function to file scope
+and gives it pointers to the enclosing variables it uses. GCC's `__label__`
+declarations are not supported, and ESBMC warns that the results may be
+unsound when it meets one.
+
+```c
+// nested.c
+#include <assert.h>
+
+int main()
+{
+  int base = 10;
+  int add(int x)
+  {
+    return x + base;
+  }
+  assert(add(5) == 15);
+  return 0;
+}
+```
+
+Without the option ESBMC stops at the nested definition:
+
+```
+nested.c:7:3: error: function definition is not allowed here
+ERROR: PARSING ERROR
+```
+
+With `--gcc-nested-functions` the program verifies successfully.
+
 ## Reading a CBMC goto-binary
 
 `--binary` reads a goto-binary instead of source code, including one written by
@@ -1636,6 +1695,52 @@ the path, including those the violated property does not depend on.
 `caller -> callee(arguments) [file:line]`, including the calls inside ESBMC's
 operational models, and stops without verifying.
 
+## Keeping a variable in the counterexample
+
+Slicing drops every assignment that the checked properties do not depend on,
+and the counterexample leaves those out too. `--no-slice-name` keeps one
+variable's assignments while the rest is still sliced. It takes the symbol id
+that `--symbol-table-only` prints after `Symbol......:`:
+
+```c
+// sl.c
+#include <assert.h>
+
+int main()
+{
+  int debug = 42;
+  int x = 1;
+  assert(x == 2);
+  return 0;
+}
+```
+
+```sh
+esbmc sl.c --no-slice-name 'c:sl.c@36@F@main@debug'
+```
+
+Without the option the counterexample holds only the violated assertion; with
+it, a state before that records the assignment:
+
+```
+State 1 file sl.c line 5 column 3 function main thread 0
+----------------------------------------------------
+  debug = 42 (00000000 00000000 00000000 00101010)
+```
+
+A global's id is `c:@NAME`. A local's id holds the file name and the byte offset
+of its declaration, so it changes when the file is edited. Marking the
+declaration keeps working after edits:
+
+```c
+int debug __attribute__((annotate("__ESBMC_no_slice"))) = 42;
+```
+
+`--no-slice-id` keeps a single SSA version of a variable instead: its symbol id
+followed by the suffix that `--program-only` prints, such as
+`'c:sl.c@36@F@main@debug?1!0&0#1'` for `debug?1!0&0#1 == 42`. Both options can
+be given more than once.
+
 ## Bounding the stack
 
 ```sh
@@ -1681,6 +1786,59 @@ int main(void)
 passes on its own; with `--no-return-value-opt` the `return b;` takes `make`'s
 frame to 1024 bits and fails (`[make.assertion.2] line 6 Stack limit property
 was violated`).
+
+## Limiting ESBMC's memory
+
+```sh
+esbmc file.c --memlimit 2g
+```
+
+`--memlimit` caps the memory ESBMC itself may use, so a run that would exhaust
+the machine stops with `ERROR: Out of memory` instead. The value takes a suffix
+`b`, `k`, `m` or `g`; a bare number is in megabytes, and any other suffix stops
+the run with `ERROR: Unrecognized memlimit suffix`. ESBMC applies it as the
+process's data-segment limit (`RLIMIT_DATA`). ESBMC does not support it on
+Windows (`Can't memlimit on Windows, sorry`), and macOS refuses every value:
+
+```
+Couldn't set memory limit: Invalid argument
+```
+
+## Copying a `realloc` of symbolic size
+
+When the size of a `realloc` is not a constant, ESBMC copies at most 128
+elements of the old block into the new one; the rest of the new block is left
+unconstrained. `--max-symbolic-realloc-copy N` raises or lowers that bound. A
+known size is always copied whole.
+
+For memory from `malloc`, the elements are **bytes**, not the elements of the
+type the program uses. Here the block holds up to 40 `int`s, which is 160
+bytes:
+
+```c
+#include <assert.h>
+#include <stdlib.h>
+
+int main()
+{
+  unsigned n;
+  __ESBMC_assume(n >= 30 && n <= 40);
+  int *p = malloc(n * sizeof(int));
+  if (!p)
+    return 0;
+  p[n - 1] = 7;
+  int *q = realloc(p, (n + 1) * sizeof(int));
+  if (q)
+    assert(q[n - 1] == 7);
+  return 0;
+}
+```
+
+By default the assertion fails for an `n` above 32, whose last `int` lies past
+the first 128 bytes (`[main.assertion.2] line 14 assertion q[n - 1] == 7`).
+With `--max-symbolic-realloc-copy 160` the whole block is copied and the
+program verifies successfully. A larger bound adds a guarded copy per element
+to the formula.
 
 ## Multiple Property Verification
 
@@ -1978,6 +2136,25 @@ Three more views of the GOTO program print and stop:
   analysis computes at each GOTO instruction.
 - `--show-ileave-points` prints the instructions that access a global
   variable, which are the points where threads can interleave.
+
+Before verifying, ESBMC removes the GOTO instructions that do nothing: each
+`SKIP`, such as the one an empty statement leaves, and each jump to the next
+instruction, such as a `break` at the end of a loop body. `--no-remove-no-op`
+keeps them. For this program, `--goto-functions-only` prints 6 instructions in
+`main`; with `--no-remove-no-op` it prints 11, four `SKIP`s and the `GOTO` of
+the `break` among them:
+
+```c
+int main()
+{
+  int x = 0;
+  if (x)
+    ;
+  for (;;)
+    break;
+  return x;
+}
+```
 
 ## Tracing symbolic execution and encoding
 

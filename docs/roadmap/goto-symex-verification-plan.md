@@ -16790,7 +16790,8 @@ beyond what `-A` modulo 2^w covers, and the heap and parameter pointer.
 
 **Must not break.** `github_9221{,_fail}` and `github_9221_formula` (layouts
 after `free`), `github_9785_push_pop` (layouts reopened by push/pop), and
-the `--smt-during-symex` path, which never uses `name_object_by_value`.
+the `--smt-during-symex` path, which closes the int-to-pointer objects in a
+context it then pops (`github_12426*`).
 
 **The heap and parameter pointer, re-measured: no cast chain is built, and the
 cost is not Q6's (2026-12-21, Linux x86-64, Release, Z3 4.13.3 only, Ubuntu
