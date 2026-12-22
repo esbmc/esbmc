@@ -486,6 +486,7 @@ protected:
   bool get_ctor_decl_this_ref(const nlohmann::json &caller, exprt &this_object);
   bool get_ctor_decl_this_ref(const std::string &c_name, exprt &this_object);
   bool get_enum_member_ref(const nlohmann::json &decl, exprt &new_expr);
+  bool get_enum_member_count(const nlohmann::json &type_descrpt, size_t &count);
   bool get_esbmc_builtin_ref(const nlohmann::json &decl, exprt &new_expr);
   bool get_type_description(const nlohmann::json &type_name, typet &new_type);
   bool get_type_description(

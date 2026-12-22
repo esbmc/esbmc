@@ -18,6 +18,7 @@
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
 #include <fstream>
+#include <regex>
 
 void solidity_convertert::get_symbol_decl_ref(
   const std::string &sym_name,
@@ -270,6 +271,29 @@ bool solidity_convertert::get_enum_member_ref(
   return false;
 }
 
+// type_descrpt: "t_enum$_E_$6", or "t_magic_meta_type_t_enum$_E_$6" for type(E)
+bool solidity_convertert::get_enum_member_count(
+  const nlohmann::json &type_descrpt,
+  size_t &count)
+{
+  const std::string id = type_descrpt["typeIdentifier"].get<std::string>();
+  std::smatch match;
+  if (!std::regex_search(id, match, std::regex("t_enum\\$_.*_\\$(\\d+)")))
+  {
+    log_error("cannot find the enum declared by {}", id);
+    return true;
+  }
+  const nlohmann::json &decl =
+    find_node_by_id(src_ast_json, std::stoi(match[1].str()));
+  if (decl.empty() || !decl.contains("members"))
+  {
+    log_error("cannot find enum definition {}", match[1].str());
+    return true;
+  }
+  count = decl["members"].size();
+  return false;
+}
+
 // get the esbmc built-in methods
 bool solidity_convertert::get_esbmc_builtin_ref(
   const nlohmann::json &decl,
@@ -392,6 +416,17 @@ bool solidity_convertert::get_sol_builtin_ref(
         if (get_expr(expr["expression"], dump))
           return true;
         SolidityGrammar::SolType sol_st = get_sol_type(dump.type());
+        if (sol_st == SolidityGrammar::SolType::ENUM)
+        {
+          size_t count;
+          if (
+            get_enum_member_count(
+              expr["expression"]["typeDescriptions"], count))
+            return true;
+          new_expr = from_integer(name == "max" ? count - 1 : 0, dump.type());
+          new_expr.location() = l;
+          return false;
+        }
         // extract integer width: e.g. UINT8 => "UINT" + "8"
         std::string sol_str = SolidityGrammar::sol_type_to_str(sol_st);
         std::string type = (sol_str[0] == 'U') ? "UINT" : "INT";
