@@ -1109,6 +1109,10 @@ bool solidity_convertert::get_tuple_expr(
     log_error("Unexpected ast json structure, expecting component");
     abort();
   }
+  // parentheses: ((x)), ((x, y))
+  if (&strip_parentheses(expr) != &expr)
+    return get_expr(strip_parentheses(expr), literal_type, new_expr);
+
   SolidityGrammar::TypeNameT type =
     SolidityGrammar::get_type_name_t(expr["typeDescriptions"]);
 
@@ -2498,6 +2502,30 @@ bool solidity_convertert::get_binary_operator_expr(
   locationt l;
   get_location_from_node(expr, l);
 
+  // Nested tuple assignment: ((a,b), c) = (f(), 3)
+  // Handled before the operands are converted, which would emit their side
+  // effects a second time.
+  if (expr.contains("leftHandSide"))
+  {
+    const nlohmann::json &lhs_json = strip_parentheses(expr["leftHandSide"]);
+    if (
+      is_tuple_literal(lhs_json) &&
+      std::any_of(
+        lhs_json["components"].begin(),
+        lhs_json["components"].end(),
+        [](const nlohmann::json &comp) {
+          return !comp.is_null() && is_tuple_literal(strip_parentheses(comp));
+        }))
+    {
+      if (
+        flatten_nested_tuple_assignment(
+          expr, lhs_json, strip_parentheses(expr["rightHandSide"])))
+        return true;
+      new_expr = code_skipt();
+      return false;
+    }
+  }
+
   if (expr.contains("leftHandSide"))
   {
     nlohmann::json literalType_l = expr["leftHandSide"]["typeDescriptions"];
@@ -2782,34 +2810,6 @@ bool solidity_convertert::get_binary_operator_expr(
   {
   case SolidityGrammar::ExpressionT::BO_Assign:
   {
-    // Nested tuple assignment: ((a,b), c) = (f(), 3)
-    // Detect by checking if the LHS TupleExpression contains nested
-    // TupleExpressions
-    if (
-      expr.contains("leftHandSide") &&
-      expr["leftHandSide"].value("nodeType", "") == "TupleExpression" &&
-      expr["leftHandSide"].contains("components"))
-    {
-      bool has_nested = false;
-      for (const auto &comp : expr["leftHandSide"]["components"])
-      {
-        if (!comp.is_null() && comp.value("nodeType", "") == "TupleExpression")
-        {
-          has_nested = true;
-          break;
-        }
-      }
-      if (has_nested)
-      {
-        if (
-          flatten_nested_tuple_assignment(
-            expr, expr["leftHandSide"], expr["rightHandSide"]))
-          return true;
-        new_expr = code_skipt();
-        return false;
-      }
-    }
-
     // Standard (non-nested) tuple assignment
     if (
       rt_sol == SolidityGrammar::SolType::TUPLE_INSTANCE ||

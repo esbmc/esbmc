@@ -613,6 +613,14 @@ protected:
     const nlohmann::json &expr,
     const nlohmann::json &lhs_json,
     const nlohmann::json &rhs_json);
+  bool collect_tuple_assignments(
+    const nlohmann::json &expr,
+    const nlohmann::json &lhs_json,
+    const nlohmann::json &rhs_json,
+    std::vector<std::pair<exprt, exprt>> &assignments);
+  exprt snapshot_tuple_component(const exprt &value, const locationt &location);
+  static const nlohmann::json &strip_parentheses(const nlohmann::json &expr);
+  static bool is_tuple_literal(const nlohmann::json &expr);
   void
   get_tuple_assignment(const nlohmann::json &expr, const exprt &lop, exprt rop);
   void get_tuple_function_call(const exprt &op);
