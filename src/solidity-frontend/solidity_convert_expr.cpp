@@ -2566,6 +2566,34 @@ bool solidity_convertert::get_binary_operator_expr(
 
     switch (opcode)
     {
+    case SolidityGrammar::ExpressionT::BO_LT:
+    case SolidityGrammar::ExpressionT::BO_GT:
+    case SolidityGrammar::ExpressionT::BO_LE:
+    case SolidityGrammar::ExpressionT::BO_GE:
+    {
+      // bytesN values are ordered by their big-endian value
+      if (!is_bytesN_type(common_type))
+      {
+        log_error("Relational operators are only supported on bytesN types");
+        return true;
+      }
+      const typet u256 = unsignedbv_typet(256);
+      const auto to_uint = [&](exprt &op, const nlohmann::json &op_json) {
+        if (
+          !is_byte_type(op.type()) && get_expr(op_json, expr["commonType"], op))
+          return true;
+        convert_type_expr(ns, op, common_type, expr);
+        op = make_aux_var(op, l);
+        convert_type_expr(ns, op, u256, expr);
+        return false;
+      };
+      if (
+        to_uint(lhs, expr["leftExpression"]) ||
+        to_uint(rhs, expr["rightExpression"]))
+        return true;
+      common_type = u256;
+      break;
+    }
     case SolidityGrammar::ExpressionT::BO_EQ:
     case SolidityGrammar::ExpressionT::BO_NE:
     {
