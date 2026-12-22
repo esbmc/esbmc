@@ -1,0 +1,5 @@
+CORE
+main.py
+--goto-functions-only
+Cannot cast ufunc 'add' output from dtype\('float64'\) to dtype\('uint8'\) with casting rule 'same_kind'
+Cannot cast ufunc 'add' output from dtype\('int64'\) to dtype\('bool'\) with casting rule 'same_kind'
