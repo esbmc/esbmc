@@ -158,7 +158,7 @@ limitations.
 | `ptr::read_unaligned` and `ptr::write_unaligned` (also `<*const T>::read_unaligned`, `<*mut T>::write_unaligned`) called from the crate's `unsafe` code, on integer pointees of 8 to 128 bits | lowered at the call site: `size_of::<T>()` little-endian `u8` dereferences of the pointer cast to `*u8`, combined with `|` and `<<` for a read and stored from `>>` shifts for a write | supported (this PR) | `unsafe_unaligned_*`, `unsafe_read_unaligned_*`, `unsafe_write_unaligned_*` | symex checks each byte access for dangling and out of bounds; no alignment is required (Rust reference, `ptr::read_unaligned` safety: `src` valid for reads of `size_of::<T>()` bytes). Other pointee types stay rejected (core's body builds a `MaybeUninit` union). Initialisation of the bytes is not checked. |
 | `MaybeUninit<T>` of any lowered `T`: `uninit()`, `new`, `write`, `as_ptr`, `as_mut_ptr` and the `MaybeUninit { uninit: () }` / `{ value }` aggregates | `MaybeUninit<T>` is a `struct_type2t` holding only `value`; `uninit: ()` is `dst = sideeffect2t` nondet of the whole struct, `value: v` is that nondet followed by a `member2t` assignment; core's `assert_inhabited::<T>()` is a no-op for an inhabited `T` | supported (this PR) | `maybe_uninit_*` | an uninitialised value reads as an arbitrary one and an `unsafe` read of it is not flagged (Kani needs `-Z uninit-checks`); `assume_init` and the other `unsafe` methods stay rejected (`unsupported_maybe_uninit_assume_init`) |
 | `transmute` between `[T; N]` and `[MaybeUninit<T>; N]` for any lowered `T`; core's `array::IntoIter::new` (the crate may only wrap) | `rust_opt::maybe_uninit_array`: each element is wrapped in, or read out of, the chain of one-member structs `MaybeUninit`, `ManuallyDrop`, `MaybeDangling` around `value` (`constant_array2t` of `constant_struct2t`, or `member2t`) | supported (esbmc#12589, PR #12597; `for x in [a, b]` itself still stops at core's struct-tail unsizing, esbmc#12599) | `array_maybe_uninit_*`, `unsupported_array_maybe_uninit_unwrap` | wrapping is always valid; the crate may not transmute the other way (an uninitialised element would read as an arbitrary value), only core's callers do |
-| A struct whose last field is a slice (`PolymorphicIter<[MaybeUninit<T>]>`), reached by the unsize coercion `&mut S<[T; N]>` to `&mut S<[T]>` (core's `array::IntoIter::unsize_mut`, so `for x in [a, b]`) | `rust_typet::tail_struct`: a struct of one pointer per sized field and the tail slice `{data, len}`; a reference and the place share it, a sized field is read and written through its pointer, the tail is the slice; the unsize addresses each field of the sized struct in place and takes the array's first element and N | supported (this PR) | `array_into_iter_pass`, `array_into_iter_fail`, `array_into_iter_len_fail` | fixes esbmc#12599. Only `&S<[T; N]>` to `&S<[T]>` of one struct is admitted (`rust_opt::unsize_tail_struct`); the whole object, a raw pointer to it and `size_of_val` of it are not modelled. Each field pointer is the address of a field of the original, so symex checks bounds and alignment through it |
+| A struct whose last field is a slice (`PolymorphicIter<[MaybeUninit<T>]>`), reached by the unsize coercion `&mut S<[T; N]>` to `&mut S<[T]>` (core's `array::IntoIter::unsize_mut`, so `for x in [a, b]`) | `rust_typet::tail_struct` with a slice tail (see the row on structs whose last field is a slice or `str`) | supported (this PR) | `array_into_iter_pass`, `array_into_iter_fail`, `array_into_iter_len_fail` | fixes esbmc#12599. the fields are read and written through the original object's address, so symex checks bounds and alignment |
 | `NonNull::read_unaligned` and `NonNull::write_unaligned` of an integer called from the crate's `unsafe` code | the same byte-wise lowering as for a raw pointer, from the `NonNull`'s pointer field | supported (this PR) | `unsafe_nonnull_*unaligned*` | fixes esbmc#12368: `NonNull::read_unaligned`/`write_unaligned` are core bodies that end in the unmodelled `copy_nonoverlapping` statement (a false alarm) or a `MaybeUninit` union (rejected); the call is now lowered at the call site on the `NonNull`'s pointer. Null, dangling and out-of-bounds are checked by symex per byte; no alignment is required. |
 | `&CStr` and other single-field slice newtypes (`struct S { f: [T] }`): `CStr::from_bytes_with_nul`, `from_bytes_until_nul`, `count_bytes`, `is_empty`, `to_bytes`, `to_bytes_with_nul`, `bytes` (`cstr_bytes` allowed), `as_ptr`, `Index<RangeFrom<usize>>`, and `*const [T]` cast to `*const [U]` or to such a newtype | a struct whose only field is a slice has that slice's type (`struct_type2t` of `data` and `len`); a `Field` projection of it is the identity; a raw slice pointer cast keeps `len` and casts `data` | supported (this PR) | `slice_newtype_*`, `raw_slice_cast_*`, `cstr_from_bytes_with_nul_*`, `cstr_from_bytes_until_nul_*`, `cstr_bytes_*`, `cstr_index_range_from_*`, `unsupported_cstr_literal` | only a struct with exactly one field of type `[T]` is aliased; `str` newtypes stay rejected. `CStr::from_bytes_with_nul_unchecked` is admitted only with its contract asserted at the call site (next row), because core's runtime branch checks it with a `debug_assert!` that is compiled out; `CStr::from_ptr` (and `Bytes::count`) stop at the extern `strlen`; `c".."` literals are rejected; `to_str` of nondeterministic bytes exhausts memory |
 | `CStr::from_bytes_with_nul_unchecked` in the crate's `unsafe` code (Ch13) | core's body is lowered; the call site asserts the safety contract (nonempty, last byte nul, no other nul; the last as an assertion on a nondeterministic index below the last one, so no loop over a symbolic length) | supported (esbmc#12608) | `unsafe_cstr_unchecked_{pass,empty_fail,no_nul_fail,interior_fail}` | `CStr::from_ptr` and `Bytes::count` stay rejected at the extern `strlen` |
@@ -188,8 +188,8 @@ limitations.
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
 | `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
-| `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_rc_slice`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
-| structs whose last field is a slice or `str` (`&S<[T]>`), nested ones, raw pointers to them, `size_of_val` and `align_of_val` of them | | in progress (this PR) | | |
+| `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
+| structs whose last field is a slice or `str`, nested ones and those that end in a newtype of a slice: references and raw pointers to them, the unsize coercion of `&S<[T; N]>`, `Box`, `Rc` and `Arc` (`Rc<[T]>`, `Arc<Mutex<[T]>>`), drop glue, `size_of_val`, `align_of_val`; `*const [u8]` cast to such a struct of integers | `rust_typet::tail_struct` with a slice tail: a `struct_type2t` of the object's address and the length, as for `dyn`. A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail is the slice at `add2t` of its constant offset. `size_of_val` is length times element size, plus the offset, rounded up at each level | supported (this PR) | `struct_slice_tail_*`, `size_of_val_slice_tail_*`, `slice_newtype_coerce_*`, `rc_slice_*`, `arc_mutex_slice_*`, `box_rc_slice_tail_drop_*`, `unsafe_slice_tail_cast_*`, `unsafe_str_tail_cast_*` | a borrow through a raw pointer checks every sized field and all `size_of_val` bytes, trailing padding included, of at most `isize::MAX`; a cast from a slice is accepted only if rustc places the fields in declaration order at the offsets ESBMC uses and a sized field has the struct's alignment |
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
 
 ## Kani suite
@@ -4423,3 +4423,80 @@ earlier increments named it next.
   of a located diagnostic, also on master.
 - Next run: structs with a slice or `str` tail, with the address and length
   representation used here for `dyn`; that also opens `Rc<[T]>`.
+
+## Structs with a slice or `str` tail increment
+
+`&S<[T]>` was lowered only for one level and only for the coercion of a reference
+(core's array iterator), as one pointer per sized field, which loses the object's
+address. It now has the representation of a `dyn` tail, the address and one metadata
+word, so `Box`, `Rc`, `Arc`, nesting, `size_of_val` and raw pointers work through the
+code `dyn` tails use. No irep2 extension and no change outside `src/rust-frontend`.
+Taken because the previous increment ranked it first and it opened 8 Kani harnesses.
+
+A `&*p` or `&(*p).f` of a raw pointer to a slice, a `str` or such a struct now checks
+that the whole pointee is valid and at most `isize::MAX` bytes. Before, `&*p` of a
+`*const [u8]` longer than its object verified.
+
+- Fixtures (new, 36; `unsupported_rc_slice` removed): `{pass,fail}` of
+  `struct_slice_tail`, `struct_slice_tail_pattern`, `size_of_val_slice_tail`,
+  `slice_newtype_coerce`, `rc_slice`, `arc_mutex_slice`, `box_rc_slice_tail_drop`,
+  `unsafe_slice_tail_cast` and `unsafe_str_tail_cast`; `struct_slice_tail_oob_fail`,
+  `unsafe_slice_tail_cast_{oob,empty_oob,padding_oob,misaligned,dangling,wrap}_fail`,
+  `unsafe_slice_tail_borrow_{pass,oob_fail}`, `unsafe_slice_borrow_oob_fail`;
+  `unsupported_slice_tail_cast_{reordered,unaligned_head,zst_align}`,
+  `unsupported_slice_tail_borrow_repr_align`,
+  `unsupported_slice_tail_thin_cast_reordered`, `unsupported_struct_slice_constant`,
+  `unsupported_refcell_slice`, `unsupported_rc_from_slice`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla
+  0.9.0 1293/1293, Z3 4.13.3 1293/1293. The checks of a borrow were completed after a
+  run of 1286; the 65 fixtures that are new or whose `--goto-functions-only` output
+  they change were run again.
+- Unit tests: 985/985.
+- Native oracle: 20/28 agree, with Bitwuzla's and with Z3's counterexamples. The other
+  eight are the `_fail` fixtures whose defect is an invalid reference, which does not
+  panic. Miri (same toolchain) reports undefined behaviour at the borrow for 8/8 of
+  them, and none for the ten passing fixtures, run on one input each.
+- Kani 0.68.0: 16/28 agree. Of the other 12, six fail at the same line with another
+  message (`unsafe_slice_borrow_oob`, and `_dangling`, `_empty_oob`, `_oob`,
+  `_misaligned`, `_wrap` of the cast); Kani does not check `&(*p).body`, so
+  `unsafe_slice_tail_borrow_oob_fail` verifies there; and it crashes on five:
+  `size_of_val_slice_tail_*` and `_padding_oob` with "Components are not in valid order
+  for struct" (kani#5027), `slice_newtype_coerce_*` with "Error in struct_expr".
+- GOTO (`struct_slice_tail_fail`): `_14={ .data=(tag-Outer<[u32]>::sized *)_15, .len=3 }`,
+  then in `store` `ASSERT !_4_overflow; o.data->id=_4`, and the tail of `inner` is
+  `{ .data=(tag-Inner<[u32]>::sized *)((unsigned char *)o.data + 8), .len=o.len }`.
+- Mutation, fixtures that change: the tail one byte late 14, the length one more 13,
+  the element's alignment ignored 5, no rounding in `size_of_val` 4, no byte range check
+  of a borrow 2, no range check of a slice borrow 2, no field check 1, no
+  `isize::MAX` check 1, no offset check of a cast 2, no alignment check of a cast 2,
+  zero-sized fields counted in it 1, no `repr(align)` check 1, slice newtypes not
+  converted 2, constants not rejected 1.
+- Coverage of the added C++ lines: 66/72; the other six are `invalid(...)` checks of
+  malformed MIR.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `64ba348`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver:
+
+| Outcome (per harness) | master `6ce00a736` | this PR |
+|---|---|---|
+| verdict matches Kani | 285 (35.5%) | 293 (36.5%) |
+| verdict differs | 10 (1.2%) | 10 (1.2%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 71 (8.8%) | 63 (7.8%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+  New matches, also under Z3: `Projection/slice_slice_projection` (3),
+  `SizeAndAlignOfDst/slice_tail_padding` (2),
+  `UnsizedCoercion/assoc_type_tail_coercion` (2) and `Drop/drop_slice`; no other
+  harness changes outcome. The 63 rejections by first diagnostic: calls 24, local types
+  11, `extern` functions 8, expressions 6, constants 4, transmutes in the crate 4,
+  unsafe calls 3, `fn` pointer comparisons 2, unsize coercions 1.
+- Limitations: `Rc::from` and `Arc::from` of a slice, `str` or `Vec` (which
+  `SliceDst/constant_index_dst_field` needs), `RefCell<[T]>::borrow` and `borrow_mut`,
+  constants of type `&S<[T]>`, a borrow through a raw pointer to a `repr(align)` one,
+  `as_ref` of a raw pointer to such a struct, and casts
+  from a slice to a struct whose fields are not integers or integer arrays are rejected.
+  A misaligned `&*p` of an empty `*const [T]` is not reported, and a cast of a pointer to
+  a sized struct whose fields rustc reorders still reads them in declaration order
+  (#12851).
+- Next run: `Rc::from` and `Arc::from` of a slice (alloc's `copy_from_slice` into a
+  `RcInner<[T]>`), with `RefCell<[T]>`.
