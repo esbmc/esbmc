@@ -849,6 +849,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
                         || vec_macro_helper(tcx, def)
+                        || vec_iterator_item(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
@@ -974,7 +975,7 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
-        && tcx.item_name(def).as_str() == "from"
+        && tcx.opt_item_name(def).is_some_and(|n| n.as_str() == "from")
         && tcx.impl_of_assoc(def).is_some_and(|i| {
             matches!(
                 tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
@@ -1144,6 +1145,19 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             tcx.def_kind(tcx.parent(def)),
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
+}
+// An item of the `alloc::vec` modules that collect an iterator into a `Vec` or
+// remove elements from one through an iterator.
+fn vec_iterator_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && [
+            "::vec::spec_from_iter::",
+            "::vec::in_place_collect::",
+            "::vec::extract_if::",
+        ]
+        .iter()
+        .any(|module| path.starts_with(module))
 }
 // An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
 // of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods
@@ -1465,9 +1479,9 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
-// A copy in a `core` or `VecDeque` body between raw pointers to integers is one
-// `memcpy` or `memmove`, so it is modelled without a loop. alloc's growth of a
-// `Vec` copies a symbolic size from another alignment and stays unmodelled.
+// A copy in a `core`, `VecDeque` or `vec_iterator_item` body between raw
+// pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
+// loop. alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_integer_copy<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -1492,7 +1506,9 @@ fn core_integer_copy<'tcx>(
         )
     };
     let krate = tcx.crate_name(owner.krate);
-    (krate.as_str() == "core" || krate.as_str() == "alloc" && (in_vec_deque() || in_vec_shift()))
+    (krate.as_str() == "core"
+        || krate.as_str() == "alloc" && (in_vec_deque() || in_vec_shift())
+        || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
 }
@@ -3300,9 +3316,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::DynUpcast;
             }
             // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
-            // in both the source and the destination box. Its
-            // drop frees the object without running T's drop glue, so a T
-            // with drop glue is rejected.
+            // in both the source and the destination box.
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
                 Operand::Copy(p) | Operand::Move(p),
@@ -3325,9 +3339,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     || self.types.borrow_mut().index(self.tcx, *to).is_none()
                 {
                     return self.fail(span, "unsize coercion");
-                }
-                if concrete.needs_drop(self.tcx, env) {
-                    return self.fail(span, "Box<dyn> of a type with drop glue");
                 }
                 let pointer = |place| {
                     let (id, mut projection) = self.place(place)?;
@@ -3654,7 +3665,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     loop {
         while functions.len() < ids.len() {
             let index = functions.len();
-            if matches!(ids[index].0.def, ty::InstanceKind::Virtual(..)) {
+            if dispatched_by_tag(ids[index].0) {
                 functions.push(None);
                 continue;
             }
@@ -3689,7 +3700,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             return Err("unsupported Rust dyn coercion recursion".into());
         }
         for index in 0..state.0 {
-            if matches!(ids[index].0.def, ty::InstanceKind::Virtual(..)) {
+            if dispatched_by_tag(ids[index].0) {
                 functions[index] = Some(dispatch(tcx, index, &mut ids, &mut types)?);
             }
         }
@@ -3703,8 +3714,17 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     }
     Ok((functions, types.list))
 }
+// A dyn call, or the drop glue of a `dyn` value: `dispatch` builds its body.
+fn dispatched_by_tag(instance: ty::Instance<'_>) -> bool {
+    match instance.def {
+        ty::InstanceKind::Virtual(..) => true,
+        ty::InstanceKind::DropGlue(_, dropped) => dropped.is_some_and(|t| t.is_trait()),
+        _ => false,
+    }
+}
 // The body of a dyn call: a switch on the receiver's tag, calling the method
 // of each concrete type coerced to the receiver's trait. No other tag exists.
+// The drop glue of a `dyn` value calls each concrete type's drop glue.
 fn dispatch<'tcx>(
     tcx: TyCtxt<'tcx>,
     index: usize,
@@ -3713,7 +3733,12 @@ fn dispatch<'tcx>(
 ) -> Result<Function, String> {
     let instance = ids[index].0;
     let def = instance.def_id();
-    let span = tcx.def_span(def);
+    let entry = ids[index].2;
+    // Drop glue is core code, so its lines are those of the crate's drop.
+    let span = match (instance.def, entry) {
+        (ty::InstanceKind::DropGlue(..), Some(drop)) => drop.source_callsite(),
+        _ => tcx.def_span(def),
+    };
     let fail = || {
         format!(
             "unsupported Rust dyn call at {}",
@@ -3729,7 +3754,9 @@ fn dispatch<'tcx>(
     // `FnOnce::call_once` takes the receiver by value: an unsized `dyn`,
     // passed as the pointer to it.
     let (object, mutability, by_value) = match receiver.kind() {
-        &ty::Ref(_, object, mutability) if object.is_trait() => (object, mutability, false),
+        &ty::Ref(_, object, mutability) | &ty::RawPtr(object, mutability) if object.is_trait() => {
+            (object, mutability, false)
+        }
         _ if receiver.is_trait() => (*receiver, ty::Mutability::Mut, true),
         _ => return Err(fail()),
     };
@@ -3808,6 +3835,27 @@ fn dispatch<'tcx>(
         let resolve = |id, args| ty::Instance::try_resolve(tcx, env, id, args).ok().flatten();
         let (callee, fn_item, by_ref) = match (resolve(def, tcx.mk_args(&args)), concrete.kind()) {
             (Some(callee), _) if lowerable(tcx, callee.def) => (callee, false, false),
+            (
+                Some(
+                    glue @ ty::Instance {
+                        def: ty::InstanceKind::DropGlue(_, dropped),
+                        ..
+                    },
+                ),
+                _,
+            ) => {
+                if dropped.is_none() {
+                    blocks.push(Block {
+                        statements: vec![],
+                        terminator: jump(Op::Goto, finish),
+                        message: String::new(),
+                        targets: vec![],
+                        args: vec![],
+                    });
+                    continue;
+                }
+                (glue, false, false)
+            }
             // A closure that only borrows its captures runs its body on a
             // reference to the value, as in a direct call.
             (
@@ -3860,7 +3908,8 @@ fn dispatch<'tcx>(
             }
             _ => call_args.extend((2..=inputs.len()).map(|i| slot(i, vec![]))),
         }
-        let target = ids.iter().position(|&(f, _, l)| f == callee && l.is_none());
+        let entry = entry.filter(|_| !callee.def_id().is_local());
+        let target = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
         blocks.push(Block {
             statements: (!fn_item)
                 .then(|| Statement {
@@ -3878,7 +3927,7 @@ fn dispatch<'tcx>(
                 dst: slot(0, vec![]),
                 target: finish,
                 callee: target.unwrap_or_else(|| {
-                    ids.push((callee, index, None));
+                    ids.push((callee, index, entry));
                     ids.len() - 1
                 }),
                 ..Default::default()
@@ -4417,19 +4466,13 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             TerminatorKind::Return => t.op = Op::Return,
-            // Dropping a box whose contents have no drop glue frees it. A
-            // `Box<dyn Trait>` holds a type without drop glue (see its
-            // coercion) and frees the object its data pointer addresses.
+            // Dropping a box whose contents have no drop glue frees it.
             TerminatorKind::Drop { place, target, .. }
                 if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
-                    .is_some_and(|inner| inner.is_trait() || !inner.needs_drop(tcx, env)) =>
+                    .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
             {
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
-                let boxed_dyn = place.ty(&body.local_decls, tcx).ty.boxed_ty();
-                if boxed_dyn.is_some_and(|t| t.is_trait()) {
-                    projection.extend([Projection::Deref, Projection::Field(0)]);
-                }
                 t.op = Op::Free;
                 t.arg = ctx.slot(id, projection);
                 t.target = target.as_usize();
@@ -4443,13 +4486,12 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             // Drop glue is rustc's `drop_in_place::<T>` shim, called on a raw
-            // pointer to the place; a `dyn` value's glue is in its vtable.
+            // pointer to the place; that of a `dyn` value is a dispatcher.
             TerminatorKind::Drop { place, target, .. } => {
                 let dropped = place.ty(&body.local_decls, tcx).ty;
                 let span = term.source_info.span;
                 let glue = ty::Instance::resolve_drop_in_place(tcx, dropped);
-                if dropped.is_trait() || !matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_)))
-                {
+                if !matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_))) {
                     return ctx.fail(span, "drop");
                 }
                 let pointer = ctx.build(
