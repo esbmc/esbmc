@@ -1,0 +1,3 @@
+regression/python/return_str_param_subscript
+regression/python/return_str_param_subscript_fail
+regression/python/return_str_param_slice_fail
