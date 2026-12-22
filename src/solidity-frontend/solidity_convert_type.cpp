@@ -630,6 +630,9 @@ bool solidity_convertert::get_func_decl_ref_type(
     // need in get_function_params()
     assert(decl.contains("name"));
     current_functionName = decl["name"].get<std::string>();
+    if (current_functionName.empty())
+      // fallback(bytes calldata) has parameters but no name
+      current_functionName = decl["kind"].get<std::string>();
     current_functionDecl = &decl;
 
     std::string current_contractName;
