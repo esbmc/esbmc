@@ -419,12 +419,9 @@ solidity_convertert::get_array_size(const nlohmann::json &type_descrpt)
 
 bool solidity_convertert::is_dyn_array(const nlohmann::json &ast_node)
 {
-  if (
-    ast_node.contains("typeDescriptions") &&
-    SolidityGrammar::get_type_name_t(ast_node["typeDescriptions"]) ==
-      SolidityGrammar::DynArrayTypeName)
-    return true;
-  return false;
+  // the type identifier of a nested array does not tell which level is dynamic
+  return ast_node.value("nodeType", "") == "ArrayTypeName" &&
+         !ast_node.contains("length");
 }
 
 // Solidity passes an array by reference. An array of arrays or strings would
