@@ -1592,6 +1592,7 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       }
       if (all_lists && !list_type.empty())
         return list_type;
+      return python_annotation_utils::boolop_numeric_type(operand_types);
     }
     return "bool";
   }
