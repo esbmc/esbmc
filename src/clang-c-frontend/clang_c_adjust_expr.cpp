@@ -886,6 +886,32 @@ static bool is_bit_precise_operation(
          ns.follow(op0.type()) == t && ns.follow(op1.type()) == t;
 }
 
+/// adjust_address_of rewrites &a to &a[0], so a pointer-to-array operand has
+/// the element pointer type and the offset would be scaled by the element, not
+/// by the array. Restore the type clang gave the sum (#12691).
+static void restore_array_pointer_operand(
+  const namespacet &ns,
+  const exprt &expr,
+  exprt &op0,
+  exprt &op1)
+{
+  const typet type = ns.follow(expr.type());
+  if (
+    (expr.id() != "+" && expr.id() != "-") || !type.is_pointer() ||
+    !ns.follow(type.subtype()).is_array())
+    return;
+  const bool is_add = expr.id() == "+";
+  for (exprt *op : {&op0, is_add ? &op1 : &op0})
+  {
+    const typet t = ns.follow(op->type());
+    if (t.is_pointer() && t != type)
+    {
+      gen_typecast(ns, *op, expr.type());
+      return;
+    }
+  }
+}
+
 void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
 {
   adjust_operands(expr);
@@ -898,6 +924,8 @@ void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
 
   const typet o_type0 = ns.follow(op0.type());
   const typet o_type1 = ns.follow(op1.type());
+
+  restore_array_pointer_operand(ns, expr, op0, op1);
 
   if (!is_bit_precise_operation(expr.type(), op0, op1, ns))
     gen_typecast_arithmetic(ns, op0, op1);
