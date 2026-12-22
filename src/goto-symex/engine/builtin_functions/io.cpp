@@ -1098,6 +1098,8 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     if (arg)
       cur_state->rename(arg);
 
+  // The arguments a narrow %s prints, by position.
+  std::vector<bool> prints_string(renamed_args.size(), false);
   if (args_known)
   {
     std::string format_str = fmt.as_string();
@@ -1171,7 +1173,10 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
               "printf has more format specifiers than arguments");
         }
         else if (const expr2tc &arg = call_args[arg_idx])
+        {
           check_printf_pointer_arg(spec, reads_to_nul, arg);
+          prints_string[arg_idx] = spec == 's' && format_str[i - 1] != 'l';
+        }
         arg_idx++;
       }
     }
@@ -1231,12 +1236,17 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
   if (is_allocating && !new_rhs.operands.empty())
     strp = new_rhs.operands[0];
 
-  // Read the arguments before the call stores anything.
+  // Read the strings before the call stores anything.
+  const bool needs_formatter =
+    printf_needs_formatter(lhs, format_is_constant, fmt);
   std::list<expr2tc> args;
-  for (expr2tc arg : renamed_args)
+  for (size_t i = 0; i < renamed_args.size(); i++)
   {
+    expr2tc arg = renamed_args[i];
     do_simplify(arg);
-    args.push_back(is_nil_expr(arg) ? arg : fold_printf_char_array(arg));
+    if (needs_formatter && prints_string[i])
+      arg = fold_printf_char_array(arg);
+    args.push_back(arg);
   }
 
   const expr2tc output_len =
@@ -1247,7 +1257,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
   // failure path.
   expr2tc retval;
 
-  if (printf_needs_formatter(lhs, format_is_constant, fmt))
+  if (needs_formatter)
   {
     // get the return value from code_printf2tc
     // 1. covert code_printf2tc back to sideeffect2tc

@@ -251,7 +251,11 @@ std::optional<std::string> literal_text(const expr2tc &arg, bool wide)
   if (literal.id() != "string-constant" || !start)
     return std::nullopt;
   const std::string text = literal.value().as_string();
-  if (*start > text.size())
+  // Only in a narrow literal is an element a byte of the text.
+  if (
+    *start > text.size() ||
+    (*start != 0 &&
+     !is_byte_type(to_array_type(get_base_object(arg)->type).subtype)))
     return std::nullopt;
   return text.substr(*start, text.find('\0', *start) - *start);
 }
@@ -670,9 +674,9 @@ void printf_formattert::process_format(std::ostream &out)
     }
     std::optional<size_t> max_len =
       args_reliable ? string_length_bound(symbol2) : std::nullopt;
-    if (conv.precision)
-      max_len =
-        std::min(max_len.value_or(*conv.precision), size_t(*conv.precision));
+    // An array the precision does not run past needs no NUL (C11 7.21.6.1p8).
+    if (conv.precision && (!max_len || *conv.precision <= *max_len + 1))
+      max_len = *conv.precision;
     if (!max_len)
     {
       bounded = false;
