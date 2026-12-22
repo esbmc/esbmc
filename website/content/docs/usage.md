@@ -599,6 +599,34 @@ Separate several entries with commas. `esbmc --help` lists the qualified
 forms of the function name, such as `N@ns@func` for a function in a namespace
 and `S@Class@method` for a method.
 
+## Unrolling bounded loops before symbolic execution
+
+`--goto-unwind` unrolls, in the GOTO program, each loop whose number of
+iterations is a constant, such as `for (int i = 0; i < 10; i++)`, so symbolic
+execution runs straight-line code and prints no `Unwinding loop` lines. It
+unrolls a loop of at most 1000 iterations and leaves a longer one to symbolic
+execution; `--unlimited-goto-unwind` lifts that limit, and does nothing without
+`--goto-unwind`. Both are ignored when `--unwind` is given.
+
+```c
+#include <assert.h>
+
+int main(void)
+{
+  int s = 0;
+  for (int i = 0; i < 2000; i++)
+    s += 2;
+  assert(s == 4000);
+  return 0;
+}
+```
+
+`--goto-functions-only` shows `main` with its loop by default and with
+`--goto-unwind`, and with 2000 copies of the body and no loop under
+`--goto-unwind --unlimited-goto-unwind`, which also removes the 2000
+`Unwinding loop` lines from a verification run. With the bound at 10,
+`--goto-unwind` alone unrolls the loop.
+
 ## Verification Strategies
 
 ESBMC offers several incremental strategies that control how loops are unwound
@@ -2206,6 +2234,23 @@ WARNING: '--witness-output' takes a value, so '--show-loops' was read as that va
 ```
 
 A bare `-` (stdout) is not treated as a match.
+
+## Printing the version
+
+`--version` prints the version line and exits:
+
+```
+ESBMC version 8.9.0 64-bit aarch64 macos
+```
+
+`--git-hash` prints the target, then the commit ESBMC was built from, with the
+build time and the user and host that built it, and then the same version line:
+
+```
+Target: 64-bit little-endian aarch64-unknown-macos with esbmclibc
+ESBMC built from  6ce00a736dedddcdb6c2cd4c9714608588de61b3 2026-12-22 21:51:16.775556 by <user>@<host>
+ESBMC version 8.9.0 64-bit aarch64 macos
+```
 
 ## When ESBMC itself crashes
 
