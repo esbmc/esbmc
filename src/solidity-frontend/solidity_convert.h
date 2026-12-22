@@ -305,6 +305,10 @@ protected:
   void add_static_contract_instance(const std::string c_name);
   void
   get_static_contract_instance_ref(const std::string &c_name, exprt &new_expr);
+  exprt get_dispatch_guard(
+    const exprt &addr,
+    const std::string &cname,
+    const exprt &static_ins);
   void get_inherit_static_contract_instance_name(
     const std::string bs_c_name,
     const std::string c_name,
