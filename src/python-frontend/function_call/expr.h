@@ -836,7 +836,7 @@ private:
   exprt handle_math_function_dispatch();
   exprt math_log_of(const nlohmann::json &arg);
   exprt handle_math_log();
-  bool calls_overflow_model(const std::string &f) const;
+  bool calls_raising_model(const std::string &f) const;
   bool may_overflow(const std::string &f, const exprt &result) const;
   std::optional<std::string> bounded_math_import() const;
   bool takes_bounded_math(const std::string &function) const;
