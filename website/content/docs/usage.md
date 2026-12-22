@@ -1360,6 +1360,7 @@ Each of these options adds claims that a default run does not make:
 | `--clz-zero-check` | `__builtin_clz` or `__builtin_ctz` is given zero | `__builtin_clz/ctz of zero is undefined` |
 | `--struct-fields-check` | a read that starts at a struct field is wider than the field | `dereference failure: Over-sized read of struct field` |
 | `--is-instance-check` | a Python variable holds a value that is not of its annotated type | `Expected '<variable>' to be of type '<type>'` or `Type annotation check for '<variable>'` |
+| `--unknown-method-args-check` | a pointer variable passed to a function with no body is dereferenced after the call | `dereference failure: invalid pointer` |
 
 `--unchecked-return-value-check` knows a fixed list of functions and what
 success means for each: a non-NULL pointer (`fopen`, `calloc`, `strdup`,
@@ -1395,6 +1396,36 @@ Without the option ESBMC reports `VERIFICATION SUCCESSFUL` for this program.
 With `if (f == NULL) return 1;` after the call it reports success with the
 option as well. The check looks only within one function, and it skips a call
 whose result is not stored.
+
+`--unknown-method-args-check` assumes nothing about what a function with no
+body does with a pointer it is given: after the call, each pointer variable
+passed to it is invalid, so a later dereference through it fails:
+
+```c
+void consume(int *p);
+
+int main(void)
+{
+  int x = 1;
+  int *p = &x;
+  consume(p);
+  return *p;
+}
+```
+
+```sh
+esbmc file.c --unknown-method-args-check
+```
+
+```
+Violated property:
+  file file.c line 8 column 3 function main
+  dereference failure: invalid pointer
+  CWE: CWE-416, CWE-822, CWE-824, CWE-908
+```
+
+Without the option the program verifies. Only a pointer held in a variable is
+invalidated: `consume(&x)` does not make `x` invalid.
 
 Two options take a check away instead. `--no-unlimited-scanf-check` stops
 `--overflow-check` from reporting `buffer overflow on scanf` for a `%s` or `%[`
