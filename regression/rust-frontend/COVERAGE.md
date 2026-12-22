@@ -124,7 +124,8 @@ limitations.
 | loops over a `Vec`, `VecDeque` or `BinaryHeap` by reference: `for x in &v`, `for x in &mut v` (not a heap), `&Vec` as `impl IntoIterator`; `&String` as the pattern of `starts_with`, `ends_with` and `strip_prefix`; a verdict from plain BMC for these, `v.iter()`, `v.iter_mut()` and `for x in v` when the buffer comes from `vec![..]` | alloc's own MIR for `IntoIterator` of `&Vec`, `&mut Vec`, `&VecDeque`, `&mut VecDeque` and `&BinaryHeap` (`member2t` of the pointer and length, then core's slice iterator); `c:@__ESBMC_rounding_mode`, the operand every `typecast2t` names, is a global assigned 0 at entry, so symex propagates a buffer address behind several pointer casts and the loop's exit test folds | supported (PR #12877) | `vec_for_*`, `vecdeque_for_*`, `binary_heap_for_ref_*`, `str_string_pattern_*`, `unsupported_vec_drain` | the mode is Rust's only one (to nearest, ties to even); `break` out of a loop that consumes a `Vec` of elements with drop glue, a `Vec` of `Vec`s and a symbolic length still need `--incremental-bmc` |
 | `Vec` from iterators: `collect::<Vec<_>>()` and `extend` of ranges, slice iterators, `from_fn` and their adapters; `collect` of a `vec::IntoIter` (reused allocation, partly consumed) and of its adapters (`map`, `filter`, `enumerate`, `skip`, `take`: in place when the element types have the same alignment, shrinking the buffer when needed); `extract_if` of integer elements | alloc's own MIR for `spec_from_iter`, `in_place_collect` and `extract_if`; their `ptr::copy` and `copy_nonoverlapping` of integers are one `memmove` or `memcpy` as in core (`core_integer_copy`) | supported (this PR) | `vec_collect_*`, `vec_extend_map_*`, `vec_extract_if_*`, `vec_into_iter_collect_pass`, `unsupported_vec_extract_if_struct` | a copy of non-integer elements (`extract_if` or a partly consumed `collect` of structs or `char`) and elements with drop glue are rejected. A loop over a `vec::IntoIter` does not terminate under plain BMC (see the increment note), so those fixtures use `--incremental-bmc`. `Vec<()>` is supported (`vec_unit_collect_*`) |
 | `Vec::spare_capacity_mut`, `Vec::extend_from_within`, `Vec::retain`, `retain_mut`, `dedup`, `dedup_by`, `dedup_by_key` | alloc's own MIR. A slice raw-pointer aggregate accepts a data pointer of any thin pointee, retyped by `typecast2t` (rustc's GVN drops the cast to `*mut MaybeUninit<T>`). The `copy_nonoverlapping` of `spec_extend_from_within`, `retain_mut` and `dedup_by` is the checked copy of `append_elements`: non-overlap asserted, bounds and validity from symex | supported (this PR) | `vec_spare_capacity_*`, `vec_extend_from_within_*`, `vec_retain_*`, `vec_dedup_*` | `retain` and `dedup` loops, and `extend_from_within` of a nondeterministic range, need `--incremental-bmc`. Elements with drop glue are dropped once each since #12806 (`vec_retain_drop_*`) |
-| `Vec::remove`, `Vec::swap_remove` on integer elements (`Vec::insert` stays rejected) | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*`, `unsupported_vec_insert` | `insert` reaches `grow_one` and does not terminate, the shape of the VecDeque `push_back` issue (esbmc#12715), so it is rejected at `ptr::copy` |
+| `Vec::remove`, `Vec::swap_remove` on integer elements | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*`, `unsupported_vec_remove_tuple` | elements that are not integers are rejected at `ptr::copy` |
+| `Vec::insert` on integer elements | alloc's MIR; the `ptr::copy` inside `insert_mut` is one memmove (`core_integer_copy`), as for `Vec::remove` | supported (this PR) | `vec_insert_*`, `vec_remove_wide_*`, `unsupported_vec_remove_tuple` | an `insert` after a `remove` with a symbolic index needs `--incremental-bmc` (see the increment note) |
 | `vec![a, b, c]` and `vec![]` of sized elements without drop glue; `vec![x; n]` of integers, `bool` and `char` | `vec![a, b]` is `Box::new_uninit` (`box_new_uninit`'s `*mut u8` becomes the box pointer, `typecast2t`), a write of the array through the pointer to `MaybeUninit<[T; N]>`, `Box::assume_init` (the box pointer retyped), the `Box<[T; N]>` to `Box<[T]>` unsize (`constant_struct2t{&a[0], N}` as for a reference) and `into_vec`. `MaybeUninit<T>` is a `struct_type2t` holding only `value`, so its size is `T`'s; field 1 maps to member 0 and the `uninit` field is rejected. `vec![x; n]` is alloc's `from_elem`: `u8`/`i8` and zero elements use `write_bytes` and zeroed allocation, each a `malloc` and a loop assigning through `dereference2t(add2t(p, i))` (`fill`); other elements use `extend_with` | supported (this PR) | `vec_macro_*`, `box_slice_*`, `unsupported_vec_macro_*` | `Box<[T]>` exists only from an array coercion and its drop frees the slice's data pointer (`box_slice_leak_pass`: freeing the slice struct made Z3 abort). `write_bytes` of a non-integer element and core's `copy_nonoverlapping` are still `unmodelled`: reaching one is a failed assertion. A failing property after `extend_with` (`vec![5u32; 2]`, `Vec::resize`) takes Z3 over 20 s (the same with `assert!(false)`); the passing direction takes 1-11 s |
 | `unsafe` raw pointer dereference in the crate: reads, writes and field projections through thin `*const T` and `*mut T` obtained from `&raw`, casts and references | `dereference2t` as for a reference, behind rustc's `null pointer dereference` and `misaligned pointer dereference` asserts (the crate is compiled with debug assertions) and ESBMC's validity, bounds and alignment checks; when the crate has any `unsafe` code, `StorageLive` is `code_decl2t` and `StorageDead` is `code_dead2t` for every local, so a pointer to a local whose scope ended fails `accessed expired variable pointer` | supported (#12202) | `unsafe_raw_deref_*` | before this, `StorageDead` was dropped, which is sound only while no pointer can outlive its local; `unsafe_raw_deref_dangling_fail` read SUCCESSFUL without it. Native Rust panics only for the null and misaligned cases; Miri (not the panic oracle) confirms the dangling and out-of-bounds fixtures as UB. No null pointer can be formed (`ptr::null` and integer-to-pointer casts are rejected), so the null assert is unreachable here. Pointer arithmetic, `ptr::read`/`write`/`copy`, uninitialised reads, provenance and the other unsafe calls stay rejected |
 | a reference taken through a raw pointer (`&*p`, `&mut *p`, `&(*p).f`) when the crate has `unsafe` code, and `NonNull::as_ref`/`as_mut` | the place is read through its own `dereference2t` before the borrow, so symex checks null, dangling, out-of-bounds and misaligned pointers at the borrow (Rust reference, "Behavior considered undefined": a dangling or misaligned reference is an invalid value) | supported (#12288) | `unsafe_ref_*` | before this, `&*p` of a dangling `p` read SUCCESSFUL (#12288). Zero-sized and unsized pointees are not checked (`NonNull<[T]>::as_ref` stays rejected). A reference to a field of a struct with fields of different alignments is checked against the padded layout (`struct_padding_*`). Miri confirms the `_fail` fixtures as UB; natively only `unsafe_ref_align_fail` panics |
@@ -4041,8 +4042,8 @@ alloc's `Vec::try_remove` and `Vec::swap_remove`; the `assert_failed` helpers of
 `insert_mut`, `remove` and `swap_remove` become `Op::Panic`. No C++ and no irep2
 change.
 
-- Fixtures (new, 7): `vec_remove_{pass,shift_fail,oob_fail}`,
-  `vec_swap_remove_{pass,fail,oob_fail}`, `unsupported_vec_insert`.
+- Fixtures (new, 6): `vec_remove_{pass,shift_fail,oob_fail}`,
+  `vec_swap_remove_{pass,fail,oob_fail}`.
 - Rust fixtures: the 127 Vec/String/heap/Box fixtures (name match) under each
   solver, 127/127 each except `binary_heap_concrete_{pass,fail}`, which also
   fail on unmodified master in this environment (rc 10; a memory kill was
@@ -4054,10 +4055,7 @@ change.
 - Mutation: removing `try_remove` from the list makes `vec_remove_pass` and
   `vec_remove_shift_fail` rejected.
 - Not measured: Kani suite ranking, coverage (no C++ changed).
-- Limitations: `Vec::insert` rejected (does not terminate: `grow_one` guard
-  not folded, as for VecDeque `push_back`); `Vec::drain`, `retain`, `extend`
-  on iterators, `sort` stay rejected.
-- Next run: `Vec::insert` once esbmc#12715 lands, then slice `sort`.
+- Limitations: `Vec::drain`, `sort` stay rejected.
 
 ## Recursive types increment
 
@@ -4307,3 +4305,54 @@ verdict on master and 4 were rejected.
   violated` (#12851), which a loop over one now reaches. Coverage of the added C++
   lines unmeasured.
 - Next run: `Rc<dyn Trait>` and `Arc<dyn Trait>`, after #12868.
+
+## `Vec::insert` increment
+
+Driver-only, one line: `core_integer_copy` also accepts the `ptr::copy` inside
+alloc's `Vec::insert_mut` (`Vec::insert` calls it). It was rejected because
+`insert` reached `grow_one` and did not terminate; esbmc#12715 fixed that. The
+entry for `Vec::remove` is dropped, since its copy is in `Vec::try_remove`. No
+C++ and no irep2 change.
+
+- Fixtures: `vec_insert_{pass,shift_fail,oob_fail,wide_pass}`,
+  `vec_remove_wide_{pass,fail}`, `unsupported_vec_remove_tuple` (new, 7);
+  `unsupported_vec_insert` is removed. The `wide` ones use `u32` elements and a
+  symbolic index.
+- Mutation: with master's driver the four `vec_insert_*` are rejected. Passing
+  the element count instead of the byte count to `__ESBMC_memmove` turns
+  `vec_insert_wide_pass` and `vec_remove_wide_pass` to FAILED, while the `u8`
+  ones, `vec_insert_pass` and `vec_remove_pass`, stay SUCCESSFUL.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1132/1132, Z3
+  4.8.12 1129/1132. `binary_heap_concrete_pass`, `memrchr_rfind_pass` and
+  `recursive_rc_pass` exceeded the cap under Z3 and read SUCCESSFUL without it
+  (165, 167 and 276 s, run together). Comparing `--goto-functions-only` with
+  master's driver over the 1132 fixtures: 1128 are identical, those three
+  included, and 4 differ, the `vec_insert_*` ones.
+- Native oracle: 6/6 agree. Kani 0.68.0: 5/6 agree; for `vec_insert_oob_fail`
+  Kani fails the same bounds panic but reports its placeholder message and a
+  line in std, since it does not format runtime messages. The same holds for
+  `vec_remove_oob_fail` and `vec_swap_remove_oob_fail`; Kani agrees on the other
+  four fixtures of the `Vec::remove` increment.
+- Kani `main` (`8ce0d94`), `oracle/adapt_kani.py --esbmc-flag=--z3 --timeout 20`:
+  799 harnesses run, 317 more dropped; match 273 (34.2%), differs 8 (1.0%),
+  resource-limited 14 (1.8%), frontend 76 (9.5%), rustc 428 (53.6%). Master's
+  driver gives the same outcome for every harness. The 76 stop at: local type
+  27, call 23 (11 of them `exp`, `ln`, `log*` and `powf`), extern function call
+  8, constant 4, transmute 4, expression 3, unsize 4, fn pointer comparison 2,
+  unsafe call 1.
+- Unit tests: 982/982. Coverage: no C++ line is added.
+- After merging master `700c578e8`, `testing_tool.py --timeout 120`, `CORE` and
+  `THOROUGH`: Bitwuzla 0.9.0 1222/1222, Z3 4.8.12 1221/1222. `recursive_rc_pass`
+  exceeds the cap under Z3 and reads SUCCESSFUL without it (310 s). With master's
+  driver 1218 of the 1222 GOTO programs are identical, that one included, and the
+  four `vec_insert_*` are rejected. Native oracle: 6/6 agree under each solver.
+  Unit tests: 985/985. The Kani runs above were not repeated.
+- Limitation: `insert` after a `remove` with a symbolic index has no verdict
+  under plain BMC: symex does not fold the length, so the memmove loop unwinds
+  without bound. `--incremental-bmc` decides it, and each of the two alone
+  verifies.
+- Next run: structs with an unsized tail (slice or `str`), the
+  largest group of core Rust above: `Projection/slice_slice_projection.rs` (3),
+  `SizeAndAlignOfDst/slice_tail_padding.rs` (2),
+  `UnsizedCoercion/assoc_type_tail_coercion.rs` (2) and
+  `SliceDst/constant_index_dst_field.rs` (1).
