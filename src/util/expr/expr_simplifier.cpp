@@ -7133,10 +7133,7 @@ expr2tc ieee_div2t::do_simplify() const
 
 expr2tc ieee_rem2t::do_simplify() const
 {
-  // ieee_floatt has no remainder operation, so a constant-constant pair is
-  // left to the solver. What does fold are the operand facts that decide the
-  // result no matter what the other side is (IEEE 754 remainder; the
-  // operation is exact, so no rounding mode participates).
+  // The operation is exact, so no rounding mode participates.
   // Under --fixedbv the libm models' ieee_rem nodes are fixedbv (#10774).
   if (!is_floatbv_type(type))
     return expr2tc();
@@ -7157,21 +7154,23 @@ expr2tc ieee_rem2t::do_simplify() const
     if (v2.is_NaN() || v2.is_zero())
       return constant_floatbv2tc(ieee_floatt::NaN(spec));
 
-    // x % inf passes finite x through untouched (incl. the sign of a zero);
-    // infinite or NaN x was handled above when constant, and must not fold
-    // when symbolic.
-    if (v2.is_infinity() && is_constant_floatbv2t(side_1))
+    if (is_constant_floatbv2t(side_1))
     {
-      const ieee_floatt &v1 = to_constant_floatbv2t(side_1).value;
-      if (!v1.is_NaN() && !v1.is_infinity())
+      // NaN and infinite x returned above. x % inf and 0 % y are x itself,
+      // including the sign of a zero.
+      ieee_floatt r = to_constant_floatbv2t(side_1).value;
+      if (v2.is_infinity() || r.is_zero())
         return side_1;
-    }
 
-    // 0 % y is x itself for any nonzero non-NaN y (sign preserved).
-    if (
-      is_constant_floatbv2t(side_1) &&
-      to_constant_floatbv2t(side_1).value.is_zero())
-      return side_1;
+      // The host's remainder is exact too (IEC 60559 remainder, C17 F.10.7.2).
+      if (r.is_double())
+        r.from_double(std::remainder(r.to_double(), v2.to_double()));
+      else if (r.is_float())
+        r.from_float(std::remainder(r.to_float(), v2.to_float()));
+      else
+        return expr2tc();
+      return constant_floatbv2tc(r);
+    }
   }
 
   return expr2tc();

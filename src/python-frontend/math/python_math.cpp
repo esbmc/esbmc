@@ -794,25 +794,12 @@ exprt python_math::handle_modulo(
   exprt double_lhs = promote_to_double_if_needed(std::move(lhs));
   exprt double_rhs = promote_to_double_if_needed(std::move(rhs));
 
-  // Create division: x / y
-  exprt div_expr("ieee_div", double_type());
-  div_expr.copy_to_operands(double_lhs, double_rhs);
-
-  // Create floor(x / y)
-  exprt floor_call = build_c_math_call_expr(
-    get_c_math_symbol_cached("c:@F@floor", "floor"), double_type(), {div_expr});
-  floor_call.location() = converter.get_location_from_decl(element);
-
-  // Create floor(x/y) * y
-  exprt mult_expr("ieee_mul", double_type());
-  mult_expr.copy_to_operands(floor_call, double_rhs);
-
-  // Create x - floor(x/y) * y
-  exprt result_expr("ieee_sub", double_type());
-  result_expr.copy_to_operands(double_lhs, mult_expr);
-  result_expr.location() = converter.get_location_from_decl(element);
-
-  return result_expr;
+  exprt mod_call = build_c_math_call_expr(
+    get_c_math_symbol_cached("c:@F@__ESBMC_float_mod", "__ESBMC_float_mod"),
+    double_type(),
+    {double_lhs, double_rhs});
+  mod_call.location() = converter.get_location_from_decl(element);
+  return mod_call;
 }
 
 exprt python_math::handle_floor_division(
@@ -825,16 +812,13 @@ exprt python_math::handle_floor_division(
     if (const auto folded = try_fold_float_divmod(lhs, rhs))
       return from_double(folded->first, double_type());
 
-    exprt div_expr("ieee_div", double_type());
-    div_expr.copy_to_operands(
-      promote_to_double_if_needed(lhs), promote_to_double_if_needed(rhs));
-
-    exprt floor_call = build_c_math_call_expr(
-      get_c_math_symbol_cached("c:@F@floor", "floor"),
+    exprt floordiv_call = build_c_math_call_expr(
+      get_c_math_symbol_cached(
+        "c:@F@__ESBMC_float_floordiv", "__ESBMC_float_floordiv"),
       double_type(),
-      {div_expr});
-    floor_call.location() = bin_expr.location();
-    return floor_call;
+      {promote_to_double_if_needed(lhs), promote_to_double_if_needed(rhs)});
+    floordiv_call.location() = bin_expr.location();
+    return floordiv_call;
   }
 
   if (is_int(lhs.type()))
@@ -1183,14 +1167,9 @@ exprt python_math::handle_numeric_divmod(
   exprt quotient;
   if (is_float(result_type))
   {
-    // For floats, use floor(a / b)
-    exprt div_expr("ieee_div", result_type);
-    div_expr.copy_to_operands(dividend, divisor);
-
-    exprt floor_call = build_c_math_call_expr(
-      get_c_math_symbol_cached("c:@F@floor", "floor"), result_type, {div_expr});
-    floor_call.location() = converter.get_location_from_decl(element);
-    quotient = floor_call;
+    exprt call_site("ieee_div", result_type);
+    call_site.location() = converter.get_location_from_decl(element);
+    quotient = handle_floor_division(dividend, divisor, call_site);
   }
   else
   {
