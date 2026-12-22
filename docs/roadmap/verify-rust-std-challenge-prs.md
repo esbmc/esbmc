@@ -3163,7 +3163,48 @@ Next by the ranking: fold the pointer comparison above (16 crates here, and ever
 `for` loop over a `Vec`; shared code, so it needs an SV-COMP run); then `Vec`
 part 1 (Ch23) once esbmc#12731 lands, and `String` (Ch10), both unmeasured.
 
-### Native frontend: a pointer read through a one-field struct (esbmc#12794)
+### Native frontend: a pointer accessed through a one-field struct (esbmc#12794)
 
-Status: in progress (this PR, `vrs/fix-12794-pointer-newtype-read`). Chosen by
-the rule that a crash outranks a missing feature.
+Status: done in this PR (`vrs/fix-12794-pointer-newtype-read`, esbmc#12805).
+Chosen by the rule that a crash, and above it a wrong verdict, outranks a
+missing feature. `NonNull`, `Unique` and other `repr(transparent)` pointer
+wrappers are one-field structs.
+
+Measured 2026-12-22 on ESBMC master `f88674af3` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 from `git
+clone`, Z3 4.13.3), `esbmc FILE` and `esbmc FILE --z3`. The two solvers agree on
+every row; "crash" is a SIGSEGV or a sort error.
+
+| Program, `p` a pointer, `W` a struct of one pointer | Native | Master | This PR |
+|---|---|---|---|
+| Rust: `(&raw const p as *const W).read()`, then `*w.0` | value of the pointee (Kani agrees) | crash | as native |
+| Rust: `(&raw mut p as *mut W).write(W(&raw mut y))`, `*p = 7`, `assert!(y == old)` | fails (Kani agrees) | SUCCESSFUL | FAILED |
+| Rust: the same write, then `*p.wrapping_add(i)` past the object | undefined behaviour (Kani fails the line) | SUCCESSFUL | FAILED (`array bounds violated`) |
+| C: `struct { unsigned lo, hi; }` read from a pointer | runs | crash | SUCCESSFUL |
+| C: struct of one `unsigned long` written over a pointer, stale-value assertion | fails | SUCCESSFUL | FAILED |
+| C, two threads: `*(int **)&p = &y` against `seen = p` | can fail | SUCCESSFUL | FAILED |
+
+Three causes, one commit each, all in shared code. (1) The solver layer did not
+take a pointer apart when bitcasting it to a struct. (2) `reinterpret_scalar`
+turned the written pointer into a bitcast of the struct, and the value set lost
+its targets; accesses through it then had no check and no effect. (3) MPOR
+recorded a shared pointer only under the object it points to, so a thread
+redirecting it looked independent of one reading it. Fix (2) alone turned the
+struct form of the race from FAILED into SUCCESSFUL; (3) is needed with it.
+
+Fixtures: `unsafe_ptr_newtype_{read,write}_{pass,fail}`,
+`unsafe_ptr_newtype_write_oob_fail`; `regression/esbmc/github_12794*` (6);
+`regression/esbmc-unix/github_12794-race*` (3). Mutation: all read fixtures
+crash without (1); all write fixtures change verdict without (2); `race_fail`
+without (3), `race_cast_fail` on master. The native oracle and Kani 0.68.0 agree
+on four of the five Rust fixtures; the fifth is undefined behaviour with no
+native panic.
+
+Validation of the full suites: pending.
+
+**Not fixed.** An element of a pointer array at a symbolic index accessed as a
+one-field struct is a false alarm (esbmc#12810). A pointer overwritten through a
+struct holding a union, an array or two halves still loses its target, a false
+proof (esbmc#12813).
+
+Next by priority: esbmc#12813, then `vec![(); n]` and `VecDeque<()>`.
