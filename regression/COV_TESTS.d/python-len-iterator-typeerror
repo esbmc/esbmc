@@ -1,2 +1,3 @@
 regression/python/len_iterator_typeerror
 regression/python/len_iterator_variable_fail
+regression/python/len_generator_typeerror_fail
