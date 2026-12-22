@@ -828,12 +828,45 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
   const floatbv_type2t &from = to_floatbv_type(cast.from->type);
   const expr2tc &rm = cast.rounding_mode;
   if (
-    !ctx->ir_ieee || to.fraction >= from.fraction || !is_single_or_double(to) ||
-    !is_single_or_double(from))
+    !ctx->ir_ieee ||
+    (to.fraction >= from.fraction && to.exponent >= from.exponent))
     return nullptr;
 
   smt_astt value = ctx->convert_ast(cast.from);
   smt_astt zero = ctx->get_zero_real();
+  smt_astt max_int =
+    ctx->mk_smt_real(integer2string(power(2, to.fraction + 1)));
+  smt_astt small_int = ctx->mk_and(
+    ctx->mk_isint(value),
+    ctx->mk_and(
+      ctx->mk_le(ctx->mk_sub(zero, max_int), value),
+      ctx->mk_le(value, max_int)));
+
+  // Long double holds finite values past the sentinel, and its arithmetic does
+  // not keep an infinity on the sentinel, so a value there may be either.
+  smt_astt inf = ctx->get_double_inf_sentinel();
+  smt_astt maybe_inf = ctx->mk_fresh(ctx->mk_bool_sort(), "ra_narrow_inf::");
+  smt_astt from_pos_inf = ctx->mk_or(
+    ctx->mk_eq(value, inf),
+    ctx->mk_and(maybe_inf, is_pos_inf_real(value, from)));
+  smt_astt from_neg_inf = ctx->mk_or(
+    ctx->mk_eq(value, ctx->mk_sub(zero, inf)),
+    ctx->mk_and(maybe_inf, is_neg_inf_real(value, from)));
+
+  if (!is_single_or_double(to))
+  {
+    smt_astt rounded = ctx->apply_ieee754_semantics(value, to, nullptr, rm);
+    smt_astt result = ctx->mk_ite(
+      from_pos_inf,
+      inf,
+      ctx->mk_ite(
+        from_neg_inf,
+        ctx->mk_sub(zero, inf),
+        ctx->mk_ite(small_int, value, rounded)));
+    propagate_nan_pred(result, value);
+    store_zero_sign(result, value, false);
+    return result;
+  }
 
   // A finite value: any real in the rounding enclosure, of the same sign, and
   // the value itself when it is zero or an integer within the significand.
@@ -847,27 +880,14 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
     ctx->mk_implies(ctx->mk_lt(zero, flushed), ctx->mk_lt(zero, rounded)));
   ctx->assert_ast(
     ctx->mk_implies(ctx->mk_lt(flushed, zero), ctx->mk_lt(rounded, zero)));
-  smt_astt max_int =
-    ctx->mk_smt_real(integer2string(power(2, to.fraction + 1)));
-  smt_astt small_int = ctx->mk_and(
-    ctx->mk_isint(value),
-    ctx->mk_and(
-      ctx->mk_le(ctx->mk_sub(zero, max_int), value),
-      ctx->mk_le(value, max_int)));
   ctx->assert_ast(ctx->mk_implies(
     ctx->mk_or(ctx->mk_eq(flushed, zero), small_int),
     ctx->mk_eq(rounded, flushed)));
 
-  smt_astt result = saturate(
-    value,
-    rounded,
-    to,
-    rm,
-    is_pos_inf_real(value, from),
-    is_neg_inf_real(value, from));
+  smt_astt result =
+    saturate(value, rounded, to, rm, from_pos_inf, from_neg_inf);
 
-  if (smt_astt nan_p = get_nan_pred(value))
-    store_nan_pred(result, nan_p);
+  propagate_nan_pred(result, value);
   smt_astt neg_zero =
     combine_nan_preds(get_neg_zero_pred(value), get_neg_zero_pred(flushed));
   if (neg_zero)

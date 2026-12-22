@@ -4050,29 +4050,11 @@ expr2tc smt_solver_baset::get_by_ast_uncached(const type2tc &type, smt_astt a)
       BigInt numerator, denominator;
       if (get_rational(a, numerator, denominator))
       {
-        double value = convert_rational_to_double(numerator, denominator);
-        unsigned int type_width = type->get_width();
-
-        if (type_width == ieee_float_spect::single_precision().width())
-        {
-          // Single precision (32-bit float)
-          ieee_floatt ieee_val(ieee_float_spect::single_precision());
-          ieee_val.from_float(static_cast<float>(value));
-          return constant_floatbv2tc(ieee_val);
-        }
-        else if (type_width == ieee_float_spect::double_precision().width())
-        {
-          // Double precision (64-bit double)
-          ieee_floatt ieee_val(ieee_float_spect::double_precision());
-          ieee_val.from_double(value);
-          return constant_floatbv2tc(ieee_val);
-        }
-        else
-        {
-          log_error(
-            "Unsupported floatbv width ({}) for rational conversion",
-            type_width);
-        }
+        ieee_floatt ieee_val(ieee_float_spect::double_precision());
+        ieee_val.from_double(
+          convert_rational_to_double(numerator, denominator));
+        ieee_val.change_spec(ieee_float_spect(to_floatbv_type(type)));
+        return constant_floatbv2tc(ieee_val);
       }
       return expr2tc();
     }
