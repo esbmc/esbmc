@@ -3200,7 +3200,20 @@ without (3), `race_cast_fail` on master. The native oracle and Kani 0.68.0 agree
 on four of the five Rust fixtures; the fifth is undefined behaviour with no
 native panic.
 
-Validation of the full suites: pending.
+**Suites.** `rust-frontend`: 1131 of 1131 under Bitwuzla and under `--z3` (`CORE`
+and `THOROUGH`, 120 s). Unit tests: 982 of 982. `esbmc-unix` (1472, Bitwuzla): no
+verdict differs from master except the new fixtures. `esbmc` (4330) and
+`esbmc-unix2` (188), Bitwuzla: no test passes on master and fails here; 19 `esbmc`
+tests fail on both in this build and 44 are skipped. The three C suites were not
+run under Z3; the new C fixtures were. Challenge 6 crates
+(`scripts/vrs/ch6_harnesses.py`): 198 of 198 as expected on master and here,
+both solvers. Coverage unmeasured.
+
+**Cost.** Cause (3) adds schedules when threads read a shared pointer that `main`
+initialised: 362 to 603 in `github_6831_schedule_count` and 1312 to 2062 in
+`01_malloc_20`, whose pinned counts change. Summed time over `esbmc-unix`, both
+binaries run side by side: 1684 s to 1709 s. The effect on SV-COMP is not
+measured; the PR carries `needs-svcomp-run`.
 
 **Not fixed.** An element of a pointer array at a symbolic index accessed as a
 one-field struct is a false alarm (esbmc#12810). A pointer overwritten through a
