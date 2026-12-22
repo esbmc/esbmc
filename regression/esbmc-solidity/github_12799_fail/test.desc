@@ -1,0 +1,6 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 2 --no-unwinding-assertions --multi-property
+^ +PASSED .*assertion x == 7$
+^ +FAILED .*assertion x == 8$
+^VERIFICATION FAILED$

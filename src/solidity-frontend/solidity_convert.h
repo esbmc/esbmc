@@ -261,6 +261,16 @@ protected:
     const std::string &c_name,
     const locationt &loc,
     exprt &body_exprt);
+  bool get_function_body(
+    const nlohmann::json &ast_node,
+    const std::string &c_name,
+    const typet &return_type,
+    const bool add_reentry,
+    exprt &body_exprt);
+  bool forward_function_params(
+    const nlohmann::json &ast_node,
+    const std::string &c_name,
+    side_effect_expr_function_callt &call);
   bool get_func_modifier(
     const nlohmann::json &ast_node,
     const std::string &c_name,
@@ -282,6 +292,7 @@ protected:
     const std::string &cname,
     const std::string &mod_name,
     const std::string &func_name,
+    const std::int16_t func_id,
     std::string &name,
     std::string &id);
   bool get_function_params(
