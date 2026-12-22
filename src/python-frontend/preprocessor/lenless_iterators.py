@@ -33,13 +33,16 @@ def _iterator_kind(value, sites, returned=None):
 
 
 def _returned_kinds(module, sites):
-    """The iterator type name a call of each module-level function gives on every path: the
-    one kind all its returns give."""
+    """The iterator type name a call of each module-level function gives on every path: a
+    generator for one that yields, else the one kind all its returns give."""
     kinds = {}
     for fn in module.body:
         if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or sites[fn.name] != 1:
             continue
         own = list(_own_nodes(fn))
+        if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in own):
+            kinds[fn.name] = "generator"
+            continue
         returned = {_iterator_kind(n.value, sites) for n in own if isinstance(n, ast.Return)}
         if isinstance(fn.body[-1], ast.Return) and len(returned) == 1 and None not in returned:
             kinds[fn.name] = returned.pop()
