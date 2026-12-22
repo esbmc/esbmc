@@ -149,7 +149,12 @@ void tuple_handler::keep_overwritten_elements(
         planted.begin() + planted_from, planted.end(), [&](const exprt &code) {
           return may_write(code, elem, shared);
         }))
-      elem = hold_value(element, elem, kept);
+    {
+      const exprt held = hold_value(element, elem, kept);
+      converter_.element_type_registry_.assign_from(
+        elem.identifier().as_string(), held.identifier().as_string());
+      elem = held;
+    }
   }
   planted.insert(
     planted.begin() + planted_from,
