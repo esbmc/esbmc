@@ -1083,7 +1083,7 @@ BigInt string_handler::get_string_size(const exprt &expr)
     }
 
     // For other types, use conservative defaults
-    if (expr.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(expr.type())))
       return BigInt(6); // "False" + null terminator
 
     // Default fallback
@@ -1324,15 +1324,15 @@ exprt string_handler::apply_format_specification(
   if (format.empty())
     return convert_to_string(expr);
 
+  const type2tc probe = python_expr::scalar_probe_type(expr.type());
+
   // Thousands grouping for an integer: "{:,}" / "{:,d}". Computed exactly for
   // a constant integer value here; grouping combined with a width, sign
   // option, or float presentation falls through to the existing handling
   // (which uses a sound nondet fallback), so this never introduces a wrong
   // value. Without this the ',' is not consumed and the whole format is a
   // nondet string.
-  if (
-    (format == "," || format == ",d") &&
-    (expr.type().is_signedbv() || expr.type().is_unsignedbv()))
+  if ((format == "," || format == ",d") && is_bv_type(probe))
   {
     exprt v = expr;
     if (v.is_symbol())
@@ -1380,14 +1380,12 @@ exprt string_handler::apply_format_specification(
   int width;
   bool zero_pad;
   std::string rest;
-  const bool numeric_expr = expr.type().is_signedbv() ||
-                            expr.type().is_unsignedbv() ||
-                            expr.type().is_floatbv() || expr.type().is_bool();
+  const bool numeric_expr =
+    is_bv_type(probe) || is_floatbv_type(probe) || is_bool_type(probe);
   // A trailing 'd'/'i' presentation type on an integer value renders the
   // same text as str(), so padding composes with it directly.
   auto int_presentation = [&](const std::string &type_char) {
-    return (type_char == "d" || type_char == "i") &&
-           (expr.type().is_signedbv() || expr.type().is_unsignedbv());
+    return (type_char == "d" || type_char == "i") && is_bv_type(probe);
   };
   // The '0'-shorthand's implied alignment is type-dependent (CPython:
   // sign-aware '=' for numbers, '<' for strings — format('ab', '05') is
@@ -1467,8 +1465,7 @@ exprt string_handler::apply_format_specification(
   // code point 0 embeds a NUL (unreliable in the null-terminated string model)
   // and > 127 is multi-byte UTF-8, so those fall through to the nondet
   // handling.
-  if (
-    format == "c" && (expr.type().is_signedbv() || expr.type().is_unsignedbv()))
+  if (format == "c" && is_bv_type(probe))
   {
     exprt v = expr;
     if (v.is_symbol())
@@ -1493,7 +1490,7 @@ exprt string_handler::apply_format_specification(
   // unary- literal). A non-constant value falls through to the handling below.
   if (
     (format == "x" || format == "X" || format == "o" || format == "b") &&
-    (expr.type().is_signedbv() || expr.type().is_unsignedbv()))
+    is_bv_type(probe))
   {
     exprt v = expr;
     if (v.is_symbol())
@@ -1559,13 +1556,12 @@ exprt string_handler::apply_format_specification(
       }
 
       // Handle floatbv expressions (both constant and symbols)
-      if (expr.type().is_floatbv())
+      if (is_floatbv_type(probe))
       {
-        const typet &t = expr.type();
-        const std::size_t float_width = bv_width(t);
+        const std::size_t float_width = bv_width(expr.type());
 
         // Support common floating point widths
-        if (t.is_floatbv() && (float_width == 32 || float_width == 64))
+        if (float_width == 32 || float_width == 64)
         {
           const std::string *float_bits = nullptr;
           std::string negated_bits;
@@ -1589,7 +1585,9 @@ exprt string_handler::apply_format_specification(
               const exprt &val = symbol->get_value();
               if (
                 val.id() == "unary-" && val.operands().size() == 1 &&
-                val.op0().is_constant() && val.op0().type().is_floatbv())
+                val.op0().is_constant() &&
+                is_floatbv_type(
+                  python_expr::scalar_probe_type(val.op0().type())))
               {
                 negated_bits = val.op0().value().as_string();
                 if (negated_bits.length() == float_width)
@@ -1643,7 +1641,8 @@ exprt string_handler::format_runtime_padding(
 {
   const typet int_type = long_long_int_type();
   if (
-    presentation == "d" && width < 1000000 && expr.type().is_signedbv() &&
+    presentation == "d" && width < 1000000 &&
+    is_signedbv_type(python_expr::scalar_probe_type(expr.type())) &&
     !type_utils::is_char_type(expr.type()) &&
     bv_width(expr.type()) <= bv_width(int_type) && (align == '\0' || zero_pad))
   {
@@ -1689,7 +1688,8 @@ exprt string_handler::format_runtime_value(
   const std::optional<long long> precision = fixed_point_precision(format);
   symbolt *fixed_symbol =
     find_cached_c_function_symbol("c:@F@__python_float_to_fixed_str");
-  if (expr.type().is_floatbv() && precision && fixed_symbol)
+  const type2tc probe = python_expr::scalar_probe_type(expr.type());
+  if (is_floatbv_type(probe) && precision && fixed_symbol)
     return build_call_expr(
       *fixed_symbol,
       gen_pointer_type(char_type()),
@@ -1705,7 +1705,7 @@ exprt string_handler::format_runtime_value(
   if (
     to_base && presentation.size() == 1 && align == '\0' && width < 1000000 &&
     std::string_view("xXob").find(presentation[0]) != std::string_view::npos &&
-    expr.type().is_signedbv() && !type_utils::is_char_type(expr.type()) &&
+    is_signedbv_type(probe) && !type_utils::is_char_type(expr.type()) &&
     bv_width(expr.type()) <= bv_width(long_long_int_type()))
     return build_call_expr(
       *to_base,
@@ -1783,7 +1783,7 @@ exprt string_handler::constant_to_string(const exprt &expr)
 
     return make_char_array_expr(chars, string_type);
   }
-  else if (t.is_floatbv())
+  else if (is_floatbv_type(probe))
   {
     // Fold to CPython's shortest round-trip repr. Only a 64-bit double with a
     // concrete value is rendered; a 32-bit float or an empty (nondet) value
@@ -1805,7 +1805,7 @@ exprt string_handler::constant_to_string(const exprt &expr)
 
     return make_char_array_expr(chars, string_type);
   }
-  else if (t.is_bool())
+  else if (is_bool_type(probe))
   {
     // Convert boolean to string
     bool value = expr.is_true();
@@ -1890,16 +1890,16 @@ exprt string_handler::convert_to_string(const exprt &expr)
   // operational model in src/c2goto/library/python/string.c. The model
   // returns a char* whose contents depend on the runtime value of `expr`,
   // so symex builds an accurate string for every reachable case.
-  if (t.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_bool_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_bool_to_str", bool_type(), expr);
 
-  const type2tc probe = python_expr::scalar_probe_type(t);
   if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_int_to_str", long_long_int_type(), expr);
 
-  if (t.is_floatbv())
+  if (is_floatbv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_float_to_str", double_type(), expr);
 
@@ -2265,7 +2265,7 @@ exprt string_handler::handle_string_membership(
     {
       const typet &value_type = sym->get_value().type();
       if (
-        (value_type.is_signedbv() || value_type.is_unsignedbv()) &&
+        is_bv_type(python_expr::scalar_probe_type(value_type)) &&
         bv_width(value_type) == char_width)
       {
         lhs_is_char_value = true;
@@ -2823,7 +2823,7 @@ exprt string_handler::handle_string_to_int(
     // Default base is 10
     base_expr = from_integer(10, int_type());
   }
-  else if (!base_expr.type().is_signedbv() && !base_expr.type().is_unsignedbv())
+  else if (!is_bv_type(python_expr::scalar_probe_type(base_expr.type())))
   {
     // Cast base to int if needed
     base_expr = build_typecast(base_expr, int_type());
@@ -2889,13 +2889,13 @@ exprt string_handler::handle_int_conversion(
   }
 
   // If argument is a float, truncate to integer
-  if (arg.type().is_floatbv())
+  if (is_floatbv_type(arg_probe))
   {
     return build_typecast(arg, long_long_int_type());
   }
 
   // If argument is a boolean, convert to 0 or 1
-  if (arg.type().is_bool())
+  if (is_bool_type(arg_probe))
   {
     exprt result("if", int_type());
     result.copy_to_operands(arg);
@@ -2936,7 +2936,7 @@ exprt string_handler::handle_int_conversion_with_base(
 
   // Ensure base is an integer
   exprt base_expr = base;
-  if (!base_expr.type().is_signedbv() && !base_expr.type().is_unsignedbv())
+  if (!is_bv_type(python_expr::scalar_probe_type(base_expr.type())))
   {
     base_expr = build_typecast(base_expr, int_type());
   }
@@ -2999,10 +2999,10 @@ exprt string_handler::handle_chr_conversion(
   if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
   {
     // If it's a float, truncate to integer
-    if (codepoint_expr.type().is_floatbv())
+    if (is_floatbv_type(probe))
       codepoint_expr = build_typecast(codepoint_expr, int_type());
     // If it's a boolean, convert to 0 or 1
-    else if (codepoint_expr.type().is_bool())
+    else if (is_bool_type(probe))
     {
       exprt result("if", int_type());
       result.copy_to_operands(codepoint_expr);
@@ -4498,8 +4498,8 @@ exprt string_handler::handle_single_char_comparison(
   // Dereference pointer to character if needed
   auto maybe_dereference = [](const exprt &expr) -> exprt {
     if (
-      expr.type().is_pointer() && (expr.type().subtype().is_signedbv() ||
-                                   expr.type().subtype().is_unsignedbv()))
+      expr.type().is_pointer() &&
+      is_bv_type(python_expr::scalar_probe_type(expr.type().subtype())))
     {
       exprt deref("dereference", expr.type().subtype());
       deref.copy_to_operands(expr);

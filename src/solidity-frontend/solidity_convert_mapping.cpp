@@ -645,17 +645,6 @@ void solidity_convertert::get_library_function_call_no_args(
   new_expr = call_expr;
 }
 
-void solidity_convertert::get_malloc_function_call(
-  const locationt &loc,
-  side_effect_expr_function_callt &malc_call)
-{
-  const std::string malc_name = "malloc";
-  const std::string malc_id = "c:@F@malloc";
-  const symbolt &malc_sym = *context.find_symbol(malc_id);
-  get_library_function_call_no_args(
-    malc_name, malc_id, symbol_expr(malc_sym).type(), loc, malc_call);
-}
-
 void solidity_convertert::get_calloc_function_call(
   const locationt &loc,
   side_effect_expr_function_callt &calc_call)
@@ -687,25 +676,4 @@ void solidity_convertert::get_str_assign_function_call(
   const symbolt &func_sym = *context.find_symbol(func_id);
   get_library_function_call_no_args(
     func_name, func_id, symbol_expr(func_sym).type(), loc, _call);
-}
-
-void solidity_convertert::get_memcpy_function_call(
-  const locationt &loc,
-  side_effect_expr_function_callt &memc_call)
-{
-  const std::string memc_name = "memcpy";
-  const std::string memc_id = "c:@F@memcpy";
-  const symbolt &memc_sym = *context.find_symbol(memc_id);
-  get_library_function_call_no_args(
-    memc_name, memc_id, symbol_expr(memc_sym).type(), loc, memc_call);
-}
-
-// check if the function is a library function (defined in solidity.h)
-bool solidity_convertert::is_esbmc_library_function(const std::string &id)
-{
-  if (context.find_symbol(id) == nullptr)
-    return false;
-  if (id.compare(0, 3, "c:@") == 0)
-    return true;
-  return false;
 }
