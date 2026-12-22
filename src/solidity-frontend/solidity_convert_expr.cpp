@@ -673,6 +673,27 @@ bool solidity_convertert::get_expr(
       return true;
 
     // 3. generate the type casting expr
+    if (
+      get_sol_type(type) == SolidityGrammar::SolType::ENUM &&
+      get_sol_type(from_expr.type()) != SolidityGrammar::SolType::ENUM)
+    {
+      // Converting an integer without a matching member reverts. The check is
+      // in the call so that it only happens when the operand is evaluated.
+      size_t count;
+      if (get_enum_member_count(expr["typeDescriptions"], count))
+        return true;
+      side_effect_expr_function_callt call;
+      get_library_function_call_no_args(
+        "_ESBMC_to_enum",
+        "c:@F@_ESBMC_to_enum",
+        unsignedbv_typet(256),
+        location,
+        call);
+      c_implicit_typecast(from_expr, unsignedbv_typet(256), ns);
+      call.arguments().push_back(from_expr);
+      call.arguments().push_back(from_integer(count, unsignedbv_typet(256)));
+      from_expr = call;
+    }
     convert_type_expr(ns, from_expr, type, expr);
 
     new_expr = from_expr;

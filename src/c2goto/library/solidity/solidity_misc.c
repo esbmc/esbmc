@@ -61,6 +61,14 @@ __ESBMC_HIDE:;
   }
 }
 
+/* Converting an integer that names no member of the enum reverts */
+uint256_t _ESBMC_to_enum(uint256_t value, uint256_t member_count)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assume(value < member_count);
+  return value;
+}
+
 unsigned int _creationCode()
 {
 __ESBMC_HIDE:;

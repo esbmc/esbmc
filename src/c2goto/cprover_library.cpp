@@ -351,6 +351,7 @@ const static std::vector<std::string> solidity_c_models = {
   // misc (solidity_misc.c)
   "_max",
   "_min",
+  "_ESBMC_to_enum",
   "_creationCode",
   "_runtimeCode",
   "_interfaceId",
