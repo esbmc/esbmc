@@ -3933,6 +3933,10 @@ simplify_pointer_to_pointer(const type2tc &type, const expr2tc &simp)
     // Something crazy, and probably C++ based, occurred. Don't attempt to
     // simplify.
   }
+  catch (const array_type2t::inf_sized_array_excp &)
+  {
+    // e.g. the address of an unbounded operational-model array
+  }
   catch (const type2t::symbolic_type_excp &e)
   {
     /* might happen if there is a symbolic type in a ptr's subtype; these
