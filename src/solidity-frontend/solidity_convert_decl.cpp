@@ -303,7 +303,9 @@ bool solidity_convertert::get_var_decl(
       src_id);
   }
 
-  bool is_inherited = ast_node.contains("is_inherited");
+  // Local variables of an inherited function carry the label too, but keep
+  // their own initializer.
+  bool is_inherited = is_state_var && ast_node.contains("is_inherited");
 
   // 2. populate id and name
   std::string name, id;

@@ -959,7 +959,7 @@ solidity_convertert::find_node_by_id(const nlohmann::json &subtree, int ref_id)
 //   1. current_baseContractName (the contract being processed)
 //   2. Library contracts
 //   3. Global-scope nodes (structs, enums outside any contract)
-// If not found, falls back to overrideMap for virtual/override resolution.
+// overrideMap redirects an overridden function to its override.
 const nlohmann::json &solidity_convertert::find_decl_ref(int ref_id)
 {
   log_debug(
@@ -1012,12 +1012,8 @@ const nlohmann::json &solidity_convertert::find_decl_ref(int ref_id)
     return empty_json;
   };
 
-  const auto &result = search_scoped(ref_id);
-  if (!result.empty())
-    return result;
-
-  // Override fallback: if an inherited function was overridden,
-  // redirect to the overriding function's ID
+  // An overridden function's id refers to its override. This comes first
+  // because the contract also holds the overridden node, for `super`.
   auto override_it = overrideMap.find(current_baseContractName);
   if (override_it != overrideMap.end())
   {
@@ -1026,5 +1022,5 @@ const nlohmann::json &solidity_convertert::find_decl_ref(int ref_id)
       return search_scoped(id_it->second);
   }
 
-  return empty_json;
+  return search_scoped(ref_id);
 }

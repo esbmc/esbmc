@@ -291,6 +291,9 @@ bool solidity_convertert::convert()
     reset_auxiliary_vars();
   }
 
+  if (convert_super_functions())
+    return true;
+
   // add static instance
   // note that we populate the static instance in the end
   // this is to ensure that we have populated other auxiliary static variables

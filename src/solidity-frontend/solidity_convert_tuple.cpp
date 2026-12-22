@@ -238,6 +238,16 @@ bool solidity_convertert::get_tuple_function_ref(
   }
   else if (ast_node["nodeType"] == "MemberAccess")
   {
+    if (
+      ast_node.contains("expression") &&
+      ast_node["expression"].value("name", "") == "super")
+    {
+      const nlohmann::json &func = find_super_function(ast_node);
+      if (func.empty())
+        return true;
+      // The function may not have been converted yet.
+      return get_tuple_definition(func) || get_tuple_instance(func, new_expr);
+    }
     ref_decl_id = ast_node["referencedDeclaration"].get<int>();
   }
   else
