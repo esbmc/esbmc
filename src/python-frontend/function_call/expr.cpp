@@ -7682,8 +7682,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
 
       for (const auto &arg_node : positional["args"])
       {
-        exprt arg = converter_.convert_argument(
-          call_, arg_node, call.arguments(), call.arguments().size());
+        exprt arg = converter_.get_expr(arg_node);
         if (type_handler_.is_tagged_scalar_type(arg.type()))
           converter_.dynamic_type_handler_.refuse_tagged_argument();
         if (arg.type().is_code() && arg.is_symbol())
