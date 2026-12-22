@@ -100,8 +100,7 @@ static bool breaks(const nlohmann::json &node)
   return false;
 }
 
-// Whether no path through `block` reaches its end.
-static bool never_falls_off(const nlohmann::json &block)
+bool never_falls_off(const nlohmann::json &block)
 {
   if (!block.is_array() || block.empty())
     return false;
