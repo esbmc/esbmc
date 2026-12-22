@@ -17,6 +17,7 @@
 #include <util/arith/mp_arith.h>
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
+#include <clang-c-frontend/padding.h>
 #include <algorithm>
 #include <regex>
 #include <optional>
@@ -470,6 +471,22 @@ bool solidity_convertert::convert_array_argument(
   return false;
 }
 
+// The adjuster pads structs once the conversion is over, but a size is needed
+// now. The symbol keeps its type, whose components match the AST's members.
+typet solidity_convertert::get_padded_type(const typet &t) const
+{
+  typet type = t.is_symbol() ? ns.follow(t) : t;
+  if (type.is_array())
+    type.subtype() = get_padded_type(type.subtype());
+  else if (type.is_struct())
+  {
+    for (auto &comp : to_struct_type(type).components())
+      comp.type() = get_padded_type(comp.type());
+    add_padding(type, ns);
+  }
+  return type;
+}
+
 void solidity_convertert::get_size_of_expr(const typet &t, exprt &size_of_expr)
 {
   // Emit a `sizeof` node carrying the measured type as the type of its first
@@ -482,7 +499,7 @@ void solidity_convertert::get_size_of_expr(const typet &t, exprt &size_of_expr)
     struct_union_typet st = to_struct_union_type(elem_type);
     elem_type = symbol_typet(prefix + st.tag().as_string());
   }
-  exprt value = c_sizeof(elem_type, ns);
+  exprt value = c_sizeof(get_padded_type(elem_type), ns);
   if (value.is_nil())
   {
     log_error("sizeof: type has no size, {}", elem_type.name());

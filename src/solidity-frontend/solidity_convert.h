@@ -699,6 +699,7 @@ protected:
   nlohmann::json make_array_elementary_type(const nlohmann::json &type_descrpt);
   nlohmann::json make_array_to_pointer_type(const nlohmann::json &type_descrpt);
   std::string get_array_size(const nlohmann::json &type_descrpt);
+  typet get_padded_type(const typet &t) const;
   static bool is_static_array_by_reference(const typet &t);
   bool convert_array_argument(
     const nlohmann::json &param,
