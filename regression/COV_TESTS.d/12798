@@ -1,0 +1,6 @@
+regression/esbmc-solidity/github_12798
+regression/esbmc-solidity/github_12798_fail
+regression/esbmc-solidity/github_12798_lookup
+regression/esbmc-solidity/send_ether_via_creation_2
+regression/esbmc-solidity/sol_cov_1
+regression/esbmc-solidity/sol_cov_2

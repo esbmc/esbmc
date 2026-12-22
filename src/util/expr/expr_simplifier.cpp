@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <limits>
 #include <optional>
@@ -2197,6 +2199,158 @@ static expr2tc resolve_with_chain_lookup(
   return expr2tc();
 }
 
+namespace
+{
+/// What is known of an integer's low bits: it is `value` modulo 2^bits, for
+/// at most 64 bits.
+struct low_bitst
+{
+  unsigned bits;
+  uint64_t value;
+
+  low_bitst(unsigned b, uint64_t v) : bits(b), value(v & mask(b))
+  {
+  }
+
+  /// Whether no integer has both these and \p other's low bits.
+  bool excludes(const low_bitst &other) const
+  {
+    return ((value ^ other.value) & mask(std::min(bits, other.bits))) != 0;
+  }
+
+private:
+  static uint64_t mask(unsigned b)
+  {
+    return b >= 64 ? ~uint64_t(0) : (uint64_t(1) << b) - 1;
+  }
+};
+} // namespace
+
+static low_bitst low_bits_of_constant(const constant_int2t &c)
+{
+  const unsigned width = std::min(c.type->get_width(), 64u);
+  if (c.value.is_uint64())
+    return low_bitst(width, c.value.to_uint64());
+  if (c.value.is_int64())
+    return low_bitst(width, static_cast<uint64_t>(c.value.to_int64()));
+  return low_bitst(0, 0);
+}
+
+/// The number of low bits of \p x known to be zero.
+static unsigned trailing_zeros(const low_bitst &x)
+{
+  unsigned n = 0;
+  while (n < x.bits && !(x.value >> n & 1))
+    ++n;
+  return n;
+}
+
+/// The low bits of \p e that hold whatever its symbols are. Wrapping at the
+/// type's width keeps them, so no bound on the operands is needed.
+static low_bitst known_low_bits(const expr2tc &e)
+{
+  const low_bitst unknown(0, 0);
+  if (!is_bv_type(e))
+    return unknown;
+  const unsigned width = std::min(e->type->get_width(), 64u);
+  switch (e->expr_id)
+  {
+  case expr2t::constant_int_id:
+    return low_bits_of_constant(to_constant_int2t(e));
+  case expr2t::typecast_id:
+  {
+    const low_bitst from = known_low_bits(to_typecast2t(e).from);
+    return low_bitst(std::min(width, from.bits), from.value);
+  }
+  case expr2t::add_id:
+  {
+    const low_bitst l = known_low_bits(to_add2t(e).side_1);
+    const low_bitst r = known_low_bits(to_add2t(e).side_2);
+    return low_bitst(std::min(l.bits, r.bits), l.value + r.value);
+  }
+  case expr2t::sub_id:
+  {
+    const low_bitst l = known_low_bits(to_sub2t(e).side_1);
+    const low_bitst r = known_low_bits(to_sub2t(e).side_2);
+    return low_bitst(std::min(l.bits, r.bits), l.value - r.value);
+  }
+  case expr2t::mul_id:
+  {
+    // A factor that is a multiple of 2^t gives the other one t more low bits.
+    const low_bitst l = known_low_bits(to_mul2t(e).side_1);
+    const low_bitst r = known_low_bits(to_mul2t(e).side_2);
+    const unsigned bits =
+      std::min(l.bits + trailing_zeros(r), r.bits + trailing_zeros(l));
+    return low_bitst(std::min(width, bits), l.value * r.value);
+  }
+  case expr2t::div_id:
+  {
+    // Unsigned only: a signed quotient rounds towards zero, which the low bits
+    // do not decide. Under --ir an unsigned value may be negative too.
+    const div2t &div = to_div2t(e);
+    if (
+      !is_unsignedbv_type(e) || !is_constant_int2t(div.side_2) ||
+      !is_power_of_two(to_constant_int2t(div.side_2).value) ||
+      config.options.get_bool_option("int-encoding"))
+      return unknown;
+    const low_bitst x = known_low_bits(div.side_1);
+    const low_bitst by = known_low_bits(div.side_2);
+    const unsigned shift = trailing_zeros(by);
+    // A divisor of 2^64 or more has no known bits, so no shift either.
+    return shift < std::min(x.bits, by.bits)
+             ? low_bitst(x.bits - shift, x.value >> shift)
+             : unknown;
+  }
+  default:
+    return unknown;
+  }
+}
+
+/// `chain[index]` without the updates whose index differs from \p index in its
+/// low bits, or nil when there is none. A word read of a byte array is one read
+/// per byte, at `4 * i + k`, and only the updates at k modulo 4 can reach it;
+/// leaving the rest to the solver costs it a case split per update and byte.
+static expr2tc drop_unreachable_updates(
+  const type2tc &elem_type,
+  const expr2tc &chain,
+  const expr2tc &index)
+{
+  // The encoder stores into a row in place only while the row is read out of
+  // the chain it is written back to (decompose_stores).
+  if (is_array_type(elem_type))
+    return expr2tc();
+  const low_bitst at = known_low_bits(index);
+  if (at.bits == 0)
+    return expr2tc();
+
+  std::vector<const expr2tc *> kept;
+  // The updates below the last dropped one are shared, not rebuilt.
+  std::size_t rebuilt = 0;
+  const expr2tc *base = nullptr;
+  for (const expr2tc *w = &chain; is_with2t(*w);)
+  {
+    const with2t &with = to_with2t(*w);
+    if (at.excludes(known_low_bits(with.update_field)))
+    {
+      base = &with.source_value;
+      rebuilt = kept.size();
+    }
+    else
+      kept.push_back(w);
+    w = &with.source_value;
+  }
+  if (!base)
+    return expr2tc();
+
+  expr2tc result = *base;
+  while (rebuilt-- > 0)
+  {
+    const with2t &with = to_with2t(*kept[rebuilt]);
+    result = with2tc(with.type, result, with.update_field, with.update_value);
+  }
+  return index2tc(elem_type, result, index);
+}
+
 static void
 substitute_binder(expr2tc &e, const irep_idt &binder, const expr2tc &value)
 {
@@ -2240,6 +2394,7 @@ expr2tc index2t::do_simplify() const
     expr2tc resolved = resolve_with_chain_lookup(type, src, idx_e);
     if (!is_nil_expr(resolved))
       return resolved;
+    return drop_unreachable_updates(type, src, idx_e);
   }
 
   if (is_constant_array2t(src) && is_constant_int2t(idx_e))
@@ -4015,10 +4170,10 @@ thread_local const simplify_assumptions::sourcet
 thread_local const simplify_assumptions::canonicalt
   *simplify_assumptions::current_canonical = nullptr;
 
-/// The bound `e <= v` (\p upper) or `e >= v` that the ordering \p cmp gives
-/// \p e, which is compared with \p kv on its left or right; false for any
-/// other expression.
-static bool ordering_bound(
+/// The bound `e <= v` (\p upper) or `e >= v` that the comparison \p cmp gives
+/// \p e, which is compared with \p kv on its left or right; `e == kv` gives its
+/// upper one. False for any other expression.
+static bool comparison_bound(
   const expr2tc &cmp,
   bool e_left,
   const BigInt &kv,
@@ -4038,6 +4193,10 @@ static bool ordering_bound(
     less = false;
     strict = is_greaterthan2t(cmp);
     break;
+  case expr2t::equality_id:
+    upper = true;
+    v = kv;
+    return true;
   default:
     return false;
   }
@@ -4072,8 +4231,8 @@ static bool bounds_operand(
   return upper && to >= from && v < power(2, to) - power(2, from - 1);
 }
 
-/// Tighten [\p lo, \p hi] by \p cmp when it orders \p e, or a cast of it,
-/// against a constant.
+/// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
+/// of it, against a constant.
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4092,7 +4251,7 @@ static void narrow_by_comparison(
   BigInt v;
   if (
     !is_constant_int2t(k) ||
-    !ordering_bound(cmp, e_left, to_constant_int2t(k).value, upper, v) ||
+    !comparison_bound(cmp, e_left, to_constant_int2t(k).value, upper, v) ||
     !bounds_operand(e_left ? side_1 : side_2, e, upper, v, non_negative))
     return;
   if (upper)
@@ -4102,7 +4261,7 @@ static void narrow_by_comparison(
     // lo starts at 0, so there is nothing to tighten.
     have_lo |= non_negative;
   }
-  else if (v >= 0)
+  if ((!upper || is_equality2t(cmp)) && v >= 0)
   {
     lo = have_lo && lo > v ? lo : v;
     have_lo = true;
@@ -4199,12 +4358,32 @@ static bool bitand_bound(const bitand2t &band, BigInt &lo, BigInt &hi)
   return left || right;
 }
 
+/// non_negative_bound of `x | y`, or of `x ^ y` when not \p is_or: neither sets
+/// a bit above the highest its operands can have, nor exceeds their sum.
+static bool bitor_bound(
+  const expr2tc &x,
+  const expr2tc &y,
+  bool is_or,
+  BigInt &lo,
+  BigInt &hi)
+{
+  BigInt ylo, yhi;
+  if (!non_negative_bound(x, lo, hi) || !non_negative_bound(y, ylo, yhi))
+    return false;
+  lo = is_or ? std::max(lo, ylo) : BigInt(0);
+  BigInt above = 1;
+  while (above <= hi || above <= yhi)
+    above *= 2;
+  hi = std::min(hi + yhi, above - 1);
+  return true;
+}
+
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
 /// in them without wrapping: built from non-negative constants, symbols the
 /// simplify_assumptions or an unsigned type bound, `%` and `&` by a constant,
 /// `<<`, `>>` and `/` by a constant, `?:` of two so bounded values (the true
-/// one under its condition), and `+`, `*` and casts of operands so bounded.
-/// False when no such bounds are known.
+/// one under its condition), and `+`, `*`, `|`, `^` and casts of operands so
+/// bounded. False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
@@ -4246,6 +4425,12 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
     return is_signedbv_type(e) &&
            quotient_bound(
              to_ashr2t(e).side_1, to_ashr2t(e).side_2, true, lo, hi);
+  case expr2t::bitor_id:
+    return bitor_bound(
+      to_bitor2t(e).side_1, to_bitor2t(e).side_2, true, lo, hi);
+  case expr2t::bitxor_id:
+    return bitor_bound(
+      to_bitxor2t(e).side_1, to_bitxor2t(e).side_2, false, lo, hi);
   case expr2t::if_id:
     return selected_bound(to_if2t(e), lo, hi);
   case expr2t::shl_id:

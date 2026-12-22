@@ -1,6 +1,7 @@
 #include <bitwuzla_conv.h>
 #include <cstdio>
 #include <sstream>
+#include <unordered_map>
 
 #define new_ast new_solver_ast<bitw_smt_ast>
 
@@ -534,10 +535,60 @@ smt_astt bitwuzla_convt::mk_store(smt_astt a, smt_astt b, smt_astt c)
     a->sort);
 }
 
+/* The row of an array of arrays at @p index, resolved through the stores, ites
+ * and constant arrays it is built from: Bitwuzla's array solver answers
+ * unknown when such a read reaches a constant array. */
+static bitwuzla::Term select_row(
+  bitwuzla::TermManager &tm,
+  const bitwuzla::Term &array,
+  const bitwuzla::Term &index,
+  std::unordered_map<bitwuzla::Term, bitwuzla::Term> &rows)
+{
+  if (auto it = rows.find(array); it != rows.end())
+    return it->second;
+
+  bitwuzla::Term row;
+  switch (array.kind())
+  {
+  case bitwuzla::Kind::CONST_ARRAY:
+    row = array[0];
+    break;
+  case bitwuzla::Kind::ARRAY_STORE:
+    row = tm.mk_term(
+      bitwuzla::Kind::ITE,
+      {tm.mk_term(bitwuzla::Kind::EQUAL, {array[1], index}),
+       array[2],
+       select_row(tm, array[0], index, rows)});
+    break;
+  case bitwuzla::Kind::ITE:
+    row = tm.mk_term(
+      bitwuzla::Kind::ITE,
+      {array[0],
+       select_row(tm, array[1], index, rows),
+       select_row(tm, array[2], index, rows)});
+    break;
+  default:
+    row = tm.mk_term(bitwuzla::Kind::ARRAY_SELECT, {array, index});
+  }
+  rows.emplace(array, row);
+  return row;
+}
+
 smt_astt bitwuzla_convt::mk_select(smt_astt a, smt_astt b)
 {
   assert(a->sort->id == SMT_SORT_ARRAY);
   assert(a->sort->get_domain_width() == b->sort->get_data_width());
+  if (a->sort->get_range_sort()->id == SMT_SORT_ARRAY)
+  {
+    std::unordered_map<bitwuzla::Term, bitwuzla::Term> rows;
+    return new_ast(
+      select_row(
+        tm,
+        to_solver_smt_ast<bitw_smt_ast>(a)->a,
+        to_solver_smt_ast<bitw_smt_ast>(b)->a,
+        rows),
+      a->sort->get_range_sort());
+  }
   return new_ast(
     tm.mk_term(
       bitwuzla::Kind::ARRAY_SELECT,

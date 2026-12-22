@@ -356,11 +356,13 @@ set(REGRESSIONS_CPP03 esbmc-cpp/cpp
                       esbmc-cpp/forward_list
                       esbmc-cpp/map
                       esbmc-cpp/unordered_map
+                      esbmc-cpp/unordered_multimap
                       esbmc-cpp/multimap
                       esbmc-cpp/multiset
                       esbmc-cpp/priority_queue
                       esbmc-cpp/queue
                       esbmc-cpp/set
+                      esbmc-cpp/unordered_multiset
                       esbmc-cpp/unordered_set
                       esbmc-cpp/stack
                       esbmc-cpp/unix

@@ -913,6 +913,54 @@ std::string python_exception_handler::raised_class_name(
   return module_class_name(target, use);
 }
 
+// A name bound to another type, say by an earlier handler for another class,
+// or already redirected by a retype, gets a fresh symbol of this handler's
+// type, which the name reads until the handler ends (#12703).
+symbolt *python_exception_handler::bind_handler_target(
+  const nlohmann::json &element,
+  const typet &exception_type)
+{
+  std::string name;
+  symbol_id sid = converter_.create_symbol_id();
+  locationt location = converter_.get_location_from_decl(element);
+  std::string module_name = location.get_file().as_string();
+
+  // Check if the exception handler binds the exception to a variable
+  if (!element["name"].is_null())
+    name = element["name"].get<std::string>();
+  else
+    name = "__anon_exc_var_" + location.get_line().as_string();
+
+  sid.set_object(name);
+
+  const symbolt *bound = converter_.symbol_table().find_symbol(sid.to_string());
+  if (
+    bound &&
+    (bound->get_type() != exception_type || converter_.is_retyped(bound->id)))
+  {
+    // The handler declares the symbol itself.
+    code_blockt unused;
+    return converter_.mint_retyped_symbol(
+      *bound, sid.to_string(), exception_type, location, sid, unused);
+  }
+
+  symbolt symbol = converter_.create_symbol(
+    module_name,
+    converter_.current_function_name(),
+    sid.to_string(),
+    location,
+    exception_type);
+  symbol.name = name;
+  symbol.lvalue = true;
+  symbol.is_extern = false;
+  // Exception-bind variables (`except E as v:`) are function-local in
+  // Python semantics; keeping file_local=true matches the convention
+  // used by other Python frontend temp symbols and prevents rw_set's
+  // race-eligible-Python-symbol filter from picking them up.
+  symbol.file_local = true;
+  return converter_.symbol_table().move_symbol_to_context(symbol);
+}
+
 // Emit a single catch block for `type_node` (an exception-type Name node, or
 // null for a bare `except:`), running the handler body. Appends it to `block`.
 void python_exception_handler::emit_catch_block(
@@ -922,6 +970,8 @@ void python_exception_handler::emit_catch_block(
 {
   symbolt *exception_symbol = nullptr;
   typet exception_type;
+  const restore_on_exit<decltype(converter_.retype_aliases_)> alias_scope(
+    converter_.retype_aliases_, converter_.retype_aliases_);
 
   // Create exception variable symbol before processing body
   if (!type_node.is_null())
@@ -939,35 +989,7 @@ void python_exception_handler::emit_catch_block(
         "except with a dotted/attribute exception type is not supported");
 
     exception_type = type_handler_.get_typet(class_name);
-
-    std::string name;
-    symbol_id sid = converter_.create_symbol_id();
-    locationt location = converter_.get_location_from_decl(element);
-    std::string module_name = location.get_file().as_string();
-
-    // Check if the exception handler binds the exception to a variable
-    if (!element["name"].is_null())
-      name = element["name"].get<std::string>();
-    else
-      name = "__anon_exc_var_" + location.get_line().as_string();
-
-    sid.set_object(name);
-
-    symbolt symbol = converter_.create_symbol(
-      module_name,
-      converter_.current_function_name(),
-      sid.to_string(),
-      location,
-      exception_type);
-    symbol.name = name;
-    symbol.lvalue = true;
-    symbol.is_extern = false;
-    // Exception-bind variables (`except E as v:`) are function-local in
-    // Python semantics; keeping file_local=true matches the convention
-    // used by other Python frontend temp symbols and prevents rw_set's
-    // race-eligible-Python-symbol filter from picking them up.
-    symbol.file_local = true;
-    exception_symbol = converter_.symbol_table().move_symbol_to_context(symbol);
+    exception_symbol = bind_handler_target(element, exception_type);
   }
 
   decltype(handled_) inner = handled_;

@@ -109,12 +109,21 @@ void element_type_registry::append_from(
 
 void element_type_registry::pop_last(const std::string &id, type_slot slot)
 {
+  if (const size_t n = size(id, slot))
+    erase_at(id, n - 1, slot);
+}
+
+void element_type_registry::erase_at(
+  const std::string &id,
+  size_t index,
+  type_slot slot)
+{
   slot_map &m = map_for(slot);
   auto it = m.find(id);
-  if (it == m.end())
+  if (it == m.end() || index >= it->second.size())
     return;
 
-  it->second.pop_back();
+  it->second.erase(it->second.begin() + index);
   if (it->second.empty())
     m.erase(it);
 }
