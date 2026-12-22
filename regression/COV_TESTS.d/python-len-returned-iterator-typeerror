@@ -1,1 +1,2 @@
 regression/python/len_returned_iterator_typeerror
+regression/python/len_returned_reversed_fail
