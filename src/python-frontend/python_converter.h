@@ -2689,6 +2689,12 @@ private:
   forward_guarded_local(const symbol_id &sid, const nlohmann::json &element);
   nlohmann::json binding_annotation(const nlohmann::json &binding);
   symbolt *find_callee_variable(const nlohmann::json &func);
+  /// Pass the str literals in @p args, the last of @p arguments of a call
+  /// through a function pointer to @p callee, as string constants.
+  void pass_str_literals(
+    const nlohmann::json &args,
+    const code_typet *callee,
+    exprt::operandst &arguments);
   symbolt *forward_function_global(
     const std::string &name,
     const nlohmann::json &binding);

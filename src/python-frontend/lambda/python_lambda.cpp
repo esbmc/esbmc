@@ -695,6 +695,9 @@ literal_type(const nlohmann::json &value, type_handler &types)
     return types.get_typet(std::string("int"));
   if (literal.is_number_float())
     return types.get_typet(std::string("float"));
+  // A str parameter is a char pointer, as an annotated one is (#12815).
+  if (literal.is_string() && !value.contains("encoded_bytes"))
+    return gen_pointer_type(signed_char_type());
   return std::nullopt;
 }
 
@@ -709,6 +712,8 @@ assigned_scalar_type(const nlohmann::json &stmt, type_handler &types)
     return literal;
 
   const std::string annotation = stmt["annotation"].value("id", "");
+  if (annotation == "str" && literal && literal->is_pointer())
+    return literal;
   if (annotation != "int" && annotation != "bool" && annotation != "float")
     return std::nullopt;
   const typet annotated = types.get_typet(annotation);
