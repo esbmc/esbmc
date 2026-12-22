@@ -3406,6 +3406,16 @@ void execution_statet::get_expr_globals(
     if (art1->is_shared_storage(*symbol) || point_to_global || python_global)
       record_access_key(p, globals_list, kind);
 
+    // The access also reads or writes the pointer, whatever it points to: a
+    // thread that redirects a shared pointer conflicts with one that reads it.
+    if (art1->is_shared_storage(*symbol) && !is_esbmc_internal_symbol(name))
+    {
+      expr2tc pointer = expr;
+      cur_state->top().level1.rename(pointer);
+      if (pointer != p)
+        record_access_key(pointer, globals_list, kind);
+    }
+
     // Objects further along the chain are shared on their own merit, so they
     // are recorded whether or not the pointer that reached them qualifies:
     // `int *lp = &g; int **lpp = &lp;` has no shared symbol until `g` (#6539).
