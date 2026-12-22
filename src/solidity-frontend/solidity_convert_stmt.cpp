@@ -194,6 +194,23 @@ bool solidity_convertert::get_block(
   return false;
 }
 
+// A type (S[7][];) or a function that is named but not called (data.pop;)
+static bool is_noop_expression(const nlohmann::json &expr)
+{
+  const std::string type_id =
+    expr.value("typeDescriptions", nlohmann::json::object())
+      .value("typeIdentifier", "");
+  if (type_id.compare(0, 7, "t_type$") == 0)
+    return true;
+  const auto is_identifier = [](const nlohmann::json &node) {
+    return node.value("nodeType", "") == "Identifier";
+  };
+  return type_id.compare(0, 11, "t_function_") == 0 &&
+         (is_identifier(expr) ||
+          (expr.value("nodeType", "") == "MemberAccess" &&
+           is_identifier(expr["expression"])));
+}
+
 bool solidity_convertert::get_statement(
   const nlohmann::json &stmt,
   exprt &new_expr)
@@ -221,6 +238,11 @@ bool solidity_convertert::get_statement(
   }
   case SolidityGrammar::StatementT::ExpressionStatement:
   {
+    if (is_noop_expression(stmt["expression"]))
+    {
+      new_expr = code_skipt();
+      break;
+    }
     if (
       get_expr(
         stmt["expression"], stmt["expression"]["typeDescriptions"], new_expr))
