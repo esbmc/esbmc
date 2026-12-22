@@ -388,7 +388,8 @@ We recommend reading [Exchange Format for Violation Witnesses and Correctness Wi
 `--witness-output-yaml PATH` writes the witness in the YAML format instead, and
 `--witness-output NAME` writes both, to `NAME.graphml` and `NAME.yml`. YAML
 witnesses declare `format_version: "2.1"`, except violation witnesses that need
-a `thread_id`, which 2.1 lacks; those declare `"2.4"`. In a violation witness
+a `thread_id`, which 2.1 lacks: those declare `"2.2"`, and data-race witnesses
+declare `"2.4"`, the first version with `thread_id: any`. In a violation witness
 for a program that starts threads, each `pthread_create` on the path
 gets a `function_enter` waypoint that registers the new thread, and the
 waypoints of a spawned thread carry its `thread_id`

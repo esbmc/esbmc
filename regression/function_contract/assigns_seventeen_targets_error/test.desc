@@ -1,0 +1,4 @@
+CORE
+main.c
+--enforce-contract set_all
+__ESBMC_assigns takes at most 16 targets

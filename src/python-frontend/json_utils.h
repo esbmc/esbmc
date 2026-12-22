@@ -1219,8 +1219,8 @@ count_name_bindings(const nlohmann::json &node, const std::string &name)
   {
     const std::string kind = node.value("_type", "");
     if (kind == "Name")
-      n += node.value("id", "") == name &&
-           node["ctx"].value("_type", "") != "Load";
+      n += node.value("id", "") == name && node.contains("ctx") &&
+           node["ctx"].is_object() && node["ctx"].value("_type", "") != "Load";
     else if (kind == "alias")
       n += (node["asname"].is_null() ? node["name"] : node["asname"]) == name;
     else

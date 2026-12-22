@@ -7307,7 +7307,7 @@ at a time, fails at least one test: `dynamic_type_scalar_tag_func_arg_float_unsu
 Bitwuzla and Z3, except `dynamic_type_scalar_tag_func_arg_concat_fail`, which gives no verdict in 170 s under Z3 on master either.
 Unit tests
 1082/1082. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build. Still legacy in the file: the builtin, `sum`/`min`/`max` and math-domain
-tests.
+tests (done in entry 236).
 
 ## 235. The string handler's format, conversion and membership type tests read the IREP2 type (2026-12-21)
 
@@ -7327,3 +7327,25 @@ float-constant arm of `str()` and the membership test only the GOTO of a scratch
 tests and the two new ones, 335 pass; `ir_ieee_str_big_int{,_fail}_cvc5` need CVC5 (not built here) and fail with the unchanged binary
 too. Unit tests 1074/1074. Not run: Bitwuzla (its CaDiCaL download is blocked here), the full python label, SV-COMP, coverage gate,
 clang-format 23 (local is 18, applied to the changed lines only).
+
+## 236. The builtin, aggregate and math-domain type tests read the IREP2 type (2026-12-22)
+
+The scalar tests entry 234 left in `function_call/expr.cpp` now read the IREP2 kind: `hash()`, `retype_or_typecast`, `str()` and
+`float()` arguments, the constant fold of an overflowing constructor argument, `sort(reverse=)`, `astype(str)`, `int()` of a numpy
+element, the constant folds of `sorted()` over tuples, `sum()` over a tuple, the element type that selects the `random`, `sum`, `min`,
+`max`, `sorted` and `reversed` models, and the `log`, `sqrt` and `acos` domain guards, which test the migrated operand. No `is_bool`,
+`is_floatbv`, `is_fixedbv`, `is_signedbv` or `is_unsignedbv` call on a type remains in that file. Same type ids, except that
+`migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. Pointer, array, struct and string tests stay legacy. No
+refusal changed.
+
+Evidence: `--goto-functions-only` output of 1334 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs is identical
+to master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary names. Each of the 24 probes was then given a wrong kind,
+one at a time. Sixteen change a test's verdict. Three of those had no such test before: `float()` of an int name
+(`irep2_float_of_int_to_str{,_fail}`), `astype(str)` of narrow integers (`irep2_astype_str_narrow_int_{success,fail}`) and the refusal of
+`int()` of a uint64 element (`irep2_int_of_uint64_unsupported`). Six change only the GOTO program: `float()` of an expression
+(`retype_or_typecast` adds the same cast), the two constant folds of tuple `sorted()` (the sorting network gives the same order), the
+`reversed()` element test, and the `log` and `sqrt` guards. No program tried pins the `sort(reverse=)` and `acos` tests.
+
+Unit tests 1082/1082. Of the 319 tests that are not KNOWNBUG and reach a changed probe, all pass under Bitwuzla and 310 under Z3; the
+other nine fail or give no verdict in 90 s under Z3 on master too. Not run: the full python and numpy labels, SV-COMP, an instrumented
+coverage build.

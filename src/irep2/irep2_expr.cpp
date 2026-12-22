@@ -1,6 +1,8 @@
 #include <memory>
 #include <charconv>
 #include <unordered_map>
+#include <unordered_set>
+#include <util/base/compiler_defs.h>
 #include <util/arith/fixedbv.h>
 #include <util/base/i2string.h>
 #include <util/arith/ieee_float.h>
@@ -411,6 +413,84 @@ printf_kindt printf_kind_from_name(const irep_idt &name)
 // exhaustiveness via the X-macro — adding a new kind without wiring it into
 // expr_kinds.inc fails to compile here.
 
+namespace
+{
+// Operand pairs one outermost expr2t::cmp has proved equal. An array store
+// chain is a DAG, so walking two equal copies as trees takes time exponential
+// in their depth (#12675). An unequal pair ends the whole comparison.
+struct cmp_memot
+{
+  using pairt = std::pair<const expr2t *, const expr2t *>;
+  struct pair_hash
+  {
+    size_t operator()(const pairt &p) const
+    {
+      size_t seed = 0;
+      esbmct::hash_combine(seed, p.first);
+      esbmct::hash_combine(seed, p.second);
+      return seed;
+    }
+  };
+
+  // Below this many visits a plain walk is cheaper than hashing.
+  static constexpr size_t threshold = 1024;
+
+  inline static thread_local cmp_memot *active = nullptr;
+
+  cmp_memot()
+  {
+    active = this;
+  }
+  ~cmp_memot()
+  {
+    active = nullptr;
+  }
+
+  size_t visits = 0;
+  std::unique_ptr<std::unordered_set<pairt, pair_hash>> equal;
+};
+
+bool cmp_fields(const expr2t &a, const expr2t &b)
+{
+  switch (a.expr_id)
+  {
+#define IREP2_EXPR(kind, _)                                                    \
+  case expr2t::kind##_id:                                                      \
+    return esbmct::generic_cmp(static_cast<const kind##2t &>(a), b);
+#include <irep2/expr_kinds.inc>
+#undef IREP2_EXPR
+  case expr2t::end_expr_id:
+    break;
+  }
+  std::unreachable();
+}
+
+// These two stay out of line to keep the frame of the recursive cmp small.
+ATTRIBUTE_NOINLINE bool cmp_outermost(const expr2t &a, const expr2t &b)
+{
+  const cmp_memot scope;
+  return cmp_fields(a, b);
+}
+
+ATTRIBUTE_NOINLINE bool
+cmp_memoised(cmp_memot &memo, const expr2t &a, const expr2t &b)
+{
+  if (!memo.equal)
+    memo.equal = std::make_unique<decltype(memo.equal)::element_type>();
+  if (memo.equal->contains({&a, &b}))
+    return true;
+  if (!cmp_fields(a, b))
+    return false;
+  memo.equal->emplace(&a, &b);
+  return true;
+}
+
+bool is_shared(const expr2t &e)
+{
+  return e.refcount.load(std::memory_order_relaxed) > 1;
+}
+} // namespace
+
 bool expr2t::cmp(const expr2t &o) const
 {
   if (expr_id != o.expr_id)
@@ -422,17 +502,16 @@ bool expr2t::cmp(const expr2t &o) const
   const size_t oh = o.crc_val.load(std::memory_order_acquire);
   if (h != 0 && oh != 0 && h != oh)
     return false;
-  switch (expr_id)
-  {
-#define IREP2_EXPR(kind, _)                                                    \
-  case kind##_id:                                                              \
-    return esbmct::generic_cmp(static_cast<const kind##2t &>(*this), o);
-#include <irep2/expr_kinds.inc>
-#undef IREP2_EXPR
-  case end_expr_id:
-    break;
-  }
-  std::unreachable();
+
+  cmp_memot *memo = cmp_memot::active;
+  if (memo == nullptr)
+    return cmp_outermost(*this, o);
+  // A pair of unshared nodes is met again only through its parents' pair.
+  if (
+    ++memo->visits <= cmp_memot::threshold ||
+    (!is_shared(*this) && !is_shared(o)))
+    return cmp_fields(*this, o);
+  return cmp_memoised(*memo, *this, o);
 }
 
 int expr2t::lt(const expr2t &o) const

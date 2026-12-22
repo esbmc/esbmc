@@ -12,6 +12,7 @@ from collections import Counter
 import sys
 
 from preprocessor.rejection import attach_location
+from preprocessor.unread_loop_targets import keeps_target
 
 CONTRACT_CLAUSES = ("__ESBMC_requires", "__ESBMC_ensures")
 
@@ -408,6 +409,9 @@ class GeneratorMixin:
                 body=loop_body,
                 orelse=[],
             )
+            if (isinstance(generator.target, ast.Name)
+                    and not keeps_target(node, generator.target.id)):
+                for_stmt.esbmc_unread_target = True
             self.ensure_all_locations(for_stmt, node)
             loop_body = iter_prefix + [for_stmt]
 
