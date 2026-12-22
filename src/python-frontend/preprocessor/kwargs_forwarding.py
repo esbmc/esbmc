@@ -11,6 +11,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.binding_sites import has_star_import
 from preprocessor.check_type_lowering import _bound_names
 from preprocessor.kwargs_gets import kwargs_get_defaults, read_kwargs_gets_as_parameters
 
@@ -202,9 +203,7 @@ def _rewritable_keys(module, found, members, bind_counts):
 
 def forward_init_kwargs(module):
     """Rewrite a base and the subclasses that forward their **kwargs to its `__init__`."""
-    if any(
-            isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
-            for n in ast.walk(module)):
+    if has_star_import(module):
         return
     bind_counts = Counter(name for node in ast.walk(module) for name in _bound_names(node))
     done = set()

@@ -396,6 +396,15 @@ public:
       current_block->copy_to_operands(expr);
   }
 
+  void add_instructions(const code_blockt &block)
+  {
+    for (const exprt &instruction : block.operands())
+      add_instruction(instruction);
+  }
+
+  // Converts `node` into `block` instead of the current block.
+  exprt convert_into_block(const nlohmann::json &node, code_blockt &block);
+
   // Converts `ast_node` (an Assign statement) into GOTO and appends it to
   // current_block, the same way any real source-level assignment is
   // converted -- for a caller (numpy argument hoisting) that only has
@@ -1474,6 +1483,7 @@ private:
   /// __len__, or raising TypeError as CPython does when it defines none.
   /// Returns nil when @p element is not such a call.
   exprt get_len_on_class_instance(const nlohmann::json &element);
+  bool is_reverse_iterator_len(const nlohmann::json &arg);
   static bool is_pure_read(const nlohmann::json &node);
   exprt
   get_len_on_list_element(const nlohmann::json &arg, const locationt &location);
