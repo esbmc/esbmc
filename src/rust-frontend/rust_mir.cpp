@@ -1844,6 +1844,15 @@ void convertert::statement(const rust_statementt &object)
     body.push_back(code_expression2tc(referent, location(object.line)));
     return;
   }
+  case rust_opt::non_null:
+  {
+    const auto [pointer, pointer_kind] = operand(object.lhs);
+    auto check = location(object.line);
+    check.comment("null reference or box");
+    body.push_back(
+      code_assert2tc(notequal2tc(pointer, gen_zero(pointer->type)), check));
+    return;
+  }
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
     return;
