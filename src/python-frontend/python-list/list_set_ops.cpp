@@ -34,6 +34,9 @@ exprt python_list::build_set_membership_call(
   call.type() = bool_type();
   call.location() = elem_info.location;
 
+  const bool may_equal_other_number =
+    may_equal_other_number_type(elem, build_symbol(set));
+
   // Track the new element's compile-time type info so subsequent ops
   // (`elem in set`, set comparisons) recognise it. Record the element's
   // original type (`elem.type()`) rather than the storage symbol's: a bool is
@@ -43,5 +46,23 @@ exprt python_list::build_set_membership_call(
     elem_types().record(
       set.id.as_string(), elem_info.elem_symbol->id.as_string(), elem.type());
 
-  return converter_.convert_expression_to_code(call);
+  if (!may_equal_other_number || method_name == "add")
+    return converter_.convert_expression_to_code(call);
+
+  // 1, 1.0 and True are one element: look the number up by value.
+  const exprt index =
+    find_number(elem, build_symbol(set), "set.discard()", elem_info.location);
+  code_ifthenelset guard;
+  guard.location() = elem_info.location;
+  const symbolt *remove_at =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove_at");
+  assert(remove_at);
+  code_function_callt remove_call;
+  remove_call.function() = build_symbol(*remove_at);
+  remove_call.arguments() = {build_symbol(set), index};
+  remove_call.type() = bool_type();
+  remove_call.location() = elem_info.location;
+  guard.cond() = not_exprt(is_absent(index));
+  guard.then_case() = remove_call;
+  return guard;
 }
