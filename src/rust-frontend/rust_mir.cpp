@@ -10,8 +10,11 @@
 
 #include <rust-frontend/rust_ffi.h>
 
+#include <algorithm>
 #include <array>
 #include <limits>
+#include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -77,60 +80,27 @@ BigInt alignment_of(const type2tc &type)
   }
 }
 
-// type_byte_size() sums member sizes, so a struct whose fields differ in
-// alignment gets explicit padding members, as the C frontend does: each field
-// at a multiple of its alignment and the size a multiple of the struct's.
-// Without them an array element or a field sits at an offset that the
-// alignment check of a pointer to it rejects (esbmc#12227).
-type2tc padded_struct(
-  const std::vector<type2tc> &fields,
-  const std::vector<irep_idt> &field_names,
-  const std::string &tag)
+// The offset of each field, then the size, as the C frontend pads a struct:
+// each field at a multiple of its alignment and the size a multiple of the
+// struct's.
+std::vector<uint64_t> natural_offsets(const std::vector<type2tc> &fields)
 {
-  std::vector<type2tc> members;
-  std::vector<irep_idt> names;
-  uint64_t offset = 0;
+  std::vector<uint64_t> offsets;
+  uint64_t end = 0;
   uint64_t struct_alignment = 1;
-  const auto pad_to = [&](uint64_t alignment) {
-    const uint64_t gap = (alignment - offset % alignment) % alignment;
-    if (!gap)
-      return;
-    members.push_back(array_type2tc(
-      unsignedbv_type2tc(8),
-      constant_int2tc(size_type2(), BigInt(gap)),
-      false));
-    names.emplace_back(std::string(pad_prefix) + std::to_string(names.size()));
-    offset += gap;
+  const auto align_to = [&](uint64_t alignment) {
+    end += (alignment - end % alignment) % alignment;
+    offsets.push_back(end);
   };
-  for (size_t i = 0; i < fields.size(); ++i)
+  for (const type2tc &field : fields)
   {
-    const uint64_t alignment = alignment_of(fields[i]).to_uint64();
+    const uint64_t alignment = alignment_of(field).to_uint64();
     struct_alignment = std::max(struct_alignment, alignment);
-    pad_to(alignment);
-    members.push_back(fields[i]);
-    names.push_back(field_names[i]);
-    offset += type_byte_size(fields[i]).to_uint64();
+    align_to(alignment);
+    end += type_byte_size(field).to_uint64();
   }
-  pad_to(struct_alignment);
-  return struct_type2tc(members, names, names, tag);
-}
-
-// A value of a struct type from padded_struct(), given the fields' values.
-expr2tc padded_value(const type2tc &type, const std::vector<expr2tc> &fields)
-{
-  const struct_type2t &object = to_struct_type(type);
-  std::vector<expr2tc> members;
-  size_t next = 0;
-  for (size_t i = 0; i < object.members.size(); ++i)
-  {
-    if (is_padding_name(object.member_names[i].as_string()))
-      members.push_back(gen_zero(object.members[i]));
-    else if (next < fields.size())
-      members.push_back(fields[next++]);
-  }
-  if (next != fields.size())
-    invalid("struct value does not match the type");
-  return constant_struct2tc(type, members);
+  align_to(struct_alignment);
+  return offsets;
 }
 
 bool is_signed(rust_typet kind)
@@ -477,12 +447,21 @@ private:
   std::vector<type2tc> types;
   // The recursive types: those a pointer or slice entry precedes.
   std::set<size_t> recursive;
+  // The declared indices of a struct's fields in memory order, by its tag.
+  std::map<std::string, std::vector<size_t>> field_order;
   std::vector<localt> locals;
   size_t block_count = 0;
   std::vector<expr2tc> body;
 
   type2tc type(rust_typet kind) const;
   void declare_types();
+  type2tc struct_type(
+    const rust_type_infot &info,
+    std::vector<type2tc> fields,
+    std::vector<irep_idt> field_names);
+  expr2tc field(const expr2tc &value, size_t type, size_t number) const;
+  expr2tc
+  padded_value(const type2tc &type, const std::vector<expr2tc> &fields) const;
   type2tc declare_pointer(size_t pointee);
   void declare_recursive_types();
   irep_idt type_id(size_t type) const;
@@ -718,9 +697,146 @@ void convertert::declare_recursive_types()
   }
 }
 
+// The payloads of an enum's variants that hold data overlap: those of several
+// become the members of a union, the enum's last member `payload`.
+void overlap_payloads(
+  const std::string &tag,
+  std::vector<type2tc> &fields,
+  std::vector<irep_idt> &names,
+  std::vector<uint64_t> &offsets)
+{
+  std::vector<type2tc> payloads;
+  std::vector<irep_idt> payload_names;
+  std::vector<type2tc> others;
+  std::vector<irep_idt> other_names;
+  uint64_t start = 0;
+  for (size_t i = 0; i < fields.size(); ++i)
+  {
+    const bool payload = i && type_byte_size(fields[i]) != 0;
+    (payload ? payloads : others).push_back(fields[i]);
+    (payload ? payload_names : other_names).push_back(names[i]);
+    start = std::max(start, payload * offsets[i]);
+  }
+  if (payloads.size() < 2)
+    return;
+  const uint64_t size = offsets.back();
+  offsets.assign(others.size(), 0);
+  offsets.insert(offsets.end(), {start, size});
+  others.push_back(
+    union_type2tc(payloads, payload_names, payload_names, tag + "::payload"));
+  other_names.emplace_back("payload");
+  fields = others;
+  names = other_names;
+}
+
+// The union overlap_payloads() put in an enum's type.
+const type2tc &overlap_type(const type2tc &type)
+{
+  const auto number = struct_union_get_component_number(type, "payload");
+  if (!number)
+    invalid("unknown field");
+  return to_struct_type(type).members[*number];
+}
+
+// A tuple, struct or enum with its fields at rustc's offsets, which need not
+// follow the declaration order, or at their natural ones if the driver gives
+// none. type_byte_size() sums member sizes, so a gap is an explicit padding
+// member, as in the C frontend; without it an array element or a field sits at
+// an offset that the alignment check of a pointer to it rejects (esbmc#12227).
+type2tc convertert::struct_type(
+  const rust_type_infot &info,
+  std::vector<type2tc> fields,
+  std::vector<irep_idt> field_names)
+{
+  const std::string tag = "tag-" + text(info.name);
+  validate_slice(info.offsets);
+  std::vector<uint64_t> offsets = natural_offsets(fields);
+  if (info.offsets.size)
+  {
+    if (info.offsets.size != fields.size())
+      invalid("field offset count mismatch");
+    offsets.assign(info.offsets.data, info.offsets.data + info.offsets.size);
+    offsets.push_back(info.length);
+    if (info.kind == rust_typet::enum_)
+      overlap_payloads(tag, fields, field_names, offsets);
+  }
+  std::vector<size_t> &order = field_order[tag];
+  order.resize(fields.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return offsets[a] < offsets[b];
+  });
+  std::vector<type2tc> members;
+  std::vector<irep_idt> names;
+  uint64_t end = 0;
+  const auto pad_to = [&](uint64_t offset) {
+    if (offset < end)
+      invalid("overlapping fields");
+    if (offset == end)
+      return;
+    members.push_back(array_type2tc(
+      unsignedbv_type2tc(8),
+      constant_int2tc(size_type2(), BigInt(offset - end)),
+      false));
+    names.emplace_back(std::string(pad_prefix) + std::to_string(names.size()));
+    end = offset;
+  };
+  for (const size_t i : order)
+  {
+    const uint64_t size = type_byte_size(fields[i]).to_uint64();
+    if (size)
+      pad_to(offsets[i]);
+    members.push_back(fields[i]);
+    names.push_back(field_names[i]);
+    end += size;
+  }
+  pad_to(offsets.back());
+  return struct_type2tc(members, names, names, tag);
+}
+
+// A field of an aggregate; the payload of a variant may be in the enum's union.
+expr2tc
+convertert::field(const expr2tc &value, size_t type, size_t number) const
+{
+  const auto &info = mir.types.data[type];
+  const type2tc &result = types[info.fields.data[number]];
+  const irep_idt name = text(info.field_names.data[number]);
+  if (struct_union_get_component_number(types[type], name))
+    return member2tc(result, value, name);
+  return member2tc(
+    result, member2tc(overlap_type(types[type]), value, "payload"), name);
+}
+
+// A value of a struct type from struct_type(), given the fields' values in
+// declaration order; an enum's `payload` comes last.
+expr2tc convertert::padded_value(
+  const type2tc &type,
+  const std::vector<expr2tc> &fields) const
+{
+  const struct_type2t &object = to_struct_type(type);
+  const auto order = field_order.find(object.name.as_string());
+  std::vector<expr2tc> members;
+  size_t next = 0;
+  for (size_t i = 0; i < object.members.size(); ++i)
+  {
+    if (is_padding_name(object.member_names[i].as_string()))
+      members.push_back(gen_zero(object.members[i]));
+    else if (next < fields.size())
+    {
+      members.push_back(
+        fields[order == field_order.end() ? next : order->second[next]]);
+      ++next;
+    }
+  }
+  if (next != fields.size())
+    invalid("struct value does not match the type");
+  return constant_struct2tc(type, members);
+}
+
 // Rust tuples, structs and enums become IREP2 structs; tuple fields are named
-// by position. An enum holds its discriminant and every variant's payload side
-// by side: safe Rust reads a payload only after matching its discriminant.
+// by position. An enum holds its tag and the variants' payloads, which overlap
+// only if the driver gives rustc's layout; Rust reads a payload only after
+// matching its discriminant.
 void convertert::declare_types()
 {
   validate_slice(mir.types);
@@ -802,11 +918,11 @@ void convertert::declare_types()
       members.push_back(types[index(info.fields.data[j], i)]);
       names.push_back(text(info.field_names.data[j]));
     }
-    const std::string tag = "tag-" + text(info.name);
     types.push_back(
       info.kind == rust_typet::union_
-        ? type2tc(union_type2tc(members, names, names, tag))
-        : padded_struct(members, names, tag));
+        ? type2tc(
+            union_type2tc(members, names, names, "tag-" + text(info.name)))
+        : struct_type(info, members, names));
   }
   declare_recursive_types();
 }
@@ -865,7 +981,7 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
         invalid("field of a non-aggregate");
       const size_t field =
         index(size_t(element.value) + downcast, info.fields.size);
-      type = info.fields.data[field];
+      const size_t aggregate = std::exchange(type, info.fields.data[field]);
       if (info.kind == rust_typet::tail_struct && field + 1 != info.fields.size)
       {
         result = dereference2tc(
@@ -874,8 +990,7 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
             pointer_to(type), result, text(info.field_names.data[field])));
         continue;
       }
-      result =
-        member2tc(types[type], result, text(info.field_names.data[field]));
+      result = this->field(result, aggregate, field);
       continue;
     }
     case rust_projection_kindt::index:
@@ -1038,12 +1153,21 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
     kind(info.fields.data[0]),
     info.discriminants.data[2 * (active - 1)],
     info.discriminants.data[2 * (active - 1) + 1])};
+  expr2tc overlap;
   for (size_t i = 1; i < info.fields.size; ++i)
   {
     const size_t field = info.fields.data[i];
-    members.push_back(
-      i == active ? aggregate(value, field) : gen_zero(types[field]));
+    const irep_idt name = text(info.field_names.data[i]);
+    const expr2tc payload =
+      i == active ? aggregate(value, field) : gen_zero(types[field]);
+    if (struct_union_get_component_number(types[type], name))
+      members.push_back(payload);
+    else if (i == active || !overlap)
+      overlap = constant_union2tc(
+        overlap_type(types[type]), name, std::vector<expr2tc>{payload});
   }
+  if (overlap)
+    members.push_back(overlap);
   return padded_value(types[type], members);
 }
 
@@ -1132,10 +1256,16 @@ expr2tc convertert::from_bytes(
   if (
     array || info.kind == rust_typet::tuple || info.kind == rust_typet::struct_)
   {
-    std::vector<expr2tc> members;
-    for (size_t i = 0; i < (array ? info.length : info.fields.size); ++i)
-      members.push_back(
-        from_bytes(array ? info.pointee : info.fields.data[i], bytes, next));
+    const size_t length = array ? info.length : info.fields.size;
+    const auto order = field_order.find("tag-" + text(info.name));
+    std::vector<expr2tc> members(length);
+    for (size_t i = 0; i < length; ++i)
+    {
+      const size_t at =
+        array || order == field_order.end() ? i : order->second[i];
+      members[at] =
+        from_bytes(array ? info.pointee : info.fields.data[at], bytes, next);
+    }
     return array ? constant_array2tc(types[type], members)
                  : padded_value(types[type], members);
   }
@@ -1711,10 +1841,11 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     const auto &info = mir.types.data[value_type];
     if (info.kind != rust_typet::enum_)
       invalid("discriminant of a non-enum");
-    const size_t tag = info.fields.data[0];
-    return {
-      member2tc(types[tag], value_place, text(info.field_names.data[0])),
-      this->kind(tag)};
+    const expr2tc tag = member2tc(
+      types[info.fields.data[0]], value_place, text(info.field_names.data[0]));
+    // The tag may be narrower than the discriminant.
+    const rust_typet to = this->kind(destination);
+    return {cast(type(to), tag), to};
   }
   case rust_opt::cast:
   {
