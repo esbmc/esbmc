@@ -4567,6 +4567,16 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   return type;
 }
 
+/// Whether a conditional expression's arm may be a function, such as one a
+/// star import binds.
+template <class Json>
+bool python_annotation<Json>::is_function_arm(const Json &arm)
+{
+  const std::string id = arm.value("id", "");
+  return function_values(ast_, extra_subscript_inference_asts_).of(arm) ||
+         (reads_import(id, arm) && !resolve_wildcard_import_func(id).empty());
+}
+
 // Method to infer type from conditional expressions (IfExp)
 template <class Json>
 InferResult python_annotation<Json>::infer_type_from_ifexp(
@@ -4651,8 +4661,9 @@ InferResult python_annotation<Json>::infer_type_from_ifexp(
 
   // A function arm makes the value a function on one path, which no other
   // arm's type describes; leave the name to the converter (#10231).
-  function_values values(ast_, extra_subscript_inference_asts_);
-  if (values.of(ifexp_node["body"]) || values.of(ifexp_node["orelse"]))
+  if (
+    is_function_arm(ifexp_node["body"]) ||
+    is_function_arm(ifexp_node["orelse"]))
     return InferResult::UNKNOWN;
 
   // If only one branch succeeded, use that type
