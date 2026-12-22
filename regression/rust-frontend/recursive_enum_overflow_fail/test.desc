@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 9 function rust::sum\n\s+attempt to add with overflow$
+^VERIFICATION FAILED$

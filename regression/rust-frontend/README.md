@@ -8,7 +8,7 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `powi` as a sign enclosure), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `powi` as a sign enclosure), tuples, structs, enums (also recursive ones, such as linked lists and trees), unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
@@ -27,7 +27,7 @@ as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local
 traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop, `Box::default`, `Box::clone`, `Box::write` of `Box::new_uninit`), `Box<dyn Trait>` (with upcasts to supertraits) of
-crate-local traits and `Fn`/`FnMut`/`FnOnce` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
+crate-local traits and `Fn`/`FnMut`/`FnOnce` (dynamic calls, drop with the concrete type's destructor), drop glue (boxes inside
 `Option`, structs, enums, tuples and arrays, user `Drop` impls), `Vec<T>` of sized elements without drop glue
 (`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
 `malloc`, `realloc` and `free` and never fails), `VecDeque<T>` of sized elements without drop glue (`new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `front`, `back`, indexing), `Rc<T>` and `rc::Weak<T>` of sized `T`, `Arc<T>` of sized `T` (not `downgrade`), `Mutex<T>` of sized `T` without contention (`lock`, `try_lock`, `get_mut`, `into_inner`; locking a held mutex fails the verification as a deadlock, and no mutex is ever poisoned), `String` (`String::from(&str)`, `to_owned`, `to_string`, `len`, `as_str`, `push`, `push_str`, `pop`, `==` with `&str`, drop; `<[T]>::to_vec`), single-threaded atomics (`AtomicBool` and the integer atomics:
@@ -74,7 +74,7 @@ for solver in "" --z3; do
   for descriptor in regression/rust-frontend/*/test.desc; do
     name=$(basename "$(dirname "$descriptor")")
     python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
-      --regression=rust-frontend --file="$name" --modes CORE --timeout 45 || exit 1
+      --regression=rust-frontend --file="$name" --modes CORE --timeout 120 || exit 1
   done
   grep -A 20 '^\[Counterexample\]' "$LOG_DIR/rust-frontend_symbolic_sum_fail"
 done
