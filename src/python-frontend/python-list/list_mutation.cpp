@@ -1964,7 +1964,8 @@ exprt python_list::build_is_tuple_call(const exprt &list)
 
 bool python_list::may_be_str(const exprt &seq)
 {
-  return type_utils::is_string_type(seq.type());
+  return type_utils::is_string_type(seq.type()) ||
+         (seq.id() == "if" && (may_be_str(seq.op1()) || may_be_str(seq.op2())));
 }
 
 exprt python_list::build_reversed_str_call(const exprt &value)
@@ -1975,6 +1976,20 @@ exprt python_list::build_reversed_str_call(const exprt &value)
     list_value_, "$reversed_str$", th.get_list_type(), exprt());
   code_declt decl(build_symbol(reversed));
   decl.location() = location;
+
+  // `xs or 's'`: reverse each arm with its own model.
+  if (value.id() == "if")
+  {
+    decl.copy_to_operands(if_exprt(
+      value.op0(),
+      build_reversed_str_call(value.op1()),
+      build_reversed_str_call(value.op2())));
+    converter_.add_instruction(decl);
+    return build_symbol(reversed);
+  }
+  if (!type_utils::is_string_type(value.type()))
+    return build_shallow_copy_call(value, list_value_, "__ESBMC_list_reversed");
+
   converter_.add_instruction(decl);
   const symbolt *func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_reversed_str");
