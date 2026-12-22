@@ -5295,16 +5295,20 @@ exprt function_call_expr::handle_math_function_dispatch()
       call_, converter_, type_handler_, converter_.current_function_name());
   };
 
+  // A call such as max(l) is typed by its callee's return type.
+  auto arg_value = [&](const nlohmann::json &arg) -> exprt {
+    return to_value_expr(converter_.get_expr(arg), converter_.ns);
+  };
   auto require_one_arg = [&]() -> exprt {
     if (args.size() != 1)
       throw std::runtime_error(func_name + "() expects exactly 1 argument");
-    return converter_.get_expr(args[0]);
+    return arg_value(args[0]);
   };
 
   auto require_two_args = [&]() -> std::pair<exprt, exprt> {
     if (args.size() != 2)
       throw std::runtime_error(func_name + "() expects exactly 2 arguments");
-    return {converter_.get_expr(args[0]), converter_.get_expr(args[1])};
+    return {arg_value(args[0]), arg_value(args[1])};
   };
   auto validate_real_arg = [&](const exprt &arg_expr) -> std::optional<exprt> {
     if (is_cpp_throw_expr(arg_expr))
