@@ -6,11 +6,13 @@
 #include <util/expr/type_byte_size.h>
 #include <util/irep/pad_names.h>
 #include <util/symtab/context.h>
+#include <util/symtab/namespace.h>
 
 #include <rust-frontend/rust_ffi.h>
 
 #include <array>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -473,12 +475,20 @@ private:
   std::vector<type2tc> signatures;
   std::string function_id;
   std::vector<type2tc> types;
+  // The recursive types: those a pointer or slice entry precedes.
+  std::set<size_t> recursive;
   std::vector<localt> locals;
   size_t block_count = 0;
   std::vector<expr2tc> body;
 
   type2tc type(rust_typet kind) const;
   void declare_types();
+  type2tc declare_pointer(size_t pointee);
+  void declare_recursive_types();
+  irep_idt type_id(size_t type) const;
+  type2tc subtype(size_t type) const;
+  type2tc pointer_to(size_t type) const;
+  type2tc pointee_of(const type2tc &pointer) const;
   size_t type_index(size_t value) const;
   rust_typet kind(size_t type) const;
   std::pair<expr2tc, size_t> place(const rust_operandt &value) const;
@@ -653,11 +663,59 @@ void convertert::declare_tail_struct(const rust_type_infot &info, size_t i)
     const bool last = j + 1 == info.fields.size;
     if (last != (kind(field) == rust_typet::slice))
       invalid("slice tail must be the last field");
-    members.push_back(last ? types[field] : pointer_type2tc(types[field]));
+    members.push_back(last ? types[field] : pointer_to(field));
     names.push_back(text(info.field_names.data[j]));
   }
   types.push_back(
     struct_type2tc(members, names, names, "tag-" + text(info.name)));
+}
+
+irep_idt convertert::type_id(size_t type) const
+{
+  const auto name = text(mir.types.data[type].name);
+  return "tag-" + (name.empty() ? "#" + std::to_string(type) : name);
+}
+
+// A recursive type is finite only if a pointer names its pointee, as in the C
+// frontend's `struct node *`.
+type2tc convertert::subtype(size_t type) const
+{
+  return recursive.count(type) ? symbol_type2tc(type_id(type)) : types[type];
+}
+
+type2tc convertert::pointer_to(size_t type) const
+{
+  return pointer_type2tc(subtype(type));
+}
+
+// Every entry that points ahead to a type precedes every entry that points back
+// to it, so all pointers to one type agree.
+type2tc convertert::declare_pointer(size_t pointee)
+{
+  if (index(pointee, mir.types.size) >= types.size())
+    recursive.insert(pointee);
+  return pointer_to(pointee);
+}
+
+type2tc convertert::pointee_of(const type2tc &pointer) const
+{
+  return namespacet(context).follow(to_pointer_type(pointer).subtype);
+}
+
+void convertert::declare_recursive_types()
+{
+  for (const size_t i : recursive)
+  {
+    symbolt symbol;
+    symbol.id = type_id(i);
+    symbol.name = symbol.id;
+    symbol.mode = "C";
+    symbol.module = "rust";
+    symbol.is_type = true;
+    symbol.set_type(types[i]);
+    if (context.move(symbol))
+      invalid("duplicate type symbol");
+  }
 }
 
 // Rust tuples, structs and enums become IREP2 structs; tuple fields are named
@@ -677,8 +735,7 @@ void convertert::declare_types()
     {
       const std::vector<irep_idt> names{"data", "len"};
       types.push_back(struct_type2tc(
-        std::vector<type2tc>{
-          pointer_type2tc(types[index(info.pointee, i)]), size_type2()},
+        std::vector<type2tc>{declare_pointer(info.pointee), size_type2()},
         names,
         names,
         "tag-" + text(info.name)));
@@ -692,10 +749,10 @@ void convertert::declare_types()
       continue;
     case rust_typet::reference:
     {
-      const size_t pointee = index(info.pointee, i);
+      const size_t pointee = index(info.pointee, mir.types.size);
       types.push_back(
-        is_unsized(kind(pointee)) ? types[pointee]
-                                  : pointer_type2tc(types[pointee]));
+        is_unsized(kind(pointee)) ? types[index(pointee, i)]
+                                  : declare_pointer(pointee));
       continue;
     }
     // Calls through the pointer bind no parameter names, so they are empty.
@@ -751,6 +808,7 @@ void convertert::declare_types()
         ? type2tc(union_type2tc(members, names, names, tag))
         : padded_struct(members, names, tag));
   }
+  declare_recursive_types();
 }
 
 size_t convertert::type_index(size_t value) const
@@ -813,9 +871,7 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
         result = dereference2tc(
           types[type],
           member2tc(
-            pointer_type2tc(types[type]),
-            result,
-            text(info.field_names.data[field])));
+            pointer_to(type), result, text(info.field_names.data[field])));
         continue;
       }
       result =
@@ -860,8 +916,7 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
     type = info.pointee;
     if (info.kind == rust_typet::slice)
     {
-      const expr2tc data =
-        member2tc(pointer_type2tc(types[type]), result, "data");
+      const expr2tc data = member2tc(pointer_to(type), result, "data");
       result = dereference2tc(types[type], add2tc(data->type, data, offset));
       continue;
     }
@@ -907,8 +962,9 @@ expr2tc convertert::subslice(
   return dereference2tc(
     types[result],
     typecast2tc(
-      pointer_type2tc(types[result]),
-      address_of2tc(element_type, index2tc(element_type, base, from))));
+      pointer_to(result),
+      address_of2tc(
+        subtype(info.pointee), index2tc(element_type, base, from))));
 }
 
 expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
@@ -947,7 +1003,8 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 
 // `intrinsics::aggregate_raw_ptr`: a slice pointer from its data pointer and
 // its length; a thin pointer is its data pointer retyped (the metadata is
-// `()`).
+// `()`). The data pointer may have any thin pointee: rustc's GVN drops a cast
+// of it, as in `Vec::spare_capacity_mut` (esbmc#12779).
 expr2tc
 convertert::slice_pointer(const rust_statementt &value, size_t type) const
 {
@@ -966,9 +1023,10 @@ convertert::slice_pointer(const rust_statementt &value, size_t type) const
   const auto [data, data_kind] = operand(value.operands.data[0]);
   const auto [len, len_kind] = operand(value.operands.data[1]);
   const type2tc &data_type = to_struct_type(types[type]).members[0];
-  if (data->type != data_type || len_kind != rust_typet::u64)
+  if (!is_pointer_type(data->type) || len_kind != rust_typet::u64)
     invalid("raw pointer aggregate type mismatch");
-  return constant_struct2tc(types[type], std::vector<expr2tc>{data, len});
+  return constant_struct2tc(
+    types[type], std::vector<expr2tc>{cast(data_type, data), len});
 }
 
 // The inactive payloads are zero; they are never read.
@@ -1265,7 +1323,7 @@ expr2tc convertert::unsize(const rust_statementt &value, size_t type) const
   return constant_struct2tc(
     types[type],
     std::vector<expr2tc>{
-      address_of2tc(element, first),
+      address_of2tc(subtype(array.pointee), first),
       constant_int2tc(size_type2(), BigInt(array.length))});
 }
 
@@ -1303,7 +1361,7 @@ convertert::unsize_tail_struct(const rust_statementt &value, size_t type) const
     {
       if (field != types[tail.fields.data[i]])
         invalid("unsize field type mismatch");
-      members.push_back(address_of2tc(field, value));
+      members.push_back(address_of2tc(subtype(object.fields.data[i]), value));
       continue;
     }
     const auto &array = mir.types.data[object.fields.data[i]];
@@ -1317,7 +1375,7 @@ convertert::unsize_tail_struct(const rust_statementt &value, size_t type) const
     members.push_back(constant_struct2tc(
       types[tail.fields.data[i]],
       std::vector<expr2tc>{
-        address_of2tc(element, first),
+        address_of2tc(subtype(array.pointee), first),
         constant_int2tc(size_type2(), BigInt(array.length))}));
   }
   return constant_struct2tc(types[type], members);
@@ -1646,7 +1704,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     // A reborrow of a slice or dyn copies its address and length or tag.
     if (is_unsized(kind))
       return {lhs, reference};
-    return {address_of2tc(lhs->type, lhs), reference};
+    return {address_of2tc(subtype(place(value.lhs).second), lhs), reference};
   case rust_opt::discriminant:
   {
     const auto [value_place, value_type] = place(value.lhs);
@@ -2158,7 +2216,7 @@ void convertert::terminator(const rust_terminatort &object)
   {
     const expr2tc pointer = place(object.dst).first;
     const expr2tc value = operand(object.arg).first;
-    if (pointer->type != pointer_type2tc(value->type))
+    if (pointee_of(pointer->type) != value->type)
       invalid("box of a mismatched type");
     const auto loc = location(object.line);
     // GOTO conversion turns a call of `malloc` into an allocation of the
@@ -2268,7 +2326,7 @@ void convertert::allocation(const rust_terminatort &object)
   if (object.op != rust_opt::alloc_zeroed)
     return;
   validate_slice(object.args);
-  const type2tc &byte = to_pointer_type(pointer->type).subtype;
+  const type2tc byte = pointee_of(pointer->type);
   if (
     object.args.size != 1 || !is_unsignedbv_type(byte) ||
     byte->get_width() != 8)
@@ -2351,7 +2409,7 @@ void convertert::slice_equality(const rust_terminatort &object)
   const auto &members = to_struct_type(lhs->type).members;
   if (members.size() != 2 || !is_pointer_type(members[0]))
     invalid("slice equality of a non-slice");
-  const type2tc &element = to_pointer_type(members[0]).subtype;
+  const type2tc element = pointee_of(members[0]);
   const auto len = [](const expr2tc &slice) {
     return member2tc(size_type2(), slice, "len");
   };
@@ -2460,7 +2518,7 @@ void convertert::check_offset_bounds(
   const expr2tc &count,
   const locationt &loc)
 {
-  const type2tc pointee = to_pointer_type(start->type).subtype;
+  const type2tc pointee = pointee_of(start->type);
   if (!in_bounds || is_empty_type(pointee) || type_byte_size(pointee).is_zero())
     return;
   const type2tc byte = get_uint8_type();
@@ -2538,7 +2596,7 @@ void convertert::unaligned_access(const rust_statementt &object)
   const auto [pointer, pointer_kind] = operand(object.lhs);
   if (!is_pointer_type(pointer->type))
     invalid("unaligned access operand");
-  const type2tc &element = to_pointer_type(pointer->type).subtype;
+  const type2tc element = pointee_of(pointer->type);
   if (!is_bv_type(element))
   {
     unmodelled(object, read ? "read_unaligned" : "write_unaligned");
@@ -2747,7 +2805,7 @@ void convertert::write_bytes(const rust_statementt &object)
     !is_pointer_type(pointer->type) || value_kind != rust_typet::u8 ||
     count_kind != rust_typet::u64)
     invalid("write_bytes operands");
-  const type2tc &element = to_pointer_type(pointer->type).subtype;
+  const type2tc element = pointee_of(pointer->type);
   if (!is_bv_type(element))
   {
     unmodelled(object, "write_bytes");
@@ -2797,7 +2855,7 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     count_kind != rust_typet::u64)
     invalid("copy operands");
   const auto loc = location(object.line);
-  const type2tc &element = to_pointer_type(target->type).subtype;
+  const type2tc element = pointee_of(target->type);
   const expr2tc bytes = mul2tc(
     size_type2(),
     count,
@@ -2854,7 +2912,7 @@ void convertert::copy_loop(
   bool overlapping,
   const locationt &loc)
 {
-  const type2tc &element = to_pointer_type(target->type).subtype;
+  const type2tc element = pointee_of(target->type);
   const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
   const auto copy_element = [&](const expr2tc &i) {
     body.push_back(code_assign2tc(
@@ -2918,7 +2976,7 @@ void convertert::swap_nonoverlapping(
   const expr2tc scratch = place(object.operands.data[0]).first;
   if (!is_pointer_type(x->type) || x->type != y->type)
     invalid("swap operands");
-  const type2tc &element = to_pointer_type(x->type).subtype;
+  const type2tc element = pointee_of(x->type);
   if (is_empty_type(element) || type_byte_size(element).is_zero())
     return;
   if (scratch->type != element)
@@ -2993,7 +3051,7 @@ void convertert::read_range_ends(
   const expr2tc &len,
   const locationt &loc)
 {
-  const type2tc &element = to_pointer_type(data->type).subtype;
+  const type2tc element = pointee_of(data->type);
   const expr2tc last =
     add2tc(data->type, data, sub2tc(size_type2(), len, gen_one(size_type2())));
   body.push_back(code_ifthenelse2tc(
@@ -3023,7 +3081,7 @@ void convertert::valid_range(const rust_statementt &object)
   }
   if (!is_pointer_type(data->type) || len_kind != rust_typet::u64)
     invalid("valid_range operands");
-  const type2tc &element = to_pointer_type(data->type).subtype;
+  const type2tc element = pointee_of(data->type);
   if (is_empty_type(element) || type_byte_size(element).is_zero())
     return;
   read_range_ends(data, len, location(object.line));
@@ -3086,7 +3144,7 @@ void convertert::nul_terminated(const rust_statementt &object)
   const auto &members = to_struct_type(bytes->type).members;
   if (members.size() != 2 || !is_pointer_type(members[0]))
     invalid("nul_terminated of a non-slice");
-  const type2tc &element = to_pointer_type(members[0]).subtype;
+  const type2tc element = pointee_of(members[0]);
   const expr2tc data = member2tc(members[0], bytes, "data");
   const expr2tc len = member2tc(size_type2(), bytes, "len");
   const auto at = [&](const expr2tc &offset) {
@@ -3251,7 +3309,7 @@ void convertert::count_chars(const rust_statementt &object)
   const auto &members = to_struct_type(text->type).members;
   if (members.size() != 2 || !is_pointer_type(members[0]))
     invalid("count_chars of a non-slice");
-  const type2tc &element = to_pointer_type(members[0]).subtype;
+  const type2tc element = pointee_of(members[0]);
   if (!is_unsignedbv_type(element) || element->get_width() != 8)
     invalid("count_chars of a non-byte slice");
   const expr2tc data = member2tc(members[0], text, "data");

@@ -2310,3 +2310,38 @@ TEST_CASE("Logical shift right: x >>> 0 = x", "[bitwise][lshr]")
   REQUIRE(result == x);
 }
 #endif
+
+TEST_CASE(
+  "IEEE remainder folds a pair of constants exactly",
+  "[arithmetic][ieee]")
+{
+  const expr2tc rm =
+    constant_int2tc(get_int32_type(), BigInt(ieee_floatt::ROUND_TO_EVEN));
+  auto from_double = [](double d) {
+    ieee_floatt f(ieee_float_spect::double_precision());
+    f.from_double(d);
+    return constant_floatbv2tc(f);
+  };
+  auto from_float = [](float d) {
+    ieee_floatt f(ieee_float_spect::single_precision());
+    f.from_float(d);
+    return constant_floatbv2tc(f);
+  };
+  auto rem = [&rm](const expr2tc &x, const expr2tc &y) {
+    return ieee_rem2tc(x->type, x, y, rm)->simplify();
+  };
+
+  // 1.0 - 10 * 0.1 is 0.0 when rounded; the exact remainder is not zero.
+  REQUIRE(rem(from_double(1.0), from_double(0.1)) == from_double(-0x1p-54));
+  // A tie rounds the quotient to even: 5 = 2 * 2 + 1 and 7 = 4 * 2 - 1.
+  REQUIRE(rem(from_double(5.0), from_double(2.0)) == from_double(1.0));
+  REQUIRE(rem(from_double(7.0), from_double(2.0)) == from_double(-1.0));
+  // A zero result keeps the dividend's sign.
+  REQUIRE(rem(from_double(-6.0), from_double(3.0)) == from_double(-0.0));
+  REQUIRE(rem(from_float(7.5f), from_float(2.0f)) == from_float(-0.5f));
+
+  ieee_floatt quad(ieee_float_spect::quadruple_precision());
+  quad.from_integer(BigInt(3));
+  REQUIRE(
+    is_nil_expr(rem(constant_floatbv2tc(quad), constant_floatbv2tc(quad))));
+}

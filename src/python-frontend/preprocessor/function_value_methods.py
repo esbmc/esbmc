@@ -121,6 +121,7 @@ def _returned_methods(fn, table):
 
 
 def _always_returns(block):
+    """Whether every path through `block` ends in a `return` or a `raise`."""
     if not block:
         return False
     last = block[-1]

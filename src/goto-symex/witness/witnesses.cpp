@@ -110,13 +110,16 @@ void yamlt::generate_yaml(
   YAML::Emitter yaml_emitter;
   /* An absent thread_id means thread 0, so the two racing targets would both
      claim the main thread. Format 2.4 is the first to allow `thread_id: any`
-     on a target (#10747); 2.1 has no thread_id at all. */
+     on a target (#10747), 2.2 the first to allow a number, and 2.1 has no
+     thread_id at all. CPAchecker parses no version above 2.2 (#12413). */
   if (this->witness_type == yamlt::VIOLATION)
     create_violation_yaml_emitter(
       this->verified_file,
       options,
       yaml_emitter,
-      racing_target || thread_ids ? "2.4" : "2.1");
+      racing_target ? "2.4"
+      : thread_ids  ? "2.2"
+                    : "2.1");
   else
     create_correctness_yaml_emitter(this->verified_file, options, yaml_emitter);
 

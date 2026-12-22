@@ -4088,6 +4088,10 @@ simplify_pointer_to_pointer(const type2tc &type, const expr2tc &simp)
     // Something crazy, and probably C++ based, occurred. Don't attempt to
     // simplify.
   }
+  catch (const array_type2t::inf_sized_array_excp &)
+  {
+    // e.g. the address of an unbounded operational-model array
+  }
   catch (const type2t::symbolic_type_excp &e)
   {
     /* might happen if there is a symbolic type in a ptr's subtype; these
@@ -4262,13 +4266,14 @@ static void narrow_by_comparison(
 
 static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
 
-/// Bounds on the symbol \p e from the conditions the simplifier may assume,
-/// or, when it copies a `?:`, those of the `?:`.
+/// Bounds on the symbol \p e from its type, when unsigned, and the conditions
+/// the simplifier may assume, or, when it copies a `?:`, those of the `?:`.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  bool have_lo = is_unsignedbv_type(e), have_hi = false;
+  bool have_lo = is_unsignedbv_type(e), have_hi = have_lo;
   lo = 0;
+  hi = max;
   expr2tc key = e;
   simplify_assumptions::canonicalise(key);
   if (is_if2t(key))
@@ -4312,11 +4317,49 @@ shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
   return hi <= max;
 }
 
+/// non_negative_bound of `x / c` for a constant c > 0, and of `x >> c`, which
+/// is `x / 2^c` once x is known not to be negative.
+static bool quotient_bound(
+  const expr2tc &x,
+  const expr2tc &c,
+  bool shift,
+  BigInt &lo,
+  BigInt &hi)
+{
+  if (!is_constant_int2t(c) || !non_negative_bound(x, lo, hi))
+    return false;
+  BigInt divisor = to_constant_int2t(c).value;
+  if (shift)
+  {
+    if (divisor < 0 || divisor >= x->type->get_width())
+      return false;
+    divisor = power(2, divisor.to_uint64());
+  }
+  if (divisor <= 0)
+    return false;
+  lo /= divisor;
+  hi /= divisor;
+  return true;
+}
+
+/// non_negative_bound of `a & b`: the smaller of the operands' upper bounds.
+static bool bitand_bound(const bitand2t &band, BigInt &lo, BigInt &hi)
+{
+  BigInt other;
+  const bool left = non_negative_bound(band.side_1, lo, hi);
+  const bool right = non_negative_bound(band.side_2, lo, other);
+  if (right && (!left || other < hi))
+    hi = other;
+  lo = 0;
+  return left || right;
+}
+
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
 /// in them without wrapping: built from non-negative constants, symbols the
-/// simplify_assumptions bound, `%` and `&` by a constant, `<<` by a constant,
-/// `?:` of two so bounded values (the true one under its condition), and `+`,
-/// `*` and casts of operands so bounded. False when no such bounds are known.
+/// simplify_assumptions or an unsigned type bound, `%` and `&` by a constant,
+/// `<<`, `>>` and `/` by a constant, `?:` of two so bounded values (the true
+/// one under its condition), and `+`, `*` and casts of operands so bounded.
+/// False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
@@ -4346,12 +4389,18 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
     return is_unsignedbv_type(e) || non_negative_bound(mod.side_1, alo, ahi);
   }
   case expr2t::bitand_id:
-  {
-    const bitand2t &band = to_bitand2t(e);
-    lo = 0;
-    return non_negative_bound(band.side_1, alo, hi) ||
-           non_negative_bound(band.side_2, alo, hi);
-  }
+    return bitand_bound(to_bitand2t(e), lo, hi);
+  case expr2t::div_id:
+    return quotient_bound(
+      to_div2t(e).side_1, to_div2t(e).side_2, false, lo, hi);
+  case expr2t::lshr_id:
+    return quotient_bound(
+      to_lshr2t(e).side_1, to_lshr2t(e).side_2, true, lo, hi);
+  case expr2t::ashr_id:
+    // An unsigned operand with its top bit set would be sign-extended.
+    return is_signedbv_type(e) &&
+           quotient_bound(
+             to_ashr2t(e).side_1, to_ashr2t(e).side_2, true, lo, hi);
   case expr2t::if_id:
     return selected_bound(to_if2t(e), lo, hi);
   case expr2t::shl_id:
@@ -7415,10 +7464,7 @@ expr2tc ieee_div2t::do_simplify() const
 
 expr2tc ieee_rem2t::do_simplify() const
 {
-  // ieee_floatt has no remainder operation, so a constant-constant pair is
-  // left to the solver. What does fold are the operand facts that decide the
-  // result no matter what the other side is (IEEE 754 remainder; the
-  // operation is exact, so no rounding mode participates).
+  // The operation is exact, so no rounding mode participates.
   // Under --fixedbv the libm models' ieee_rem nodes are fixedbv (#10774).
   if (!is_floatbv_type(type))
     return expr2tc();
@@ -7439,21 +7485,23 @@ expr2tc ieee_rem2t::do_simplify() const
     if (v2.is_NaN() || v2.is_zero())
       return constant_floatbv2tc(ieee_floatt::NaN(spec));
 
-    // x % inf passes finite x through untouched (incl. the sign of a zero);
-    // infinite or NaN x was handled above when constant, and must not fold
-    // when symbolic.
-    if (v2.is_infinity() && is_constant_floatbv2t(side_1))
+    if (is_constant_floatbv2t(side_1))
     {
-      const ieee_floatt &v1 = to_constant_floatbv2t(side_1).value;
-      if (!v1.is_NaN() && !v1.is_infinity())
+      // NaN and infinite x returned above. x % inf and 0 % y are x itself,
+      // including the sign of a zero.
+      ieee_floatt r = to_constant_floatbv2t(side_1).value;
+      if (v2.is_infinity() || r.is_zero())
         return side_1;
-    }
 
-    // 0 % y is x itself for any nonzero non-NaN y (sign preserved).
-    if (
-      is_constant_floatbv2t(side_1) &&
-      to_constant_floatbv2t(side_1).value.is_zero())
-      return side_1;
+      // The host's remainder is exact too (IEC 60559 remainder, C17 F.10.7.2).
+      if (r.is_double())
+        r.from_double(std::remainder(r.to_double(), v2.to_double()));
+      else if (r.is_float())
+        r.from_float(std::remainder(r.to_float(), v2.to_float()));
+      else
+        return expr2tc();
+      return constant_floatbv2tc(r);
+    }
   }
 
   return expr2tc();

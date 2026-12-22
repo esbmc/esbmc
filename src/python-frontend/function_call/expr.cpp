@@ -43,6 +43,7 @@
 #include <unordered_map>
 #include <boost/algorithm/string/predicate.hpp>
 #include <deque>
+#include <numeric>
 #include <optional>
 #include <python-frontend/consteval/python_consteval.h>
 #include <regex>
@@ -433,7 +434,8 @@ exprt function_call_expr::build_value_receiver(const symbolt &method) const
   // IndexError (`ps[3].m()`); a null self keeps the dead call well typed.
   if (receiver.is_nil() || receiver.is_constant())
     return gen_zero(to_code_type(method.get_type()).arguments()[0].type());
-  return receiver;
+  return converter_.guard_method_receiver(
+    receiver, call_["func"]["attr"].get<std::string>(), call_);
 }
 
 bool function_call_expr::is_nondet_call() const
@@ -497,9 +499,8 @@ exprt function_call_expr::handle_generic_hash()
   }
 
   exprt arg = converter_.get_expr(arg_node);
-  if (
-    arg.type().is_bool() || arg.type().is_signedbv() ||
-    arg.type().is_unsignedbv())
+  const type2tc arg_kind = scalar_probe_type(arg.type());
+  if (is_bool_type(arg_kind) || is_bv_type(arg_kind))
   {
     exprt n = typecast_exprt(arg, int_type);
     exprt reduced("mod", int_type);
@@ -925,13 +926,12 @@ std::optional<BigInt> function_call_expr::try_fold_constant_arith_json(
 exprt function_call_expr::retype_or_typecast(exprt expr, const typet &target)
   const
 {
-  auto is_scalar = [](const typet &t) {
-    return t.is_bool() || t.is_signedbv() || t.is_unsignedbv() ||
-           t.is_floatbv();
-  };
+  const type2tc source_kind = scalar_probe_type(expr.type());
   if (
-    expr.type() == target || !(expr.type().is_floatbv() ||
-                               (is_scalar(expr.type()) && is_scalar(target))))
+    expr.type() == target ||
+    !(is_floatbv_type(source_kind) ||
+      (type_utils::is_number_type(source_kind) &&
+       type_utils::is_number_type(scalar_probe_type(target)))))
   {
     expr.type() = target;
     return expr;
@@ -1408,7 +1408,7 @@ exprt function_call_expr::handle_bytes_constructor(
 // A type convert_to_string renders: scalars, strings and lists.
 static bool is_stringifiable_type(const type_handler &th, const typet &t)
 {
-  return t.is_bool() || type_utils::is_integer_type(t) || t.is_floatbv() ||
+  return type_utils::is_number_type(scalar_probe_type(t)) ||
          type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
          t == th.get_list_type();
 }
@@ -1743,7 +1743,7 @@ exprt function_call_expr::build_constant_from_arg() const
       return sh.handle_string_to_float(expr, loc);
     }
     // Numeric variable: emit a proper typecast to avoid mislabeled IR
-    if (!expr.type().is_floatbv())
+    if (!is_floatbv_type(scalar_probe_type(expr.type())))
       return build_float_conversion(expr, type_handler_.get_typet("float", 0));
     return expr;
   }
@@ -1836,9 +1836,11 @@ exprt function_call_expr::build_constant_from_arg() const
   {
     // e.g. uint64(2**64 - 1): 2**64 alone overflows, retry against t's width.
     const std::optional<BigInt> folded = try_fold_constant_arith_json(arg);
+    const type2tc kind = scalar_probe_type(t);
     if (
-      !folded.has_value() || !(t.is_signedbv() || t.is_unsignedbv()) ||
-      !python_math::fits_in_width(*folded, bv_width(t), t.is_signedbv()))
+      !folded.has_value() || !is_bv_type(kind) ||
+      !python_math::fits_in_width(
+        *folded, kind->get_width(), is_signedbv_type(kind)))
       throw;
     return from_integer(*folded, t);
   }
@@ -1849,7 +1851,7 @@ exprt function_call_expr::build_constant_from_arg() const
   // causing sort mismatches in the SMT encoder.
   // A call statement nested in that cast is never hoisted, and reaches the
   // solver as is (#10359).
-  if (func_name == "float" && !expr.type().is_floatbv())
+  if (func_name == "float" && !is_floatbv_type(scalar_probe_type(expr.type())))
   {
     converter_.convert_function_call_to_side_effect(expr);
     return build_float_conversion(guard_none_to_float(expr), t);
@@ -3342,7 +3344,7 @@ exprt function_call_expr::handle_list_sort() const
       if (name == "reverse")
       {
         reverse = converter_.get_expr(kw["value"]);
-        if (!reverse.type().is_bool())
+        if (!is_bool_type(scalar_probe_type(reverse.type())))
           reverse = typecast_exprt(reverse, bool_typet());
       }
       else
@@ -4075,7 +4077,8 @@ static std::optional<std::size_t> astype_string_width(
     return std::nullopt;
   if (dtype->bits)
     return dtype->bits / 32;
-  if (source.is_bool())
+  const type2tc source_kind = scalar_probe_type(source);
+  if (is_bool_type(source_kind))
     return 5;
   if (source.is_array())
   {
@@ -4083,11 +4086,12 @@ static std::optional<std::size_t> astype_string_width(
     to_integer(to_array_type(source).size(), capacity);
     return capacity.to_uint64() - 1;
   }
-  if (source.is_signedbv() || source.is_unsignedbv())
+  if (is_bv_type(source_kind))
   {
     static const std::map<std::size_t, std::size_t> digits = {
       {8, 4}, {16, 6}, {32, 11}, {64, 21}};
-    return digits.at(bv_width(source)) - (source.is_unsignedbv() ? 1 : 0);
+    return digits.at(source_kind->get_width()) -
+           (is_unsignedbv_type(source_kind) ? 1 : 0);
   }
   throw std::runtime_error(
     "TypeError: astype(str) of this numpy dtype is not supported");
@@ -4114,8 +4118,7 @@ exprt function_call_expr::numpy_astype_to_string(
   decl.operands().push_back(gen_zero(result_type));
   decl.location() = location;
   converter_.add_instruction(decl);
-  const bool integer =
-    array.subtype().is_signedbv() || array.subtype().is_unsignedbv();
+  const bool integer = is_bv_type(scalar_probe_type(array.subtype()));
   for (long long i = 0; i < length.to_int64(); ++i)
   {
     nlohmann::json read = {
@@ -4995,7 +4998,7 @@ static bool overflows(const std::string &f)
 
 static bool is_finite_constant(const exprt &e)
 {
-  return e.is_constant() && e.type().is_floatbv() &&
+  return e.is_constant() && is_floatbv_type(scalar_probe_type(e.type())) &&
          ieee_floatt(to_constant_expr(e)).is_finite();
 }
 
@@ -5199,7 +5202,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
       .runtime("log", arg_expr, math_module::math);
   expr2tc fp_operand;
   migrate_expr(arg_expr, fp_operand);
-  if (!arg_expr.type().is_floatbv())
+  if (!is_floatbv_type(fp_operand))
     fp_operand = typecast2tc(
       migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
   exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
@@ -5409,7 +5412,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       // V.3: build the "operand < 0" guard in IREP2.
       expr2tc double_operand;
       migrate_expr(arg_expr, double_operand);
-      if (!arg_expr.type().is_floatbv())
+      if (!is_floatbv_type(double_operand))
         double_operand = typecast2tc(
           migrate_type(type_handler_.get_typet("float", 0)), double_operand);
 
@@ -5460,7 +5463,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       migrate_type(type_handler_.get_typet("float", 0));
     expr2tc double_operand;
     migrate_expr(arg_expr, double_operand);
-    if (!arg_expr.type().is_floatbv())
+    if (!is_floatbv_type(double_operand))
       double_operand = typecast2tc(float_type2, double_operand);
 
     expr2tc pos_one = gen_one(float_type2);
@@ -6052,7 +6055,8 @@ std::optional<exprt> function_call_expr::try_int_of_numpy_scalar()
       "TypeError: " + function + "() of a complex number is not supported");
   if (function != "int" || !type_utils::is_numpy_numeric_element(value.type()))
     return std::nullopt;
-  if (value.type().is_unsignedbv() && bv_width(value.type()) == 64)
+  const type2tc kind = scalar_probe_type(value.type());
+  if (is_unsignedbv_type(kind) && kind->get_width() == 64)
     throw std::runtime_error(
       "TypeError: int() of a numpy uint64 scalar is not supported");
   return typecast_exprt(value, long_long_int_type());
@@ -6738,13 +6742,13 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
 /// widening typecasts.
 bool function_call_expr::eval_const_int(const exprt &e, BigInt &out) const
 {
-  if (
-    e.is_constant() &&
-    (e.type().is_signedbv() || e.type().is_unsignedbv() || e.is_boolean()))
+  if (e.is_constant())
   {
+    const type2tc kind = scalar_probe_type(e.type());
+    if (!is_bv_type(kind) && !is_bool_type(kind))
+      return false;
     out = binary2integer(
-      to_constant_expr(e).value().c_str(),
-      is_signedbv_type(python_expr::scalar_probe_type(e.type())));
+      to_constant_expr(e).value().c_str(), is_signedbv_type(kind));
     return true;
   }
   if (e.is_symbol())
@@ -6780,11 +6784,9 @@ bool function_call_expr::eval_const_str(const exprt &e, std::string &out) const
     return eval_const_str(e.op0(), out);
   if (!e.type().is_array())
     return false;
-  const typet &elt = e.type().subtype();
-  const bool byte_elt =
-    (elt.is_signedbv() && to_signedbv_type(elt).get_width() == 8) ||
-    (elt.is_unsignedbv() && to_unsignedbv_type(elt).get_width() == 8);
-  if (!byte_elt || e.operands().empty())
+  if (
+    !is_byte_type(scalar_probe_type(e.type().subtype())) ||
+    e.operands().empty())
     return false;
   out.clear();
   for (const exprt &c : e.operands())
@@ -7047,7 +7049,7 @@ std::optional<exprt> function_call_expr::fold_sorted_symbolic_tuples(
         exprt a = vals[j];
         exprt b = vals[i];
         exprt cond = converter_.handle_tuple_operations(cmp_op, a, b, call_);
-        if (cond.is_nil() || !cond.type().is_bool())
+        if (cond.is_nil() || !is_bool_type(scalar_probe_type(cond.type())))
         {
           network_ok = false; // non-orderable components
           break;
@@ -7172,7 +7174,7 @@ static bool is_tuple_struct(const typet &type)
 // min/max/sorted convention in models/builtins.py: integers keep the base name.
 static std::string random_element_suffix(const typet &elem_type)
 {
-  if (elem_type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(elem_type)))
     return "_float";
   if (type_utils::is_string_type(elem_type))
     return "_str";
@@ -7269,10 +7271,10 @@ static bool tuple_members_are_numeric(
   any_float = false;
   for (const auto &member : members)
   {
-    const typet &type = ns.follow(member.type());
-    if (type.is_floatbv() || type.is_fixedbv())
+    const type2tc kind = scalar_probe_type(ns.follow(member.type()));
+    if (is_fractional_type(kind))
       any_float = true;
-    else if (!type.is_signedbv() && !type.is_unsignedbv() && !type.is_bool())
+    else if (!type_utils::is_number_type(kind))
       return false;
   }
   return true;
@@ -7478,9 +7480,9 @@ bool function_call_expr::sorts_mixed_numeric(const std::string &list_id) const
     const symbolt *elem = converter_.find_symbol(elem_id);
     const bool promoted =
       elem && elem->get_value().id() == "typecast" &&
-      type_utils::is_integer_type(elem->get_value().op0().type());
+      is_bv_type(scalar_probe_type(elem->get_value().op0().type()));
     has_int |= promoted;
-    has_float |= !promoted && elem_type.is_floatbv();
+    has_float |= !promoted && is_floatbv_type(scalar_probe_type(elem_type));
   }
   return has_int && has_float;
 }
@@ -7607,8 +7609,8 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     // element, such as a tuple, is copied as it is.
     if (
       func_name == "reversed" && !elem_type.is_nil() &&
-      !elem_type.is_floatbv() && !type_utils::is_integer_type(elem_type) &&
-      !elem_type.is_bool() && !type_utils::is_string_type(elem_type))
+      !type_utils::is_number_type(scalar_probe_type(elem_type)) &&
+      !type_utils::is_string_type(elem_type))
       return python_list(converter_, call_)
         .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
 
@@ -7617,7 +7619,7 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
       actual_func_name += "_default";
     if (!elem_type.is_nil())
     {
-      if (elem_type.is_floatbv())
+      if (is_floatbv_type(scalar_probe_type(elem_type)))
         actual_func_name += "_float";
       else if (
         (elem_type.is_pointer() &&
@@ -8929,6 +8931,142 @@ typet function_call_expr::dict_param_value_type(const symbolt *func, size_t idx)
     fn["args"]["args"][idx].value("annotation", nlohmann::json()));
 }
 
+/// Whether a call may change the value \p e reads. A side effect is evaluated
+/// where it stands, and an address or an instance is passed as a reference.
+bool function_call_expr::reads_shared_storage(const exprt &e) const
+{
+  if (
+    e.id() == "sideeffect" || e.is_address_of() || e.type().is_code() ||
+    converter_.is_user_class_struct_type(e.type()))
+    return false;
+  if (e.is_symbol())
+  {
+    // A module-level variable has no static lifetime, but is not file local.
+    const symbolt *symbol = converter_.ns.lookup(e.identifier());
+    return symbol &&
+           (symbol->static_lifetime || !symbol->file_local ||
+            converter_.nonlocal_targets_.contains(symbol->id.as_string()));
+  }
+  return e.is_member() || e.is_index() || e.is_dereference() ||
+         std::any_of(
+           e.operands().begin(), e.operands().end(), [&](const exprt &op) {
+             return reads_shared_storage(op);
+           });
+}
+
+/// The characters a str argument \p arg points to, or \p arg itself.
+static const exprt &argument_value(const exprt &arg)
+{
+  if (!arg.is_address_of() || !arg.op0().is_index())
+    return arg;
+  const exprt &storage = arg.op0().op0();
+  return storage.type().is_array() &&
+             type_utils::is_char_storage(storage.type().subtype())
+           ? storage
+           : arg;
+}
+
+/// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
+/// where \p arg stands.
+void function_call_expr::keep_argument(
+  exprt &arg,
+  bool hoist,
+  code_blockt &planted)
+{
+  const exprt value = argument_value(arg);
+  const bool is_str = value.type().is_array();
+  if (is_str && !converter_.safe_to_emit_side_effecting_statement())
+    return;
+
+  const locationt location = converter_.get_location_from_decl(call_);
+  const exprt tmp = build_symbol(
+    converter_.create_tmp_symbol(call_, "$arg$", value.type(), exprt()));
+  code_declt decl(tmp);
+  decl.location() = location;
+  code_assignt assign(tmp, value);
+  assign.location() = location;
+
+  code_blockt binding;
+  // The callee reads the str's characters, so they outlive the binding.
+  (hoist || is_str ? planted : binding).copy_to_operands(decl);
+  (hoist ? planted : binding).copy_to_operands(assign);
+  arg = converter_.with_binding(
+    binding, is_str ? array_argument_address(tmp) : tmp);
+}
+
+/// Converts \p node, the argument for \p slot of \p args. Python reads an
+/// argument before a later one runs, but goto conversion moves the calls in a
+/// call's arguments ahead of the reads (#12759), so this binds each earlier
+/// argument whose value \p node may change.
+exprt function_call_expr::convert_argument(
+  const nlohmann::json &node,
+  exprt::operandst &args,
+  size_t slot)
+{
+  code_blockt *const block = converter_.current_block;
+  if (!block)
+    return converter_.get_expr(node);
+
+  const auto runs_code = [](const exprt &e) {
+    return e.is_function_call() || has_side_effect(e);
+  };
+  const size_t planted_from = block->operands().size();
+  const exprt next = converter_.get_expr(node);
+  const bool effect = runs_code(next);
+  // Slot order is not evaluation order where node planted statements, or where
+  // a keyword fills a slot ahead of an argument evaluated before it.
+  const bool ordered =
+    std::none_of(
+      block->operands().begin() + planted_from,
+      block->operands().end(),
+      runs_code) &&
+    std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
+      return has_side_effect(arg) ||
+             (effect && reads_shared_storage(argument_value(arg)));
+    });
+  if (ordered && !effect)
+    return next;
+
+  const bool hoist = !ordered && converter_.can_emit_operand_statement();
+  code_blockt kept;
+  for (exprt &arg : args)
+    if (
+      reads_shared_storage(argument_value(arg)) ||
+      (hoist && has_side_effect(arg)))
+      keep_argument(arg, hoist, kept);
+  block->operands().insert(
+    block->operands().begin() + planted_from,
+    kept.operands().begin(),
+    kept.operands().end());
+  return next;
+}
+
+/// The indices of the call's arguments in evaluation order. The preprocessor
+/// makes keywords positional and notes the order they were written in.
+std::vector<size_t> function_call_expr::argument_evaluation_order(
+  const code_typet::argumentst &params,
+  size_t param_offset) const
+{
+  std::vector<size_t> order(call_["args"].size());
+  std::iota(order.begin(), order.end(), 0);
+  const auto noted = call_.find("esbmc_keyword_order");
+  if (noted == call_.end() || order.size() + param_offset > params.size())
+    return order;
+
+  // One past a keyword's place, or 0 for a positional argument or a default.
+  const auto rank = [&](size_t i) {
+    const auto it = std::find(
+      noted->rbegin(),
+      noted->rend(),
+      params[i + param_offset].get_base_name().as_string());
+    return noted->rend() - it;
+  };
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return rank(a) < rank(b);
+  });
+  return order;
+}
+
 std::optional<exprt> function_call_expr::build_positional_arguments(
   code_function_callt &call,
   size_t param_offset,
@@ -8936,9 +9074,13 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
   const symbolt *func_symbol)
 {
   const auto &params = to_code_type(func_symbol->get_type()).arguments();
-  size_t arg_index = 0;
-  for (const auto &arg_node : call_["args"])
+  const nlohmann::json &arg_nodes = call_["args"];
+  const size_t first_slot = call.arguments().size();
+  call.arguments().resize(first_slot + arg_nodes.size());
+  for (const size_t arg_index : argument_evaluation_order(params, param_offset))
   {
+    const nlohmann::json &arg_node = arg_nodes[arg_index];
+    exprt &slot = call.arguments()[first_slot + arg_index];
     // An argument expression does not bind to the outer assignment's LHS.
     // Clearing `current_lhs` while evaluating each argument prevents inner
     // constructor calls (e.g. `f(A())`) from using an unrelated LHS as their
@@ -8950,8 +9092,10 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     // A dict literal argument stores its values as the parameter's dict does.
     typet &value_hint = converter_.get_dict_handler()->literal_value_type_hint;
     value_hint = dict_param_value_type(func_symbol, param_idx);
-    exprt arg =
-      converter_.get_expr(converter_.bind_numpy_constructor_argument(arg_node));
+    exprt arg = convert_argument(
+      converter_.bind_numpy_constructor_argument(arg_node),
+      call.arguments(),
+      first_slot + arg_index);
     value_hint = typet();
     converter_.current_lhs = saved_lhs;
 
@@ -9277,8 +9421,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       type_utils::is_bytes_array(arg.type()) && param_idx < params.size() &&
       params[param_idx].type().is_array())
     {
-      call.arguments().push_back(arg);
-      arg_index++;
+      slot = arg;
       continue;
     }
 
@@ -9340,12 +9483,10 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       }
       reject_numpy_layout_mismatch(
         arg.type(), *func_symbol, param_idx, arg_is_bytes_literal);
-      call.arguments().push_back(array_argument_address(arg));
+      slot = array_argument_address(arg);
     }
     else
-      call.arguments().push_back(arg);
-
-    arg_index++;
+      slot = arg;
   }
   return raise_positional_oversupply(*func_symbol);
 }
