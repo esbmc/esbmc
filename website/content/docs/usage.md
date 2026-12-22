@@ -738,6 +738,40 @@ ESBMC stops with an error when `--ts-check`, `--ts-bmc`, `--ts-pdr` or
 before the transition-system strategy and would never reach it
 ([#10427](https://github.com/esbmc/esbmc/pull/10427)).
 
+## Skipping repeated assertions
+
+Before the solver runs, ESBMC drops an assertion whose condition was already
+asserted on a path that this one extends: the earlier claim implies it. The
+log reports how many were dropped. In this program the claim is the same in
+each of the three iterations:
+
+```c
+#include <assert.h>
+
+int nondet_int(void);
+
+int main(void)
+{
+  int x = nondet_int();
+  __ESBMC_assume(x > 0 && x < 100);
+  for (int i = 0; i < 3; i++)
+    assert(x + 1 > 1);
+  return 0;
+}
+```
+
+```
+Caching time: 0.000s (removed 2 assertions)
+Generated 3 VCC(s), 1 remaining after simplification (5 assignments)
+```
+
+`--no-cache-asserts` keeps every assertion, so all three reach the solver
+(`3 remaining after simplification`) and the `Caching time` line is not
+printed. The cache is also off under `--k-induction`, `--forward-condition` and
+`--ltl`, and under `--multi-property` or `--check-vacuity` it drops only an
+assertion repeated under the same path condition, since those decide each claim
+on its own.
+
 ## Reusing common subexpressions
 
 `--gcse` precomputes a subexpression shared between assignments into an
@@ -2189,7 +2223,7 @@ verification:
 | `--break-at N` | raise a debugger trap when symbolic execution reaches GOTO instruction `N`, the number `--goto-functions-only` prints; on x86 and x86-64 outside Windows only, elsewhere ESBMC aborts with an error |
 | `--enable-core-dump` | allow a core dump on a crash; ESBMC otherwise sets the core size limit to 0 (not on Windows) |
 | `--memstats` | print `/proc/self/status` at the end of the run (Linux only) |
-| `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names |
+| `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names, and write the formula in SMT-LIB to `log.smt2`, or to the file `--z3-debug-smt-file` names |
 
 ## When an option value swallows another option
 
@@ -2282,6 +2316,20 @@ the bit-vector lowering and says so:
 ```
 The program uses a floating-point format bitwuzla does not support natively; encoding floating-point as bit-vectors
 ```
+
+Structs, including the object-and-offset pair that represents a pointer, are
+encoded as the solver's own datatypes on Z3 and Yices, which `--smt-formula-only`
+shows as `declare-datatypes`; every other backend flattens each struct into
+bit-vectors. Two options pick the flattening on any backend:
+
+- `--tuple-node-flattener` uses the default flattening, so on Z3 the
+  `declare-datatypes` lines disappear.
+- `--tuple-sym-flattener` declares a symbol for each field instead, such as
+  `smt_conv::tuple_create::0.start`; when both options are given, the node
+  flattener is used.
+
+Arrays use the solver's array theory. `--array-flattener` replaces it with
+ESBMC's own array encoding.
 
 An alternative default solver can be set with `--default-solver SOLVER` (the
 name without the `--`), which suits a shell alias or the `ESBMC_OPTS`
