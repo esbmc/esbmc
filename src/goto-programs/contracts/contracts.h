@@ -582,8 +582,9 @@ private:
     std::vector<ptr_deref_snapshot_t> &result);
 
   /// Snapshots, in the form of global_ptr_snapshot_t, of the objects that the
-  /// pointer fields of each pointer parameter's struct point at, for the
-  /// fields no assigns target writes through (#11938).
+  /// pointer fields of each pointer parameter's struct point at, and the
+  /// pointer fields of those, for the paths no assigns target writes
+  /// through (#11938).
   void materialize_param_field_pointee_snapshots(
     const std::vector<expr2tc> &assigns_targets,
     const symbolt &original_func,
@@ -593,10 +594,23 @@ private:
     const std::string &func_name,
     std::vector<global_ptr_snapshot_t> &result);
 
-  void snapshot_field_pointee(
-    const expr2tc &p,
-    const expr2tc &field_expr,
-    const std::vector<expr2tc> &params,
+  /// A pointer that a pointer parameter reaches through a path of pointer
+  /// fields, such as `p->f->g`, with its pre-call value.
+  struct field_pointer_t
+  {
+    expr2tc param;              ///< The parameter the path starts at
+    std::vector<irep_idt> path; ///< The fields, read from *param on
+    expr2tc ptr;                ///< The pointer's pre-call value
+    expr2tc reached; ///< Whether its pointee is a live object checked here
+    type2tc pointee;
+    std::vector<type2tc> seen; ///< The struct types on the path
+  };
+
+  /// Snapshot what the pointer fields of each struct in \p level point at,
+  /// and return the fields that point at a struct the walk goes into.
+  std::vector<field_pointer_t> snapshot_field_pointees(
+    const std::vector<field_pointer_t> &level,
+    std::vector<expr2tc> &shallower,
     const std::vector<expr2tc> &assigns_targets,
     goto_programt &wrapper,
     const locationt &location,
