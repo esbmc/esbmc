@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 39 function .*\n\s+has a source$
+^VERIFICATION FAILED$

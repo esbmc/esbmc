@@ -30,7 +30,8 @@ contract Proxy {
     function test() public {
         x = 0;
         marker = 0;
-        address(this).delegatecall(
+        Logic logic = new Logic();
+        address(logic).delegatecall(
             abi.encodeWithSignature("earlyExit(uint256)", uint256(7))
         );
         marker = 1;

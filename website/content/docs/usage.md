@@ -388,7 +388,8 @@ We recommend reading [Exchange Format for Violation Witnesses and Correctness Wi
 `--witness-output-yaml PATH` writes the witness in the YAML format instead, and
 `--witness-output NAME` writes both, to `NAME.graphml` and `NAME.yml`. YAML
 witnesses declare `format_version: "2.1"`, except violation witnesses that need
-a `thread_id`, which 2.1 lacks; those declare `"2.4"`. In a violation witness
+a `thread_id`, which 2.1 lacks: those declare `"2.2"`, and data-race witnesses
+declare `"2.4"`, the first version with `thread_id: any`. In a violation witness
 for a program that starts threads, each `pthread_create` on the path
 gets a `function_enter` waypoint that registers the new thread, and the
 waypoints of a spawned thread carry its `thread_id`
@@ -557,6 +558,46 @@ Under `--k-induction` the base case and the inductive step run without
 unwinding assertions, so the warning above can also appear after
 `Solution found by the inductive step`. That proof is not limited to the bound;
 the warning refers to the unwinding of the individual steps.
+
+### Bounding individual loops
+
+`--show-loops` names each loop twice, by a number across the whole program and
+by its function and its position in that function, counted from 0:
+
+```c
+int main(void)
+{
+  int s = 0;
+  for (int i = 0; i < 3; i++)
+    s++;
+  for (int j = 0; j < 10; j++)
+    s++;
+  __ESBMC_assert(s == 13, "s is 13");
+  return 0;
+}
+```
+
+```
+goto-loop Loop 3 (main:0):
+ file file.c line 4 column 3 function main
+
+goto-loop Loop 4 (main:1):
+ file file.c line 6 column 3 function main
+```
+
+`--unwind 4` is enough for the first loop, but the unwinding assertion of the
+second fails. `--unwindset 4:11` raises the bound of loop 4 alone;
+`--unwindsetname main:1:11` names the same loop by function and position, a
+name that stays the same when loops are added elsewhere, such as in the C
+library models. Both runs verify:
+
+```sh
+esbmc file.c --unwind 4 --unwindsetname main:1:11
+```
+
+Separate several entries with commas. `esbmc --help` lists the qualified
+forms of the function name, such as `N@ns@func` for a function in a namespace
+and `S@Class@method` for a method.
 
 ## Verification Strategies
 
@@ -860,6 +901,36 @@ int main()
 also disables it. The SV-COMP wrapper turns it off for the memory-safety
 properties. `b.a + 2` is not checked.
 
+## Verifying one function
+
+`--function f` starts verification at `f` instead of `main`. Its parameters get
+nondeterministic values, and globals keep their initial values:
+
+```c
+int g;
+int f(int x)
+{
+  __ESBMC_assert(x != 5, "x is not 5");
+  return x + g;
+}
+int main(void) { return f(0); }
+```
+
+`esbmc file.c` verifies, since `main` only passes 0. `esbmc file.c --function f`
+fails:
+
+```
+  FAILED       [f.assertion.1]  line 4  x is not 5
+```
+
+In C++, when several namespaces or classes define the function, `--function f`
+stops with ``main symbol `f' is ambiguous``. `--class b --function f` picks
+`b::f`.
+
+`--assign-param-nondet` also gives the parameters nondeterministic values at
+every entry to the function, not only the first, so a recursive call does not
+pass on its arguments. A pointer parameter may then point to a fresh object.
+
 ## Function-pointer calls with no target
 
 A call through a function pointer whose value matches no function in the program
@@ -905,6 +976,56 @@ int main(int argc, char **argv)
 
 `esbmc file.c` reports `dereference failure: invalid pointer` on `argv[5]`;
 `esbmc file.c --argv-max-args 6` reports `VERIFICATION SUCCESSFUL`.
+
+## Choosing the target machine
+
+The widths of `long` and of pointers, the byte order, and so every `sizeof`
+come from the target machine. By default that is the machine ESBMC runs on,
+with 64-bit `long` and pointers (32-bit `long` on a Windows target).
+
+| Option | Target |
+| --- | --- |
+| `--32` | 32-bit `int`, `long` and pointers |
+| `--64` | 64-bit `long` and pointers (the default) |
+| `--little-endian`, `--big-endian` | that byte order, whatever the processor |
+| `--i386-linux`, `--i386-macos`, `--i386-win32`, `--ppc-macos` | that processor and operating system |
+
+```c
+int main(void)
+{
+  __ESBMC_assert(sizeof(long) == 8, "long is 64 bits");
+  __ESBMC_assert(sizeof(void *) == 8, "pointers are 64 bits");
+  return 0;
+}
+```
+
+`esbmc file.c --multi-property` passes both assertions. With `--32` both fail:
+
+```
+  FAILED       [main.assertion.1]  line 3  long is 64 bits
+  FAILED       [main.assertion.2]  line 4  pointers are 64 bits
+```
+
+A processor option does not change the word width: `--i386-linux` alone keeps
+64-bit `long` and pointers, so pass `--32 --i386-linux` for 32-bit x86 Linux.
+`--i386-win32` alone fails the first assertion and passes the second, since
+Windows keeps `long` at 32 bits. Only one of these options may be given.
+
+The byte order decides which byte a narrower read sees:
+
+```c
+int main(void)
+{
+  unsigned int x = 0x01020304;
+  unsigned char *p = (unsigned char *)&x;
+  __ESBMC_assert(*p == 0x04, "lowest byte first");
+  return 0;
+}
+```
+
+This verifies on a little-endian host and fails with `--big-endian`. A model
+can test the byte order with
+[`__ESBMC_is_little_endian()`](/docs/constructs#endianness).
 
 ## Verifying modules that span multiple files
 
@@ -1022,6 +1143,65 @@ int main(void)
 esbmc buf.c                 # VERIFICATION FAILED: array `buf' upper bound
 esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
 ```
+
+## Library models, string literals and nested functions
+
+`--no-library` leaves out ESBMC's models of the C library, so a call to a
+library function such as `strlen` has no body and returns an unconstrained
+value. ESBMC warns about each symbol left without a definition
+(`WARNING: no definition for external symbol __ESBMC_alloc ...`). This check
+passes by default and fails with `--no-library`
+(`FAILED [main.assertion.1] line 7 assertion strlen(s) == 3`):
+
+```c
+#include <assert.h>
+#include <string.h>
+
+int main()
+{
+  char s[] = "abc";
+  assert(strlen(s) == 3);
+  return 0;
+}
+```
+
+`--no-string-literal` replaces each string literal with an array of zeros of
+the same size, which suits a program whose strings only fill buffers whose
+contents do not matter. A check that reads the string then fails: with the
+option, `const char *msg = "ready"; assert(msg[0] == 'r');` fails. The text of
+an assertion is a string literal too, so the results list the failed assertion
+without it (`FAILED [main.assertion.1] line 6 assertion`).
+
+`--gcc-nested-functions` accepts GCC's nested functions, which clang rejects.
+Before clang parses the file, ESBMC moves each nested function to file scope
+and gives it pointers to the enclosing variables it uses. GCC's `__label__`
+declarations are not supported, and ESBMC warns that the results may be
+unsound when it meets one.
+
+```c
+// nested.c
+#include <assert.h>
+
+int main()
+{
+  int base = 10;
+  int add(int x)
+  {
+    return x + base;
+  }
+  assert(add(5) == 15);
+  return 0;
+}
+```
+
+Without the option ESBMC stops at the nested definition:
+
+```
+nested.c:7:3: error: function definition is not allowed here
+ERROR: PARSING ERROR
+```
+
+With `--gcc-nested-functions` the program verifies successfully.
 
 ## Reading a CBMC goto-binary
 
@@ -1289,6 +1469,7 @@ Each of these options adds claims that a default run does not make:
 | `--clz-zero-check` | `__builtin_clz` or `__builtin_ctz` is given zero | `__builtin_clz/ctz of zero is undefined` |
 | `--struct-fields-check` | a read that starts at a struct field is wider than the field | `dereference failure: Over-sized read of struct field` |
 | `--is-instance-check` | a Python variable holds a value that is not of its annotated type | `Expected '<variable>' to be of type '<type>'` or `Type annotation check for '<variable>'` |
+| `--unknown-method-args-check` | a pointer variable passed to a function with no body is dereferenced after the call | `dereference failure: invalid pointer` |
 
 `--unchecked-return-value-check` knows a fixed list of functions and what
 success means for each: a non-NULL pointer (`fopen`, `calloc`, `strdup`,
@@ -1324,6 +1505,36 @@ Without the option ESBMC reports `VERIFICATION SUCCESSFUL` for this program.
 With `if (f == NULL) return 1;` after the call it reports success with the
 option as well. The check looks only within one function, and it skips a call
 whose result is not stored.
+
+`--unknown-method-args-check` assumes nothing about what a function with no
+body does with a pointer it is given: after the call, each pointer variable
+passed to it is invalid, so a later dereference through it fails:
+
+```c
+void consume(int *p);
+
+int main(void)
+{
+  int x = 1;
+  int *p = &x;
+  consume(p);
+  return *p;
+}
+```
+
+```sh
+esbmc file.c --unknown-method-args-check
+```
+
+```
+Violated property:
+  file file.c line 8 column 3 function main
+  dereference failure: invalid pointer
+  CWE: CWE-416, CWE-822, CWE-824, CWE-908
+```
+
+Without the option the program verifies. Only a pointer held in a variable is
+invalidated: `consume(&x)` does not make `x` invalid.
 
 Two options take a check away instead. `--no-unlimited-scanf-check` stops
 `--overflow-check` from reporting `buffer overflow on scanf` for a `%s` or `%[`
@@ -1415,6 +1626,15 @@ a full run ([#11278](https://github.com/esbmc/esbmc/pull/11278)). The two
 numberings differ, since `--show-claims` counts every claim: `--claim 3` can
 report `[main.division-by-zero.1]`.
 
+A check that already simplifies to true is dropped before it becomes a claim:
+in `int a[2]; a[1] = 0;` the index is in bounds, so `--show-claims` lists
+nothing. `--all-claims` keeps such checks, and the table then reports them as
+passed:
+
+```
+  PASSED       [main.array-bounds-violated.1]  line 4  array bounds violated: array `a' lower bound
+```
+
 ## Showing the calls behind a violation
 
 `--show-stacktrace` prints the call stack at the violated property.
@@ -1475,6 +1695,52 @@ the path, including those the violated property does not depend on.
 `caller -> callee(arguments) [file:line]`, including the calls inside ESBMC's
 operational models, and stops without verifying.
 
+## Keeping a variable in the counterexample
+
+Slicing drops every assignment that the checked properties do not depend on,
+and the counterexample leaves those out too. `--no-slice-name` keeps one
+variable's assignments while the rest is still sliced. It takes the symbol id
+that `--symbol-table-only` prints after `Symbol......:`:
+
+```c
+// sl.c
+#include <assert.h>
+
+int main()
+{
+  int debug = 42;
+  int x = 1;
+  assert(x == 2);
+  return 0;
+}
+```
+
+```sh
+esbmc sl.c --no-slice-name 'c:sl.c@36@F@main@debug'
+```
+
+Without the option the counterexample holds only the violated assertion; with
+it, a state before that records the assignment:
+
+```
+State 1 file sl.c line 5 column 3 function main thread 0
+----------------------------------------------------
+  debug = 42 (00000000 00000000 00000000 00101010)
+```
+
+A global's id is `c:@NAME`. A local's id holds the file name and the byte offset
+of its declaration, so it changes when the file is edited. Marking the
+declaration keeps working after edits:
+
+```c
+int debug __attribute__((annotate("__ESBMC_no_slice"))) = 42;
+```
+
+`--no-slice-id` keeps a single SSA version of a variable instead: its symbol id
+followed by the suffix that `--program-only` prints, such as
+`'c:sl.c@36@F@main@debug?1!0&0#1'` for `debug?1!0&0#1 == 42`. Both options can
+be given more than once.
+
 ## Bounding the stack
 
 ```sh
@@ -1520,6 +1786,59 @@ int main(void)
 passes on its own; with `--no-return-value-opt` the `return b;` takes `make`'s
 frame to 1024 bits and fails (`[make.assertion.2] line 6 Stack limit property
 was violated`).
+
+## Limiting ESBMC's memory
+
+```sh
+esbmc file.c --memlimit 2g
+```
+
+`--memlimit` caps the memory ESBMC itself may use, so a run that would exhaust
+the machine stops with `ERROR: Out of memory` instead. The value takes a suffix
+`b`, `k`, `m` or `g`; a bare number is in megabytes, and any other suffix stops
+the run with `ERROR: Unrecognized memlimit suffix`. ESBMC applies it as the
+process's data-segment limit (`RLIMIT_DATA`). ESBMC does not support it on
+Windows (`Can't memlimit on Windows, sorry`), and macOS refuses every value:
+
+```
+Couldn't set memory limit: Invalid argument
+```
+
+## Copying a `realloc` of symbolic size
+
+When the size of a `realloc` is not a constant, ESBMC copies at most 128
+elements of the old block into the new one; the rest of the new block is left
+unconstrained. `--max-symbolic-realloc-copy N` raises or lowers that bound. A
+known size is always copied whole.
+
+For memory from `malloc`, the elements are **bytes**, not the elements of the
+type the program uses. Here the block holds up to 40 `int`s, which is 160
+bytes:
+
+```c
+#include <assert.h>
+#include <stdlib.h>
+
+int main()
+{
+  unsigned n;
+  __ESBMC_assume(n >= 30 && n <= 40);
+  int *p = malloc(n * sizeof(int));
+  if (!p)
+    return 0;
+  p[n - 1] = 7;
+  int *q = realloc(p, (n + 1) * sizeof(int));
+  if (q)
+    assert(q[n - 1] == 7);
+  return 0;
+}
+```
+
+By default the assertion fails for an `n` above 32, whose last `int` lies past
+the first 128 bytes (`[main.assertion.2] line 14 assertion q[n - 1] == 7`).
+With `--max-symbolic-realloc-copy 160` the whole block is copied and the
+program verifies successfully. A larger bound adds a guarded copy per element
+to the formula.
 
 ## Multiple Property Verification
 
@@ -1817,6 +2136,25 @@ Three more views of the GOTO program print and stop:
   analysis computes at each GOTO instruction.
 - `--show-ileave-points` prints the instructions that access a global
   variable, which are the points where threads can interleave.
+
+Before verifying, ESBMC removes the GOTO instructions that do nothing: each
+`SKIP`, such as the one an empty statement leaves, and each jump to the next
+instruction, such as a `break` at the end of a loop body. `--no-remove-no-op`
+keeps them. For this program, `--goto-functions-only` prints 6 instructions in
+`main`; with `--no-remove-no-op` it prints 11, four `SKIP`s and the `GOTO` of
+the `break` among them:
+
+```c
+int main()
+{
+  int x = 0;
+  if (x)
+    ;
+  for (;;)
+    break;
+  return x;
+}
+```
 
 ## Tracing symbolic execution and encoding
 

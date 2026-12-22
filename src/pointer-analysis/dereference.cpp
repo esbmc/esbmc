@@ -2375,6 +2375,66 @@ bool dereferencet::skips_member(
   return true;
 }
 
+/* Whether every scalar in \p type is an integer of whole bytes, so that each
+ * byte of \p type can be reached through its members alone. */
+static bool is_whole_byte_integers(const type2tc &type, const namespacet &ns)
+{
+  const type2tc t = ns.follow(type);
+  if (is_array_type(t))
+  {
+    const array_type2t &arr = to_array_type(t);
+    return !is_nil_expr(arr.array_size) && is_constant_int2t(arr.array_size) &&
+           !to_constant_int2t(arr.array_size).value.is_zero() &&
+           is_whole_byte_integers(arr.subtype, ns);
+  }
+  if (is_struct_type(t))
+  {
+    const std::vector<type2tc> &members = to_struct_type(t).members;
+    return std::all_of(members.begin(), members.end(), [&ns](const type2tc &m) {
+      return is_whole_byte_integers(m, ns);
+    });
+  }
+  return is_bv_type(t) && t->get_width() % config.ansi_c.char_width == 0;
+}
+
+/* The size in bytes from which a byte access to \p type is solved faster
+ * through its members than as a shift of its bits, 0 for never. An array of
+ * structs adds a second offset to resolve, which several writes to a small
+ * struct do not pay back. */
+static unsigned int member_walk_bytes(const type2tc &type, const namespacet &ns)
+{
+  unsigned int bytes = 0;
+  for (const type2tc &m : to_struct_type(type).members)
+  {
+    const type2tc t = ns.follow(m);
+    if (is_struct_type(t))
+      bytes = std::max(bytes, member_walk_bytes(t, ns));
+    else if (is_array_type(t))
+    {
+      const bool of_structs =
+        is_struct_type(ns.follow(get_base_array_subtype(t)));
+      bytes = std::max(bytes, of_structs ? 1024u : 128u);
+    }
+  }
+  return bytes;
+}
+
+/* A byte access satisfies every alignment rule, so it can go to the struct's
+ * bits instead of its members, but not under --ir, where a struct has no
+ * bits. */
+bool dereferencet::byte_access_reads_struct_bits(
+  const type2tc &struct_type,
+  unsigned int access_sz) const
+{
+  if (
+    access_sz != config.ansi_c.char_width ||
+    options.get_bool_option("int-encoding"))
+    return false;
+  const unsigned int walk_from = member_walk_bytes(struct_type, ns);
+  return walk_from == 0 || type_byte_size(struct_type, &ns) < walk_from ||
+         !is_whole_byte_integers(struct_type, ns);
+}
+
 void dereferencet::construct_from_dyn_struct_offset(
   expr2tc &value,
   const expr2tc &offset,
@@ -2386,17 +2446,7 @@ void dereferencet::construct_from_dyn_struct_offset(
 {
   unsigned int access_sz = type_byte_size_bits(type).to_uint64();
 
-  // if we are accessing the struct using a byte, we can ignore alignment
-  // rules, so convert the struct to bv and dispatch it to
-  // construct_from_dyn_offset.
-  //
-  // Not under integer/real encoding (--ir): there a struct has no bit-vector
-  // representation, and the extract/concat needed to reinterpret one aborts
-  // the solver with a sort mismatch. Fall through to the member-wise path
-  // below, which addresses each field directly. A byte access satisfies every
-  // alignment constraint anyway, so nothing is lost by taking the slow path.
-  const bool int_encoding = options.get_bool_option("int-encoding");
-  if (access_sz == config.ansi_c.char_width && !int_encoding)
+  if (byte_access_reads_struct_bits(value->type, access_sz))
   {
     uint64_t struct_bits = type_byte_size_bits(value->type, &ns).to_uint64();
     value = bitcast2tc(get_uint_type(struct_bits), value);
