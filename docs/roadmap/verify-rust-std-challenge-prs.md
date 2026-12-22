@@ -3369,6 +3369,20 @@ run under Z3; the new C fixtures were. Challenge 6 crates
 (`scripts/vrs/ch6_harnesses.py`): 198 of 198 as expected on master and here,
 both solvers. Coverage unmeasured.
 
+Re-run after merging master `62c771e4b` (which includes esbmc#12866 and
+esbmc#12793), Bitwuzla 0.9.0 and Z3: `rust-frontend` 1227 of 1227 under each
+solver (120 s, 4 jobs), unit tests 985 of 985, the 14 new and 2 changed fixtures
+under both. `esbmc-unix` (1496): all pass under Bitwuzla; under `--z3` 1493 pass,
+one is skipped, and `github_2513_1` and `github_595` exceed 100 s (both also exceed
+60 s with master's sources). About half of the Z3 run, 871 tests, used the previous
+merge, `9ca12d2f0`. `esbmc` (4363) and `esbmc-unix2` (188) were run at `9ca12d2f0`
+under Bitwuzla only: 15 `esbmc` tests fail, all because this build has no
+Boolector, and fail the same way with master's sources. Mutation, both solvers:
+with master's three source files every new or changed fixture tried fails except
+`race_fail`, which guards against fix (2) without (3); `01_malloc_20` was not
+tried. The native oracle agrees with the same four of the five Rust fixtures;
+Kani was not re-run.
+
 **Cost.** Cause (3) adds schedules when threads read a shared pointer that `main`
 initialised: 362 to 603 in `github_6831_schedule_count` and 1312 to 2062 in
 `01_malloc_20`, whose pinned counts change. Summed time over `esbmc-unix`, both
