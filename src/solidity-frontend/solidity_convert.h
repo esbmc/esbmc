@@ -895,6 +895,7 @@ protected:
     const nlohmann::json &bool_literal,
     std::string the_value,
     exprt &dest);
+  static std::string get_literal_value(const nlohmann::json &literal);
   bool convert_string_literal(std::string the_value, exprt &dest);
   void convert_type_expr(
     const namespacet &ns,

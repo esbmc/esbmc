@@ -910,7 +910,7 @@ bool solidity_convertert::get_elementary_type_name(
     // it's fine even if the json is not the exact parent
     auto json = find_last_parent(src_ast_json, type_name);
     assert(!json.empty());
-    string_constantt x(json["value"].get<std::string>());
+    string_constantt x(get_literal_value(json));
     set_sol_type(x.type(), SolidityGrammar::SolType::STRING_LITERAL);
     new_type = x.type();
 

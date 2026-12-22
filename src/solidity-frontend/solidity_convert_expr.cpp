@@ -843,7 +843,7 @@ bool solidity_convertert::get_literal_expr(
   get_current_contract_name(expr, current_contractName);
 
   // make a type-name json for integer literal conversion
-  std::string the_value = expr["value"].get<std::string>();
+  std::string the_value = get_literal_value(expr);
   const nlohmann::json &literal = expr["typeDescriptions"];
   SolidityGrammar::ElementaryTypeNameT type_name =
     SolidityGrammar::get_elementary_type_name_t(literal);
@@ -939,7 +939,7 @@ bool solidity_convertert::get_literal_expr(
       if (is_hex_string)
         val_str = expr["hexValue"].get<std::string>();
       else
-        val_str = expr["value"].get<std::string>();
+        val_str = the_value;
 
       // add padding
       if (is_static && is_hex_string)
@@ -954,11 +954,11 @@ bool solidity_convertert::get_literal_expr(
           std::string padding(missing * 2, '0');
           val_str = padding + val_str;
         }
-        else if (val_str.length() > expected_len)
+        else if (actual_len > expected_len)
         {
           log_error(
             "String literal is longer than target bytesN size ({} > {})",
-            val_str.length(),
+            actual_len,
             expected_len);
           return true;
         }
