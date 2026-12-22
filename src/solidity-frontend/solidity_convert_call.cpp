@@ -3602,7 +3602,9 @@ std::string solidity_convertert::get_library_param_id(
   const std::string &param_name,
   int param_ast_id)
 {
-  return "sol:@C@" + lib_cname + "@F@" + func_name + "@" + param_name + "#" +
+  // a free function has no enclosing contract
+  const std::string scope = lib_cname.empty() ? "sol:" : "sol:@C@" + lib_cname;
+  return scope + "@F@" + func_name + "@" + param_name + "#" +
          std::to_string(param_ast_id);
 }
 

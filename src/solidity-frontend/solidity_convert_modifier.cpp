@@ -282,7 +282,7 @@ bool solidity_convertert::get_function_definition(
   // matching call-site code in solidity_convert_expr.cpp reads from this
   // bridge after the call to propagate modifications back to the caller.
   if (
-    is_event_err_lib && ast_node.contains("parameters") &&
+    (is_event_err_lib || is_free_function) && ast_node.contains("parameters") &&
     ast_node["parameters"].contains("parameters"))
   {
     for (const auto &p : ast_node["parameters"]["parameters"])

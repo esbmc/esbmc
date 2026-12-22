@@ -598,7 +598,8 @@ bool solidity_convertert::get_expr(
     // after the call returns.
     if (
       func_ref.contains("id") &&
-      SolidityGrammar::is_sol_library_function(func_ref["id"].get<int>()) &&
+      (SolidityGrammar::is_sol_library_function(func_ref["id"].get<int>()) ||
+       SolidityGrammar::is_sol_free_function(func_ref["id"].get<int>())) &&
       func_ref.contains("parameters") &&
       func_ref["parameters"].contains("parameters"))
     {
