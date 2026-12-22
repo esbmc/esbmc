@@ -561,11 +561,15 @@ bool solidity_convertert::get_sol_builtin_ref(
               uint_type());
           }
         }
+        else if (is_bytesN_type(base_t))
+          new_expr =
+            from_integer(std::stoul(get_sol_bytesn_size(base_t)), size_type());
+        else if (is_bytes_type(base_t) && !is_byte_type(base.type()))
+          // msg.data, address(x).code, type(C).creationCode: the models only
+          // give an opaque integer, so any length is possible
+          get_nondet_expr(size_type(), new_expr);
         else if (is_byte_type(base_t))
-        {
-          member_exprt len(base, "length", size_type());
-          new_expr = len;
-        }
+          new_expr = member_exprt(base, "length", size_type());
         else
         {
           log_error(
