@@ -1907,6 +1907,18 @@ bool solidity_convertert::get_contract_member_call_expr(
       break;
     }
 
+    if (get_sol_type(comp.type()) == SolidityGrammar::SolType::STRUCT)
+    {
+      if (
+        get_struct_getter_value(
+          func_call_json,
+          member_exprt(base, comp_name, comp.type()),
+          !is_bound && current_contractName != base_cname,
+          new_expr))
+        return true;
+      break;
+    }
+
     if (current_contractName == base_cname)
       // this.member();
       // comp can be either symbol_expr or member_expr
@@ -2016,6 +2028,56 @@ bool solidity_convertert::get_contract_member_call_expr(
   }
   }
 
+  return false;
+}
+
+// The getter of a struct returns its members, without arrays and mappings
+bool solidity_convertert::get_struct_getter_value(
+  const nlohmann::json &call,
+  const exprt &object,
+  bool is_unknown,
+  exprt &new_expr)
+{
+  locationt location;
+  get_location_from_node(call, location);
+  const symbolt *def = context.find_symbol(object.type().identifier());
+  if (!def)
+  {
+    log_error("cannot find the struct returned by a getter");
+    return true;
+  }
+
+  struct_typet tuple;
+  for (const auto &comp : to_struct_type(def->get_type()).components())
+  {
+    const SolidityGrammar::SolType kind = get_sol_type(comp.type());
+    if (
+      kind != SolidityGrammar::SolType::ARRAY &&
+      kind != SolidityGrammar::SolType::DYNARRAY &&
+      kind != SolidityGrammar::SolType::MAPPING)
+      tuple.components().push_back(comp);
+  }
+
+  const auto get_member = [&](const struct_typet::componentt &comp) {
+    exprt value;
+    if (is_unknown)
+      get_nondet_expr(comp.type(), value);
+    else
+      value = member_exprt(object, comp.name(), comp.type());
+    return value;
+  };
+  if (tuple.components().size() == 1)
+  {
+    new_expr = get_member(tuple.components()[0]);
+    return false;
+  }
+
+  tuple.tag(def->get_type().tag().as_string() + "$getter");
+  set_sol_type(tuple, SolidityGrammar::SolType::TUPLE_INSTANCE);
+  exprt values = struct_exprt(tuple);
+  for (const auto &comp : tuple.components())
+    values.copy_to_operands(get_member(comp));
+  new_expr = make_aux_var(values, location);
   return false;
 }
 

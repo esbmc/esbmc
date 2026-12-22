@@ -269,6 +269,11 @@ protected:
     const code_typet &f_type,
     bool add_reentry,
     exprt &body_exprt);
+  bool get_struct_getter_value(
+    const nlohmann::json &call,
+    const exprt &object,
+    bool is_unknown,
+    exprt &new_expr);
   bool get_function_body(
     const nlohmann::json &ast_node,
     const code_typet &type,
