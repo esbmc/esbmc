@@ -4129,10 +4129,31 @@ C++ and no irep2 change.
   the element count instead of the byte count to `__ESBMC_memmove` turns
   `vec_insert_wide_pass` and `vec_remove_wide_pass` to FAILED, while the `u8`
   ones, `vec_insert_pass` and `vec_remove_pass`, stay SUCCESSFUL.
-- The 7 new fixtures pass under Bitwuzla and Z3 (7/7 each). Comparing
-  `--goto-functions-only` with master's driver over the 1132 fixtures: 1128 are
-  identical and 4 differ, the `vec_insert_*` ones.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1132/1132, Z3
+  4.8.12 1129/1132. `binary_heap_concrete_pass`, `memrchr_rfind_pass` and
+  `recursive_rc_pass` exceeded the cap under Z3 and read SUCCESSFUL without it
+  (165, 167 and 276 s, run together). Comparing `--goto-functions-only` with
+  master's driver over the 1132 fixtures: 1128 are identical, those three
+  included, and 4 differ, the `vec_insert_*` ones.
+- Native oracle: 6/6 agree. Kani 0.68.0: 5/6 agree; for `vec_insert_oob_fail`
+  Kani fails the same bounds panic but reports its placeholder message and a
+  line in std, since it does not format runtime messages. The same holds for
+  `vec_remove_oob_fail` and `vec_swap_remove_oob_fail`; Kani agrees on the other
+  four fixtures of the `Vec::remove` increment.
+- Kani `main` (`8ce0d94`), `oracle/adapt_kani.py --esbmc-flag=--z3 --timeout 20`:
+  799 harnesses run, 317 more dropped; match 273 (34.2%), differs 8 (1.0%),
+  resource-limited 14 (1.8%), frontend 76 (9.5%), rustc 428 (53.6%). Master's
+  driver gives the same outcome for every harness. The 76 stop at: local type
+  27, call 23 (11 of them `exp`, `ln`, `log*` and `powf`), extern function call
+  8, constant 4, transmute 4, expression 3, unsize 4, fn pointer comparison 2,
+  unsafe call 1.
+- Unit tests: 982/982. Coverage: no C++ line is added.
 - Limitation: `insert` after a `remove` with a symbolic index has no verdict
   under plain BMC: symex does not fold the length, so the memmove loop unwinds
   without bound. `--incremental-bmc` decides it, and each of the two alone
   verifies.
+- Next run: structs with an unsized tail (slice or `str`), the
+  largest group of core Rust above: `Projection/slice_slice_projection.rs` (3),
+  `SizeAndAlignOfDst/slice_tail_padding.rs` (2),
+  `UnsizedCoercion/assoc_type_tail_coercion.rs` (2) and
+  `SliceDst/constant_index_dst_field.rs` (1).
