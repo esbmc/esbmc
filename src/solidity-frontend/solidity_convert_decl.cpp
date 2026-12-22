@@ -169,6 +169,8 @@ bool solidity_convertert::get_var_decl(
     new_expr = nil_exprt();
     return false;
   }
+  if (is_unsupported_variable(ast_node))
+    return true;
 
   std::string current_contractName;
   get_current_contract_name(ast_node, current_contractName);

@@ -34,6 +34,8 @@ bool solidity_convertert::get_function_params(
   exprt &param)
 {
   // 1. get parameter type
+  if (is_unsupported_variable(pd))
+    return true;
   typet param_type;
   if (get_type_description(pd["typeDescriptions"], param_type))
     return true;

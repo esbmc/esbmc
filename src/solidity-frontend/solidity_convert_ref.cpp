@@ -52,6 +52,8 @@ bool solidity_convertert::get_var_decl_ref(
   // Function to configure new_expr that has a +ve referenced id, referring to a
   // variable declaration
   assert(decl["nodeType"] == "VariableDeclaration");
+  if (is_unsupported_variable(decl))
+    return true;
   std::string name, id;
   if (get_var_decl_name(decl, name, id))
     return true;

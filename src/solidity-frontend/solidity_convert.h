@@ -483,6 +483,7 @@ protected:
   bool get_enum_member_ref(const nlohmann::json &decl, exprt &new_expr);
   bool get_enum_member_count(const nlohmann::json &type_descrpt, size_t &count);
   bool get_esbmc_builtin_ref(const nlohmann::json &decl, exprt &new_expr);
+  static bool is_unsupported_variable(const nlohmann::json &decl);
   bool get_type_description(const nlohmann::json &type_name, typet &new_type);
   bool get_type_description(
     const nlohmann::json &decl,

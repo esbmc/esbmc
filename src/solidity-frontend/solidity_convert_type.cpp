@@ -582,6 +582,27 @@ bool solidity_convertert::get_type_description(
   return false;
 }
 
+static bool names_function_type(const nlohmann::json &type_name)
+{
+  if (!type_name.is_object())
+    return false;
+  if (type_name.value("nodeType", "") == "FunctionTypeName")
+    return true;
+  for (const char *inner : {"baseType", "valueType"})
+    if (type_name.contains(inner) && names_function_type(type_name[inner]))
+      return true;
+  return false;
+}
+
+bool solidity_convertert::is_unsupported_variable(const nlohmann::json &decl)
+{
+  if (!decl.contains("typeName") || !names_function_type(decl["typeName"]))
+    return false;
+  log_error(
+    "Function-type variables are not supported: {}", decl.value("name", ""));
+  return true;
+}
+
 bool solidity_convertert::get_func_decl_ref_type(
   const nlohmann::json &decl,
   typet &new_type)
