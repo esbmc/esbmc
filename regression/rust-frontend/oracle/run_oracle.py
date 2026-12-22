@@ -90,6 +90,8 @@ KANI_UNWIND = {
     "str_eq_fail": 7,
     "str_eq_symbolic_pass": 7,
     "box_dyn_pass": 4,
+    "dyn_iterator_ref_pass": 5,
+    "dyn_iterator_ref_fail": 5,
     "option_expect_fail": 4,
     "range_slice_pass": 5,
     "range_slice_mut_pass": 4,
