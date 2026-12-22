@@ -969,6 +969,33 @@ exprt python_converter::guard_operand(
   return guarded;
 }
 
+exprt python_converter::guard_method_receiver(
+  const exprt &receiver,
+  const std::string &method,
+  const nlohmann::json &element)
+{
+  if (
+    !receiver.type().is_pointer() || !current_block ||
+    !safe_to_emit_side_effecting_statement())
+    return receiver;
+
+  const bool old_in_lazy_operand = in_lazy_operand_;
+  in_lazy_operand_ = true;
+  const exprt guarded = guard_operand(
+    receiver,
+    element,
+    "receiver",
+    [&](const expr2tc &value, const locationt &loc) {
+      emit_guarded_raise(
+        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+        "AttributeError",
+        "'NoneType' object has no attribute '" + method + "'",
+        loc);
+    });
+  in_lazy_operand_ = old_in_lazy_operand;
+  return guarded;
+}
+
 exprt python_converter::guard_nonfinite_float_to_int(
   exprt operand,
   const nlohmann::json &element,

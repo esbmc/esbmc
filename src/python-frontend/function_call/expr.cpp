@@ -433,7 +433,8 @@ exprt function_call_expr::build_value_receiver(const symbolt &method) const
   // IndexError (`ps[3].m()`); a null self keeps the dead call well typed.
   if (receiver.is_nil() || receiver.is_constant())
     return gen_zero(to_code_type(method.get_type()).arguments()[0].type());
-  return receiver;
+  return converter_.guard_method_receiver(
+    receiver, call_["func"]["attr"].get<std::string>(), call_);
 }
 
 bool function_call_expr::is_nondet_call() const
