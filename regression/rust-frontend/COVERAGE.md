@@ -79,7 +79,8 @@ limitations.
 | `*const dyn Trait`/`*mut dyn Trait` from `*const T` (unsize coercion), `*const dyn Sub` to `*const dyn Super` upcasts, `*const dyn T` as `*mut dyn T`, and calls through `&*p` in `unsafe` | the reference unsize and `dyn_upcast` statements, applied to raw pointers (same `{data, tag}` struct as a reference); a `PtrToPtr` between equal `dyn` pointer types is an assignment | supported (this PR) | `raw_dyn_*`, `unsafe_unsized_as_ref_dyn_*` | a raw `dyn` pointer is read only through `(*p).m()` or `as_ref`/`as_mut` in `unsafe`, whose reborrow is a checked dereference when the method reads `self` (`raw_dyn_dangling_fail`: `accessed expired variable pointer`); the dispatch tag survives the cast (`raw_dyn_dispatch_fail`, `raw_dyn_upcast_fail` read SUCCESSFUL otherwise) |
 | `Box<dyn Sub>` to `Box<dyn Super>` upcasts (and dropping `+ Send`/`+ Sync`) on crate-local traits | the box's pointer is upcast as a reference is (`dyn_upcast`) | supported (this PR) | `box_dyn_upcast_*` | the tag names the concrete type, so an upcast keeps it; the super trait's dispatchers must cover every type coerced to the sub trait |
 | `&dyn Fn`/`&mut dyn FnMut`/`Box<dyn Fn>`/`Box<dyn FnMut>` (with auto-trait bounds) of crate-local closures, fn items and core fns with exported MIR: unsize coercion and calls | the existing dyn representation (`{data, vtable}` tag) and per-trait dispatcher; a virtual `Fn::call`/`FnMut::call_mut` dispatches to the closure body, or for a fn item (rustc's `FnPtrShim`) to the item, passing the argument tuple's fields; alloc's `Fn`/`FnMut` impls for `Box<F>` are lowered from their MIR | supported | `dyn_fn_*`, `dyn_fnmut_*` | a tag no coercion produced reaches `assert(false)`; `dyn FnOnce` is the next row; a coercion whose concrete type is a pointer or box to a dyn value is rejected, since the dispatcher would call itself through core's forwarding impl without bound (`unsupported_dyn_fn_nested`, `unsupported_dyn_fn_boxed_ref`) |
-| `dyn` of core/std traits other than `Fn`/`FnMut`/`FnOnce` (`&dyn Debug`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
+| `dyn` of auto traits only (`Box<dyn Send>`, `Box<dyn Trait + Send>` to `Box<dyn Send>`, a `Box<dyn Send>` in another) and of core traits outside `core::fmt` (`dyn Iterator`, `dyn Error`, `dyn Index`, `dyn Hasher`, crate-local traits with such a supertrait; `Iterator`, `DoubleEndedIterator` and `ExactSizeIterator` through `Box`): coercion, dynamic calls, drop | the existing dyn `struct_type2t` `{void *data; u64 vtable}` and dispatcher; for `dyn Send` the tag selects only the drop glue | supported (this PR) | `dyn_auto_*`, `dyn_core_trait_*`, `dyn_error_*`, `dyn_iterator_*` | dispatching every tag to one case fails 10 or more of the 16; no other tag exists (`ASSERT 0`) |
+| `dyn` of `core::fmt` traits (`&dyn Debug`) and of std and alloc traits, `dyn Any` methods (`downcast_ref` reads a `TypeId`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_dyn_any`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | `fn` pointer comparisons (`==`, `<`), tuple-struct constructors coerced to `fn` | none | rejected | `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare` | `unsupported Rust fn pointer comparison`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | non-capturing closures coerced to `fn` pointers (`let f: fn(u8) -> u8 = |x| x + 1;`) and called through them | a wrapper function with the pointer's signature that takes a reference to a zero-sized local of the closure type and calls the closure body; `FunctionAddress` of the wrapper | supported (this PR) | `closure_fn_pointer_basic_pass`, `closure_fn_pointer_pass`, `closure_fn_pointer_{arg_order,overflow,select}_fail`, `unsupported_closure_fn_pointer_body` | rustc only permits the coercion without captures, so the environment carries no state |
@@ -93,7 +94,7 @@ limitations.
 | `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
 | `Box<dyn Trait>` on crate-local traits: `Box<T>` to `Box<dyn Trait>` coercion (also in generic code), dynamic calls through the box (`&`/`&mut` receivers, supertrait and default methods, generic impls), `&*b`, boxes as parameters, results, in `match` arms and loops, drop, also by the drop glue of an `Option` or struct holding the box (`box_dyn_nested_*`) | the raw `*const dyn Trait` a box holds is the existing dyn `struct_type2t` `{void *data; u64 vtable}`; the coercion projects both boxes to that pointer and assigns `constant_struct2t`(`typecast2t` of the `*const T`, the tag), as `&dyn` coercions do; calls reuse the dyn dispatcher; a drop runs the concrete type's drop glue (next row), then `code_free2t` of `data` | supported | `box_dyn_*` | a dispatch that ignored the tag fails `box_dyn_dispatch_fail`, a missing free fails `box_dyn_leak_pass` under `--memory-leak-check` |
 | drop of a `dyn` value: `Box<dyn Trait>` of a type with a `Drop` impl or fields that need dropping (boxes, `String`, `Vec`, other `Box<dyn>`), after an upcast, held by structs, `Option`s and arrays, reassigned, passed to `mem::drop`; `Box<dyn Fn*>` of closures that own such values | the drop is a `code_function_call2t` of rustc's `drop_in_place::<Box<dyn Trait>>` shim, which calls `drop_in_place::<dyn Trait>`, then `code_free2t` of `data`. The body of `drop_in_place::<dyn Trait>` is built like a dyn call: a switch on the tag, each case calling the drop glue of its concrete type on `typecast2t` of `data`, or a `code_goto2t` for a type without glue | supported (this PR) | `box_dyn_drop_*`, `box_dyn_fn_once_glue_call_pass`, `unsupported_box_dyn_fn_once_shim_glue` | a tag no coercion produced asserts false; skipping the glue, running another type's glue and skipping the free each fail fixtures (mutation). A closure of kind `Fn` or `FnMut` with drop glue called as `FnOnce` goes through rustc's shim and is rejected (`unsupported Rust dyn call`). The dispatcher covers every type coerced to the trait, also through `&dyn`: a type that is only borrowed as `&dyn Trait` and whose glue is not lowered (`Vec<Box<u8>>`) now rejects a program that drops a `Box<dyn Trait>`, even if that type is never dropped |
-| `Box<dyn>` of core/std traits other than `Fn`/`FnMut`, `Box<[T]>` from anything but an array coercion (`into_boxed_slice`, `Box::from`) | none | rejected | `unsupported_dyn_core_trait`, `unsupported_box_slice` | `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
+| `From<E>` for `Box<dyn Error>` (`?` into it), `Box<dyn>` of `core::fmt` traits, `Box<[T]>` from anything but an array coercion (`into_boxed_slice`, `Box::from`) | none | rejected | `unsupported_dyn_core_trait`, `unsupported_box_slice` | `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
 | `Vec::sort` and other methods, `vec![x; n]` whose `Clone` is not lowered, drops whose glue reaches std code that is not lowered | none | rejected | | rejected before any drop |
 | drops of values with drop glue: `Option<Box<T>>`, `Box<Box<T>>`, tuples, structs, enums and arrays holding boxes, user `Drop` impls (also through generic code and `mem::drop`), drops on reassignment and of partly moved values | a `Drop` terminator on a type with drop glue is a `code_function_call2t` of rustc's `drop_in_place::<T>` shim (`InstanceKind::DropGlue`, lowered from `instance_mir` like any instance) on a fresh `*mut T` built with `address_of2t`; inside it, `<Box<T> as Drop>::drop` is `code_free2t` of the box's pointer after the shim has dropped the contents, and an array's glue unsizes `*mut [T; N]` to `*mut [T]` (the existing `{data, len}` struct) and loops over it | supported | `drop_glue_leak_*`, `drop_impl_*`, `drop_order_fail` | the shims come from rustc's drop elaboration, so drop order (locals in reverse, fields in declaration order), drop flags and enum variants follow rustc (`drop_order_fail`); every box is freed exactly once (`drop_glue_leak_pass` under `--memory-leak-check`, `drop_glue_leak_fail`); a destructor's assertions are checked (`drop_impl_fail`); a shim is core code, lowered once per crate drop site and reporting that line, while a crate `Drop::drop` reports its own lines |
 | single-threaded atomics: `AtomicBool`, `AtomicU8`-`AtomicU64`, `AtomicI8`-`AtomicI64`, `AtomicUsize`, `AtomicIsize` locals and references to them: `new`, `into_inner`, `get_mut`, `load`, `store`, `swap`, `fetch_add`/`sub`/`and`/`or`/`xor`/`nand`/`max`/`min`, `compare_exchange`, `compare_exchange_weak`, `fence`; `AtomicPtr` `load`/`store`/`swap` | core's MIR down to its `atomic_*` intrinsics, each a `dereference2t` read into the result then a store: `add2t`/`sub2t` (wrapping), `bitand2t`/`bitor2t`/`bitxor2t`, `bitnot2t` of the and, an `if2t` of `>`/`<` for max/min and of `old == expected` for compare-exchange, whose weak form also ands a nondet `bool`; `Atomic::new` writes the innermost field of `UnsafeCell<AlignN<T>>` | supported | `atomic_*` | with threads rejected every ordering behaves as `SeqCst` and fences do nothing; invalid orderings panic as core does (`atomic_load_order_fail`); a weak compare-exchange may fail spuriously, as Rust allows (`atomic_cas_weak_fail`) |
@@ -1549,6 +1550,9 @@ changed line were each reported as disagreements.
   dispatcher recursive; symex unwinds it without bound even when the
   recursion is infeasible, so plain BMC runs out of memory. No wrong
   verdict results, but no verdict either.
+  The same holds for an iterator adaptor around a `Box<dyn Iterator>` that is
+  boxed as `dyn Iterator` again (`it = Box::new(it.map(f))`);
+  `--incremental-bmc` decides it.
 - Unions of floats, `bool`, `char`, structs, references or `MaybeUninit` fields, and padded or packed unions are rejected.
 - `f16` and `f128` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains
@@ -1616,8 +1620,9 @@ changed line were each reported as disagreements.
   bodies whose exported MIR inlines other `fmt::Argument` constructors
   are rejected.
 - `Box<T>` covers only sized `T` and the global allocator; `Box<dyn Trait>`
-  covers only crate-local traits and `Fn`, `FnMut` and `FnOnce`.
-  `Box<dyn>` of core/std traits, `Box<[T]>` and
+  covers only crate-local traits, core traits outside `core::fmt` and auto
+  traits.
+  `Box<dyn>` of `core::fmt` and std traits, `Box<[T]>` and
   `vec![]` are rejected. Drop glue is rustc's `drop_in_place` shim, and that of
   a `dyn` value a dispatcher over the types coerced to it; a shim reaching std or alloc code (`Vec`,
   `Rc`) is rejected there. Unwinding is not modelled (`-Cpanic=abort`): after
@@ -4188,3 +4193,56 @@ models the `copy_nonoverlapping` of three more `Vec` bodies.
   `vec_retain_drop_{pass,fail}` pin it. Both agree with the native oracle under
   Bitwuzla and Z3. Kani not run on these two.
 - Coverage of the changed C++ lines unmeasured.
+
+## `dyn` of auto and core traits increment
+
+`dyn Send` has no principal trait and `dyn Iterator` is not crate-local, so the
+driver rejected both as local types. It now accepts any `dyn` whose principal
+trait is absent, crate-local or in core outside `core::fmt`. Driver only: no FFI,
+C++ or irep2 change. Taken because `dyn` was the largest cluster of the local
+types Kani's harnesses stop at.
+
+- Fixtures (new, 19): `dyn_auto_{drop,nested,upcast}_{pass,fail}`,
+  `dyn_core_trait_{pass,fail}`, `dyn_error_{pass,fail}`,
+  `dyn_iterator_{box,ref,super}_{pass,fail}`, `unsupported_dyn_any`,
+  `unsupported_dyn_iterator_nested`, `unsupported_box_dyn_error_from`.
+  `unsupported_box_dyn_fn_once_shim_glue` is still rejected; its diagnostic now
+  names the crate's call instead of a line of core.
+- With Vec drop glue (#12806) merged: Rust fixtures 1171/1171 under Bitwuzla and
+  1171/1171 under Z3, unit tests 983/983. The Kani table below predates that
+  merge.
+- Native oracle: 16/16 agree (passing ones exhaustive), and 8/8 failing ones with
+  Z3's counterexamples. Kani 0.68.0: 16/16 agree, with an unwind bound of 5 for
+  `dyn_iterator_ref_*`.
+- GOTO (`dyn_auto_drop_pass`): `drop_in_place::<dyn Send>` is `IF _1.vtable == 0
+  THEN GOTO 1; IF _1.vtable == 1 THEN GOTO 2; GOTO 4`, case 1 is `_2=(Many
+  *)_1.data; drop_in_place::<Many>(_2)`, case 4 is `ASSERT 0`.
+- Mutation (of the 16 verdict fixtures): dispatching every tag to the first case
+  changes 10, to the last case 12, skipping the drop glue 5. Undoing the auto,
+  core and `Box<Iterator>` admissions rejects 6, 10 and 2. Without the forwarding
+  guard `unsupported_dyn_iterator_nested` is no longer rejected.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `8ce0d94`, 799 harnesses, 317
+  dropped), Bitwuzla, 60 s, 3 GB, 2 at a time per driver:
+
+| Outcome (per harness) | master `f88674af3` | this PR |
+|---|---|---|
+| verdict matches Kani | 276 (34.5%) | 279 (34.9%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 11 (1.4%) | 11 (1.4%) |
+| rejected by the frontend | 76 (9.5%) | 73 (9.1%) |
+| rejected by rustc | 428 (53.6%) | 428 (53.6%) |
+
+New matches: `Drop/drop_nested_boxed_dyn`, `DynTrait/different_crates` and
+`DynTrait/different_crates_fail`; no other harness changes outcome. The 73
+rejections by first diagnostic: calls 24 (float `exp`, `exp2`, `ln`, `log2`,
+`log10`, `powf` 11), local types 21 (unions with padding 7, `Arc`/`Rc` of `dyn`
+or slices 4), `extern` functions 8, expressions 5, constants 4, transmutes in the
+crate 4, `fn` pointer comparison 2, unsize 2 and 2, unsafe calls 1.
+
+Open: `TypeId` (`TypeId::of`, `dyn Any` methods; 3 of the harnesses above stop
+in core's `any.rs`), `From<E>` for `Box<dyn Error>`, so `?`
+into it, and `Rc<dyn Trait>`. A method called on a `Box<dyn Trait>` in a function
+that also contains `unsafe` is rejected as a transmute, also on master. Coverage
+of added C++ lines: not applicable (no C++ changed).
+
+Next run: `TypeId::of` and `==`, which unlocks `dyn Any`.
