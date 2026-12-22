@@ -1316,7 +1316,7 @@ void solidity_convertert::convert_type_expr(
         get_library_function_call_no_args(
           "bytes_static_to_uint",
           "c:@F@bytes_static_to_uint",
-          dest_type,
+          unsignedbv_typet(256),
           loc,
           call);
         call.arguments().push_back(src_expr);
@@ -1326,7 +1326,7 @@ void solidity_convertert::convert_type_expr(
         get_library_function_call_no_args(
           "bytes_dynamic_to_uint",
           "c:@F@bytes_dynamic_to_uint",
-          dest_type,
+          unsignedbv_typet(256),
           loc,
           call);
         call.arguments().push_back(src_expr);
@@ -1343,6 +1343,9 @@ void solidity_convertert::convert_type_expr(
       }
 
       src_expr = call;
+      c_implicit_typecast(src_expr, dest_type, ns);
+      // equal widths leave the type alone, without its Solidity attributes
+      src_expr.type() = dest_type;
       return;
     }
     // string(bytes)
