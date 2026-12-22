@@ -1,0 +1,4 @@
+CORE
+contract.sol
+--sol contract.sol --contract C --unwind 2 --no-unwinding-assertions --multi-property
+^VERIFICATION SUCCESSFUL$

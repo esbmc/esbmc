@@ -1062,6 +1062,40 @@ static void fold_str_of_none(const nlohmann::json &call, nlohmann::json &arg)
     arg["value"] = "None";
 }
 
+/// Rewrite the bytes argument of `str(b, encoding)` to `b.decode(encoding)`,
+/// which is what CPython computes.
+static void fold_str_of_bytes(
+  python_converter &converter,
+  const nlohmann::json &call,
+  nlohmann::json &arg)
+{
+  const nlohmann::json &args = call["args"];
+  const nlohmann::json keywords =
+    call.value("keywords", nlohmann::json::array());
+  const bool positional = args.size() == 2 && keywords.empty();
+  const bool by_keyword = args.size() == 1 && keywords.size() == 1 &&
+                          keywords[0].value("arg", "") == "encoding";
+  if (
+    (!positional && !by_keyword) ||
+    !(arg.contains("encoded_bytes") ||
+      (arg.value("_type", "") == "Name" &&
+       type_utils::is_bytes_array(converter.get_expr(arg).type()))))
+    return;
+  nlohmann::json decode = {
+    {"_type", "Call"},
+    {"func",
+     {{"_type", "Attribute"},
+      {"value", arg},
+      {"attr", "decode"},
+      {"ctx", {{"_type", "Load"}}}}},
+    {"args",
+     positional ? nlohmann::json::array({args[1]}) : nlohmann::json::array()},
+    {"keywords", keywords}};
+  converter.copy_location_fields_from_decl(call, decode);
+  converter.copy_location_fields_from_decl(call, decode["func"]);
+  arg = decode;
+}
+
 /// Whether @p name is a builtin class that the module never rebinds.
 static bool is_builtin_class(const std::string &name, const nlohmann::json &ast)
 {
@@ -1789,6 +1823,7 @@ exprt function_call_expr::build_constant_from_arg() const
   else if (func_name == "str")
   {
     fold_str_of_none(call_, arg);
+    fold_str_of_bytes(converter_, call_, arg);
 
     // Try __str__ dispatch for custom objects with __str__ defined.
     exprt value_expr = converter_.get_expr(arg);
@@ -2675,10 +2710,11 @@ bool function_call_expr::is_min_max_call() const
   if (args.size() >= 2)
     return true;
 
-  // Handle single-argument case if it's a tuple
+  // Handle single-argument case if it's a tuple. Only its type is read, so it
+  // is probed: converting it would plant its calls a second time.
   if (args.size() == 1)
   {
-    exprt arg = converter_.get_expr(args[0]);
+    exprt arg = converter_.probe_expr(args[0]);
     const typet &arg_type = converter_.ns.follow(arg.type());
 
     // Check if it's a tuple (struct with tag-tuple prefix)
@@ -3399,8 +3435,8 @@ exprt function_call_expr::handle_list_sort() const
   sort_call.type() = empty_typet();
   sort_call.location() = converter_.get_location_from_decl(call_);
 
-  // For reverse=True, sort ascending then reverse in place via the existing
-  // __ESBMC_list_reverse model. Wrap both calls in a code_blockt.
+  // For reverse=True, reverse, sort ascending and reverse back, as sorted()
+  // does: the sort is stable, so equal elements keep their order.
   if (reverse.is_false())
     return sort_call;
 
@@ -3417,19 +3453,24 @@ exprt function_call_expr::handle_list_sort() const
   reverse_call.location() = converter_.get_location_from_decl(call_);
 
   code_blockt block;
-  block.copy_to_operands(sort_call);
   if (reverse.is_true())
   {
-    converter_.get_element_type_registry().reverse(list_id);
-    block.copy_to_operands(reverse_call);
+    block.copy_to_operands(reverse_call, sort_call, reverse_call);
+    return block;
   }
-  else
-  {
-    code_ifthenelset reverse_if;
-    reverse_if.cond() = reverse;
-    reverse_if.then_case() = reverse_call;
-    block.copy_to_operands(reverse_if);
-  }
+
+  // reverse= is tested twice, so it is evaluated once into a temporary.
+  const symbolt &flag =
+    converter_.create_tmp_symbol(call_, "$reverse$", bool_typet(), exprt());
+  code_declt decl(symbol_expr(flag));
+  decl.location() = reverse_call.location();
+  code_assignt assign(symbol_expr(flag), reverse);
+  assign.location() = reverse_call.location();
+  code_ifthenelset reverse_if;
+  reverse_if.cond() = symbol_expr(flag);
+  reverse_if.then_case() = reverse_call;
+  block.copy_to_operands(decl, assign, reverse_if);
+  block.copy_to_operands(sort_call, reverse_if);
   return block;
 }
 
@@ -8931,29 +8972,6 @@ typet function_call_expr::dict_param_value_type(const symbolt *func, size_t idx)
     fn["args"]["args"][idx].value("annotation", nlohmann::json()));
 }
 
-/// Whether a call may change the value \p e reads. A side effect is evaluated
-/// where it stands, and an address or an instance is passed as a reference.
-bool function_call_expr::reads_shared_storage(const exprt &e) const
-{
-  if (
-    e.id() == "sideeffect" || e.is_address_of() || e.type().is_code() ||
-    converter_.is_user_class_struct_type(e.type()))
-    return false;
-  if (e.is_symbol())
-  {
-    // A module-level variable has no static lifetime, but is not file local.
-    const symbolt *symbol = converter_.ns.lookup(e.identifier());
-    return symbol &&
-           (symbol->static_lifetime || !symbol->file_local ||
-            converter_.nonlocal_targets_.contains(symbol->id.as_string()));
-  }
-  return e.is_member() || e.is_index() || e.is_dereference() ||
-         std::any_of(
-           e.operands().begin(), e.operands().end(), [&](const exprt &op) {
-             return reads_shared_storage(op);
-           });
-}
-
 /// The characters a str argument \p arg points to, or \p arg itself.
 static const exprt &argument_value(const exprt &arg)
 {
@@ -9022,7 +9040,7 @@ exprt function_call_expr::convert_argument(
       runs_code) &&
     std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
       return has_side_effect(arg) ||
-             (effect && reads_shared_storage(argument_value(arg)));
+             (effect && converter_.reads_shared_storage(argument_value(arg)));
     });
   if (ordered && !effect)
     return next;
@@ -9031,7 +9049,7 @@ exprt function_call_expr::convert_argument(
   code_blockt kept;
   for (exprt &arg : args)
     if (
-      reads_shared_storage(argument_value(arg)) ||
+      converter_.reads_shared_storage(argument_value(arg)) ||
       (hoist && has_side_effect(arg)))
       keep_argument(arg, hoist, kept);
   block->operands().insert(

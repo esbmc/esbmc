@@ -1396,6 +1396,7 @@ private:
     const exprt &operand,
     const nlohmann::json &element,
     code_blockt &binding);
+  bool reads_shared_storage(const exprt &e);
   static exprt with_binding(code_blockt binding, const exprt &value);
 
   exprt convert_boolop_operands(
@@ -4975,4 +4976,7 @@ private:
   std::vector<std::string> scope_stack_;
 
   exprt extract_type_from_boolean_op(const exprt &bool_op);
+  void type_none_operands_as_list(exprt &logical_expr) const;
+  bool is_list_value(const typet &type) const;
+  exprt list_truthiness(const exprt &value, const locationt &location);
 };

@@ -7395,3 +7395,30 @@ before it reaches `get_compound_store`, so no test reaches that `TypeError`.
 Unit tests 1083/1083. The 220 `regression/python` and `numpy` tests chosen for these constructs pass under Bitwuzla, and 219 pass under
 Z3; `harness_cmath_abs` gives no verdict in 280 s under Z3 on master either. Not run: the full python and numpy labels, SV-COMP, an
 instrumented coverage build.
+
+## 239. The operand promotion tests of a binary operation read the IREP2 type (2026-12-22)
+
+The scalar tests in `converter/converter_binop.cpp` that pair, promote and guard the operands of an arithmetic operation or a
+comparison tested the legacy type: `int_float_pair`, `needs_operand_guard`, `coerce_erased_arith_operands`, the pointer coercions of
+`get_binary_operator_expr`, `build_power`, `wrapped_result_type`, `build_arithmetic_binop`, `resolve_optional_operands`, the float
+against string test, `int_float_comparison`, `read_unsigned_as_python_int` and `build_binary_expression`. Each now probes with
+`scalar_probe_type` and tests the IREP2 kind, as entries 193 to 238 do. Same type ids, except that `migrate_type` maps a `c_enum` to
+`signedbv`; the Python frontend builds none. No refusal changed. `build_binary_expression` also takes its widths from the probe, except
+for a bool: `bool_type2t::get_width()` is 8, its storage, and the promotion needs 1, or a bool and an `int8` look equally wide. The `%`
+format, and/or, chained comparison, class handle and numpy element-wise tests of the file stay legacy.
+
+Evidence: of 1600 `regression/python` and `regression/numpy` programs, 1319 reach a changed probe, and their `--goto-functions-only`
+output is identical to master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary names. Each of the 39 probes was then
+made the empty type (never matches), one at a time, and the bool width 8.
+
+Twenty-six of the probes and the bool width change a test's verdict. The new `irep2_binop_erased_int{,_fail}`,
+`irep2_pow_float_exponent_overflow{,_fail}` (python) and `irep2_binop_bool_int8_{success,fail}` (numpy), and
+`irep2_binop_float_erased_unsupported` for a refusal, pin six probes and the bool width, for which no test was found; existing tests pin
+the rest (for example `casting7-fail` and `casting9-fail` for the refusal of a float ordered against a string). Three change only the GOTO
+program: the bitwise operand cast and the two probes of the int/float reconciliation. No program tried pins the other ten: the pointee test
+of a pointer compared with a number, the four operand tests of `int_float_comparison` (`build_binary_expression` adds the same cast),
+the three result-type tests and the two tests of the last signed/unsigned cast.
+
+Unit tests 1085/1085. Of 511 `regression/python` and `numpy` tests that reach a changed probe or pin one, all pass under Bitwuzla and 494
+under Z3; the other 17 fail or give no verdict in 100 s under Z3 on master too, with identical GOTO output. Not run: the full python and
+numpy labels, SV-COMP, an instrumented coverage build.
