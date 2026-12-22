@@ -3148,6 +3148,25 @@ bool solidity_convertert::get_binary_operator_expr(
   // 4.2 Copy to operands
   new_expr.copy_to_operands(lhs, rhs);
 
+  // Solidity has no integer promotion: the bits shifted out of the left
+  // operand's type are lost. They are masked off, as --overflow-check reports
+  // a cast that drops them.
+  if (opcode == SolidityGrammar::ExpressionT::BO_Shl)
+  {
+    if (t.is_unsignedbv())
+    {
+      const typet u256 = unsignedbv_typet(256);
+      new_expr.type() = u256;
+      new_expr.op0() = typecast_exprt(new_expr.op0(), u256);
+      new_expr = gen_binary(
+        "bitand",
+        u256,
+        new_expr,
+        from_integer(BigInt::power2(bv_width(t)) - 1, u256));
+    }
+    new_expr = typecast_exprt(new_expr, t);
+  }
+
   return false;
 }
 
@@ -3413,6 +3432,15 @@ bool solidity_convertert::get_unary_operator_expr(
   }
 
   new_expr.operands().push_back(unary_sub);
+  // the C adjuster promotes the operand, so ~ would set the bits above it
+  if (
+    opcode == SolidityGrammar::ExpressionT::UO_Not &&
+    uniop_type.is_unsignedbv())
+    new_expr = gen_binary(
+      "bitxor",
+      uniop_type,
+      unary_sub,
+      from_integer(BigInt::power2(bv_width(uniop_type)) - 1, uniop_type));
   return false;
 }
 
