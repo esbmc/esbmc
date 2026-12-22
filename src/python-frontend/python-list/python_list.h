@@ -652,6 +652,15 @@ public:
     const locationt &loc,
     const exprt &start = from_integer(0, long_long_int_type()),
     const exprt &end = from_integer(INT64_MAX, long_long_int_type()));
+  /// Calls @p model (find_number's or count_number's) on @p item and @p list,
+  /// with @p bounds appended to the arguments.
+  exprt call_number_model(
+    const std::string &model,
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const std::vector<exprt> &bounds = {});
   static exprt is_absent(const exprt &index);
   exprt raise_if_absent(const exprt &index, const locationt &loc);
 

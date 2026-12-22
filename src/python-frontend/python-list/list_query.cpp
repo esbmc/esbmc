@@ -877,9 +877,20 @@ exprt python_list::find_number(
   const exprt &start,
   const exprt &end)
 {
+  return call_number_model(
+    "c:@F@__ESBMC_list_find_number", item, list, operation, loc, {start, end});
+}
+
+exprt python_list::call_number_model(
+  const std::string &model,
+  const exprt &item,
+  const exprt &list,
+  const std::string &operation,
+  const locationt &loc,
+  const std::vector<exprt> &bounds)
+{
   refuse_skipped_eq(list, item, operation, loc);
-  const symbolt *func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_find_number");
+  const symbolt *func = converter_.symbol_table().find_symbol(model);
   assert(func);
 
   // A bool is stored as an int, the width list_push gives it.
@@ -912,9 +923,8 @@ exprt python_list::find_number(
     gen_boolean(is_float),
     th.tagged_scalar_type_id(long_long_int_type()),
     th.tagged_scalar_type_id(double_type()),
-    th.tagged_scalar_type_id(bool_type()),
-    start,
-    end};
+    th.tagged_scalar_type_id(bool_type())};
+  call.arguments().insert(call.arguments().end(), bounds.begin(), bounds.end());
   call.type() = size_type();
   call.location() = loc;
   converter_.add_instruction(call);
