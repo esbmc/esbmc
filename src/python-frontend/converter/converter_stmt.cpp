@@ -8265,10 +8265,7 @@ bool python_converter::rewrite_divergent_conditional_assign(
   if_node["test"] = value["test"];
   if_node["body"] = arm(value["body"]);
   if_node["orelse"] = arm(value["orelse"]);
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (ast_node.contains(key))
-      if_node[key] = ast_node[key];
+  copy_location(ast_node, if_node);
 
   target_block.copy_to_operands(get_conditional_stm(if_node));
   return true;

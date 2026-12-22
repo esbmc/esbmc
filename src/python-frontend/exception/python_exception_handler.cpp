@@ -271,13 +271,6 @@ bool is_escaping_stmt(const std::string &t, bool in_loop)
   return (t == "Break" || t == "Continue") && !in_loop;
 }
 
-void copy_location(const nlohmann::json &from, nlohmann::json &to)
-{
-  for (const char *k : {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (from.contains(k))
-      to[k] = from[k];
-}
-
 nlohmann::json make_name_node(
   const std::string &id,
   const nlohmann::json &loc,
@@ -287,7 +280,7 @@ nlohmann::json make_name_node(
   name["_type"] = "Name";
   name["id"] = id;
   name["ctx"] = {{"_type", ctx}};
-  copy_location(loc, name);
+  json_utils::copy_location(loc, name);
   return name;
 }
 } // namespace
@@ -310,7 +303,7 @@ void python_exception_handler::emit_finally_then_escape(
     spill["targets"] =
       nlohmann::json::array({make_name_node(spill_name, stmt, "Store")});
     spill["value"] = stmt["value"];
-    copy_location(stmt, spill);
+    json_utils::copy_location(stmt, spill);
     out.push_back(spill);
   }
 

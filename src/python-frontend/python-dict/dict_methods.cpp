@@ -1277,10 +1277,7 @@ exprt python_dict_handler::handle_dict_constructor(
         nlohmann::json key_node;
         key_node["_type"] = "Constant";
         key_node["value"] = kw["arg"];
-        for (const char *f :
-             {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-          if (call_node.contains(f))
-            key_node[f] = call_node[f];
+        json_utils::copy_location(call_node, key_node);
         keys.push_back(std::move(key_node));
         values.push_back(kw["value"]);
       }
@@ -1387,10 +1384,7 @@ exprt python_dict_handler::handle_dict_update(
       nlohmann::json key_node;
       key_node["_type"] = "Constant";
       key_node["value"] = kw["arg"];
-      for (const char *f :
-           {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-        if (call_node.contains(f))
-          key_node[f] = call_node[f];
+      json_utils::copy_location(call_node, key_node);
       exprt value_expr = converter_.get_expr(kw["value"]);
       code_blockt pair_block;
       handle_dict_subscript_assign(
