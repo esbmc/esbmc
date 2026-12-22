@@ -354,6 +354,8 @@ protected:
     nlohmann::json &c_node,
     std::set<std::string> &merged_list);
   void add_inherit_label(nlohmann::json &node, const std::string &cname);
+  static bool
+  is_same_virtual_function(const nlohmann::json &a, const nlohmann::json &b);
 
   // handle constructor
   bool get_constructor(
@@ -549,6 +551,12 @@ protected:
     const nlohmann::json &member_access,
     const nlohmann::json &call_expr,
     exprt &new_expr);
+  static bool
+  is_super_candidate(const nlohmann::json &member, const nlohmann::json &ref);
+  int resolve_super_function(const nlohmann::json &member_access);
+  const nlohmann::json &
+  find_super_function(const nlohmann::json &member_access);
+  bool convert_super_functions();
   std::string find_contract_name_for_id(int func_id);
   bool get_ctor_call(
     const nlohmann::json &decl_ref,
@@ -1012,6 +1020,9 @@ protected:
     structureTypingMap;
   // virtual-override
   std::unordered_map<std::string, std::unordered_map<int, int>> overrideMap;
+  // Functions called through `super`, with the contract whose context they are
+  // to be converted in.
+  std::queue<std::pair<std::string, nlohmann::json>> superCalls;
   // Storage reference aliases: maps a local storage variable's AST id
   // to the AST id of its source (e.g. secondWrapper → wrapper).
   std::unordered_map<int, int> storage_ref_aliases;
