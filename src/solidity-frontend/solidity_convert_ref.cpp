@@ -361,6 +361,15 @@ bool solidity_convertert::get_sol_builtin_ref(
       // this means it's not a builtin function
       return true;
 
+    // a declaration in the source shadows the builtin of the same name
+    const nlohmann::json &callee = expr["expression"];
+    if (
+      !check_intrinsic_function(callee) &&
+      callee.contains("referencedDeclaration") &&
+      callee["referencedDeclaration"].is_number_integer() &&
+      callee["referencedDeclaration"].get<int>() >= 0)
+      return true;
+
     std::string name = expr["expression"]["name"].get<std::string>();
     std::string id = "c:@F@" + name;
     if (context.find_symbol(id) == nullptr)
