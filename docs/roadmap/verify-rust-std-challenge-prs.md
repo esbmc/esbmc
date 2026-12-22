@@ -3195,7 +3195,7 @@ never null, so an access through one first asserts that (new `non_null` op;
 without it a null `&()` read SUCCESSFUL). `()` still occupies a byte inside larger
 types (esbmc#12622 stays open).
 
-Eight fixtures: `vec_unit_{pass,len_fail,index_fail}`,
+Ten fixtures: `vec_unit_{pass,len_fail,index_fail,collect_pass,collect_fail}`,
 `unsafe_unit_{ptr_pass,ref_null_fail,field_ptr_end_fail,null_ref_fail,null_mut_ref_fail}`.
 Mutation, both solvers: without the driver change `vec_unit_*`,
 `unsafe_unit_ptr_pass` and `unsafe_unit_null_*` fail; without the size-0 condition
@@ -3204,11 +3204,15 @@ Mutation, both solvers: without the driver change `vec_unit_*`,
 fail. The native oracle agrees with six; the two `unsafe_unit_null_*` are
 undefined behaviour with no native symptom, which Kani 0.68.0 reports only with
 `-Z valid-value-checks`. Kani agrees with the verdict of the other six (it words
-three of the failing checks differently). 1075 of 1077 `rust-frontend`
-fixtures pass under Bitwuzla and under `--z3` (120 s, `CORE`); the other two are the
-`THOROUGH` `binary_heap_concrete_{pass,fail}`, which the runner skips and which give
-the expected verdict under both solvers when run directly. Coverage of the 9 added C++
-lines: unmeasured. No challenge harness set was re-measured.
+three of the failing checks differently). Coverage of the 9 added
+C++ lines: unmeasured. No challenge harness set was re-measured.
+
+Re-run after merging master `446302405` (esbmc#12756, esbmc#12731 and esbmc#12748):
+1136 of 1136 `rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s,
+`CORE` and `THOROUGH`), unit tests 982 of 982. `collect` and `extend` of a
+`Vec<()>` now verify; `vec_unit_collect_{pass,fail}` pin that, fail with master's
+driver under both solvers, and agree with the native oracle and Kani.
+`Vec::<()>::remove` and `swap_remove` are rejected.
 
 **Limits.** Reading `[(); N]` through a pointer builds an `N`-element constant
 (1 s for N = 100,000; N = 10,000,000 runs out of memory). A zero-sized type of
@@ -3216,7 +3220,7 @@ alignment above 1 that holds a `()` still gives the false alarm. The null check
 of a `Box<()>` has no fixture: the program that forms a null box stops at the
 crash below.
 
-**Found on the way, not fixed, no issue filed.** ESBMC crashes on a read of a
+**Found on the way, not fixed (esbmc#12794).** ESBMC crashes on a read of a
 pointer through a one-field struct, on master too: Bitwuzla SIGSEGV in
 `bitwuzla_convt::mk_eq`, `--z3` `Sorts (_ BitVec 64) and struct_type_tag-W are
 incompatible`. Native execution and Kani accept the program; the C equivalent
@@ -3233,4 +3237,4 @@ fn main() {
 }
 ```
 
-Next by priority: the crash above, then `vec![(); n]` and `VecDeque<()>`.
+Next by priority: the crash esbmc#12794, then `vec![(); n]` and `VecDeque<()>`.
