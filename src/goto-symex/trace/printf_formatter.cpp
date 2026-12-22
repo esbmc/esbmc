@@ -240,19 +240,20 @@ std::optional<std::string> wide_literal_as_ascii(const expr2tc &arg)
   return str;
 }
 
-// The text a %s argument prints when it is a string literal; `wide` for %ls.
+// The text a %s argument prints when it points into a string literal, up to
+// its first NUL (C11 7.21.6.1p8); `wide` for %ls.
 std::optional<std::string> literal_text(const expr2tc &arg, bool wide)
 {
   if (wide)
-  {
-    std::optional<std::string> text = wide_literal_as_ascii(arg);
-    if (text)
-      return text;
-  }
-  const exprt char_array = migrate_expr_back(get_base_object(arg));
-  if (char_array.id() == "string-constant")
-    return char_array.value().as_string();
-  return std::nullopt;
+    return wide_literal_as_ascii(arg);
+  const exprt literal = migrate_expr_back(get_base_object(arg));
+  const std::optional<uint64_t> start = constant_string_index(arg);
+  if (literal.id() != "string-constant" || !start)
+    return std::nullopt;
+  const std::string text = literal.value().as_string();
+  if (*start > text.size())
+    return std::nullopt;
+  return text.substr(*start, text.find('\0', *start) - *start);
 }
 
 // The digits of |v| rounded half-to-even to `n` significant digits, and the
@@ -776,6 +777,26 @@ void printf_formattert::process_char(std::ostream &out)
     min_outlen++;
     max_outlen++;
   }
+}
+
+std::optional<uint64_t> constant_string_index(const expr2tc &ptr)
+{
+  if (is_typecast2t(ptr))
+    return constant_string_index(to_typecast2t(ptr).from);
+  expr2tc obj = is_address_of2t(ptr) ? to_address_of2t(ptr).ptr_obj : ptr;
+  uint64_t start = 0;
+  if (is_index2t(obj))
+  {
+    const expr2tc &index = to_index2t(obj).index;
+    if (
+      !is_constant_int2t(index) || to_constant_int2t(index).value.is_negative())
+      return std::nullopt;
+    start = to_constant_int2t(index).value.to_uint64();
+    obj = to_index2t(obj).source_value;
+  }
+  if (!is_symbol2t(obj) && !is_constant_string2t(obj))
+    return std::nullopt;
+  return start;
 }
 
 bool is_literal_string_start(const expr2tc &e)

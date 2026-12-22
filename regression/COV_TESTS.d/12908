@@ -1,0 +1,8 @@
+regression/esbmc/github_12908
+regression/esbmc/github_12908_fail
+regression/esbmc/github_12908_literal
+regression/esbmc/github_12908_literal_fail
+regression/esbmc/github_12908_literal_index_fail
+regression/esbmc/github_12908_modified
+regression/esbmc/github_12908_modified_fail
+regression/esbmc/github_12908_nondet_fail
