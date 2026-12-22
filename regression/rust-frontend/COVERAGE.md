@@ -119,8 +119,8 @@ limitations.
 | `Vec<T>` of sized elements without drop glue: `new`, `with_capacity`, `push` (with growth), `pop`, `len`, `is_empty`, indexing, `&Vec` as `&[T]`, drop | alloc's own MIR for `Vec`, `RawVec`, `RawVecInner` and `Global` (struct, pointer, `Option`, `Layout` IREP2 as for other core code). Only the allocator edges are native: `__rust_alloc`/`__rust_realloc`/`__rust_dealloc` become `malloc`, `realloc` and `free` (allocation assumed to succeed, as for `Box::new`), `alloc::raw_vec::handle_error` is the `capacity overflow` panic, `NonNull::dangling` and `Layout::dangling_ptr` point at a static (ESBMC has no integer-to-pointer cast): of the pointee type when it is zero-sized, else an empty array, so any access of a non-zero-sized pointee is out of bounds (#12313), `ctpop` is a sum of bit tests, an `Alignment` is its enum discriminant (`field 0` of the enum), `UsizeNoHighBit` constants are one-field structs | supported (this PR) | `vec_push_pass`, `vec_two_pass`, `vec_nondet_pass`, `vec_grow_pass`, `vec_pop_pass`, `vec_empty_slice_pass`, `vec_index_fail`, `vec_value_fail`, `vec_len_fail`, `vec_pop_empty_fail`, `unsupported_vec_macro` | `write_bytes`, `copy_nonoverlapping` and zeroed allocation fail when reached (no memset/memcpy model is linked); allocation failure is not modelled; the empty `Vec`'s pointer is a distinct static, not a numeric alignment; failing verdicts with two or more pushes took 30 s to over 250 s under Z3 (the fixtures keep their failing cases to one push) |
 | `Vec::into_iter` and `for x in vec` for sized, non-zero-sized elements without drop glue: `IntoIter::next`, `len`, `size_hint`, drop of the iterator | alloc's own MIR for `vec::IntoIter` and its `DropGuard` (pointer reads and `NonNull` arithmetic, as for `Vec`). `into_iter`'s transmute of the buffer's `NonNull<u8>` to `NonNull<T>` is a `typecast2t` of the pointer inside; core's `assert_eq!` in `ExactSizeIterator::len` passes `AssertKind::Eq` and `None` as constants, which become the `left == right` `code_assert2t` message; core's `drop_in_place` of a pointee with no drop glue is a goto | supported (this PR) | `vec_into_iter_*`, `unsupported_vec_into_iter_*` | `Vec<ZST>` and elements with drop glue are rejected (`collect` and `extend`: next row); a loop over two or more elements does not finish in 100 s under Z3 (see the increment note) |
 | `Vec` from iterators: `collect::<Vec<_>>()` and `extend` of ranges, slice iterators, `from_fn` and their adapters; `collect` of a `vec::IntoIter` (reused allocation, partly consumed) and of its adapters (`map`, `filter`, `enumerate`, `skip`, `take`: in place when the element types have the same alignment, shrinking the buffer when needed); `extract_if` of integer elements | alloc's own MIR for `spec_from_iter`, `in_place_collect` and `extract_if`; their `ptr::copy` and `copy_nonoverlapping` of integers are one `memmove` or `memcpy` as in core (`core_integer_copy`) | supported (this PR) | `vec_collect_*`, `vec_extend_map_*`, `vec_extract_if_*`, `vec_into_iter_collect_pass`, `unsupported_vec_extract_if_struct` | a copy of non-integer elements (`extract_if` or a partly consumed `collect` of structs or `char`) and elements with drop glue are rejected. A loop over a `vec::IntoIter` does not terminate under plain BMC (see the increment note), so those fixtures use `--incremental-bmc`. `Vec<()>` is a false alarm (esbmc#12758) |
-| `Vec::remove`, `Vec::swap_remove` on integer elements (`Vec::insert` stays rejected) | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*`, `unsupported_vec_insert` | `insert` reaches `grow_one` and does not terminate, the shape of the VecDeque `push_back` issue (esbmc#12715), so it is rejected at `ptr::copy` |
-| `Vec::insert` on integer elements | alloc's MIR; the `ptr::copy` inside `insert_mut` is one memmove, as for `Vec::remove` | in progress (this PR) | | |
+| `Vec::remove`, `Vec::swap_remove` on integer elements | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*`, `unsupported_vec_remove_tuple` | elements that are not integers are rejected at `ptr::copy` |
+| `Vec::insert` on integer elements | alloc's MIR; the `ptr::copy` inside `insert_mut` is one memmove (`core_integer_copy`), as for `Vec::remove` | supported (this PR) | `vec_insert_*`, `vec_remove_wide_*`, `unsupported_vec_remove_tuple` | an `insert` after a `remove` with a symbolic index needs `--incremental-bmc` (see the increment note) |
 | `vec![a, b, c]` and `vec![]` of sized elements without drop glue; `vec![x; n]` of integers, `bool` and `char` | `vec![a, b]` is `Box::new_uninit` (`box_new_uninit`'s `*mut u8` becomes the box pointer, `typecast2t`), a write of the array through the pointer to `MaybeUninit<[T; N]>`, `Box::assume_init` (the box pointer retyped), the `Box<[T; N]>` to `Box<[T]>` unsize (`constant_struct2t{&a[0], N}` as for a reference) and `into_vec`. `MaybeUninit<T>` is a `struct_type2t` holding only `value`, so its size is `T`'s; field 1 maps to member 0 and the `uninit` field is rejected. `vec![x; n]` is alloc's `from_elem`: `u8`/`i8` and zero elements use `write_bytes` and zeroed allocation, each a `malloc` and a loop assigning through `dereference2t(add2t(p, i))` (`fill`); other elements use `extend_with` | supported (this PR) | `vec_macro_*`, `box_slice_*`, `unsupported_vec_macro_*` | `Box<[T]>` exists only from an array coercion and its drop frees the slice's data pointer (`box_slice_leak_pass`: freeing the slice struct made Z3 abort). `write_bytes` of a non-integer element and core's `copy_nonoverlapping` are still `unmodelled`: reaching one is a failed assertion. A failing property after `extend_with` (`vec![5u32; 2]`, `Vec::resize`) takes Z3 over 20 s (the same with `assert!(false)`); the passing direction takes 1-11 s |
 | `unsafe` raw pointer dereference in the crate: reads, writes and field projections through thin `*const T` and `*mut T` obtained from `&raw`, casts and references | `dereference2t` as for a reference, behind rustc's `null pointer dereference` and `misaligned pointer dereference` asserts (the crate is compiled with debug assertions) and ESBMC's validity, bounds and alignment checks; when the crate has any `unsafe` code, `StorageLive` is `code_decl2t` and `StorageDead` is `code_dead2t` for every local, so a pointer to a local whose scope ended fails `accessed expired variable pointer` | supported (#12202) | `unsafe_raw_deref_*` | before this, `StorageDead` was dropped, which is sound only while no pointer can outlive its local; `unsafe_raw_deref_dangling_fail` read SUCCESSFUL without it. Native Rust panics only for the null and misaligned cases; Miri (not the panic oracle) confirms the dangling and out-of-bounds fixtures as UB. No null pointer can be formed (`ptr::null` and integer-to-pointer casts are rejected), so the null assert is unreachable here. Pointer arithmetic, `ptr::read`/`write`/`copy`, uninitialised reads, provenance and the other unsafe calls stay rejected |
 | a reference taken through a raw pointer (`&*p`, `&mut *p`, `&(*p).f`) when the crate has `unsafe` code, and `NonNull::as_ref`/`as_mut` | the place is read through its own `dereference2t` before the borrow, so symex checks null, dangling, out-of-bounds and misaligned pointers at the borrow (Rust reference, "Behavior considered undefined": a dangling or misaligned reference is an invalid value) | supported (#12288) | `unsafe_ref_*` | before this, `&*p` of a dangling `p` read SUCCESSFUL (#12288). Zero-sized and unsized pointees are not checked (`NonNull<[T]>::as_ref` stays rejected). A reference to a field of a struct with fields of different alignments is checked against the padded layout (`struct_padding_*`). Miri confirms the `_fail` fixtures as UB; natively only `unsafe_ref_align_fail` panics |
@@ -4035,8 +4035,8 @@ alloc's `Vec::try_remove` and `Vec::swap_remove`; the `assert_failed` helpers of
 `insert_mut`, `remove` and `swap_remove` become `Op::Panic`. No C++ and no irep2
 change.
 
-- Fixtures (new, 7): `vec_remove_{pass,shift_fail,oob_fail}`,
-  `vec_swap_remove_{pass,fail,oob_fail}`, `unsupported_vec_insert`.
+- Fixtures (new, 6): `vec_remove_{pass,shift_fail,oob_fail}`,
+  `vec_swap_remove_{pass,fail,oob_fail}`.
 - Rust fixtures: the 127 Vec/String/heap/Box fixtures (name match) under each
   solver, 127/127 each except `binary_heap_concrete_{pass,fail}`, which also
   fail on unmodified master in this environment (rc 10; a memory kill was
@@ -4048,10 +4048,7 @@ change.
 - Mutation: removing `try_remove` from the list makes `vec_remove_pass` and
   `vec_remove_shift_fail` rejected.
 - Not measured: Kani suite ranking, coverage (no C++ changed).
-- Limitations: `Vec::insert` rejected (does not terminate: `grow_one` guard
-  not folded, as for VecDeque `push_back`); `Vec::drain`, `retain`, `extend`
-  on iterators, `sort` stay rejected.
-- Next run: `Vec::insert` once esbmc#12715 lands, then slice `sort`.
+- Limitations: `Vec::drain`, `retain`, `sort` stay rejected.
 
 ## Recursive types increment
 
@@ -4115,3 +4112,27 @@ harness needs only this.
   `Node` stops at the drop glue of `Vec` elements. Coverage of the added C++
   lines unmeasured.
 - Next run: `Vec<T>` of elements with drop glue (`drop_in_place::<[T]>`).
+
+## `Vec::insert` increment
+
+Driver-only, one line: `core_integer_copy` also accepts the `ptr::copy` inside
+alloc's `Vec::insert_mut` (`Vec::insert` calls it). It was rejected because
+`insert` reached `grow_one` and did not terminate; esbmc#12715 fixed that. The
+entry for `Vec::remove` is dropped, since its copy is in `Vec::try_remove`. No
+C++ and no irep2 change.
+
+- Fixtures: `vec_insert_{pass,shift_fail,oob_fail,wide_pass}`,
+  `vec_remove_wide_{pass,fail}`, `unsupported_vec_remove_tuple` (new, 7);
+  `unsupported_vec_insert` is removed. The `wide` ones use `u32` elements and a
+  symbolic index.
+- Mutation: with master's driver the four `vec_insert_*` are rejected. Passing
+  the element count instead of the byte count to `__ESBMC_memmove` turns
+  `vec_insert_wide_pass` and `vec_remove_wide_pass` to FAILED, while the `u8`
+  ones, `vec_insert_pass` and `vec_remove_pass`, stay SUCCESSFUL.
+- The 7 new fixtures pass under Bitwuzla and Z3 (7/7 each). Comparing
+  `--goto-functions-only` with master's driver over the 1132 fixtures: 1128 are
+  identical and 4 differ, the `vec_insert_*` ones.
+- Limitation: `insert` after a `remove` with a symbolic index has no verdict
+  under plain BMC: symex does not fold the length, so the memmove loop unwinds
+  without bound. `--incremental-bmc` decides it, and each of the two alone
+  verifies.
