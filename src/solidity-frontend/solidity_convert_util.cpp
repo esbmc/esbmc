@@ -493,6 +493,7 @@ exprt solidity_convertert::allocate_static_array(
 bool solidity_convertert::convert_array_argument(
   const nlohmann::json &param,
   const nlohmann::json &arg_json,
+  bool is_external,
   exprt &arg)
 {
   typet t;
@@ -510,10 +511,10 @@ bool solidity_convertert::convert_array_argument(
 
   const std::string arg_id = arg_json["typeDescriptions"]["typeIdentifier"];
   if (
-    param.value("storageLocation", "") == "memory" &&
-    arg_id.find("_storage") != std::string::npos)
+    is_external || (param.value("storageLocation", "") == "memory" &&
+                    arg_id.find("_storage") != std::string::npos))
   {
-    // a storage array is copied to memory
+    // an external call and a move from storage to memory copy the array
     locationt location;
     get_location_from_node(arg_json, location);
     exprt size, size_of;
@@ -893,6 +894,20 @@ bool solidity_convertert::get_empty_array_ref(
   set_sol_type(new_expr.type(), SolidityGrammar::SolType::ARRAY_CALLOC);
 
   return false;
+}
+
+exprt solidity_convertert::new_aux_symbol(
+  const typet &type,
+  const locationt &location)
+{
+  std::string name, id;
+  get_aux_var(name, id);
+  symbolt sym;
+  get_default_symbol(
+    sym, get_modulename_from_path(absolute_path), type, name, id, location);
+  sym.lvalue = true;
+  sym.file_local = true;
+  return symbol_expr(*move_symbol_to_context(sym));
 }
 
 exprt solidity_convertert::make_aux_var(

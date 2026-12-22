@@ -21,6 +21,20 @@
 #include <fstream>
 #include <limits>
 
+// x.f(...) and this.f(...), with or without {value: ...}
+static bool is_external_call(const nlohmann::json &call)
+{
+  if (!call.contains("expression"))
+    return false;
+  const nlohmann::json *callee = &call["expression"];
+  if (callee->value("nodeType", "") == "FunctionCallOptions")
+    callee = &(*callee)["expression"];
+  return callee->value("nodeType", "") == "MemberAccess" &&
+         (*callee)["expression"]["typeDescriptions"]["typeIdentifier"]
+             .get<std::string>()
+             .compare(0, 11, "t_contract$") == 0;
+}
+
 bool solidity_convertert::get_library_function_call(
   const nlohmann::json &decl_ref,
   const nlohmann::json &caller,
@@ -135,7 +149,7 @@ bool solidity_convertert::get_library_function_call(
         return true;
       if (
         param_decl &&
-        convert_array_argument(*param_decl, arg.value(), single_arg))
+        convert_array_argument(*param_decl, arg.value(), false, single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -246,7 +260,8 @@ bool solidity_convertert::get_non_library_function_call(
         return true;
       if (
         param_decl &&
-        convert_array_argument(*param_decl, arg.value(), single_arg))
+        convert_array_argument(
+          *param_decl, arg.value(), is_external_call(caller), single_arg))
         return true;
 
       call.arguments().push_back(single_arg);

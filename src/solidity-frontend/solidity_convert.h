@@ -22,6 +22,7 @@
 #include <util/irep/std_types.h>
 #include <util/irep/std_code.h>
 #include <util/expr/string_constant.h>
+#include <array>
 #include <nlohmann/json.hpp>
 #include <solidity-frontend/solidity_grammar.h>
 #include <solidity-frontend/pattern_check.h>
@@ -403,6 +404,24 @@ protected:
     const nlohmann::json &expr,
     exprt &new_expr); // For Solidity's mutually inclusive: rule block and rule
                       // statement
+  bool get_isolated_expr(
+    const nlohmann::json &expr,
+    const nlohmann::json &literal_type,
+    exprt &value,
+    code_blockt &front,
+    code_blockt &back);
+  bool get_loop_condition(
+    const nlohmann::json &condition,
+    exprt &cond,
+    code_blockt &check);
+  exprt new_aux_symbol(const typet &type, const locationt &location);
+  exprt queue_branches(
+    const exprt &cond,
+    const typet &type,
+    std::array<exprt, 2> values,
+    const std::array<code_blockt, 2> &front,
+    const std::array<code_blockt, 2> &back,
+    const locationt &location);
   bool get_nested_statement(const nlohmann::json &stmt, codet &body);
   bool get_statement(const nlohmann::json &block, exprt &new_expr);
   bool get_expr(const nlohmann::json &expr, exprt &new_expr);
@@ -621,6 +640,7 @@ protected:
     const nlohmann::json &rhs_json,
     std::vector<std::pair<exprt, exprt>> &assignments);
   exprt snapshot_tuple_component(const exprt &value, const locationt &location);
+  void freeze_indices(exprt &target, const locationt &location);
   static const nlohmann::json &strip_parentheses(const nlohmann::json &expr);
   static bool is_tuple_literal(const nlohmann::json &expr);
   void
@@ -708,6 +728,7 @@ protected:
   bool convert_array_argument(
     const nlohmann::json &param,
     const nlohmann::json &arg_json,
+    bool is_external,
     exprt &arg);
   void get_size_of_expr(const typet &elem_type, exprt &size_of_expr);
   bool is_dyn_array(const nlohmann::json &json_in);

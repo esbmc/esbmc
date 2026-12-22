@@ -2780,7 +2780,37 @@ bool solidity_convertert::get_binary_operator_expr(
     current_lhsDecl = false;
 
     current_rhsDecl = true;
-    if (get_expr(expr["rightExpression"], literalType_r, rhs))
+    const bool is_and = expr["operator"] == "&&";
+    if (is_and || expr["operator"] == "||")
+    {
+      // what the right operand queues only runs when it is evaluated
+      code_blockt front, back;
+      if (
+        get_isolated_expr(
+          expr["rightExpression"], literalType_r, rhs, front, back))
+        return true;
+      if (!front.operands().empty() || !back.operands().empty())
+      {
+        current_rhsDecl = false;
+        const code_blockt none;
+        new_expr = is_and ? queue_branches(
+                              lhs,
+                              bool_t,
+                              {rhs, false_exprt()},
+                              {front, none},
+                              {back, none},
+                              l)
+                          : queue_branches(
+                              lhs,
+                              bool_t,
+                              {true_exprt(), rhs},
+                              {none, front},
+                              {none, back},
+                              l);
+        return false;
+      }
+    }
+    else if (get_expr(expr["rightExpression"], literalType_r, rhs))
       return true;
     current_rhsDecl = false;
 
@@ -3724,12 +3754,21 @@ bool solidity_convertert::get_conditional_operator_expr(
   if (get_expr(expr["condition"], cond))
     return true;
 
-  exprt then;
-  if (get_expr(expr["trueExpression"], expr["typeDescriptions"], then))
-    return true;
-
-  exprt else_expr;
-  if (get_expr(expr["falseExpression"], expr["typeDescriptions"], else_expr))
+  exprt then, else_expr;
+  std::array<code_blockt, 2> front, back;
+  if (
+    get_isolated_expr(
+      expr["trueExpression"],
+      expr["typeDescriptions"],
+      then,
+      front[0],
+      back[0]) ||
+    get_isolated_expr(
+      expr["falseExpression"],
+      expr["typeDescriptions"],
+      else_expr,
+      front[1],
+      back[1]))
     return true;
 
   typet t;
@@ -3741,6 +3780,20 @@ bool solidity_convertert::get_conditional_operator_expr(
     get_sol_type(t) == SolidityGrammar::SolType::ARRAY_LITERAL &&
     then.type().is_pointer() && else_expr.type().is_pointer())
     t = then.type();
+
+  const auto is_empty = [](const code_blockt &block) {
+    return block.operands().empty();
+  };
+  if (
+    !std::all_of(front.begin(), front.end(), is_empty) ||
+    !std::all_of(back.begin(), back.end(), is_empty))
+  {
+    locationt location;
+    get_location_from_node(expr, location);
+    new_expr =
+      queue_branches(cond, t, {then, else_expr}, front, back, location);
+    return false;
+  }
 
   exprt if_expr("if", t);
   if_expr.copy_to_operands(cond, then, else_expr);

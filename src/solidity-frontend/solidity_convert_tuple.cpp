@@ -528,28 +528,27 @@ exprt solidity_convertert::snapshot_tuple_component(
   const exprt &value,
   const locationt &location)
 {
-  std::string name, id;
-  get_aux_var(name, id);
-  symbolt sym;
-  get_default_symbol(
-    sym,
-    get_modulename_from_path(absolute_path),
-    value.type(),
-    name,
-    id,
-    location);
-  sym.lvalue = true;
-  sym.file_local = true;
-  symbolt &added = *move_symbol_to_context(sym);
-
-  code_declt decl(symbol_expr(added));
+  const exprt copy = new_aux_symbol(value.type(), location);
+  code_declt decl(copy);
   decl.copy_to_operands(value);
   decl.location() = location;
   if (current_functionDecl)
     move_to_back_block(decl);
   else
     move_to_initializer(decl);
-  return symbol_expr(added);
+  return copy;
+}
+
+// The target of ((i, a[i]), c) = ... is fixed before i is assigned
+void solidity_convertert::freeze_indices(
+  exprt &target,
+  const locationt &location)
+{
+  if (!target.is_index() && !target.is_member() && !target.is_typecast())
+    return;
+  freeze_indices(target.op0(), location);
+  if (target.is_index() && !target.op1().is_constant())
+    target.op1() = snapshot_tuple_component(target.op1(), location);
 }
 
 bool solidity_convertert::flatten_nested_tuple_assignment(
@@ -577,8 +576,11 @@ bool solidity_convertert::collect_tuple_assignments(
   locationt location;
   get_location_from_node(expr, location);
 
-  const auto get_target = [this](const nlohmann::json &node, exprt &target) {
-    return get_expr(node, node["typeDescriptions"], target);
+  const auto get_target = [&](const nlohmann::json &node, exprt &target) {
+    if (get_expr(node, node["typeDescriptions"], target))
+      return true;
+    freeze_indices(target, location);
+    return false;
   };
 
   if (!is_tuple_literal(lhs_json))

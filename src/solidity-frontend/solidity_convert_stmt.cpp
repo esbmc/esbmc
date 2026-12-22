@@ -217,6 +217,94 @@ static bool is_noop_expression(const nlohmann::json &expr)
            is_identifier(expr["expression"])));
 }
 
+// Convert an expression without letting the statements it queues reach the
+// enclosing statement: the caller decides when they run.
+bool solidity_convertert::get_isolated_expr(
+  const nlohmann::json &expr,
+  const nlohmann::json &literal_type,
+  exprt &value,
+  code_blockt &front,
+  code_blockt &back)
+{
+  ScopeGuard<code_blockt> guard1(expr_frontBlockDecl, code_blockt());
+  ScopeGuard<code_blockt> guard2(expr_backBlockDecl, code_blockt());
+  ScopeGuard<code_blockt> guard3(ctor_frontBlockDecl, code_blockt());
+  ScopeGuard<code_blockt> guard4(ctor_backBlockDecl, code_blockt());
+  if (get_expr(expr, literal_type, value))
+    return true;
+  front = current_functionDecl ? expr_frontBlockDecl : ctor_frontBlockDecl;
+  back = current_functionDecl ? expr_backBlockDecl : ctor_backBlockDecl;
+  for (code_blockt *queued : {&front, &back})
+    for (exprt &op : queued->operands())
+      convert_expression_to_code(op);
+  return false;
+}
+
+// The value of a conditional whose operands queue statements, each of which
+// only runs with its own operand:
+//   T v; if (cond) { front[0]; v = values[0]; back[0]; } else { ... }
+exprt solidity_convertert::queue_branches(
+  const exprt &cond,
+  const typet &type,
+  std::array<exprt, 2> values,
+  const std::array<code_blockt, 2> &front,
+  const std::array<code_blockt, 2> &back,
+  const locationt &location)
+{
+  const exprt result = new_aux_symbol(type, location);
+  move_to_front_block(code_declt(result));
+
+  codet branch("ifthenelse");
+  branch.copy_to_operands(cond);
+  for (size_t i = 0; i < 2; i++)
+  {
+    code_blockt block = front[i];
+    c_implicit_typecast(values[i], type, ns);
+    exprt assign = side_effect_exprt("assign", type);
+    assign.copy_to_operands(result, values[i]);
+    assign.location() = location;
+    convert_expression_to_code(assign);
+    block.copy_to_operands(assign);
+    for (const exprt &op : back[i].operands())
+      block.copy_to_operands(op);
+    branch.copy_to_operands(block);
+  }
+  branch.location() = location;
+  move_to_front_block(branch);
+  return result;
+}
+
+// The statements a loop condition queues have to run before every test. When
+// there are any, @p check runs them and leaves the loop, and @p cond is true.
+bool solidity_convertert::get_loop_condition(
+  const nlohmann::json &condition,
+  exprt &cond,
+  code_blockt &check)
+{
+  code_blockt front, back;
+  if (get_isolated_expr(condition, nullptr, cond, front, back))
+    return true;
+  if (front.operands().empty() && back.operands().empty())
+    return false;
+
+  locationt location;
+  get_location_from_node(condition, location);
+  const exprt value = new_aux_symbol(bool_t, location);
+  code_declt decl(value);
+  decl.copy_to_operands(cond);
+  codet leave("ifthenelse");
+  leave.copy_to_operands(not_exprt(value), code_breakt());
+  leave.location() = location;
+
+  check = front;
+  check.copy_to_operands(decl);
+  for (const exprt &op : back.operands())
+    check.copy_to_operands(op);
+  check.copy_to_operands(leave);
+  cond = true_exprt();
+  return false;
+}
+
 // Convert the body of a branch or loop. The statements its expressions queue
 // belong to the body, which need not be a block: `if (b) return (1, 2);`
 bool solidity_convertert::get_nested_statement(
@@ -587,9 +675,14 @@ bool solidity_convertert::get_statement(
     // 1. annotate init
     codet init = code_skipt(); // code_skipt() means no init in for-stmt, e.g.
                                // for (; i< 10; ++i)
+    code_blockt init_back;
     if (stmt.contains("initializationExpression"))
+    {
+      ScopeGuard<code_blockt> guard(expr_backBlockDecl, code_blockt());
       if (get_statement(stmt["initializationExpression"], init))
         return true;
+      init_back = expr_backBlockDecl;
+    }
 
     convert_expression_to_code(init);
 
@@ -597,23 +690,28 @@ bool solidity_convertert::get_statement(
     // get_expr turns a null or empty node into a nil condition; an omitted
     // condition is true.
     exprt cond = true_exprt();
+    code_blockt check;
     if (!stmt.value("condition", nlohmann::json()).empty())
-      if (get_expr(stmt["condition"], cond))
+      if (get_loop_condition(stmt["condition"], cond, check))
         return true;
 
     // 3. annotate increment
     codet inc = code_skipt();
     if (stmt.contains("loopExpression"))
-      if (get_statement(stmt["loopExpression"], inc))
+      if (get_nested_statement(stmt["loopExpression"], inc))
         return true;
-
-    convert_expression_to_code(inc);
 
     // 4. annotate body
     codet body = code_skipt();
     if (stmt.contains("body"))
       if (get_nested_statement(stmt["body"], body))
         return true;
+
+    if (!check.operands().empty())
+    {
+      check.copy_to_operands(body);
+      body = check;
+    }
 
     code_fort code_for;
     code_for.init() = init;
@@ -622,6 +720,20 @@ bool solidity_convertert::get_statement(
     code_for.body() = body;
 
     new_expr = code_for;
+    if (!init_back.operands().empty())
+    {
+      // e.g. for (uint[] memory a = new uint[](n); ...)
+      code_blockt block;
+      block.copy_to_operands(init);
+      for (exprt &op : init_back.operands())
+      {
+        convert_expression_to_code(op);
+        block.copy_to_operands(op);
+      }
+      code_for.init() = code_skipt();
+      block.copy_to_operands(code_for);
+      new_expr = block;
+    }
     current_forStmt = old_forStmt;
     break;
   }
@@ -657,13 +769,20 @@ bool solidity_convertert::get_statement(
   }
   case SolidityGrammar::StatementT::WhileStatement:
   {
-    exprt cond = true_exprt();
-    if (get_expr(stmt["condition"], cond))
+    exprt cond;
+    code_blockt check;
+    if (get_loop_condition(stmt["condition"], cond, check))
       return true;
 
     codet body = codet();
     if (get_nested_statement(stmt["body"], body))
       return true;
+
+    if (!check.operands().empty())
+    {
+      check.copy_to_operands(body);
+      body = check;
+    }
 
     code_whilet code_while;
     code_while.cond() = cond;
@@ -674,13 +793,36 @@ bool solidity_convertert::get_statement(
   }
   case SolidityGrammar::StatementT::DoWhileStatement:
   {
-    exprt cond = true_exprt();
-    if (get_expr(stmt["condition"], cond))
+    exprt cond;
+    code_blockt check;
+    if (get_loop_condition(stmt["condition"], cond, check))
       return true;
 
     codet body = codet();
     if (get_nested_statement(stmt["body"], body))
       return true;
+
+    if (!check.operands().empty())
+    {
+      // Test at the start of every iteration but the first, where `continue`
+      // leads as well: while (true) { if (first) first = false; else check; ...
+      locationt location;
+      get_location_from_node(stmt, location);
+      const exprt first = new_aux_symbol(bool_t, location);
+      code_declt decl(first);
+      decl.copy_to_operands(true_exprt());
+      codet test("ifthenelse");
+      test.copy_to_operands(first, code_assignt(first, false_exprt()), check);
+      code_blockt iteration;
+      iteration.copy_to_operands(test, body);
+      code_whilet loop;
+      loop.cond() = true_exprt();
+      loop.body() = iteration;
+      code_blockt block;
+      block.copy_to_operands(decl, loop);
+      new_expr = block;
+      break;
+    }
 
     code_dowhilet code_dowhile;
     code_dowhile.cond() = cond;
