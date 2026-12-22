@@ -1214,11 +1214,14 @@ private:
     const code_typet::argumentst &params,
     size_t param_idx) const;
   bool reads_shared_storage(const exprt &e) const;
-  void keep_earlier_arguments(
+  void keep_argument(exprt &arg, bool hoist, code_blockt &planted);
+  exprt convert_argument(
+    const nlohmann::json &node,
     exprt::operandst &args,
-    const exprt &next,
-    size_t slot,
-    size_t planted_from);
+    size_t slot);
+  std::vector<size_t> argument_evaluation_order(
+    const code_typet::argumentst &params,
+    size_t param_offset) const;
   void forward_keyword_arguments(
     code_function_callt &call,
     const code_typet::argumentst &params,

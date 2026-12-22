@@ -3,7 +3,6 @@ import copy
 import keyword
 
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
-from preprocessor.function_value_params import _has_call
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
 # pylint: disable=import-outside-toplevel
@@ -1220,13 +1219,6 @@ class CoreVisitorsMixin:
             raise CallBindingError(
                 f"{display_name}() missing {len(missing_args)} required positional arguments: {args_str}"
             )
-        # Python evaluates arguments in source order, which filling the slots in
-        # parameter order would lose where one of them has a call (#12759).
-        slots = [expected_args.index(name) for name in keywords if name in expected_args]
-        if slots != sorted(slots) and _has_call(keywords.values()):
-            rest = [i for i in range(len(expected_args)) if i not in slots]
-            node.esbmc_argument_order = rest[:len(node.args)] + slots + rest[len(node.args):]
-
         consumed = set()
         for i in range(len(node.args), len(expected_args)):
             if expected_args[i] in keywords:
@@ -1247,6 +1239,8 @@ class CoreVisitorsMixin:
         # a second time, and the duplicate check then rejects the frontend's own
         # output (#7542).
         if consumed:
+            # Python evaluates them in source order (#12759).
+            node.esbmc_keyword_order = list(keywords)
             node.keywords = [kw for kw in node.keywords if kw.arg not in consumed]
 
     def _apply_call_signature_defaults(self, node):
