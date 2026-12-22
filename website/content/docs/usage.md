@@ -1144,6 +1144,65 @@ esbmc buf.c                 # VERIFICATION FAILED: array `buf' upper bound
 esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
 ```
 
+## Library models, string literals and nested functions
+
+`--no-library` leaves out ESBMC's models of the C library, so a call to a
+library function such as `strlen` has no body and returns an unconstrained
+value. ESBMC warns about each symbol left without a definition
+(`WARNING: no definition for external symbol __ESBMC_alloc ...`). This check
+passes by default and fails with `--no-library`
+(`FAILED [main.assertion.1] line 7 assertion strlen(s) == 3`):
+
+```c
+#include <assert.h>
+#include <string.h>
+
+int main()
+{
+  char s[] = "abc";
+  assert(strlen(s) == 3);
+  return 0;
+}
+```
+
+`--no-string-literal` replaces each string literal with an array of zeros of
+the same size, which suits a program whose strings only fill buffers whose
+contents do not matter. A check that reads the string then fails: with the
+option, `const char *msg = "ready"; assert(msg[0] == 'r');` fails. The text of
+an assertion is a string literal too, so the results list the failed assertion
+without it (`FAILED [main.assertion.1] line 6 assertion`).
+
+`--gcc-nested-functions` accepts GCC's nested functions, which clang rejects.
+Before clang parses the file, ESBMC moves each nested function to file scope
+and gives it pointers to the enclosing variables it uses. GCC's `__label__`
+declarations are not supported, and ESBMC warns that the results may be
+unsound when it meets one.
+
+```c
+// nested.c
+#include <assert.h>
+
+int main()
+{
+  int base = 10;
+  int add(int x)
+  {
+    return x + base;
+  }
+  assert(add(5) == 15);
+  return 0;
+}
+```
+
+Without the option ESBMC stops at the nested definition:
+
+```
+nested.c:7:3: error: function definition is not allowed here
+ERROR: PARSING ERROR
+```
+
+With `--gcc-nested-functions` the program verifies successfully.
+
 ## Reading a CBMC goto-binary
 
 `--binary` reads a goto-binary instead of source code, including one written by
