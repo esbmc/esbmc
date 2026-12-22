@@ -838,8 +838,11 @@ bool solidity_convertert::get_high_level_member_access(
     exprt memcall;
     exprt rhs;
 
-    exprt _base;
-    get_static_contract_instance_ref(str, _base);
+    // An object bound to its own declared type is the callee itself, e.g. the
+    // result of `new D(2)`; any other binding goes to the static instance.
+    exprt _base = new_base;
+    if (str != _cname)
+      get_static_contract_instance_ref(str, _base);
 
     // ?fix address?. e.g.
     // B target = B(_addr); // previously
