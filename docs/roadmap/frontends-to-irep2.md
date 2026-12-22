@@ -7422,3 +7422,27 @@ the three result-type tests and the two tests of the last signed/unsigned cast.
 Unit tests 1085/1085. Of 511 `regression/python` and `numpy` tests that reach a changed probe or pin one, all pass under Bitwuzla and 494
 under Z3; the other 17 fail or give no verdict in 100 s under Z3 on master too, with identical GOTO output. Not run: the full python and
 numpy labels, SV-COMP, an instrumented coverage build.
+
+## 241. The conditional, truthiness and remaining assignment type tests read the IREP2 type (2026-12-22)
+
+The scalar tests entry 238 left in `converter/converter_stmt.cpp` now read the IREP2 kind: the common type of a conditional expression's
+arms (`resolve_ternary_type`), the bool tests of the truthiness helpers and of `if`, `while` and `assert` conditions, the refusal of an
+int arm in a float lambda, the check of a float returned from a function annotated `-> int`, the result type of a lambda call and of an
+array operation, `tolist()`, the scalar read of a view parameter, the element type of a sorted list literal, the two tests of a one-character
+`str` before `+=`, the string-literal store and the pointee test of an annotation. The bool tests share `has_bool_type`.
+`string_literal_address` decodes its characters with `constant_int_value`. No `is_bool`, `is_floatbv`, `is_signedbv`, `is_unsignedbv` or
+`type_utils::is_integer_type` call on a type remains in that file. Same type ids, except that `migrate_type` maps a `c_enum` to
+`signedbv`; the Python frontend builds none. No refusal changed. Pointer, array, struct and string tests stay legacy.
+
+Evidence: `--goto-functions-only` output of 2000 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs is identical to
+master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary names. Each of the 28 probes was then given a wrong answer, one
+at a time: the empty type, or true and false for a bool test. Nineteen change a test's verdict. The new `irep2_ifexp_int_float_arms{,_fail}`,
+`irep2_char_str_augassign{,_fail}` and `irep2_lambda_result_type{,_fail}` (python), and `irep2_ifexp_mixed_sign_arms_{success,fail}` and
+`irep2_tolist_float32_{success,fail}` (numpy) pin six of them; existing tests pin the rest (for example `github_1966_fail` for the
+`-> int` check). The bool test of an `if` value in `apply_bool_dunder` changes only the GOTO program. No program tried pins the other
+eight: the annotation pointee test, the element of `(a * 2)[1]`, the sorted list literal, the string-literal store, the two tests of
+`bound_value_truthiness`, the `if` value test of `apply_string_truthiness` and the bool result of a truth dunder.
+
+Unit tests 1085/1085. Of the 284 sampled tests that reach one of the less common probes, all pass under Bitwuzla except `humaneval_117`, a
+FUTURE test, and 280 pass under Z3; the other three (`github_10672_lambda_split_zero_div_fail`, `humaneval_17`, `list_copy_slot_rebind`)
+give no verdict in 100 s under Z3 on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
