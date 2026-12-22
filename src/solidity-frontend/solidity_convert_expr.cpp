@@ -2588,6 +2588,44 @@ bool solidity_convertert::get_binary_operator_expr(
     }
   }
 
+  // data.push() = x; on a bytes array appends x
+  if (expr.contains("leftHandSide"))
+  {
+    const nlohmann::json &call = strip_parentheses(expr["leftHandSide"]);
+    if (
+      call.value("nodeType", "") == "FunctionCall" &&
+      call["arguments"].empty() &&
+      call["expression"].value("nodeType", "") == "MemberAccess" &&
+      call["expression"]["memberName"] == "push")
+    {
+      const nlohmann::json &base_json = call["expression"]["expression"];
+      typet base_t;
+      if (get_type_description(base_json["typeDescriptions"], base_t))
+        return true;
+      if (is_bytes_type(base_t))
+      {
+        exprt base, value;
+        if (
+          get_expr(base_json, base) ||
+          get_expr(expr["rightHandSide"], call["typeDescriptions"], value))
+          return true;
+        convert_type_expr(ns, value, unsignedbv_typet(8), expr);
+        side_effect_expr_function_callt push;
+        get_library_function_call_no_args(
+          "bytes_dynamic_push",
+          "c:@F@bytes_dynamic_push",
+          empty_typet(),
+          l,
+          push);
+        push.arguments().push_back(address_of_exprt(base));
+        push.arguments().push_back(value);
+        push.arguments().push_back(get_dynamic_pool());
+        new_expr = push;
+        return false;
+      }
+    }
+  }
+
   if (expr.contains("leftHandSide"))
   {
     nlohmann::json literalType_l = expr["leftHandSide"]["typeDescriptions"];
