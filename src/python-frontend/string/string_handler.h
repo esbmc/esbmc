@@ -311,6 +311,9 @@ public:
     const exprt &separator,
     const nlohmann::json &call_json);
 
+  /// Join the converted elements of a join() literal with `separator`.
+  exprt join_items(const exprt &separator, const std::vector<exprt> &items);
+
   /// Convert a join() literal's elements into `elem_exprs`. Returns a TypeError
   /// raise for an element that is known not to be a str, nil otherwise.
   exprt convert_join_items(
