@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^\s*FAILED\s+\[(add|global)\.assertion\.\d+\]\s+line\s+(5|14)\s

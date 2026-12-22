@@ -6923,6 +6923,7 @@ void python_converter::declare_nonlocal(const nlohmann::json &element)
         "' is only supported when the nested function rebinds it by plain "
         "assignment");
     nonlocal_scopes_[local.to_string()] = outer;
+    nonlocal_targets_.insert(target.to_string());
   }
 }
 

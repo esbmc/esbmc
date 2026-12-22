@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 class python_converter;
 class type_handler;
@@ -63,6 +64,11 @@ private:
   /// symbol-table lookups in hot math call paths.
   const symbolt &
   get_c_math_symbol_cached(const char *symbol_id, const char *display_name);
+
+  /// {lhs // rhs, lhs % rhs} as CPython computes them for float operands, when
+  /// both are constants, possibly negated, and rhs is nonzero.
+  std::optional<std::pair<double, double>>
+  try_fold_float_divmod(const exprt &lhs, const exprt &rhs) const;
 
 public:
   /// Resolve a constant-like expression (constant or constant-valued symbol)

@@ -997,8 +997,20 @@ void __ESBMC_loop_assigns_impl(const void *, ...);
 #define __ESBMC_loop_assigns_3(a,b,c) __ESBMC_loop_assigns_impl(&(a),&(b),&(c))
 #define __ESBMC_loop_assigns_4(a,b,c,d) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d))
 #define __ESBMC_loop_assigns_5(a,b,c,d,e) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e))
-#define __ESBMC_loop_assigns_N(_0,_1,_2,_3,_4,_5,N,...) __ESBMC_loop_assigns_##N
-#define __ESBMC_loop_assigns(...) __ESBMC_loop_assigns_N(~,##__VA_ARGS__,5,4,3,2,1,0)(__VA_ARGS__)
+#define __ESBMC_loop_assigns_6(a,b,c,d,e,f) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f))
+#define __ESBMC_loop_assigns_7(a,b,c,d,e,f,g) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g))
+#define __ESBMC_loop_assigns_8(a,b,c,d,e,f,g,h) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h))
+#define __ESBMC_loop_assigns_9(a,b,c,d,e,f,g,h,i) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i))
+#define __ESBMC_loop_assigns_10(a,b,c,d,e,f,g,h,i,j) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j))
+#define __ESBMC_loop_assigns_11(a,b,c,d,e,f,g,h,i,j,k) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k))
+#define __ESBMC_loop_assigns_12(a,b,c,d,e,f,g,h,i,j,k,l) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l))
+#define __ESBMC_loop_assigns_13(a,b,c,d,e,f,g,h,i,j,k,l,m) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m))
+#define __ESBMC_loop_assigns_14(a,b,c,d,e,f,g,h,i,j,k,l,m,n) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n))
+#define __ESBMC_loop_assigns_15(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o))
+#define __ESBMC_loop_assigns_16(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o),&(p))
+#define __ESBMC_loop_assigns_TOO_MANY(...) _Static_assert(0, "__ESBMC_loop_assigns takes at most 16 targets")
+#define __ESBMC_loop_assigns_N(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,_17,_18,_19,_20,_21,_22,_23,_24,_25,_26,_27,_28,_29,_30,_31,_32,_33,_34,_35,_36,_37,_38,_39,_40,_41,_42,_43,_44,_45,_46,_47,_48,_49,_50,_51,_52,_53,_54,_55,_56,_57,_58,_59,_60,_61,_62,_63,_64,N,...) __ESBMC_loop_assigns_##N
+#define __ESBMC_loop_assigns(...) __ESBMC_loop_assigns_N(~,##__VA_ARGS__,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)(__VA_ARGS__)
 
 #define __builtin_object_size(ptr, type) \
     __ESBMC_builtin_object_size(ptr, type)
@@ -1045,8 +1057,19 @@ void __ESBMC_assigns_impl(const void *, ...);
 #define __ESBMC_assigns_4(a,b,c,d) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d))
 #define __ESBMC_assigns_5(a,b,c,d,e) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e))
 #define __ESBMC_assigns_6(a,b,c,d,e,f) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f))
-#define __ESBMC_assigns_N(_0,_1,_2,_3,_4,_5,_6,N,...) __ESBMC_assigns_##N
-#define __ESBMC_assigns(...) __ESBMC_assigns_N(~,##__VA_ARGS__,6,5,4,3,2,1,0)(__VA_ARGS__)
+#define __ESBMC_assigns_7(a,b,c,d,e,f,g) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g))
+#define __ESBMC_assigns_8(a,b,c,d,e,f,g,h) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h))
+#define __ESBMC_assigns_9(a,b,c,d,e,f,g,h,i) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i))
+#define __ESBMC_assigns_10(a,b,c,d,e,f,g,h,i,j) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j))
+#define __ESBMC_assigns_11(a,b,c,d,e,f,g,h,i,j,k) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k))
+#define __ESBMC_assigns_12(a,b,c,d,e,f,g,h,i,j,k,l) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l))
+#define __ESBMC_assigns_13(a,b,c,d,e,f,g,h,i,j,k,l,m) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m))
+#define __ESBMC_assigns_14(a,b,c,d,e,f,g,h,i,j,k,l,m,n) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n))
+#define __ESBMC_assigns_15(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o))
+#define __ESBMC_assigns_16(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o),&(p))
+#define __ESBMC_assigns_TOO_MANY(...) _Static_assert(0, "__ESBMC_assigns takes at most 16 targets")
+#define __ESBMC_assigns_N(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,_17,_18,_19,_20,_21,_22,_23,_24,_25,_26,_27,_28,_29,_30,_31,_32,_33,_34,_35,_36,_37,_38,_39,_40,_41,_42,_43,_44,_45,_46,_47,_48,_49,_50,_51,_52,_53,_54,_55,_56,_57,_58,_59,_60,_61,_62,_63,_64,N,...) __ESBMC_assigns_##N
+#define __ESBMC_assigns(...) __ESBMC_assigns_N(~,##__VA_ARGS__,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)(__VA_ARGS__)
     )";
 
   if (config.ansi_c.cheri)

@@ -1566,6 +1566,13 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
+// The pointee whose drop glue `drop_in_place` runs: a sized type or a slice.
+fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    match t.kind() {
+        ty::RawPtr(pointee, _) if pointee.is_slice() => Some(*pointee),
+        _ => thin_pointee(tcx, t),
+    }
+}
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body between raw
 // pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
 // loop. alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
@@ -4311,13 +4318,19 @@ fn lower<'tcx>(
                 // is in range; the C++ side checks it first.
                 StatementKind::Intrinsic(intrinsic) => {
                     if let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**intrinsic {
-                        // `to_vec` copies into a fresh allocation and
-                        // `append_elements` into reserved spare capacity, so
-                        // those copies are modelled; core's growth copies
-                        // are not.
+                        // `to_vec` copies into a fresh allocation,
+                        // `append_elements` and `extend_from_within` into
+                        // reserved spare capacity, and `retain_mut` and
+                        // `dedup_by` copy one element at a time, so those
+                        // copies are modelled; core's growth copies are not.
                         let modelled = string_helper(tcx, body.source.def_id())
-                            || tcx.def_path_str(body.source.def_id())
-                                == "std::vec::Vec::<T, A>::append_elements"
+                            || matches!(
+                                tcx.def_path_str(body.source.def_id()).as_str(),
+                                "std::vec::Vec::<T, A>::append_elements"
+                                    | "std::vec::Vec::<T, A>::retain_mut"
+                                    | "std::vec::Vec::<T, A>::dedup_by"
+                                    | "<std::vec::Vec<T, A> as std::vec::ExtendFromWithinSpec>::spec_extend_from_within"
+                            )
                             || binary_heap_item(tcx, body.source.def_id())
                             || core_integer_copy(
                                 tcx,
@@ -5335,12 +5348,18 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
-                    // core's `drop_in_place` of a sized pointee with drop glue
-                    // (`Rc::drop_slow` dropping its value) runs the glue on the
-                    // pointer.
+                    // core's `drop_in_place` of a sized pointee or a slice with
+                    // drop glue (`Rc::drop_slow` dropping its value, `Vec`
+                    // dropping its elements) runs the glue on the pointer.
+                    // A closure in the crate's `unsafe` code gets here too, so a
+                    // slice, whose elements are not checked, needs a library
+                    // body.
                     ("core", _, [pointer], Some(target))
                         if tcx.item_name(id).as_str() == "drop_in_place"
-                            && thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                            && (ctx.entry.is_some()
+                                || thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                                    .is_some())
+                            && dropped_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
                                 .is_some_and(|pointee| {
                                     matches!(
                                         ty::Instance::resolve_drop_in_place(tcx, pointee).def,
@@ -5349,7 +5368,7 @@ fn lower<'tcx>(
                                 }) =>
                     {
                         let span = term.source_info.span;
-                        let pointee = thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
+                        let pointee = dropped_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
                             .ok_or_else(|| "drop_in_place of a non-pointer".to_string())?;
                         let unit = ctx
                             .temp(tcx.types.unit, 0)

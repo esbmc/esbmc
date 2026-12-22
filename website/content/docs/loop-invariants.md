@@ -698,10 +698,10 @@ applies, against the array as it is after the havoc
 ([#10745](https://github.com/esbmc/esbmc/pull/10745)).
 
 Both macros must be placed **before the loop**, as statements ending with `;`.
-`__ESBMC_loop_assigns` takes one to five targets. Any other count, including
-an empty `__ESBMC_loop_assigns()`, is rejected, as a parse error or with
-`Function call to non-intrinsic prefixed with __ESBMC`, depending on the
-arguments.
+`__ESBMC_loop_assigns` takes one to sixteen targets. More than sixteen fail
+with the static assertion `__ESBMC_loop_assigns takes at most 16 targets`. An
+empty `__ESBMC_loop_assigns()` is rejected, as a parse error or with
+`Function call to non-intrinsic prefixed with __ESBMC`.
 
 > `__ESBMC_loop_assigns` is checked only when `--loop-frame-rule` and
 > `--loop-invariant-check` are both given. With `--loop-frame-rule` alone, or
