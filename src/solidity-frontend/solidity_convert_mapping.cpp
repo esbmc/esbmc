@@ -87,37 +87,11 @@ void solidity_convertert::get_bytesN_size(
   }
 }
 
-bool solidity_convertert::get_dynamic_pool(
-  const std::string &c_name,
-  exprt &pool)
+// The storage behind every `bytes` value. It is shared by all contracts, so a
+// value keeps its meaning when it is passed to another contract or a library.
+exprt solidity_convertert::get_dynamic_pool()
 {
-  exprt cur_this_expr;
-  if (current_functionDecl)
-  {
-    if (get_func_decl_this_ref(*current_functionDecl, cur_this_expr))
-      return true;
-  }
-  else
-  {
-    if (get_ctor_decl_this_ref(c_name, cur_this_expr))
-      return true;
-  }
-
-  pool = member_exprt(
-    cur_this_expr, "$dynamic_pool", symbol_typet(lib_prefix + "BytesPool"));
-
-  return false;
-}
-
-bool solidity_convertert::get_dynamic_pool(
-  const nlohmann::json &expr,
-  exprt &pool)
-{
-  std::string c_name;
-  get_current_contract_name(expr, c_name);
-  if (c_name.empty())
-    return true;
-  return get_dynamic_pool(c_name, pool);
+  return symbol_expr(*context.find_symbol("c:@sol_bytes_pool"));
 }
 
 /**
@@ -188,44 +162,7 @@ bool solidity_convertert::check_array_push_pop_length(
   return false;
 }
 
-// check if current contract have bytes (not bytesN) type
-bool solidity_convertert::has_contract_bytes(const nlohmann::json &node)
-{
-  if (node.is_object())
-  {
-    if (
-      node.contains("typeDescriptions") &&
-      node["typeDescriptions"].contains("typeString"))
-    {
-      const std::string &ts = node["typeDescriptions"]["typeString"];
-      // Match "bytes", "bytes storage pointer", "bytes memory", etc.
-      // Also match "string" variants since string uses BytesDynamic internally.
-      if (
-        ts == "bytes" || ts.substr(0, 6) == "bytes " || ts == "string" ||
-        ts.substr(0, 7) == "string ")
-        return true;
-    }
-
-    for (const auto &kv : node.items())
-    {
-      if (has_contract_bytes(kv.value()))
-        return true;
-    }
-  }
-  else if (node.is_array())
-  {
-    for (const auto &element : node)
-    {
-      if (has_contract_bytes(element))
-        return true;
-    }
-  }
-
-  return false;
-}
-
 void solidity_convertert::gen_mapping_key_typecast(
-  const std::string &c_name,
   exprt &pos,
   const locationt &location,
   const typet &key_type)
@@ -277,9 +214,7 @@ void solidity_convertert::gen_mapping_key_typecast(
 
     // get dynamic_pool from current contract instance
     // get this
-    exprt dynamic_pool_member;
-    if (get_dynamic_pool(c_name, dynamic_pool_member))
-      abort();
+    const exprt dynamic_pool_member = get_dynamic_pool();
 
     bytes_dynamic_call.arguments().push_back(dynamic_pool_member);
 

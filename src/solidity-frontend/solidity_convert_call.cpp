@@ -21,6 +21,20 @@
 #include <fstream>
 #include <limits>
 
+// x.f(...) and this.f(...), with or without {value: ...}
+static bool is_external_call(const nlohmann::json &call)
+{
+  if (!call.contains("expression"))
+    return false;
+  const nlohmann::json *callee = &call["expression"];
+  if (callee->value("nodeType", "") == "FunctionCallOptions")
+    callee = &(*callee)["expression"];
+  return callee->value("nodeType", "") == "MemberAccess" &&
+         (*callee)["expression"]["typeDescriptions"]["typeIdentifier"]
+             .get<std::string>()
+             .compare(0, 11, "t_contract$") == 0;
+}
+
 bool solidity_convertert::get_library_function_call(
   const nlohmann::json &decl_ref,
   const nlohmann::json &caller,
@@ -119,8 +133,10 @@ bool solidity_convertert::get_library_function_call(
       }
 
       exprt single_arg;
+      const nlohmann::json *param_decl = nullptr;
       if (itr != itr_end && (*itr).contains("typeDescriptions"))
       {
+        param_decl = &*itr;
         param = (*itr)["typeDescriptions"];
         ++itr;
       }
@@ -130,6 +146,10 @@ bool solidity_convertert::get_library_function_call(
         param = arg.value()["typeDescriptions"];
 
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(*param_decl, arg.value(), false, single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -224,10 +244,12 @@ bool solidity_convertert::get_non_library_function_call(
 
     for (const auto &arg : caller["arguments"].items())
     {
+      const nlohmann::json *param_decl = nullptr;
       if (itr != param_nodes.end())
       {
         if ((*itr).contains("typeDescriptions"))
         {
+          param_decl = &*itr;
           param = (*itr)["typeDescriptions"];
         }
         ++itr;
@@ -235,6 +257,11 @@ bool solidity_convertert::get_non_library_function_call(
 
       exprt single_arg;
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(
+          *param_decl, arg.value(), is_external_call(caller), single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -466,6 +493,35 @@ bool solidity_convertert::assign_param_nondet(
           locationt(),
           nondet_str);
         call.arguments().push_back(nondet_str);
+      }
+      else if (is_static_array_by_reference(t) && p_node.contains("typeName"))
+      {
+        exprt bytes;
+        get_size_of_expr(t, bytes);
+        side_effect_expr_function_callt nondet_array;
+        get_library_function_call_no_args(
+          "_ESBMC_nondet_array",
+          "c:@F@_ESBMC_nondet_array",
+          pointer_typet(empty_typet()),
+          locationt(),
+          nondet_array);
+        nondet_array.arguments().push_back(bytes);
+        c_implicit_typecast(nondet_array, gen_pointer_type(t.subtype()), ns);
+        call.arguments().push_back(nondet_array);
+      }
+      else if (is_bytesN_type(t))
+      {
+        // arbitrary bytes, but the length is part of the type
+        side_effect_expr_function_callt nondet_bytes;
+        get_library_function_call_no_args(
+          "nondet_bytes_static",
+          "c:@F@nondet_bytes_static",
+          t,
+          locationt(),
+          nondet_bytes);
+        nondet_bytes.arguments().push_back(
+          from_integer(std::stoul(get_sol_bytesn_size(t)), size_type()));
+        call.arguments().push_back(nondet_bytes);
       }
       else
         call.arguments().push_back(static_cast<const exprt &>(get_nil_irep()));
@@ -824,8 +880,11 @@ bool solidity_convertert::get_high_level_member_access(
     exprt memcall;
     exprt rhs;
 
-    exprt _base;
-    get_static_contract_instance_ref(str, _base);
+    // An object bound to its own declared type is the callee itself, e.g. the
+    // result of `new D(2)`; any other binding goes to the static instance.
+    exprt _base = new_base;
+    if (str != _cname)
+      get_static_contract_instance_ref(str, _base);
 
     // ?fix address?. e.g.
     // B target = B(_addr); // previously
@@ -3602,7 +3661,9 @@ std::string solidity_convertert::get_library_param_id(
   const std::string &param_name,
   int param_ast_id)
 {
-  return "sol:@C@" + lib_cname + "@F@" + func_name + "@" + param_name + "#" +
+  // a free function has no enclosing contract
+  const std::string scope = lib_cname.empty() ? "sol:" : "sol:@C@" + lib_cname;
+  return scope + "@F@" + func_name + "@" + param_name + "#" +
          std::to_string(param_ast_id);
 }
 

@@ -7350,6 +7350,28 @@ Unit tests 1082/1082. Of the 319 tests that are not KNOWNBUG and reach a changed
 other nine fail or give no verdict in 90 s under Z3 on master too. Not run: the full python and numpy labels, SV-COMP, an instrumented
 coverage build.
 
+## 237. The numpy call handler's type tests read the IREP2 type (2026-12-22)
+
+The scalar tests on a legacy type in `numpy/numpy_call_expr.cpp` now read the IREP2 kind through `scalar_probe_type`: the fill of
+`full()` and `ones_like()`, the element type and the `where=`/`out=` casting rules of the arithmetic ufuncs, `reciprocal`, `fmod` and
+`power`, the `transpose`, `dot`, `matmul` and element-wise model selection, and the host fold and range check of a scalar call with
+`dtype=`. No `is_bool`, `is_floatbv`, `is_signedbv` or `is_unsignedbv` call on a type remains in that file. The
+`type_utils::is_number_type(typet)` calls without another kind test beside them, the `char_type()` comparisons and the array and
+pointer tests stay legacy, as do the widths in a dtype's name. No refusal or message changed.
+
+Evidence: `--goto-functions-only` output of the 2745 `regression/numpy` tests and `regression/python` tests that use numpy was
+compared with master's: 126 reach a changed probe and are identical, apart from timings, `__file__`, `unpack`, `compvar` and temporary
+names; the others do not run the changed code. Each of the 23 probes was then made the empty type (never matches), one at a time.
+Existing tests fail for eleven. The new `irep2_ones_like_float`, `irep2_dot_of_float_result` and `irep2_uint8_no_fold_range` pairs and
+`irep2_ufunc_cast_message` fail for four more, and the `irep2_add_float_no_fold` pair when both operand probes of the element-wise model
+selection are broken together. Eight are not pinned by a test of their own: those two operand probes taken singly and `may_hold_float`
+of a literal change only the GOTO of a scratch program; `may_hold_float` of a name, the operator of `arithmetic_element` and the type of
+a folded float change nothing in the programs tried; and the `transpose` of a name is reached only by programs that end in an
+uncaught `symbolic_type_excp` on master too. No program tried reaches the `transpose` of a list literal.
+
+Unit tests 1082/1082. Of the 126 existing tests that reach a changed probe, all pass under Bitwuzla and 125 under Z3; `fmod_symbolic`
+exceeds the 100 s cap under Z3 and verifies in 291 s without it (277 s on master). Not run: the rest of the numpy and python labels, SV-COMP, an instrumented coverage build.
+
 ## 238. The assignment and store type tests read the IREP2 type (2026-12-22)
 
 The scalar tests that decide how an assignment converts its value (`converter/converter_stmt.cpp`) tested the legacy type:
