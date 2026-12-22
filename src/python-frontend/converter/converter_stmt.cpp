@@ -7525,20 +7525,25 @@ void python_converter::reject_numpy_array_retype(
       "branch or loop, or while a function reads it, is not supported");
 }
 
-// A number parameter rebound to a list where it cannot get its own symbol
-// (see is_local_number_to_list_rebind): retyping it in place makes every call
-// that skips the rebind pass the number as a list.
+// A number parameter, or a local in a branch, rebound to a list where it
+// cannot get its own symbol (see is_local_number_to_list_rebind): retyping it
+// in place makes every path that skips the rebind read the number as a list.
 void python_converter::reject_number_to_list_retype(
   const symbolt &symbol,
   const typet &type) const
 {
   if (
-    symbol.is_parameter &&
+    (symbol.is_parameter ||
+     (enclosing_function_node_ != nullptr &&
+      block_nesting_ > function_body_depth_ + 1 &&
+      symbol.location.get_function() == current_func_name_)) &&
     type_handler_.is_numeric_scalar_type(symbol.get_type()) &&
     type == type_handler_.get_list_type())
     throw std::runtime_error(
-      "TypeError: rebinding a number parameter to a list inside a branch or "
-      "loop, or while another scope reads it, is not supported");
+      std::string("TypeError: rebinding a number ") +
+      (symbol.is_parameter ? "parameter" : "variable") +
+      " to a list inside a branch or loop, or while another scope reads it, "
+      "is not supported");
 }
 
 // A NumPy array rebound to an array of another shape or dtype: the symbol
