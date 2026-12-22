@@ -1891,9 +1891,10 @@ static exprt keyword_argument_value(
   size_t i,
   const nlohmann::json &kw)
 {
-  if (i < args.size() && !args[i].id().empty() && !args[i].is_nil())
-    return args[i];
-  return converter.get_expr(kw["value"]);
+  const bool bound =
+    i < args.size() && !args[i].id().empty() && !args[i].is_nil();
+  // A method call converts as a statement, which has no value to pass.
+  return call_as_value(bound ? args[i] : converter.get_expr(kw["value"]));
 }
 
 exprt python_converter::get_function_call(const nlohmann::json &element)
