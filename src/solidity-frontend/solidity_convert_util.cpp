@@ -150,31 +150,6 @@ solidity_convertert::get_src_from_json(const nlohmann::json &ast_node)
   }
 }
 
-bool solidity_convertert::get_constant_value(
-  const int ref_id,
-  std::string &value)
-{
-  log_debug("solidity", "get constant var's value");
-  nlohmann::json tmp = find_node_by_id(src_ast_json, ref_id);
-  while (!tmp.empty() && tmp.contains("value"))
-  {
-    auto val_json = tmp["value"];
-    if (!val_json.contains("value"))
-    {
-      assert(val_json.contains("referencedDeclaration"));
-      int new_ref_id = val_json["referencedDeclaration"].get<int>();
-      tmp = find_node_by_id(src_ast_json, new_ref_id);
-    }
-    else
-    {
-      value = tmp["value"]["value"].get<std::string>();
-      return false;
-    }
-  }
-
-  return true;
-}
-
 void solidity_convertert::get_default_symbol(
   symbolt &symbol,
   std::string module_name,

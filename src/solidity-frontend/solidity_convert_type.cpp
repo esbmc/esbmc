@@ -1037,19 +1037,9 @@ bool solidity_convertert::get_array_pointer_type(
   new_type = gen_pointer_type(base_type);
   if (decl["typeName"].contains("length"))
   {
-    std::string length;
-    if (decl["typeName"]["length"].contains("value"))
-      length = decl["typeName"]["length"]["value"].get<std::string>();
-    else
-    {
-      // assume it's a constant
-      assert(decl["typeName"]["length"].contains("referencedDeclaration"));
-      if (
-        get_constant_value(
-          decl["typeName"]["length"]["referencedDeclaration"], length))
-        return true;
-    }
-    set_sol_array_size(new_type, length);
+    // the length can be any constant expression; solc has evaluated it
+    set_sol_array_size(
+      new_type, get_array_size(decl["typeName"]["typeDescriptions"]));
     set_sol_type(new_type, SolidityGrammar::SolType::ARRAY);
   }
   else

@@ -706,7 +706,6 @@ protected:
     std::string id,
     locationt location);
 
-  bool get_constant_value(const int ref_id, std::string &value);
   bool get_array_pointer_type(
     const nlohmann::json &decl,
     const typet &base_type,
