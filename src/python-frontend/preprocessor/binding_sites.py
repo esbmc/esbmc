@@ -4,10 +4,11 @@ import ast
 from collections import Counter
 
 
-def binding_sites(module_node):
-    """How many places anywhere in *module_node* bind or declare each name."""
+def binding_sites(module_node, nodes=None):
+    """How many places anywhere in *module_node*, or among *nodes* only, bind
+    or declare each name."""
     sites = Counter()
-    for n in ast.walk(module_node):
+    for n in ast.walk(module_node) if nodes is None else nodes:
         if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             sites[n.id] += 1
         elif isinstance(n, ast.alias):

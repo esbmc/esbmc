@@ -1,2 +1,7 @@
+regression/python/github_10027_star_import_shadowed
+regression/python/github_10027_star_import_shadowed_fail
 regression/python/github_12870
 regression/python/github_12870_fail
+regression/python/github_12870_kinds
+regression/python/github_12870_refused
+regression/python/github_12870_star_fail
