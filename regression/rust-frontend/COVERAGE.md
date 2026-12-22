@@ -4357,3 +4357,68 @@ C++ and no irep2 change.
   `SizeAndAlignOfDst/slice_tail_padding.rs` (2),
   `UnsizedCoercion/assoc_type_tail_coercion.rs` (2) and
   `SliceDst/constant_index_dst_field.rs` (1).
+
+## `Rc<dyn Trait>` and `dyn` tails increment
+
+`Rc<dyn Trait>` points to `RcInner<dyn Trait>`, a struct whose last field is
+unsized, which the driver rejected as a local type. `Types::info` now accepts a
+struct that ends in a `dyn` value, at any depth, and one coercion arm
+(`coerced_pointer`) replaces those of `&T`, `Box<T>` and `Box<dyn Sub>` and covers
+`Rc`, `Arc`, `Weak` and `Pin`. No irep2 extension and no change outside
+`src/rust-frontend`. Taken because trait objects lead the priority list and two
+earlier increments named it next.
+
+- Fixtures (new, 38; `unsupported_rc_dyn` and `unsupported_arc_dyn` removed):
+  `rc_dyn_{,drop_,fn_,upcast_,vec_,weak_}{pass,fail}`, `rc_dyn_leak_fail`,
+  `arc_dyn_{,drop_}{pass,fail}`, and `{pass,fail}` of `rc_refcell_dyn`,
+  `arc_mutex_dyn`, `pin_dyn`, `struct_dyn_tail`, `dyn_tail_align`,
+  `box_struct_dyn_tail_drop`, `size_of_val_dyn`; `unsupported_rc_dyn_{self,from_box,from_raw}`,
+  `unsupported_rc_slice`, `unsupported_ref_dyn`, `unsupported_struct_dyn_constant`,
+  `unsupported_size_of_val_packed_dyn`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla
+  1258/1258, Z3 1257/1258. `recursive_rc_pass`
+  exceeds the cap under Z3, as on master, and reads SUCCESSFUL without it (355 s).
+  The 1220 older ones ran before a last refactoring; since
+  then the `--goto-functions-only` output of all 1258 is unchanged, except for the two
+  rejection fixtures it added.
+- Unit tests: 985/985.
+- Native oracle: 31/31 agree with Bitwuzla's counterexamples and 31/31 with Z3's;
+  every passing fixture is run exhaustively.
+- Kani 0.68.0: 23/27 agree (the four `_fail` fixtures with `--memory-leak-check` are
+  not given to it). `struct_dyn_tail_*` and `dyn_tail_align_*` disagree because
+  Kani places an unsized field without the alignment in the vtable: for
+  `Inner { n: 20u8, value: 7u32 }` as `&Inner<dyn V>` it fails
+  `o.n == 20 && o.value.get() == 7`, which holds natively with and without `-O`.
+- GOTO (`rc_dyn_drop_fail`, `Rc::<dyn Named>::drop_slow`): `_6={ .data=(void
+  *)((unsigned char *)_7.data + 16), .vtable=_7.vtable & 4294967295 };
+  drop_in_place::<dyn Named>(_6)`.
+- Mutation, of the 31 verdict fixtures: size and alignment constants changed 18,
+  tag forced to 0 17, metadata not masked 21, the tail offset of the next larger
+  alignment 5, drop glue of a `dyn` skipped 2. Master rejects all 31.
+- Coverage of the added C++ lines, before that refactoring: 123/130; the other
+  seven are `invalid(...)` checks of malformed MIR.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `64ba348`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, one at a time per driver:
+
+| Outcome (per harness) | master `62c771e4b` | this PR |
+|---|---|---|
+| verdict matches Kani | 283 (35.2%) | 285 (35.5%) |
+| verdict differs | 10 (1.2%) | 10 (1.2%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 73 (9.1%) | 71 (8.8%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+  New matches: `DynTrait/unsized_rc_cast` and `SizeAndAlignOfDst/main`; no other
+  harness changes outcome. The 71 rejections by first diagnostic: calls 23, local
+  types 18 (unions with padding 7, structs with a slice or `str` tail 5), `extern`
+  functions 8, expressions 5, constants 4, transmutes in the crate 4, unsafe calls
+  3, unsize coercions 2, `fn` pointer comparisons 2, `invalid Rust MIR` 2.
+- Limitations: `Rc<[T]>`, `Rc<str>`, `Rc::from(Box<dyn Trait>)`, `Rc::from_raw` of a
+  `dyn`, methods with `self: Rc<Self>` on a `dyn`, `Ref<dyn Trait>` and
+  `size_of_val` of a packed struct are rejected. An `Rc` of an over-aligned type
+  (`#[repr(align(32))]`) still fails `the layout's size differs from the
+  allocation's` falsely, now also as `Rc<dyn Trait>`.
+  `UnsizedCoercion/assoc_type_tail_coercion` stops at `invalid Rust MIR` instead
+  of a located diagnostic, also on master.
+- Next run: structs with a slice or `str` tail, with the address and length
+  representation used here for `dyn`; that also opens `Rc<[T]>`.
