@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust call at .*into_iter\.rs:
+unsupported Rust unsafe call at .*main\.rs:6:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
