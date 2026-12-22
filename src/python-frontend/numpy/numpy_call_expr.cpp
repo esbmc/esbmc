@@ -8431,6 +8431,17 @@ exprt numpy_call_expr::runtime_singular_values_of(
   return double_array(sigmas);
 }
 
+// The square matrix numpy.linalg reads with hermitian=True: the lower
+// triangle mirrored.
+template <typename T>
+static std::vector<std::vector<T>> mirrored_lower(std::vector<std::vector<T>> m)
+{
+  for (std::size_t i = 0; i < m.size(); ++i)
+    for (std::size_t j = i + 1; j < m.size(); ++j)
+      m[i][j] = m[j][i];
+  return m;
+}
+
 // svd(hermitian=True, compute_uv=False) of a square matrix known only at run
 // time: the singular values of the lower triangle mirrored, which is what
 // eigvalsh reads. eigvalsh raises nothing for a non-finite triangle and
@@ -8438,10 +8449,7 @@ exprt numpy_call_expr::runtime_singular_values_of(
 exprt numpy_call_expr::runtime_hermitian_values(
   const std::vector<std::vector<exprt>> &m)
 {
-  std::vector<std::vector<exprt>> lower = m;
-  for (std::size_t i = 0; i < m.size(); ++i)
-    for (std::size_t j = 0; j < m.size(); ++j)
-      lower[i][j] = m[std::max(i, j)][std::min(i, j)];
+  std::vector<std::vector<exprt>> lower = mirrored_lower(m);
   const exprt finite = entries_finite(lower);
   for (auto &row : lower)
     for (exprt &entry : row)
@@ -8623,7 +8631,13 @@ exprt numpy_call_expr::runtime_decomposition(
   const std::vector<std::vector<exprt>> &m)
 {
   if (route == runtime_route::svd_factors)
+  {
+    if (svd_flag("hermitian", false))
+      throw std::runtime_error(
+        "TypeError: numpy.linalg.svd(hermitian=True) factors require "
+        "constant real matrices");
     return runtime_svd_factors(m);
+  }
   if (route == runtime_route::singular_values && svd_flag("hermitian", false))
     return runtime_hermitian_values(m);
   if (route == runtime_route::singular_values)
@@ -9431,15 +9445,9 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigen_decomposition(m);
   if (function == "eigvals")
     return eigenvalues(m);
-  if (svd_values_only() && svd_flag("hermitian", false))
-  {
-    std::vector<std::vector<double>> effective = m;
-    for (std::size_t i = 0; i < m.size(); ++i)
-      for (std::size_t j = i + 1; j < m.size(); ++j)
-        effective[i][j] = m[j][i];
-    return singular_values(effective);
-  }
-  return svd_values_only() ? singular_values(m) : svd_factors(m);
+  const std::vector<std::vector<double>> read =
+    svd_flag("hermitian", false) ? mirrored_lower(m) : m;
+  return svd_values_only() ? singular_values(read) : svd_factors(read);
 }
 
 // The value of svd's boolean keyword `name` (the preprocessor binds the
@@ -9466,10 +9474,6 @@ bool numpy_call_expr::svd_flag(const std::string &name, bool fallback) const
 
 bool numpy_call_expr::svd_values_only() const
 {
-  if (svd_flag("hermitian", false) && svd_flag("compute_uv", true))
-    throw std::runtime_error(
-      "TypeError: numpy.linalg.svd(hermitian=True) factors are not "
-      "supported");
   return !svd_flag("compute_uv", true);
 }
 
@@ -9538,11 +9542,46 @@ static bool dense_factor_route(const std::vector<std::vector<double>> &m)
   return triples[0].sigma - triples[1].sigma <= 2e-12 * frobenius_norm(m);
 }
 
+// Whether two entries of a diagonal matrix share a magnitude. eigh, which
+// hermitian=True calls, may return the vectors of such a singular value in
+// any order: NumPy 2.5.5 swaps the columns of the identity.
+static bool repeated_magnitude(const std::vector<std::vector<double>> &m)
+{
+  const std::vector<singular_triple> triples = diagonal_singular_triples(m);
+  return std::adjacent_find(
+           triples.begin(),
+           triples.end(),
+           [](const singular_triple &a, const singular_triple &b) {
+             return a.sigma == b.sigma;
+           }) != triples.end();
+}
+
+// A row of Vh whose singular value `sigma` is within `radius` of `computed`.
+// With hermitian=True NumPy before 2.5 scales it by the eigenvalue's sign,
+// so that of an exactly zero one is a zero row.
+std::vector<exprt> numpy_call_expr::vh_row(
+  std::vector<exprt> row,
+  const exprt &sigma,
+  double computed,
+  double radius)
+{
+  if (computed > radius || !svd_flag("hermitian", false))
+    return row;
+  const exprt zero = from_double(0.0, double_type());
+  const exprt zeroed =
+    and_exprt(nondet_bool(), binary_relation_exprt(sigma, "=", zero));
+  for (exprt &entry : row)
+    entry = if_exprt(zeroed, zero, entry);
+  return row;
+}
+
 exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
 {
   const std::size_t n = svd_order(m);
   const bool diagonal = n != 0 && is_diagonal(m);
-  if (!diagonal && dense_factor_route(m))
+  if (
+    diagonal ? svd_flag("hermitian", false) && repeated_magnitude(m)
+             : dense_factor_route(m))
     return dense_svd_factors(m);
   const std::vector<singular_triple> triples =
     diagonal ? diagonal_singular_triples(m) : singular_triples_2x2(m);
@@ -9578,7 +9617,8 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
     for (std::size_t k = 0; k < n; ++k)
       row.push_back(us[k][i]);
     u_rows.push_back(double_array(row));
-    vh_rows.push_back(double_array(vs[i]));
+    vh_rows.push_back(
+      double_array(vh_row(vs[i], sigmas[i], triples[i].sigma, value_radius)));
   }
   return linalg_tuple(
     {double_array(u_rows), double_array(sigmas), double_array(vh_rows)});
@@ -10007,7 +10047,12 @@ exprt numpy_call_expr::dense_svd_factors(
   bind_svd_relations(
     m, system, {u, s, vh}, {value_radius, vector_radius}, boxed);
   relate_singular_vectors(m, {u, s, vh}, free_columns);
-  return linalg_tuple({u, s, vh});
+  if (!svd_flag("hermitian", false))
+    return linalg_tuple({u, s, vh});
+  for (std::size_t j = 0; j < k; ++j)
+    vh_rows[j] =
+      double_array(vh_row(vs[j], element(s, j), system.sigma[j], value_radius));
+  return linalg_tuple({u, s, double_array(vh_rows)});
 }
 
 // NumPy evaluates these with its own vectorised code where the CPU has it

@@ -2609,14 +2609,17 @@ bool execution_statet::partial_order_mutex(
     else
     {
       expr2tc refused;
+      const auto named = mutexes;
       track_owner(mutexes, owner, kind != lock_callt::unlock, refused);
+      const bool checked = name == "c:@F@pthread_mutex_unlock_nocheck" ||
+                           name == "c:@F@pthread_mutex_unlock_check";
       switch (kind)
       {
       case lock_callt::unlock:
-        record_unlocks(
-          mutexes,
-          name == "c:@F@pthread_mutex_unlock_nocheck" ||
-            name == "c:@F@pthread_mutex_unlock_check");
+        record_unlocks(mutexes, checked);
+        // The model exempts only an error-checking mutex from this check.
+        if (checked && !is_false(owner.recursive))
+          claim_without_release(named, and2tc(owner.recursive, refused), true);
         return_zero(call, refused, EPERM);
         break;
       case lock_callt::wait:
@@ -2649,14 +2652,27 @@ void execution_statet::claim_unlocked_at_destroy(
     to_symbol2t(call.function).thename != "c:@F@pthread_mutex_destroy_check" ||
     cur_state->guard.is_false())
     return;
-  // The model's check that the mutex is unlocked reads a lock field that
-  // LOCK and UNLOCK events leave alone, so the memory model decides it
-  // through an UNLOCK event, which happens only if the mutex is not held
-  // and so releases nothing.
-  for (const auto &[cond, mutex] :
-       mutex_objects(call.operands.at(0), instruction.location))
+  claim_without_release(
+    mutex_objects(call.operands.at(0), instruction.location),
+    gen_true_expr(),
+    false);
+}
+
+void execution_statet::claim_without_release(
+  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+  const expr2tc &when,
+  bool held_expected)
+{
+  // The model's check reads a lock field that LOCK and UNLOCK events leave
+  // alone, so the memory model decides it through an UNLOCK event, which
+  // happens only if the mutex is not held and so releases nothing.
+  for (const auto &[named, mutex] : mutexes)
   {
-    const expr2tc held = claim_held(cond, false);
+    expr2tc cond = and2tc(named, when);
+    simplify(cond);
+    if (is_false(cond))
+      continue;
+    const expr2tc held = claim_held(cond, held_expected);
     lock_event(
       and2tc(and_guard(cond), not2tc(held)),
       symex_targett::UNLOCK,
@@ -2737,11 +2753,13 @@ expr2tc execution_statet::track_owner(
     expr2tc nested =
       and2tc(owner.recursive, greaterthan2tc(depth, lock ? zero : one));
     simplify(nested);
-    // An error-checking mutex refuses a lock by its owner and an unlock by
-    // any other thread, with EDEADLK and EPERM.
-    expr2tc refuses = and2tc(
-      owner.errorcheck,
-      lock ? greaterthan2tc(depth, zero) : equality2tc(depth, zero));
+    // An error-checking mutex refuses a lock by its owner with EDEADLK, and
+    // either kind refuses an unlock by any other thread with EPERM.
+    expr2tc refuses =
+      lock
+        ? and2tc(owner.errorcheck, greaterthan2tc(depth, zero))
+        : and2tc(
+            or2tc(owner.errorcheck, owner.recursive), equality2tc(depth, zero));
     simplify(refuses);
     const expr2tc outer = !lock                ? zero
                           : is_nil_expr(taken) ? one
