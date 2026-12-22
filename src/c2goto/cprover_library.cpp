@@ -277,6 +277,7 @@ const static std::vector<std::string> solidity_c_models = {
   "bytes_dynamic_get",
   "bytes_dynamic_equal",
   "bytes_dynamic_to_mapping_key",
+  "bytes_dynamic_to_hash_input",
   "bytes_dynamic_push",
   "bytes_dynamic_pop",
   "bytes_dynamic_to_uint",

@@ -375,6 +375,19 @@ __ESBMC_HIDE:;
   return result;
 }
 
+/* The argument of a hash function. Up to 31 bytes, distinct values stay
+ * distinct; every further byte is folded in by a rotation. */
+uint256_t
+bytes_dynamic_to_hash_input(const BytesDynamic *b, const BytesPool *pool)
+{
+__ESBMC_HIDE:;
+  bytes_dynamic_init_check(b->initialized);
+  uint256_t result = b->length;
+  for (size_t i = 0; i < b->length; i++)
+    result = ((result << 8) | (result >> 248)) ^ pool->pool[b->offset + i];
+  return result;
+}
+
 void bytes_dynamic_push(BytesDynamic *b, unsigned char value, BytesPool *pool)
 {
 __ESBMC_HIDE:;

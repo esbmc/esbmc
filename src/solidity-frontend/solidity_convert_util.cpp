@@ -654,6 +654,32 @@ void solidity_convertert::get_aux_array(
 
   added_symbol.set_value(new_src_expr);
   new_expr = symbol_expr(added_symbol);
+  if (
+    std::all_of(
+      new_src_expr.operands().begin(),
+      new_src_expr.operands().end(),
+      [](const exprt &op) {
+        const exprt &value = op.is_typecast() ? op.op0() : op;
+        return value.is_constant() || value.id() == "string-constant";
+      }))
+  {
+    added_symbol.set_value(new_src_expr);
+    return;
+  }
+
+  // A static array is initialized once, before the program starts. Elements
+  // such as local variables are stored where the literal is evaluated.
+  added_symbol.set_value(gen_zero(get_complete_type(t, ns), true));
+  for (size_t i = 0; i < new_src_expr.operands().size(); i++)
+  {
+    exprt assign = side_effect_exprt("assign", sub_t);
+    assign.copy_to_operands(
+      index_exprt(new_expr, from_integer(i, size_type()), sub_t),
+      new_src_expr.operands()[i]);
+    assign.location() = loc;
+    convert_expression_to_code(assign);
+    move_to_front_block(assign);
+  }
 }
 
 void solidity_convertert::get_size_expr(const exprt &rhs, exprt &size_expr)

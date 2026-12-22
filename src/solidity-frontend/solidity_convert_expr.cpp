@@ -1531,6 +1531,31 @@ bool solidity_convertert::get_call_expr(
           get_library_function_call(
             new_expr, new_expr.type(), empty_json, expr, call))
           return true;
+
+        // the hash models take a uint256
+        if (
+          sol_name == "keccak256" || sol_name == "sha256" ||
+          sol_name == "ripemd160")
+        {
+          exprt &arg = call.arguments().at(0);
+          if (arg.id() == "string-constant")
+            convert_type_expr(ns, arg, byte_dynamic_t, expr);
+          if (is_bytes_type(arg.type()))
+          {
+            locationt loc;
+            get_location_from_node(expr, loc);
+            side_effect_expr_function_callt input;
+            get_library_function_call_no_args(
+              "bytes_dynamic_to_hash_input",
+              "c:@F@bytes_dynamic_to_hash_input",
+              unsignedbv_typet(256),
+              loc,
+              input);
+            input.arguments().push_back(arg);
+            input.arguments().push_back(get_dynamic_pool());
+            arg = input;
+          }
+        }
       }
     }
 

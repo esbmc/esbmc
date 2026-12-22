@@ -808,10 +808,23 @@ bool solidity_convertert::get_sol_builtin_ref(
             if (func["arguments"].size() == 0)
               // x.push() == x.push(0x00)
               value_expr = gen_zero(uint_type());
-            else if (
-              get_expr(
-                func["arguments"][0], expr["argumentTypes"][0], value_expr))
-              return true;
+            else
+            {
+              const nlohmann::json bytes1 = {
+                {"typeIdentifier", "t_bytes1"}, {"typeString", "bytes1"}};
+              const nlohmann::json &arg_type = expr["argumentTypes"][0];
+              const bool is_string =
+                arg_type["typeIdentifier"].get<std::string>().compare(
+                  0, 16, "t_stringliteral_") == 0;
+              if (
+                get_expr(
+                  func["arguments"][0],
+                  is_string ? bytes1 : arg_type,
+                  value_expr))
+                return true;
+              if (is_bytesN_type(value_expr.type()))
+                convert_type_expr(ns, value_expr, unsigned_char_type(), expr);
+            }
 
             // push value must be byte-sized
             if (value_expr.type() != unsigned_char_type())
