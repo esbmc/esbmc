@@ -367,10 +367,10 @@ bool solidity_convertert::get_statement(
     if (
       get_sol_type(return_exrp_type) == SolidityGrammar::SolType::TUPLE_RETURNS)
     {
+      const nlohmann::json &tuple_json = strip_parentheses(stmt["expression"]);
       if (
-        stmt["expression"]["nodeType"].get<std::string>() !=
-          "TupleExpression" &&
-        stmt["expression"]["nodeType"].get<std::string>() != "FunctionCall")
+        !is_tuple_literal(tuple_json) &&
+        tuple_json["nodeType"] != "FunctionCall")
       {
         log_error("Unexpected tuple");
         return true;
@@ -389,8 +389,7 @@ bool solidity_convertert::get_statement(
       // get lhs
       exprt lhs = symbol_expr(*context.find_symbol(tid));
 
-      if (
-        stmt["expression"]["nodeType"].get<std::string>() == "TupleExpression")
+      if (is_tuple_literal(tuple_json))
       {
         // return (x,y) ==>
         // tuple.mem0 = x; tuple.mem1 = y; return ;
@@ -399,7 +398,7 @@ bool solidity_convertert::get_statement(
         // hack: we need the expression block, not tuple instance
         current_lhsDecl = true;
         exprt rhs;
-        if (get_expr(stmt["expression"], rhs))
+        if (get_expr(tuple_json, rhs))
           return true;
         current_lhsDecl = false;
 
@@ -435,55 +434,22 @@ bool solidity_convertert::get_statement(
       }
       else
       {
-        // return func(); ==>
-        // tuple1.mem0 = tuple0.mem0; return;
+        // return func(); ==> tuple1.mem0 = tuple0.mem0; ...; return;
+        // return addr.call(""); fills the tuple from the low-level result
+        code_blockt members;
+        for (const auto &comp : to_struct_type(lhs.type()).components())
+        {
+          exprt member;
+          if (get_tuple_member_call(lhs.identifier(), comp, member))
+            return true;
+          members.copy_to_operands(member);
+        }
 
-        // get rhs
         exprt rhs;
-        if (get_tuple_function_ref(stmt["expression"]["expression"], rhs))
-          return true;
-
-        // add function call
-        exprt func_call;
         if (
-          get_expr(
-            stmt["expression"],
-            stmt["expression"]["typeDescriptions"],
-            func_call))
+          get_expr(tuple_json, tuple_json["typeDescriptions"], rhs) ||
+          construct_tuple_assigments(stmt, members, rhs))
           return true;
-        get_tuple_function_call(func_call);
-
-        size_t ls = to_struct_type(lhs.type()).components().size();
-        size_t rs = to_struct_type(rhs.type()).components().size();
-        if (ls != rs)
-        {
-          log_error("Unexpected tuple structure");
-          abort();
-        }
-
-        for (size_t i = 0; i < ls; i++)
-        {
-          // lop: struct member call (e.g. tupleA.men0)
-          exprt lop;
-          if (
-            get_tuple_member_call(
-              lhs.identifier(),
-              to_struct_type(lhs.type()).components().at(i),
-              lop))
-            return true;
-
-          // rop: struct member call (e.g. tupleB.men0)
-          exprt rop;
-          if (
-            get_tuple_member_call(
-              rhs.identifier(),
-              to_struct_type(rhs.type()).components().at(i),
-              rop))
-            return true;
-
-          // do assignment
-          get_tuple_assignment(stmt, lop, rop);
-        }
       }
       // do return in the end
       exprt return_expr = code_returnt();

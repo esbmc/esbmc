@@ -418,6 +418,8 @@ bool solidity_convertert::construct_tuple_assigments(
       rhs_call_json = &strip_parentheses(expr["rightHandSide"]);
     else if (expr.contains("initialValue"))
       rhs_call_json = &strip_parentheses(expr["initialValue"]);
+    else if (expr.contains("expression")) // return func();
+      rhs_call_json = &strip_parentheses(expr["expression"]);
 
     if (rhs_call_json && rhs_call_json->contains("expression"))
     {
