@@ -4183,11 +4183,9 @@ types Kani's harnesses stop at.
   `unsupported_dyn_iterator_nested`, `unsupported_box_dyn_error_from`.
   `unsupported_box_dyn_fn_once_shim_glue` is still rejected; its diagnostic now
   names the crate's call instead of a line of core.
-- Rust fixtures: 1145/1145 under Bitwuzla and 1145/1145 under Z3. Five runs
-  first hit the 120 s limit while the build shared the CPU (`recursive_rc_pass`,
-  `memrchr_rfind_pass` twice, `chars_count_nondet_fail`,
-  `binary_heap_concrete_pass`); rerun with a longer limit they pass in 66 to
-  95 s, as on master, and their GOTO programs equal master's. Unit tests: 982/982.
+- With Vec drop glue (#12806) merged: Rust fixtures 1171/1171 under Bitwuzla and
+  1171/1171 under Z3, unit tests 983/983. The Kani table below predates that
+  merge.
 - Native oracle: 16/16 agree (passing ones exhaustive), and 8/8 failing ones with
   Z3's counterexamples. Kani 0.68.0: 16/16 agree, with an unwind bound of 5 for
   `dyn_iterator_ref_*`.
