@@ -7338,7 +7338,7 @@ The scalar tests on a legacy type in `numpy/numpy_call_expr.cpp` now read the IR
 pointer tests stay legacy, as do the widths in a dtype's name. No refusal or message changed.
 
 Evidence: `--goto-functions-only` output of the 2745 `regression/numpy` tests and `regression/python` tests that use numpy was
-compared with master's: 130 reach a changed probe and are identical, apart from timings, `__file__`, `unpack`, `compvar` and temporary
+compared with master's: 126 reach a changed probe and are identical, apart from timings, `__file__`, `unpack`, `compvar` and temporary
 names; the others do not run the changed code. Each of the 23 probes was then made the empty type (never matches), one at a time.
 Existing tests fail for eleven. The new `irep2_ones_like_float`, `irep2_dot_of_float_result` and `irep2_uint8_no_fold_range` pairs and
 `irep2_ufunc_cast_message` fail for four more, and the `irep2_add_float_no_fold` pair when both operand probes of the element-wise model
