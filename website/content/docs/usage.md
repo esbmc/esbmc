@@ -1522,6 +1522,59 @@ passes on its own; with `--no-return-value-opt` the `return b;` takes `make`'s
 frame to 1024 bits and fails (`[make.assertion.2] line 6 Stack limit property
 was violated`).
 
+## Limiting ESBMC's memory
+
+```sh
+esbmc file.c --memlimit 2g
+```
+
+`--memlimit` caps the memory ESBMC itself may use, so a run that would exhaust
+the machine stops with `ERROR: Out of memory` instead. The value takes a suffix
+`b`, `k`, `m` or `g`; a bare number is in megabytes, and any other suffix stops
+the run with `ERROR: Unrecognized memlimit suffix`. ESBMC applies it as the
+process's data-segment limit (`RLIMIT_DATA`). ESBMC does not support it on
+Windows (`Can't memlimit on Windows, sorry`), and macOS refuses every value:
+
+```
+Couldn't set memory limit: Invalid argument
+```
+
+## Copying a `realloc` of symbolic size
+
+When the size of a `realloc` is not a constant, ESBMC copies at most 128
+elements of the old block into the new one; the rest of the new block is left
+unconstrained. `--max-symbolic-realloc-copy N` raises or lowers that bound. A
+known size is always copied whole.
+
+For memory from `malloc`, the elements are **bytes**, not the elements of the
+type the program uses. Here the block holds up to 40 `int`s, which is 160
+bytes:
+
+```c
+#include <assert.h>
+#include <stdlib.h>
+
+int main()
+{
+  unsigned n;
+  __ESBMC_assume(n >= 30 && n <= 40);
+  int *p = malloc(n * sizeof(int));
+  if (!p)
+    return 0;
+  p[n - 1] = 7;
+  int *q = realloc(p, (n + 1) * sizeof(int));
+  if (q)
+    assert(q[n - 1] == 7);
+  return 0;
+}
+```
+
+By default the assertion fails for an `n` above 32, whose last `int` lies past
+the first 128 bytes (`[main.assertion.2] line 14 assertion q[n - 1] == 7`).
+With `--max-symbolic-realloc-copy 160` the whole block is copied and the
+program verifies successfully. A larger bound adds a guarded copy per element
+to the formula.
+
 ## Multiple Property Verification
 
 ```sh
