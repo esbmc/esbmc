@@ -68,6 +68,18 @@ bool is_terminating_call(const irep_idt &identifier)
   return terminators.count(trailing_symbol_name(identifier)) != 0;
 }
 
+// Whether symex_assign can assign to \p e. `&x`, a decayed array or `p + 1`
+// is held in no variable, so an unknown call cannot invalidate it either.
+bool is_assignable(const expr2tc &e)
+{
+  if (is_typecast2t(e))
+    return is_assignable(to_typecast2t(e).from);
+  if (is_if2t(e))
+    return is_assignable(to_if2t(e).true_value) &&
+           is_assignable(to_if2t(e).false_value);
+  return is_lvalue(e);
+}
+
 // A function declared noreturn does not return to its caller (C11 6.7.4p8),
 // so with no body to run, a call to it ends the path. Not so for longjmp and
 // the thread exits: control goes on at setjmp or in the other threads, which
@@ -728,9 +740,9 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
      */
     if (options.get_bool_option("unknown-method-args-check"))
     {
-      for (auto argument : call.operands)
+      for (const expr2tc &argument : call.operands)
       {
-        if (is_pointer_type(argument->type))
+        if (is_pointer_type(argument->type) && is_assignable(argument))
         {
           // Create an invalid pointer
           type2tc ptr_type = pointer_type2tc(get_empty_type());

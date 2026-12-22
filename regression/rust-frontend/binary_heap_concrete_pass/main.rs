@@ -1,4 +1,3 @@
-// THOROUGH: Z3 does not finish this fixture (#12719).
 use std::collections::BinaryHeap;
 
 fn main() {

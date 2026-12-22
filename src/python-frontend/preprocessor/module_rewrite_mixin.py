@@ -4,7 +4,7 @@ import copy
 import types
 from collections import Counter
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, has_star_import
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
 from preprocessor.check_type_lowering import lower_check_type
@@ -111,12 +111,6 @@ _BUILTIN_FUNCTIONS = {
 }
 
 
-def _has_star_import(module):
-    return any(
-        isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
-        for n in ast.walk(module))
-
-
 def _read_before_def(module, i):
     """Whether `module.body[i]`'s name occurs in an earlier top-level
     statement or in the def's own header, which runs before it binds."""
@@ -132,7 +126,7 @@ def _rename_builtin_defs(module):
     the converter calls it instead of the builtin (#10159). Only when the def
     binds the name nowhere else and nothing reads the name before the def
     runs: every read then means the def."""
-    if _has_star_import(module):
+    if has_star_import(module):
         return  # a star import binds names that binding_sites cannot see
     sites = binding_sites(module)
     taken = set(sites) | {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}

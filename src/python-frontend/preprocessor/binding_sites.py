@@ -21,3 +21,9 @@ def binding_sites(module_node):
         elif isinstance(n, ast.MatchMapping) and n.rest:
             sites[n.rest] += 1
     return sites
+
+
+def has_star_import(module):
+    return any(
+        isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
+        for n in ast.walk(module))
