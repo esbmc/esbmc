@@ -4170,10 +4170,10 @@ thread_local const simplify_assumptions::sourcet
 thread_local const simplify_assumptions::canonicalt
   *simplify_assumptions::current_canonical = nullptr;
 
-/// The bound `e <= v` (\p upper) or `e >= v` that the ordering \p cmp gives
-/// \p e, which is compared with \p kv on its left or right; false for any
-/// other expression.
-static bool ordering_bound(
+/// The bound `e <= v` (\p upper) or `e >= v` that the comparison \p cmp gives
+/// \p e, which is compared with \p kv on its left or right; `e == kv` gives its
+/// upper one. False for any other expression.
+static bool comparison_bound(
   const expr2tc &cmp,
   bool e_left,
   const BigInt &kv,
@@ -4193,6 +4193,10 @@ static bool ordering_bound(
     less = false;
     strict = is_greaterthan2t(cmp);
     break;
+  case expr2t::equality_id:
+    upper = true;
+    v = kv;
+    return true;
   default:
     return false;
   }
@@ -4227,8 +4231,8 @@ static bool bounds_operand(
   return upper && to >= from && v < power(2, to) - power(2, from - 1);
 }
 
-/// Tighten [\p lo, \p hi] by \p cmp when it orders \p e, or a cast of it,
-/// against a constant.
+/// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
+/// of it, against a constant.
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4247,7 +4251,7 @@ static void narrow_by_comparison(
   BigInt v;
   if (
     !is_constant_int2t(k) ||
-    !ordering_bound(cmp, e_left, to_constant_int2t(k).value, upper, v) ||
+    !comparison_bound(cmp, e_left, to_constant_int2t(k).value, upper, v) ||
     !bounds_operand(e_left ? side_1 : side_2, e, upper, v, non_negative))
     return;
   if (upper)
@@ -4257,7 +4261,7 @@ static void narrow_by_comparison(
     // lo starts at 0, so there is nothing to tighten.
     have_lo |= non_negative;
   }
-  else if (v >= 0)
+  if ((!upper || is_equality2t(cmp)) && v >= 0)
   {
     lo = have_lo && lo > v ? lo : v;
     have_lo = true;
@@ -4354,12 +4358,32 @@ static bool bitand_bound(const bitand2t &band, BigInt &lo, BigInt &hi)
   return left || right;
 }
 
+/// non_negative_bound of `x | y`, or of `x ^ y` when not \p is_or: neither sets
+/// a bit above the highest its operands can have, nor exceeds their sum.
+static bool bitor_bound(
+  const expr2tc &x,
+  const expr2tc &y,
+  bool is_or,
+  BigInt &lo,
+  BigInt &hi)
+{
+  BigInt ylo, yhi;
+  if (!non_negative_bound(x, lo, hi) || !non_negative_bound(y, ylo, yhi))
+    return false;
+  lo = is_or ? std::max(lo, ylo) : BigInt(0);
+  BigInt above = 1;
+  while (above <= hi || above <= yhi)
+    above *= 2;
+  hi = std::min(hi + yhi, above - 1);
+  return true;
+}
+
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
 /// in them without wrapping: built from non-negative constants, symbols the
 /// simplify_assumptions or an unsigned type bound, `%` and `&` by a constant,
 /// `<<`, `>>` and `/` by a constant, `?:` of two so bounded values (the true
-/// one under its condition), and `+`, `*` and casts of operands so bounded.
-/// False when no such bounds are known.
+/// one under its condition), and `+`, `*`, `|`, `^` and casts of operands so
+/// bounded. False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
@@ -4401,6 +4425,12 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
     return is_signedbv_type(e) &&
            quotient_bound(
              to_ashr2t(e).side_1, to_ashr2t(e).side_2, true, lo, hi);
+  case expr2t::bitor_id:
+    return bitor_bound(
+      to_bitor2t(e).side_1, to_bitor2t(e).side_2, true, lo, hi);
+  case expr2t::bitxor_id:
+    return bitor_bound(
+      to_bitxor2t(e).side_1, to_bitxor2t(e).side_2, false, lo, hi);
   case expr2t::if_id:
     return selected_bound(to_if2t(e), lo, hi);
   case expr2t::shl_id:
