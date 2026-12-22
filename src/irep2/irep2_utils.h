@@ -359,6 +359,15 @@ inline bool is_symbol_named(const expr2tc &e, const irep_idt &id)
   return is_symbol2t(e) && to_symbol2t(e).thename == id;
 }
 
+/// Whether \p e denotes a place whose address can be taken. Dereference
+/// lowering can turn a member read through an untyped allocation into a value
+/// rebuilt from bytes, and that has no address.
+inline bool is_lvalue(const expr2tc &e)
+{
+  return is_symbol2t(e) || is_member2t(e) || is_index2t(e) ||
+         is_dereference2t(e);
+}
+
 /// Whether the symbol named @p id occurs in @p e.
 bool mentions_symbol(const expr2tc &e, const irep_idt &id);
 
