@@ -46,14 +46,22 @@ exprt python_list::build_set_membership_call(
     elem_types().record(
       set.id.as_string(), elem_info.elem_symbol->id.as_string(), elem.type());
 
-  if (!may_equal_other_number || method_name == "add")
+  if (!may_equal_other_number)
     return converter_.convert_expression_to_code(call);
 
-  // 1, 1.0 and True are one element: look the number up by value.
-  const exprt index =
-    find_number(elem, build_symbol(set), "set.discard()", elem_info.location);
+  // 1, 1.0 and True are one element: look the number up by value. The push,
+  // unlike __ESBMC_set_add, stores a float in the float buffer, where a later
+  // lookup reads it as a constant.
+  const exprt index = find_number(
+    elem, build_symbol(set), "set." + method_name + "()", elem_info.location);
   code_ifthenelset guard;
   guard.location() = elem_info.location;
+  if (method_name == "add")
+  {
+    guard.cond() = is_absent(index);
+    guard.then_case() = to_code(build_push_list_call(set, op, elem));
+    return guard;
+  }
   const symbolt *remove_at =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove_at");
   assert(remove_at);
