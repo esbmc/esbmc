@@ -121,6 +121,7 @@ limitations.
 | reads and writes through a pointer of `()` and of zero-sized tuples, arrays and structs that hold a `()` (`*p`, `*p = ()`, `(*p).0`, `ptr::read`, `ptr::write`, `Vec<()>::push`, `pop` and indexing) | a write assigns a local instead of `*p`; a read is the zero-sized constant of the type (`0` for `()`); through a reference or a box, first `code_assert2t` that the pointer is not null (`non_null`) | supported (#12758) | `vec_unit_*`, `unsafe_unit_*` | `()` is one byte here and zero bytes in Rust, so the dereference checks failed at addresses where a size-zero access is valid (`core::ptr`, "Safety"): dangling, past the end and, for `read` and `write`, null. Only an inhabited pointee of size 0 and alignment 1 is exempt: `(u8, ())` keeps its checks (`unsafe_unit_field_ptr_end_fail`), and a borrow of a null `*mut ()` still fails (`unsafe_unit_ref_null_fail`), as does an access through a null reference (`unsafe_unit_null_*`). `vec![(); n]`, `vec![(), ()]`, `VecDeque<()>` and `<*mut ()>::as_ref` are still rejected. Copies are not exempt: `Vec::<()>::append` of a non-empty vector is a false alarm (#12914) |
 | `Vec<T>` of sized elements with drop glue (`Box`, `Box<dyn Trait>`, `String`, `Vec`, `Rc`, user `Drop`, also zero-sized): `push`, `pop`, `vec![a, b]`, `vec![x; n]` of boxes, indexing, `truncate`, `clear`, `into_iter` (partly consumed), drop | alloc's own MIR; its `ptr::drop_in_place` of `*mut [T]` is a `code_function_call2t` of rustc's `drop_in_place::<[T]>` shim, which reads the length with `member2t` and calls the element's glue on `address_of2t`(`index2t`) in a loop | supported (PR #12806) | `vec_drop_*`, `vec_box_*`, `vec_rc_*`, `vec_nested_*`, `vec_string_pass`, `vec_macro_box_pass`, `vec_into_iter_box_pass`, `unsupported_vec_remove_box`, `unsupported_vecdeque_box`, `unsupported_unsafe_drop_in_place_slice*` | elements drop in index order, each once, before the buffer is freed (`vec_drop_order_fail`, `vec_drop_second_fail`, `vec_drop_leak_fail`); a length symex cannot fold needs `--incremental-bmc`; `remove`, `swap_remove`, `insert` and `VecDeque` of such elements stay rejected at `ptr::copy` |
 | `Vec::into_iter` and `for x in vec` for sized, non-zero-sized elements: `IntoIter::next`, `len`, `size_hint`, drop of the iterator | alloc's own MIR for `vec::IntoIter` and its `DropGuard` (pointer reads and `NonNull` arithmetic, as for `Vec`). `into_iter`'s transmute of the buffer's `NonNull<u8>` to `NonNull<T>` is a `typecast2t` of the pointer inside; core's `assert_eq!` in `ExactSizeIterator::len` passes `AssertKind::Eq` and `None` as constants, which become the `left == right` `code_assert2t` message; core's `drop_in_place` of a pointee with no drop glue is a goto | supported (this PR) | `vec_into_iter_*`, `unsupported_vec_into_iter_*` | `Vec<ZST>` is rejected; elements with drop glue: previous row (`collect` and `extend`: next row); a loop over two or more elements does not finish in 100 s under Z3 (see the increment note) |
+| loops over a `Vec`, `VecDeque` or `BinaryHeap` by reference: `for x in &v`, `for x in &mut v` (not a heap), `&Vec` as `impl IntoIterator`; `&String` as the pattern of `starts_with`, `ends_with` and `strip_prefix`; a verdict from plain BMC for these, `v.iter()`, `v.iter_mut()` and `for x in v` when the buffer comes from `vec![..]` | alloc's own MIR for `IntoIterator` of `&Vec`, `&mut Vec`, `&VecDeque`, `&mut VecDeque` and `&BinaryHeap` (`member2t` of the pointer and length, then core's slice iterator); `c:@__ESBMC_rounding_mode`, the operand every `typecast2t` names, is a global assigned 0 at entry, so symex propagates a buffer address behind several pointer casts and the loop's exit test folds | supported (PR #12877) | `vec_for_*`, `vecdeque_for_*`, `binary_heap_for_ref_*`, `str_string_pattern_*`, `unsupported_vec_drain` | the mode is Rust's only one (to nearest, ties to even); `break` out of a loop that consumes a `Vec` of elements with drop glue, a `Vec` of `Vec`s and a symbolic length still need `--incremental-bmc` |
 | `Vec` from iterators: `collect::<Vec<_>>()` and `extend` of ranges, slice iterators, `from_fn` and their adapters; `collect` of a `vec::IntoIter` (reused allocation, partly consumed) and of its adapters (`map`, `filter`, `enumerate`, `skip`, `take`: in place when the element types have the same alignment, shrinking the buffer when needed); `extract_if` of integer elements | alloc's own MIR for `spec_from_iter`, `in_place_collect` and `extract_if`; their `ptr::copy` and `copy_nonoverlapping` of integers are one `memmove` or `memcpy` as in core (`core_integer_copy`) | supported (this PR) | `vec_collect_*`, `vec_extend_map_*`, `vec_extract_if_*`, `vec_into_iter_collect_pass`, `unsupported_vec_extract_if_struct` | a copy of non-integer elements (`extract_if` or a partly consumed `collect` of structs or `char`) and elements with drop glue are rejected. A loop over a `vec::IntoIter` does not terminate under plain BMC (see the increment note), so those fixtures use `--incremental-bmc`. `Vec<()>` is supported (`vec_unit_collect_*`) |
 | `Vec::spare_capacity_mut`, `Vec::extend_from_within`, `Vec::retain`, `retain_mut`, `dedup`, `dedup_by`, `dedup_by_key` | alloc's own MIR. A slice raw-pointer aggregate accepts a data pointer of any thin pointee, retyped by `typecast2t` (rustc's GVN drops the cast to `*mut MaybeUninit<T>`). The `copy_nonoverlapping` of `spec_extend_from_within`, `retain_mut` and `dedup_by` is the checked copy of `append_elements`: non-overlap asserted, bounds and validity from symex | supported (this PR) | `vec_spare_capacity_*`, `vec_extend_from_within_*`, `vec_retain_*`, `vec_dedup_*` | `retain` and `dedup` loops, and `extend_from_within` of a nondeterministic range, need `--incremental-bmc`. Elements with drop glue are dropped once each since #12806 (`vec_retain_drop_*`) |
 | `Vec::remove`, `Vec::swap_remove` on integer elements (`Vec::insert` stays rejected) | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*`, `unsupported_vec_insert` | `insert` reaches `grow_one` and does not terminate, the shape of the VecDeque `push_back` issue (esbmc#12715), so it is rejected at `ptr::copy` |
@@ -4030,10 +4031,8 @@ their integer copies.
   `vec_extract_if_*` and `vec_collect_in_place_*`; removing it from `core_integer_copy`
   fails `vec_collect_advanced_*`, `vec_extract_if_*` and
   `vec_into_iter_collect_pass`.
-- Open: `for x in vec` and the other loops of `vec::IntoIter` have no verdict
-  under plain BMC. The exit test is `(usize)p == (usize)(p + n)`, where `p` is the
-  `vec![]` buffer behind nested pointer casts; the simplifier does not fold it, so
-  symex unwinds without bound. `--incremental-bmc` decides them.
+- `for x in vec` over a `vec![]` buffer had no verdict under plain BMC; see the
+  loops over `Vec` increment.
 
 ## `Vec::remove` and `swap_remove` increment
 
@@ -4247,3 +4246,64 @@ that also contains `unsafe` is rejected as a transmute, also on master. Coverage
 of added C++ lines: not applicable (no C++ changed).
 
 Next run: `TypeId::of` and `==`, which unlocks `dyn Any`.
+
+## Loops over `Vec` increment
+
+`for x in &v` was rejected: `IntoIterator` for `&Vec` has a reference as its self
+type, which the driver's item filter did not look through. `for x in v.iter()` and
+`for x in v` over a `vec![..]` buffer converted but gave no verdict under plain
+BMC. The exit test compares two addresses behind the cast from
+`*mut MaybeUninit<[T; N]>` to `*mut T`. Every `typecast2t` names
+`__ESBMC_rounding_mode`; the Rust frontend did not define that global, so symex took
+such an address for one that may be stale (`level2t::all_l2_symbols_current`) and
+did not propagate it. The frontend now declares it and assigns 0 at entry, as the C
+frontend's static initialisation and the LD frontend do. No irep2 change and no
+change outside `src/rust-frontend`.
+
+Taken before the Kani ranking's next entries because a loop over a `Vec` is a basic
+construct: of 21 probes of `Vec`, `VecDeque` and `String` iteration, 11 had no
+verdict on master and 4 were rejected.
+
+- Fixtures (new, 19): `vec_for_ref_{pass,last_fail,wide_pass,wide_fail}`,
+  `vec_for_mut_{pass,fail}`, `vec_for_value_{pass,fail,break_pass}`,
+  `vec_for_generic_pass`, `vec_for_symbolic_len_{pass,fail}`,
+  `vecdeque_for_ref_{pass,fail}`, `binary_heap_for_ref_{pass,fail}`,
+  `str_string_pattern_{pass,fail}`, `unsupported_vec_drain`.
+- Rust fixtures: 1171/1171 under Bitwuzla 0.9.0 and 1171/1171 under Z3 4.13.3,
+  `THOROUGH` ones included. `ctest -LE regression`: 983/983.
+- Native oracle: 18/18 agree with Bitwuzla's counterexamples, 8/8 `_fail` with Z3's;
+  every passing fixture is run exhaustively. Kani 0.68.0: 18/18 agree
+  (`--unwind 4`, 6 for `str_string_pattern_*`).
+- GOTO (`vec_for_ref_last_fail`): `__ESBMC_main` is `alloc=ARRAY_OF(0);
+  is_dynamic=ARRAY_OF(0); alloc_size={ 0 }; rounding_mode=0; rust::main()`;
+  `<&Vec<u8> as IntoIterator>::into_iter` reads `_5=self->buf.inner.ptr.pointer;
+  count=self->len` and returns `{ .ptr=self, .end_or_len=self + count }`; the loop
+  ends in `IF _14 == 0 THEN GOTO 2`, and `ASSERT 0 // assertion failed: x % 2 == 0`
+  is in its body.
+- Mutation (scratch builds): without the global, 8 of 14 verdict fixtures (heap and string pairs not run) have no
+  verdict in 20 s; with the old item filter 13 of 18 are rejected; with an iterator whose
+  end is its start 10 of the 14 change verdict, 3 of them from FAILED to SUCCESSFUL. Each of the
+  18 changes under at least one.
+- Kani suite (`oracle/adapt_kani.py`'s adaptation, Kani checkout `8ce0d94`, 799
+  harnesses, 317 dropped, Bitwuzla, 30 s and 3 GB each), master `0354661dd` against
+  this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 277 (34.7%) | 279 (34.9%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 11 (1.4%) | 9 (1.1%) |
+| rejected by the frontend | 75 (9.4%) | 75 (9.4%) |
+| rejected by rustc | 428 (53.6%) | 428 (53.6%) |
+
+  `Iterator/into_iter` and `Vectors/vector_extend_loop` now match, under both
+  solvers. The harnesses that differ are the same 8.
+- Frontend rejections by construct (75): `dyn` of std traits, and `Rc` or `Arc` of
+  `dyn` and slices 12, float `exp`/`ln`/`log`/`powf` 11, `extern` functions 8,
+  unions with padding 7, custom DSTs 8, `fmt` output 4, transmutes in the crate 4,
+  `fn` pointer comparisons 2, thread-locals 2, the rest one or two each.
+- Limitations: `Vec::drain`, `Vec<()>` loops and `String::clone` stay rejected.
+  A `Vec` of `Option`s or other enums with payloads reports a false `array bounds
+  violated` (#12851), which a loop over one now reaches. Coverage of the added C++
+  lines unmeasured.
+- Next run: `Rc<dyn Trait>` and `Arc<dyn Trait>`, after #12868.

@@ -1322,7 +1322,7 @@ fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
         .is_some_and(|i| {
             let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
-            matches!(self_ty.kind(), ty::Adt(adt, _) if in_collection(adt.did()))
+            matches!(self_ty.peel_refs().kind(), ty::Adt(adt, _) if in_collection(adt.did()))
         })
         // A function nested in such a method body (`Drain`'s
         // `join_head_and_tail_wrapping`).
@@ -1331,11 +1331,17 @@ fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 tcx.def_kind(p).is_fn_like() && in_collection(def)
             }))
 }
-// A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
-// and pointer casts, except the growth and the free that the driver replaces.
+// A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
+// `Pattern for &String`), or of the `RawVec` a `Vec` holds. Their bodies are
+// field reads and pointer casts, except the growth and the free that the driver
+// replaces.
 fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(def).is_some_and(|i| {
-        let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
+        let self_ty = tcx
+            .type_of(i)
+            .instantiate_identity()
+            .skip_normalization()
+            .peel_refs();
         let ty::Adt(adt, _) = self_ty.kind() else {
             return false;
         };
