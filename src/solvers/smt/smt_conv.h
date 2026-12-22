@@ -45,6 +45,7 @@ public:
   std::vector<expr2tc> unsat_assumptions();
   bool supports_assumptions() const;
   void pre_solve();
+  void close_int_to_ptr();
   const std::string solver_text();
 
   /** Encode an expression into the solver context. The resulting solver AST
