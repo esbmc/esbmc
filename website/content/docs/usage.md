@@ -1636,6 +1636,52 @@ the path, including those the violated property does not depend on.
 `caller -> callee(arguments) [file:line]`, including the calls inside ESBMC's
 operational models, and stops without verifying.
 
+## Keeping a variable in the counterexample
+
+Slicing drops every assignment that the checked properties do not depend on,
+and the counterexample leaves those out too. `--no-slice-name` keeps one
+variable's assignments while the rest is still sliced. It takes the symbol id
+that `--symbol-table-only` prints after `Symbol......:`:
+
+```c
+// sl.c
+#include <assert.h>
+
+int main()
+{
+  int debug = 42;
+  int x = 1;
+  assert(x == 2);
+  return 0;
+}
+```
+
+```sh
+esbmc sl.c --no-slice-name 'c:sl.c@36@F@main@debug'
+```
+
+Without the option the counterexample holds only the violated assertion; with
+it, a state before that records the assignment:
+
+```
+State 1 file sl.c line 5 column 3 function main thread 0
+----------------------------------------------------
+  debug = 42 (00000000 00000000 00000000 00101010)
+```
+
+A global's id is `c:@NAME`. A local's id holds the file name and the byte offset
+of its declaration, so it changes when the file is edited. Marking the
+declaration keeps working after edits:
+
+```c
+int debug __attribute__((annotate("__ESBMC_no_slice"))) = 42;
+```
+
+`--no-slice-id` keeps a single SSA version of a variable instead: its symbol id
+followed by the suffix that `--program-only` prints, such as
+`'c:sl.c@36@F@main@debug?1!0&0#1'` for `debug?1!0&0#1 == 42`. Both options can
+be given more than once.
+
 ## Bounding the stack
 
 ```sh
@@ -1978,6 +2024,25 @@ Three more views of the GOTO program print and stop:
   analysis computes at each GOTO instruction.
 - `--show-ileave-points` prints the instructions that access a global
   variable, which are the points where threads can interleave.
+
+Before verifying, ESBMC removes the GOTO instructions that do nothing: each
+`SKIP`, such as the one an empty statement leaves, and each jump to the next
+instruction, such as a `break` at the end of a loop body. `--no-remove-no-op`
+keeps them. For this program, `--goto-functions-only` prints 6 instructions in
+`main`; with `--no-remove-no-op` it prints 11, four `SKIP`s and the `GOTO` of
+the `break` among them:
+
+```c
+int main()
+{
+  int x = 0;
+  if (x)
+    ;
+  for (;;)
+    break;
+  return x;
+}
+```
 
 ## Tracing symbolic execution and encoding
 
