@@ -712,7 +712,6 @@ void solidity_convertert::get_aux_array(
 
   symbolt &added_symbol = *move_symbol_to_context(sym);
 
-  added_symbol.set_value(new_src_expr);
   new_expr = symbol_expr(added_symbol);
   if (
     std::all_of(
@@ -720,7 +719,8 @@ void solidity_convertert::get_aux_array(
       new_src_expr.operands().end(),
       [](const exprt &op) {
         const exprt &value = op.is_typecast() ? op.op0() : op;
-        return value.is_constant() || value.id() == "string-constant";
+        return value.is_constant() || value.id() == "struct" ||
+               value.id() == "string-constant";
       }))
   {
     added_symbol.set_value(new_src_expr);
