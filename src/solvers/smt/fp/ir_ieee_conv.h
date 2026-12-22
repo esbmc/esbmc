@@ -42,6 +42,16 @@ public:
    *  Called from smt_solver_baset::convert_assign. */
   void propagate_interval(smt_astt lhs, smt_astt rhs);
 
+  /** Whether integers of `type` are kept in its range: those narrower than
+   *  32 bits under --ir-ieee. Wider ones are unbounded. */
+  bool has_ranged_values(const type2tc &type) const;
+
+  /** `a`, the value of `expr`, reduced modulo 2^width when has_ranged_values
+   *  and `expr` is an operation that can leave the range. assert_symbol_range
+   *  would otherwise contradict an assignment of the unreduced value, which
+   *  makes the whole formula unsatisfiable. */
+  smt_astt wrap_narrow_int(const expr2tc &expr, smt_astt a);
+
   /** Assert C integer type range for narrow symbols (width < 32 bits).
    *  Called from smt_solver_baset::convert_terminal for symbol_id. */
   void assert_symbol_range(

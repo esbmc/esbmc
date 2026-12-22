@@ -2001,6 +2001,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
 
   a = ir_ieee_api->carry_nan_in_value(expr, a);
+  a = ir_ieee_api->wrap_narrow_int(expr, a);
   smt_cache.insert({expr, a, ctx_level});
   return a;
 }

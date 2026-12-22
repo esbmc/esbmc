@@ -17,31 +17,84 @@ void ir_ieee_convt::propagate_interval(smt_astt lhs, smt_astt rhs)
     ir_ra_interval_map[lhs] = it->second;
 }
 
+bool ir_ieee_convt::has_ranged_values(const type2tc &type) const
+{
+  return ctx->ir_ieee && ctx->int_encoding && is_bv_type(type) &&
+         type->get_width() < 32;
+}
+
+/// Smallest and largest value of the bit-vector type @p type.
+static std::pair<BigInt, BigInt> type_range(const type2tc &type)
+{
+  const unsigned w = type->get_width();
+  if (is_signedbv_type(type))
+    return {-BigInt::power2(w - 1), BigInt::power2(w - 1) - 1};
+  return {BigInt(0), BigInt::power2(w) - 1};
+}
+
+smt_astt ir_ieee_convt::wrap_narrow_int(const expr2tc &expr, smt_astt a)
+{
+  if (!has_ranged_values(expr->type))
+    return a;
+
+  const auto [lo, hi] = type_range(expr->type);
+  const BigInt modulus = hi - lo + 1;
+  switch (expr->expr_id)
+  {
+  case expr2t::constant_int_id:
+  {
+    const BigInt &value = to_constant_int2t(expr).value;
+    if (lo <= value && value <= hi)
+      return a;
+    break;
+  }
+  case expr2t::typecast_id:
+  {
+    const type2tc &from = to_typecast2t(expr).from->type;
+    if (is_bool_type(from))
+      return a;
+    if (has_ranged_values(from))
+    {
+      const auto [from_lo, from_hi] = type_range(from);
+      if (lo <= from_lo && from_hi <= hi)
+        return a;
+    }
+    break;
+  }
+  case expr2t::add_id:
+  case expr2t::sub_id:
+  case expr2t::mul_id:
+  case expr2t::div_id:
+  case expr2t::neg_id:
+  case expr2t::shl_id:
+  case expr2t::bitnot_id:
+  case expr2t::byte_update_id:
+    break;
+  default:
+    return a;
+  }
+
+  smt_astt lo_i = ctx->mk_smt_int(lo), hi_i = ctx->mk_smt_int(hi);
+  smt_astt modulus_i = ctx->mk_smt_int(modulus);
+  smt_astt wrapped = ctx->mk_mod(a, modulus_i);
+  if (is_signedbv_type(expr->type))
+    wrapped = ctx->mk_ite(
+      ctx->mk_le(wrapped, hi_i), wrapped, ctx->mk_sub(wrapped, modulus_i));
+  return ctx->mk_ite(
+    ctx->mk_and(ctx->mk_le(lo_i, a), ctx->mk_le(a, hi_i)), a, wrapped);
+}
+
 void ir_ieee_convt::assert_symbol_range(
   const std::string &name,
   smt_astt sym_ast,
   const symbol2t &sym)
 {
-  if (
-    !ctx->ir_ieee || !ctx->int_encoding ||
-    (!is_unsignedbv_type(sym.type) && !is_signedbv_type(sym.type)) ||
-    sym.type->get_width() >= 32 || !ir_ieee_ranged_syms.insert(name).second)
+  if (!has_ranged_values(sym.type) || !ir_ieee_ranged_syms.insert(name).second)
     return;
 
-  const unsigned w = sym.type->get_width();
-  if (is_unsignedbv_type(sym.type))
-  {
-    ctx->assert_ast(ctx->mk_le(ctx->mk_smt_int(BigInt(0)), sym_ast));
-    ctx->assert_ast(
-      ctx->mk_le(sym_ast, ctx->mk_smt_int(BigInt::power2(w) - 1)));
-  }
-  else
-  {
-    ctx->assert_ast(
-      ctx->mk_le(ctx->mk_smt_int(-BigInt::power2(w - 1)), sym_ast));
-    ctx->assert_ast(
-      ctx->mk_le(sym_ast, ctx->mk_smt_int(BigInt::power2(w - 1) - 1)));
-  }
+  const auto [lo, hi] = type_range(sym.type);
+  ctx->assert_ast(ctx->mk_le(ctx->mk_smt_int(lo), sym_ast));
+  ctx->assert_ast(ctx->mk_le(sym_ast, ctx->mk_smt_int(hi)));
 }
 
 void ir_ieee_convt::assert_representable_magnitude(
