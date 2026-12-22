@@ -544,27 +544,8 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     is_byte_update2t(cast.from) ||
     (is_extract2t(cast.from) && is_byte_update2t(to_extract2t(cast.from).from));
 
-  if (!options.get_bool_option("smt-during-symex"))
-    return name_object_by_value(
-      output_sym, cast_to_unsigned, not_matched, from_byte_update);
-
-  if (from_byte_update)
-  {
-    assert_ast(mk_implies(
-      not_matched,
-      address_holds(output_sym, cur_addrspace(), cast_to_unsigned, false)));
-    return output;
-  }
-
-  // If none of the above, match invalid.
-  smt_astt id = convert_terminal(
-    constant_int2tc(int_type, pointer_logic.back().get_invalid_object()));
-  smt_astt one = convert_terminal(constant_int2tc(int_type, BigInt(1)));
-  smt_astt offs = int_encoding ? mk_sub(target, one) : mk_bvsub(target, one);
-  assert_ast(mk_implies(
-    not_matched,
-    mk_and(id->eq(this, output_obj), offs->eq(this, output_offs))));
-  return output;
+  return name_object_by_value(
+    output_sym, cast_to_unsigned, not_matched, from_byte_update);
 }
 
 /* An integer names one pointer wherever it is converted: its object is a
@@ -596,8 +577,9 @@ smt_astt smt_solver_baset::name_object_by_value(
 
 /* A pointer made from an integer names INVALID or a registered object: ids are
  * handed out densely, so one below the largest registered. Sound only once
- * every object is registered, hence never under --smt-during-symex, where
- * conversion goes on after a solve (name_object_by_value is not used there). */
+ * every object is registered: a caller that converts more after a solve must
+ * solve in a pushed context, whose pop reopens what was closed here, as
+ * runtime_encoded_equationt does under --smt-during-symex (#12426). */
 void smt_solver_baset::close_int_to_ptr_objects()
 {
   type2tc int_type = ptraddr_type2();

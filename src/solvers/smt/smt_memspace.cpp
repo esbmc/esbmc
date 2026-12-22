@@ -141,11 +141,26 @@ void smt_solver_baset::note_pointer_provenance(
   if (p == int_provenancet::none)
     return;
   const irep_idt &name = to_symbol2t(lhs).get_symbol_name();
-  int_provenancet &recorded = (*symbol_provenance)[name];
-  recorded = std::max(recorded, p);
+  auto [recorded, unseen] = symbol_provenance->emplace(name, p);
+  if (unseen)
+    provenance_levels.emplace_back(name, ctx_level);
+  recorded->second = std::max(recorded->second, p);
   auto [definition, first] = provenance_definitions.emplace(name, rhs);
-  if (!first)
+  // --multi-property reports the same assignment again for each claim.
+  if (!first && definition->second != rhs)
     definition->second = expr2tc();
+}
+
+void smt_solver_baset::pop_pointer_provenance()
+{
+  while (!provenance_levels.empty() &&
+         provenance_levels.back().second >= ctx_level)
+  {
+    const irep_idt &name = provenance_levels.back().first;
+    symbol_provenance->erase(name);
+    provenance_definitions.erase(name);
+    provenance_levels.pop_back();
+  }
 }
 
 static bool may_hold_pointer(const type2tc &type)
