@@ -7412,20 +7412,24 @@ void python_converter::note_guessed_return(const nlohmann::json &function_node)
     guessed_return_functions_.insert(function_node["name"].get<std::string>());
 }
 
-// Some `return` in `body` adds two parameters that are both tagged, which
-// gives a tagged value whatever the return annotation was inferred as (#10343).
+// Some `return` in `body` adds a tagged parameter and one that is tagged or a
+// str, which gives a tagged value whatever the return annotation was inferred
+// as (#10343).
 static bool returns_sum_of_tagged_params(
   const nlohmann::json &body,
   const code_typet &type,
   const type_handler &types)
 {
-  auto tagged_param = [&](const nlohmann::json &node) {
+  // 2 for a tagged parameter, 1 for a str one, 0 for anything else, so that a
+  // product of 2 or more is a tagged value added to a tagged value or a str.
+  auto rank = [&](const nlohmann::json &node) {
     for (const auto &arg : type.arguments())
       if (
         node.value("_type", std::string()) == "Name" &&
         node.value("id", std::string()) == arg.get_base_name().as_string())
-        return types.is_tagged_scalar_type(arg.type());
-    return false;
+        return 2 * types.is_tagged_scalar_type(arg.type()) +
+               types.is_string_type(arg.type());
+    return 0;
   };
   for (const auto &stmt : body)
   {
@@ -7434,7 +7438,7 @@ static bool returns_sum_of_tagged_params(
       stmt.value("_type", std::string()) == "Return" && value.is_object() &&
       value.value("_type", std::string()) == "BinOp" &&
       value["op"].value("_type", std::string()) == "Add" &&
-      tagged_param(value["left"]) && tagged_param(value["right"]))
+      rank(value["left"]) * rank(value["right"]) >= 2)
       return true;
     for (const char *key : {"body", "orelse"})
       if (

@@ -145,12 +145,12 @@ void goto_symext::copy_memory_content(
   if (!option_value.empty())
     max_symbolic_copy = std::stoull(option_value);
 
+  // A known count is copied whole: capping it too left the elements past
+  // max_symbolic_copy nondet.
   if (is_constant_int2t(copy_count))
   {
-    uint64_t const_copy_count = to_constant_int2t(copy_count).value.to_uint64();
-    uint64_t actual_copy_count = std::min(const_copy_count, max_symbolic_copy);
-
-    for (uint64_t i = 0; i < actual_copy_count; i++)
+    const uint64_t n = to_constant_int2t(copy_count).value.to_uint64();
+    for (uint64_t i = 0; i < n; i++)
     {
       expr2tc idx = constant_int2tc(size_type2(), BigInt(i));
       copy_single_element(

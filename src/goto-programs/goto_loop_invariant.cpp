@@ -670,6 +670,23 @@ collect_symbols_local(const expr2tc &expr, std::set<irep_idt> &symbols)
   }
 }
 
+/// Collect the results of other calls that \p call reads: its arguments and,
+/// for a call through a pointer, its callee.
+/// Conditional temporaries (`tmp$N`) are left out: their definition spans
+/// branches, which stay in front of the loop (#10997).
+static void collect_nested_call_results(
+  const code_function_call2t &call,
+  std::set<irep_idt> &symbols)
+{
+  std::set<irep_idt> read;
+  collect_symbols_local(call.function, read);
+  for (const expr2tc &arg : call.operands)
+    collect_symbols_local(arg, read);
+  for (const irep_idt &id : read)
+    if (id2string(id).find("::$tmp::return_value$") != std::string::npos)
+      symbols.insert(id);
+}
+
 /// Append a copy of \p src to \p dest, keeping jumps inside it pointing at
 /// their copied targets.
 static void append_side_effects(goto_programt &dest, const goto_programt &src)
@@ -719,6 +736,30 @@ static bool jumps_past(
       return true;
   }
   return false;
+}
+
+/// Drop from \p collected, whose last entry comes first in the program, what a
+/// jump at or before \p search can skip. Such code is conditional (#10997);
+/// re-running it unconditionally would clobber its temporary. The result of a
+/// guarded_effects_marker block is only read under its guard, so that may stay.
+static void drop_conditional_effects(
+  const goto_programt &body,
+  goto_programt::targett search,
+  goto_programt::targett last,
+  std::vector<goto_programt::targett> &collected)
+{
+  while (!collected.empty())
+  {
+    if (
+      search->is_goto() &&
+      search->location.comment() != guarded_effects_marker &&
+      jumps_past(*search, collected.back(), last))
+      collected.pop_back();
+    else if (search == body.instructions.begin())
+      return;
+    else
+      --search;
+  }
 }
 
 /// Shared implementation used by both the legacy loop-invariant pass and the
@@ -807,6 +848,7 @@ static void extract_and_remove_side_effects_impl(
         {
           fc_return_syms.insert(sym);
           to_remove.push_back(search);
+          collect_nested_call_results(fc, dep_symbols);
           continue;
         }
       }
@@ -871,12 +913,6 @@ static void extract_and_remove_side_effects_impl(
         collect_symbols_local(search->guard, dep_symbols);
         continue;
       }
-      // Collected code below a branch (`||`, `&&`, `?:`) is conditional
-      // (#10997); re-running it unconditionally would clobber the temporary.
-      // A jump that cannot land past its start, such as an earlier loop's
-      // back edge, only ends it (#11051).
-      if (jumps_past(*search, to_remove.back(), loop_inv_it))
-        return;
       break;
     }
 
@@ -893,6 +929,7 @@ static void extract_and_remove_side_effects_impl(
     break;
   }
 
+  drop_conditional_effects(goto_function.body, search, loop_inv_it, to_remove);
   if (to_remove.empty())
     return;
 
