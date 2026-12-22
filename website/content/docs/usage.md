@@ -559,6 +559,46 @@ unwinding assertions, so the warning above can also appear after
 `Solution found by the inductive step`. That proof is not limited to the bound;
 the warning refers to the unwinding of the individual steps.
 
+### Bounding individual loops
+
+`--show-loops` names each loop twice, by a number across the whole program and
+by its function and its position in that function, counted from 0:
+
+```c
+int main(void)
+{
+  int s = 0;
+  for (int i = 0; i < 3; i++)
+    s++;
+  for (int j = 0; j < 10; j++)
+    s++;
+  __ESBMC_assert(s == 13, "s is 13");
+  return 0;
+}
+```
+
+```
+goto-loop Loop 3 (main:0):
+ file file.c line 4 column 3 function main
+
+goto-loop Loop 4 (main:1):
+ file file.c line 6 column 3 function main
+```
+
+`--unwind 4` is enough for the first loop, but the unwinding assertion of the
+second fails. `--unwindset 4:11` raises the bound of loop 4 alone;
+`--unwindsetname main:1:11` names the same loop by function and position, a
+name that stays the same when loops are added elsewhere, such as in the C
+library models. Both runs verify:
+
+```sh
+esbmc file.c --unwind 4 --unwindsetname main:1:11
+```
+
+Separate several entries with commas. `esbmc --help` lists the qualified
+forms of the function name, such as `N@ns@func` for a function in a namespace
+and `S@Class@method` for a method.
+
 ## Verification Strategies
 
 ESBMC offers several incremental strategies that control how loops are unwound
@@ -860,6 +900,36 @@ int main()
 `--no-pointer-arith-check` turns just this check off, and `--no-bounds-check`
 also disables it. The SV-COMP wrapper turns it off for the memory-safety
 properties. `b.a + 2` is not checked.
+
+## Verifying one function
+
+`--function f` starts verification at `f` instead of `main`. Its parameters get
+nondeterministic values, and globals keep their initial values:
+
+```c
+int g;
+int f(int x)
+{
+  __ESBMC_assert(x != 5, "x is not 5");
+  return x + g;
+}
+int main(void) { return f(0); }
+```
+
+`esbmc file.c` verifies, since `main` only passes 0. `esbmc file.c --function f`
+fails:
+
+```
+  FAILED       [f.assertion.1]  line 4  x is not 5
+```
+
+In C++, when several namespaces or classes define the function, `--function f`
+stops with ``main symbol `f' is ambiguous``. `--class b --function f` picks
+`b::f`.
+
+`--assign-param-nondet` also gives the parameters nondeterministic values at
+every entry to the function, not only the first, so a recursive call does not
+pass on its arguments. A pointer parameter may then point to a fresh object.
 
 ## Function-pointer calls with no target
 
@@ -1415,6 +1485,15 @@ property class in source order. `--claim N` checks only the claim that
 a full run ([#11278](https://github.com/esbmc/esbmc/pull/11278)). The two
 numberings differ, since `--show-claims` counts every claim: `--claim 3` can
 report `[main.division-by-zero.1]`.
+
+A check that already simplifies to true is dropped before it becomes a claim:
+in `int a[2]; a[1] = 0;` the index is in bounds, so `--show-claims` lists
+nothing. `--all-claims` keeps such checks, and the table then reports them as
+passed:
+
+```
+  PASSED       [main.array-bounds-violated.1]  line 4  array bounds violated: array `a' lower bound
+```
 
 ## Showing the calls behind a violation
 
