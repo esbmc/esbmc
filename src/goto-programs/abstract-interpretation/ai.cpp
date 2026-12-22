@@ -426,6 +426,19 @@ bool ai_baset::visit(
     {
       new_data = true;
       put_in_working_set(working_set, to_l);
+
+      // A recursive call site read the exit state before this change; revisit
+      // it so the new state reaches the code after the call.
+      if (to_l->is_end_function())
+        forall_goto_program_instructions (c, goto_program)
+          if (c->is_function_call())
+          {
+            const expr2tc &callee = to_code_function_call2t(c->code).function;
+            if (
+              is_symbol2t(callee) &&
+              reentered_locals(function_of(c), to_symbol2t(callee).thename))
+              put_in_working_set(working_set, c);
+          }
     }
   }
 

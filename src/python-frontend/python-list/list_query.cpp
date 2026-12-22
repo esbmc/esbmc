@@ -2,6 +2,7 @@
 
 #include <python-frontend/set/python_set.h>
 #include <algorithm>
+#include <set>
 
 using namespace python_expr;
 using namespace python_list_detail;
@@ -943,6 +944,51 @@ void python_list::refuse_skipped_eq(
     converter_.refuse_skipped_element_dunder(id, dunders, operation, loc);
 }
 
+/// Whether \p node reads \p name other than as `name[i]`, `name.method()`,
+/// `len(name)`, a comparison operand or a loop iterable: such a read may bind
+/// another name to the list, whose changes the element types do not record.
+static bool may_alias(
+  const nlohmann::json &node,
+  const std::string &name,
+  bool safe = false)
+{
+  // (role, field) of the children that read the list without sharing it. A
+  // call's role names its callee, and an attribute is safe only as one.
+  static const std::set<std::pair<std::string, std::string>> safe_fields = {
+    {"Subscript", "value"},
+    {"Compare", "left"},
+    {"Compare", "comparators"},
+    {"For", "iter"},
+    {"comprehension", "iter"},
+    {"Call:Attribute", "func"},
+    {"Call:len", "args"},
+    {"Attribute", "value"}};
+  if (node.is_array())
+    return std::any_of(node.begin(), node.end(), [&](const auto &child) {
+      return may_alias(child, name, safe);
+    });
+  if (!node.is_object())
+    return false;
+  std::string role = node.value("_type", "");
+  if (role == "Name")
+    return !safe && node.value("id", "") == name &&
+           node["ctx"].value("_type", "") == "Load";
+  if (role == "Call")
+  {
+    const nlohmann::json &func = node["func"];
+    role += ":" + (func.value("_type", "") == "Name" ? func.value("id", "")
+                                                     : func.value("_type", ""));
+  }
+  else if (role == "Attribute" && !safe)
+    role.clear();
+  for (const auto &[field, child] : node.items())
+    if (
+      child.is_structured() &&
+      may_alias(child, name, safe_fields.count({role, field}) != 0))
+      return true;
+  return false;
+}
+
 bool python_list::may_equal_other_number_type(
   const exprt &item,
   const exprt &list) const
@@ -955,8 +1001,11 @@ bool python_list::may_equal_other_number_type(
     std::find(number_types.begin(), number_types.end(), item.type()) ==
     number_types.end())
     return false;
-  return !list.is_symbol() || elem_types().uniform_element_type(
-                                list.identifier().as_string()) != item.type();
+  if (!list.is_symbol())
+    return true;
+  const std::string id = list.identifier().as_string();
+  return elem_types().uniform_element_type(id) != item.type() ||
+         may_alias(converter_.ast(), id.substr(id.rfind('@') + 1));
 }
 
 exprt python_list::contains(const exprt &item, const exprt &list)
