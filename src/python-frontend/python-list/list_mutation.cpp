@@ -1962,6 +1962,40 @@ exprt python_list::build_is_tuple_call(const exprt &list)
     {list});
 }
 
+bool python_list::may_be_str(const exprt &seq)
+{
+  return type_utils::is_string_type(seq.type());
+}
+
+exprt python_list::build_reversed_str_call(const exprt &value)
+{
+  const locationt location = converter_.get_location_from_decl(list_value_);
+  const type_handler &th = converter_.get_type_handler();
+  symbolt &reversed = converter_.create_tmp_symbol(
+    list_value_, "$reversed_str$", th.get_list_type(), exprt());
+  code_declt decl(build_symbol(reversed));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  const symbolt *func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_reversed_str");
+  assert(func);
+  // Each item is a one-character str, stored as a literal's char[2] is.
+  const typet char_str = th.build_array(char_type(), 2);
+  code_function_callt call;
+  call.function() = build_symbol(*func);
+  call.lhs() = build_symbol(reversed);
+  call.arguments() = {
+    value.type().is_array()
+      ? converter_.get_string_handler().get_array_base_address(value)
+      : value,
+    th.tagged_scalar_type_id(char_str)};
+  call.type() = th.get_list_type();
+  call.location() = location;
+  converter_.add_instruction(call);
+  elem_types().record(reversed.id.as_string(), "", char_str);
+  return build_symbol(reversed);
+}
+
 exprt python_list::build_shallow_copy_call(
   const exprt &src_list,
   const nlohmann::json &element,

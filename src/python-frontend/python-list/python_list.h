@@ -918,6 +918,13 @@ public:
     const nlohmann::json &element,
     const std::string &model = "__ESBMC_list_copy_shallow_sz");
 
+  /// Whether @p seq is a str.
+  static bool may_be_str(const exprt &seq);
+
+  /// reversed(@p str): a new list of the one-character strs of @p str, last
+  /// first.
+  exprt build_reversed_str_call(const exprt &str);
+
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
   build_tuple_copy_call(const exprt &src_list, const nlohmann::json &element);
