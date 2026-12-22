@@ -1,12 +1,12 @@
 use std::rc::Rc;
 
 trait T {
-    fn f(&self) -> u8;
+    fn f(self: Rc<Self>) -> usize;
 }
 struct S;
 impl T for S {
-    fn f(&self) -> u8 {
-        1
+    fn f(self: Rc<Self>) -> usize {
+        Rc::strong_count(&self)
     }
 }
 
