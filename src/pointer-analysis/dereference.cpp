@@ -1497,6 +1497,20 @@ reinterpret_scalar(expr2tc &value, const type2tc &type, const namespacet &ns)
 {
   if (base_type_eq(value->type, type, ns))
     return;
+  // A pointer read as a one-field struct is that field: under a bitcast the
+  // value set would lose what a pointer written through the struct points to.
+  if (
+    is_pointer_type(value->type) && is_struct_type(type) &&
+    to_struct_type(type).members.size() == 1)
+  {
+    const type2tc &member = to_struct_type(type).members.front();
+    if (is_scalar_type(member) || is_struct_type(member))
+    {
+      reinterpret_scalar(value, member, ns);
+      value = constant_struct2tc(type, std::vector<expr2tc>{value});
+      return;
+    }
+  }
   if (is_floatbv_type(value->type))
     value = bitcast2tc(get_uint_type(value->type->get_width()), value);
   value = bitcast2tc(type, value);
