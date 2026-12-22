@@ -1,0 +1,8 @@
+regression/esbmc/github_12712_key_delete
+regression/esbmc/github_12712_key_delete_fail
+regression/esbmc/github_12712_mutex_timed
+regression/esbmc/github_12712_mutex_timed_fail
+regression/esbmc/github_12712_rdlock_timed
+regression/esbmc/github_12712_rdlock_timed_fail
+regression/esbmc/github_12712_wrlock_timed
+regression/esbmc/github_12712_wrlock_timed_fail
