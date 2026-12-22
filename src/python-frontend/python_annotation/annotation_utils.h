@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <set>
 #include <string>
 
 // Pure, state-free helpers extracted from python_annotation.h. Each
@@ -62,5 +63,9 @@ std::string invert_substrings(const std::string &input);
 // or "Any" if the shape is unrecognised. Returns an empty string
 // when `args_node` is not an array of at least two entries.
 std::string infer_type_from_default_arg_shape(const nlohmann::json &args_node);
+
+// The type of `x and y` or `x or y` with operands of `types`: "int" when they
+// are bools and ints, else "bool".
+std::string boolop_numeric_type(const std::set<std::string> &types);
 
 } // namespace python_annotation_utils
