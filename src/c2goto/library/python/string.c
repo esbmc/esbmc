@@ -1358,6 +1358,18 @@ __ESBMC_HIDE:;
   return s;
 }
 
+/// Whether @p s starts with a 0 that a nonzero digit follows, which base 0
+/// rejects: int("010", 0).
+static _Bool __python_zero_led_nonzero(const char *s)
+{
+__ESBMC_HIDE:;
+  if (*s != '0')
+    return 0;
+  while (*s == '0' || *s == '_')
+    s++;
+  return *s >= '1' && *s <= '9';
+}
+
 /// Folds the digits at @p *sp into @p *result, advancing @p *sp past them and
 /// any trailing whitespace; returns the parse status (see __python_int).
 static int __python_parse_digits(
@@ -1435,7 +1447,13 @@ __ESBMC_HIDE:;
   }
 
   const char *number_begin = s;
+  const _Bool base_zero = base == 0;
   s = __python_base_prefix(s, &base);
+  if (base_zero && s == number_begin && __python_zero_led_nonzero(s))
+  {
+    *status = 1;
+    return 0;
+  }
 
   long long result = 0;
   *status =

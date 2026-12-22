@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cctype>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -596,6 +597,20 @@ public:
         return false;
     }
     return true;
+  }
+
+  /// Parses @p s, already trimmed, as float() does. strtod also takes a hex
+  /// form and a nan payload, which Python rejects (#12714).
+  static bool parse_py_float(const std::string &s, double &out)
+  {
+    std::string digits;
+    if (
+      s.empty() || s.find_first_of("xX(") != std::string::npos ||
+      !strip_pep515_underscores(s, digits))
+      return false;
+    char *end = nullptr;
+    out = std::strtod(digits.c_str(), &end);
+    return end == digits.c_str() + digits.size();
   }
 
 private:
