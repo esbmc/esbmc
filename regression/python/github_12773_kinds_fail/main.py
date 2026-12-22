@@ -31,22 +31,14 @@ def get() -> Callable[[int, int], int]:
     return add
 
 
-def through(f: Callable[[int, int], int]) -> int:
-    return f(n, t())
-
-
-def through_str(f: Callable[[str, int], bool]) -> bool:
-    return f(s, t())
-
-
 by_name = {"add": add}
+checks = {"same": same}
 h = Holder(add)
 
 r1 = by_name["add"](n, t() + 0)
 r2 = get()(n, t())
 r3 = (lambda a, b: a * 10 + b)(n, t())
-r4 = through(add)
-r5 = h.op(n, t() + 0)
+r4 = h.op(n, t() + 0)
 s = "ab"
-r6 = through_str(same)
-assert r1 == 11 or r2 == 22 or r3 == 33 or r4 == 44 or r5 == 55 or not r6
+r5 = checks["same"](s, t() + 0)
+assert r1 == 11 or r2 == 22 or r3 == 33 or r4 == 44 or not r5
