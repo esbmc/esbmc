@@ -1,2 +1,3 @@
 regression/python/repr_untyped_param
 regression/python/repr_untyped_param_none_fail
+regression/python/repr_untyped_param_quote_fail
