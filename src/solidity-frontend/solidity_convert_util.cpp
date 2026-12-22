@@ -96,10 +96,9 @@ unsigned int solidity_convertert::get_line_number(
   if (final_position)
     byte_position = add_offset(src, byte_position);
 
-  // A `src` range routinely points past the end of contract_contents -- most
-  // often because add_offset below mis-reads the range length, but also when
-  // the .solast was generated from another revision of the source or from a
-  // multi-source compilation. Walking there is an out-of-bounds read whose
+  // A `src` range can point past the end of contract_contents when the .solast
+  // was generated from another revision of the source or from a multi-source
+  // compilation. Walking there is an out-of-bounds read whose
   // result varies per run (esbmc/esbmc#6760); clamping reports the line just
   // past the last one instead.
   byte_position = std::min(byte_position, contract_contents.size());
@@ -118,10 +117,9 @@ size_t
 solidity_convertert::add_offset(const std::string &src, size_t start_position)
 {
   // extract the length from "start:length:index"
-  std::string offset = src.substr(1, src.find(":"));
-  // already added 1 in start_position
-  size_t end_position = start_position + std::stoul(offset);
-  return end_position;
+  const std::string length = src.substr(src.find(":") + 1);
+  // start_position is already one past the first byte
+  return start_position + std::stoul(length) - 1;
 }
 
 std::string
