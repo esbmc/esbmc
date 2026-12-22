@@ -1777,6 +1777,31 @@ size_t __ESBMC_list_find_number(
   return SIZE_MAX;
 }
 
+// How many elements of l equal an int, bool or float item.
+size_t __ESBMC_list_count_number(
+  const PyListObject *l,
+  const void *item,
+  bool item_is_float,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id)
+{
+  if (!l || !item)
+    return 0;
+
+  size_t cnt = 0;
+  size_t i = 0;
+  while (i < l->size)
+  {
+    if (
+      __ESBMC_number_eq(
+        &l->items[i], item, item_is_float, int_id, float_id, bool_id))
+      ++cnt;
+    ++i;
+  }
+  return cnt;
+}
+
 /* ---------- extend list ---------- */
 
 // elem_size: the statically-known element byte width from the frontend, used
