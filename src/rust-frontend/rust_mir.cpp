@@ -1003,7 +1003,8 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 
 // `intrinsics::aggregate_raw_ptr`: a slice pointer from its data pointer and
 // its length; a thin pointer is its data pointer retyped (the metadata is
-// `()`).
+// `()`). The data pointer may have any thin pointee: rustc's GVN drops a cast
+// of it, as in `Vec::spare_capacity_mut` (esbmc#12779).
 expr2tc
 convertert::slice_pointer(const rust_statementt &value, size_t type) const
 {
@@ -1022,9 +1023,10 @@ convertert::slice_pointer(const rust_statementt &value, size_t type) const
   const auto [data, data_kind] = operand(value.operands.data[0]);
   const auto [len, len_kind] = operand(value.operands.data[1]);
   const type2tc &data_type = to_struct_type(types[type]).members[0];
-  if (data->type != data_type || len_kind != rust_typet::u64)
+  if (!is_pointer_type(data->type) || len_kind != rust_typet::u64)
     invalid("raw pointer aggregate type mismatch");
-  return constant_struct2tc(types[type], std::vector<expr2tc>{data, len});
+  return constant_struct2tc(
+    types[type], std::vector<expr2tc>{cast(data_type, data), len});
 }
 
 // The inactive payloads are zero; they are never read.

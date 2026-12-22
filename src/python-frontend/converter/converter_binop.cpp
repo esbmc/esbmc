@@ -969,6 +969,33 @@ exprt python_converter::guard_operand(
   return guarded;
 }
 
+exprt python_converter::guard_method_receiver(
+  const exprt &receiver,
+  const std::string &method,
+  const nlohmann::json &element)
+{
+  if (
+    !receiver.type().is_pointer() || !current_block ||
+    !safe_to_emit_side_effecting_statement())
+    return receiver;
+
+  const bool old_in_lazy_operand = in_lazy_operand_;
+  in_lazy_operand_ = true;
+  const exprt guarded = guard_operand(
+    receiver,
+    element,
+    "receiver",
+    [&](const expr2tc &value, const locationt &loc) {
+      emit_guarded_raise(
+        migrate_expr_back(equality2tc(value, gen_zero(value->type))),
+        "AttributeError",
+        "'NoneType' object has no attribute '" + method + "'",
+        loc);
+    });
+  in_lazy_operand_ = old_in_lazy_operand;
+  return guarded;
+}
+
 exprt python_converter::guard_nonfinite_float_to_int(
   exprt operand,
   const nlohmann::json &element,
@@ -2069,11 +2096,71 @@ exprt python_converter::list_or_range_contains(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  exprt in_range = range_membership(lhs, element);
+  if (type_utils::is_optional_struct(lhs.type()))
+    lhs = materialize_optional(lhs, element);
+  exprt in_range =
+    range_membership(unwrap_optional_if_needed(lhs, element), element);
   if (in_range.is_not_nil())
     return in_range;
-  python_list list(*this, element);
-  return list.contains(lhs, rhs);
+  if (may_hold_none(lhs))
+    return nullable_item_in_list(lhs, rhs, element);
+  return python_list(*this, element).contains(lhs, rhs);
+}
+
+/// A pointer is null for None, and a parameter such as `x: int = None` keeps
+/// its annotated type.
+bool python_converter::may_hold_none(const exprt &value) const
+{
+  const typet &type = value.type();
+  if (type.is_pointer())
+    return type != none_type() && !value.is_address_of();
+  if (type_utils::is_optional_struct(type))
+    return true;
+  const symbolt *symbol =
+    value.is_symbol() ? symbol_table_.find_symbol(value.identifier()) : nullptr;
+  return symbol && symbol->is_parameter && is_number(type);
+}
+
+/// `item in list` when item may be None: only a None element equals None, and
+/// the list model compares any other value by its content.
+exprt python_converter::nullable_item_in_list(
+  const exprt &lhs,
+  const exprt &list,
+  const nlohmann::json &element)
+{
+  const locationt location = get_location_from_decl(element);
+  const auto store = [&](const exprt &value, const char *name) {
+    symbolt &symbol = create_tmp_symbol(element, name, value.type(), value);
+    code_declt decl(symbol_expr(symbol));
+    decl.copy_to_operands(value);
+    decl.location() = location;
+    add_instruction(decl);
+    return symbol_expr(symbol);
+  };
+
+  const exprt none = gen_zero(none_type());
+  exprt item = lhs;
+  convert_function_call_to_side_effect(item);
+  item = hoist_side_effecting_operand(item, element, "$in_item$");
+  const exprt is_none =
+    store(handle_none_comparison("Is", item, none), "$is_none$");
+  item = unwrap_optional_if_needed(item, element);
+
+  // The model measures a string item, which a null pointer has not.
+  const typet &type = item.type();
+  if (
+    type.is_pointer() &&
+    (type_utils::is_string_type(type) || type == any_type()))
+  {
+    const exprt nul = store(gen_zero(char_type()), "$nul$");
+    item = if_exprt(is_none, typecast_exprt(address_of_exprt(nul), type), item);
+  }
+
+  python_list items(*this, element);
+  const exprt found = items.contains(item, list);
+  // A null list holds nothing, so the search for None ends at once.
+  const exprt nones = if_exprt(is_none, list, gen_zero(list.type()));
+  return if_exprt(is_none, items.contains(none, nones), found);
 }
 
 /// The dict an Optional[dict] pointer refers to (NULL for None), or an empty
@@ -2504,14 +2591,47 @@ exprt python_converter::tagged_identity(
            : fold_tagged_identity(op, lhs, rhs, left, right, element);
 }
 
+/// \p operand of a comparison or `+` with a tagged value, itself tagged when it
+/// is a `char *` str: the literal helpers need a constant length, the two-tag
+/// ones bound their loops (#10343). Other operands and operators are unchanged.
+/// So is a str in a program that may hold a NUL, where the measured length
+/// would be short. Except for `==` and `!=`, a \p tagged that holds no str
+/// raises TypeError.
+exprt python_converter::tag_runtime_str(
+  const std::string &op,
+  const exprt &operand,
+  const exprt &tagged,
+  const nlohmann::json &element)
+{
+  if (
+    !operand.type().is_pointer() ||
+    !type_handler_.is_string_type(operand.type()) ||
+    (op != "Add" && !type_utils::is_relational_op(op)) ||
+    !can_emit_operand_statement() || may_hold_nul_str())
+    return operand;
+  const locationt location = get_location_from_decl(element);
+  if (op != "Eq" && op != "NotEq")
+    emit_guarded_raise(
+      python_expr::build_not(type_handler_.tagged_scalar_type_matches(
+        python_expr::build_member(tagged, "type_id", size_type()),
+        pointer_typet(char_type()))),
+      "TypeError",
+      "unsupported operand type(s) for a str",
+      location);
+  return dynamic_type_handler_.build_tagged_value(
+    operand, location, *current_block);
+}
+
 exprt python_converter::handle_tagged_scalar_binop(
   const std::string &op,
-  const exprt &lhs,
-  const exprt &rhs,
+  const exprt &untagged_lhs,
+  const exprt &untagged_rhs,
   const nlohmann::json &left,
   const nlohmann::json &right,
   const nlohmann::json &element)
 {
+  const exprt lhs = tag_runtime_str(op, untagged_lhs, untagged_rhs, element);
+  const exprt rhs = tag_runtime_str(op, untagged_rhs, untagged_lhs, element);
   if (op == "Eq" || op == "NotEq")
     return tagged_equality(op, lhs, rhs, left, right);
   if (type_utils::is_ordered_comparison(op))
@@ -4237,7 +4357,10 @@ exprt python_converter::resolve_optional_operands(
   const nlohmann::json &element,
   bool is_none_check)
 {
-  if (is_none_check || is_literal_percent_format(element, lhs))
+  // A list may hold None, so its membership test reads the flag itself.
+  const bool in_list = (op == "In" || op == "NotIn") &&
+                       rhs.type() == type_handler_.get_list_type();
+  if (is_none_check || in_list || is_literal_percent_format(element, lhs))
     return nil_exprt();
   auto none_flag = [&](exprt &operand) -> exprt {
     if (!type_utils::is_optional_struct(operand.type()))
@@ -4255,10 +4378,7 @@ exprt python_converter::resolve_optional_operands(
   if (!any_optional || (op != "Eq" && op != "NotEq"))
     return nil_exprt();
 
-  auto is_scalar = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
-           t.is_bool();
-  };
+  auto is_scalar = [](const typet &t) { return is_number(t) || t.is_bool(); };
   if (!is_scalar(lhs.type()) || !is_scalar(rhs.type()))
     return nil_exprt();
   const exprt values_equal =

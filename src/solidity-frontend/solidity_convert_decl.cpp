@@ -169,6 +169,8 @@ bool solidity_convertert::get_var_decl(
     new_expr = nil_exprt();
     return false;
   }
+  if (is_unsupported_variable(ast_node))
+    return true;
 
   std::string current_contractName;
   get_current_contract_name(ast_node, current_contractName);
@@ -451,6 +453,14 @@ bool solidity_convertert::get_var_decl(
 
   exprt val;
   if (
+    !is_state_var && t_sol_type == SolidityGrammar::SolType::DYNARRAY &&
+    ast_node.value("storageLocation", "") == "storage" && set_init &&
+    init_value.value("nodeType", "") == "FunctionCall")
+  {
+    if (bind_pushed_element(ast_node["id"].get<int>(), init_value))
+      return true;
+  }
+  else if (
     t_sol_type == SolidityGrammar::SolType::ARRAY ||
     t_sol_type == SolidityGrammar::SolType::ARRAY_LITERAL)
   {
@@ -754,6 +764,36 @@ bool solidity_convertert::get_var_decl(
 
   log_debug(
     "solidity", "@@@ Finish parsing symbol {}", added_symbol.name.as_string());
+  return false;
+}
+
+// uint[] storage p = a.push(); makes p a reference to the new element of a
+bool solidity_convertert::bind_pushed_element(
+  int var_id,
+  const nlohmann::json &push_call)
+{
+  const nlohmann::json &callee = push_call["expression"];
+  exprt array, push;
+  if (
+    callee.value("memberName", "") != "push" ||
+    !push_call["arguments"].empty() || get_expr(callee["expression"], array) ||
+    !array.is_symbol() || !get_sol_dynarray_state(array.type()) ||
+    get_expr(push_call, push))
+  {
+    log_error("Unsupported initializer of a storage array reference");
+    return true;
+  }
+
+  locationt location;
+  get_location_from_node(push_call, location);
+  // push is `length = length + 1`
+  const exprt length = push.op0();
+  convert_expression_to_code(push);
+  move_to_front_block(push);
+  exprt last =
+    gen_binary("-", length.type(), length, from_integer(1, length.type()));
+  storage_ref_elements[var_id] =
+    index_exprt(array, make_aux_var(last, location), array.type().subtype());
   return false;
 }
 
@@ -1136,9 +1176,6 @@ bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
     if (get_struct_class(ast_node))
       return true;
   }
-  else if (node_type == "EnumDefinition")
-    // set the ["Value"] for each member inside enum
-    add_enum_member_val(ast_node);
   else if (node_type == "ErrorDefinition")
   {
     add_empty_body_node(ast_node);
@@ -1176,6 +1213,10 @@ bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
     // struct/contract symbol instead, we only populate the entity and functions
     std::string old = current_baseContractName;
     current_baseContractName = lib_name;
+    // the class refers to the events, errors, structs and enums it declares
+    for (auto &node : ast_node["nodes"])
+      if (get_noncontract_defition(node))
+        return true;
     if (get_struct_class(ast_node))
       return true;
 

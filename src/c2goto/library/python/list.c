@@ -1567,10 +1567,11 @@ bool __ESBMC_list_contains(
   {
     const PyObject *elem = &l->items[i];
 
-    // A NULL item is None, which has one value: its type id is enough.
+    // A NULL item is None, stored with size 0. Its type id is that of any
+    // pointer, such as a class instance.
     if (!item)
     {
-      if (elem->type_id == item_type_id)
+      if (elem->type_id == item_type_id && elem->size == item_size)
         return true;
       ++i;
       continue;
@@ -1786,8 +1787,10 @@ void __ESBMC_list_extend(
     return;
   __ESBMC_list_may_nest_from(l, other);
 
+  // other may be l itself, so its size is read first.
+  const size_t n = other->size;
   size_t i = 0;
-  while (i < other->size)
+  while (i < n)
   {
     const PyObject *elem = &other->items[i];
 
@@ -1817,8 +1820,9 @@ void __ESBMC_list_extend_tagged(
   if (!l || !other)
     return;
 
+  const size_t n = other->size;
   size_t i = 0;
-  while (i < other->size)
+  while (i < n)
   {
     const PyObject *elem = &other->items[i];
     if (elem->size == 0)
