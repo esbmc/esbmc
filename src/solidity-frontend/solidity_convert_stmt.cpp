@@ -504,7 +504,9 @@ bool solidity_convertert::get_statement(
 
     auto expr_type = SolidityGrammar::get_expression_t(stmt["expression"]);
     bool expr_is_literal = expr_type == SolidityGrammar::Literal;
-    if (expr_is_literal)
+    if (is_byte_type(return_type))
+      literal_type = (*ret_params_src)["parameters"][0]["typeDescriptions"];
+    else if (expr_is_literal)
       literal_type = make_return_type_from_typet(return_type);
 
     // 2. get return value
@@ -534,7 +536,10 @@ bool solidity_convertert::get_statement(
     if (get_expr(implicit_cast_expr, literal_type, rhs))
       return true;
 
-    c_implicit_typecast(rhs, return_type, ns);
+    if (is_byte_type(return_type))
+      convert_type_expr(ns, rhs, return_type, stmt["expression"]);
+    else
+      c_implicit_typecast(rhs, return_type, ns);
     ret_expr.return_value() = rhs;
 
     new_expr = ret_expr;

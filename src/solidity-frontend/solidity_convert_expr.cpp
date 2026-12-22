@@ -2602,6 +2602,9 @@ bool solidity_convertert::get_binary_operator_expr(
       std::string fname, fid;
       if (is_static)
       {
+        // the model compares lengths: widen the shorter operand first
+        convert_type_expr(ns, lhs, common_type, expr);
+        convert_type_expr(ns, rhs, common_type, expr);
         fname = "bytes_static_equal";
         fid = "c:@F@bytes_static_equal";
       }
