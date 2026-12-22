@@ -1356,6 +1356,11 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
         // Simple name annotation (e.g., list without subtype)
         if (annot.contains("id") && annot["id"] == "list")
           return bare_list_subscript_type(var_node, var_name, is_slice);
+        // A parameter has no bound value to read below: `d: str` types d[0].
+        const std::string by_annotation = subscript_result_type(
+          json_utils::render_annotation_type(annot), is_slice);
+        if (!by_annotation.empty())
+          return by_annotation;
       }
 
       // No annotation yet: this pass runs before plain assignments are
