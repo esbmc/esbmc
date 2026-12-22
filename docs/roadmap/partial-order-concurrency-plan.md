@@ -818,15 +818,14 @@ model. Each thread reads and writes only its own
 slots, so symex's thread order keeps them right, and the old state the call
 stores through its pointer is an event. `pthread_cancel` writes a hidden
 flag of the thread it names as an event, which the spawn clears; at
-`pthread_testcancel`, a join or a condition wait, the thread reads it and,
+`pthread_testcancel`, which the `nanosleep` models call, a join, `sem_wait` or
+a condition wait, the thread reads it and,
 if its state enables it, ends with `PTHREAD_CANCELED`, releasing a wait's
 mutex as the model does (`partial_order_cancel_state*`,
 `partial_order_cancel*`). A cancel on an id that does not rename to a
 constant stops the run, and a key destructor is rejected if the program
 cancels (`partial_order_reject_cancel`,
-`partial_order_reject_key_destructor_cancel`). On `partial_order_cancel_join_fail` the
-default reports no violation, since its join model ends a cancelled thread
-inside its own atomic section; `--partial-order` finds it.
+`partial_order_reject_key_destructor_cancel`).
 
 `pthread_cleanup_push` and `pthread_cleanup_pop` run their operational
 model, whose handler stack has slots only their thread reads. Its flag that a

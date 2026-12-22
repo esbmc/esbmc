@@ -679,6 +679,11 @@ private:
     const std::vector<std::vector<double>> &b);
   exprt column_matrix(const std::vector<exprt> &columns, std::size_t rows);
   exprt svd_factors(const std::vector<std::vector<double>> &m);
+  std::vector<exprt> vh_row(
+    std::vector<exprt> row,
+    const exprt &sigma,
+    double computed,
+    double radius);
   exprt lapack_vector(const std::vector<double> &exact, double radius);
   exprt
   lapack_matrix(const std::vector<std::vector<double>> &exact, double radius);

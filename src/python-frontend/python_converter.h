@@ -287,6 +287,10 @@ public:
   /// which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
+  /// Whether some str of the program may hold a NUL, which a `char *` str is
+  /// cut at (#12762).
+  bool may_hold_nul_str() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -391,6 +395,15 @@ public:
     if (current_block)
       current_block->copy_to_operands(expr);
   }
+
+  void add_instructions(const code_blockt &block)
+  {
+    for (const exprt &instruction : block.operands())
+      add_instruction(instruction);
+  }
+
+  // Converts `node` into `block` instead of the current block.
+  exprt convert_into_block(const nlohmann::json &node, code_blockt &block);
 
   // Converts `ast_node` (an Assign statement) into GOTO and appends it to
   // current_block, the same way any real source-level assignment is
@@ -535,6 +548,15 @@ public:
     const nlohmann::json &element,
     bool is_self = false);
 
+  /// @p receiver of a call of @p method, raising AttributeError when it is
+  /// None. The raise is part of the returned value, so it runs where the
+  /// receiver is evaluated: after an earlier argument's calls, and only when an
+  /// and/or operand or a comprehension's filter lets the call run.
+  exprt guard_method_receiver(
+    const exprt &receiver,
+    const std::string &method,
+    const nlohmann::json &element);
+
   bool is_attribute_base_expression(const nlohmann::json &node);
 
   codet get_compound_store(
@@ -556,6 +578,11 @@ public:
   // built by tuple(x) (#8777), in which case the result is that tuple
   // concatenated with the other one.
   exprt concat_tuple_with_list(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
+  exprt compare_tuple_with_list(
+    const std::string &op,
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
@@ -1470,6 +1497,7 @@ private:
   /// __len__, or raising TypeError as CPython does when it defines none.
   /// Returns nil when @p element is not such a call.
   exprt get_len_on_class_instance(const nlohmann::json &element);
+  bool is_reverse_iterator_len(const nlohmann::json &arg);
   static bool is_pure_read(const nlohmann::json &node);
   exprt
   get_len_on_list_element(const nlohmann::json &arg, const locationt &location);
@@ -2347,6 +2375,11 @@ private:
   exprt range_membership(const exprt &x, const nlohmann::json &element);
   exprt
   list_or_range_contains(exprt &lhs, exprt &rhs, const nlohmann::json &element);
+  bool may_hold_none(const exprt &value) const;
+  exprt nullable_item_in_list(
+    const exprt &lhs,
+    const exprt &list,
+    const nlohmann::json &element);
 
   /// A PEP 604 union annotation, as the single type this
   /// monomorphic frontend has to represent it with.
@@ -2796,6 +2829,7 @@ private:
   mutable std::vector<numpy_param_call_site> numpy_call_sites_cache_;
   mutable bool numpy_call_sites_cached_ = false;
   mutable std::optional<bool> non_ascii_str_literal_;
+  mutable std::optional<bool> nul_str_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of
@@ -3687,10 +3721,15 @@ private:
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);
+  exprt tag_runtime_str(
+    const std::string &op,
+    const exprt &operand,
+    const exprt &tagged,
+    const nlohmann::json &element);
   exprt handle_tagged_scalar_binop(
     const std::string &op,
-    const exprt &lhs,
-    const exprt &rhs,
+    const exprt &untagged_lhs,
+    const exprt &untagged_rhs,
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);

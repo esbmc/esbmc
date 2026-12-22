@@ -196,6 +196,88 @@ Caveats:
   (`--loop-invariant-check cannot be combined with --termination`), so check
   termination in a separate run.
 
+### Checking where the loop writes (`--loop-write-check`)
+
+```sh
+esbmc file.c --loop-invariant-check --loop-write-check
+```
+
+The havoc covers what the loop is seen to modify, and a pointer is havocked
+through what it targets at the loop head. A body that points the pointer
+somewhere else and writes there changes storage the havoc skipped, and that
+storage keeps its pre-loop value in the abstract iteration.
+`--loop-write-check` marks the iteration, records what the havoc assigned, and
+adds a `loop write containment` claim at each write through a pointer: the write
+must land in havocked storage, or in a local of a function the iteration called
+([#12553](https://github.com/esbmc/esbmc/pull/12553)). A write that escapes is
+reported against the write itself:
+
+```c
+int main(void)
+{
+  int x = 0;
+  int y = 0;
+  int *p = &x;
+  int i = 0;
+  __ESBMC_loop_invariant(i >= 0 && i <= 3);
+  while (i < 3)
+  {
+    p = (i == 1) ? &y : &x;
+    *p = 5;
+    i++;
+  }
+  __ESBMC_assert(y == 0, "y is untouched");
+  return 0;
+}
+```
+
+```
+  UNKNOWN      [main.assertion.4]  line 11  loop write containment: a write
+               through a pointer reaches storage the loop-head havoc did not
+               cover (loop invariant too weak to prove this claim: ...)
+
+VERIFICATION UNKNOWN
+```
+
+The option is off by default and takes effect only with
+`--loop-invariant-check`; without it, no containment claims are added. A write to a heap object the iteration allocates
+is not exempt yet, so such a loop reports `UNKNOWN`.
+
+#### Loop contracts in CBMC goto-binaries (`--loop-declared-assigns`)
+
+A loop contract in a [CBMC goto-binary](/docs/usage#reading-a-cbmc-goto-binary),
+such as one Kani or `goto-cc` emits, names what the loop may write with
+`__CPROVER_assigns`. By default ESBMC drops that clause and havocs what it
+infers. A pointer that is only set inside the loop then gets a checked havoc,
+and the run fails with a false `NULL pointer` or `invalid pointer` alarm.
+`--loop-declared-assigns` havocs what the clause names instead, as CBMC does:
+its lvalues, the objects its `__CPROVER_object_upto` ranges reach, and the
+loop's own variables. It implies `--loop-write-check`, so a write outside the
+clause is an unmet claim and a wrong clause gives `UNKNOWN`; it is never
+trusted ([#12555](https://github.com/esbmc/esbmc/pull/12555)).
+
+```c
+  while (i < n)
+    __CPROVER_assigns(i, p, __CPROVER_object_upto(a, 4 * sizeof(unsigned)))
+    __CPROVER_loop_invariant(i <= n)
+  {
+    p = &a[i];
+    *p = 0;
+    i++;
+  }
+```
+
+```sh
+esbmc main.goto --binary --loop-invariant-check --loop-declared-assigns
+```
+
+On this loop the default reports `VERIFICATION FAILED` on `p`; with the option,
+every claim passes. If the body also wrote a second array the clause does not
+name, its `loop write containment` claim would be `UNKNOWN`. A clause target
+ESBMC cannot express is dropped, as by default. The option is off by default,
+takes effect only with `--loop-invariant-check`, and does not support
+`--loop-frame-rule`.
+
 ## Example: Property Follows From the Invariant Alone
 
 `x == y` is exactly what the assertion needs, so the inductive step closes at
@@ -616,10 +698,10 @@ applies, against the array as it is after the havoc
 ([#10745](https://github.com/esbmc/esbmc/pull/10745)).
 
 Both macros must be placed **before the loop**, as statements ending with `;`.
-`__ESBMC_loop_assigns` takes one to five targets. Any other count, including
-an empty `__ESBMC_loop_assigns()`, is rejected, as a parse error or with
-`Function call to non-intrinsic prefixed with __ESBMC`, depending on the
-arguments.
+`__ESBMC_loop_assigns` takes one to sixteen targets. More than sixteen fail
+with the static assertion `__ESBMC_loop_assigns takes at most 16 targets`. An
+empty `__ESBMC_loop_assigns()` is rejected, as a parse error or with
+`Function call to non-intrinsic prefixed with __ESBMC`.
 
 > `__ESBMC_loop_assigns` is checked only when `--loop-frame-rule` and
 > `--loop-invariant-check` are both given. With `--loop-frame-rule` alone, or

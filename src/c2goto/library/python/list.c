@@ -1567,10 +1567,11 @@ bool __ESBMC_list_contains(
   {
     const PyObject *elem = &l->items[i];
 
-    // A NULL item is None, which has one value: its type id is enough.
+    // A NULL item is None, stored with size 0. Its type id is that of any
+    // pointer, such as a class instance.
     if (!item)
     {
-      if (elem->type_id == item_type_id)
+      if (elem->type_id == item_type_id && elem->size == item_size)
         return true;
       ++i;
       continue;

@@ -433,7 +433,8 @@ exprt function_call_expr::build_value_receiver(const symbolt &method) const
   // IndexError (`ps[3].m()`); a null self keeps the dead call well typed.
   if (receiver.is_nil() || receiver.is_constant())
     return gen_zero(to_code_type(method.get_type()).arguments()[0].type());
-  return receiver;
+  return converter_.guard_method_receiver(
+    receiver, call_["func"]["attr"].get<std::string>(), call_);
 }
 
 bool function_call_expr::is_nondet_call() const
@@ -497,9 +498,8 @@ exprt function_call_expr::handle_generic_hash()
   }
 
   exprt arg = converter_.get_expr(arg_node);
-  if (
-    arg.type().is_bool() || arg.type().is_signedbv() ||
-    arg.type().is_unsignedbv())
+  const type2tc arg_kind = scalar_probe_type(arg.type());
+  if (is_bool_type(arg_kind) || is_bv_type(arg_kind))
   {
     exprt n = typecast_exprt(arg, int_type);
     exprt reduced("mod", int_type);
@@ -925,13 +925,12 @@ std::optional<BigInt> function_call_expr::try_fold_constant_arith_json(
 exprt function_call_expr::retype_or_typecast(exprt expr, const typet &target)
   const
 {
-  auto is_scalar = [](const typet &t) {
-    return t.is_bool() || t.is_signedbv() || t.is_unsignedbv() ||
-           t.is_floatbv();
-  };
+  const type2tc source_kind = scalar_probe_type(expr.type());
   if (
-    expr.type() == target || !(expr.type().is_floatbv() ||
-                               (is_scalar(expr.type()) && is_scalar(target))))
+    expr.type() == target ||
+    !(is_floatbv_type(source_kind) ||
+      (type_utils::is_number_type(source_kind) &&
+       type_utils::is_number_type(scalar_probe_type(target)))))
   {
     expr.type() = target;
     return expr;
@@ -1408,7 +1407,7 @@ exprt function_call_expr::handle_bytes_constructor(
 // A type convert_to_string renders: scalars, strings and lists.
 static bool is_stringifiable_type(const type_handler &th, const typet &t)
 {
-  return t.is_bool() || type_utils::is_integer_type(t) || t.is_floatbv() ||
+  return type_utils::is_number_type(scalar_probe_type(t)) ||
          type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
          t == th.get_list_type();
 }
@@ -1743,7 +1742,7 @@ exprt function_call_expr::build_constant_from_arg() const
       return sh.handle_string_to_float(expr, loc);
     }
     // Numeric variable: emit a proper typecast to avoid mislabeled IR
-    if (!expr.type().is_floatbv())
+    if (!is_floatbv_type(scalar_probe_type(expr.type())))
       return build_float_conversion(expr, type_handler_.get_typet("float", 0));
     return expr;
   }
@@ -1836,9 +1835,11 @@ exprt function_call_expr::build_constant_from_arg() const
   {
     // e.g. uint64(2**64 - 1): 2**64 alone overflows, retry against t's width.
     const std::optional<BigInt> folded = try_fold_constant_arith_json(arg);
+    const type2tc kind = scalar_probe_type(t);
     if (
-      !folded.has_value() || !(t.is_signedbv() || t.is_unsignedbv()) ||
-      !python_math::fits_in_width(*folded, bv_width(t), t.is_signedbv()))
+      !folded.has_value() || !is_bv_type(kind) ||
+      !python_math::fits_in_width(
+        *folded, kind->get_width(), is_signedbv_type(kind)))
       throw;
     return from_integer(*folded, t);
   }
@@ -1849,7 +1850,7 @@ exprt function_call_expr::build_constant_from_arg() const
   // causing sort mismatches in the SMT encoder.
   // A call statement nested in that cast is never hoisted, and reaches the
   // solver as is (#10359).
-  if (func_name == "float" && !expr.type().is_floatbv())
+  if (func_name == "float" && !is_floatbv_type(scalar_probe_type(expr.type())))
   {
     converter_.convert_function_call_to_side_effect(expr);
     return build_float_conversion(guard_none_to_float(expr), t);
@@ -3342,7 +3343,7 @@ exprt function_call_expr::handle_list_sort() const
       if (name == "reverse")
       {
         reverse = converter_.get_expr(kw["value"]);
-        if (!reverse.type().is_bool())
+        if (!is_bool_type(scalar_probe_type(reverse.type())))
           reverse = typecast_exprt(reverse, bool_typet());
       }
       else
@@ -4075,7 +4076,8 @@ static std::optional<std::size_t> astype_string_width(
     return std::nullopt;
   if (dtype->bits)
     return dtype->bits / 32;
-  if (source.is_bool())
+  const type2tc source_kind = scalar_probe_type(source);
+  if (is_bool_type(source_kind))
     return 5;
   if (source.is_array())
   {
@@ -4083,11 +4085,12 @@ static std::optional<std::size_t> astype_string_width(
     to_integer(to_array_type(source).size(), capacity);
     return capacity.to_uint64() - 1;
   }
-  if (source.is_signedbv() || source.is_unsignedbv())
+  if (is_bv_type(source_kind))
   {
     static const std::map<std::size_t, std::size_t> digits = {
       {8, 4}, {16, 6}, {32, 11}, {64, 21}};
-    return digits.at(bv_width(source)) - (source.is_unsignedbv() ? 1 : 0);
+    return digits.at(source_kind->get_width()) -
+           (is_unsignedbv_type(source_kind) ? 1 : 0);
   }
   throw std::runtime_error(
     "TypeError: astype(str) of this numpy dtype is not supported");
@@ -4114,8 +4117,7 @@ exprt function_call_expr::numpy_astype_to_string(
   decl.operands().push_back(gen_zero(result_type));
   decl.location() = location;
   converter_.add_instruction(decl);
-  const bool integer =
-    array.subtype().is_signedbv() || array.subtype().is_unsignedbv();
+  const bool integer = is_bv_type(scalar_probe_type(array.subtype()));
   for (long long i = 0; i < length.to_int64(); ++i)
   {
     nlohmann::json read = {
@@ -4995,7 +4997,7 @@ static bool overflows(const std::string &f)
 
 static bool is_finite_constant(const exprt &e)
 {
-  return e.is_constant() && e.type().is_floatbv() &&
+  return e.is_constant() && is_floatbv_type(scalar_probe_type(e.type())) &&
          ieee_floatt(to_constant_expr(e)).is_finite();
 }
 
@@ -5199,7 +5201,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
       .runtime("log", arg_expr, math_module::math);
   expr2tc fp_operand;
   migrate_expr(arg_expr, fp_operand);
-  if (!arg_expr.type().is_floatbv())
+  if (!is_floatbv_type(fp_operand))
     fp_operand = typecast2tc(
       migrate_type(type_handler_.get_typet("float", 0)), fp_operand);
   exprt raise_expr = converter_.get_exception_handler().gen_exception_raise(
@@ -5409,7 +5411,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       // V.3: build the "operand < 0" guard in IREP2.
       expr2tc double_operand;
       migrate_expr(arg_expr, double_operand);
-      if (!arg_expr.type().is_floatbv())
+      if (!is_floatbv_type(double_operand))
         double_operand = typecast2tc(
           migrate_type(type_handler_.get_typet("float", 0)), double_operand);
 
@@ -5460,7 +5462,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       migrate_type(type_handler_.get_typet("float", 0));
     expr2tc double_operand;
     migrate_expr(arg_expr, double_operand);
-    if (!arg_expr.type().is_floatbv())
+    if (!is_floatbv_type(double_operand))
       double_operand = typecast2tc(float_type2, double_operand);
 
     expr2tc pos_one = gen_one(float_type2);
@@ -6052,7 +6054,8 @@ std::optional<exprt> function_call_expr::try_int_of_numpy_scalar()
       "TypeError: " + function + "() of a complex number is not supported");
   if (function != "int" || !type_utils::is_numpy_numeric_element(value.type()))
     return std::nullopt;
-  if (value.type().is_unsignedbv() && bv_width(value.type()) == 64)
+  const type2tc kind = scalar_probe_type(value.type());
+  if (is_unsignedbv_type(kind) && kind->get_width() == 64)
     throw std::runtime_error(
       "TypeError: int() of a numpy uint64 scalar is not supported");
   return typecast_exprt(value, long_long_int_type());
@@ -6738,13 +6741,13 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
 /// widening typecasts.
 bool function_call_expr::eval_const_int(const exprt &e, BigInt &out) const
 {
-  if (
-    e.is_constant() &&
-    (e.type().is_signedbv() || e.type().is_unsignedbv() || e.is_boolean()))
+  if (e.is_constant())
   {
+    const type2tc kind = scalar_probe_type(e.type());
+    if (!is_bv_type(kind) && !is_bool_type(kind))
+      return false;
     out = binary2integer(
-      to_constant_expr(e).value().c_str(),
-      is_signedbv_type(python_expr::scalar_probe_type(e.type())));
+      to_constant_expr(e).value().c_str(), is_signedbv_type(kind));
     return true;
   }
   if (e.is_symbol())
@@ -6780,11 +6783,9 @@ bool function_call_expr::eval_const_str(const exprt &e, std::string &out) const
     return eval_const_str(e.op0(), out);
   if (!e.type().is_array())
     return false;
-  const typet &elt = e.type().subtype();
-  const bool byte_elt =
-    (elt.is_signedbv() && to_signedbv_type(elt).get_width() == 8) ||
-    (elt.is_unsignedbv() && to_unsignedbv_type(elt).get_width() == 8);
-  if (!byte_elt || e.operands().empty())
+  if (
+    !is_byte_type(scalar_probe_type(e.type().subtype())) ||
+    e.operands().empty())
     return false;
   out.clear();
   for (const exprt &c : e.operands())
@@ -7047,7 +7048,7 @@ std::optional<exprt> function_call_expr::fold_sorted_symbolic_tuples(
         exprt a = vals[j];
         exprt b = vals[i];
         exprt cond = converter_.handle_tuple_operations(cmp_op, a, b, call_);
-        if (cond.is_nil() || !cond.type().is_bool())
+        if (cond.is_nil() || !is_bool_type(scalar_probe_type(cond.type())))
         {
           network_ok = false; // non-orderable components
           break;
@@ -7172,7 +7173,7 @@ static bool is_tuple_struct(const typet &type)
 // min/max/sorted convention in models/builtins.py: integers keep the base name.
 static std::string random_element_suffix(const typet &elem_type)
 {
-  if (elem_type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(elem_type)))
     return "_float";
   if (type_utils::is_string_type(elem_type))
     return "_str";
@@ -7269,10 +7270,10 @@ static bool tuple_members_are_numeric(
   any_float = false;
   for (const auto &member : members)
   {
-    const typet &type = ns.follow(member.type());
-    if (type.is_floatbv() || type.is_fixedbv())
+    const type2tc kind = scalar_probe_type(ns.follow(member.type()));
+    if (is_fractional_type(kind))
       any_float = true;
-    else if (!type.is_signedbv() && !type.is_unsignedbv() && !type.is_bool())
+    else if (!type_utils::is_number_type(kind))
       return false;
   }
   return true;
@@ -7478,9 +7479,9 @@ bool function_call_expr::sorts_mixed_numeric(const std::string &list_id) const
     const symbolt *elem = converter_.find_symbol(elem_id);
     const bool promoted =
       elem && elem->get_value().id() == "typecast" &&
-      type_utils::is_integer_type(elem->get_value().op0().type());
+      is_bv_type(scalar_probe_type(elem->get_value().op0().type()));
     has_int |= promoted;
-    has_float |= !promoted && elem_type.is_floatbv();
+    has_float |= !promoted && is_floatbv_type(scalar_probe_type(elem_type));
   }
   return has_int && has_float;
 }
@@ -7607,8 +7608,8 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     // element, such as a tuple, is copied as it is.
     if (
       func_name == "reversed" && !elem_type.is_nil() &&
-      !elem_type.is_floatbv() && !type_utils::is_integer_type(elem_type) &&
-      !elem_type.is_bool() && !type_utils::is_string_type(elem_type))
+      !type_utils::is_number_type(scalar_probe_type(elem_type)) &&
+      !type_utils::is_string_type(elem_type))
       return python_list(converter_, call_)
         .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
 
@@ -7617,7 +7618,7 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
       actual_func_name += "_default";
     if (!elem_type.is_nil())
     {
-      if (elem_type.is_floatbv())
+      if (is_floatbv_type(scalar_probe_type(elem_type)))
         actual_func_name += "_float";
       else if (
         (elem_type.is_pointer() &&
@@ -8655,7 +8656,7 @@ exprt function_call_expr::coerce_tagged_argument(
   // Excludes floatbv: tagged comparisons mishandle float vs int type_id.
   if (
     (type_handler_.is_numeric_scalar_type(arg.type()) &&
-     !arg.type().is_floatbv()) ||
+     !is_floatbv_type(scalar_probe_type(arg.type()))) ||
     type_handler_.is_string_type(arg.type()))
     return converter_.dynamic_type_handler_.build_tagged_value(
       arg, location, *converter_.current_block);
@@ -8674,7 +8675,8 @@ void function_call_expr::refuse_float_to_int_argument(
   const symbolt &callee) const
 {
   if (
-    arg.type().is_floatbv() && param_type.is_signedbv() &&
+    is_floatbv_type(scalar_probe_type(arg.type())) &&
+    is_signedbv_type(scalar_probe_type(param_type)) &&
     converter_.is_program_file(
       symbol_id::from_string(callee.id.as_string()).get_filename()))
     throw std::runtime_error(
@@ -8689,11 +8691,9 @@ exprt function_call_expr::real_to_complex_argument(
   const typet &param_type,
   const symbolt &callee) const
 {
-  const typet &type = arg.type();
   if (
     !is_complex_type(param_type) ||
-    !(type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
-      type.is_bool()) ||
+    !type_utils::is_number_type(scalar_probe_type(arg.type())) ||
     converter_.is_program_file(
       symbol_id::from_string(callee.id.as_string()).get_filename()))
     return arg;
@@ -8710,19 +8710,19 @@ exprt function_call_expr::int_power_of_two_argument(
   const typet &param_type) const
 {
   if (
-    !arg.type().is_floatbv() || !param_type.is_signedbv() ||
+    !is_floatbv_type(scalar_probe_type(arg.type())) ||
+    !is_signedbv_type(scalar_probe_type(param_type)) ||
     node.value("_type", "") != "BinOp" ||
     node["op"].value("_type", "") != "Pow" ||
     node["left"].value("_type", "") != "Constant" ||
     !node["left"]["value"].is_number_integer() ||
     node["left"]["value"].get<long long>() != 2 ||
     node["right"].value("_type", "") != "Name" ||
-    config.ansi_c.double_width != 64 ||
-    !converter_.can_emit_runtime_guard())
+    config.ansi_c.double_width != 64 || !converter_.can_emit_runtime_guard())
     return arg;
 
   const typet exponent_type = converter_.get_expr(node["right"]).type();
-  if (!exponent_type.is_signedbv() && !exponent_type.is_unsignedbv())
+  if (!is_bv_type(scalar_probe_type(exponent_type)))
     return arg;
 
   // Read the power once, here, so the guard and the argument see one value
@@ -8990,7 +8990,6 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       if (
         param_type.is_pointer() &&
         type_utils::is_char_storage(param_type.subtype()) &&
-        (arg.type().is_signedbv() || arg.type().is_unsignedbv()) &&
         arg.type() == char_type())
       {
         // Create a single-element array to hold the character
@@ -9382,8 +9381,7 @@ void function_call_expr::reject_list_for_numpy_parameter(
   while (leaf.is_array())
     leaf = leaf.subtype();
   const bool numeric_target =
-    leaf.is_floatbv() || leaf.is_bool() ||
-    ((leaf.is_signedbv() || leaf.is_unsignedbv()) && leaf != char_type());
+    type_utils::is_number_type(scalar_probe_type(leaf)) && leaf != char_type();
   if (
     numeric_target && source.is_struct() &&
     to_struct_type(source).tag().as_string().find("__ESBMC_PyListObj") !=
@@ -9413,9 +9411,8 @@ void function_call_expr::reject_numpy_layout_mismatch(
   typet leaf = arg_type;
   while (leaf.is_array())
     leaf = leaf.subtype();
-  const bool numeric = leaf.is_signedbv() || leaf.is_unsignedbv() ||
-                       leaf.is_floatbv() || leaf.is_bool();
-  if (!numeric || leaf == char_type())
+  if (
+    !type_utils::is_number_type(scalar_probe_type(leaf)) || leaf == char_type())
     return;
   const typet &target = converter_.ns.follow(param_type.subtype());
   const bool matches = target == arg_type || target == arg_type.subtype();
