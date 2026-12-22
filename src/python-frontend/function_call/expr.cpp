@@ -7156,7 +7156,7 @@ static bool is_value_only_array(const exprt &arg)
          (arg.id() == "if" && type_utils::is_string_type(arg.type()));
 }
 
-static exprt array_argument_address(const exprt &arg)
+exprt array_argument_address(const exprt &arg)
 {
   if (!arg.is_symbol() || !type_utils::is_string_type(arg.type()))
     return build_address_of(arg);
@@ -7682,7 +7682,8 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
 
       for (const auto &arg_node : positional["args"])
       {
-        exprt arg = converter_.get_expr(arg_node);
+        exprt arg = converter_.convert_argument(
+          call_, arg_node, call.arguments(), call.arguments().size());
         if (type_handler_.is_tagged_scalar_type(arg.type()))
           converter_.dynamic_type_handler_.refuse_tagged_argument();
         if (arg.type().is_code() && arg.is_symbol())
@@ -7858,7 +7859,8 @@ exprt function_call_expr::call_field(
 
   for (const auto &arg_node : call_["args"])
   {
-    exprt arg = converter_.get_expr(arg_node);
+    exprt arg = converter_.convert_argument(
+      call_, arg_node, call.arguments(), call.arguments().size());
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
     call.arguments().push_back(arg);
@@ -8931,116 +8933,6 @@ typet function_call_expr::dict_param_value_type(const symbolt *func, size_t idx)
     fn["args"]["args"][idx].value("annotation", nlohmann::json()));
 }
 
-/// Whether a call may change the value \p e reads. A side effect is evaluated
-/// where it stands, and an address or an instance is passed as a reference.
-bool function_call_expr::reads_shared_storage(const exprt &e) const
-{
-  if (
-    e.id() == "sideeffect" || e.is_address_of() || e.type().is_code() ||
-    converter_.is_user_class_struct_type(e.type()))
-    return false;
-  if (e.is_symbol())
-  {
-    // A module-level variable has no static lifetime, but is not file local.
-    const symbolt *symbol = converter_.ns.lookup(e.identifier());
-    return symbol &&
-           (symbol->static_lifetime || !symbol->file_local ||
-            converter_.nonlocal_targets_.contains(symbol->id.as_string()));
-  }
-  return e.is_member() || e.is_index() || e.is_dereference() ||
-         std::any_of(
-           e.operands().begin(), e.operands().end(), [&](const exprt &op) {
-             return reads_shared_storage(op);
-           });
-}
-
-/// The characters a str argument \p arg points to, or \p arg itself.
-static const exprt &argument_value(const exprt &arg)
-{
-  if (!arg.is_address_of() || !arg.op0().is_index())
-    return arg;
-  const exprt &storage = arg.op0().op0();
-  return storage.type().is_array() &&
-             type_utils::is_char_storage(storage.type().subtype())
-           ? storage
-           : arg;
-}
-
-/// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
-/// where \p arg stands.
-void function_call_expr::keep_argument(
-  exprt &arg,
-  bool hoist,
-  code_blockt &planted)
-{
-  const exprt value = argument_value(arg);
-  const bool is_str = value.type().is_array();
-  if (is_str && !converter_.safe_to_emit_side_effecting_statement())
-    return;
-
-  const locationt location = converter_.get_location_from_decl(call_);
-  const exprt tmp = build_symbol(
-    converter_.create_tmp_symbol(call_, "$arg$", value.type(), exprt()));
-  code_declt decl(tmp);
-  decl.location() = location;
-  code_assignt assign(tmp, value);
-  assign.location() = location;
-
-  code_blockt binding;
-  // The callee reads the str's characters, so they outlive the binding.
-  (hoist || is_str ? planted : binding).copy_to_operands(decl);
-  (hoist ? planted : binding).copy_to_operands(assign);
-  arg = converter_.with_binding(
-    binding, is_str ? array_argument_address(tmp) : tmp);
-}
-
-/// Converts \p node, the argument for \p slot of \p args. Python reads an
-/// argument before a later one runs, but goto conversion moves the calls in a
-/// call's arguments ahead of the reads (#12759), so this binds each earlier
-/// argument whose value \p node may change.
-exprt function_call_expr::convert_argument(
-  const nlohmann::json &node,
-  exprt::operandst &args,
-  size_t slot)
-{
-  code_blockt *const block = converter_.current_block;
-  if (!block)
-    return converter_.get_expr(node);
-
-  const auto runs_code = [](const exprt &e) {
-    return e.is_function_call() || has_side_effect(e);
-  };
-  const size_t planted_from = block->operands().size();
-  const exprt next = converter_.get_expr(node);
-  const bool effect = runs_code(next);
-  // Slot order is not evaluation order where node planted statements, or where
-  // a keyword fills a slot ahead of an argument evaluated before it.
-  const bool ordered =
-    std::none_of(
-      block->operands().begin() + planted_from,
-      block->operands().end(),
-      runs_code) &&
-    std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
-      return has_side_effect(arg) ||
-             (effect && reads_shared_storage(argument_value(arg)));
-    });
-  if (ordered && !effect)
-    return next;
-
-  const bool hoist = !ordered && converter_.can_emit_operand_statement();
-  code_blockt kept;
-  for (exprt &arg : args)
-    if (
-      reads_shared_storage(argument_value(arg)) ||
-      (hoist && has_side_effect(arg)))
-      keep_argument(arg, hoist, kept);
-  block->operands().insert(
-    block->operands().begin() + planted_from,
-    kept.operands().begin(),
-    kept.operands().end());
-  return next;
-}
-
 /// The indices of the call's arguments in evaluation order. The preprocessor
 /// makes keywords positional and notes the order they were written in.
 std::vector<size_t> function_call_expr::argument_evaluation_order(
@@ -9092,7 +8984,8 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     // A dict literal argument stores its values as the parameter's dict does.
     typet &value_hint = converter_.get_dict_handler()->literal_value_type_hint;
     value_hint = dict_param_value_type(func_symbol, param_idx);
-    exprt arg = convert_argument(
+    exprt arg = converter_.convert_argument(
+      call_,
       converter_.bind_numpy_constructor_argument(arg_node),
       call.arguments(),
       first_slot + arg_index);
