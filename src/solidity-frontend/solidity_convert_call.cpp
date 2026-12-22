@@ -21,6 +21,20 @@
 #include <fstream>
 #include <limits>
 
+// x.f(...) and this.f(...), with or without {value: ...}
+static bool is_external_call(const nlohmann::json &call)
+{
+  if (!call.contains("expression"))
+    return false;
+  const nlohmann::json *callee = &call["expression"];
+  if (callee->value("nodeType", "") == "FunctionCallOptions")
+    callee = &(*callee)["expression"];
+  return callee->value("nodeType", "") == "MemberAccess" &&
+         (*callee)["expression"]["typeDescriptions"]["typeIdentifier"]
+             .get<std::string>()
+             .compare(0, 11, "t_contract$") == 0;
+}
+
 bool solidity_convertert::get_library_function_call(
   const nlohmann::json &decl_ref,
   const nlohmann::json &caller,
@@ -119,8 +133,10 @@ bool solidity_convertert::get_library_function_call(
       }
 
       exprt single_arg;
+      const nlohmann::json *param_decl = nullptr;
       if (itr != itr_end && (*itr).contains("typeDescriptions"))
       {
+        param_decl = &*itr;
         param = (*itr)["typeDescriptions"];
         ++itr;
       }
@@ -130,6 +146,10 @@ bool solidity_convertert::get_library_function_call(
         param = arg.value()["typeDescriptions"];
 
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(*param_decl, arg.value(), false, single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -224,10 +244,12 @@ bool solidity_convertert::get_non_library_function_call(
 
     for (const auto &arg : caller["arguments"].items())
     {
+      const nlohmann::json *param_decl = nullptr;
       if (itr != param_nodes.end())
       {
         if ((*itr).contains("typeDescriptions"))
         {
+          param_decl = &*itr;
           param = (*itr)["typeDescriptions"];
         }
         ++itr;
@@ -235,6 +257,11 @@ bool solidity_convertert::get_non_library_function_call(
 
       exprt single_arg;
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(
+          *param_decl, arg.value(), is_external_call(caller), single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -466,6 +493,35 @@ bool solidity_convertert::assign_param_nondet(
           locationt(),
           nondet_str);
         call.arguments().push_back(nondet_str);
+      }
+      else if (is_static_array_by_reference(t) && p_node.contains("typeName"))
+      {
+        exprt bytes;
+        get_size_of_expr(t, bytes);
+        side_effect_expr_function_callt nondet_array;
+        get_library_function_call_no_args(
+          "_ESBMC_nondet_array",
+          "c:@F@_ESBMC_nondet_array",
+          pointer_typet(empty_typet()),
+          locationt(),
+          nondet_array);
+        nondet_array.arguments().push_back(bytes);
+        c_implicit_typecast(nondet_array, gen_pointer_type(t.subtype()), ns);
+        call.arguments().push_back(nondet_array);
+      }
+      else if (is_bytesN_type(t))
+      {
+        // arbitrary bytes, but the length is part of the type
+        side_effect_expr_function_callt nondet_bytes;
+        get_library_function_call_no_args(
+          "nondet_bytes_static",
+          "c:@F@nondet_bytes_static",
+          t,
+          locationt(),
+          nondet_bytes);
+        nondet_bytes.arguments().push_back(
+          from_integer(std::stoul(get_sol_bytesn_size(t)), size_type()));
+        call.arguments().push_back(nondet_bytes);
       }
       else
         call.arguments().push_back(static_cast<const exprt &>(get_nil_irep()));
@@ -824,8 +880,11 @@ bool solidity_convertert::get_high_level_member_access(
     exprt memcall;
     exprt rhs;
 
-    exprt _base;
-    get_static_contract_instance_ref(str, _base);
+    // An object bound to its own declared type is the callee itself, e.g. the
+    // result of `new D(2)`; any other binding goes to the static instance.
+    exprt _base = new_base;
+    if (str != _cname)
+      get_static_contract_instance_ref(str, _base);
 
     // ?fix address?. e.g.
     // B target = B(_addr); // previously
@@ -3602,7 +3661,9 @@ std::string solidity_convertert::get_library_param_id(
   const std::string &param_name,
   int param_ast_id)
 {
-  return "sol:@C@" + lib_cname + "@F@" + func_name + "@" + param_name + "#" +
+  // a free function has no enclosing contract
+  const std::string scope = lib_cname.empty() ? "sol:" : "sol:@C@" + lib_cname;
+  return scope + "@F@" + func_name + "@" + param_name + "#" +
          std::to_string(param_ast_id);
 }
 
@@ -3635,87 +3696,114 @@ std::string solidity_convertert::find_contract_name_for_id(int func_id)
   return "";
 }
 
+// Whether `super.f(...)`, with f resolved to ref by solc, may call member.
+bool solidity_convertert::is_super_candidate(
+  const nlohmann::json &member,
+  const nlohmann::json &ref)
+{
+  return member["nodeType"] == "FunctionDefinition" &&
+         member["name"] == ref["name"] && member.contains("body") &&
+         member["visibility"] != "external" &&
+         is_same_virtual_function(member, ref);
+}
+
+// `super` is the next contract after the one the call is written in, in the
+// linearization of the contract being converted. solc's referencedDeclaration
+// is relative to the contract the call is written in, so it only gives the
+// name and the parameters.
+int solidity_convertert::resolve_super_function(
+  const nlohmann::json &member_access)
+{
+  const int ref_id = member_access["referencedDeclaration"].get<int>();
+  const int access_id = member_access["id"].get<int>();
+
+  // The members written in the contract itself, not those merged into it.
+  std::vector<std::vector<const nlohmann::json *>> linearized_members;
+  const nlohmann::json *ref = nullptr;
+  size_t next = 0;
+  for (int contract_id : linearizedBaseList[current_baseContractName])
+  {
+    auto &members = linearized_members.emplace_back();
+    const nlohmann::json &contract =
+      find_node_by_id(src_ast_json["nodes"], contract_id);
+    for (const auto &member : contract["nodes"])
+    {
+      if (member.contains("is_inherited") || !member.contains("id"))
+        continue;
+      members.push_back(&member);
+      if (member["id"] == ref_id)
+        ref = &member;
+      if (!find_node_by_id(member, access_id).empty())
+        next = linearized_members.size();
+    }
+  }
+  if (!ref || next == 0)
+    return -1;
+
+  for (; next < linearized_members.size(); ++next)
+    for (const nlohmann::json *member : linearized_members[next])
+      if (is_super_candidate(*member, *ref))
+        return (*member)["id"].get<int>();
+  return -1;
+}
+
+// The copy of the function a super.method access refers to that
+// merge_inheritance_ast put into the contract being converted.
+const nlohmann::json &
+solidity_convertert::find_super_function(const nlohmann::json &member_access)
+{
+  const int func_id = resolve_super_function(member_access);
+  for (const auto &contract : src_ast_json["nodes"])
+  {
+    if (
+      contract["nodeType"] != "ContractDefinition" ||
+      contract["name"] != current_baseContractName)
+      continue;
+
+    for (const char *members : {"nodes", "superFunctions"})
+      if (contract.contains(members))
+        for (const auto &func : contract[members])
+          if (func.contains("id") && func["id"] == func_id)
+            return func;
+  }
+
+  log_error(
+    "super call: cannot find the base function {} for contract {}",
+    member_access["memberName"].get<std::string>(),
+    current_baseContractName);
+  return empty_json;
+}
+
 // Handle a super.method() call.
-// The Solidity compiler has already resolved which base function to call via
-// C3 linearization; member_access["referencedDeclaration"] is that function's
-// id. We bypass the override map and call the base function directly on 'this'.
 bool solidity_convertert::get_super_function_call(
   const nlohmann::json &member_access,
   const nlohmann::json &call_expr,
   exprt &new_expr)
 {
-  assert(member_access.contains("referencedDeclaration"));
-  int func_id = member_access["referencedDeclaration"].get<int>();
-
-  log_debug("solidity", "\t@@@ super call: resolving func_id={}", func_id);
-
-  // Strategy: prefer the merged copy of the base function that was folded into
-  // the derived contract (it carries the correct Derived* this type), unless
-  // the override map redirected the lookup to a different function (meaning the
-  // derived contract overrides this function).  In the override case we fall
-  // back to the original definition in the base contract and insert a typecast.
+  const nlohmann::json &func = find_super_function(member_access);
+  if (func.empty())
+    return true;
+  superCalls.emplace(current_baseContractName, func);
 
   side_effect_expr_function_callt call;
-
-  // 1. Direct lookup in the current (derived) contract scope.
-  const nlohmann::json &direct = find_decl_ref(func_id);
-  if (
-    !direct.empty() && direct.contains("id") &&
-    direct["id"].get<int>() == func_id)
-  {
-    // Found the exact node (merged copy inside the derived contract).
-    // Its 'this' parameter already matches the derived contract type — no cast.
-    if (get_non_library_function_call(direct, call_expr, call))
-      return true;
-  }
-  else
-  {
-    // Either not found or override map redirected to a different function.
-    // Locate the original definition in the base contract and call it with a
-    // typecast on the 'this' argument.
-    std::string base_cname = find_contract_name_for_id(func_id);
-    if (base_cname.empty())
-    {
-      log_error(
-        "super call: cannot find original contract for function id {}",
-        func_id);
-      return true;
-    }
-    log_debug(
-      "solidity",
-      "\t@@@ super call: override case, func_id={} in contract {}",
-      func_id,
-      base_cname);
-
-    const nlohmann::json *decl_ptr;
-    {
-      ScopeGuard<std::string> guard(current_baseContractName, base_cname);
-      decl_ptr = &find_decl_ref(func_id);
-    }
-    if (decl_ptr->empty())
-    {
-      log_error(
-        "super call: cannot find function decl for id {} in contract {}",
-        func_id,
-        base_cname);
-      return true;
-    }
-
-    if (get_non_library_function_call(*decl_ptr, call_expr, call))
-      return true;
-
-    // The base function's formal 'this' expects base_cname* but the current
-    // function's this is Derived*.  Insert an explicit typecast so the
-    // intent is clear (ESBMC would insert an implicit one regardless).
-    if (!call.arguments().empty())
-    {
-      typet base_ptr_t = gen_pointer_type(symbol_typet(prefix + base_cname));
-      exprt &this_arg = call.arguments().at(0);
-      if (this_arg.type() != base_ptr_t)
-        this_arg = typecast_exprt(this_arg, base_ptr_t);
-    }
-  }
-
+  if (get_non_library_function_call(func, call_expr, call))
+    return true;
   new_expr = call;
+  return false;
+}
+
+// Convert the functions that `super` calls refer to, unless the contract's own
+// members already included them. A converted body may itself contain further
+// `super` calls.
+bool solidity_convertert::convert_super_functions()
+{
+  while (!superCalls.empty())
+  {
+    auto [cname, func] = superCalls.front();
+    superCalls.pop();
+    ScopeGuard<std::string> guard(current_baseContractName, cname);
+    if (get_function_definition(func))
+      return true;
+  }
   return false;
 }

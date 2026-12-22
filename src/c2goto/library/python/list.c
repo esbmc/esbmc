@@ -1787,8 +1787,10 @@ void __ESBMC_list_extend(
     return;
   __ESBMC_list_may_nest_from(l, other);
 
+  // other may be l itself, so its size is read first.
+  const size_t n = other->size;
   size_t i = 0;
-  while (i < other->size)
+  while (i < n)
   {
     const PyObject *elem = &other->items[i];
 
@@ -1818,8 +1820,9 @@ void __ESBMC_list_extend_tagged(
   if (!l || !other)
     return;
 
+  const size_t n = other->size;
   size_t i = 0;
-  while (i < other->size)
+  while (i < n)
   {
     const PyObject *elem = &other->items[i];
     if (elem->size == 0)

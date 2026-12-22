@@ -2302,6 +2302,12 @@ bool execution_statet::partial_order_cancel(
   if (!partial_order || !is_symbol2t(call.function))
     return false;
   const irep_idt &name = to_symbol2t(call.function).thename;
+  if (name == "c:@F@sem_wait_nocheck")
+  {
+    // The model's body, which waits, still runs.
+    cancel_point();
+    return false;
+  }
   if (name == "c:@F@pthread_testcancel")
     cancel_point();
   else if (name != "c:@F@pthread_cancel")

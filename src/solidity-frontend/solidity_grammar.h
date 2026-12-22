@@ -434,6 +434,9 @@ const char *expression_to_str(ExpressionT type);
 bool is_address_member_call(const nlohmann::json &expr);
 bool is_sol_library_function(const int ref_id);
 
+// check if it is a function defined outside of any contract
+bool is_sol_free_function(const int ref_id);
+
 // auxiliary type to convert function call
 // No corresponding Solidity rules
 enum FunctionDeclRefT

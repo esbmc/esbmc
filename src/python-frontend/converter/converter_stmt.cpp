@@ -49,6 +49,7 @@
 #include <stdexcept>
 
 using namespace json_utils;
+using python_expr::scalar_probe_type;
 using python_frontend::contains_cpp_throw;
 
 namespace
@@ -116,7 +117,8 @@ bool is_scalar_retype(
   bool on_spine)
 {
   return is_incompatible_scalar_string_retype(th, lhs, rhs) ||
-         (on_spine && type_utils::is_integer_type(lhs) && rhs.is_floatbv());
+         (on_spine && is_bv_type(scalar_probe_type(lhs)) &&
+          is_floatbv_type(scalar_probe_type(rhs)));
 }
 
 using python_frontend::is_literal_int_node;
@@ -800,20 +802,17 @@ bool is_imported_numpy_module_alias(
 static bool convert_scalar_rhs(const typet &lhs_type, exprt &rhs)
 {
   const typet rhs_type = rhs.type();
-  // is_bool() must be explicit since is_integer_type() excludes bool.
-  const bool rhs_is_real = rhs_type.is_floatbv() ||
-                           type_utils::is_integer_type(rhs_type) ||
-                           rhs_type.is_bool();
-  const bool lhs_is_real = lhs_type.is_floatbv() ||
-                           type_utils::is_integer_type(lhs_type) ||
-                           lhs_type.is_bool();
+  const type2tc rhs_kind = scalar_probe_type(rhs_type);
+  const type2tc lhs_kind = scalar_probe_type(lhs_type);
+  const bool rhs_is_real = type_utils::is_number_type(rhs_kind);
+  const bool lhs_is_real = type_utils::is_number_type(lhs_kind);
 
   if (is_complex_type(lhs_type) && !is_complex_type(rhs_type) && rhs_is_real)
   {
     rhs = promote_to_complex(rhs);
     return true;
   }
-  if (rhs_type.is_bool() && lhs_is_real && !lhs_type.is_bool())
+  if (is_bool_type(rhs_kind) && lhs_is_real && !is_bool_type(lhs_kind))
   {
     rhs = typecast_exprt(rhs, lhs_type);
     return true;
@@ -858,10 +857,11 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
     }
   }
 
+  const type2tc lhs_kind = scalar_probe_type(lhs_type);
+  const type2tc rhs_kind = scalar_probe_type(rhs_type);
+
   // Case 1: Promote RHS integer constant to float if LHS expects a float
-  if (
-    lhs_type.is_floatbv() && rhs.is_constant() &&
-    type_utils::is_integer_type(rhs_type))
+  if (is_floatbv_type(lhs_kind) && rhs.is_constant() && is_bv_type(rhs_kind))
   {
     try
     {
@@ -886,7 +886,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
   }
   // Case 2: For Python assignments, if RHS is float but LHS is integer,
   // promote LHS to float to maintain Python's dynamic typing semantics
-  else if (rhs_type.is_floatbv() && type_utils::is_integer_type(lhs_type))
+  else if (is_floatbv_type(rhs_kind) && is_bv_type(lhs_kind))
   {
     // Update LHS variable type to match RHS float type
     lhs.type() = rhs_type;
@@ -911,15 +911,17 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
       double_type(); // Python default float is double-precision
 
     // Handle constant operands
-    if (lhs_op.is_constant() && type_utils::is_integer_type(lhs_op.type()))
+    const type2tc lhs_op_kind = scalar_probe_type(lhs_op.type());
+    if (lhs_op.is_constant() && is_bv_type(lhs_op_kind))
       math_handler_.promote_int_to_float(lhs_op, float_type);
     // For non-constant operands, create explicit typecast
-    else if (!lhs_op.type().is_floatbv())
+    else if (!is_floatbv_type(lhs_op_kind))
       lhs_op = typecast_exprt(lhs_op, float_type);
 
-    if (rhs_op.is_constant() && type_utils::is_integer_type(rhs_op.type()))
+    const type2tc rhs_op_kind = scalar_probe_type(rhs_op.type());
+    if (rhs_op.is_constant() && is_bv_type(rhs_op_kind))
       math_handler_.promote_int_to_float(rhs_op, float_type);
-    else if (!rhs_op.type().is_floatbv())
+    else if (!is_floatbv_type(rhs_op_kind))
       rhs_op = typecast_exprt(rhs_op, float_type);
 
     // For in-place division (like x /= y), ensure LHS variable is promoted to
@@ -933,7 +935,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
     rhs.id(python_frontend::map_operator("div", float_type));
   }
   // Case 4: Special case for IEEE division results - ensure LHS is float
-  else if (rhs.id() == "ieee_div" && !lhs_type.is_floatbv())
+  else if (rhs.id() == "ieee_div" && !is_floatbv_type(lhs_kind))
   {
     // For any IEEE division result assigned to an integer variable,
     // promote the variable to float to avoid truncation
@@ -944,7 +946,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
       update_symbol(lhs);
 
     // Ensure RHS type is also float
-    if (!rhs_type.is_floatbv())
+    if (!is_floatbv_type(rhs_kind))
       rhs.type() = float_type;
   }
   // Cases 5 and 5b: see convert_scalar_rhs.
@@ -1324,9 +1326,10 @@ void python_converter::reject_attribute_scalar_change(
   auto kind = [](const typet &t) -> std::string {
     if (type_utils::is_string_type(t))
       return "str";
-    if (t.is_floatbv())
+    const type2tc probe = scalar_probe_type(t);
+    if (is_floatbv_type(probe))
       return "float";
-    if (t.is_signedbv() || t.is_unsignedbv())
+    if (is_bv_type(probe))
       return "int";
     return "";
   };
@@ -1539,7 +1542,7 @@ void python_converter::handle_assignment_type_adjustments(
   if (
     lhs.id() == "member" && rhs.type().is_pointer() &&
     rhs.type().subtype().id() == "empty" &&
-    (lhs.type().is_signedbv() || lhs.type().is_unsignedbv()))
+    is_bv_type(scalar_probe_type(lhs.type())))
   {
     rhs = typecast_exprt(rhs, lhs.type());
     return;
@@ -1631,7 +1634,7 @@ void python_converter::handle_assignment_type_adjustments(
       }
       else if (!rhs.type().is_pointer() && !rhs.type().is_empty())
       {
-        if (rhs.type().is_floatbv())
+        if (is_floatbv_type(scalar_probe_type(rhs.type())))
         {
           unsigned width =
             static_cast<const bv_typet &>(rhs.type()).get_width();
@@ -2148,10 +2151,10 @@ exprt python_converter::get_rhs_with_dict_resolution(
   // Check if we need special dict subscript handling for typed variables
   // Including list type and dict type
   typet list_type = type_handler_.get_list_type();
+  const type2tc target_kind = scalar_probe_type(target_type);
   if (
-    !target_type.is_signedbv() && !target_type.is_unsignedbv() &&
-    !target_type.is_bool() && target_type != list_type &&
-    !dict_handler_->is_dict_type(target_type))
+    !is_bv_type(target_kind) && !is_bool_type(target_kind) &&
+    target_type != list_type && !dict_handler_->is_dict_type(target_type))
   {
     return get_expr(ast_node["value"]);
   }
@@ -6482,8 +6485,9 @@ void python_converter::widen_int_target_for_float_call(
   bool is_ctor_call)
 {
   if (
-    is_ctor_call || !lhs.is_symbol() || !rhs.type().is_floatbv() ||
-    !type_utils::is_integer_type(lhs.type()))
+    is_ctor_call || !lhs.is_symbol() ||
+    !is_floatbv_type(scalar_probe_type(rhs.type())) ||
+    !is_bv_type(scalar_probe_type(lhs.type())))
     return;
   lhs.type() = rhs.type();
   update_symbol(lhs);
@@ -6923,6 +6927,7 @@ void python_converter::declare_nonlocal(const nlohmann::json &element)
         "' is only supported when the nested function rebinds it by plain "
         "assignment");
     nonlocal_scopes_[local.to_string()] = outer;
+    nonlocal_targets_.insert(target.to_string());
   }
 }
 
@@ -7781,7 +7786,7 @@ bool python_converter::try_tagged_var_assign(
     if (
       (type_handler_.is_numeric_scalar_type(rhs.type()) ||
        type_handler_.is_string_type(rhs.type())) &&
-      !(on_spine && rhs.type().is_floatbv()))
+      !(on_spine && is_floatbv_type(scalar_probe_type(rhs.type()))))
     {
       dynamic_type_handler_.assign(
         rhs, location, name, target_block, ast_node["value"]);
@@ -8325,9 +8330,9 @@ static void fit_numpy_string_store(const exprt &lhs, exprt &rhs)
 
 // NumPy truncates a float stored into an integer array, raising for NaN and
 // infinity as int() does.
-static bool is_real_number_type(const typet &type)
+static bool is_real_number_type(const type2tc &type)
 {
-  return type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv();
+  return is_bv_type(type) || is_floatbv_type(type);
 }
 
 static exprt fit_numpy_complex_store(const exprt &rhs, const typet &element)
@@ -8363,15 +8368,17 @@ exprt python_converter::fit_numpy_integer_store(
   const typet &element = lhs.type();
   if (is_complex_type(element))
     return fit_numpy_complex_store(rhs, element);
-  const bool integer = is_bv_type(migrate_type(element));
-  if (integer && rhs.type().is_floatbv())
+  const type2tc element_kind = scalar_probe_type(element);
+  const type2tc rhs_kind = scalar_probe_type(rhs.type());
+  const bool integer = is_bv_type(element_kind);
+  if (integer && is_floatbv_type(rhs_kind))
     return typecast_exprt(guard_nonfinite_float_to_int(rhs, value), element);
   const exprt raised = raise_if_weak_store_outside(rhs, element, value);
   if (!raised.is_nil())
     return raised;
   // A wider result is cast once, at the store, to the array's own width.
   if (
-    (integer || element.is_floatbv()) && is_real_number_type(rhs.type()) &&
+    is_real_number_type(element_kind) && is_real_number_type(rhs_kind) &&
     rhs.type() != element)
     return typecast_exprt(rhs, element);
   return rhs;
@@ -9383,8 +9390,7 @@ void python_converter::get_var_assign(
       rhs.type().subtype() ==
         char_type() && // only skip string (char*) reassignment, not None
                        // (void*/bool*)
-      (lhs.type().is_floatbv() || lhs.type().is_signedbv() ||
-       lhs.type().is_unsignedbv() || lhs.type().is_bool()))
+      type_utils::is_number_type(scalar_probe_type(lhs.type())))
     {
       refuse_dropped_attribute_store(lhs);
       // Still emit the RHS as a void call so exceptions/side-effects are
@@ -9978,8 +9984,7 @@ void python_converter::store_compound_result(
   // check, `z += 1.0` / `z *= 2` produce a struct/scalar type mismatch in IR.
   if (
     is_complex_type(lhs.type()) && !is_complex_type(rhs.type()) &&
-    (rhs.type().is_floatbv() || type_utils::is_integer_type(rhs.type()) ||
-     rhs.type().is_bool()))
+    type_utils::is_number_type(scalar_probe_type(rhs.type())))
   {
     rhs = promote_to_complex(rhs);
   }
@@ -9999,8 +10004,8 @@ codet python_converter::get_compound_store(
   codet store = code_assignt(lhs, rhs);
   if (
     lhs.type().is_array() && rhs.type().is_array() &&
-    type_utils::is_integer_type(lhs.type().subtype()) &&
-    rhs.type().subtype().is_floatbv())
+    is_bv_type(scalar_probe_type(lhs.type().subtype())) &&
+    is_floatbv_type(scalar_probe_type(rhs.type().subtype())))
     store = code_expressiont(
       get_exception_handler().gen_exception_raise(
         "TypeError",

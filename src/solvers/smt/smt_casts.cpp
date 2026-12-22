@@ -247,6 +247,10 @@ smt_solver_baset::convert_typecast_to_ints_intmode(const typecast2t &cast)
     smt_astt value = convert_ast(cast.from);
     const unsigned width = cast.type->get_width();
 
+    // wrap_narrow_int() reduces it.
+    if (ir_ieee_api->has_ranged_values(cast.type))
+      return value;
+
     // signed char to unsigned char is the value modulo 256. Without this a
     // negative byte stays negative and the Python string models never see a
     // byte >= 0x80. Other widths keep the mathematical value: pointer offsets

@@ -228,7 +228,9 @@ enum class rust_opt : uint32_t
   rc_raw = 105,
   // lhs, a pointer: asserted to point to the start of a heap object of
   // `overflow` bytes (`Box::from_raw`).
-  box_raw = 106
+  box_raw = 106,
+  // Asserts that the pointer lhs, of a reference or a box, is not null.
+  non_null = 107
 };
 
 template <typename T>
