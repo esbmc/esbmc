@@ -415,6 +415,8 @@ struct Types<'tcx> {
     // Likewise for each allocation of a constant: codegen emits one global
     // per allocation, which every borrow of it shares.
     allocs: std::collections::HashMap<interpret::AllocId, Ty<'tcx>>,
+    // The entries whose pointee is DEFERRED, and that pointee.
+    deferred: Vec<(usize, Ty<'tcx>)>,
 }
 
 impl<'tcx> Types<'tcx> {
@@ -488,27 +490,46 @@ impl<'tcx> Types<'tcx> {
             name
         }
     }
-    // None for a type the frontend cannot represent, including recursive ones.
+    // None for a type the frontend cannot represent; the table is then left
+    // as it was, without entries whose pointee is missing.
     fn index(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
+        let start = self.list.len();
+        let mut index = self.entry(tcx, t);
+        while index.is_some() {
+            let Some((entry, pointee)) = self.deferred.pop() else {
+                return index;
+            };
+            match self.entry(tcx, pointee) {
+                Some(i) => self.list[entry].pointee = i,
+                None => index = None,
+            }
+        }
+        self.deferred.clear();
+        self.list.truncate(start);
+        self.ids.retain(|_, i| *i < start);
+        self.opaque = self.opaque.filter(|&i| i < start);
+        None
+    }
+    fn entry(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
         // `str` is `[u8]` holding UTF-8; core's `as_bytes` transmutes one
         // into the other.
         if t.is_str() {
-            return self.index(tcx, Ty::new_slice(tcx, tcx.types.u8));
+            return self.entry(tcx, Ty::new_slice(tcx, tcx.types.u8));
         }
         // A struct whose only field is a slice has that slice's layout.
         if let Some(inner) = slice_newtype(tcx, t) {
-            return self.index(tcx, inner);
+            return self.entry(tcx, inner);
         }
         // A pattern type (`NonNull`'s `*const T is !null`) restricts the
         // values of its base type, not their representation.
         if let ty::Pat(base, _) = t.kind() {
-            return self.index(tcx, *base);
+            return self.entry(tcx, *base);
         }
         // Lifetimes do not change a representation; a field type keeps its
         // `'static` (`Box<dyn T + 'static>`) where a local's is erased.
         let erased = tcx.erase_and_anonymize_regions(t);
         if erased != t {
-            return self.index(tcx, erased);
+            return self.entry(tcx, erased);
         }
         if let Some(&i) = self.ids.get(&t) {
             return Some(i);
@@ -521,9 +542,23 @@ impl<'tcx> Types<'tcx> {
         self.visiting.pop();
         let mut info = info?;
         info.name = self.unique(info.name);
+        let entry = self.list.len();
+        if info.pointee == DEFERRED {
+            self.deferred.push((entry, pointee(t)?));
+        }
         self.list.push(info);
-        self.ids.insert(t, self.list.len() - 1);
-        Some(self.list.len() - 1)
+        self.ids.insert(t, entry);
+        Some(entry)
+    }
+    // The entry of what a pointer or slice of type `t` points to. A recursive
+    // pointee is only named, not visited: `index` adds it afterwards.
+    fn pointee_entry(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
+        let inner = tcx.erase_and_anonymize_regions(pointee(t)?);
+        let sized = inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized());
+        if sized && !self.ids.contains_key(&inner) && recursive(tcx, inner)? {
+            return Some(DEFERRED);
+        }
+        self.entry(tcx, inner)
     }
     fn info(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<TypeInfo> {
         if let Some(kind) = scalar(t) {
@@ -544,15 +579,15 @@ impl<'tcx> Types<'tcx> {
                 return Some(TypeInfo {
                     kind: Type::Dyn,
                     name: t.to_string(),
-                    fields: vec![opaque, self.index(tcx, tcx.types.u64)?],
+                    fields: vec![opaque, self.entry(tcx, tcx.types.u64)?],
                     field_names: vec!["data".into(), "vtable".into()],
                     ..Default::default()
                 });
             }
-            ty::Slice(element) => {
+            ty::Slice(_) => {
                 return Some(TypeInfo {
                     kind: Type::Slice,
-                    pointee: self.index(tcx, *element)?,
+                    pointee: self.pointee_entry(tcx, t)?,
                     name: t.to_string(),
                     ..Default::default()
                 })
@@ -572,14 +607,14 @@ impl<'tcx> Types<'tcx> {
             {
                 return Some(TypeInfo {
                     kind: Type::Reference,
-                    pointee: self.index(tcx, *inner)?,
+                    pointee: self.pointee_entry(tcx, t)?,
                     ..Default::default()
                 })
             }
             ty::Array(element, length) => {
                 return Some(TypeInfo {
                     kind: Type::Array,
-                    pointee: self.index(tcx, *element)?,
+                    pointee: self.entry(tcx, *element)?,
                     length: length.try_to_target_usize(tcx)?,
                     ..Default::default()
                 })
@@ -589,11 +624,11 @@ impl<'tcx> Types<'tcx> {
                 let sig = tcx.instantiate_bound_regions_with_erased(t.fn_sig(tcx));
                 return Some(TypeInfo {
                     kind: Type::FnPointer,
-                    pointee: self.index(tcx, sig.output())?,
+                    pointee: self.entry(tcx, sig.output())?,
                     fields: sig
                         .inputs()
                         .iter()
-                        .map(|i| self.index(tcx, *i))
+                        .map(|i| self.entry(tcx, *i))
                         .collect::<Option<_>>()?,
                     name: t.to_string(),
                     ..Default::default()
@@ -656,7 +691,7 @@ impl<'tcx> Types<'tcx> {
             ..Default::default()
         };
         for (name, ty) in fields {
-            info.fields.push(self.index(tcx, ty)?);
+            info.fields.push(self.entry(tcx, ty)?);
             info.field_names.push(name);
         }
         Some(info)
@@ -674,7 +709,7 @@ impl<'tcx> Types<'tcx> {
         let mut info = TypeInfo {
             kind: Type::Enum,
             name: t.to_string(),
-            fields: vec![self.index(tcx, t.discriminant_ty(tcx))?],
+            fields: vec![self.entry(tcx, t.discriminant_ty(tcx))?],
             field_names: vec!["discriminant".into()],
             ..Default::default()
         };
@@ -689,7 +724,7 @@ impl<'tcx> Types<'tcx> {
                 ..Default::default()
             };
             for f in &variant.fields {
-                payload.fields.push(self.index(tcx, f.ty(tcx, args))?);
+                payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
             payload.name = self.unique(payload.name);
@@ -702,6 +737,58 @@ impl<'tcx> Types<'tcx> {
         }
         Some(info)
     }
+}
+// The pointee of an entry whose pointee is not in the type table yet.
+const DEFERRED: usize = usize::MAX;
+fn pointee<'tcx>(t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    match t.kind() {
+        ty::Ref(_, inner, _) | ty::RawPtr(inner, _) | ty::Slice(inner) => Some(*inner),
+        _ => None,
+    }
+}
+// The types the representation of `t` is built from, as `Types::info` visits
+// them.
+fn components<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Vec<Ty<'tcx>> {
+    let types = match t.kind() {
+        ty::Array(element, _) => vec![*element],
+        ty::Pat(base, _) => vec![*base],
+        ty::Tuple(fields) => fields.to_vec(),
+        ty::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
+        ty::FnPtr(..) => tcx
+            .instantiate_bound_regions_with_erased(t.fn_sig(tcx))
+            .inputs_and_output
+            .to_vec(),
+        ty::Adt(def, args) => def.all_fields().map(|f| f.ty(tcx, args)).collect(),
+        _ => pointee(t).into_iter().collect(),
+    };
+    let env = ty::TypingEnv::fully_monomorphized();
+    types
+        .into_iter()
+        .map(|t| {
+            tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+                .unwrap_or(t)
+        })
+        .collect()
+}
+// Levels of components searched: a finite chain of distinct types is far
+// shorter, at about six per `Option<Box<_>>` link.
+const COMPONENT_LEVELS: usize = 4096;
+// Whether `t` holds or points to itself. None if its components never repeat
+// (`struct S<'a, T>(T, Option<&'a S<'a, (T, T)>>)`).
+fn recursive<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<bool> {
+    let mut seen = std::collections::HashSet::new();
+    let mut level = vec![t];
+    for _ in 0..COMPONENT_LEVELS {
+        if level.is_empty() {
+            return Some(false);
+        }
+        level = level.iter().flat_map(|&t| components(tcx, t)).collect();
+        if level.contains(&t) {
+            return Some(true);
+        }
+        level.retain(|&t| seen.insert(t));
+    }
+    None
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
@@ -849,6 +936,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
                         || vec_macro_helper(tcx, def)
+                        || vec_iterator_item(tcx, def)
                         || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
@@ -974,7 +1062,7 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
-        && tcx.item_name(def).as_str() == "from"
+        && tcx.opt_item_name(def).is_some_and(|n| n.as_str() == "from")
         && tcx.impl_of_assoc(def).is_some_and(|i| {
             matches!(
                 tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
@@ -1145,6 +1233,19 @@ fn vec_macro_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             DefKind::Fn | DefKind::AssocFn
         ) && vec_method(tcx, tcx.parent(def)))
 }
+// An item of the `alloc::vec` modules that collect an iterator into a `Vec` or
+// remove elements from one through an iterator.
+fn vec_iterator_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && [
+            "::vec::spec_from_iter::",
+            "::vec::in_place_collect::",
+            "::vec::extract_if::",
+        ]
+        .iter()
+        .any(|module| path.starts_with(module))
+}
 // An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
 // of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods
 // that touch the counts.
@@ -1194,19 +1295,25 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Hole` (the sift functions and the iterators over the heap), or of its
 // `VecDeque` and that type's iterators.
 fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let in_collection = |def: DefId| {
+        tcx.crate_name(def.krate).as_str() == "alloc"
+            && tcx.def_path(def).data.iter().any(|d| {
+                d.data
+                    .get_opt_name()
+                    .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
+            })
+    };
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
         .is_some_and(|i| {
             let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
-            let ty::Adt(adt, _) = self_ty.kind() else {
-                return false;
-            };
-            tcx.crate_name(adt.did().krate).as_str() == "alloc"
-                && tcx.def_path(adt.did()).data.iter().any(|d| {
-                    d.data
-                        .get_opt_name()
-                        .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
-                })
+            matches!(self_ty.kind(), ty::Adt(adt, _) if in_collection(adt.did()))
         })
+        // A function nested in such a method body (`Drain`'s
+        // `join_head_and_tail_wrapping`).
+        || (tcx.impl_of_assoc(def).is_none()
+            && tcx.opt_parent(def).is_some_and(|p| {
+                tcx.def_kind(p).is_fn_like() && in_collection(def)
+            }))
 }
 // A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
 // and pointer casts, except the growth and the free that the driver replaces.
@@ -1459,9 +1566,9 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
-// A copy in a `core` or `VecDeque` body between raw pointers to integers is one
-// `memcpy` or `memmove`, so it is modelled without a loop. alloc's growth of a
-// `Vec` copies a symbolic size from another alignment and stays unmodelled.
+// A copy in a `core`, `VecDeque` or `vec_iterator_item` body between raw
+// pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
+// loop. alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_integer_copy<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -1477,8 +1584,18 @@ fn core_integer_copy<'tcx>(
                 .is_some_and(|n| n.as_str() == "vec_deque")
         })
     };
+    let in_vec_shift = || {
+        matches!(
+            tcx.def_path_str(owner).as_str(),
+            "std::vec::Vec::<T, A>::remove"
+                | "std::vec::Vec::<T, A>::try_remove"
+                | "std::vec::Vec::<T, A>::swap_remove"
+        )
+    };
     let krate = tcx.crate_name(owner.krate);
-    (krate.as_str() == "core" || krate.as_str() == "alloc" && in_vec_deque())
+    (krate.as_str() == "core"
+        || krate.as_str() == "alloc" && (in_vec_deque() || in_vec_shift())
+        || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
 }
@@ -3286,9 +3403,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::DynUpcast;
             }
             // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
-            // in both the source and the destination box. Its
-            // drop frees the object without running T's drop glue, so a T
-            // with drop glue is rejected.
+            // in both the source and the destination box.
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
                 Operand::Copy(p) | Operand::Move(p),
@@ -3311,9 +3426,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     || self.types.borrow_mut().index(self.tcx, *to).is_none()
                 {
                     return self.fail(span, "unsize coercion");
-                }
-                if concrete.needs_drop(self.tcx, env) {
-                    return self.fail(span, "Box<dyn> of a type with drop glue");
                 }
                 let pointer = |place| {
                     let (id, mut projection) = self.place(place)?;
@@ -3640,7 +3752,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     loop {
         while functions.len() < ids.len() {
             let index = functions.len();
-            if matches!(ids[index].0.def, ty::InstanceKind::Virtual(..)) {
+            if dispatched_by_tag(ids[index].0) {
                 functions.push(None);
                 continue;
             }
@@ -3675,7 +3787,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             return Err("unsupported Rust dyn coercion recursion".into());
         }
         for index in 0..state.0 {
-            if matches!(ids[index].0.def, ty::InstanceKind::Virtual(..)) {
+            if dispatched_by_tag(ids[index].0) {
                 functions[index] = Some(dispatch(tcx, index, &mut ids, &mut types)?);
             }
         }
@@ -3689,8 +3801,17 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     }
     Ok((functions, types.list))
 }
+// A dyn call, or the drop glue of a `dyn` value: `dispatch` builds its body.
+fn dispatched_by_tag(instance: ty::Instance<'_>) -> bool {
+    match instance.def {
+        ty::InstanceKind::Virtual(..) => true,
+        ty::InstanceKind::DropGlue(_, dropped) => dropped.is_some_and(|t| t.is_trait()),
+        _ => false,
+    }
+}
 // The body of a dyn call: a switch on the receiver's tag, calling the method
 // of each concrete type coerced to the receiver's trait. No other tag exists.
+// The drop glue of a `dyn` value calls each concrete type's drop glue.
 fn dispatch<'tcx>(
     tcx: TyCtxt<'tcx>,
     index: usize,
@@ -3699,7 +3820,12 @@ fn dispatch<'tcx>(
 ) -> Result<Function, String> {
     let instance = ids[index].0;
     let def = instance.def_id();
-    let span = tcx.def_span(def);
+    let entry = ids[index].2;
+    // Drop glue is core code, so its lines are those of the crate's drop.
+    let span = match (instance.def, entry) {
+        (ty::InstanceKind::DropGlue(..), Some(drop)) => drop.source_callsite(),
+        _ => tcx.def_span(def),
+    };
     let fail = || {
         format!(
             "unsupported Rust dyn call at {}",
@@ -3715,7 +3841,9 @@ fn dispatch<'tcx>(
     // `FnOnce::call_once` takes the receiver by value: an unsized `dyn`,
     // passed as the pointer to it.
     let (object, mutability, by_value) = match receiver.kind() {
-        &ty::Ref(_, object, mutability) if object.is_trait() => (object, mutability, false),
+        &ty::Ref(_, object, mutability) | &ty::RawPtr(object, mutability) if object.is_trait() => {
+            (object, mutability, false)
+        }
         _ if receiver.is_trait() => (*receiver, ty::Mutability::Mut, true),
         _ => return Err(fail()),
     };
@@ -3794,6 +3922,27 @@ fn dispatch<'tcx>(
         let resolve = |id, args| ty::Instance::try_resolve(tcx, env, id, args).ok().flatten();
         let (callee, fn_item, by_ref) = match (resolve(def, tcx.mk_args(&args)), concrete.kind()) {
             (Some(callee), _) if lowerable(tcx, callee.def) => (callee, false, false),
+            (
+                Some(
+                    glue @ ty::Instance {
+                        def: ty::InstanceKind::DropGlue(_, dropped),
+                        ..
+                    },
+                ),
+                _,
+            ) => {
+                if dropped.is_none() {
+                    blocks.push(Block {
+                        statements: vec![],
+                        terminator: jump(Op::Goto, finish),
+                        message: String::new(),
+                        targets: vec![],
+                        args: vec![],
+                    });
+                    continue;
+                }
+                (glue, false, false)
+            }
             // A closure that only borrows its captures runs its body on a
             // reference to the value, as in a direct call.
             (
@@ -3846,7 +3995,8 @@ fn dispatch<'tcx>(
             }
             _ => call_args.extend((2..=inputs.len()).map(|i| slot(i, vec![]))),
         }
-        let target = ids.iter().position(|&(f, _, l)| f == callee && l.is_none());
+        let entry = entry.filter(|_| !callee.def_id().is_local());
+        let target = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
         blocks.push(Block {
             statements: (!fn_item)
                 .then(|| Statement {
@@ -3864,7 +4014,7 @@ fn dispatch<'tcx>(
                 dst: slot(0, vec![]),
                 target: finish,
                 callee: target.unwrap_or_else(|| {
-                    ids.push((callee, index, None));
+                    ids.push((callee, index, entry));
                     ids.len() - 1
                 }),
                 ..Default::default()
@@ -4403,19 +4553,13 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             TerminatorKind::Return => t.op = Op::Return,
-            // Dropping a box whose contents have no drop glue frees it. A
-            // `Box<dyn Trait>` holds a type without drop glue (see its
-            // coercion) and frees the object its data pointer addresses.
+            // Dropping a box whose contents have no drop glue frees it.
             TerminatorKind::Drop { place, target, .. }
                 if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
-                    .is_some_and(|inner| inner.is_trait() || !inner.needs_drop(tcx, env)) =>
+                    .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
             {
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
-                let boxed_dyn = place.ty(&body.local_decls, tcx).ty.boxed_ty();
-                if boxed_dyn.is_some_and(|t| t.is_trait()) {
-                    projection.extend([Projection::Deref, Projection::Field(0)]);
-                }
                 t.op = Op::Free;
                 t.arg = ctx.slot(id, projection);
                 t.target = target.as_usize();
@@ -4429,13 +4573,12 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             // Drop glue is rustc's `drop_in_place::<T>` shim, called on a raw
-            // pointer to the place; a `dyn` value's glue is in its vtable.
+            // pointer to the place; that of a `dyn` value is a dispatcher.
             TerminatorKind::Drop { place, target, .. } => {
                 let dropped = place.ty(&body.local_decls, tcx).ty;
                 let span = term.source_info.span;
                 let glue = ty::Instance::resolve_drop_in_place(tcx, dropped);
-                if dropped.is_trait() || !matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_)))
-                {
+                if !matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_))) {
                     return ctx.fail(span, "drop");
                 }
                 let pointer = ctx.build(
@@ -5760,6 +5903,20 @@ fn lower<'tcx>(
                         } else {
                             text
                         };
+                    }
+                    // Not exported as MIR; each panics with its bounds message.
+                    ("alloc", callee, [_, _], None)
+                        if callee.ends_with("::assert_failed")
+                            && callee.starts_with("std::vec::Vec::<T, A>::") =>
+                    {
+                        t.op = Op::Panic;
+                        message = match &callee[23..callee.len() - 15] {
+                            "insert_mut" => "insertion index (is {}) should be <= len (is {})",
+                            "remove" => "removal index (is {}) should be < len (is {})",
+                            "swap_remove" => "swap_remove index (is {}) should be < len (is {})",
+                            _ => return ctx.fail(term.source_info.span, "call"),
+                        }
+                        .into();
                     }
                     // Its body formats the failing bound into the message.
                     ("core", "core::slice::index::slice_index_fail", [start, end, len], None) => {

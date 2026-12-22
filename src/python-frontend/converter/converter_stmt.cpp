@@ -1485,6 +1485,21 @@ static void reject_optional_pointer_store(
       "str or a value of unknown type");
 }
 
+// A str stored on another path keeps the variable's array type, which
+// cannot hold a function.
+static void refuse_function_into_str(
+  const symbolt *lhs_symbol,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const typet &stored =
+    rhs.type().is_pointer() ? rhs.type().subtype() : rhs.type();
+  if (lhs.type().is_array() && stored.is_code())
+    throw std::runtime_error(
+      "unsupported: '" + (lhs_symbol ? lhs_symbol->name.as_string() : "") +
+      "' holds a str or a function depending on the path");
+}
+
 void python_converter::handle_assignment_type_adjustments(
   symbolt *lhs_symbol,
   exprt &lhs,
@@ -1529,6 +1544,8 @@ void python_converter::handle_assignment_type_adjustments(
     rhs = typecast_exprt(rhs, lhs.type());
     return;
   }
+
+  refuse_function_into_str(lhs_symbol, lhs, rhs);
 
   // Handle assignment of function to function pointer variable
   if (
@@ -2750,6 +2767,24 @@ bool python_converter::is_basic_numpy_view_subscript_escape(
 
   const exprt probe = probe_expr(node);
   return !contains_cpp_throw(probe) && probe.type().is_array();
+}
+
+exprt python_converter::convert_into_block(
+  const nlohmann::json &node,
+  code_blockt &block)
+{
+  code_blockt *saved_block = std::exchange(current_block, &block);
+  try
+  {
+    exprt converted = get_expr(node);
+    current_block = saved_block;
+    return converted;
+  }
+  catch (...)
+  {
+    current_block = saved_block;
+    throw;
+  }
 }
 
 exprt python_converter::probe_expr(const nlohmann::json &node)
@@ -4926,7 +4961,12 @@ typet python_converter::resolve_any_subscript_array_type(
   // must fall through unchanged (resp. propagate its own real error) rather
   // than be pre-empted by the 3-D source check below, which only applies
   // once we know the result itself is an array.
-  exprt subscript_probe = get_expr(ast_node["value"]);
+  // Each probe converts into a block of its own, so a call in the subscript,
+  // as in `x.popitem()[0]`, runs once: what the subscript probe emits is kept
+  // only when it is reused as the RHS below (#9743).
+  code_blockt subscript_block;
+  exprt subscript_probe =
+    convert_into_block(ast_node["value"], subscript_block);
   if (contains_cpp_throw(subscript_probe))
     return current_type;
 
@@ -4955,7 +4995,8 @@ typet python_converter::resolve_any_subscript_array_type(
     }
   }
 
-  exprt source_probe = get_expr(source_node);
+  code_blockt source_block;
+  exprt source_probe = convert_into_block(source_node, source_block);
   if (!contains_cpp_throw(source_probe))
   {
     typet source_type = ns.follow(source_probe.type());
@@ -4994,6 +5035,7 @@ typet python_converter::resolve_any_subscript_array_type(
 
   // Reuse this exact conversion as the RHS later instead of converting the
   // same Subscript node again from scratch.
+  add_instructions(subscript_block);
   cached_any_subscript_rhs_ = subscript_probe;
   has_cached_any_subscript_rhs_ = true;
 
@@ -5838,6 +5880,9 @@ typet python_converter::annotated_tuple_member_elem_type(const exprt &value)
     return typet();
   const nlohmann::json tuple_decl = json_utils::find_var_decl(
     tuple->name.as_string(), current_function_name(), ast());
+  // A temporary holding a call's result has no declaration in the AST.
+  if (!tuple_decl.is_object())
+    return typet();
   nlohmann::json member;
   member["annotation"] = tuple_decl.value("annotation", nlohmann::json());
   if (!only_unpacked(ast(), tuple->name.as_string(), *this))
@@ -6716,6 +6761,31 @@ exprt python_converter::handle_string_literal_rhs(
   }
 
   return str_array;
+}
+
+symbolt python_converter::create_assigned_symbol(
+  const std::string &module,
+  const std::string &name,
+  const symbol_id &sid,
+  const locationt &location,
+  const typet &type,
+  bool is_global) const
+{
+  // A `global` name whose module binding comes later in the source is still
+  // the module's variable (#4669).
+  symbolt symbol = create_symbol(
+    module,
+    name,
+    is_global ? sid.global_to_string() : sid.to_string(),
+    location,
+    type);
+  symbol.lvalue = true;
+  // Module-level Python globals are not file-local (see
+  // preregister_global_variables). Function-local annotated assigns stay
+  // file-local.
+  symbol.file_local = !current_func_name_.empty() && !is_global;
+  symbol.is_extern = false;
+  return symbol;
 }
 
 bool python_converter::is_global_variable(const symbol_id &sid) const
@@ -8900,18 +8970,13 @@ void python_converter::get_var_assign(
     {
       std::string module_name = location_begin.get_file().as_string();
 
-      symbolt symbol = create_symbol(
+      symbolt symbol = create_assigned_symbol(
         module_name,
         name,
-        sid.to_string(),
+        sid,
         location_begin,
-        current_element_type);
-      symbol.lvalue = true;
-      // Module-level Python globals are not file-local (see
-      // preregister_global_variables). Function-local annotated assigns
-      // stay file-local.
-      symbol.file_local = !current_func_name_.empty();
-      symbol.is_extern = false;
+        current_element_type,
+        is_global);
 
       bool symbol_created = (lhs_symbol == nullptr);
       lhs_symbol = symbol_table_.move_symbol_to_context(symbol);
