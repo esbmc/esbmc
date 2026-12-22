@@ -134,6 +134,9 @@ bool solidity_convertert::convert_hex_literal(
   exprt &dest,
   const int n)
 {
+  the_value.erase(
+    std::remove(the_value.begin(), the_value.end(), '_'), the_value.end());
+
   // remove "0x" prefix
   if (the_value.length() >= 2)
     if (the_value.substr(0, 2) == "0x")

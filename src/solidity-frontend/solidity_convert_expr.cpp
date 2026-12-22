@@ -878,6 +878,8 @@ bool solidity_convertert::get_literal_expr(
       assert(is_static);
       side_effect_expr_function_callt call;
       std::string val_str = expr["value"].get<std::string>();
+      val_str.erase(
+        std::remove(val_str.begin(), val_str.end(), '_'), val_str.end());
 
       if (val_str.rfind("0x", 0) == 0)
       {
