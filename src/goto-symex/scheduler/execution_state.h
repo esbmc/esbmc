@@ -793,7 +793,7 @@ public:
   bool partial_order_exit(const goto_programt::instructiont &instruction);
 
   /** --partial-order: a cancellation request is a write to a hidden flag of
-   *  the cancelled thread, which pthread_testcancel reads.
+   *  the cancelled thread, which pthread_testcancel and sem_wait read.
    *  @return Whether \p instruction calls pthread_cancel or
    *  pthread_testcancel under --partial-order */
   bool partial_order_cancel(const goto_programt::instructiont &instruction);
