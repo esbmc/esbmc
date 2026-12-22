@@ -2507,9 +2507,9 @@ exprt python_converter::tagged_identity(
 /// \p operand of a comparison or `+` with a tagged value, itself tagged when it
 /// is a `char *` str: the literal helpers need a constant length, the two-tag
 /// ones bound their loops (#10343). Other operands and operators are unchanged.
-/// So is a str in a module that spells a NUL, where the measured length would
-/// be short. Except for `==` and `!=`, a \p tagged that holds no str raises
-/// TypeError.
+/// So is a str in a program that may hold a NUL, where the measured length
+/// would be short. Except for `==` and `!=`, a \p tagged that holds no str
+/// raises TypeError.
 exprt python_converter::tag_runtime_str(
   const std::string &op,
   const exprt &operand,
@@ -2520,8 +2520,7 @@ exprt python_converter::tag_runtime_str(
     !operand.type().is_pointer() ||
     !type_handler_.is_string_type(operand.type()) ||
     (op != "Add" && !type_utils::is_relational_op(op)) ||
-    !can_emit_operand_statement() ||
-    ast_json->dump().find("\\u0000") != std::string::npos)
+    !can_emit_operand_statement() || may_hold_nul_str())
     return operand;
   const locationt location = get_location_from_decl(element);
   if (op != "Eq" && op != "NotEq")

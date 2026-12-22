@@ -287,6 +287,10 @@ public:
   /// which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
+  /// Whether some str of the program may hold a NUL, which a `char *` str is
+  /// cut at (#12762).
+  bool may_hold_nul_str() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -2796,6 +2800,7 @@ private:
   mutable std::vector<numpy_param_call_site> numpy_call_sites_cache_;
   mutable bool numpy_call_sites_cached_ = false;
   mutable std::optional<bool> non_ascii_str_literal_;
+  mutable std::optional<bool> nul_str_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of
