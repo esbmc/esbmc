@@ -1885,6 +1885,14 @@ goto_programt code_contractst::generate_checking_wrapper(
 
     global_ptr_snaps = materialize_global_ptr_snapshots(
       assigns_targets, wrapper, location, func_name);
+    materialize_param_field_pointee_snapshots(
+      assigns_targets,
+      original_func,
+      param_extents,
+      wrapper,
+      location,
+      func_name,
+      global_ptr_snaps);
 
     // 3b-v. Phase 2B: nondet-witness snapshot for array element assigns
     arr_elem_snaps = materialize_arr_elem_snapshots(
@@ -3788,16 +3796,12 @@ code_contractst::materialize_global_ptr_snapshots(
     const std::string base =
       func_name + "_" + std::to_string(ptr_deref_snap_counter++);
     auto capture = [&](const std::string &tag, const expr2tc &rhs) {
-      expr2tc snap = declare_local_symbol(
-        "__ESBMC_frame_gptr_" + tag + "_" + base, rhs->type);
-      auto decl = wrapper.add_instruction(DECL);
-      decl->code = code_decl2tc(rhs->type, to_symbol2t(snap).thename);
-      decl->location = location;
-      auto asg = wrapper.add_instruction(ASSIGN);
-      asg->code = code_assign2tc(snap, rhs);
-      asg->location = location;
-      asg->location.comment("frame: capture global pointer pointee pre-state");
-      return snap;
+      return capture_pre_state(
+        "__ESBMC_frame_gptr_" + tag + "_" + base,
+        rhs,
+        wrapper,
+        location,
+        "frame: capture global pointer pointee pre-state");
     };
 
     global_ptr_snapshot_t entry;
@@ -3834,6 +3838,182 @@ void code_contractst::emit_global_ptr_assertions(
       "assigns compliance: " + snap.label + " not in assigns clause");
     t->location.property("assigns compliance");
   }
+}
+
+expr2tc code_contractst::capture_pre_state(
+  const std::string &name,
+  const expr2tc &rhs,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &comment)
+{
+  expr2tc snap = declare_local_symbol(name, rhs->type);
+  auto decl = wrapper.add_instruction(DECL);
+  decl->code = code_decl2tc(rhs->type, to_symbol2t(snap).thename);
+  decl->location = location;
+  auto asg = wrapper.add_instruction(ASSIGN);
+  asg->code = code_assign2tc(snap, rhs);
+  asg->location = location;
+  asg->location.comment(comment);
+  return snap;
+}
+
+namespace
+{
+/// True if \p e is `p->f`: field \p field of what parameter \p param points at.
+bool is_param_field(
+  const expr2tc &e,
+  const irep_idt &param,
+  const irep_idt &field)
+{
+  const expr2tc m = strip_typecasts(e);
+  if (!is_member2t(m) || to_member2t(m).member != field)
+    return false;
+  const expr2tc src = strip_typecasts(to_member2t(m).source_value);
+  if (!is_dereference2t(src))
+    return false;
+  const expr2tc ptr = strip_typecasts(to_dereference2t(src).value);
+  return is_symbol2t(ptr) && to_symbol2t(ptr).thename == param;
+}
+
+bool mentions_param_field(
+  const expr2tc &e,
+  const irep_idt &param,
+  const irep_idt &field)
+{
+  if (!e)
+    return false;
+  if (is_param_field(e, param, field))
+    return true;
+  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+    if (mentions_param_field(*e->get_sub_expr(i), param, field))
+      return true;
+  return false;
+}
+
+/// True if \p e reaches memory through `p->f`, as `*p->f`, `p->f->x` and
+/// `p->f[i]` do.
+bool derefs_param_field(
+  const expr2tc &e,
+  const irep_idt &param,
+  const irep_idt &field)
+{
+  if (!e)
+    return false;
+  const expr2tc *through = is_dereference2t(e) ? &to_dereference2t(e).value
+                           : is_index2t(e)     ? &to_index2t(e).source_value
+                                               : nullptr;
+  if (through && mentions_param_field(*through, param, field))
+    return true;
+  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+    if (derefs_param_field(*e->get_sub_expr(i), param, field))
+      return true;
+  return false;
+}
+} // namespace
+
+void code_contractst::materialize_param_field_pointee_snapshots(
+  const std::vector<expr2tc> &assigns_targets,
+  const symbolt &original_func,
+  const std::map<irep_idt, param_extentt> &param_extents,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name,
+  std::vector<global_ptr_snapshot_t> &result)
+{
+  const type2tc func_type = migrate_symbol_type(original_func);
+  if (assigns_targets.empty() || !is_code_type(func_type))
+    return;
+  const code_type2t &code_type = to_code_type(func_type);
+  std::vector<expr2tc> params;
+  for (size_t i = 0; i < code_type.arguments.size(); ++i)
+    if (is_pointer_type(code_type.arguments[i]))
+      params.push_back(
+        symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
+
+  for (const expr2tc &p : params)
+  {
+    // As for *p itself, an unjustified backing cannot be read.
+    auto extent = param_extents.find(to_symbol2t(p).thename);
+    if (extent != param_extents.end() && !extent->second.justified)
+      continue;
+    type2tc pointee = to_pointer_type(p->type).subtype;
+    if (is_symbol_type(pointee))
+      pointee = ns.follow(pointee);
+    if (!is_struct_type(pointee))
+      continue;
+    const struct_type2t &st = to_struct_type(pointee);
+    for (size_t f = 0; f < st.members.size(); ++f)
+      snapshot_field_pointee(
+        p,
+        member2tc(
+          st.members[f], dereference2tc(pointee, p), st.member_names[f]),
+        params,
+        assigns_targets,
+        wrapper,
+        location,
+        func_name,
+        result);
+  }
+}
+
+void code_contractst::snapshot_field_pointee(
+  const expr2tc &p,
+  const expr2tc &field_expr,
+  const std::vector<expr2tc> &params,
+  const std::vector<expr2tc> &assigns_targets,
+  goto_programt &wrapper,
+  const locationt &location,
+  const std::string &func_name,
+  std::vector<global_ptr_snapshot_t> &result)
+{
+  const type2tc &ftype = field_expr->type;
+  const type2tc target =
+    is_pointer_type(ftype) ? snapshot_pointee(ftype, ns) : type2tc();
+  const irep_idt &param = to_symbol2t(p).thename;
+  const irep_idt &field = to_member2t(field_expr).member;
+  if (
+    !target ||
+    std::any_of(
+      assigns_targets.begin(), assigns_targets.end(), [&](const expr2tc &t) {
+        return derefs_param_field(t, param, field);
+      }))
+    return;
+
+  const std::string base =
+    func_name + "_" + std::to_string(ptr_deref_snap_counter++);
+  auto capture = [&](const std::string &tag, const expr2tc &rhs) {
+    return capture_pre_state(
+      "__ESBMC_frame_fptr_" + tag + "_" + base,
+      rhs,
+      wrapper,
+      location,
+      "frame: capture field pointee pre-state");
+  };
+
+  global_ptr_snapshot_t entry;
+  entry.pointee = target;
+  entry.label = "*" + id2string(param) + "->" + id2string(field);
+  const expr2tc p_valid =
+    and2tc(notequal2tc(p, gen_zero(p->type)), valid_object2tc(p));
+  entry.ptr_snap =
+    capture("p", if2tc(ftype, p_valid, field_expr, gen_zero(ftype)));
+  // An object a pointer parameter points at is checked through that
+  // parameter, where the assigns clause may allow its writes.
+  expr2tc valid = and2tc(
+    notequal2tc(entry.ptr_snap, gen_zero(ftype)),
+    valid_object2tc(entry.ptr_snap));
+  for (const expr2tc &q : params)
+    valid = and2tc(valid, not2tc(same_object2tc(entry.ptr_snap, q)));
+  entry.valid_snap = capture("v", valid);
+  entry.val_snap = capture(
+    "x",
+    if2tc(
+      target,
+      entry.valid_snap,
+      dereference2tc(target, entry.ptr_snap),
+      gen_zero(target)));
+  result.push_back(entry);
 }
 
 // ========== Phase 2B: array element assigns compliance ==========
