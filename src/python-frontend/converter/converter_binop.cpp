@@ -2069,11 +2069,71 @@ exprt python_converter::list_or_range_contains(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  exprt in_range = range_membership(lhs, element);
+  if (type_utils::is_optional_struct(lhs.type()))
+    lhs = materialize_optional(lhs, element);
+  exprt in_range =
+    range_membership(unwrap_optional_if_needed(lhs, element), element);
   if (in_range.is_not_nil())
     return in_range;
-  python_list list(*this, element);
-  return list.contains(lhs, rhs);
+  if (may_hold_none(lhs))
+    return nullable_item_in_list(lhs, rhs, element);
+  return python_list(*this, element).contains(lhs, rhs);
+}
+
+/// A pointer is null for None, and a parameter such as `x: int = None` keeps
+/// its annotated type.
+bool python_converter::may_hold_none(const exprt &value) const
+{
+  const typet &type = value.type();
+  if (type.is_pointer())
+    return type != none_type() && !value.is_address_of();
+  if (type_utils::is_optional_struct(type))
+    return true;
+  const symbolt *symbol =
+    value.is_symbol() ? symbol_table_.find_symbol(value.identifier()) : nullptr;
+  return symbol && symbol->is_parameter && is_number(type);
+}
+
+/// `item in list` when item may be None: only a None element equals None, and
+/// the list model compares any other value by its content.
+exprt python_converter::nullable_item_in_list(
+  const exprt &lhs,
+  const exprt &list,
+  const nlohmann::json &element)
+{
+  const locationt location = get_location_from_decl(element);
+  const auto store = [&](const exprt &value, const char *name) {
+    symbolt &symbol = create_tmp_symbol(element, name, value.type(), value);
+    code_declt decl(symbol_expr(symbol));
+    decl.copy_to_operands(value);
+    decl.location() = location;
+    add_instruction(decl);
+    return symbol_expr(symbol);
+  };
+
+  const exprt none = gen_zero(none_type());
+  exprt item = lhs;
+  convert_function_call_to_side_effect(item);
+  item = hoist_side_effecting_operand(item, element, "$in_item$");
+  const exprt is_none =
+    store(handle_none_comparison("Is", item, none), "$is_none$");
+  item = unwrap_optional_if_needed(item, element);
+
+  // The model measures a string item, which a null pointer has not.
+  const typet &type = item.type();
+  if (
+    type.is_pointer() &&
+    (type_utils::is_string_type(type) || type == any_type()))
+  {
+    const exprt nul = store(gen_zero(char_type()), "$nul$");
+    item = if_exprt(is_none, typecast_exprt(address_of_exprt(nul), type), item);
+  }
+
+  python_list items(*this, element);
+  const exprt found = items.contains(item, list);
+  // A null list holds nothing, so the search for None ends at once.
+  const exprt nones = if_exprt(is_none, list, gen_zero(list.type()));
+  return if_exprt(is_none, items.contains(none, nones), found);
 }
 
 /// The dict an Optional[dict] pointer refers to (NULL for None), or an empty
@@ -3504,17 +3564,9 @@ exprt python_converter::get_binary_operator_expr(
       // A tuple built by tuple(<list>) is modelled as a list object, so a
       // list-vs-tuple pair may actually be tuple-vs-tuple; folding it to a
       // constant would wrongly decide the comparison (e.g. `tuple([1, 2])
-      // != (1, 2)` folding to True). Elementwise lowering of the mixed
-      // representations is not implemented, and letting the operands flow
-      // into the generic binop builder casts the tuple struct to a list
-      // pointer, which the SMT encoder rejects. Return a sound nondet bool,
-      // mirroring the unresolved-operand fallback below.
+      // != (1, 2)` folding to True).
       if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
-      {
-        side_effect_expr_nondett nondet(bool_type());
-        nondet.location() = get_location_from_decl(element);
-        return nondet;
-      }
+        return compare_tuple_with_list(op, lhs, rhs, element);
       // V.3: constant fold built in IREP2.
       return migrate_expr_back(
         op == "NotEq" ? gen_true_expr() : gen_false_expr());
@@ -4245,7 +4297,10 @@ exprt python_converter::resolve_optional_operands(
   const nlohmann::json &element,
   bool is_none_check)
 {
-  if (is_none_check || is_literal_percent_format(element, lhs))
+  // A list may hold None, so its membership test reads the flag itself.
+  const bool in_list = (op == "In" || op == "NotIn") &&
+                       rhs.type() == type_handler_.get_list_type();
+  if (is_none_check || in_list || is_literal_percent_format(element, lhs))
     return nil_exprt();
   auto none_flag = [&](exprt &operand) -> exprt {
     if (!type_utils::is_optional_struct(operand.type()))
@@ -4263,10 +4318,7 @@ exprt python_converter::resolve_optional_operands(
   if (!any_optional || (op != "Eq" && op != "NotEq"))
     return nil_exprt();
 
-  auto is_scalar = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
-           t.is_bool();
-  };
+  auto is_scalar = [](const typet &t) { return is_number(t) || t.is_bool(); };
   if (!is_scalar(lhs.type()) || !is_scalar(rhs.type()))
     return nil_exprt();
   const exprt values_equal =
@@ -5702,6 +5754,31 @@ exprt python_converter::concat_tuple_with_list(
   guarded.copy_to_operands(lazy_block);
   guarded.location() = value.location();
   return guarded;
+}
+
+/// `==` or `!=` of a list and a tuple. The list may hold what tuple(...)
+/// builds: they are equal when it is marked as a tuple and holds the same
+/// elements, since a list never equals a tuple.
+exprt python_converter::compare_tuple_with_list(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  const bool list_on_left = !tuple_handler_->is_tuple_type(lhs.type());
+  const exprt &list = list_on_left ? lhs : rhs;
+  if (in_rhs_type_probe_)
+    return gen_zero(bool_type());
+
+  python_list helper(*this, element);
+  const exprt held = hoist_side_effecting_operand(list, element, "$cmp$");
+  const exprt tuple_list = python_list::build_list_from_tuple(
+    *this, list_on_left ? rhs : lhs, element);
+  const exprt is_tuple = hoist_side_effecting_operand(
+    helper.build_is_tuple_call(held), element, "$is_tuple$");
+  const exprt equal =
+    and_exprt(is_tuple, helper.compare(held, tuple_list, "Eq"));
+  return op == "Eq" ? equal : exprt(not_exprt(equal));
 }
 
 exprt python_converter::handle_tuple_operations(

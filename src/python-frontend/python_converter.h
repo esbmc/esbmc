@@ -568,6 +568,11 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  exprt compare_tuple_with_list(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
 
   // Raises OverflowError (infinity) or ValueError (NaN) before a float
   // @p operand is converted to int, and with @p reject_none TypeError for a
@@ -2357,6 +2362,11 @@ private:
   exprt range_membership(const exprt &x, const nlohmann::json &element);
   exprt
   list_or_range_contains(exprt &lhs, exprt &rhs, const nlohmann::json &element);
+  bool may_hold_none(const exprt &value) const;
+  exprt nullable_item_in_list(
+    const exprt &lhs,
+    const exprt &list,
+    const nlohmann::json &element);
 
   /// A PEP 604 union annotation, as the single type this
   /// monomorphic frontend has to represent it with.
