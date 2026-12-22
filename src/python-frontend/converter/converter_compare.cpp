@@ -887,44 +887,79 @@ static bool has_starred(const nlohmann::json &elts)
   });
 }
 
-/// The list and element index that an `x, y = list` under @p node binds to
-/// @p name when no other statement binds it, or {"", -1}. Function and class
-/// definitions (kinds ending in "Def") are skipped: their names are scoped
-/// separately.
-static std::pair<std::string, long long> unpacked_element(
-  const nlohmann::json &module,
+/// The index of @p name among @p elts when it is there once, before any
+/// starred element. -1 otherwise.
+static long long
+index_before_star(const nlohmann::json &elts, const std::string &name)
+{
+  long long index = -1;
+  bool starred = false;
+  for (std::size_t i = 0; i < elts.size(); ++i)
+  {
+    starred |= elts[i].value("_type", "") == "Starred";
+    if (json_utils::count_name_bindings(elts[i], name) == 0)
+      continue;
+    if (starred || index >= 0)
+      return -1;
+    index = static_cast<long long>(i);
+  }
+  return index;
+}
+
+/// The list and element index of each `x, y = list` under @p node that binds
+/// @p name, adding to @p bindings how many times it does. The index is -1 when
+/// @p name is not one plain target before any starred one. Function and
+/// class definitions (kinds ending in "Def") are skipped: their names are
+/// scoped separately.
+static void unpackings_of(
   const nlohmann::json &node,
-  const std::string &name)
+  const std::string &name,
+  std::vector<std::pair<std::string, long long>> &sites,
+  std::size_t &bindings)
 {
   const std::string kind = node.is_object() ? node.value("_type", "") : "";
   if (kind.ends_with("Def"))
-    return {"", -1};
+    return;
   if (kind == "Assign" && node["value"].value("_type", "") == "Name")
   {
     const std::string list = node["value"]["id"].get<std::string>();
-    if (unpacks_name(node, list))
+    const std::size_t here = json_utils::count_name_bindings(node, name);
+    if (unpacks_name(node, list) && here > 0)
     {
-      const nlohmann::json &elts = node["targets"][0]["elts"];
-      const bool bound_here_only =
-        json_utils::count_name_bindings(node, name) ==
-        json_utils::count_name_bindings(module, name);
-      for (std::size_t i = 0;
-           bound_here_only && !has_starred(elts) && i < elts.size();
-           ++i)
-        if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
-          return {list, static_cast<long long>(i)};
+      sites.emplace_back(
+        list, index_before_star(node["targets"][0]["elts"], name));
+      bindings += here;
+      return;
     }
   }
   for (const auto &child : node)
     if (child.is_structured())
-      if (auto found = unpacked_element(module, child, name); found.second >= 0)
-        return found;
-  return {"", -1};
+      unpackings_of(child, name, sites, bindings);
+}
+
+/// The list and element index that @p name holds when every binding of it is
+/// an `x, y = list`, or `x, *rest = list` with @p name before the star, and
+/// all of them unpack the same list at the same index, or {"", -1}. The
+/// index is -1 when @p name is not one plain target before any star.
+static std::pair<std::string, long long>
+unpacked_element(const nlohmann::json &module, const std::string &name)
+{
+  std::vector<std::pair<std::string, long long>> sites;
+  std::size_t bindings = 0;
+  unpackings_of(module["body"], name, sites, bindings);
+  if (
+    sites.empty() ||
+    bindings != json_utils::count_name_bindings(module, name) ||
+    std::any_of(sites.begin(), sites.end(), [&](const auto &site) {
+      return site != sites.front();
+    }))
+    return {"", -1};
+  return sites.front();
 }
 
 /// "list[i]" when @p node reads element i of a module-level list literal whose
-/// elements are never replaced: `list[i]` with a constant i, or a name bound
-/// only by one `x, y = list`. "" otherwise.
+/// elements are never replaced: `list[i]` with a constant i, or a name every
+/// binding of which unpacks the list at that index. "" otherwise.
 static std::string
 list_element_read(const nlohmann::json &module, const nlohmann::json &node)
 {
@@ -938,8 +973,7 @@ list_element_read(const nlohmann::json &module, const nlohmann::json &node)
       node["value"]["id"].get<std::string>(),
       node["slice"]["value"].get<long long>()};
   else if (node.value("_type", "") == "Name")
-    element =
-      unpacked_element(module, module["body"], node["id"].get<std::string>());
+    element = unpacked_element(module, node["id"].get<std::string>());
   const auto &[list, index] = element;
   const nlohmann::json *value =
     list.empty() ? nullptr : json_utils::top_level_value(module, list);
