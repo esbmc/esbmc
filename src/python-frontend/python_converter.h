@@ -4929,6 +4929,8 @@ private:
   /// A nested function's local id -> the enclosing function it is `nonlocal`
   /// to.
   std::map<std::string, std::string> nonlocal_scopes_;
+  /// The ids of the enclosing functions' locals those names write.
+  std::unordered_set<std::string> nonlocal_targets_;
   std::vector<std::string> local_loads;
   bool is_right = false;
   std::vector<std::string> scope_stack_;

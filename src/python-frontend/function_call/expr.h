@@ -1213,6 +1213,12 @@ private:
     const typet &arg_type,
     const code_typet::argumentst &params,
     size_t param_idx) const;
+  bool reads_shared_storage(const exprt &e) const;
+  void keep_earlier_arguments(
+    exprt::operandst &args,
+    const exprt &next,
+    size_t slot,
+    size_t planted_from);
   void forward_keyword_arguments(
     code_function_callt &call,
     const code_typet::argumentst &params,

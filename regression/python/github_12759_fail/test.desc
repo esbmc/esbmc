@@ -2,4 +2,4 @@ CORE
 main.py
 --unwind 8
 ^VERIFICATION FAILED$
-  FAILED .*assertion add\(n, bump\(\)\) == 10
+  FAILED .*line 15 .*== 10$

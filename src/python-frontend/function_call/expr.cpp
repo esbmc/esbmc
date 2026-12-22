@@ -43,6 +43,7 @@
 #include <unordered_map>
 #include <boost/algorithm/string/predicate.hpp>
 #include <deque>
+#include <numeric>
 #include <optional>
 #include <python-frontend/consteval/python_consteval.h>
 #include <regex>
@@ -8930,6 +8931,110 @@ typet function_call_expr::dict_param_value_type(const symbolt *func, size_t idx)
     fn["args"]["args"][idx].value("annotation", nlohmann::json()));
 }
 
+/// Whether a call may change the value \p e reads. A side effect is evaluated
+/// where it stands, and an address does not change.
+bool function_call_expr::reads_shared_storage(const exprt &e) const
+{
+  if (e.id() == "sideeffect" || e.is_address_of() || e.type().is_code())
+    return false;
+  if (e.is_symbol())
+  {
+    // A module-level variable has no static lifetime, but is not file local.
+    const symbolt *symbol = converter_.ns.lookup(e.identifier());
+    return symbol &&
+           (symbol->static_lifetime || !symbol->file_local ||
+            converter_.nonlocal_targets_.contains(symbol->id.as_string()));
+  }
+  return e.is_member() || e.is_index() || e.is_dereference() ||
+         std::any_of(
+           e.operands().begin(), e.operands().end(), [&](const exprt &op) {
+             return reads_shared_storage(op);
+           });
+}
+
+/// The characters a str argument \p arg points to, or \p arg itself.
+static const exprt &argument_value(const exprt &arg)
+{
+  if (!arg.is_address_of() || !arg.op0().is_index())
+    return arg;
+  const exprt &storage = arg.op0().op0();
+  return storage.type().is_array() &&
+             type_utils::is_char_storage(storage.type().subtype())
+           ? storage
+           : arg;
+}
+
+/// Python reads an argument before a later one runs, but goto conversion moves
+/// the calls in a call's arguments ahead of the reads (#12759). Before \p next
+/// goes into slot \p slot, binds each earlier argument whose value it may
+/// change. The statements \p next planted start at \p planted_from.
+void function_call_expr::keep_earlier_arguments(
+  exprt::operandst &args,
+  const exprt &next,
+  size_t slot,
+  size_t planted_from)
+{
+  const auto runs_code = [](const exprt &e) {
+    return e.is_function_call() || has_side_effect(e);
+  };
+  const auto changes = [&](const exprt &arg) {
+    return !arg.is_nil() && !converter_.is_user_class_struct_type(arg.type()) &&
+           reads_shared_storage(argument_value(arg));
+  };
+
+  code_blockt *const block = converter_.current_block;
+  const bool planted = block && std::any_of(
+                                  block->operands().begin() + planted_from,
+                                  block->operands().end(),
+                                  runs_code);
+  // A keyword may fill a slot ahead of an argument evaluated before it.
+  const bool reordered = std::any_of(
+    args.begin() + std::min(slot, args.size()),
+    args.end(),
+    [&](const exprt &arg) {
+      return has_side_effect(arg) || (runs_code(next) && changes(arg));
+    });
+  if (!planted && !reordered && !runs_code(next))
+    return;
+
+  // Where slot order is not evaluation order, the earlier arguments run in
+  // statements of their own.
+  const bool hoist =
+    converter_.can_emit_operand_statement() && (planted || reordered);
+
+  const locationt location = converter_.get_location_from_decl(call_);
+  code_blockt kept;
+  for (exprt &arg : args)
+  {
+    if (!changes(arg) && !(hoist && has_side_effect(arg)))
+      continue;
+    const exprt value = argument_value(arg);
+    const bool is_str = value.type().is_array();
+    if (
+      is_str && !(block && converter_.safe_to_emit_side_effecting_statement()))
+      continue;
+
+    const exprt tmp = build_symbol(
+      converter_.create_tmp_symbol(call_, "$arg$", value.type(), exprt()));
+    code_declt decl(tmp);
+    decl.location() = location;
+    code_assignt assign(tmp, value);
+    assign.location() = location;
+
+    code_blockt binding;
+    // The callee reads the str's characters, so they outlive the binding.
+    (hoist || is_str ? kept : binding).copy_to_operands(decl);
+    (hoist ? kept : binding).copy_to_operands(assign);
+    arg = converter_.with_binding(
+      binding, is_str ? array_argument_address(tmp) : tmp);
+  }
+  if (block)
+    block->operands().insert(
+      block->operands().begin() + planted_from,
+      kept.operands().begin(),
+      kept.operands().end());
+}
+
 std::optional<exprt> function_call_expr::build_positional_arguments(
   code_function_callt &call,
   size_t param_offset,
@@ -8937,9 +9042,20 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
   const symbolt *func_symbol)
 {
   const auto &params = to_code_type(func_symbol->get_type()).arguments();
-  size_t arg_index = 0;
-  for (const auto &arg_node : call_["args"])
+  const nlohmann::json &arg_nodes = call_["args"];
+  std::vector<size_t> order(arg_nodes.size());
+  std::iota(order.begin(), order.end(), 0);
+  // The preprocessor notes the source order of keywords it made positional.
+  const auto noted = call_.find("esbmc_argument_order");
+  if (noted != call_.end() && noted->size() == order.size())
+    order = noted->get<std::vector<size_t>>();
+
+  const size_t first_slot = call.arguments().size();
+  call.arguments().resize(first_slot + order.size());
+  for (const size_t arg_index : order)
   {
+    const nlohmann::json &arg_node = arg_nodes[arg_index];
+    exprt &slot = call.arguments()[first_slot + arg_index];
     // An argument expression does not bind to the outer assignment's LHS.
     // Clearing `current_lhs` while evaluating each argument prevents inner
     // constructor calls (e.g. `f(A())`) from using an unrelated LHS as their
@@ -8948,6 +9064,9 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     exprt *saved_lhs = converter_.current_lhs;
     converter_.current_lhs = nullptr;
     size_t param_idx = arg_index + param_offset;
+    const size_t planted_from = converter_.current_block
+                                  ? converter_.current_block->operands().size()
+                                  : 0;
     // A dict literal argument stores its values as the parameter's dict does.
     typet &value_hint = converter_.get_dict_handler()->literal_value_type_hint;
     value_hint = dict_param_value_type(func_symbol, param_idx);
@@ -8955,6 +9074,8 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       converter_.get_expr(converter_.bind_numpy_constructor_argument(arg_node));
     value_hint = typet();
     converter_.current_lhs = saved_lhs;
+    keep_earlier_arguments(
+      call.arguments(), arg, first_slot + arg_index, planted_from);
 
     // Check if the corresponding parameter is Optional / tagged.
 
@@ -9279,8 +9400,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       type_utils::is_bytes_array(arg.type()) && param_idx < params.size() &&
       params[param_idx].type().is_array())
     {
-      call.arguments().push_back(arg);
-      arg_index++;
+      slot = arg;
       continue;
     }
 
@@ -9342,12 +9462,10 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       }
       reject_numpy_layout_mismatch(
         arg.type(), *func_symbol, param_idx, arg_is_bytes_literal);
-      call.arguments().push_back(array_argument_address(arg));
+      slot = array_argument_address(arg);
     }
     else
-      call.arguments().push_back(arg);
-
-    arg_index++;
+      slot = arg;
   }
   return raise_positional_oversupply(*func_symbol);
 }

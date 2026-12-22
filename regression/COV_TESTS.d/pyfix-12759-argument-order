@@ -1,2 +1,8 @@
 regression/python/github_12759
 regression/python/github_12759_fail
+regression/python/github_12759_keyword
+regression/python/github_12759_keyword_fail
+regression/python/github_12759_kinds
+regression/python/github_12759_kinds_fail
+regression/python/github_12764
+regression/python/github_12764_fail
