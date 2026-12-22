@@ -143,8 +143,6 @@ void tuple_handler::keep_overwritten_elements(
   code_blockt kept;
   for (exprt &elem : elems)
   {
-    if (!elem.is_symbol())
-      continue;
     const bool shared = converter_.reads_shared_storage(elem);
     if (
       std::any_of(
