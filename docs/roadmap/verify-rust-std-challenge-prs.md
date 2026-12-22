@@ -3162,3 +3162,8 @@ generic in `T`. These crates are evidence, not a submission.
 Next by the ranking: fold the pointer comparison above (16 crates here, and every
 `for` loop over a `Vec`; shared code, so it needs an SV-COMP run); then `Vec`
 part 1 (Ch23) once esbmc#12731 lands, and `String` (Ch10), both unmeasured.
+
+### Native frontend: a pointer read through a one-field struct (esbmc#12794)
+
+Status: in progress (this PR, `vrs/fix-12794-pointer-newtype-read`). Chosen by
+the rule that a crash outranks a missing feature.
