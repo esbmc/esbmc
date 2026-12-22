@@ -265,25 +265,19 @@ protected:
     const nlohmann::json &ast_node,
     const std::string &c_name,
     const std::string &f_name,
-    const std::string &f_id,
-    const bool add_reentry,
+    const code_typet &f_type,
+    bool add_reentry,
     exprt &body_exprt);
-  bool has_modifier_invocation(const nlohmann::json &ast_node);
-  bool insert_modifier_json(
+  bool get_function_body(
     const nlohmann::json &ast_node,
-    const std::string &cname,
-    const std::string &fname,
-    nlohmann::json *&modifier_def);
-  bool delete_modifier_json(
-    const std::string &cname,
-    const std::string &fname,
-    nlohmann::json *&modifier_def);
-  void get_modifier_function_name(
-    const std::string &cname,
-    const std::string &mod_name,
-    const std::string &func_name,
-    std::string &name,
-    std::string &id);
+    const code_typet &type,
+    bool add_reentry,
+    exprt &body_exprt);
+  void flush_expr_blocks(code_blockt &block);
+  bool has_modifier_invocation(const nlohmann::json &ast_node);
+  const nlohmann::json &find_modifier_definition(
+    const nlohmann::json &invocation,
+    const std::string &c_name);
   bool get_function_params(
     const nlohmann::json &pd,
     const std::string &cname,
@@ -947,6 +941,8 @@ protected:
 
   const nlohmann::json *current_functionDecl;
   const nlohmann::json *current_forStmt;
+  // inside a modifier: what `return;` returns, nil in a void function
+  const exprt *current_modifier_return = nullptr;
   // store multiple exprt and flatten the block
   code_blockt expr_frontBlockDecl;
   code_blockt expr_backBlockDecl;

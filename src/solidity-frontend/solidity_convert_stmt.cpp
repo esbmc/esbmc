@@ -352,6 +352,8 @@ bool solidity_convertert::get_statement(
     {
       // "return;"
       code_returnt ret_expr;
+      if (current_modifier_return && !current_modifier_return->is_nil())
+        ret_expr.return_value() = *current_modifier_return;
       new_expr = ret_expr;
       return false;
     }
