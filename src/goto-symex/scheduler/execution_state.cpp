@@ -3348,14 +3348,10 @@ void execution_statet::get_expr_globals(
       is_pointer_type(migrate_symbol_type(*symbol)) &&
       symbol->name != "invalid_object")
     {
-      std::vector<expr2tc> others;
-      p =
-        resolve_pointer_target(ns, expr, point_to_global, under_deref, &others);
+      p = resolve_pointer_target(
+        ns, expr, point_to_global, under_deref, &deeper_targets);
       if (is_nil_expr(p))
         p = expr;
-      for (const expr2tc &other : others)
-        if (other != p)
-          deeper_targets.push_back(other);
 
       // Follow the rest of the chain. Resolving a single level records the
       // *intermediate* pointer for an access spelled `*(*pp)`, so a thread
@@ -3403,18 +3399,14 @@ void execution_statet::get_expr_globals(
     // MPOR limiters tracked in #4584 also need to be loosened before
     // assertion-based race tests like increment_race flip to FAILED.
     const bool python_global = symbol->mode == "Python" && !symbol->file_local;
-    if (art1->is_shared_storage(*symbol) || point_to_global || python_global)
+    const bool shared = art1->is_shared_storage(*symbol);
+    if (shared || point_to_global || python_global)
       record_access_key(p, globals_list, kind);
 
     // The access also reads or writes the pointer, whatever it points to: a
     // thread that redirects a shared pointer conflicts with one that reads it.
-    if (art1->is_shared_storage(*symbol) && !is_esbmc_internal_symbol(name))
-    {
-      expr2tc pointer = expr;
-      cur_state->top().level1.rename(pointer);
-      if (pointer != p)
-        record_access_key(pointer, globals_list, kind);
-    }
+    if (shared && !is_esbmc_internal_symbol(name))
+      deeper_targets.push_back(expr);
 
     // Objects further along the chain are shared on their own merit, so they
     // are recorded whether or not the pointer that reached them qualifies:
