@@ -1,2 +1,3 @@
 regression/python/reversed_str
 regression/python/reversed_str_fail
+regression/python/reversed_str_or_fail
