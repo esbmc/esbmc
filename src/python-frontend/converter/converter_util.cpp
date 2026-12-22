@@ -258,6 +258,25 @@ bool python_converter::has_non_ascii_str_literal() const
   return *non_ascii_str_literal_;
 }
 
+// Whether `text`, read as a printf-style format, has a `%c` conversion, which
+// may carry a key, flags, a width and a precision: `%(k)-1.1c`.
+static bool has_char_conversion(const std::string &text)
+{
+  size_t at = text.find('%');
+  while (at != std::string::npos)
+  {
+    const size_t spec =
+      text.compare(at, 2, "%(") == 0 ? text.find(')', at) : at + 1;
+    const size_t conversion = text.find_first_not_of(")-+ .0123456789", spec);
+    if (conversion == std::string::npos)
+      return false;
+    if (text[conversion] == 'c')
+      return true;
+    at = text.find('%', conversion + 1);
+  }
+  return false;
+}
+
 // Whether the module `node` spells a NUL, or names a way to build one: chr(0),
 // bytes.decode() and `%c`.
 static bool may_build_nul(const nlohmann::json &node)
@@ -265,8 +284,7 @@ static bool may_build_nul(const nlohmann::json &node)
   if (node.is_string())
   {
     const std::string &text = node.get_ref<const std::string &>();
-    return text == "chr" || text == "decode" ||
-           text.find("%c") != std::string::npos ||
+    return text == "chr" || text == "decode" || has_char_conversion(text) ||
            text.find('\0') != std::string::npos;
   }
   return node.is_structured() &&
