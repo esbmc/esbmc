@@ -1360,11 +1360,19 @@ void python_converter::refuse_lossy_any_boolop_operand(
     std::any_of(operands.begin(), operands.end(), [](const exprt &e) {
       return e.type().is_bool();
     });
-  const bool stored =
-    &element == assigned_value_ || (has_bool && &element == returned_value_);
+  const bool returned = &element == returned_value_;
+  const bool stored = &element == assigned_value_ || (has_bool && returned);
+  const typet list_type = type_handler_.get_list_type();
+  const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
+  // The call has the one type inferred for the function, and is compared as it.
+  if (
+    returned && result_type == any_type() &&
+    std::any_of(operands.begin(), operands.end(), is_list))
+    throw std::runtime_error(
+      "returning an and/or whose value is a list or another type is not "
+      "supported");
   if (result_type != any_type() || !stored)
     return;
-  const typet list_type = type_handler_.get_list_type();
   for (std::size_t i = 0; i < operands.size(); ++i)
   {
     // An `or` stops at an earlier operand only when that operand is true.
@@ -1544,6 +1552,48 @@ exprt python_converter::with_binding(code_blockt binding, const exprt &value)
   return bound;
 }
 
+/// In \p logical_expr, None next to a list is the null list, as in
+/// `xs if c else None`.
+void python_converter::type_none_operands_as_list(exprt &logical_expr) const
+{
+  const typet list_type = type_handler_.get_list_type();
+  exprt::operandst &operands = logical_expr.operands();
+  const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
+  const auto is_none = [](const exprt &e) { return e.type() == none_type(); };
+  if (std::any_of(operands.begin(), operands.end(), is_list))
+    std::replace_if(
+      operands.begin(), operands.end(), is_none, gen_zero(list_type));
+}
+
+bool python_converter::is_list_value(const typet &type) const
+{
+  const typet list_type = type_handler_.get_list_type();
+  return type == list_type ||
+         (type.is_pointer() && type.subtype() == list_type);
+}
+
+/// bool(value), false when the list is None (a null pointer). The query stays
+/// inside the expression, so a `while` test runs it each time.
+exprt python_converter::list_truthiness(
+  const exprt &value,
+  const locationt &location)
+{
+  const symbolt *truthy_func =
+    symbol_table_.find_symbol("c:@F@__ESBMC_list_truthy");
+  if (!truthy_func)
+    throw std::runtime_error(
+      "__ESBMC_list_truthy not found for list truthiness check");
+
+  expr2tc list2;
+  migrate_expr(value, list2);
+  if (!is_pointer_type(list2->type))
+    list2 = address_of2tc(list2->type, list2);
+  exprt cond = migrate_expr_back(side_effect_function_call2tc(
+    get_bool_type(), symbol_expr2tc(*truthy_func), {list2}));
+  cond.location() = location;
+  return cond;
+}
+
 exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
 {
   // `and`/`or` short-circuit: a later operand may not execute. get_named_expr
@@ -1557,33 +1607,8 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
     python_frontend::map_operator(op, bool_type()), bool_type());
   bool contains_non_boolean = false;
   auto get_truthy_condition = [&](const exprt &value_expr) -> exprt {
-    typet list_type = type_handler_.get_list_type();
-    if (
-      value_expr.type() == list_type ||
-      (value_expr.type().is_pointer() &&
-       value_expr.type().subtype() == list_type))
-    {
-      const symbolt *size_func =
-        symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-      if (!size_func)
-        throw std::runtime_error(
-          "__ESBMC_list_size not found for list condition check");
-
-      // Build len(x) != 0 in IREP2, back-migrating once (V.3).
-      expr2tc arg2;
-      migrate_expr(value_expr, arg2);
-      if (!is_pointer_type(arg2->type))
-        arg2 = address_of2tc(arg2->type, arg2);
-      expr2tc zero2 = gen_zero(migrate_type(size_type()));
-
-      expr2tc size_call2 = side_effect_function_call2tc(
-        migrate_type(size_type()), symbol_expr2tc(*size_func), {arg2});
-      exprt cond = migrate_expr_back(notequal2tc(size_call2, zero2));
-      const locationt loc = get_location_from_decl(element);
-      cond.location() = loc;
-      cond.op0().location() = loc; // re-attach the size_call location
-      return cond;
-    }
+    if (is_list_value(value_expr.type()))
+      return list_truthiness(value_expr, get_location_from_decl(element));
 
     return boolop_string_truthiness(
       value_expr, get_location_from_decl(element));
@@ -1632,6 +1657,7 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
   // Shockingly enough, a BoolOp may not return a boolean.
   if (contains_non_boolean)
   {
+    type_none_operands_as_list(logical_expr);
     typet t = extract_type_from_boolean_op(logical_expr).type();
     // Are we dealing with an actual bool expression?
     if (t.is_bool())
@@ -1699,12 +1725,36 @@ type_untyped_nondet_operand(const std::string &op, exprt &lhs, exprt &rhs)
     rhs.type() = lhs.type();
 }
 
+static bool is_erased_operand(const exprt &e, const typet &list_type)
+{
+  return e.type().is_pointer() &&
+         (e.type().subtype().id() == "empty" || e.type() == list_type);
+}
+
+// Whether two objects at different addresses are equal is \p unknown, but an
+// object equals itself.
+static exprt compare_by_identity(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const exprt &unknown)
+{
+  if (op != "Eq" && op != "NotEq")
+    return unknown;
+  const exprt equal = or_exprt(
+    equality_exprt(
+      typecast_exprt(lhs, any_type()), typecast_exprt(rhs, any_type())),
+    unknown);
+  return op == "Eq" ? equal : not_exprt(equal);
+}
+
 // Sound over-approximation for a relational comparison that cannot be lowered
 // to a typed binop. Returns nil when the comparison lowers normally.
 static exprt relational_nondet_fallback(
   const std::string &op,
   const exprt &lhs,
   const exprt &rhs,
+  const typet &list_type,
   const locationt &loc)
 {
   auto nondet_comparison = [&loc](const char *reason) {
@@ -1741,6 +1791,17 @@ static exprt relational_nondet_fallback(
   };
   if (type_utils::is_ordered_comparison(op) && is_erased(lhs) && is_erased(rhs))
     return nondet_comparison("ordered comparison between type-erased values");
+
+  // `xs or 'a'` holds a list or a str as a void*. Compared with a list, only
+  // the addresses would be: two equal lists would differ.
+  if (
+    lhs.type() != rhs.type() && is_erased_operand(lhs, list_type) &&
+    is_erased_operand(rhs, list_type))
+    return compare_by_identity(
+      op,
+      lhs,
+      rhs,
+      nondet_comparison("comparison of a type-erased value with a list"));
 
   // One side is a pointer-backed value (e.g. a list/dict variable reassigned
   // across incompatible types in the same scope) and the other is not.
@@ -3504,12 +3565,6 @@ exprt python_converter::char_operand_type_error(
       name(lhs.type()) + "' and '" + name(rhs.type()) + "'");
 }
 
-static bool is_erased_operand(const exprt &e, const typet &list_type)
-{
-  return e.type().is_pointer() &&
-         (e.type().subtype().id() == "empty" || e.type() == list_type);
-}
-
 static bool is_integer_operand(const exprt &e)
 {
   return e.type().is_signedbv() || e.type().is_unsignedbv();
@@ -4136,7 +4191,7 @@ exprt python_converter::get_binary_operator_expr(
     // returning nondet bool lets symbolic execution explore both outcomes
     // and keeps safety verification sound (we cannot conclude SAFE when
     // the real comparison would fail). See #4807.
-    exprt fallback = relational_nondet_fallback(op, lhs, rhs, loc);
+    exprt fallback = relational_nondet_fallback(op, lhs, rhs, list_type, loc);
     if (fallback.is_not_nil())
       return fallback;
   }
