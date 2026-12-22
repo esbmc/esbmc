@@ -468,6 +468,24 @@ smt_astt smt_solver_baset::convert_concat_int_mode(
   return result;
 }
 
+static bool is_infinite_array_type(const type2tc &type)
+{
+  return is_array_type(type) && to_array_type(type).size_is_infinite;
+}
+
+/* An infinite array of arrays of scalars. */
+static bool is_nested_infinite_array(const type2tc &type)
+{
+  if (!is_infinite_array_type(type))
+    return false;
+  type2tc elem = to_array_type(type).subtype;
+  if (!is_array_type(elem))
+    return false;
+  while (is_array_type(elem))
+    elem = to_array_type(elem).subtype;
+  return is_bool_type(elem) || is_bv_type(elem);
+}
+
 void smt_solver_baset::define(const expr2tc &expr)
 {
   const equality2t &eq = to_equality2t(expr);
@@ -495,6 +513,17 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
     is_symbol2t(eq.side_1) &&
     (is_forall2t(eq.side_2) || is_exists2t(eq.side_2)))
     forall_defs_[to_symbol2t(eq.side_1).thename] = eq.side_2;
+
+  // Bitwuzla cannot decide an equality over constant arrays of arrays, so bind
+  // the symbol to its value instead of asserting that they are equal.
+  if (
+    is_nested_infinite_array(eq.side_1->type) &&
+    smt_cache.find(eq.side_1) == smt_cache.end())
+  {
+    smt_astt value = convert_ast(eq.side_2);
+    smt_cache.insert({eq.side_1, value, ctx_level});
+    return value;
+  }
 
   smt_astt side1 = convert_ast(eq.side_1); // LHS
   smt_astt side2 = convert_ast(eq.side_2); // RHS
@@ -3141,6 +3170,17 @@ expr2tc row_stride(const type2tc &row)
   return stride;
 }
 
+// A subscript of a subscript selects another flattened dimension, except
+// through an infinite array or a vector (get_flattened_array_subtype). A row
+// of an infinite array has a term of its own, so its subscripts start afresh.
+static bool selects_flattened_dimension(const index2t &index)
+{
+  const expr2tc &src = index.source_value;
+  return is_index2t(src) && !is_vector_type(src->type) &&
+         !is_infinite_array_type(src->type) &&
+         !is_infinite_array_type(to_index2t(src).source_value->type);
+}
+
 expr2tc
 smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
 {
@@ -3149,7 +3189,7 @@ smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
   // First we need to find the flatten_array_type, to cast symbols/constants
   // with different types during the addition and multiplication. They'll be
   // casted to the flattened array index type
-  while (is_index2t(idx->source_value))
+  while (selects_flattened_dimension(*idx))
     idx = &to_index2t(idx->source_value);
 
   type2tc subtype = make_array_domain_type(
@@ -3163,7 +3203,7 @@ smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
   std::vector<expr2tc> multiplications;
   multiplications.push_back(typecast2tc(subtype, idx->index));
 
-  while (is_index2t(idx->source_value))
+  while (selects_flattened_dimension(*idx))
   {
     idx = &to_index2t(idx->source_value);
     assert(is_array_type(idx->type));
@@ -3458,15 +3498,6 @@ static expr2tc materialize_flattened_row(const expr2tc &row)
     elements.push_back(
       index2tc(type.subtype, row, constant_int2tc(index_type2(), BigInt(i))));
   return constant_array2tc(row->type, elements);
-}
-
-// A subscript of a subscript selects another flattened dimension, except
-// through an infinite array or a vector (get_flattened_array_subtype).
-static bool selects_flattened_dimension(const index2t &index)
-{
-  const type2tc &src_type = index.source_value->type;
-  return is_index2t(index.source_value) && !is_vector_type(src_type) &&
-         !(is_array_type(src_type) && to_array_type(src_type).size_is_infinite);
 }
 
 smt_astt smt_solver_baset::convert_array_index(const expr2tc &expr)
