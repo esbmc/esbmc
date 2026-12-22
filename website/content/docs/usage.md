@@ -907,6 +907,56 @@ int main(int argc, char **argv)
 `esbmc file.c` reports `dereference failure: invalid pointer` on `argv[5]`;
 `esbmc file.c --argv-max-args 6` reports `VERIFICATION SUCCESSFUL`.
 
+## Choosing the target machine
+
+The widths of `long` and of pointers, the byte order, and so every `sizeof`
+come from the target machine. By default that is the machine ESBMC runs on,
+with 64-bit `long` and pointers (32-bit `long` on a Windows target).
+
+| Option | Target |
+| --- | --- |
+| `--32` | 32-bit `int`, `long` and pointers |
+| `--64` | 64-bit `long` and pointers (the default) |
+| `--little-endian`, `--big-endian` | that byte order, whatever the processor |
+| `--i386-linux`, `--i386-macos`, `--i386-win32`, `--ppc-macos` | that processor and operating system |
+
+```c
+int main(void)
+{
+  __ESBMC_assert(sizeof(long) == 8, "long is 64 bits");
+  __ESBMC_assert(sizeof(void *) == 8, "pointers are 64 bits");
+  return 0;
+}
+```
+
+`esbmc file.c --multi-property` passes both assertions. With `--32` both fail:
+
+```
+  FAILED       [main.assertion.1]  line 3  long is 64 bits
+  FAILED       [main.assertion.2]  line 4  pointers are 64 bits
+```
+
+A processor option does not change the word width: `--i386-linux` alone keeps
+64-bit `long` and pointers, so pass `--32 --i386-linux` for 32-bit x86 Linux.
+`--i386-win32` alone fails the first assertion and passes the second, since
+Windows keeps `long` at 32 bits. Only one of these options may be given.
+
+The byte order decides which byte a narrower read sees:
+
+```c
+int main(void)
+{
+  unsigned int x = 0x01020304;
+  unsigned char *p = (unsigned char *)&x;
+  __ESBMC_assert(*p == 0x04, "lowest byte first");
+  return 0;
+}
+```
+
+This verifies on a little-endian host and fails with `--big-endian`. A model
+can test the byte order with
+[`__ESBMC_is_little_endian()`](/docs/constructs#endianness).
+
 ## Verifying modules that span multiple files
 
 ESBMC can verify code that relies on existing infrastructure. Consider a program
