@@ -795,6 +795,12 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     match t.kind() {
         ty::Never | ty::FnDef(..) => false,
         ty::Pat(base, _) => inner(*base),
+        // A reference to a struct ending in a slice has a pointer per field.
+        ty::Ref(_, to, _) | ty::RawPtr(to, _) => {
+            to.is_sized(tcx, env)
+                || matches!(to.kind(), ty::Slice(_) | ty::Str | ty::Dynamic(..))
+                || slice_newtype(tcx, *to).is_some()
+        }
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
         ty::Tuple(ts) => !ts.is_empty() && ts.iter().all(inner),
         ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
