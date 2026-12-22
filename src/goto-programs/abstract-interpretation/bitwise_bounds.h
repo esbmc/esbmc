@@ -1,8 +1,11 @@
 #ifndef BITWISE_BOUNDS_H_INCLUDED
 #define BITWISE_BOUNDS_H_INCLUDED
 
-#define UINT_X unsigned /// replace this with appropriate unsigned integer type
-#define INT_X int       /// replace this with appropriate signed integer type
+#include <cstdint>
+
+// Wide enough for any bound: BigInt::to_uint64/to_int64 give 64 bits
+#define UINT_X uint64_t
+#define INT_X int64_t
 
 /**
  * Adaptation of the algorithm in Henry S. Warren Jr., "Hacker's Delight", 2003

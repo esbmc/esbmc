@@ -541,15 +541,29 @@ __ESBMC_HIDE:;
   return 1;
 }
 
-/* An errorcheck mutex reports EPERM rather than trapping when the caller does
- * not own it, which includes unlocking a mutex nobody holds. */
+/* An errorcheck or recursive mutex reports EPERM when the caller does not own
+ * it, which includes unlocking a mutex nobody holds (POSIX
+ * pthread_mutex_unlock). Using a destroyed mutex is undefined: denying it would
+ * leave a recursive one at -1, where the next lock prunes the path. */
 static _Bool __ESBMC_mutex_unlock_denied(pthread_mutex_t *mutex)
 {
 __ESBMC_HIDE:;
   return __ESBMC_mutex_owner_tracking &&
-         __ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK &&
+         (__ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK ||
+          (__ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_RECURSIVE &&
+           __ESBMC_mutex_lock_field(*mutex) != -1)) &&
          (__ESBMC_mutex_lock_field(*mutex) != 1 ||
           __ESBMC_mutex_owner_field(*mutex) != (int)__ESBMC_get_thread_id());
+}
+
+/* The usage check of the unlock variants below. Unlocking a recursive mutex
+ * nobody holds returns EPERM, but is still reported as a likely bug. */
+static _Bool __ESBMC_mutex_unlock_allowed(pthread_mutex_t *mutex, _Bool denied)
+{
+__ESBMC_HIDE:;
+  return __ESBMC_mutex_lock_field(*mutex) ||
+         (denied &&
+          __ESBMC_mutex_kind_field(*mutex) == PTHREAD_MUTEX_ERRORCHECK);
 }
 
 /* Every routine below has exactly one __ESBMC_atomic_end on every path: symex
@@ -598,7 +612,7 @@ __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
   _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
   __ESBMC_assert(
-    denied || __ESBMC_mutex_lock_field(*mutex), "must hold lock upon unlock");
+    __ESBMC_mutex_unlock_allowed(mutex, denied), "must hold lock upon unlock");
   if (!denied)
     __ESBMC_mutex_release(mutex);
   /* Release must be a switch point: sync-typed fields are not (#9653). */
@@ -655,7 +669,7 @@ __ESBMC_HIDE:;
   _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
 
   __ESBMC_assert(
-    denied || __ESBMC_mutex_lock_field(*mutex), "must hold lock upon unlock");
+    __ESBMC_mutex_unlock_allowed(mutex, denied), "must hold lock upon unlock");
 
   if (!denied && __ESBMC_mutex_release(mutex))
   {
@@ -881,6 +895,44 @@ __ESBMC_HIDE:;
   __ESBMC_assume(acquired);
 
   return 0;
+}
+
+// POSIX timed locks: a lock that can be taken at once is taken; otherwise the
+// wait either succeeds before the timeout or fails with ETIMEDOUT.
+int pthread_mutex_timedlock(
+  pthread_mutex_t *__restrict mutex,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_mutex_trylock(mutex) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_mutex_lock(mutex);
+}
+
+int pthread_rwlock_timedrdlock(
+  pthread_rwlock_t *__restrict lock,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_rwlock_tryrdlock(lock) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_rwlock_rdlock(lock);
+}
+
+int pthread_rwlock_timedwrlock(
+  pthread_rwlock_t *__restrict lock,
+  const struct timespec *__restrict abstime)
+{
+__ESBMC_HIDE:;
+  if (pthread_rwlock_trywrlock(lock) == 0)
+    return 0;
+  if (nondet_bool())
+    return ETIMEDOUT;
+  return pthread_rwlock_wrlock(lock);
 }
 
 /************************ barrier mainpulation routines ***********************/
@@ -1256,6 +1308,23 @@ __ESBMC_HIDE:;
     __ESBMC_thread_key_destructors[__ESBMC_next_thread_key] = destructor;
     // store the newly created key value at *key
     *key = __ESBMC_next_thread_key++;
+    result = 0;
+  }
+  __ESBMC_atomic_end();
+  return result;
+}
+
+// POSIX pthread_key_delete: the destructor of a deleted key is no longer called
+// at thread exit. Values already bound stay in place, which is harmless since
+// using a deleted key is undefined.
+int pthread_key_delete(pthread_key_t key)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  int result = EINVAL;
+  if (key < __ESBMC_next_thread_key)
+  {
+    __ESBMC_thread_key_destructors[key] = NULL;
     result = 0;
   }
   __ESBMC_atomic_end();

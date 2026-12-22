@@ -156,7 +156,6 @@ protected:
 
   void collect_address_taken_labels(const clang::Stmt &body);
 
-  bool convert_builtin_types();
   virtual bool convert_top_level_decl();
 
   /**
@@ -283,6 +282,11 @@ protected:
   void size_flexible_array_member(const clang::ValueDecl &vd, typet &t);
 
   virtual bool get_expr(const clang::Stmt &stmt, exprt &new_expr);
+
+  /** Convert the body of a selection or loop statement. A body that is not a
+   *  CompoundStmt is still a block of its own (C11 6.8.4p3, 6.8.5p5), so the
+   *  declarations it introduces, e.g. compound literals, end with it. */
+  bool get_scoped_body(const clang::Stmt &body, exprt &new_expr);
 
   bool get_base_flattened_inits(
     const clang::InitListExpr &init,

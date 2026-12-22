@@ -1163,10 +1163,14 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
         a = mk_ite(op_nonneg, pos_result, sqrt_nan);
       }
       if (ir_ieee)
+      {
         ir_ieee_api->store_nan_pred(
           a,
           ir_ieee_api->combine_nan_preds(
             ir_ieee_api->get_nan_pred(operand), mk_not(op_nonneg)));
+        // IEEE 754-2019 6.3: squareRoot(-0.0) is -0.0.
+        ir_ieee_api->store_zero_sign(a, operand, false);
+      }
     }
     else
     {
