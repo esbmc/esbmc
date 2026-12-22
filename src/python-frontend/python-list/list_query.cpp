@@ -1240,6 +1240,13 @@ exprt python_list::build_count_list_call(
   const nlohmann::json &op,
   const exprt &elem)
 {
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+    return call_number_model(
+      "c:@F@__ESBMC_list_count_number",
+      elem,
+      build_symbol(list),
+      "list.count()",
+      converter_.get_location_from_decl(op));
   return build_count_index_list_call(list, op, elem, "c:@F@__ESBMC_list_count");
 }
 
