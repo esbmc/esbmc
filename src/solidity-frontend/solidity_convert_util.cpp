@@ -366,15 +366,15 @@ nlohmann::json solidity_convertert::make_array_elementary_type(
   // e.g.
   //  bytes[] memory x => "t_array$_t_bytes_$dyn_storage_ptr"  => t_bytes
   //  [1,2,3]          => "t_array$_t_uint8_$3_memory_ptr      => t_uint8
-  assert(typeIdentifier.substr(0, 8) == "t_array$");
-  std::regex rgx("\\$_\\w*_\\$");
-
-  std::smatch match;
-  if (!std::regex_search(typeIdentifier, match, rgx))
-    assert(!"Cannot find array element type in typeIdentifier");
-  std::string sub_match = match[0];
-  std::string t_type = sub_match.substr(2, sub_match.length() - 4);
-  std::string type = t_type.substr(2);
+  //  struct S[2] memory => "t_array$_t_struct$_S_$5_memory_ptr_$2_memory_ptr"
+  //                                               => t_struct$_S_$5_memory_ptr
+  const std::string prefix = "t_array$_";
+  assert(typeIdentifier.compare(0, prefix.size(), prefix) == 0);
+  // the last "_$" introduces this array's own length
+  const std::string t_type = typeIdentifier.substr(
+    prefix.size(), typeIdentifier.rfind("_$") - prefix.size());
+  const std::string typeString = type_descrpt["typeString"].get<std::string>();
+  const std::string type = typeString.substr(0, typeString.rfind('['));
 
   // 3. populate node
   elementary_type = {{"typeIdentifier", t_type}, {"typeString", type}};
