@@ -11,6 +11,7 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_utils.h>
+#include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
 #include <util/arith/fixedbv.h>
 #include <util/config/config.h>
@@ -2119,6 +2120,117 @@ TEST_CASE("Store on an array lambda stays a lambda", "[array_lambda]")
   };
   REQUIRE(read(3) == 7);
   REQUIRE(read(4) == 5);
+}
+
+static void substitute(expr2tc &e, const irep_idt &name, const expr2tc &value)
+{
+  if (is_symbol2t(e) && to_symbol2t(e).thename == name)
+    e = value;
+  else
+    e->Foreach_operand([&](expr2tc &op) { substitute(op, name, value); });
+}
+
+static std::size_t chain_length(expr2tc e)
+{
+  std::size_t n = 0;
+  for (; is_with2t(e); e = expr2tc(to_with2t(e).source_value))
+    ++n;
+  return n;
+}
+
+/// chain[index] must read the same value before and after simplification for
+/// every value of the 8-bit symbols i and j, and keep \p kept updates.
+static void
+check_chain_read(const expr2tc &chain, const expr2tc &index, std::size_t kept)
+{
+  const type2tc u8 = get_uint_type(8);
+  const expr2tc read = index2tc(u8, chain, index);
+  const expr2tc simplified = read->simplify();
+  const expr2tc &after = is_nil_expr(simplified) ? read : simplified;
+  REQUIRE(is_index2t(after));
+  REQUIRE(chain_length(to_index2t(after).source_value) == kept);
+
+  auto value_at = [&](expr2tc e, unsigned i, unsigned j) {
+    substitute(e, "i", constant_int2tc(u8, BigInt(i)));
+    substitute(e, "j", constant_int2tc(u8, BigInt(j)));
+    simplify(e);
+    REQUIRE(is_constant_int2t(e));
+    return to_constant_int2t(e).value;
+  };
+  for (unsigned i = 0; i < 256; ++i)
+    for (unsigned j : {0u, 1u, 63u, 64u, 255u})
+      REQUIRE(value_at(after, i, j) == value_at(read, i, j));
+}
+
+TEST_CASE("A read drops the updates its low bits rule out", "[array][with]")
+{
+  const type2tc u8 = get_uint_type(8);
+  const type2tc s8 = get_int_type(8);
+  const type2tc u16 = get_uint_type(16);
+  const type2tc u67 = get_uint_type(67);
+  const type2tc arr =
+    array_type2tc(u8, constant_int2tc(u16, BigInt(1024)), false);
+  const expr2tc i = symbol2tc(u8, "i");
+  const expr2tc j = symbol2tc(u8, "j");
+  auto num = [](const type2tc &t, const BigInt &v) {
+    return constant_int2tc(t, v);
+  };
+  auto mul = [&](const expr2tc &e, unsigned c) {
+    return mul2tc(e->type, e, num(e->type, c));
+  };
+  auto add = [&](const expr2tc &e, unsigned c) {
+    return add2tc(e->type, e, num(e->type, c));
+  };
+
+  expr2tc chain = constant_array_of2tc(arr, num(u8, 0));
+  for (unsigned k = 0; k < 64; ++k)
+    chain = with2tc(arr, chain, num(u16, k), num(u8, k + 1));
+
+  SECTION("a scaled index")
+  {
+    check_chain_read(chain, mul(i, 4), 16);
+    check_chain_read(chain, add(mul(i, 4), 3), 16);
+    check_chain_read(chain, add(mul(i, 6), 1), 32);
+    check_chain_read(chain, mul(add(mul(i, 2), 1), 2), 16);
+    // i * 4 - 3 is 1 modulo 4.
+    check_chain_read(
+      chain,
+      typecast2tc(
+        u8, add2tc(s8, mul(typecast2tc(s8, i), 4), num(s8, BigInt(-3)))),
+      16);
+  }
+  SECTION("a cast keeps the low bits, whatever the signs")
+  {
+    check_chain_read(chain, typecast2tc(u16, mul(i, 4)), 16);
+    check_chain_read(chain, typecast2tc(u8, mul(typecast2tc(s8, i), 4)), 16);
+    check_chain_read(chain, typecast2tc(u8, mul(typecast2tc(u16, i), 8)), 8);
+  }
+  SECTION("an unsigned division by a power of two shifts them")
+  {
+    const expr2tc wide = typecast2tc(u67, mul(i, 4));
+    check_chain_read(
+      chain, typecast2tc(u16, div2tc(u67, mul(wide, 8), num(u67, 8))), 16);
+    check_chain_read(chain, div2tc(u8, add(mul(i, 8), 6), num(u8, 2)), 16);
+    check_chain_read(chain, div2tc(u8, mul(i, 4), num(u8, 3)), 64);
+    check_chain_read(chain, div2tc(u8, mul(i, 4), num(u8, 4)), 64);
+    // 2^66 does not fit the 64 bits tracked.
+    const expr2tc big = num(u67, power(2, 66));
+    check_chain_read(
+      chain, typecast2tc(u16, div2tc(u67, add(mul(wide, 8), 1), big)), 64);
+  }
+  SECTION("nothing is known of a signed quotient or a bare symbol")
+  {
+    const expr2tc s = add(mul(typecast2tc(s8, i), 4), 1);
+    check_chain_read(chain, typecast2tc(u8, div2tc(s8, s, num(s8, 2))), 64);
+    check_chain_read(chain, i, 64);
+  }
+  SECTION("an update at a symbolic index is dropped the same way")
+  {
+    const expr2tc below = with2tc(arr, chain, add(mul(j, 4), 1), num(u8, 99));
+    const expr2tc hit = with2tc(arr, below, mul(j, 4), num(u8, 98));
+    check_chain_read(hit, mul(i, 4), 17);
+    check_chain_read(hit, add(mul(i, 4), 1), 17);
+  }
 }
 
 #if 0
