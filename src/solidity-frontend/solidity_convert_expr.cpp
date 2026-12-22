@@ -800,6 +800,13 @@ bool solidity_convertert::get_decl_ref_expr(
          it = storage_ref_aliases.find(ref_id))
       ref_id = it->second;
 
+    const auto element = storage_ref_elements.find(ref_id);
+    if (element != storage_ref_elements.end())
+    {
+      new_expr = element->second;
+      return false;
+    }
+
     // Solidity uses +ve odd numbers to refer to var or functions declared in
     // the contract
     nlohmann::json decl = find_decl_ref(ref_id);
@@ -2592,6 +2599,13 @@ bool solidity_convertert::get_binary_operator_expr(
   if (expr.contains("leftHandSide"))
   {
     const nlohmann::json &call = strip_parentheses(expr["leftHandSide"]);
+    if (
+      call.value("nodeType", "") == "Identifier" &&
+      storage_ref_elements.count(call["referencedDeclaration"].get<int>()))
+    {
+      log_error("Reassigning a storage array reference is not supported");
+      return true;
+    }
     if (
       call.value("nodeType", "") == "FunctionCall" &&
       call["arguments"].empty() &&

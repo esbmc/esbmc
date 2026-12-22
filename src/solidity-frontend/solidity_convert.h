@@ -256,6 +256,7 @@ protected:
     const nlohmann::json &initialValue,
     exprt &new_expr);
   bool get_var_decl(const nlohmann::json &ast_node, exprt &new_expr);
+  bool bind_pushed_element(int var_id, const nlohmann::json &push_call);
   bool get_function_definition(const nlohmann::json &ast_node);
   bool add_reentry_check(
     const std::string &c_name,
@@ -975,6 +976,8 @@ protected:
   // Storage reference aliases: maps a local storage variable's AST id
   // to the AST id of its source (e.g. secondWrapper → wrapper).
   std::unordered_map<int, int> storage_ref_aliases;
+  // Local storage references bound to an array element, by AST id
+  std::unordered_map<int, exprt> storage_ref_elements;
 
   // Delegate-shadow parameter remap: when inlining a target function body
   // at a .delegatecall(...) call site, references to the target function's
