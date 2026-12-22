@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  assertion failed: v.len\(\) < 2$
+^VERIFICATION FAILED$

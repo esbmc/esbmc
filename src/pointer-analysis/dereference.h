@@ -579,6 +579,9 @@ private:
     const type2tc &type,
     const guard2tc &guard,
     modet mode);
+  bool byte_access_reads_struct_bits(
+    const type2tc &struct_type,
+    unsigned int access_sz) const;
   void construct_from_dyn_struct_offset(
     expr2tc &value,
     const expr2tc &offset,

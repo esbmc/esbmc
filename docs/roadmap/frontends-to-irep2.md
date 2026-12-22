@@ -7349,3 +7349,49 @@ one at a time. Sixteen change a test's verdict. Three of those had no such test 
 Unit tests 1082/1082. Of the 319 tests that are not KNOWNBUG and reach a changed probe, all pass under Bitwuzla and 310 under Z3; the
 other nine fail or give no verdict in 90 s under Z3 on master too. Not run: the full python and numpy labels, SV-COMP, an instrumented
 coverage build.
+
+## 237. The numpy call handler's type tests read the IREP2 type (2026-12-22)
+
+The scalar tests on a legacy type in `numpy/numpy_call_expr.cpp` now read the IREP2 kind through `scalar_probe_type`: the fill of
+`full()` and `ones_like()`, the element type and the `where=`/`out=` casting rules of the arithmetic ufuncs, `reciprocal`, `fmod` and
+`power`, the `transpose`, `dot`, `matmul` and element-wise model selection, and the host fold and range check of a scalar call with
+`dtype=`. No `is_bool`, `is_floatbv`, `is_signedbv` or `is_unsignedbv` call on a type remains in that file. The
+`type_utils::is_number_type(typet)` calls without another kind test beside them, the `char_type()` comparisons and the array and
+pointer tests stay legacy, as do the widths in a dtype's name. No refusal or message changed.
+
+Evidence: `--goto-functions-only` output of the 2745 `regression/numpy` tests and `regression/python` tests that use numpy was
+compared with master's: 126 reach a changed probe and are identical, apart from timings, `__file__`, `unpack`, `compvar` and temporary
+names; the others do not run the changed code. Each of the 23 probes was then made the empty type (never matches), one at a time.
+Existing tests fail for eleven. The new `irep2_ones_like_float`, `irep2_dot_of_float_result` and `irep2_uint8_no_fold_range` pairs and
+`irep2_ufunc_cast_message` fail for four more, and the `irep2_add_float_no_fold` pair when both operand probes of the element-wise model
+selection are broken together. Eight are not pinned by a test of their own: those two operand probes taken singly and `may_hold_float`
+of a literal change only the GOTO of a scratch program; `may_hold_float` of a name, the operator of `arithmetic_element` and the type of
+a folded float change nothing in the programs tried; and the `transpose` of a name is reached only by programs that end in an
+uncaught `symbolic_type_excp` on master too. No program tried reaches the `transpose` of a list literal.
+
+Unit tests 1082/1082. Of the 126 existing tests that reach a changed probe, all pass under Bitwuzla and 125 under Z3; `fmod_symbolic`
+exceeds the 100 s cap under Z3 and verifies in 291 s without it (277 s on master). Not run: the rest of the numpy and python labels, SV-COMP, an instrumented coverage build.
+
+## 238. The assignment and store type tests read the IREP2 type (2026-12-22)
+
+The scalar tests that decide how an assignment converts its value (`converter/converter_stmt.cpp`) tested the legacy type:
+`is_scalar_retype`, `adjust_statement_types` and `convert_scalar_rhs`, `reject_attribute_scalar_change`, the member and `Any` stores
+in `handle_assignment_type_adjustments`, `get_rhs_with_dict_resolution`, `widen_int_target_for_float_call`, the float rebind of a
+tagged name, `fit_numpy_integer_store`, the dropped string store in `get_var_assign`, `store_compound_result` and
+`get_compound_store`. Each now probes with `scalar_probe_type` and tests the IREP2 kind, as entries 193 to 236 do. Same type ids,
+except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. No refusal changed. Pointer, array, struct
+and string tests stay legacy, and so do the annotation, truthiness and conditional-expression tests of the file.
+
+Evidence: `--goto-functions-only` output of 843 `regression/python` and `regression/numpy` programs is identical to master's, apart
+from timings, `__file__`, `unpack`, `compvar` and temporary names. Each of the 21 probes was then given a wrong kind, one at a time.
+Fourteen change a test's verdict. `github_8402` and `github_8381_attribute_int_to_float_refused` pin `is_scalar_retype` and the attribute
+refusal; the new `irep2_assign_bool_to_number`, `irep2_assign_float_to_any`, `irep2_assign_float_to_int_branch` and
+`irep2_assign_float_call_to_int_branch` (python), `irep2_store_casts_to_dtype` and `irep2_augassign_same_kind` (numpy), each a
+SUCCESSFUL/FAILED pair, pin the rest. Three change only the GOTO program: the two division operands (a redundant cast) and the float
+rebind of a tagged name. No program tried pins the other four: the any-pointer store into an int member, the dict-subscript target,
+the dropped string store and the complex augmented assignment. An int array `+=` a float array is refused in `converter_binop.cpp`
+before it reaches `get_compound_store`, so no test reaches that `TypeError`.
+
+Unit tests 1083/1083. The 220 `regression/python` and `numpy` tests chosen for these constructs pass under Bitwuzla, and 219 pass under
+Z3; `harness_cmath_abs` gives no verdict in 280 s under Z3 on master either. Not run: the full python and numpy labels, SV-COMP, an
+instrumented coverage build.

@@ -3125,17 +3125,15 @@ exprt string_handler::handle_string_count(
     start = 0;
   if (end < 0)
     end = 0;
-  if (start > static_cast<long long>(input.size()))
-    start = static_cast<long long>(input.size());
   if (end > static_cast<long long>(input.size()))
     end = static_cast<long long>(input.size());
-  if (end < start)
-    end = start;
 
+  // As in CPython, start is not clamped to the length, and a range that ends
+  // before it holds no match, not even ''.
   long long count = 0;
   if (sub.empty())
   {
-    count = (end - start) + 1;
+    count = start <= end ? (end - start) + 1 : 0;
   }
   else
   {

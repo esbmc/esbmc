@@ -287,6 +287,10 @@ public:
   /// which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
+  /// Whether some str of the program may hold a NUL, which a `char *` str is
+  /// cut at (#12762).
+  bool may_hold_nul_str() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -543,6 +547,15 @@ public:
     const std::string &attr_name,
     const nlohmann::json &element,
     bool is_self = false);
+
+  /// @p receiver of a call of @p method, raising AttributeError when it is
+  /// None. The raise is part of the returned value, so it runs where the
+  /// receiver is evaluated: after an earlier argument's calls, and only when an
+  /// and/or operand or a comprehension's filter lets the call run.
+  exprt guard_method_receiver(
+    const exprt &receiver,
+    const std::string &method,
+    const nlohmann::json &element);
 
   bool is_attribute_base_expression(const nlohmann::json &node);
 
@@ -2362,6 +2375,11 @@ private:
   exprt range_membership(const exprt &x, const nlohmann::json &element);
   exprt
   list_or_range_contains(exprt &lhs, exprt &rhs, const nlohmann::json &element);
+  bool may_hold_none(const exprt &value) const;
+  exprt nullable_item_in_list(
+    const exprt &lhs,
+    const exprt &list,
+    const nlohmann::json &element);
 
   /// A PEP 604 union annotation, as the single type this
   /// monomorphic frontend has to represent it with.
@@ -2811,6 +2829,7 @@ private:
   mutable std::vector<numpy_param_call_site> numpy_call_sites_cache_;
   mutable bool numpy_call_sites_cached_ = false;
   mutable std::optional<bool> non_ascii_str_literal_;
+  mutable std::optional<bool> nul_str_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of
@@ -3702,10 +3721,15 @@ private:
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);
+  exprt tag_runtime_str(
+    const std::string &op,
+    const exprt &operand,
+    const exprt &tagged,
+    const nlohmann::json &element);
   exprt handle_tagged_scalar_binop(
     const std::string &op,
-    const exprt &lhs,
-    const exprt &rhs,
+    const exprt &untagged_lhs,
+    const exprt &untagged_rhs,
     const nlohmann::json &left,
     const nlohmann::json &right,
     const nlohmann::json &element);
@@ -4944,6 +4968,8 @@ private:
   /// A nested function's local id -> the enclosing function it is `nonlocal`
   /// to.
   std::map<std::string, std::string> nonlocal_scopes_;
+  /// The ids of the enclosing functions' locals those names write.
+  std::unordered_set<std::string> nonlocal_targets_;
   std::vector<std::string> local_loads;
   bool is_right = false;
   std::vector<std::string> scope_stack_;

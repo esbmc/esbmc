@@ -559,6 +559,46 @@ unwinding assertions, so the warning above can also appear after
 `Solution found by the inductive step`. That proof is not limited to the bound;
 the warning refers to the unwinding of the individual steps.
 
+### Bounding individual loops
+
+`--show-loops` names each loop twice, by a number across the whole program and
+by its function and its position in that function, counted from 0:
+
+```c
+int main(void)
+{
+  int s = 0;
+  for (int i = 0; i < 3; i++)
+    s++;
+  for (int j = 0; j < 10; j++)
+    s++;
+  __ESBMC_assert(s == 13, "s is 13");
+  return 0;
+}
+```
+
+```
+goto-loop Loop 3 (main:0):
+ file file.c line 4 column 3 function main
+
+goto-loop Loop 4 (main:1):
+ file file.c line 6 column 3 function main
+```
+
+`--unwind 4` is enough for the first loop, but the unwinding assertion of the
+second fails. `--unwindset 4:11` raises the bound of loop 4 alone;
+`--unwindsetname main:1:11` names the same loop by function and position, a
+name that stays the same when loops are added elsewhere, such as in the C
+library models. Both runs verify:
+
+```sh
+esbmc file.c --unwind 4 --unwindsetname main:1:11
+```
+
+Separate several entries with commas. `esbmc --help` lists the qualified
+forms of the function name, such as `N@ns@func` for a function in a namespace
+and `S@Class@method` for a method.
+
 ## Verification Strategies
 
 ESBMC offers several incremental strategies that control how loops are unwound
@@ -861,6 +901,36 @@ int main()
 also disables it. The SV-COMP wrapper turns it off for the memory-safety
 properties. `b.a + 2` is not checked.
 
+## Verifying one function
+
+`--function f` starts verification at `f` instead of `main`. Its parameters get
+nondeterministic values, and globals keep their initial values:
+
+```c
+int g;
+int f(int x)
+{
+  __ESBMC_assert(x != 5, "x is not 5");
+  return x + g;
+}
+int main(void) { return f(0); }
+```
+
+`esbmc file.c` verifies, since `main` only passes 0. `esbmc file.c --function f`
+fails:
+
+```
+  FAILED       [f.assertion.1]  line 4  x is not 5
+```
+
+In C++, when several namespaces or classes define the function, `--function f`
+stops with ``main symbol `f' is ambiguous``. `--class b --function f` picks
+`b::f`.
+
+`--assign-param-nondet` also gives the parameters nondeterministic values at
+every entry to the function, not only the first, so a recursive call does not
+pass on its arguments. A pointer parameter may then point to a fresh object.
+
 ## Function-pointer calls with no target
 
 A call through a function pointer whose value matches no function in the program
@@ -906,6 +976,56 @@ int main(int argc, char **argv)
 
 `esbmc file.c` reports `dereference failure: invalid pointer` on `argv[5]`;
 `esbmc file.c --argv-max-args 6` reports `VERIFICATION SUCCESSFUL`.
+
+## Choosing the target machine
+
+The widths of `long` and of pointers, the byte order, and so every `sizeof`
+come from the target machine. By default that is the machine ESBMC runs on,
+with 64-bit `long` and pointers (32-bit `long` on a Windows target).
+
+| Option | Target |
+| --- | --- |
+| `--32` | 32-bit `int`, `long` and pointers |
+| `--64` | 64-bit `long` and pointers (the default) |
+| `--little-endian`, `--big-endian` | that byte order, whatever the processor |
+| `--i386-linux`, `--i386-macos`, `--i386-win32`, `--ppc-macos` | that processor and operating system |
+
+```c
+int main(void)
+{
+  __ESBMC_assert(sizeof(long) == 8, "long is 64 bits");
+  __ESBMC_assert(sizeof(void *) == 8, "pointers are 64 bits");
+  return 0;
+}
+```
+
+`esbmc file.c --multi-property` passes both assertions. With `--32` both fail:
+
+```
+  FAILED       [main.assertion.1]  line 3  long is 64 bits
+  FAILED       [main.assertion.2]  line 4  pointers are 64 bits
+```
+
+A processor option does not change the word width: `--i386-linux` alone keeps
+64-bit `long` and pointers, so pass `--32 --i386-linux` for 32-bit x86 Linux.
+`--i386-win32` alone fails the first assertion and passes the second, since
+Windows keeps `long` at 32 bits. Only one of these options may be given.
+
+The byte order decides which byte a narrower read sees:
+
+```c
+int main(void)
+{
+  unsigned int x = 0x01020304;
+  unsigned char *p = (unsigned char *)&x;
+  __ESBMC_assert(*p == 0x04, "lowest byte first");
+  return 0;
+}
+```
+
+This verifies on a little-endian host and fails with `--big-endian`. A model
+can test the byte order with
+[`__ESBMC_is_little_endian()`](/docs/constructs#endianness).
 
 ## Verifying modules that span multiple files
 
@@ -1290,6 +1410,7 @@ Each of these options adds claims that a default run does not make:
 | `--clz-zero-check` | `__builtin_clz` or `__builtin_ctz` is given zero | `__builtin_clz/ctz of zero is undefined` |
 | `--struct-fields-check` | a read that starts at a struct field is wider than the field | `dereference failure: Over-sized read of struct field` |
 | `--is-instance-check` | a Python variable holds a value that is not of its annotated type | `Expected '<variable>' to be of type '<type>'` or `Type annotation check for '<variable>'` |
+| `--unknown-method-args-check` | a pointer variable passed to a function with no body is dereferenced after the call | `dereference failure: invalid pointer` |
 
 `--unchecked-return-value-check` knows a fixed list of functions and what
 success means for each: a non-NULL pointer (`fopen`, `calloc`, `strdup`,
@@ -1325,6 +1446,36 @@ Without the option ESBMC reports `VERIFICATION SUCCESSFUL` for this program.
 With `if (f == NULL) return 1;` after the call it reports success with the
 option as well. The check looks only within one function, and it skips a call
 whose result is not stored.
+
+`--unknown-method-args-check` assumes nothing about what a function with no
+body does with a pointer it is given: after the call, each pointer variable
+passed to it is invalid, so a later dereference through it fails:
+
+```c
+void consume(int *p);
+
+int main(void)
+{
+  int x = 1;
+  int *p = &x;
+  consume(p);
+  return *p;
+}
+```
+
+```sh
+esbmc file.c --unknown-method-args-check
+```
+
+```
+Violated property:
+  file file.c line 8 column 3 function main
+  dereference failure: invalid pointer
+  CWE: CWE-416, CWE-822, CWE-824, CWE-908
+```
+
+Without the option the program verifies. Only a pointer held in a variable is
+invalidated: `consume(&x)` does not make `x` invalid.
 
 Two options take a check away instead. `--no-unlimited-scanf-check` stops
 `--overflow-check` from reporting `buffer overflow on scanf` for a `%s` or `%[`
@@ -1415,6 +1566,15 @@ property class in source order. `--claim N` checks only the claim that
 a full run ([#11278](https://github.com/esbmc/esbmc/pull/11278)). The two
 numberings differ, since `--show-claims` counts every claim: `--claim 3` can
 report `[main.division-by-zero.1]`.
+
+A check that already simplifies to true is dropped before it becomes a claim:
+in `int a[2]; a[1] = 0;` the index is in bounds, so `--show-claims` lists
+nothing. `--all-claims` keeps such checks, and the table then reports them as
+passed:
+
+```
+  PASSED       [main.array-bounds-violated.1]  line 4  array bounds violated: array `a' lower bound
+```
 
 ## Showing the calls behind a violation
 

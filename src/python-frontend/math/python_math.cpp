@@ -748,44 +748,58 @@ exprt python_math::handle_power(exprt lhs, exprt rhs)
   return build_power_expression(lhs, exponent);
 }
 
+// CPython's _float_div_mod (Objects/floatobject.c) for a nonzero y. fmod is
+// exact; x - floor(x / y) * y is not, and gives 0.0 for 1.0 % 0.1.
+static std::pair<double, double> python_float_divmod(double x, double y)
+{
+  double mod = std::fmod(x, y);
+  double div = (x - mod) / y;
+  if (mod == 0.0)
+    mod = std::copysign(0.0, y);
+  else if ((y < 0.0) != (mod < 0.0))
+  {
+    mod += y;
+    div -= 1.0;
+  }
+  if (div == 0.0)
+    return {std::copysign(0.0, x / y), mod};
+  const double floored = std::floor(div);
+  return {div - floored > 0.5 ? floored + 1.0 : floored, mod};
+}
+
+std::optional<std::pair<double, double>>
+python_math::try_fold_float_divmod(const exprt &lhs, const exprt &rhs) const
+{
+  auto value = [this](const exprt &e) -> std::optional<double> {
+    if (e.id() != "unary-" || !is_float(e.op0().type()))
+      return try_resolve_constant_double(e);
+    const std::optional<double> negated = try_resolve_constant_double(e.op0());
+    return negated ? std::optional<double>(-*negated) : std::nullopt;
+  };
+  const std::optional<double> x = value(lhs), y = value(rhs);
+  if (!x || !y || *y == 0.0)
+    return std::nullopt;
+  return python_float_divmod(*x, *y);
+}
+
 exprt python_math::handle_modulo(
   exprt lhs,
   exprt rhs,
   const nlohmann::json &element)
 {
-  if (
-    std::optional<double> lhs_const = try_resolve_constant_double(lhs),
-    rhs_const = try_resolve_constant_double(rhs);
-    lhs_const.has_value() && rhs_const.has_value() && *rhs_const != 0.0)
-  {
-    const double q = std::floor(*lhs_const / *rhs_const);
-    const double r = *lhs_const - (q * *rhs_const);
-    return from_double(r, double_type());
-  }
+  if (const auto folded = try_fold_float_divmod(lhs, rhs))
+    return from_double(folded->second, double_type());
 
   // Promote both operands to double if needed
   exprt double_lhs = promote_to_double_if_needed(std::move(lhs));
   exprt double_rhs = promote_to_double_if_needed(std::move(rhs));
 
-  // Create division: x / y
-  exprt div_expr("ieee_div", double_type());
-  div_expr.copy_to_operands(double_lhs, double_rhs);
-
-  // Create floor(x / y)
-  exprt floor_call = build_c_math_call_expr(
-    get_c_math_symbol_cached("c:@F@floor", "floor"), double_type(), {div_expr});
-  floor_call.location() = converter.get_location_from_decl(element);
-
-  // Create floor(x/y) * y
-  exprt mult_expr("ieee_mul", double_type());
-  mult_expr.copy_to_operands(floor_call, double_rhs);
-
-  // Create x - floor(x/y) * y
-  exprt result_expr("ieee_sub", double_type());
-  result_expr.copy_to_operands(double_lhs, mult_expr);
-  result_expr.location() = converter.get_location_from_decl(element);
-
-  return result_expr;
+  exprt mod_call = build_c_math_call_expr(
+    get_c_math_symbol_cached("c:@F@__ESBMC_float_mod", "__ESBMC_float_mod"),
+    double_type(),
+    {double_lhs, double_rhs});
+  mod_call.location() = converter.get_location_from_decl(element);
+  return mod_call;
 }
 
 exprt python_math::handle_floor_division(
@@ -795,22 +809,16 @@ exprt python_math::handle_floor_division(
 {
   if (is_float(lhs.type()) || is_float(rhs.type()) || is_float(bin_expr.type()))
   {
-    if (
-      std::optional<double> lhs_const = try_resolve_constant_double(lhs),
-      rhs_const = try_resolve_constant_double(rhs);
-      lhs_const.has_value() && rhs_const.has_value() && *rhs_const != 0.0)
-      return from_double(std::floor(*lhs_const / *rhs_const), double_type());
+    if (const auto folded = try_fold_float_divmod(lhs, rhs))
+      return from_double(folded->first, double_type());
 
-    exprt div_expr("ieee_div", double_type());
-    div_expr.copy_to_operands(
-      promote_to_double_if_needed(lhs), promote_to_double_if_needed(rhs));
-
-    exprt floor_call = build_c_math_call_expr(
-      get_c_math_symbol_cached("c:@F@floor", "floor"),
+    exprt floordiv_call = build_c_math_call_expr(
+      get_c_math_symbol_cached(
+        "c:@F@__ESBMC_float_floordiv", "__ESBMC_float_floordiv"),
       double_type(),
-      {div_expr});
-    floor_call.location() = bin_expr.location();
-    return floor_call;
+      {promote_to_double_if_needed(lhs), promote_to_double_if_needed(rhs)});
+    floordiv_call.location() = bin_expr.location();
+    return floordiv_call;
   }
 
   if (is_int(lhs.type()))
@@ -1102,13 +1110,9 @@ exprt python_math::handle_numeric_divmod(
   if (is_float(dividend.type()) || is_float(divisor.type()))
   {
     result_type = double_type();
-    if (
-      std::optional<double> lhs_const = try_resolve_constant_double(dividend),
-      rhs_const = try_resolve_constant_double(divisor);
-      lhs_const.has_value() && rhs_const.has_value() && *rhs_const != 0.0)
+    if (const auto folded = try_fold_float_divmod(dividend, divisor))
     {
-      const double q = std::floor(*lhs_const / *rhs_const);
-      const double r = *lhs_const - (q * *rhs_const);
+      const auto [q, r] = *folded;
 
       // Use the shared tuple struct type (content-based tag) so a divmod
       // result is sort-compatible with a tuple literal of the same element
@@ -1163,14 +1167,9 @@ exprt python_math::handle_numeric_divmod(
   exprt quotient;
   if (is_float(result_type))
   {
-    // For floats, use floor(a / b)
-    exprt div_expr("ieee_div", result_type);
-    div_expr.copy_to_operands(dividend, divisor);
-
-    exprt floor_call = build_c_math_call_expr(
-      get_c_math_symbol_cached("c:@F@floor", "floor"), result_type, {div_expr});
-    floor_call.location() = converter.get_location_from_decl(element);
-    quotient = floor_call;
+    exprt call_site("ieee_div", result_type);
+    call_site.location() = converter.get_location_from_decl(element);
+    quotient = handle_floor_division(dividend, divisor, call_site);
   }
   else
   {

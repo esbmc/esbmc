@@ -56,26 +56,35 @@ public:
     // Make members public for compatibility
     value_type* data_;
     const unsigned long long* dead_;
+    const size_t* rehashes_;
     size_t pos_;
     size_t size_;
+    size_t made_at_;
 
     // Constructors
     esbmc_unordered_map_iterator()
-        : data_(nullptr), dead_(nullptr), pos_(0), size_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), pos_(0), size_(0),
+          made_at_(0) {}
 
     esbmc_unordered_map_iterator(value_type* data, const unsigned long long* dead,
-                                 size_t position, size_t size)
-        : data_(data), dead_(dead), pos_(position), size_(size) {}
+                                 const size_t* rehashes, size_t position,
+                                 size_t size)
+        : data_(data), dead_(dead), rehashes_(rehashes), pos_(position),
+          size_(size), made_at_(*rehashes) {}
+
+    bool is_valid() const {
+        return pos_ < size_ && !((*dead_ >> pos_) & 1) && made_at_ == *rehashes_;
+    }
 
     // Dereference operators
     reference operator*() const {
-        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+        __ESBMC_assert(is_valid(),
                        "dereference of an invalidated unordered_map iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
-        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+        __ESBMC_assert(is_valid(),
                        "dereference of an invalidated unordered_map iterator");
         return &data_[pos_];
     }
@@ -123,31 +132,40 @@ public:
     // Make members public for compatibility
     const value_type* data_;
     const unsigned long long* dead_;
+    const size_t* rehashes_;
     size_t pos_;
     size_t size_;
+    size_t made_at_;
 
     // Constructors
     esbmc_unordered_map_const_iterator()
-        : data_(nullptr), dead_(nullptr), pos_(0), size_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), pos_(0), size_(0),
+          made_at_(0) {}
 
     esbmc_unordered_map_const_iterator(const value_type* data, const unsigned long long* dead,
-                                       size_t position, size_t size)
-        : data_(data), dead_(dead), pos_(position), size_(size) {}
+                                       const size_t* rehashes, size_t position,
+                                       size_t size)
+        : data_(data), dead_(dead), rehashes_(rehashes), pos_(position),
+          size_(size), made_at_(*rehashes) {}
     
     // Conversion from non-const iterator
     esbmc_unordered_map_const_iterator(const esbmc_unordered_map_iterator<Key, Value, Hash, KeyEqual>& other)
-        : data_(other.data_), dead_(other.dead_), pos_(other.pos_),
-          size_(other.size_) {}
+        : data_(other.data_), dead_(other.dead_), rehashes_(other.rehashes_),
+          pos_(other.pos_), size_(other.size_), made_at_(other.made_at_) {}
+
+    bool is_valid() const {
+        return pos_ < size_ && !((*dead_ >> pos_) & 1) && made_at_ == *rehashes_;
+    }
 
     // Dereference operators
     reference operator*() const {
-        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+        __ESBMC_assert(is_valid(),
                        "dereference of an invalidated unordered_map iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
-        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+        __ESBMC_assert(is_valid(),
                        "dereference of an invalidated unordered_map iterator");
         return &data_[pos_];
     }
@@ -215,6 +233,9 @@ private:
     size_type size_;
     size_type erased_;
     unsigned long long dead_;
+    // [unord.req.general]: rehashing invalidates iterators, not references, so
+    // the elements stay put and each iterator records the count it was made at.
+    size_type rehashes_ = 0;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -259,11 +280,11 @@ private:
     }
 
     iterator make_iterator(size_type idx) {
-        return iterator(data_, &dead_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, idx, size_);
     }
 
     const_iterator make_iterator(size_type idx) const {
-        return const_iterator(data_, &dead_, idx, size_);
+        return const_iterator(data_, &dead_, &rehashes_, idx, size_);
     }
 
     void copy_elements(const unordered_map& other) {
@@ -564,12 +585,12 @@ public:
         return 1.0;
     }
     
-    void reserve(size_type /*count*/) {
-        // No-op for fixed-size array
+    void reserve(size_type count) {
+        rehash(count);
     }
 
     void rehash(size_type /*count*/) {
-        // No-op for fixed-size array; iterators are indices, so none moves
+        ++rehashes_;
     }
 
     // Observers
@@ -637,6 +658,9 @@ private:
     size_type size_;
     size_type erased_;
     unsigned long long dead_;
+    // [unord.req.general]: rehashing invalidates iterators, not references, so
+    // the elements stay put and each iterator records the count it was made at.
+    size_type rehashes_ = 0;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -680,11 +704,11 @@ private:
     }
 
     iterator make_iterator(size_type idx) {
-        return iterator(data_, &dead_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, idx, size_);
     }
 
     const_iterator make_iterator(size_type idx) const {
-        return const_iterator(data_, &dead_, idx, size_);
+        return const_iterator(data_, &dead_, &rehashes_, idx, size_);
     }
 
     void copy_elements(const unordered_multimap& other) {
@@ -812,9 +836,11 @@ public:
     }
 
     void rehash(size_type /*count*/) {
+        ++rehashes_;
     }
 
-    void reserve(size_type /*count*/) {
+    void reserve(size_type count) {
+        rehash(count);
     }
 
     void swap(unordered_multimap& other) {

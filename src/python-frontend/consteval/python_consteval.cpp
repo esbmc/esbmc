@@ -788,11 +788,55 @@ bool python_consteval::resolve_str_window(
     start += sz;
   if (end < 0)
     end += sz;
-  start = std::max<long long>(0, std::min(start, sz));
+  // As in CPython, start is not clamped to the length: a window that starts
+  // past its end holds no match, not even ''.
+  start = std::max<long long>(0, start);
   end = std::max<long long>(0, std::min(end, sz));
-  if (end < start)
-    end = start;
   return true;
+}
+
+// str.count over the window resolve_str_window gives: '' matches at every
+// position, and a window that starts past its end holds nothing.
+static long long count_in_window(
+  const std::string &s,
+  const std::string &needle,
+  long long start,
+  long long end)
+{
+  if (start > end)
+    return 0;
+  if (needle.empty())
+    return end - start + 1;
+  long long c = 0;
+  size_t pos = static_cast<size_t>(start);
+  auto limit = static_cast<size_t>(end);
+  while (pos + needle.size() <= limit)
+  {
+    if (s.compare(pos, needle.size(), needle) == 0)
+    {
+      ++c;
+      pos += needle.size();
+    }
+    else
+      ++pos;
+  }
+  return c;
+}
+
+// Index in s of the first (last if reverse) needle in s[start:end], or npos.
+static size_t find_in_window(
+  const std::string &s,
+  const std::string &needle,
+  long long start,
+  long long end,
+  bool reverse)
+{
+  if (start > end)
+    return std::string::npos;
+  const std::string window =
+    s.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
+  size_t pos = reverse ? window.rfind(needle) : window.find(needle);
+  return pos == std::string::npos ? pos : static_cast<size_t>(start) + pos;
 }
 
 std::optional<python_consteval::StmtResult>
@@ -1738,22 +1782,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           if (!resolve_str_window(
                 args_arr, env, static_cast<long long>(s.size()), start, end))
             return std::nullopt;
-          long long c = 0;
-          if (needle.empty())
-            return PyConstValue::make_int(end - start + 1);
-          size_t pos = static_cast<size_t>(start);
-          auto limit = static_cast<size_t>(end);
-          while (pos + needle.size() <= limit)
-          {
-            if (s.compare(pos, needle.size(), needle) == 0)
-            {
-              ++c;
-              pos += needle.size();
-            }
-            else
-              ++pos;
-          }
-          return PyConstValue::make_int(c);
+          return PyConstValue::make_int(count_in_window(s, needle, start, end));
         }
 
         if (m == "find" || m == "rfind" || m == "index" || m == "rindex")
@@ -1773,19 +1802,15 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
                 args_arr, env, static_cast<long long>(s.size()), start, end))
             return std::nullopt;
 
-          // Search within s[start:end]; matches are reported as indices into
-          // the original string (offset by `start`).
-          const std::string window = s.substr(
-            static_cast<size_t>(start), static_cast<size_t>(end - start));
-          size_t pos = (m == "rfind" || m == "rindex") ? window.rfind(needle)
-                                                       : window.find(needle);
+          size_t pos = find_in_window(
+            s, needle, start, end, m == "rfind" || m == "rindex");
           if (pos == std::string::npos)
           {
             if (m == "index" || m == "rindex")
               return std::nullopt; // would raise ValueError — leave to BMC
             return PyConstValue::make_int(-1);
           }
-          return PyConstValue::make_int(start + static_cast<long long>(pos));
+          return PyConstValue::make_int(static_cast<long long>(pos));
         }
 
         if (m == "strip" || m == "lstrip" || m == "rstrip")
