@@ -1136,9 +1136,6 @@ bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
     if (get_struct_class(ast_node))
       return true;
   }
-  else if (node_type == "EnumDefinition")
-    // set the ["Value"] for each member inside enum
-    add_enum_member_val(ast_node);
   else if (node_type == "ErrorDefinition")
   {
     add_empty_body_node(ast_node);

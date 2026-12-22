@@ -535,6 +535,44 @@ bool solidity_convertert::get_expr(
       break;
     };
 
+    const std::string ref_type = func_ref.value("nodeType", "");
+    if (
+      ref_type == "VariableDeclaration" || ref_type == "EventDefinition" ||
+      ref_type == "ErrorDefinition" || ref_type == "StructDefinition")
+    {
+      // e.g. A.x, emit A.E(1), revert A.Err(1), L.S(1)
+      // Prefer the copy of the declaration merged into the current contract.
+      const nlohmann::json &scoped = find_decl_ref(func_ref["id"].get<int>());
+      const nlohmann::json &decl = scoped.empty() ? func_ref : scoped;
+      if (ref_type == "VariableDeclaration")
+      {
+        if (get_var_decl_ref(decl, true, new_expr))
+          return true;
+        break;
+      }
+
+      exprt callee;
+      if (get_noncontract_decl_ref(decl, callee))
+        return true;
+      if (ref_type == "StructDefinition")
+      {
+        new_expr = callee;
+        break;
+      }
+
+      side_effect_expr_function_callt call;
+      if (
+        get_library_function_call(
+          callee,
+          to_code_type(callee.type()).return_type(),
+          decl,
+          find_last_parent(src_ast_json["nodes"], expr),
+          call))
+        return true;
+      new_expr = call;
+      break;
+    }
+
     if (get_expr(caller_expr_json, literal_type, base))
       return true;
 
@@ -1514,7 +1552,8 @@ bool solidity_convertert::get_call_expr(
   // * check if it's a member access call
   if (
     callee_expr_json.contains("nodeType") &&
-    callee_expr_json["nodeType"] == "MemberAccess")
+    callee_expr_json["nodeType"] == "MemberAccess" &&
+    expr.value("kind", "") != "structConstructorCall")
   {
     // super.method() — bypass override map and call the base function directly
     if (
@@ -1569,7 +1608,10 @@ bool solidity_convertert::get_call_expr(
     }
 
     const nlohmann::json members = struct_ref["members"];
-    const nlohmann::json args = expr["arguments"];
+    const nlohmann::json args =
+      expr.contains("names") && !expr["names"].empty()
+        ? reorder_arguments(expr, callee_expr_json)["arguments"]
+        : expr["arguments"];
 
     // popluate components
     for (size_t i = 0; i < inits.operands().size() && i < args.size(); i++)
