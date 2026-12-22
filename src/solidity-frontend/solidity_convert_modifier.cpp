@@ -17,6 +17,7 @@
 #include <util/arith/mp_arith.h>
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
+#include <algorithm>
 #include <fstream>
 
 bool solidity_convertert::get_function_definition(
@@ -195,6 +196,22 @@ bool solidity_convertert::get_function_definition(
 
     if (has_modifier_invocation(ast_node))
     {
+      // The storage copy-out below would read this function's parameter, not
+      // the wrapper's copy that the body writes.
+      const auto &fparams = ast_node["parameters"]["parameters"];
+      if (
+        is_event_err_lib && ast_node["stateMutability"] != "view" &&
+        std::any_of(fparams.begin(), fparams.end(), [](const auto &p) {
+          return p.value("storageLocation", "") == "storage";
+        }))
+      {
+        log_error(
+          "Unsupported: modifier on library function {} with a storage "
+          "parameter",
+          name);
+        return true;
+      }
+
       // func() modf_1 modf_2
       // => func() => func_modf1() => func_modf2()
       if (
@@ -584,6 +601,7 @@ bool solidity_convertert::get_func_modifier(
     std::string debug_mode = get_modulename_from_path(absolute_path);
     code_typet aux_type;
 
+    bool is_tuple = false;
     bool has_return = ast_node.contains("returnParameters") &&
                       !ast_node["returnParameters"]["parameters"].empty();
 
@@ -594,6 +612,10 @@ bool solidity_convertert::get_func_modifier(
         get_type_description(
           ast_node["returnParameters"], aux_type.return_type()))
         return true;
+      // A tuple is returned through its instance, not by the wrapper.
+      is_tuple = get_sol_type(aux_type.return_type()) ==
+                 SolidityGrammar::SolType::TUPLE_RETURNS;
+      has_return = !is_tuple;
     }
     else
     {
@@ -654,6 +676,14 @@ bool solidity_convertert::get_func_modifier(
       }
       else
         ++stmt;
+    }
+
+    if (is_tuple)
+    {
+      // The modifier's code after the placeholder still has to run.
+      for (auto &op : mod_body.operands())
+        if (op.is_code() && op.statement() == "return")
+          op = code_skipt();
     }
 
     if (has_return)

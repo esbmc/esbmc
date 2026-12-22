@@ -1,2 +1,5 @@
 regression/esbmc-solidity/github_12799
 regression/esbmc-solidity/github_12799_fail
+regression/esbmc-solidity/github_12799_tuple
+regression/esbmc-solidity/github_12799_tuple_fail
+regression/esbmc-solidity/github_12799_library_storage
