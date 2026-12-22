@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust Box<dyn> of a type with drop glue at .*main\.rs:22:
+unsupported Rust dyn call at .*function\.rs:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
