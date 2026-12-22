@@ -1497,9 +1497,17 @@ fn core_integer_copy<'tcx>(
                 .is_some_and(|n| n.as_str() == "vec_deque")
         })
     };
+    let in_vec_shift = || {
+        matches!(
+            tcx.def_path_str(owner).as_str(),
+            "std::vec::Vec::<T, A>::remove"
+                | "std::vec::Vec::<T, A>::try_remove"
+                | "std::vec::Vec::<T, A>::swap_remove"
+        )
+    };
     let krate = tcx.crate_name(owner.krate);
     (krate.as_str() == "core"
-        || krate.as_str() == "alloc" && in_vec_deque()
+        || krate.as_str() == "alloc" && (in_vec_deque() || in_vec_shift())
         || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
@@ -5808,6 +5816,20 @@ fn lower<'tcx>(
                         } else {
                             text
                         };
+                    }
+                    // Not exported as MIR; each panics with its bounds message.
+                    ("alloc", callee, [_, _], None)
+                        if callee.ends_with("::assert_failed")
+                            && callee.starts_with("std::vec::Vec::<T, A>::") =>
+                    {
+                        t.op = Op::Panic;
+                        message = match &callee[23..callee.len() - 15] {
+                            "insert_mut" => "insertion index (is {}) should be <= len (is {})",
+                            "remove" => "removal index (is {}) should be < len (is {})",
+                            "swap_remove" => "swap_remove index (is {}) should be < len (is {})",
+                            _ => return ctx.fail(term.source_info.span, "call"),
+                        }
+                        .into();
                     }
                     // Its body formats the failing bound into the message.
                     ("core", "core::slice::index::slice_index_fail", [start, end, len], None) => {
