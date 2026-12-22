@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-21, Q6: a bound stated over a cast of the index folds the integer-to-pointer cast; Q6: the fold rounds an address sum by an alignment mask; Q6: the heap and parameter pointer builds no cast chain, its cost is a symbolic-offset heap read; Q6: the fold bounds a copy held through `?:`; 2026-12-20, Q6: a conditional's bounds fold the integer-to-pointer cast; Q6: the integer-to-pointer fold bounds an index shifted left by a constant; WI-6: the slice and interval-guard parity legs over tests 1,801 to 2,400, no divergence; Q6: an ASSUME's bound folds the integer-to-pointer cast; WI-6: the qfbv tactic over the last 1,592 esbmc/ tests, no new failure; 2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-22, Q6: a word read of a byte array drops the stores its bytes cannot hit; WI-5: rehash and reserve invalidate unordered_* iterators; Q6: the fold bounds an index divided or shifted right by a constant, or bounded by its unsigned type; WI-6: the slice and interval-guard parity legs over the rest of esbmc/, no divergence; one trace-building memory blow-up found; 2026-12-21, WI-4: a byte access no longer reads a large struct as one bit-vector, and the `irep_idt` driver's assertion is proved; Q6: a bound stated over a cast of the index folds the integer-to-pointer cast; Q6: the fold rounds an address sum by an alignment mask; Q6: the heap and parameter pointer builds no cast chain, its cost is a symbolic-offset heap read; Q6: the fold bounds a copy held through `?:`; 2026-12-20, Q6: a conditional's bounds fold the integer-to-pointer cast; Q6: the integer-to-pointer fold bounds an index shifted left by a constant; WI-6: the slice and interval-guard parity legs over tests 1,801 to 2,400, no divergence; Q6: an ASSUME's bound folds the integer-to-pointer cast; WI-6: the qfbv tactic over the last 1,592 esbmc/ tests, no new failure; 2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -54,7 +54,12 @@ traced out of this subsystem into `src/pointer-analysis`.
   empty bundled `boost/config.hpp`, removed with the tree (§15 M9, WI-4, 2026-12-09). Any `irep_idt`
   driver first pays for `string_pool`'s 131,072-element arrays; a smaller pool
   lets symex finish in 0.5 s, but those verdicts are vacuous (mutants pass) and
-  immer's release path remains the wall (§15 M9, WI-4, 2026-12-12).
+  immer's release path remains the wall (§15 M9, WI-4, 2026-12-12). With the
+  small pool and `string_pool.cpp` included, `irep_idt("x") == irep_idt("x")`
+  is proved in 20 to 25 s and its mutant fails (§15 M9, WI-4, 2026-12-21).
+- Found 2026-12-22, not fixed: a counterexample over a very large VLA kept by
+  `--no-slice` runs out of memory while the trace is built (§15 M9 (WI-6,
+  sixteenth step)).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -13614,6 +13619,33 @@ an iterator question. Not done: Bitwuzla, SV-COMP, a timing comparison,
 `flat_set`/`flat_map` (open PR #12451). WI-5's container list is now covered.
 Next run: WI-4 or WI-6's `builtin_overflow_generic` against Bitwuzla.
 
+### M9 (WI-5, thirty-first step) — 2026-12-22, `rehash` and `reserve` did not invalidate `unordered_*` iterators
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 22, 4 cores, master
+`f88674af3`. The twenty-third step added both members as no-ops, so `it =
+c.find(1); c.rehash(64); *it` verified SUCCESSFUL in all four containers
+although rehashing invalidates iterators ([unord.req.general]). Each container
+now counts its rehashes, an iterator records the count it was made at, and `*`
+and `->` assert the two agree. The elements do not move, because references stay
+valid. Every call invalidates, although an implementation may skip a rehash it
+does not need: the standard does not promise that an iterator survives one.
+`regression/esbmc-cpp/unordered_{set,map,multiset,multimap}/{rehash_iterator_deref,rehash_iterator_deref_fail,reserve_iterator_deref_fail}`
+and `unordered_map/rehash_const_iterator_deref_fail`: the nine `_fail` tests
+report SUCCESSFUL on master and FAILED with the change; the four others pass
+both ways. The `unordered_multiset` and `unordered_multimap` suites were missing
+from `regression/CMakeLists.txt`, so the twenty-third step's tests there never
+ran under `ctest`; both are registered now. The 81 other tests that name an
+`unordered_*` container give the same verdict on both binaries, and their summed
+time, two runs, is 216 and 221 s before, 233 and 214 s after. `ctest -R
+'unordered|github_3983|github_9367|github_3387_newer'`: all pass but
+`unordered_map/copy_move`, which needs `--bitwuzla` (not built here) and passes
+with Z3. ESBMC's Bitwuzla backend was not run; the SMT-LIB formulas of the nine
+`_fail` tests are `sat` in Bitwuzla 0.11.1's Python package. Not covered: `++`
+and `erase(it)` of an invalidated iterator, an iterator into a container that is
+then assigned to (`it = a.begin(); a = b; *it` verifies), the rehash an `insert`
+may cause. Not done: SV-COMP, the full corpus. Next run: those, `erase(it)`
+first, else WI-4 or WI-6.
+
 ### M9 (WI-6, fifth step) — 2026-12-18, `gcse` under the equivalence check: the time is the main solve
 
 Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
@@ -14285,6 +14317,96 @@ verdict divergence. The no-verdict tests reach none on either leg.
 
 Not done: tests 3,001 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: the
 same legs with `--offset 3000`, or WI-4.
+
+### M9 (WI-4, the encoding wall) — 2026-12-21, a byte access read a whole struct as one bit-vector
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, 15 GB,
+master `343337630`. Driver, shadow `string_pool.h` and flags of the 2026-12-19
+entry, which left open which assignment fills memory.
+
+`--program-only` names it: `string_pool`'s `chunk_t` (4,096 `std::string`s,
+540,672 bytes) appears 49 times as `(unsigned _ExtInt(4325376))chunk`, under
+`byte_extract` and `byte_update`. `construct_from_dyn_struct_offset` sent every
+one-byte access at a non-constant offset to the bits of the whole struct, so
+each `char` that `strncpy` or `compare` touched was a shift 4.3 million bits
+wide. Wider accesses walk the members. A byte access now does too
+(`byte_access_reads_struct_bits`) when the struct holds an array and all its
+scalars are whole-byte integers, from 128 bytes, or from 1,024 if an array has
+struct elements. Pointers, floats, `_Bool`, unions, vectors and sub-byte
+bit-fields keep the bits.
+
+Probe: `struct { struct { char s[128]; int n; } data[N]; } *c`, `p =
+c->data[1].s`, `p[i] = 'x'; assert(p[i] == 'x')` for `i < 4`. Master: 16.0 s of
+solving at N = 16, no verdict in 55 s at N = 64 and 256, out of memory at N =
+1,024. Changed: 0.3 to 0.5 s from N = 16 to 4,096.
+
+The cutoffs are measured, total time, master / member walk, writes `p[i] = 7` at
+independent nondet `i`:
+
+| Struct | Bytes | 1 write | 3 writes | 8 writes |
+|---|---|---|---|---|
+| `int n; char a[]` | 132 | 2.1 / 1.5 s | | 4.2 / 1.6 s |
+| `int n; char a[]` | 1,024 | 11.6 / 1.6 s | | > 30 / 2.4 s |
+| `int x[]; char t[8]` | 132 | 1.7 / 1.6 s | | 4.4 / 6.8 s |
+| `int x[]; char t[8]` | 1,024 | 13.2 / 1.3 s | | > 30 / 10.0 s |
+| `struct {int; short; char;} x[]; char t[8]` | 512 | | 11.2 / 2.6 s | 25.2 / > 30 s |
+| `struct {int; short; char;} x[]; char t[8]` | 1,024 | | > 30 / 1.8 s | > 30 / > 30 s |
+
+So eight writes to a 132-byte struct with an `int` array are slower than before.
+
+The driver at `--unwind 2`: 19.7 s and 264 MB, against a kill at 13.6 GB. At
+`--unwind 3 --multi-property`, `a == b` passes and the mutant (`b("y")`) fails
+it, so the verdict is not vacuous. One other claim fails in both: `basic_string
+overflow` in `basic_string::assign(const char *, size_t)`
+(`src/cpp/library/string`), which asserts `n < strlen(s)`, so `assign("x", 1)`
+is reported although it is valid. That is a false FAILED on master too, in the
+model, and not fixed here.
+
+`struct_array_byte_{access,members,mixed}{,_fail}` and
+`z3/struct_array_byte_access_formula`: on master `access{,_fail}` exhaust 8.5 GB
+and the formula test fails its regex. Twelve struct shapes, read and written at a nondet offset and
+compared with constant offsets, in both byte orders and with a mutant each, gave
+the same verdict on both binaries (ten of them with a build that walked at
+every size, as most are under 128 bytes). Not done: Bitwuzla (its CaDiCaL download is
+refused here), SV-COMP, the Mode C proof, structs holding pointers, `level1t`
+itself. Next run: the `assign` claim, then the `level1t` driver again.
+
+### M9 (WI-6, sixteenth step) — 2026-12-22, the `slice` and `interval-guard` parity jobs over the remaining tests: no divergence
+
+Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla), Ubuntu 24.04, LLVM 18, 4
+cores, master `446302405`. Both legs ran `--offset 3000 --timeout 30 --jobs 2
+--retry-timeout 150` at once, with no `--limit`, so each reached the end of its
+own list (3,941 tests for slice, 4,069 for interval-guard).
+
+| Leg | Flags | Agreed | Diverged | No verdict | Timed out | Skipped | Abstract |
+|---|---|---|---|---|---|---|---|
+| slice | `--b=--no-slice` | 909 | 0 | 32 | 0 | 130 | 110 |
+| interval-guard | `--b=--no-interval-symex-guard` | 967 | 0 | 101 | 1 | 0 | 112 |
+
+The interval-guard timeout is `synth_loop_invariant_free`: A is `VERIFICATION
+FAILED` in 1.1 s, B was still running after 150 s alone. Its loop bound is an
+`__ESBMC_assume`, as in the other tests that time out without the guard.
+
+All but one of the no-verdict tests reach none on either leg. Run once more by
+hand, they stop at a frontend or option error (the NEON tests on x86, among
+others), only print a program or a formula, or need Boolector.
+`shufflevector_nonconstant` is the `irep2_cast_error` that §15 M9 (R154)
+records on master.
+
+The one-sided case is `vla_above_ptrdiff_max`: A is `VERIFICATION FAILED` in
+0.7 s; B solves in 2 ms and then runs out of memory while building the error
+trace (the kernel killed it at 13.6 GB during the sweep). `get_array`
+(`src/solvers/smt/smt_solver.cpp`) reads every element of a constant-size array
+back from the model, here 2^63 of them; by default the slicer drops the array.
+`char a[n]; a[0] = 1; assert(a[0] == 2)` with a constant `n` under `--no-slice`
+takes 197 / 362 / 1,085 MB at `n` = 2^14 / 2^16 / 2^18, and 195 MB at each
+without the flag. `--result-only` gives the verdict. It is a lost verdict, not a
+wrong one, and is not fixed here.
+
+With this step every eligible CORE test of `regression/esbmc` has been through
+both legs, in slices taken on different masters. Not done: Bitwuzla, SV-COMP,
+the `get_array` fix. Next run: that fix, with `vla_above_ptrdiff_max` under
+`--no-slice` as the test.
 
 ## 16. Scale: the quadratic costs
 
@@ -16527,6 +16649,40 @@ cap after 976 of 4,267 tests: `02_eureka23` and `gcc_popcount_01` fail, which
 need Boolector. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof,
 the conditional above, `a & ~7` and the heap and parameter pointer.
 
+**The fold, bounded through `/`, `>>` and an unsigned type (2026-12-22, Linux
+x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`b28599600`).** Probed 23 shapes of `(T *)((uintptr_t)g + k)` with
+`--smt-formula-only --output -` and counted `int_to_ptr`. `4 * (i >> 28)`, `4 *
+(i >> 2)`, `4 * (i / 2)` and `4 * c` for an `unsigned char c` still built the
+chain. `non_negative_bound` now bounds `x / c` and `x >> c` for a constant `c`,
+and starts an unsigned symbol at its type's range, which a condition then
+narrows. `&` takes the smaller of its operands' bounds, since an unsigned
+operand now always has one. Probe: C blocks of `s += *(int *)((uintptr_t)g_c + 4
+* (i >> 28))`, or `4 * (i / 2)` under `assume(i >= 0 && i < 32)`, each over its
+own nondet `int g_c[16]`, `s != 123456789 || nondet_int()` asserted, `--z3
+--no-pointer-check --no-bounds-check --no-align-check --no-slice`, "Runtime
+decision procedure", one run each, master / change, C = 4 / 8 / 16: shift 0.18 /
+0.06 s, 1.59 / 0.14 s, 31.9 / 0.96 s; division 0.29 / 0.06 s, 1.71 / 0.17 s,
+24.0 / 0.84 s; `VERIFICATION FAILED` all twelve.
+`q6_{quotient,type}_bound_formula` fail their regex on master and pass now;
+`q6_quotient_bound{,_fail}` pass both ways. `q6_quotient_bound_outside_fail`,
+`q6_quotient_bound_signed_fail` and `q6_type_bound_outside_fail` each turn
+SUCCESSFUL under one mutation: the shift by one too many, a signed symbol taken
+as non-negative, the type's range divided by 64. `ctest -R 'q6_|q5_'` passes
+(118), and `ctest -R
+'assume|intptr|uintptr|github_9221|simplif|cast|shl|shr|shift|div|bitand|mask|pointer_arith'`
+has no failure in 722 (20 skipped). `ctest -L 'esbmc/' -j2` with a 45 s cap, cut
+at the 10-minute cap after 1,047 passes and run before the `ashr2t` arm was
+limited to signed operands, fails `02_eureka23`, `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs` and `gcc_popcount_01`, which fail with the master
+binary too, and `32_floppy` and `gcse`, which exceed 85 s with both binaries.
+Shapes that still build the chain: `4 * (i - 4)`, `4 * (15 - i)`, `i | 8`, `i ^
+1`, `i == 3 || i == 5`, `i <= 16 && i != 16`, `i < n && n <= 16`, `i % n`, an
+index incremented after its test, and `(base + 4 * i) + 16`; a condition on a
+cast of the index is #12742. Not done: Bitwuzla, SV-COMP, the full corpus, line
+coverage, the Mode C proof. Next run: `(base + 4 * i) + 16`, or the subtracted
+index.
+
 **The fold, bounded through `c ? a : b` (2026-12-20, Linux x86-64, Release, Z3
 only, Ubuntu 24.04, LLVM 18, 4 cores, master `7254788f5`).** `non_negative_bound`
 now reads a conditional as the join of its arms' bounds, the true arm under its
@@ -16691,6 +16847,49 @@ which need Boolector (not built here). Not
 done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof. Still building the
 chain: `i / 2`, `i >> 28`, `i - 1` and `i | 8` of a bounded `i`, `i == 3`, and
 `i < n` with `n <= 16`. Next run: those, `i - 1` first.
+
+**The symbolic-offset heap read: each byte reads only its own stores
+(2026-12-22, Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4
+cores, master `b28599600`).** The cost of the entry above is the `char` element
+type of `malloc(n * sizeof(T))`, not the heap: the same probe over a
+`char b_k[64]` read as `int` is as slow. A word read is four byte reads at
+`4 * i + k`, each over the whole `WITH` chain, although only the stores at `k`
+modulo 4 can reach it. `index2t::do_simplify` now drops an update whose index
+differs from the read's in its known low bits (`drop_unreachable_updates`,
+`known_low_bits`). Rewriting the `* 8 / 8` of the bit offset instead was tried
+and not kept, because the solving time did not change.
+Probe: C blocks of `int *g_k = malloc(16 * sizeof(int))`, filled with `j + k`
+in a loop, then `s += g_k[i]` with `i < 16` assumed, `s != 123456789 ||
+nondet_int()` asserted, `--z3 --force-malloc-success --no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 20`, "Runtime decision
+procedure", one run each, master / change:
+
+| Probe | master (s) | change (s) |
+|---|---|---|
+| heap, C = 8 | 1.67 | 0.029 |
+| heap, C = 16 | 9.23 | 0.092 |
+| heap read as `p[i]` in a callee, C = 16 | 10.5 | 0.112 |
+| `char` arrays read as `int`, C = 16 | 4.63 | 0.177 |
+| heap with nondet contents, C = 16 (`FAILED` both) | 3.09 | 0.74 |
+| heap read as `*(int *)((uintptr_t)p + 4 * i)` in a callee, C = 16 | 9.34 | 8.55 |
+
+The rewrite copies the kept updates for each read. With 256 reads of a
+1,024-element object, symex takes 6.2 s against 6.5 s on master, encoding 3.7
+against 2.7 s, and the peak is 3,115 against 3,033 MB. A read of a row of a
+multi-dimensional array is left alone, because `decompose_stores` matches the
+row's chain against the one it is written back to.
+`word_read_byte_chain_formula` fails on master; `word_read_byte_chain{,_fail}`
+and `word_read_byte_chain_overlap_fail` give the same verdict on both binaries.
+`simplify2t.test.cpp` compares the read before and after for every 8-bit index.
+`ctest -L 'esbmc/' -j4` with a 45 s per-test cap: 925 tests matched by
+`word_read|q5_|q6_|intptr|malloc|realloc|mem|byte|vla|union|array|struct|align`
+and about 1,500 of the others, in random order, cut at the 10-minute cap. The
+failures need Boolector or Bitwuzla, are as slow or out of memory on master, or
+print the same on master (`github_11421_fail`).
+Next step: the last row of the table. Its index is
+`(uintptr_t)&a[0] + 4 * i - (uintptr_t)&a`, whose two addresses do not cancel,
+so its low bits are unknown. Not done: Bitwuzla (its cadical download is refused
+here), SV-COMP, the full corpus, the Mode C proof.
 
 #### Q7. Flattened-pointer ties are pairwise again (P2, encoder)
 

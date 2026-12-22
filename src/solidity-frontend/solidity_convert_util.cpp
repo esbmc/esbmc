@@ -17,6 +17,7 @@
 #include <util/arith/mp_arith.h>
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
+#include <clang-c-frontend/padding.h>
 #include <algorithm>
 #include <regex>
 #include <optional>
@@ -96,10 +97,9 @@ unsigned int solidity_convertert::get_line_number(
   if (final_position)
     byte_position = add_offset(src, byte_position);
 
-  // A `src` range routinely points past the end of contract_contents -- most
-  // often because add_offset below mis-reads the range length, but also when
-  // the .solast was generated from another revision of the source or from a
-  // multi-source compilation. Walking there is an out-of-bounds read whose
+  // A `src` range can point past the end of contract_contents when the .solast
+  // was generated from another revision of the source or from a multi-source
+  // compilation. Walking there is an out-of-bounds read whose
   // result varies per run (esbmc/esbmc#6760); clamping reports the line just
   // past the last one instead.
   byte_position = std::min(byte_position, contract_contents.size());
@@ -118,10 +118,9 @@ size_t
 solidity_convertert::add_offset(const std::string &src, size_t start_position)
 {
   // extract the length from "start:length:index"
-  std::string offset = src.substr(1, src.find(":"));
-  // already added 1 in start_position
-  size_t end_position = start_position + std::stoul(offset);
-  return end_position;
+  const std::string length = src.substr(src.find(":") + 1);
+  // start_position is already one past the first byte
+  return start_position + std::stoul(length) - 1;
 }
 
 std::string
@@ -150,31 +149,6 @@ solidity_convertert::get_src_from_json(const nlohmann::json &ast_node)
     abort();
   }
   }
-}
-
-bool solidity_convertert::get_constant_value(
-  const int ref_id,
-  std::string &value)
-{
-  log_debug("solidity", "get constant var's value");
-  nlohmann::json tmp = find_node_by_id(src_ast_json, ref_id);
-  while (!tmp.empty() && tmp.contains("value"))
-  {
-    auto val_json = tmp["value"];
-    if (!val_json.contains("value"))
-    {
-      assert(val_json.contains("referencedDeclaration"));
-      int new_ref_id = val_json["referencedDeclaration"].get<int>();
-      tmp = find_node_by_id(src_ast_json, new_ref_id);
-    }
-    else
-    {
-      value = tmp["value"]["value"].get<std::string>();
-      return false;
-    }
-  }
-
-  return true;
 }
 
 void solidity_convertert::get_default_symbol(
@@ -393,15 +367,15 @@ nlohmann::json solidity_convertert::make_array_elementary_type(
   // e.g.
   //  bytes[] memory x => "t_array$_t_bytes_$dyn_storage_ptr"  => t_bytes
   //  [1,2,3]          => "t_array$_t_uint8_$3_memory_ptr      => t_uint8
-  assert(typeIdentifier.substr(0, 8) == "t_array$");
-  std::regex rgx("\\$_\\w*_\\$");
-
-  std::smatch match;
-  if (!std::regex_search(typeIdentifier, match, rgx))
-    assert(!"Cannot find array element type in typeIdentifier");
-  std::string sub_match = match[0];
-  std::string t_type = sub_match.substr(2, sub_match.length() - 4);
-  std::string type = t_type.substr(2);
+  //  struct S[2] memory => "t_array$_t_struct$_S_$5_memory_ptr_$2_memory_ptr"
+  //                                               => t_struct$_S_$5_memory_ptr
+  const std::string prefix = "t_array$_";
+  assert(typeIdentifier.compare(0, prefix.size(), prefix) == 0);
+  // the last "_$" introduces this array's own length
+  const std::string t_type = typeIdentifier.substr(
+    prefix.size(), typeIdentifier.rfind("_$") - prefix.size());
+  const std::string typeString = type_descrpt["typeString"].get<std::string>();
+  const std::string type = typeString.substr(0, typeString.rfind('['));
 
   // 3. populate node
   elementary_type = {{"typeIdentifier", t_type}, {"typeString", type}};
@@ -446,12 +420,129 @@ solidity_convertert::get_array_size(const nlohmann::json &type_descrpt)
 
 bool solidity_convertert::is_dyn_array(const nlohmann::json &ast_node)
 {
-  if (
-    ast_node.contains("typeDescriptions") &&
-    SolidityGrammar::get_type_name_t(ast_node["typeDescriptions"]) ==
-      SolidityGrammar::DynArrayTypeName)
+  // the type identifier of a nested array does not tell which level is dynamic
+  return ast_node.value("nodeType", "") == "ArrayTypeName" &&
+         !ast_node.contains("length");
+}
+
+// Solidity passes an array by reference. An array of arrays or strings would
+// need its elements allocated by the harness, so it is still passed by value.
+bool solidity_convertert::is_static_array_by_reference(const typet &t)
+{
+  return get_sol_type(t) == SolidityGrammar::SolType::ARRAY_LITERAL &&
+         t.is_array() && !t.subtype().is_pointer() && !t.subtype().is_array();
+}
+
+// Allocate a static array of type @p dest_type that starts with the elements of
+// @p src, itself an array literal or a pointer to a static array
+exprt solidity_convertert::allocate_static_array(
+  const exprt &src,
+  const typet &dest_type,
+  const locationt &location)
+{
+  const typet elem_type = dest_type.subtype();
+  const unsigned long src_size = std::stoul(get_sol_array_size(src.type()));
+  const unsigned long dest_size = std::stoul(get_sol_array_size(dest_type));
+  const exprt from =
+    src.id() == irept::id_array ? src : make_aux_var(src, location);
+
+  exprt size_of;
+  get_size_of_expr(elem_type, size_of);
+  side_effect_expr_function_callt alloc;
+  get_calloc_function_call(location, alloc);
+  alloc.arguments() = {from_integer(dest_size, size_type()), size_of};
+  exprt value = alloc;
+  c_implicit_typecast(value, dest_type, ns);
+  const exprt to = make_aux_var(value, location);
+
+  for (unsigned long i = 0; i < dest_size; i++)
+  {
+    const exprt index = from_integer(i, size_type());
+    exprt elem;
+    if (i < src_size)
+    {
+      elem = from.id() == irept::id_array
+               ? from.operands()[i]
+               : index_exprt(from, index, src.type().subtype());
+      convert_type_expr(ns, elem, elem_type, empty_json);
+    }
+    else if (is_bytesN_type(elem_type))
+    {
+      side_effect_expr_function_callt zero;
+      get_library_function_call_no_args(
+        "bytes_static_init_zero",
+        "c:@F@bytes_static_init_zero",
+        elem_type,
+        location,
+        zero);
+      zero.arguments().push_back(
+        from_integer(std::stoul(get_sol_bytesn_size(elem_type)), size_type()));
+      elem = zero;
+    }
+    else
+      continue;
+    exprt assign = side_effect_exprt("assign", elem_type);
+    assign.copy_to_operands(index_exprt(to, index, elem_type), elem);
+    assign.location() = location;
+    convert_expression_to_code(assign);
+    move_to_front_block(assign);
+  }
+  return to;
+}
+
+bool solidity_convertert::convert_array_argument(
+  const nlohmann::json &param,
+  const nlohmann::json &arg_json,
+  bool is_external,
+  exprt &arg)
+{
+  typet t;
+  if (get_type_description(param["typeDescriptions"], t))
     return true;
+  if (!is_static_array_by_reference(t) || !param.contains("typeName"))
+    return false;
+  if (get_type_description(param, param["typeName"]["typeDescriptions"], t))
+    return true;
+  if (arg.type().is_array())
+  {
+    convert_type_expr(ns, arg, t, arg_json);
+    return false;
+  }
+
+  const std::string arg_id = arg_json["typeDescriptions"]["typeIdentifier"];
+  if (
+    is_external || (param.value("storageLocation", "") == "memory" &&
+                    arg_id.find("_storage") != std::string::npos))
+  {
+    // an external call and a move from storage to memory copy the array
+    locationt location;
+    get_location_from_node(arg_json, location);
+    exprt size, size_of;
+    get_size_expr(arg, size);
+    get_size_of_expr(t.subtype(), size_of);
+    side_effect_expr_function_callt copy;
+    get_arrcpy_function_call(location, copy);
+    copy.arguments() = {arg, size, size_of};
+    arg = copy;
+  }
+  c_implicit_typecast(arg, t, ns);
   return false;
+}
+
+// The adjuster pads structs once the conversion is over, but a size is needed
+// now. The symbol keeps its type, whose components match the AST's members.
+typet solidity_convertert::get_padded_type(const typet &t) const
+{
+  typet type = t.is_symbol() ? ns.follow(t) : t;
+  if (type.is_array())
+    type.subtype() = get_padded_type(type.subtype());
+  else if (type.is_struct())
+  {
+    for (auto &comp : to_struct_type(type).components())
+      comp.type() = get_padded_type(comp.type());
+    add_padding(type, ns);
+  }
+  return type;
 }
 
 void solidity_convertert::get_size_of_expr(const typet &t, exprt &size_of_expr)
@@ -466,7 +557,7 @@ void solidity_convertert::get_size_of_expr(const typet &t, exprt &size_of_expr)
     struct_union_typet st = to_struct_union_type(elem_type);
     elem_type = symbol_typet(prefix + st.tag().as_string());
   }
-  exprt value = c_sizeof(elem_type, ns);
+  exprt value = c_sizeof(get_padded_type(elem_type), ns);
   if (value.is_nil())
   {
     log_error("sizeof: type has no size, {}", elem_type.name());
@@ -679,8 +770,33 @@ void solidity_convertert::get_aux_array(
 
   symbolt &added_symbol = *move_symbol_to_context(sym);
 
-  added_symbol.set_value(new_src_expr);
   new_expr = symbol_expr(added_symbol);
+  if (
+    std::all_of(
+      new_src_expr.operands().begin(),
+      new_src_expr.operands().end(),
+      [](const exprt &op) {
+        const exprt &value = op.is_typecast() ? op.op0() : op;
+        return value.is_constant() || value.id() == "string-constant";
+      }))
+  {
+    added_symbol.set_value(new_src_expr);
+    return;
+  }
+
+  // A static array is initialized once, before the program starts. Elements
+  // such as local variables are stored where the literal is evaluated.
+  added_symbol.set_value(gen_zero(get_complete_type(t, ns), true));
+  for (size_t i = 0; i < new_src_expr.operands().size(); i++)
+  {
+    exprt assign = side_effect_exprt("assign", sub_t);
+    assign.copy_to_operands(
+      index_exprt(new_expr, from_integer(i, size_type()), sub_t),
+      new_src_expr.operands()[i]);
+    assign.location() = loc;
+    convert_expression_to_code(assign);
+    move_to_front_block(assign);
+  }
 }
 
 void solidity_convertert::get_size_expr(const exprt &rhs, exprt &size_expr)
@@ -780,7 +896,23 @@ bool solidity_convertert::get_empty_array_ref(
   return false;
 }
 
-exprt solidity_convertert::make_aux_var(exprt &val, const locationt &location)
+exprt solidity_convertert::new_aux_symbol(
+  const typet &type,
+  const locationt &location)
+{
+  std::string name, id;
+  get_aux_var(name, id);
+  symbolt sym;
+  get_default_symbol(
+    sym, get_modulename_from_path(absolute_path), type, name, id, location);
+  sym.lvalue = true;
+  sym.file_local = true;
+  return symbol_expr(*move_symbol_to_context(sym));
+}
+
+exprt solidity_convertert::make_aux_var(
+  const exprt &val,
+  const locationt &location)
 {
   // If val is already a symbol, no need to create an aux variable
   if (val.is_symbol())
@@ -959,7 +1091,7 @@ solidity_convertert::find_node_by_id(const nlohmann::json &subtree, int ref_id)
 //   1. current_baseContractName (the contract being processed)
 //   2. Library contracts
 //   3. Global-scope nodes (structs, enums outside any contract)
-// If not found, falls back to overrideMap for virtual/override resolution.
+// overrideMap redirects an overridden function to its override.
 const nlohmann::json &solidity_convertert::find_decl_ref(int ref_id)
 {
   log_debug(
@@ -1012,12 +1144,8 @@ const nlohmann::json &solidity_convertert::find_decl_ref(int ref_id)
     return empty_json;
   };
 
-  const auto &result = search_scoped(ref_id);
-  if (!result.empty())
-    return result;
-
-  // Override fallback: if an inherited function was overridden,
-  // redirect to the overriding function's ID
+  // An overridden function's id refers to its override. This comes first
+  // because the contract also holds the overridden node, for `super`.
   auto override_it = overrideMap.find(current_baseContractName);
   if (override_it != overrideMap.end())
   {
@@ -1026,5 +1154,5 @@ const nlohmann::json &solidity_convertert::find_decl_ref(int ref_id)
       return search_scoped(id_it->second);
   }
 
-  return empty_json;
+  return search_scoped(ref_id);
 }

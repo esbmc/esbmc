@@ -2,6 +2,7 @@
 #include <python-frontend/json_utils.h>
 #include <python-frontend/model_path.h>
 #include <python-frontend/class/python_class_builder.h>
+#include <python-frontend/dynamic_type/literal_divergence.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/symbol_id.h>
@@ -879,23 +880,6 @@ typet python_converter::ctor_param_attr_type(
            : self_ctor_arg_type(module_bodies, class_name, param_idx);
 }
 
-/// Normalise Assign / AnnAssign into a (target, value) pair. Returns
-/// nullptrs for stmts we don't handle.
-static std::pair<const nlohmann::json *, const nlohmann::json *>
-tgt_val(const nlohmann::json &stmt)
-{
-  if (!stmt.is_object() || !stmt.contains("value"))
-    return {nullptr, nullptr};
-  const std::string &k = stmt.value("_type", "");
-  if (
-    k == "Assign" && stmt.contains("targets") && stmt["targets"].is_array() &&
-    !stmt["targets"].empty())
-    return {&stmt["targets"][0], &stmt["value"]};
-  if (k == "AnnAssign" && stmt.contains("target"))
-    return {&stmt["target"], &stmt["value"]};
-  return {nullptr, nullptr};
-}
-
 typet python_converter::infer_attr_type_from_usage(
   const std::string &class_name,
   const std::string &attr_name)
@@ -938,7 +922,7 @@ typet python_converter::infer_attr_type_from_usage(
     conflicted_vars.clear();
     for (const auto &stmt : body)
     {
-      auto [t, v] = tgt_val(stmt);
+      auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
       if (
         !t || !v || !t->is_object() || t->value("_type", "") != "Name" ||
         !t->contains("id") || !v->is_object())
@@ -1001,7 +985,7 @@ typet python_converter::infer_attr_type_from_usage(
     typet first;
     for (const auto &stmt : stmts)
     {
-      auto [t, v] = tgt_val(stmt);
+      auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
       if (
         !t || !v || !json_utils::is_attribute_named(*t, attr_name) ||
         !json_utils::is_name((*t)["value"]) ||
@@ -1135,7 +1119,7 @@ typet python_converter::infer_attr_type_from_usage(
       std::string param_name;
       for (const auto &stmt : *init_body)
       {
-        auto [t, v] = tgt_val(stmt);
+        auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
         if (
           !t || !v || !json_utils::is_attribute_named(*t, attr_name) ||
           !json_utils::is_name((*t)["value"], "self"))
@@ -1181,7 +1165,7 @@ typet python_converter::infer_attr_type_from_usage(
           populate_var_map(*b);
           for (const auto &stmt : *b)
           {
-            auto [t, v] = tgt_val(stmt);
+            auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
             if (!v || !v->is_object() || v->value("_type", "") != "Call")
               continue;
             const auto &f = (*v)["func"];
@@ -1660,7 +1644,7 @@ typet python_converter::numpy_self_store_type(
   const nlohmann::json &stmt,
   std::string &attr)
 {
-  const auto [target, value] = tgt_val(stmt);
+  const auto [target, value] = dynamic_type_detail::assign_target_value(stmt);
   if (
     !target || target->value("_type", "") != "Attribute" ||
     !json_utils::is_name((*target)["value"], "self"))
