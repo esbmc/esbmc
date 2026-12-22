@@ -3911,49 +3911,6 @@ only; no C++ and no irep2 change:
 
 ## VecDeque increment
 
-Driver-only so far: `binary_heap_item` also admits alloc's `vec_deque` items, and
-`core_integer_copy` also accepts `ptr::copy` of integers inside a `vec_deque`
-body (its `wrap_copy`/`handle_capacity_increase`). `VecDeque::new`, `with_capacity`
-and `capacity` verify. `push_back` on `VecDeque::<u8>::with_capacity(4)` reaches
-`grow` and `handle_capacity_increase` although `len == 0 < cap == 4`: the guard
-`len == cap` in `push_back_mut` is not folded by symex (the same `Vec::push`
-shape is), so the memmove loop unwinds without bound (130000 iterations, timeout
-under Z3). Cause not found; next step is to compare the SSA of
-`VecDeque::push_back_mut`'s `is_full` with `Vec::push`'s. No fixture added,
-because none verifies yet. Measured this run (Kani `main`, `adapt_kani.py`,
-`--z3 --timeout 20`): 799 harnesses, 317 dropped (not plain), 482 run: match 268
-(33.5% of 799), differs 8, resource-limited 17, frontend 78, rustc 428 (counts
-as printed by the script, whose percentages are of all 799). Frontend
-rejections by construct: local type 28, call 22 (10 of them `exp`/`ln`/`log*`/`powf`),
-extern fn call 8, constant 5, transmute 4, expression 3, unsize 2+2, fn pointer
-comparison 2, unsafe call 1, `Box<dyn>` with drop glue 1. Bitwuzla was not built
-(CaDiCaL 2.x download refused), so only Z3 was available.
-
-## `Vec::remove` and `swap_remove` increment
-
-Driver-only. `core_integer_copy` also accepts `ptr::copy` of integers inside
-alloc's `Vec::try_remove` and `Vec::swap_remove`; the `assert_failed` helpers of
-`insert_mut`, `remove` and `swap_remove` become `Op::Panic`. No C++ and no irep2
-change.
-
-- Fixtures (new, 7): `vec_remove_{pass,shift_fail,oob_fail}`,
-  `vec_swap_remove_{pass,fail,oob_fail}`, `unsupported_vec_insert`.
-- Rust fixtures: the 127 Vec/String/heap/Box fixtures (name match) under each
-  solver, 127/127 each except `binary_heap_concrete_{pass,fail}`, which also
-  fail on unmodified master in this environment (rc 10; a memory kill was
-  reported). The full 1000+ fixture suite was not run. Not claimed as complete.
-- Native oracle: 5/6 agree. `vec_swap_remove_oob_fail` panics natively with the
-  same message at a line inside std (`swap_remove` has no `#[track_caller]`),
-  ESBMC reports the call site; verdict and message agree. Kani not run
-  (not installed).
-- Mutation: removing `try_remove` from the list makes `vec_remove_pass` and
-  `vec_remove_shift_fail` rejected.
-- Not measured: Kani suite ranking, coverage (no C++ changed).
-- Limitations: `Vec::insert` rejected (does not terminate: `grow_one` guard
-  not folded, as for VecDeque `push_back`); `Vec::drain`, `retain`, `extend`
-  on iterators, `sort` stay rejected.
-- Next run: `Vec::insert` once esbmc#12715 lands, then slice `sort`.
-
 Cause of the non-terminating `push_back` after `with_capacity(4)`: the
 allocator returned `nondet ? &dynamic_1_array[0] : 0` (malloc may fail) and
 core's `NonNull::new` tests `(usize)ptr == 0`, which symex could not decide, so
@@ -3993,3 +3950,28 @@ harnesses were not examined separately.
 Open: `VecDeque` of types with drop glue, iterators, `extend`, `make_contiguous`,
 `insert`/`remove` are not tested. A `Vec` or `VecDeque` of a nondet length
 still unwinds with the length.
+
+## `Vec::remove` and `swap_remove` increment
+
+Driver-only. `core_integer_copy` also accepts `ptr::copy` of integers inside
+alloc's `Vec::try_remove` and `Vec::swap_remove`; the `assert_failed` helpers of
+`insert_mut`, `remove` and `swap_remove` become `Op::Panic`. No C++ and no irep2
+change.
+
+- Fixtures (new, 7): `vec_remove_{pass,shift_fail,oob_fail}`,
+  `vec_swap_remove_{pass,fail,oob_fail}`, `unsupported_vec_insert`.
+- Rust fixtures: the 127 Vec/String/heap/Box fixtures (name match) under each
+  solver, 127/127 each except `binary_heap_concrete_{pass,fail}`, which also
+  fail on unmodified master in this environment (rc 10; a memory kill was
+  reported). The full 1000+ fixture suite was not run. Not claimed as complete.
+- Native oracle: 5/6 agree. `vec_swap_remove_oob_fail` panics natively with the
+  same message at a line inside std (`swap_remove` has no `#[track_caller]`),
+  ESBMC reports the call site; verdict and message agree. Kani not run
+  (not installed).
+- Mutation: removing `try_remove` from the list makes `vec_remove_pass` and
+  `vec_remove_shift_fail` rejected.
+- Not measured: Kani suite ranking, coverage (no C++ changed).
+- Limitations: `Vec::insert` rejected (does not terminate: `grow_one` guard
+  not folded, as for VecDeque `push_back`); `Vec::drain`, `retain`, `extend`
+  on iterators, `sort` stay rejected.
+- Next run: `Vec::insert` once esbmc#12715 lands, then slice `sort`.
