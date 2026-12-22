@@ -1697,14 +1697,6 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
-      if (
-        init.type().is_array() && elem_type.is_pointer() &&
-        get_sol_type(init.type()) == SolidityGrammar::SolType::ARRAY_LITERAL)
-      {
-        locationt loc;
-        get_location_from_node(expr, loc);
-        init = allocate_static_array(init, elem_type, loc);
-      }
       c_implicit_typecast(init, elem_type, ns);
       inits.operands().at(i) = init;
     }
@@ -2849,6 +2841,15 @@ bool solidity_convertert::get_binary_operator_expr(
     "solidity",
     "	@@@ got binop.getOpcode: SolidityGrammar::{}",
     SolidityGrammar::expression_to_str(opcode));
+
+  // keccak256(a) == keccak256(b): the hash models return integers, which are
+  // compared as such; `==` is not defined on the BytesStatic struct.
+  if (
+    expr.contains("leftExpression") && is_bytesN_type(common_type) &&
+    lhs.type().is_unsignedbv() && rhs.type().is_unsignedbv() &&
+    expr["leftExpression"]["typeDescriptions"] ==
+      expr["rightExpression"]["typeDescriptions"])
+    common_type = unsignedbv_typet(256);
 
   if (is_byte_type(lhs.type()) || is_byte_type(rhs.type()))
   {
