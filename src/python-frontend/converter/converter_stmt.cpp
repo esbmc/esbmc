@@ -1548,6 +1548,16 @@ void python_converter::handle_assignment_type_adjustments(
     return;
   }
 
+  // The converse: a bool is narrower than an any-type member, so storing it
+  // uncast writes one byte of the slot and leaves the others nondeterministic.
+  if (
+    lhs.is_member() && lhs.type() == any_type() &&
+    is_bool_type(scalar_probe_type(rhs.type())))
+  {
+    rhs = typecast_exprt(rhs, lhs.type());
+    return;
+  }
+
   refuse_function_into_str(lhs_symbol, lhs, rhs);
 
   // Handle assignment of function to function pointer variable
@@ -7406,7 +7416,8 @@ bool python_converter::needs_fresh_retype_slot(
   const exprt &lhs,
   const exprt &rhs,
   const std::string &lhs_id,
-  const symbol_id &sid) const
+  const symbol_id &sid,
+  const nlohmann::json &stmt) const
 {
   const bool tuple_to_nontuple_rebind =
     tuple_handler_->is_tuple_type(lhs.type()) && !rhs.type().is_empty() &&
@@ -7414,7 +7425,7 @@ bool python_converter::needs_fresh_retype_slot(
     !(rhs.type().is_pointer() && rhs.type().subtype().id() == "empty");
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
-         is_local_number_to_list_rebind(lhs, rhs, sid);
+         is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
 }
 
 bool python_converter::needs_fresh_numpy_array_slot(
@@ -7466,23 +7477,46 @@ static bool is_read_in_other_scope(
     nested || (scope && node.value("name", "") != current));
 }
 
-// A number rebound to a list on the function's spine: retyping its one symbol
-// in place would retype the reads before the rebind as the list. The fresh
-// slot is taken only for a name no other scope sees, since a module-level,
-// `global` or `nonlocal` name, or one a nested scope reads, would keep being
-// read through the old symbol. "@" names no def, so every nested scope counts.
+// The block holding \p stmt, reached from \p body through if/else arms only.
+static const nlohmann::json *
+if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
+{
+  for (const auto &s : body)
+  {
+    if (&s == &stmt)
+      return &body;
+    if (s.value("_type", "") == "If")
+      for (const char *arm : {"body", "orelse"})
+        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt))
+          return block;
+  }
+  return nullptr;
+}
+
+// A number rebound to a list on the function's spine, or in an if/else arm
+// that never reaches its end: retyping its one symbol in place would retype
+// the reads before the rebind as the list. An arm's fresh slot ends with the
+// arm, so the list must not reach the join. The fresh slot is taken only for a
+// name no other scope sees, since a module-level, `global` or `nonlocal` name,
+// or one a nested scope reads, would keep being read through the old symbol.
+// "@" names no def, so every nested scope counts.
 bool python_converter::is_local_number_to_list_rebind(
   const exprt &lhs,
   const exprt &rhs,
-  const symbol_id &sid) const
+  const symbol_id &sid,
+  const nlohmann::json &stmt) const
 {
-  return enclosing_function_node_ != nullptr &&
-         block_nesting_ == function_body_depth_ + 1 &&
-         sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
-         type_handler_.is_numeric_scalar_type(lhs.type()) &&
-         rhs.type() == type_handler_.get_list_type() &&
-         !is_read_in_other_scope(
-           (*enclosing_function_node_)["body"], sid.get_object(), "@", false);
+  if (
+    enclosing_function_node_ == nullptr ||
+    sid.get_function() != current_func_name_ || is_global_variable(sid) ||
+    !type_handler_.is_numeric_scalar_type(lhs.type()) ||
+    rhs.type() != type_handler_.get_list_type())
+    return false;
+  const nlohmann::json &body = (*enclosing_function_node_)["body"];
+  const nlohmann::json *block = if_arm_holding(body, stmt);
+  return block &&
+         (block == &body || python_annotation_utils::never_falls_off(*block)) &&
+         !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
 
 // A NumPy array rebound to another shape or dtype where it cannot get its own
@@ -7501,20 +7535,25 @@ void python_converter::reject_numpy_array_retype(
       "branch or loop, or while a function reads it, is not supported");
 }
 
-// A number parameter rebound to a list where it cannot get its own symbol
-// (see is_local_number_to_list_rebind): retyping it in place makes every call
-// that skips the rebind pass the number as a list.
+// A number parameter, or a local in a branch, rebound to a list where it
+// cannot get its own symbol (see is_local_number_to_list_rebind): retyping it
+// in place makes every path that skips the rebind read the number as a list.
 void python_converter::reject_number_to_list_retype(
   const symbolt &symbol,
   const typet &type) const
 {
   if (
-    symbol.is_parameter &&
+    (symbol.is_parameter ||
+     (enclosing_function_node_ != nullptr &&
+      block_nesting_ > function_body_depth_ + 1 &&
+      symbol.location.get_function() == current_func_name_)) &&
     type_handler_.is_numeric_scalar_type(symbol.get_type()) &&
     type == type_handler_.get_list_type())
     throw std::runtime_error(
-      "TypeError: rebinding a number parameter to a list inside a branch or "
-      "loop, or while another scope reads it, is not supported");
+      std::string("TypeError: rebinding a number ") +
+      (symbol.is_parameter ? "parameter" : "variable") +
+      " to a list inside a branch or loop, or while another scope reads it, "
+      "is not supported");
 }
 
 // A bool rebound to an arithmetic result in a branch or loop: retyping it in
@@ -9384,7 +9423,7 @@ void python_converter::get_var_assign(
           lhs.type(),
           rhs.type(),
           block_nesting_ == function_body_depth_ + 1) ||
-        needs_fresh_retype_slot(lhs, rhs, orig_id, sid))
+        needs_fresh_retype_slot(lhs, rhs, orig_id, sid, ast_node))
       {
         symbolt *new_symbol_ptr = mint_retyped_symbol(
           *lhs_symbol, orig_id, rhs.type(), location_begin, sid, target_block);
@@ -10776,11 +10815,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   // else \p value unchanged. The size query stays inside the condition so
   // `while heap:` re-evaluates it every iteration.
   auto size_truthiness = [&](const exprt &value, const locationt &location) {
-    typet list_type = type_handler_.get_list_type();
-    const bool is_dict = dict_handler_->is_dict_type(value.type());
-    if (
-      !is_dict && value.type() != list_type &&
-      !(value.type().is_pointer() && value.type().subtype() == list_type))
+    if (is_list_value(value.type()))
+      return list_truthiness(value, location);
+    if (!dict_handler_->is_dict_type(value.type()))
       return value;
 
     const symbolt *size_func =
@@ -10791,16 +10828,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     // The call is built directly in IREP2; it carries no IREP2 location, so
     // the location is re-attached to the back-migrated operand below.
-    expr2tc size_arg2;
-    if (is_dict)
-    {
-      expr2tc dict2;
-      migrate_expr(value, dict2);
-      size_arg2 = member2tc(migrate_type(list_type), dict2, "keys");
-    }
-    else
-      migrate_expr(
-        value.type().is_pointer() ? value : address_of_exprt(value), size_arg2);
+    expr2tc dict2;
+    migrate_expr(value, dict2);
+    const expr2tc size_arg2 =
+      member2tc(migrate_type(type_handler_.get_list_type()), dict2, "keys");
     expr2tc size_call2 = side_effect_function_call2tc(
       migrate_type(size_type()), symbol_expr2tc(*size_func), {size_arg2});
     exprt cond = migrate_expr_back(

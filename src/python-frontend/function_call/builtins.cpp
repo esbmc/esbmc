@@ -2985,6 +2985,34 @@ typet common_min_max_type(
 }
 } // namespace
 
+/// The selection chain reads an operand in a comparison and again as the
+/// result, so when one operand has a side effect, each non-constant operand is
+/// evaluated once, left to right, into a temporary.
+void function_call_expr::bind_min_max_operands(std::vector<exprt> &exprs) const
+{
+  if (
+    !converter_.can_emit_operand_statement() ||
+    std::none_of(exprs.begin(), exprs.end(), [](const exprt &e) {
+      return has_side_effect(e);
+    }))
+    return;
+  const locationt location = converter_.get_location_from_decl(call_);
+  for (exprt &e : exprs)
+  {
+    if (e.is_constant())
+      continue;
+    symbolt &tmp =
+      converter_.create_tmp_symbol(call_, "$min_max$", e.type(), exprt());
+    code_declt decl(build_symbol(tmp));
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    code_assignt assign(build_symbol(tmp), e);
+    assign.location() = location;
+    converter_.add_instruction(assign);
+    e = build_symbol(tmp);
+  }
+}
+
 exprt function_call_expr::handle_min_max(
   const std::string &func_name,
   irep_idt comparison_op) const
@@ -3016,6 +3044,10 @@ exprt function_call_expr::handle_min_max(
         if (components.empty())
           throw std::runtime_error(func_name + "() arg is an empty sequence");
         refuse_skipped_ordering(struct_type);
+        // Each element is read twice below, so the tuple is bound once.
+        std::vector<exprt> tuple{arg};
+        bind_min_max_operands(tuple);
+        arg = tuple.front();
 
         // Start with first element: result = t.element_0
         exprt result =
@@ -3109,6 +3141,8 @@ exprt function_call_expr::handle_min_max(
           "single iterable instead, e.g. " +
           func_name + "([...])");
     }
+
+  bind_min_max_operands(exprs);
 
   if (std::optional<exprt> selected = select_mixed_int_float(exprs, func_name))
     return *selected;

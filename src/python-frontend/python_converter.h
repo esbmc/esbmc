@@ -1396,6 +1396,7 @@ private:
     const exprt &operand,
     const nlohmann::json &element,
     code_blockt &binding);
+  bool reads_shared_storage(const exprt &e);
   static exprt with_binding(code_blockt binding, const exprt &value);
 
   exprt convert_boolop_operands(
@@ -1497,7 +1498,7 @@ private:
   /// __len__, or raising TypeError as CPython does when it defines none.
   /// Returns nil when @p element is not such a call.
   exprt get_len_on_class_instance(const nlohmann::json &element);
-  bool is_reverse_iterator_len(const nlohmann::json &arg);
+  std::string lenless_type(const nlohmann::json &len_call);
   static bool is_pure_read(const nlohmann::json &node);
   exprt
   get_len_on_list_element(const nlohmann::json &arg, const locationt &location);
@@ -2989,11 +2990,13 @@ private:
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id,
-    const symbol_id &sid) const;
+    const symbol_id &sid,
+    const nlohmann::json &stmt) const;
   bool is_local_number_to_list_rebind(
     const exprt &lhs,
     const exprt &rhs,
-    const symbol_id &sid) const;
+    const symbol_id &sid,
+    const nlohmann::json &stmt) const;
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,
@@ -4979,4 +4982,7 @@ private:
   std::vector<std::string> scope_stack_;
 
   exprt extract_type_from_boolean_op(const exprt &bool_op);
+  void type_none_operands_as_list(exprt &logical_expr) const;
+  bool is_list_value(const typet &type) const;
+  exprt list_truthiness(const exprt &value, const locationt &location);
 };

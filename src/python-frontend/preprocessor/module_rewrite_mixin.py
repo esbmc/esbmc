@@ -28,10 +28,12 @@ from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
 from preprocessor.unread_loop_targets import mark_unread_loop_targets
+from preprocessor.lenless_iterators import mark_lenless_len_calls
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
 from preprocessor.mixed_class_loops import unroll_mixed_class_loops
+from preprocessor.rebound_defs import rename_defs_rebound_by_imports
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_value_calls import dispatch_class_value_calls
@@ -631,9 +633,11 @@ class ModuleRewriteMixin:
 
         `entry` marks the program itself, whose module-level names no other
         module imports."""
+        rename_defs_rebound_by_imports(node, self.module_name)
         if entry:
             _rename_builtin_defs(node)
             mark_unread_loop_targets(node)
+            mark_lenless_len_calls(node)
             inline_def_aliases(node)
             raise_not_callable_arms(node)
             copy_classes_per_argument_kinds(node)

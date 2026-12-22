@@ -324,14 +324,20 @@ bool python_converter::is_identity_function(
   return false;
 }
 
-// reversed() is modelled as a reversed list, which has a length, but Python
-// returns an iterator, which has none. A __reversed__ may return anything.
-bool python_converter::is_reverse_iterator_len(const nlohmann::json &arg)
+// The type of a len() argument that CPython gives no length, or "". reversed()
+// is modelled as a reversed list, which has a length, but Python returns an
+// iterator, which has none; a __reversed__ may return anything. A generator or
+// a held reversed() is marked by lenless_iterators.py.
+std::string python_converter::lenless_type(const nlohmann::json &len_call)
 {
-  return json_utils::is_named_call(arg) && arg["func"]["id"] == "reversed" &&
-         arg["args"].size() == 1 && count_bindings(*ast_json, "len") == 0 &&
-         count_bindings(*ast_json, "reversed") == 0 &&
-         !is_class_instance(arg["args"][0]);
+  const nlohmann::json &arg = len_call["args"][0];
+  if (
+    json_utils::is_named_call(arg) && arg["func"]["id"] == "reversed" &&
+    arg["args"].size() == 1 && count_bindings(*ast_json, "len") == 0 &&
+    count_bindings(*ast_json, "reversed") == 0 &&
+    !is_class_instance(arg["args"][0]))
+    return "list_reverseiterator";
+  return len_call.value("esbmc_lenless", std::string());
 }
 
 exprt python_converter::get_len_on_class_instance(const nlohmann::json &element)
@@ -345,15 +351,18 @@ exprt python_converter::get_len_on_class_instance(const nlohmann::json &element)
 
   const nlohmann::json &arg = element["args"][0];
   const locationt location = get_location_from_decl(element);
-  if (is_reverse_iterator_len(arg))
+  const std::string lenless = lenless_type(element);
+  if (!lenless.empty())
   {
-    exprt sequence = get_expr(arg["args"][0]);
+    // Of a direct reversed(xs), only xs is evaluated.
+    exprt sequence =
+      get_expr(element.contains("esbmc_lenless") ? arg : arg["args"][0]);
     convert_function_call_to_side_effect(sequence);
     code_expressiont evaluate(sequence);
     evaluate.location() = location;
     current_block->copy_to_operands(evaluate);
     return get_exception_handler().gen_exception_raise(
-      "TypeError", "object of type 'list_reverseiterator' has no len()");
+      "TypeError", "object of type '" + lenless + "' has no len()");
   }
   if (has_dunder_method(arg, "__len__"))
     return checked_len_result(
@@ -1874,6 +1883,19 @@ void python_converter::refuse_mixed_instance_dict_argument(
     check(kw["value"]);
 }
 
+/// The value the call builder already bound to argument \p i, else \p kw
+/// converted now: converting it again would run what it plants twice.
+static exprt keyword_argument_value(
+  python_converter &converter,
+  const exprt::operandst &args,
+  size_t i,
+  const nlohmann::json &kw)
+{
+  if (i < args.size() && !args[i].id().empty() && !args[i].is_nil())
+    return args[i];
+  return converter.get_expr(kw["value"]);
+}
+
 exprt python_converter::get_function_call(const nlohmann::json &element)
 {
   if (!element.contains("func") || element["_type"] != "Call")
@@ -2647,7 +2669,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       }
 
       exprt arg_expr = function_call_expr::fold_from_bytes_byteorder(
-        get_expr(kw["value"]),
+        keyword_argument_value(*this, args, it->second, kw),
         kw["value"],
         *func_symbol,
         params,
