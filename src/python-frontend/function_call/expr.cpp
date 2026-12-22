@@ -7978,7 +7978,10 @@ static typet forward_annotated_return_type(
       func_node,
       converter.ast(),
       types);
-  return converter.get_type_from_annotation(returns, func_node);
+  // A generic annotation such as Iterator[int] may give a nil type, which
+  // would overwrite the type of the variable the call is assigned to.
+  const typet t = converter.get_type_from_annotation(returns, func_node);
+  return t.id().empty() ? empty_typet() : t;
 }
 
 /// The constant a forward-referenced function always returns, or nil. Only a

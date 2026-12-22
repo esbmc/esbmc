@@ -673,6 +673,15 @@ public:
     return {};
   }
 
+  // The symbol an annotated assignment to `name` creates.
+  symbolt create_assigned_symbol(
+    const std::string &module,
+    const std::string &name,
+    const symbol_id &sid,
+    const locationt &location,
+    const typet &type,
+    bool is_global) const;
+
   symbolt create_symbol(
     const std::string &module,
     const std::string &name,
