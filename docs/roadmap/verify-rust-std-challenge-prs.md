@@ -3322,3 +3322,7 @@ fn main() {
 
 Next by priority: the crash esbmc#12794 (esbmc#12805 is open for it), then the
 `append` false alarm esbmc#12914, then `vec![(); n]` and `VecDeque<()>`.
+
+### Native frontend: rustc's layout for structs and enums (esbmc#12851)
+
+Status: in progress (this PR, `vrs/fix-12851-rust-layout`).
