@@ -147,10 +147,10 @@ __ESBMC_HIDE:;
   if (*end < 0)
     *end = *end + len_i;
 
+  // start is not clamped to the length, as in CPython: past it, nothing is
+  // found, not even ''.
   if (*start < 0)
     *start = 0;
-  if (*start > len_i)
-    *start = len_i;
 
   if (*end < 0)
     *end = 0;
