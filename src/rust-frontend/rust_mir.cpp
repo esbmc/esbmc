@@ -534,7 +534,7 @@ private:
     const std::string &id,
     const type2tc &type,
     const expr2tc &value);
-  std::vector<expr2tc> add_allocation_arrays();
+  std::vector<expr2tc> add_symex_globals();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
   expr2tc memset_function();
@@ -3474,19 +3474,23 @@ expr2tc convertert::allocation_function(const std::string &name)
   return symbol2tc(type, id);
 }
 
-// Symbolic execution reads these when a dereference may hit an invalid
-// pointer, as with references havocked by the k-induction step. The returned
-// assignments zero them at entry, as the C frontend's static initialisation
-// does; left free, they let a stack object look dynamic and freed.
-std::vector<expr2tc> convertert::add_allocation_arrays()
+// Symbolic execution reads the arrays when a dereference may hit an invalid
+// pointer, as with references havocked by the k-induction step; left free,
+// they let a stack object look dynamic and freed. Every typecast2t names the
+// rounding mode (0, to nearest even); without a definition symex does not
+// propagate the address of a pointer cast more than once, and the exit test of
+// a loop over a `vec![..]` buffer never folds. The returned assignments zero
+// them at entry, as the C frontend's static initialisation does.
+std::vector<expr2tc> convertert::add_symex_globals()
 {
   std::vector<expr2tc> init;
   const type2tc flags = array_type2tc(get_bool_type(), expr2tc(), true);
   const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
-  for (const auto &[name, array] :
+  for (const auto &[name, type] :
        {std::pair{"__ESBMC_alloc", flags},
         {"__ESBMC_is_dynamic", flags},
-        {"__ESBMC_alloc_size", sizes}})
+        {"__ESBMC_alloc_size", sizes},
+        {"__ESBMC_rounding_mode", get_int32_type()}})
   {
     symbolt symbol;
     symbol.id = std::string("c:@") + name;
@@ -3495,12 +3499,12 @@ std::vector<expr2tc> convertert::add_allocation_arrays()
     symbol.module = "rust";
     symbol.lvalue = true;
     symbol.static_lifetime = true;
-    symbol.set_type(array);
-    symbol.set_value(gen_zero(array, true));
+    symbol.set_type(type);
+    symbol.set_value(gen_zero(type, true));
     init.push_back(
-      code_assign2tc(symbol2tc(array, symbol.id), gen_zero(array, true)));
+      code_assign2tc(symbol2tc(type, symbol.id), gen_zero(type, true)));
     if (context.move(symbol))
-      invalid("duplicate allocation array");
+      invalid("duplicate global");
   }
   return init;
 }
@@ -3674,7 +3678,7 @@ void convertert::convert()
     declare(mir.functions.data[i]);
   for (size_t i = 0; i < mir.functions.size; ++i)
     function(i);
-  std::vector<expr2tc> entry = add_allocation_arrays();
+  std::vector<expr2tc> entry = add_symex_globals();
   entry.push_back(code_function_call2tc(
     expr2tc(),
     symbol2tc(signatures.front(), ids.front()),
