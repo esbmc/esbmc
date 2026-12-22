@@ -140,6 +140,7 @@ list_elem_info python_list::get_list_element_info(
     elem = converter_.get_string_handler().char_to_string(elem);
   const type_handler type_handler_ = converter_.get_type_handler();
   reject_tagged_element(type_handler_, elem);
+  elem = cast_to(elem, type_handler::int_storage_type(elem.type()));
   locationt location = converter_.get_location_from_decl(op);
 
   const std::string elem_type_name = type_handler_.type_to_string(elem.type());
