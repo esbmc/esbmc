@@ -291,11 +291,16 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   if (options.get_bool_option("smt-during-symex"))
   {
     runtime_solver = std::unique_ptr<smt_convt>(create_solver("", ns, options));
-    auto equation = std::make_shared<runtime_encoded_equationt>(
-      ns, *runtime_solver, [opts = options, &n = ns]() mutable {
+    // Every smtlib solver reads its answers through one global lexer input,
+    // which a scratch solver would take over and then close (#12668).
+    runtime_encoded_equationt::scratch_solver_factoryt scratch;
+    if (effective_solver_name(options) != "smtlib")
+      scratch = [opts = options, &n = ns]() mutable {
         return std::unique_ptr<smt_convt>(
           create_solver(effective_solver_name(opts), n, opts));
-      });
+      };
+    auto equation = std::make_shared<runtime_encoded_equationt>(
+      ns, *runtime_solver, std::move(scratch));
     equation->pre_register_addresses(funcs);
 
     symex = std::make_unique<reachability_treet>(

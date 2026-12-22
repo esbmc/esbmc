@@ -8656,7 +8656,7 @@ exprt function_call_expr::coerce_tagged_argument(
   // Excludes floatbv: tagged comparisons mishandle float vs int type_id.
   if (
     (type_handler_.is_numeric_scalar_type(arg.type()) &&
-     !arg.type().is_floatbv()) ||
+     !is_floatbv_type(scalar_probe_type(arg.type()))) ||
     type_handler_.is_string_type(arg.type()))
     return converter_.dynamic_type_handler_.build_tagged_value(
       arg, location, *converter_.current_block);
@@ -8675,7 +8675,8 @@ void function_call_expr::refuse_float_to_int_argument(
   const symbolt &callee) const
 {
   if (
-    arg.type().is_floatbv() && param_type.is_signedbv() &&
+    is_floatbv_type(scalar_probe_type(arg.type())) &&
+    is_signedbv_type(scalar_probe_type(param_type)) &&
     converter_.is_program_file(
       symbol_id::from_string(callee.id.as_string()).get_filename()))
     throw std::runtime_error(
@@ -8690,11 +8691,9 @@ exprt function_call_expr::real_to_complex_argument(
   const typet &param_type,
   const symbolt &callee) const
 {
-  const typet &type = arg.type();
   if (
     !is_complex_type(param_type) ||
-    !(type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
-      type.is_bool()) ||
+    !type_utils::is_number_type(scalar_probe_type(arg.type())) ||
     converter_.is_program_file(
       symbol_id::from_string(callee.id.as_string()).get_filename()))
     return arg;
@@ -8711,19 +8710,19 @@ exprt function_call_expr::int_power_of_two_argument(
   const typet &param_type) const
 {
   if (
-    !arg.type().is_floatbv() || !param_type.is_signedbv() ||
+    !is_floatbv_type(scalar_probe_type(arg.type())) ||
+    !is_signedbv_type(scalar_probe_type(param_type)) ||
     node.value("_type", "") != "BinOp" ||
     node["op"].value("_type", "") != "Pow" ||
     node["left"].value("_type", "") != "Constant" ||
     !node["left"]["value"].is_number_integer() ||
     node["left"]["value"].get<long long>() != 2 ||
     node["right"].value("_type", "") != "Name" ||
-    config.ansi_c.double_width != 64 ||
-    !converter_.can_emit_runtime_guard())
+    config.ansi_c.double_width != 64 || !converter_.can_emit_runtime_guard())
     return arg;
 
   const typet exponent_type = converter_.get_expr(node["right"]).type();
-  if (!exponent_type.is_signedbv() && !exponent_type.is_unsignedbv())
+  if (!is_bv_type(scalar_probe_type(exponent_type)))
     return arg;
 
   // Read the power once, here, so the guard and the argument see one value
@@ -9133,7 +9132,6 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       if (
         param_type.is_pointer() &&
         type_utils::is_char_storage(param_type.subtype()) &&
-        (arg.type().is_signedbv() || arg.type().is_unsignedbv()) &&
         arg.type() == char_type())
       {
         // Create a single-element array to hold the character
@@ -9522,8 +9520,7 @@ void function_call_expr::reject_list_for_numpy_parameter(
   while (leaf.is_array())
     leaf = leaf.subtype();
   const bool numeric_target =
-    leaf.is_floatbv() || leaf.is_bool() ||
-    ((leaf.is_signedbv() || leaf.is_unsignedbv()) && leaf != char_type());
+    type_utils::is_number_type(scalar_probe_type(leaf)) && leaf != char_type();
   if (
     numeric_target && source.is_struct() &&
     to_struct_type(source).tag().as_string().find("__ESBMC_PyListObj") !=
@@ -9553,9 +9550,8 @@ void function_call_expr::reject_numpy_layout_mismatch(
   typet leaf = arg_type;
   while (leaf.is_array())
     leaf = leaf.subtype();
-  const bool numeric = leaf.is_signedbv() || leaf.is_unsignedbv() ||
-                       leaf.is_floatbv() || leaf.is_bool();
-  if (!numeric || leaf == char_type())
+  if (
+    !type_utils::is_number_type(scalar_probe_type(leaf)) || leaf == char_type())
     return;
   const typet &target = converter_.ns.follow(param_type.subtype());
   const bool matches = target == arg_type || target == arg_type.subtype();
