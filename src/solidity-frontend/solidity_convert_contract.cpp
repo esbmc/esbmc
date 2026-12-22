@@ -526,16 +526,17 @@ nlohmann::json solidity_convertert::reorder_arguments(
   std::vector<std::string> param_order;
   const auto &decl_ref =
     find_decl_ref(callee_expr_json["referencedDeclaration"]);
-  // check if the function has parameters and store the order
-  if (
-    decl_ref.contains("parameters") &&
-    decl_ref["parameters"].contains("parameters"))
+  // store the order of the function's parameters or of the struct's members
+  const nlohmann::json empty_list = nlohmann::json::array();
+  const nlohmann::json &params =
+    decl_ref.contains("members") ? decl_ref["members"]
+    : decl_ref.contains("parameters")
+      ? decl_ref["parameters"].value("parameters", empty_list)
+      : empty_list;
+  for (const auto &param : params)
   {
-    for (const auto &param : decl_ref["parameters"]["parameters"])
-    {
-      if (param.contains("name"))
-        param_order.push_back(param["name"]);
-    }
+    if (param.contains("name"))
+      param_order.push_back(param["name"]);
   }
   // reorder the arguments based on the parameter order
   nlohmann::json ordered_args = nlohmann::json::array();

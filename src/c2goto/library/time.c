@@ -47,6 +47,8 @@
 time_t __VERIFIER_nondet_time_t();
 clock_t __VERIFIER_nondet_clock_t();
 
+void pthread_testcancel(void);
+
 /* ── Ghost state for localtime/mktime roundtrip ── */
 static struct tm __esbmc_localtime_buf;
 static time_t __esbmc_localtime_last_input;
@@ -475,6 +477,7 @@ int clock_nanosleep(
   struct timespec *remain)
 {
 __ESBMC_HIDE:;
+  pthread_testcancel();
   __ESBMC_assert(request != NULL, "clock_nanosleep request must not be NULL");
 
   /* clk_id validation (CPU time clocks not allowed) */
@@ -510,6 +513,7 @@ __ESBMC_HIDE:;
 int nanosleep(const struct timespec *req, struct timespec *rem)
 {
 __ESBMC_HIDE:;
+  pthread_testcancel();
   __ESBMC_assert(req != NULL, "nanosleep req must not be NULL");
 
   /* Validate timespec */

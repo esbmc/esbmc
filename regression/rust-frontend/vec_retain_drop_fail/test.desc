@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc --max-k-step 8
+^  assertion failed: DROPS\.load\(Ordering::Relaxed\) == 3$
+^VERIFICATION FAILED$

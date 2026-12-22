@@ -1684,6 +1684,55 @@ void clang_c_adjust_irep2::adjust_vector_float_arith(expr2tc &expr)
     expr = ieee_div2tc(expr->type, l, r, rm);
 }
 
+void clang_c_adjust_irep2::bind_sideeffect_operand(
+  expr2tc &op,
+  std::vector<expr2tc> &block)
+{
+  if (!contains_sideeffect(op))
+    return;
+
+  // file_local with a module, so that c_link renames a clash across TUs.
+  const std::string path = enclosing_location.file().as_string();
+  const std::string file = path.substr(path.find_last_of("/\\") + 1);
+  symbolt &tmp = tmp_symbol.new_symbol(
+    context,
+    op->type,
+    path + ":" + enclosing_location.get_line().as_string() + "$complex$");
+  tmp.mode = "C";
+  tmp.module = file.substr(0, file.find_last_of('.'));
+  tmp.file_local = true;
+  tmp.location = enclosing_location;
+
+  block.push_back(code_decl2tc(op->type, tmp.id, op, enclosing_location));
+  op = symbol2tc(op->type, tmp.id);
+}
+
+void clang_c_adjust_irep2::finish_complex_lowering(
+  expr2tc &expr,
+  const expr2tc &result,
+  std::vector<expr2tc> &block)
+{
+  if (block.empty())
+  {
+    expr = result;
+    return;
+  }
+
+  // Nil rather than default-constructed: see hoist_for_init.
+  locationt end_location;
+  end_location.make_nil();
+
+  block.push_back(code_expression2tc(result, enclosing_location));
+  expr = sideeffect2tc(
+    result->type,
+    code_block2tc(block, enclosing_location, end_location),
+    expr2tc(),
+    std::vector<expr2tc>(),
+    type2tc(),
+    sideeffect_allockind::statement_expression,
+    enclosing_location);
+}
+
 void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
 {
   expr2tc op0 = *expr->get_sub_expr(0);
@@ -1695,10 +1744,10 @@ void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
     return;
 
   // Each operand is read twice below, once per component, so lowering one that
-  // performs a side effect would evaluate it twice -- a wrong verdict, where
-  // declining only leaves the node where this mode already had it. The binding
-  // clang_c_adjust does first (a context temporary plus a statement
-  // expression) is unported; §88.2 records why porting it is separate work.
+  // performs a side effect would evaluate it twice. bind_sideeffect_operand
+  // would avoid that, but the C17 Annex G rules of lower_real_complex and
+  // recover_complex_infinities are unported: declining leaves the node where
+  // this mode already had it, where lowering could prove a false assertion.
   if (contains_sideeffect(op0) || contains_sideeffect(op1))
     return;
 
@@ -1774,14 +1823,15 @@ void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
 /// IREP2 form of clang_c_adjust::lower_complex_equality (C17 6.5.9p4).
 void clang_c_adjust_irep2::adjust_complex_equality(expr2tc &expr)
 {
-  const expr2tc op0 = *expr->get_sub_expr(0);
-  const expr2tc op1 = *expr->get_sub_expr(1);
-
-  // Same double-evaluation decline as adjust_complex_arith (§88.2).
-  if (
-    (!is_equality2t(expr) && !is_notequal2t(expr)) ||
-    contains_sideeffect(op0) || contains_sideeffect(op1))
+  if (!is_equality2t(expr) && !is_notequal2t(expr))
     return;
+
+  expr2tc op0 = *expr->get_sub_expr(0);
+  expr2tc op1 = *expr->get_sub_expr(1);
+
+  std::vector<expr2tc> bindings;
+  bind_sideeffect_operand(op0, bindings);
+  bind_sideeffect_operand(op1, bindings);
 
   auto part = [](const expr2tc &e, const irep_idt &name) -> expr2tc {
     if (is_complex_type(e->type))
@@ -1796,7 +1846,8 @@ void clang_c_adjust_irep2::adjust_complex_equality(expr2tc &expr)
   };
 
   const expr2tc eq = and2tc(part_equal("real"), part_equal("imag"));
-  expr = is_notequal2t(expr) ? expr2tc(not2tc(eq)) : eq;
+  finish_complex_lowering(
+    expr, is_notequal2t(expr) ? expr2tc(not2tc(eq)) : eq, bindings);
 }
 
 /// C11 6.5.3.3: the operand of unary `-` and `~` undergoes integer promotion,
@@ -1819,11 +1870,9 @@ void clang_c_adjust_irep2::promote_unary_bool_operand(expr2tc &expr)
 
 void clang_c_adjust_irep2::adjust_complex_unary(expr2tc &expr)
 {
-  const expr2tc op = *expr->get_sub_expr(0);
-
-  // Same double-evaluation decline as adjust_complex_arith (§88.2, §90.2).
-  if (contains_sideeffect(op))
-    return;
+  expr2tc op = *expr->get_sub_expr(0);
+  std::vector<expr2tc> bindings;
+  bind_sideeffect_operand(op, bindings);
 
   const type2tc ct = expr->type;
   const type2tc et = to_complex_type(ct).subtype;
@@ -1835,7 +1884,8 @@ void clang_c_adjust_irep2::adjust_complex_unary(expr2tc &expr)
     re = neg2tc(et, re);
   const expr2tc im = neg2tc(et, member2tc(et, op, "imag"));
 
-  expr = constant_struct2tc(ct, std::vector<expr2tc>{re, im});
+  finish_complex_lowering(
+    expr, constant_struct2tc(ct, std::vector<expr2tc>{re, im}), bindings);
 }
 
 void clang_c_adjust_irep2::declare_polymorphic_builtin(expr2tc &expr)
