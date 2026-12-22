@@ -1176,6 +1176,10 @@ bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
     // struct/contract symbol instead, we only populate the entity and functions
     std::string old = current_baseContractName;
     current_baseContractName = lib_name;
+    // the class refers to the events, errors, structs and enums it declares
+    for (auto &node : ast_node["nodes"])
+      if (get_noncontract_defition(node))
+        return true;
     if (get_struct_class(ast_node))
       return true;
 
