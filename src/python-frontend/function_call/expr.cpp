@@ -1295,17 +1295,6 @@ static std::string strip_py_space(const std::string &s)
   return first < last ? std::string(first, last) : std::string();
 }
 
-// strtod does not know PEP 515, so drop the separators first (#7558).
-static bool parse_py_float(const std::string &s, double &out)
-{
-  std::string digits;
-  if (s.empty() || !type_utils::strip_pep515_underscores(s, digits))
-    return false;
-  char *end = nullptr;
-  out = std::strtod(digits.c_str(), &end);
-  return end == digits.c_str() + digits.size();
-}
-
 // bytes([i0, i1, ...]) or bytes((i0, ...)): constant ints in range(0, 256).
 static std::optional<std::vector<uint8_t>>
 constant_byte_elements(const nlohmann::json &arg)
@@ -1687,7 +1676,7 @@ exprt function_call_expr::build_constant_from_arg() const
       // Try to parse as regular float
       {
         double dval;
-        if (!parse_py_float(trimmed, dval))
+        if (!type_utils::parse_py_float(trimmed, dval))
         {
           std::string m =
             "could not convert string to float : '" + raw_val + "'";
