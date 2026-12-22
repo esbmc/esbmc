@@ -431,6 +431,11 @@ public:
            t.is_bool();
   }
 
+  static bool is_number_type(const type2tc &t)
+  {
+    return is_floatbv_type(t) || is_bv_type(t) || is_bool_type(t);
+  }
+
   /// A numpy array of fixed-width strings: arrays of char arrays.
   static bool is_numpy_string_array(const typet &type)
   {

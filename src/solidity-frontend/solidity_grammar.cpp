@@ -1259,22 +1259,6 @@ ImplicitCastTypeT get_implicit_cast_type_t(const std::string &cast)
   return ImplicitCastTypeTError; // to make some old compilers happy
 }
 
-const char *implicit_cast_type_to_str(ImplicitCastTypeT type)
-{
-  switch (type)
-  {
-    ENUM_TO_STR(LValueToRValue)
-    ENUM_TO_STR(FunctionToPointerDecay)
-    ENUM_TO_STR(ArrayToPointerDecay)
-    ENUM_TO_STR(ImplicitCastTypeTError)
-  default:
-  {
-    assert(!"Unknown auxiliary type for implicit casting");
-    return "UNKNOWN";
-  }
-  }
-}
-
 VisibilityT get_access_t(const nlohmann::json &ast_node)
 {
   if (!ast_node.contains("visibility"))

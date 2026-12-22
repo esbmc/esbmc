@@ -207,9 +207,5 @@ __ESBMC_HIDE:;
 void tss_delete(tss_t key)
 {
 __ESBMC_HIDE:;
-  /* pthread_key_delete has no operational model, so the key is simply left
-   * allocated. C11 7.26.6.2 makes any later use of a deleted key undefined, so
-   * retaining it cannot mask a defined behaviour; it only means the slot is
-   * not recycled by a subsequent tss_create. */
-  (void)key;
+  pthread_key_delete(key);
 }
