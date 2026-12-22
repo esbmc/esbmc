@@ -665,6 +665,8 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
     return nil_exprt();
   if (type == none_type())
     return converter_.get_string_builder().build_string_literal("None");
+  if (value.is_symbol() && type == any_type())
+    return untyped_to_string(value, location, true);
   const type2tc probe = python_expr::scalar_probe_type(type);
   if (
     is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
@@ -925,11 +927,13 @@ exprt string_handler::build_nondet_string(const locationt &location)
   return build_address_of(first_elem);
 }
 
-/// str() of a value whose type was lost: the value itself where it is a str,
-/// "None" where it is None, and any string otherwise.
+/// str() of a value whose type was lost, or repr() when @p repr is set: the
+/// value itself where it is a str (quoted for repr), "None" where it is None,
+/// and any string otherwise.
 exprt string_handler::untyped_to_string(
   const exprt &value,
-  const locationt &location)
+  const locationt &location,
+  bool repr)
 {
   expr2tc value2, str2;
   migrate_expr(value, value2);
@@ -940,9 +944,10 @@ exprt string_handler::untyped_to_string(
     "$none_str$",
     location);
   const exprt other = build_nondet_string_fallback(location);
+  const exprt str = build_typecast(value, gen_pointer_type(char_type()));
   return if_exprt(
     is_str,
-    build_typecast(value, gen_pointer_type(char_type())),
+    repr ? build_repr(str, location) : str,
     if_exprt(
       equality_exprt(value, gen_zero(value.type())),
       get_array_base_address(none_str),
