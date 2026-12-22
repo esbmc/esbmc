@@ -2162,11 +2162,73 @@ exprt string_handler::handle_string_operations(
   assert(rhs.type().is_array() || rhs.type().is_pointer());
 
   if (op == "Eq" || op == "NotEq" || type_utils::is_ordered_comparison(op))
-    return handle_string_comparison(op, lhs, rhs, element);
+    return compare_str_or_none(op, lhs, rhs, element);
   else if (op == "Add")
     return handle_string_concatenation(lhs, rhs, left, right);
 
   return nil_exprt();
+}
+
+/// `p == NULL` for a str operand held by a pointer that is NULL for None, as a
+/// name assigned both None and a str is (#12780); nil for any other operand.
+static expr2tc none_pointer_test(const exprt &operand)
+{
+  const typet &t = operand.type();
+  if (
+    !t.is_pointer() || (t.subtype().id() != "empty" && !t.subtype().is_array()))
+    return expr2tc();
+  expr2tc p;
+  migrate_expr(operand, p);
+  return equality2tc(p, gen_zero(p->type));
+}
+
+/// `==` or `!=` where an operand may be None: None equals None only, and the
+/// strings are compared through an empty stand-in so no read goes through NULL.
+exprt string_handler::compare_str_or_none(
+  const std::string &op,
+  exprt &lhs,
+  exprt &rhs,
+  const nlohmann::json &element)
+{
+  expr2tc lhs_none = none_pointer_test(lhs);
+  expr2tc rhs_none = none_pointer_test(rhs);
+  if (
+    (op != "Eq" && op != "NotEq") ||
+    (is_nil_expr(lhs_none) && is_nil_expr(rhs_none)))
+    return handle_string_comparison(op, lhs, rhs, element);
+
+  const exprt empty = get_array_base_address(make_char_array_expr(
+    {'\0', '\0'}, type_handler_.build_array(char_type(), 2)));
+  auto stand_in = [&](exprt &operand, const expr2tc &is_none) {
+    if (!is_nil_expr(is_none))
+      operand = build_if(
+        migrate_expr_back(is_none),
+        build_typecast(empty, operand.type()),
+        operand);
+  };
+  stand_in(lhs, lhs_none);
+  stand_in(rhs, rhs_none);
+
+  // Nil means the operands were rewritten to strcmp(a, b) and 0.
+  const exprt folded = handle_string_comparison("Eq", lhs, rhs, element);
+  expr2tc values2, lhs2, rhs2;
+  if (folded.is_nil())
+  {
+    migrate_expr(lhs, lhs2);
+    migrate_expr(rhs, rhs2);
+    values2 = equality2tc(lhs2, rhs2);
+  }
+  else
+    migrate_expr(folded, values2);
+
+  // Equal when neither is None and the strings match, or when both are None.
+  expr2tc same = values2;
+  for (const expr2tc &is_none : {rhs_none, lhs_none})
+    if (!is_nil_expr(is_none))
+      same = and2tc(not2tc(is_none), same);
+  if (!is_nil_expr(lhs_none) && !is_nil_expr(rhs_none))
+    same = or2tc(and2tc(lhs_none, rhs_none), same);
+  return migrate_expr_back(op == "Eq" ? same : not2tc(same));
 }
 
 exprt string_handler::get_array_base_address(const exprt &arr)
