@@ -316,6 +316,7 @@ const static std::vector<std::string> solidity_c_models = {
   "_ESBMC_store_array",
   "_ESBMC_array_length",
   "_ESBMC_arrcpy",
+  "_ESBMC_nondet_array",
   "_ESBMC_array_push",
   "_ESBMC_array_pop",
   // units (solidity_units.c)

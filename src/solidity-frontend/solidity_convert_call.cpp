@@ -119,8 +119,10 @@ bool solidity_convertert::get_library_function_call(
       }
 
       exprt single_arg;
+      const nlohmann::json *param_decl = nullptr;
       if (itr != itr_end && (*itr).contains("typeDescriptions"))
       {
+        param_decl = &*itr;
         param = (*itr)["typeDescriptions"];
         ++itr;
       }
@@ -130,6 +132,10 @@ bool solidity_convertert::get_library_function_call(
         param = arg.value()["typeDescriptions"];
 
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(*param_decl, arg.value(), single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -224,10 +230,12 @@ bool solidity_convertert::get_non_library_function_call(
 
     for (const auto &arg : caller["arguments"].items())
     {
+      const nlohmann::json *param_decl = nullptr;
       if (itr != param_nodes.end())
       {
         if ((*itr).contains("typeDescriptions"))
         {
+          param_decl = &*itr;
           param = (*itr)["typeDescriptions"];
         }
         ++itr;
@@ -235,6 +243,10 @@ bool solidity_convertert::get_non_library_function_call(
 
       exprt single_arg;
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(*param_decl, arg.value(), single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -466,6 +478,21 @@ bool solidity_convertert::assign_param_nondet(
           locationt(),
           nondet_str);
         call.arguments().push_back(nondet_str);
+      }
+      else if (is_static_array_by_reference(t) && p_node.contains("typeName"))
+      {
+        exprt bytes;
+        get_size_of_expr(t, bytes);
+        side_effect_expr_function_callt nondet_array;
+        get_library_function_call_no_args(
+          "_ESBMC_nondet_array",
+          "c:@F@_ESBMC_nondet_array",
+          pointer_typet(empty_typet()),
+          locationt(),
+          nondet_array);
+        nondet_array.arguments().push_back(bytes);
+        c_implicit_typecast(nondet_array, gen_pointer_type(t.subtype()), ns);
+        call.arguments().push_back(nondet_array);
       }
       else if (is_bytesN_type(t))
       {

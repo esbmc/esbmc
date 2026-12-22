@@ -693,6 +693,11 @@ protected:
   nlohmann::json make_array_elementary_type(const nlohmann::json &type_descrpt);
   nlohmann::json make_array_to_pointer_type(const nlohmann::json &type_descrpt);
   std::string get_array_size(const nlohmann::json &type_descrpt);
+  static bool is_static_array_by_reference(const typet &t);
+  bool convert_array_argument(
+    const nlohmann::json &param,
+    const nlohmann::json &arg_json,
+    exprt &arg);
   void get_size_of_expr(const typet &elem_type, exprt &size_of_expr);
   bool is_dyn_array(const nlohmann::json &json_in);
   bool is_func_sig_cover(const std::string &derived, const std::string &base);

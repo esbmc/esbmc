@@ -39,6 +39,10 @@ bool solidity_convertert::get_function_params(
   typet param_type;
   if (get_type_description(pd["typeDescriptions"], param_type))
     return true;
+  if (
+    is_static_array_by_reference(param_type) && pd.contains("typeName") &&
+    get_type_description(pd, pd["typeName"]["typeDescriptions"], param_type))
+    return true;
 
   // 2a. get id and name
   std::string id, name;

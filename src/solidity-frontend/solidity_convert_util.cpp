@@ -427,6 +427,52 @@ bool solidity_convertert::is_dyn_array(const nlohmann::json &ast_node)
   return false;
 }
 
+// Solidity passes an array by reference. An array of arrays or strings would
+// need its elements allocated by the harness, so it is still passed by value.
+bool solidity_convertert::is_static_array_by_reference(const typet &t)
+{
+  return get_sol_type(t) == SolidityGrammar::SolType::ARRAY_LITERAL &&
+         t.is_array() && !t.subtype().is_pointer() && !t.subtype().is_array();
+}
+
+bool solidity_convertert::convert_array_argument(
+  const nlohmann::json &param,
+  const nlohmann::json &arg_json,
+  exprt &arg)
+{
+  typet t;
+  if (get_type_description(param["typeDescriptions"], t))
+    return true;
+  if (!is_static_array_by_reference(t) || !param.contains("typeName"))
+    return false;
+  if (get_type_description(param, param["typeName"]["typeDescriptions"], t))
+    return true;
+  if (arg.type().is_array())
+  {
+    convert_type_expr(ns, arg, t, arg_json);
+    return false;
+  }
+
+  const std::string arg_id = arg_json["typeDescriptions"]["typeIdentifier"];
+  if (
+    param.value("storageLocation", "") == "memory" &&
+    arg_id.find("_storage") != std::string::npos)
+  {
+    // a storage array is copied to memory
+    locationt location;
+    get_location_from_node(arg_json, location);
+    exprt size, size_of;
+    get_size_expr(arg, size);
+    get_size_of_expr(t.subtype(), size_of);
+    side_effect_expr_function_callt copy;
+    get_arrcpy_function_call(location, copy);
+    copy.arguments() = {arg, size, size_of};
+    arg = copy;
+  }
+  c_implicit_typecast(arg, t, ns);
+  return false;
+}
+
 void solidity_convertert::get_size_of_expr(const typet &t, exprt &size_of_expr)
 {
   // Emit a `sizeof` node carrying the measured type as the type of its first
