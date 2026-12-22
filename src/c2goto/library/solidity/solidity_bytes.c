@@ -8,7 +8,10 @@
 #include <assert.h>
 #include "solidity_types.h"
 
-__attribute__((annotate("__ESBMC_inf_size"))) unsigned char sol_pool_data[1];
+/* No definition: its content is arbitrary, as msg.data and the data returned by
+ * a low-level call may lie anywhere in it. */
+__attribute__((
+  annotate("__ESBMC_inf_size"))) extern unsigned char sol_pool_data[1];
 BytesPool sol_bytes_pool = {sol_pool_data, 0};
 
 typedef struct BytesStatic
@@ -406,6 +409,11 @@ __ESBMC_HIDE:;
   return result;
 }
 
+/* The hash of abi.encode(x) is taken from x, not from its bytes. The salt, an
+ * arbitrary constant, keeps such a hash from being proved equal to or different
+ * from that of a bytes value. */
+uint256_t sol_hash_salt;
+
 /* The argument of a hash function. Up to 31 bytes, distinct values stay
  * distinct; every further byte is folded in by a rotation. */
 uint256_t
@@ -413,7 +421,7 @@ bytes_dynamic_to_hash_input(const BytesDynamic *b, const BytesPool *pool)
 {
 __ESBMC_HIDE:;
   bytes_dynamic_init_check(b->initialized);
-  uint256_t result = b->length;
+  uint256_t result = b->length ^ sol_hash_salt;
   for (size_t i = 0; i < b->length; i++)
     result = ((result << 8) | (result >> 248)) ^ pool->pool[b->offset + i];
   return result;
