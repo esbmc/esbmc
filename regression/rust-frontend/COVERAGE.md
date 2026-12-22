@@ -4119,3 +4119,58 @@ harness needs only this.
   `Node` stops at the drop glue of `Vec` elements. Coverage of the added C++
   lines unmeasured.
 - Next run: `Vec<T>` of elements with drop glue (`drop_in_place::<[T]>`).
+
+## `dyn` of auto and core traits increment
+
+`dyn Send` has no principal trait and `dyn Iterator` is not crate-local, so the
+driver rejected both as local types. It now accepts any `dyn` whose principal
+trait is absent, crate-local or in core outside `core::fmt`. Driver only: no FFI,
+C++ or irep2 change. Taken because `dyn` was the largest cluster of the local
+types Kani's harnesses stop at.
+
+- Fixtures (new, 19): `dyn_auto_{drop,nested,upcast}_{pass,fail}`,
+  `dyn_core_trait_{pass,fail}`, `dyn_error_{pass,fail}`,
+  `dyn_iterator_{box,ref,super}_{pass,fail}`, `unsupported_dyn_any`,
+  `unsupported_dyn_iterator_nested`, `unsupported_box_dyn_error_from`.
+  `unsupported_box_dyn_fn_once_shim_glue` is still rejected; its diagnostic now
+  names the crate's call instead of a line of core.
+- Rust fixtures: 1145/1145 under Bitwuzla and 1145/1145 under Z3. Five runs
+  first hit the 120 s limit while the build shared the CPU (`recursive_rc_pass`,
+  `memrchr_rfind_pass` twice, `chars_count_nondet_fail`,
+  `binary_heap_concrete_pass`); rerun with a longer limit they pass in 66 to
+  95 s, as on master, and their GOTO programs equal master's. Unit tests: 982/982.
+- Native oracle: 16/16 agree (passing ones exhaustive), and 8/8 failing ones with
+  Z3's counterexamples. Kani 0.68.0: 16/16 agree, with an unwind bound of 5 for
+  `dyn_iterator_ref_*`.
+- GOTO (`dyn_auto_drop_pass`): `drop_in_place::<dyn Send>` is `IF _1.vtable == 0
+  THEN GOTO 1; IF _1.vtable == 1 THEN GOTO 2; GOTO 4`, case 1 is `_2=(Many
+  *)_1.data; drop_in_place::<Many>(_2)`, case 4 is `ASSERT 0`.
+- Mutation (of the 16 verdict fixtures): dispatching every tag to the first case
+  changes 10, to the last case 12, skipping the drop glue 5. Undoing the auto,
+  core and `Box<Iterator>` admissions rejects 6, 10 and 2. Without the forwarding
+  guard `unsupported_dyn_iterator_nested` is no longer rejected.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `8ce0d94`, 799 harnesses, 317
+  dropped), Bitwuzla, 60 s, 3 GB, 2 at a time per driver:
+
+| Outcome (per harness) | master `f88674af3` | this PR |
+|---|---|---|
+| verdict matches Kani | 276 (34.5%) | 279 (34.9%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 11 (1.4%) | 11 (1.4%) |
+| rejected by the frontend | 76 (9.5%) | 73 (9.1%) |
+| rejected by rustc | 428 (53.6%) | 428 (53.6%) |
+
+New matches: `Drop/drop_nested_boxed_dyn`, `DynTrait/different_crates` and
+`DynTrait/different_crates_fail`; no other harness changes outcome. The 73
+rejections by first diagnostic: calls 24 (float `exp`, `exp2`, `ln`, `log2`,
+`log10`, `powf` 11), local types 21 (unions with padding 7, `Arc`/`Rc` of `dyn`
+or slices 4), `extern` functions 8, expressions 5, constants 4, transmutes in the
+crate 4, `fn` pointer comparison 2, unsize 2 and 2, unsafe calls 1.
+
+Open: `TypeId` (`TypeId::of`, `dyn Any` methods; 3 of the harnesses above stop
+in core's `any.rs`), `From<E>` for `Box<dyn Error>`, so `?`
+into it, and `Rc<dyn Trait>`. A method called on a `Box<dyn Trait>` in a function
+that also contains `unsafe` is rejected as a transmute, also on master. Coverage
+of added C++ lines: not applicable (no C++ changed).
+
+Next run: `TypeId::of` and `==`, which unlocks `dyn Any`.
