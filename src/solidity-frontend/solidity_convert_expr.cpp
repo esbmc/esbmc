@@ -1976,9 +1976,17 @@ bool solidity_convertert::get_index_access_expr(
     if (get_expr(base_json, literal_type, array))
       return true;
   }
+  // 2.3 inline array: [1, 2, 3][n]
+  else if (base_json.value("isInlineArray", false))
+  {
+    exprt inline_array;
+    if (get_expr(base_json, base_json["typeDescriptions"], inline_array))
+      return true;
+    get_aux_array(inline_array, inline_array.type().subtype(), array);
+  }
   else
   {
-    // 2.3 func()[n]
+    // 2.4 func()[n]
     const nlohmann::json &decl = base_json;
     nlohmann::json implicit_cast_expr =
       make_implicit_cast_expr(decl, "ArrayToPointerDecay");
