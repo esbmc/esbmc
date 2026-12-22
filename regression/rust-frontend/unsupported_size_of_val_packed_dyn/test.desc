@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust local type at .*main\.rs:14:
+unsupported Rust size of a dyn value at .*main\.rs:14:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
