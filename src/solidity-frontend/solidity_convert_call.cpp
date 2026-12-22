@@ -467,6 +467,20 @@ bool solidity_convertert::assign_param_nondet(
           nondet_str);
         call.arguments().push_back(nondet_str);
       }
+      else if (is_bytesN_type(t))
+      {
+        // arbitrary bytes, but the length is part of the type
+        side_effect_expr_function_callt nondet_bytes;
+        get_library_function_call_no_args(
+          "nondet_bytes_static",
+          "c:@F@nondet_bytes_static",
+          t,
+          locationt(),
+          nondet_bytes);
+        nondet_bytes.arguments().push_back(
+          from_integer(std::stoul(get_sol_bytesn_size(t)), size_type()));
+        call.arguments().push_back(nondet_bytes);
+      }
       else
         call.arguments().push_back(static_cast<const exprt &>(get_nil_irep()));
     }

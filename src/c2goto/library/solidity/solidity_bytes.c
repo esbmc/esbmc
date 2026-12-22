@@ -170,6 +170,14 @@ __ESBMC_HIDE:;
   return b;
 }
 
+BytesStatic nondet_bytes_static(size_t len)
+{
+__ESBMC_HIDE:;
+  BytesStatic b;
+  b.length = len;
+  return b;
+}
+
 BytesDynamic bytes_dynamic_init_zero(size_t len, BytesPool *pool)
 {
 __ESBMC_HIDE:;

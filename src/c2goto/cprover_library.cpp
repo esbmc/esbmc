@@ -256,6 +256,7 @@ const static std::vector<std::string> solidity_c_models = {
   "bytes_static_shr",
   "bytes_static_to_mapping_key",
   "bytes_static_init_zero",
+  "nondet_bytes_static",
   "bytes_static_set",
   "bytes_static_get",
   "bytes_static_equal",
