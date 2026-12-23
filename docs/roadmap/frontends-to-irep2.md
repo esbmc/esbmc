@@ -7545,3 +7545,51 @@ other two are not pinned. Without the slice element width the model reads each e
 
 Unit tests 1085/1085. The 57 existing tests that reach a changed test with a matching type, and the four new ones, pass under Bitwuzla
 or the solver their flags name, and under Z3. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 245. The shared scalar predicates of type_utils read the IREP2 type (2026-12-23)
+
+The scalar predicates entry 244 left legacy now read the IREP2 kind: `is_char_type`, `is_float_vs_char`, `is_number_type`,
+`is_numpy_numeric_element` and `is_numpy_scalar_type` of `type_utils.h`, and the bool test of `promote_to_complex`. The
+`#cpp_type` tag is read from the IREP2 integer (`integer_spelling`). Their `typet` overloads stay, for callers that hold a
+legacy type, and delegate. `is_complex64_type` and the pointer, array, struct and string tests stay legacy. No refusal changed.
+
+These predicates are asked about any type, not only scalars, and `migrate_type` dereferences null on an array whose size is
+nil. `scalar_kind` therefore answers the empty type for an array, pointer, struct or function without migrating it.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1138 `regression/python` and
+`regression/numpy` programs, chosen by a grep for these constructs; 1125 reach a predicate and none disagrees. Their
+`--goto-functions-only` output is identical to master's, apart from timings, temporary paths, `__file__` and `unpack` names.
+Both runs used a first version of `scalar_kind`, which skipped only arrays of unknown size and pointers to them; the final
+one gives identical output on a random 300 of the programs. Each predicate was then made to never match, one at a time.
+Existing tests change verdict for all but two (for example `github_7552_len` for the character test, `int8_mod_floordiv` for
+the numpy scalars). The new `irep2_char_vs_float{,_fail}` pin the character test in a comparison with a float. No program
+tried makes `is_float_vs_char` true, and none changes verdict without the bool test of `promote_to_complex`; the unit tests
+in `irep2_type_roundtrip_test.cpp` and `complex_type_test.cpp` pin both. The first also passes with master's headers.
+
+Unit tests 1086/1086. The 393 of those programs' tests in which a predicate matches, and the two new ones, pass under Bitwuzla
+or the solver their flags name. Under Z3 378 pass; the other 17 give no verdict within 60 s or run out of memory, on master
+too. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 246. The void pointer test reads the IREP2 type (2026-12-23)
+
+A value whose Python type is lost is held as a `void *`. The test for it, a pointer whose pointee id is `empty`, was written out at 23
+places on the legacy type. They now share `python_expr::is_void_pointer`, which reads the IREP2 type. `migrate_type` reads a pointee with
+no type as the empty type, and crashes on an array without a size, so the helper answers those, and the other aggregate pointees, without
+migrating them. A pointee of `constructor`, `destructor`, `ellipsis` or `ptrmem` would also migrate to the empty type; the frontend builds
+no such pointer. No refusal changed. Still legacy: `may_hold_class`, which also accepts an array of empty, `unpack_unresolved`, which
+follows the pointee first, and the comparisons with `any_type()`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2571 `regression/python` and `regression/numpy`
+programs, a sample of those a grep for these constructs selects; 2321 ask the question, 235 get a true answer, and none disagrees. Their
+`--goto-functions-only` output is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`, `compvar` and
+temporary names. Each call was then made to answer false, one at a time. Existing tests change verdict for twelve (for example
+`github_12308` for a tuple member, `type_eq_erased_type` for `type(x) == int`). The new `irep2_any_attribute_eq_str{,_fail}`,
+`irep2_concat_any_attribute{,_fail}` and `irep2_dict_untyped_key_unsupported` pin three more. Four change only the GOTO program: the
+ordering of two lost types, the `char *` cast of a `strcmp` operand, `is_cell_type`, and the divisor of `divmod`. The rest are not
+pinned: `get_python_type_category`, the right operand of a comparison with a string, `retype_placeholder_to_class`, the store into an int
+member and the string mismatch test show no effect in the programs tried. Breaking the tuple rebind test makes a scratch program
+verify that is a false alarm on master. No caller enables the branch in `char_utils.cpp`.
+
+Unit tests 1086/1086. Of the 235 tests with a true answer, seven are KNOWNBUG and unchanged; the other 228 pass under Bitwuzla or the
+solver their flags name, and 225 under Z3. The other three give no verdict in 150 s under Z3 on master either. The five new tests pass
+under both. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
