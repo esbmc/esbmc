@@ -428,11 +428,6 @@ public:
     return "";
   }
 
-  static bool is_integer_type(const typet &type)
-  {
-    return type.is_signedbv() || type.is_unsignedbv();
-  }
-
   /// A bool, an int or a float.
   static bool is_number_type(const typet &t)
   {

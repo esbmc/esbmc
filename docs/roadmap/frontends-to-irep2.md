@@ -7522,3 +7522,26 @@ value-producing and/or a bool; made to always match, it breaks `boolop_instance_
 Unit tests 1085/1085. Of the 485 CORE and THOROUGH tests that reach a changed test with a matching type, the new ones included, all pass
 under Bitwuzla or the solver and mode their flags name, and 468 under Z3; the other 17 give no verdict in 60 s under Z3 on master either.
 Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 244. The container and bytes-literal type tests read the IREP2 type (2026-12-23)
+
+The scalar tests on a legacy type in the list, dict and tuple handlers now read the IREP2 kind through
+`scalar_probe_type`: the int value and float default of `get`/`pop`/`setdefault` (`result_type_with_default`), the element width of a
+slice store, the pointee of an indexed `bytes` parameter, the asserts of `list_repetition`, and the int members of
+`is_coercible_member`. So do the element test of `is_bytes_literal` and the two tests of `reject_bool_to_int_retype`, which postdates
+entry 241. `type_utils::is_integer_type` lost its last caller and is removed. Same type ids, except that `migrate_type` maps a `c_enum`
+to `signedbv`; the Python frontend builds none. No refusal changed. Pointer, array, struct and string tests stay legacy, and so do
+`is_char_type`, `is_float_vs_char`, `is_numpy_scalar_type` and the legacy `is_number_type` of `type_utils.h`, and the bool test of
+`promote_to_complex`.
+
+Evidence: `--goto-functions-only` output of 2202 `regression/python` and `regression/numpy` programs, chosen by a grep for these
+constructs, is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`, `compvar` and temporary names; 1071
+of them reach a changed test. Each of the eight tests was then made to never match, one at a time. Six change a test's verdict:
+`github_12704{,_fail}` pin the two dict tests, `bytes_param_subscript` the `bytes` parameter,
+`bool_arithmetic_branch_retype_fail` the two bool rebind tests, and the new `irep2_tuple_member_width{,_fail}` the tuple members. The
+other two are not pinned. Without the slice element width the model reads each element's own size, so no verdict changes; the new
+`irep2_slice_store_width` fails when the width is halved, but its `_fail` counterpart fails either way. No program tried gives
+`is_bytes_literal` an unsigned element. The asserts are compiled out of a RelWithDebInfo build and were not exercised.
+
+Unit tests 1085/1085. The 57 existing tests that reach a changed test with a matching type, and the four new ones, pass under Bitwuzla
+or the solver their flags name, and under Z3. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
