@@ -1736,7 +1736,7 @@ class CoreVisitorsMixin:
         split = self._split_linspace_retstep(node)
         if split is not None:
             return [self.visit(statement) for statement in split]
-        bound = self._bind_reordered_call_arg(node)
+        bound = self._bind_reordered_call_arg(node) or self._bind_whole_walrus(node)
         if bound is None:
             return None
         statements = []
@@ -1763,6 +1763,21 @@ class CoreVisitorsMixin:
         bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=arg)
         ast.copy_location(bind, node)
         value.args[0] = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), arg)
+        ast.fix_missing_locations(bind)
+        return bind
+
+    @staticmethod
+    def _bind_whole_walrus(node):
+        """Split `x = (t := v)` into `t = v` and `x = t`, the order CPython runs it in.
+        Each is then typed as a plain assignment: a new attribute target had no type
+        (#12980), and an instance was copied into x rather than shared (#12979)."""
+        value = node.value
+        if not isinstance(value, ast.NamedExpr):
+            return None
+        name = value.target.id
+        bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value.value)
+        ast.copy_location(bind, node)
+        node.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), value)
         ast.fix_missing_locations(bind)
         return bind
 
