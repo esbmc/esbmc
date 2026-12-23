@@ -4321,10 +4321,8 @@ static void narrow_by_relation(
   }
 }
 
-static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
-
-/// Bounds on the symbol \p e from its type, when unsigned, and the conditions
-/// the simplifier may assume, or, when it copies a `?:`, those of the `?:`.
+/// Bounds on the symbol \p e from its type, when unsigned, the value it copies
+/// and the conditions the simplifier may assume.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
@@ -4333,8 +4331,13 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   hi = max;
   expr2tc key = e;
   simplify_assumptions::canonicalise(key);
-  if (is_if2t(key))
-    return selected_bound(to_if2t(key), lo, hi);
+  BigInt vlo, vhi;
+  if (!is_symbol2t(key) && non_negative_bound(key, vlo, vhi))
+  {
+    lo = vlo;
+    hi = vhi;
+    have_lo = have_hi = true;
+  }
   simplify_assumptions::for_each([&](const expr2tc &cond) {
     narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
     narrow_by_relation(cond, key, hi, have_lo, have_hi);
