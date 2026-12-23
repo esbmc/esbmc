@@ -1096,8 +1096,18 @@ std::string python_annotation<Json>::user_method_call_type(const Json &call)
   const Json &func = call["func"];
   if (func["_type"] != "Attribute" || !func.contains("value"))
     return "";
-  const std::string method = func["attr"].template get<std::string>();
-  const std::string receiver = get_argument_type(func["value"]);
+  return user_method_type(
+    get_argument_type(func["value"]),
+    func["attr"].template get<std::string>());
+}
+
+/// The type @p method returns on an instance of @p receiver, a class the
+/// program defines, or "" when unknown.
+template <class Json>
+std::string python_annotation<Json>::user_method_type(
+  const std::string &receiver,
+  const std::string &method)
+{
   if (
     !json_utils::is_class(receiver, ast_) ||
     overridden_below(ast_["body"], receiver, method))
@@ -1462,7 +1472,9 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
     Json dummy_stmt = {{"value", arg}};
     const Json func =
       json_utils::try_find_function(ast_["body"], get_current_func_name());
-    return get_type_from_binary_expr(dummy_stmt, func.empty() ? ast_ : func);
+    return operator_result_type(
+      arg,
+      get_type_from_binary_expr(dummy_stmt, func.empty() ? ast_ : func));
   }
   else if (arg["_type"] == "List")
   {
@@ -2627,6 +2639,22 @@ std::string python_annotation<Json>::get_type_from_binary_expr(
   if (is_str_operation(stmt, type, body))
     return "str";
   return promote_to_float_operand(stmt, type);
+}
+
+/// The type of binary operation @p binop whose left operand has type
+/// @p left_type: an instance's operator calls its class's dunder, as `a + 1`
+/// calls `A.__add__`, so the result has the type that method returns (#12781).
+template <class Json>
+std::string python_annotation<Json>::operator_result_type(
+  const Json &binop,
+  const std::string &left_type)
+{
+  if (!json_utils::is_class(left_type, ast_))
+    return left_type;
+  const std::string returned = user_method_type(
+    left_type,
+    python_converter::op_to_dunder(binop["op"].value("_type", "")));
+  return returned.empty() ? left_type : returned;
 }
 
 /// Whether `+` on an untyped left operand, or `*` on an int count, has a str
@@ -4973,7 +5001,8 @@ InferResult python_annotation<Json>::infer_type(
   // Get type from RHS binary expression
   else if (value_type == "BinOp")
   {
-    std::string got_type = get_type_from_binary_expr(stmt, body);
+    std::string got_type = operator_result_type(
+      stmt["value"], get_type_from_binary_expr(stmt, body));
     if (!got_type.empty())
       inferred_type = got_type;
   }
