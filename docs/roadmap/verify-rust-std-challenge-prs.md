@@ -3569,7 +3569,7 @@ SUCCESSFUL for every program below but the wrong size.
 | `dealloc` with another alignment for one of six inputs | undefined | SUCCESSFUL | FAILED |
 | `dealloc` of a `Box<u32>` with alignment 1 | undefined | SUCCESSFUL | FAILED |
 | `Box::<u64>::from_raw` of an allocation of alignment 16 | undefined | SUCCESSFUL | FAILED |
-| the same through a function pointer, alignment 32, or size 16 | undefined | SUCCESSFUL | FAILED |
+| drop of a `Box<u64>` whose pointer was overwritten with an allocation of alignment 32, or of size 16 | undefined | SUCCESSFUL | FAILED |
 | `Rc::<u64>::from_raw` into a hand-made allocation of alignment 16 | undefined | SUCCESSFUL | FAILED |
 | matching layouts from `alloc`, `alloc_zeroed`, `realloc`, `Box::new` | no error | SUCCESSFUL | SUCCESSFUL |
 

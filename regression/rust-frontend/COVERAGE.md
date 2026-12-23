@@ -4927,8 +4927,8 @@ allocate that block of memory", and `Box::from_raw` an allocation with the layou
 `T`. Only the size was compared. The frontend now records the alignment of each
 allocation (`alloc`, `alloc_zeroed`, `realloc`, `Box::new`) in `__ESBMC_alloc_align`
 and asserts it. The drop of a box, which frees with the layout of its type, asserts both
-the size and the alignment: a box made by `Box::from_raw` through a function pointer
-passes no other check. No irep2 and no shared-code change.
+the size and the alignment: a box whose pointer is overwritten through a raw
+pointer to the box passes no other check. No irep2 and no shared-code change.
 
 - Fixtures (new, 10): `unsafe_dealloc_align_{pass,fail,nondet_fail}`,
   `unsafe_realloc_align_fail`, `unsafe_box_dealloc_align_fail`,
@@ -4940,7 +4940,7 @@ passes no other check. No irep2 and no shared-code change.
   `ASSERT alloc_align[POINTER_OBJECT(ptr.pointer)] == _8._inner_repr_trick.discriminant`
   before `FREE(ptr.pointer)`.
 - Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
-  1356/1356, Z3 4.13.3 1356/1356.
+  1467/1467, Z3 4.13.3 1467/1467 (after merging master `497fc7b50`).
 - Miri (`nightly-2026-05-01`) agrees with 10/10, on every feasible input: `incorrect
   layout on deallocation` for the eight, none for the `_pass` ones. The native oracle
   agrees with the two `_pass` fixtures (exhaustive); the other eight have no native symptom,
