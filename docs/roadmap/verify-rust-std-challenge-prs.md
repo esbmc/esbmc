@@ -5,8 +5,7 @@ re-measured on 2026-12-04, after esbmc#11442 and esbmc#11450, and the other
 rows on 2026-12-05 (see "Re-measured 2026-12-05"). Master moves daily,
 so treat the counts as a snapshot and re-measure before acting on one.
 
-**Related:** [`verify-rust-std-challenge-28-plan.md`](verify-rust-std-challenge-28-plan.md)
-and [`cprover-support-roadmap.md`](cprover-support-roadmap.md) (how ESBMC reads
+**Related:** [`cprover-support-roadmap.md`](cprover-support-roadmap.md) (how ESBMC reads
 Kani's CBMC goto-binaries). Bare `#N` numbers are verify-rust-std PRs; ESBMC ones
 are written `esbmc#N`.
 

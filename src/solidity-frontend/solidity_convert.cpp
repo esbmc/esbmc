@@ -587,6 +587,7 @@ bool solidity_convertert::check_sol_ver()
   };
 
   bool found_pragma = false;
+  bool has_alternatives = false;
   std::optional<versiont> lower_bound;
   std::optional<versiont> upper_bound;
 
@@ -627,6 +628,10 @@ bool solidity_convertert::check_sol_ver()
             literals.push_back(lit.get<std::string>());
           }
         }
+
+        // `^0.7.0 || ^0.8.0` admits a compiler below the highest bound.
+        if (std::find(literals.begin(), literals.end(), "||") != literals.end())
+          has_alternatives = true;
 
         std::string current_op;
 
@@ -695,6 +700,8 @@ bool solidity_convertert::check_sol_ver()
   versiont min_version = lower_bound.value();
   versiont v050 = {0, 5, 0};
   versiont v070 = {0, 7, 0};
+  has_checked_arithmetic =
+    !has_alternatives && min_version >= versiont{0, 8, 0};
 
   if (min_version < v050)
   {
