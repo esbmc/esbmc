@@ -7423,7 +7423,34 @@ Unit tests 1085/1085. Of 511 `regression/python` and `numpy` tests that reach a 
 under Z3; the other 17 fail or give no verdict in 100 s under Z3 on master too, with identical GOTO output. Not run: the full python and
 numpy labels, SV-COMP, an instrumented coverage build.
 
-## 240. The conditional, truthiness and remaining assignment type tests read the IREP2 type (2026-12-22)
+## 240. The remaining builtin type tests read the IREP2 type (2026-12-23)
+
+The last scalar tests of `function_call/builtins.cpp` on a legacy type now read the IREP2 kind: the `abs()` overflow refusal, the string
+tests of a name passed to `complex()`, the operand check and the common type of `min()`/`max()` with several arguments, and the element
+truthiness of `any()`/`all()`. Integer widths come from the probe. Same type ids, except that `migrate_type` maps a `c_enum` to
+`signedbv`; the Python frontend builds none. The test of `complex()` for an unsigned 8-bit element is removed: an earlier test has already
+refused every such array. No refusal changed. Pointer, array and string tests stay legacy.
+
+Evidence: `--goto-functions-only` output of the 799 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs that name one
+of these builtins is identical to master's, apart from timings, temporary paths, `__file__` and `unpack` names; 136 of them reach a
+changed test with a matching type. Each of the 14 tests was then made to never match, one at a time. Eleven change a test's verdict.
+Existing tests pin `abs()` (`github_8892_abs_min_expr_unsupported`), the int/float pairs and the float operands (`github_3849_6-nondet`,
+`github_10671_lambda_max_float`, `github_10486`). The new `irep2_minmax_bool_args{,_fail}`, `irep2_minmax_fixedbv{,_fail}` and
+`irep2_any_number_truthiness{,_fail}` (python) and `irep2_minmax_mixed_width_{success,fail}` (numpy) pin the bool, fixed-point and integer
+operands, the common width and the truthiness of an int and a float. No program tried pins the three tests of `complex()`: the unsigned
+byte array is refused with the same error by the next test, a one-character name is refused either way, and `complex()` of an `int8` array
+raises `ValueError` where CPython raises `TypeError`.
+
+Two false proofs in this code, present before this entry, are kept and pinned as KNOWNBUG. `common_min_max_type` gives operands of
+different integer types a signed type of the wider width, so `max(uint8(1), uint16(60000)) != 60000` verifies
+(`numpy/minmax_unsigned_width_fail`). `compute_element_truthiness` has no fixed-point case, so under `--fixedbv` a float element is always
+true (`python/all_float_fixedbv_fail`).
+
+Unit tests 1085/1085. The 136 existing tests give their expected result under Bitwuzla, with a 100 s cap, except `cmath_utilities_core`,
+which gives no verdict in 900 s on master either; under Z3 `np_linalg_eigvals_dense_3x3_success` needs more than the cap on a loaded
+machine and passes without it. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 241. The conditional, truthiness and remaining assignment type tests read the IREP2 type (2026-12-22)
 
 The scalar tests entry 238 left in `converter/converter_stmt.cpp` now read the IREP2 kind: the common type of a conditional expression's
 arms (`resolve_ternary_type`), the bool tests of the truthiness helpers and of `if`, `while` and `assert` conditions, the refusal of an
@@ -7447,7 +7474,7 @@ Unit tests 1085/1085. Of the 284 sampled tests that reach one of the less common
 FUTURE test, and 280 pass under Z3; the other three (`github_10672_lambda_split_zero_div_fail`, `humaneval_17`, `list_copy_slot_rebind`)
 give no verdict in 100 s under Z3 on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
 
-## 241. The numpy element-wise type tests read the IREP2 type (2026-12-22)
+## 242. The numpy element-wise type tests read the IREP2 type (2026-12-22)
 
 The scalar tests of the element-wise operators in `converter/converter_binop.cpp`, which entry 239 left legacy, now probe with
 `scalar_probe_type` and test the IREP2 kind: `is_numeric_scalar_type`, `is_char_element`, the float test of `numpy_element_op`, the
