@@ -1,2 +1,3 @@
 regression/python/set_remove_keyerror
 regression/python/set_remove_keyerror_valueerror_fail
+regression/python/set_remove_keyerror_caught_fail
