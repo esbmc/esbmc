@@ -688,7 +688,8 @@ std::string goto_symext::assertion_message(
   const std::string comment = i.location.comment().as_string();
   if (!comment.empty())
     return comment;
-  return "assertion " + from_expr(ns, "", migrate_expr_back(i.guard));
+  return uncommented_assertion_prefix +
+         from_expr(ns, "", migrate_expr_back(i.guard));
 }
 
 void goto_symext::symex_assert()
