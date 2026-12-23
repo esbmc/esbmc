@@ -151,8 +151,7 @@ static void note_undecided_cov_goal(const std::string &reason)
 
 /// Whether the k-step strategy driver owns the run's property table: it clears
 /// the store before its first phase, every phase records into it, and it is
-/// printed once where the run concludes (W3b of
-/// docs/roadmap/multi-property-strategy-plan.md).
+/// printed once where the run concludes (#1361).
 static bool strategy_owns_property_table(const optionst &options)
 {
   return options.get_bool_option("k-step-property-table");
