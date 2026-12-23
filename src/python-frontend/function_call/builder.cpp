@@ -1977,8 +1977,13 @@ exprt function_call_builder::len_of_scalar_operand(
   const exprt &operand) const
 {
   if (converter_.get_type_handler().is_tagged_scalar_type(operand.type()))
+  {
+    // build_len reads the tag's members, and a call is a statement: hold
+    // its result first, as len(r) after r = f() does (#12761).
+    const locationt location = converter_.get_location_from_decl(call_);
     return converter_.dynamic_type_handler_.build_len(
-      operand, converter_.get_location_from_decl(call_));
+      converter_.store_call_result(operand, location, "len"), location);
+  }
   return len_of_bitvector_operand(arg, operand.type());
 }
 

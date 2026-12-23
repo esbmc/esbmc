@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:8:4: importing 'f' here, over a def of that name in the module, is not supported$

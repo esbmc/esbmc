@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 8
+^  file .*main\.py line 13 column 0$
+^VERIFICATION FAILED$

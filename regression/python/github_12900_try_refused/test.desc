@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:3:4: importing 'abs' here, over the builtin of that name, is not supported$

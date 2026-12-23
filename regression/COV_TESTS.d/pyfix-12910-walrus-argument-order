@@ -1,0 +1,9 @@
+regression/python/github_12910
+regression/python/github_12910_bytes_refused
+regression/python/github_12910_earlier_call
+regression/python/github_12910_earlier_call_fail
+regression/python/github_12910_fail
+regression/python/github_12910_kinds
+regression/python/github_12910_kinds_fail
+regression/python/github_12910_str_length
+regression/python/github_12910_str_length_fail

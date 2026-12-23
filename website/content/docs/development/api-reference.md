@@ -5,8 +5,10 @@ title: API Reference
 ESBMC's C++ classes and methods are documented inline with
 [Doxygen](https://www.doxygen.nl/) comments in the header files. The generated
 API reference is published at
-[esbmc.github.io/docs/api](https://esbmc.github.io/docs/api) and is rebuilt
-automatically on every push to `master`.
+[esbmc.github.io/docs/api](https://esbmc.github.io/docs/api). Every push to
+`master` triggers a redeploy of the website (`.github/workflows/ci-master.yml`
+dispatches `deploy-site` to the `esbmc/esbmc.github.io` repository), and the
+deploy runs `scripts/gen-docs.sh` to publish the reference under `/docs/api`.
 
 > [!NOTE]
 > Markup coverage is partial — only a limited number of classes carry Doxygen
@@ -15,16 +17,17 @@ automatically on every push to `master`.
 ## Build it locally
 
 Install `doxygen` and `graphviz`, then generate the HTML from the repository
-root. Both methods share the single `.config/Doxyfile`, so they produce the
-same output as the published reference.
+root. Every method reads the single `.config/Doxyfile`.
 
 {{< tabs >}}
 
-{{< tab name="Doxygen directly" >}}
+{{< tab name="Script" >}}
 ```sh
-doxygen .config/Doxyfile
+scripts/gen-docs.sh
 ```
-The output is written to `docs/html`; open `docs/html/index.html`.
+This is what the CMake target and the website deploy run. It stamps the version
+from `CMakeLists.txt` into `PROJECT_NUMBER` and writes to `docs/html`; open
+`docs/html/index.html`.
 {{< /tab >}}
 
 {{< tab name="Via CMake" >}}
@@ -32,7 +35,14 @@ The output is written to `docs/html`; open `docs/html/index.html`.
 cmake -GNinja -Bbuild -S. -DBUILD_DOC=On
 ninja -C build docs
 ```
-This runs the same `.config/Doxyfile` configuration and writes to `docs/html`.
+The `docs` target runs `scripts/gen-docs.sh` and writes to `docs/html`.
+{{< /tab >}}
+
+{{< tab name="Doxygen directly" >}}
+```sh
+doxygen .config/Doxyfile
+```
+The output is the same except that the version number is missing.
 {{< /tab >}}
 
 {{< /tabs >}}

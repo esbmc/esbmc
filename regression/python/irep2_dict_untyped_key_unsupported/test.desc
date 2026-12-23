@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 6
+Unsupported: a dict lookup with a key whose type is not known
+^VERIFICATION FAILED$

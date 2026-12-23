@@ -20,8 +20,10 @@ exprt build_key_found(const symbolt &index_var)
 // float holds either of; otherwise the default takes the value type (#12704).
 typet result_type_with_default(const typet &value_type, const exprt &dflt)
 {
-  const bool int_value = value_type.is_signedbv() || value_type.is_unsignedbv();
-  return int_value && dflt.type().is_floatbv() ? dflt.type() : value_type;
+  return is_bv_type(scalar_probe_type(value_type)) &&
+             is_floatbv_type(scalar_probe_type(dflt.type()))
+           ? dflt.type()
+           : value_type;
 }
 
 exprt as_result_type(const exprt &value, const typet &result_type)
@@ -178,21 +180,15 @@ exprt python_dict_handler::handle_dict_get(
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
-  exprt obj_value = build_member(
-    build_dereference(
-      build_symbol(obj_var), type_handler_.get_list_element_type()),
-    "value",
-    pointer_typet(empty_typet()));
+  const exprt obj = build_dereference(
+    build_symbol(obj_var), type_handler_.get_list_element_type());
+  exprt obj_value = build_member(obj, "value", pointer_typet(empty_typet()));
 
   // Cast and assign the retrieved value to result_type
   exprt retrieved_value;
   const type2tc result2 = migrate_type(value_type);
   if (is_floatbv_type(result2))
-  {
-    exprt value_as_float_ptr =
-      build_typecast(obj_value, pointer_typet(result_type));
-    retrieved_value = build_dereference(value_as_float_ptr, result_type);
-  }
+    retrieved_value = as_result_type(read_as_float(obj), result_type);
   else if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
   {
     exprt value_as_int_ptr =
@@ -417,21 +413,15 @@ exprt python_dict_handler::handle_dict_setdefault(
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
-  exprt obj_value = build_member(
-    build_dereference(
-      build_symbol(obj_var), type_handler_.get_list_element_type()),
-    "value",
-    pointer_typet(empty_typet()));
+  const exprt obj = build_dereference(
+    build_symbol(obj_var), type_handler_.get_list_element_type());
+  exprt obj_value = build_member(obj, "value", pointer_typet(empty_typet()));
 
   // Cast and assign the retrieved value to result_type
   exprt retrieved_value;
   const type2tc result2 = migrate_type(value_type);
   if (is_floatbv_type(result2))
-  {
-    exprt value_as_float_ptr =
-      build_typecast(obj_value, pointer_typet(result_type));
-    retrieved_value = build_dereference(value_as_float_ptr, result_type);
-  }
+    retrieved_value = as_result_type(read_as_float(obj), result_type);
   else if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
   {
     exprt value_as_int_ptr =
@@ -678,19 +668,20 @@ bool python_dict_handler::is_value_returning_method(
          method_name == "copy";
 }
 
-// Retrieve a typed value from a PyObj's void* value field.
+// Retrieve a typed value from the PyObject @p obj.
 // Used by both handle_dict_pop and handle_dict_popitem.
 static exprt retrieve_list_value(
   python_dict_handler &handler,
-  const exprt &obj_value,
+  const exprt &obj,
   const typet &result_type)
 {
+  const exprt obj_value =
+    build_member(obj, "value", pointer_typet(empty_typet()));
   if (result_type.is_pointer() && result_type.subtype() == char_type())
     return build_typecast(obj_value, gen_pointer_type(char_type()));
   const type2tc result2 = migrate_type(result_type);
   if (is_floatbv_type(result2))
-    return build_dereference(
-      build_typecast(obj_value, pointer_typet(result_type)), result_type);
+    return handler.read_as_float(obj);
   if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(result_type)), result_type);
@@ -820,14 +811,11 @@ exprt python_dict_handler::handle_dict_pop(
   at_call.location() = location;
   then_block.copy_to_operands(at_call);
 
-  exprt obj_value = build_member(
-    build_dereference(
-      build_symbol(obj_var), type_handler_.get_list_element_type()),
-    "value",
-    pointer_typet(empty_typet()));
+  const exprt obj = build_dereference(
+    build_symbol(obj_var), type_handler_.get_list_element_type());
 
-  exprt retrieved_value = as_result_type(
-    retrieve_list_value(*this, obj_value, value_type), result_type);
+  exprt retrieved_value =
+    as_result_type(retrieve_list_value(*this, obj, value_type), result_type);
 
   code_assignt value_assign(build_symbol(result_var), retrieved_value);
   value_assign.location() = location;
@@ -1100,15 +1088,12 @@ exprt python_dict_handler::handle_dict_popitem(
     nonempty_block.copy_to_operands(key_at_call);
 
     // Assign key into tuple before removing from list
-    exprt key_obj_value = build_member(
-      build_dereference(
-        build_symbol(key_obj_var), type_handler_.get_list_element_type()),
-      "value",
-      pointer_typet(empty_typet()));
+    const exprt key_obj = build_dereference(
+      build_symbol(key_obj_var), type_handler_.get_list_element_type());
     exprt key_field =
       build_member(build_symbol(result_var), "element_0", key_type);
     code_assignt key_assign(
-      key_field, retrieve_list_value(*this, key_obj_value, key_type));
+      key_field, retrieve_list_value(*this, key_obj, key_type));
     key_assign.location() = location;
     nonempty_block.copy_to_operands(key_assign);
 
@@ -1129,15 +1114,12 @@ exprt python_dict_handler::handle_dict_popitem(
     nonempty_block.copy_to_operands(val_at_call);
 
     // Assign value into tuple before removing from list.
-    exprt val_obj_value = build_member(
-      build_dereference(
-        build_symbol(val_obj_var), type_handler_.get_list_element_type()),
-      "value",
-      pointer_typet(empty_typet()));
+    const exprt val_obj = build_dereference(
+      build_symbol(val_obj_var), type_handler_.get_list_element_type());
     exprt val_field =
       build_member(build_symbol(result_var), "element_1", val_type);
     code_assignt val_assign(
-      val_field, retrieve_list_value(*this, val_obj_value, val_type));
+      val_field, retrieve_list_value(*this, val_obj, val_type));
     val_assign.location() = location;
     nonempty_block.copy_to_operands(val_assign);
 

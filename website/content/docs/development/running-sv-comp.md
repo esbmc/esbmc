@@ -61,7 +61,13 @@ python3 esbmc-wrapper.py -p unreach-call.prp -s kinduction task.c
 ```
 
 ESBMC's own output comes first, and the last line is the verdict, here
-`FALSE_REACH`. With `x != 25` in place of `x != 15` the verdict is `TRUE`. Each
+`FALSE_REACH`. Pass `-n` to see the ESBMC command line the wrapper builds. For
+`unreach-call` it disables the checks the property does not ask for (bounds,
+pointer, alignment and division-by-zero checks) and adds
+`--interval-analysis-extrapolate-under-approximate`, which assumes that
+integers do not overflow while widening (see
+[Interval Analysis](/docs/theory/interval-analysis#limitations)). A `TRUE` is
+relative to these options. With `x != 25` in place of `x != 15` the verdict is `TRUE`. Each
 run also writes `witness.graphml` and `witness.yml` to the current directory,
 replacing the previous run's.
 
@@ -111,8 +117,36 @@ benchexec esbmc.xml -r SV-COMP27_unreach-call -t C.unreach-call.Arrays -o result
 ```
 
 `-r` selects a run definition and `-t` one of its task sets; without them
-BenchExec runs the whole file. `scripts/benchexec.sh` is what CI runs: it sets
-up that directory and adds `--container`, a number of parallel runs (`-N`) and a
-time limit (`-T`). [Benchexec](/docs/development/benchexec) and
-[SV-COMP and Test-COMP](/docs/development/sv-comp-and-test-comp-faq) describe
-reading the results.
+BenchExec runs the whole file.
+
+### The `Run Benchexec` workflow
+
+CI measures the competition score with the manually dispatched `Run Benchexec`
+workflow (`.github/workflows/dispatch-benchexec.yml`). It builds ESBMC on
+Ubuntu 24.04, checks out the requested SV-Benchmarks ref on a self-hosted
+BenchExec runner, and runs `scripts/benchexec.sh`, which copies `esbmc`,
+`esbmc-wrapper.py` and `esbmc.xml` into one directory and calls
+`benchexec ./esbmc.xml --container -N 27 -T $TIMEOUT` with `-r` or `-t` as
+selected. Its inputs are:
+
+| Input | Default | Effect |
+| ----- | ------- | ------ |
+| `timeout` | `30` | Seconds per task, passed to BenchExec's `-T`; this overrides the 15 minutes in `esbmc.xml` |
+| `options` | empty | Exported as `ESBMC_OPTS`; ESBMC reads options from that variable with the lowest priority, below the command line and a configuration file (`src/util/config/cmdline.cpp`) |
+| `svbenchmarks` | `svcomp27-freeze` | Git branch, tag or commit of SV-Benchmarks |
+| `mode` | `Full` | `Full` (every run definition), `RunSet` or `Task` |
+| `runset`, `task` | | The run definition or task set for `RunSet` and `Task` mode |
+| `validate`, `validator`, `witness` | | Validate the witnesses afterwards with CPAchecker or ESBMC |
+
+27 runs in parallel at 6 GB each fit the 168 GiB runner; a runner with fewer
+cores or less memory sets `BENCHEXEC_PARALLEL`. The results are uploaded as the
+`esbmc-result` artifact. The job summary also lists the tasks that finished
+within 5% of the time limit (`marginal_timeouts.py`), since those can flip on
+any timing change. The Python categories are scored by the separate
+`dispatch-python-score.yml` workflow, which weighs task sets the way the
+competition does (`scripts/competitions/svcomp/python_score.py`,
+[#12785](https://github.com/esbmc/esbmc/pull/12785)).
+
+[Benchexec](/docs/development/benchexec) describes how to read and compare the
+results, and [SV-COMP and Test-COMP](/docs/development/sv-comp-and-test-comp-faq)
+how to analyse two runs.
