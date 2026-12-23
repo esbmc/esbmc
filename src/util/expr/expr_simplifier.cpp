@@ -932,13 +932,18 @@ static bool coerce_to_common_type(expr2tc &a, expr2tc &b)
 /// Decompose an address into the object it is rooted at and its constant byte
 /// offset within it, walking constant subscripts and members and looking
 /// through the pointer casts a byte-distance idiom spells. False when any step
-/// is not a compile-time constant, which leaves the difference unfolded.
+/// is not a compile-time constant or a cast drops address bits, which leaves
+/// the difference unfolded.
 static bool
 address_root_and_offset(const expr2tc &e, expr2tc &root, BigInt &offset)
 {
   expr2tc addr = e;
   while (is_typecast2t(addr))
+  {
+    if (addr->type->get_width() < config.ansi_c.pointer_width())
+      return false;
     addr = to_typecast2t(addr).from;
+  }
   if (is_add2t(addr) && is_pointer_type(addr))
   {
     const add2t &sum = to_add2t(addr);
