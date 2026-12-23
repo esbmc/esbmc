@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust expression at .*main\.rs:6:
+unsupported Rust access to the data of a TypeId at .*
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
