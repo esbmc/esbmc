@@ -143,7 +143,7 @@ exprt python_dict_handler::handle_dict_get(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   // Check if key was found (index != SIZE_MAX)
   exprt key_found = build_key_found(index_var); // V.3
@@ -382,7 +382,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   // Check if key was found (index != SIZE_MAX)
   exprt key_found = build_key_found(index_var); // V.3
@@ -790,7 +790,7 @@ exprt python_dict_handler::handle_dict_pop(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   exprt key_found = build_key_found(index_var); // V.3
 

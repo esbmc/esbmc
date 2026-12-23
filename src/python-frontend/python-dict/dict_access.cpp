@@ -41,6 +41,49 @@ void python_dict_handler::refuse_untyped_key(
       location);
 }
 
+bool python_dict_handler::may_hold_other_number_key(
+  const exprt &key,
+  const exprt &keys) const
+{
+  const exprt &dict = keys.op0();
+  if (!dict.is_symbol())
+    return false;
+  const std::string &keys_id =
+    get_internal_list_id(dict.identifier().as_string(), true);
+  if (!converter_.get_element_type_registry().find(keys_id))
+    return false;
+  const nlohmann::json no_node;
+  python_list list_handler(converter_, no_node);
+  return list_handler.may_equal_other_number_type(
+    key, symbol_exprt(keys_id, keys.type()));
+}
+
+codet python_dict_handler::key_lookup(
+  const code_function_callt &find_call,
+  const exprt &key,
+  const nlohmann::json &node)
+{
+  const exprt &keys = find_call.arguments().front();
+  if (!may_hold_other_number_key(key, keys))
+    return find_call;
+  python_list list_handler(converter_, node);
+  code_assignt assign(
+    find_call.lhs(),
+    list_handler.find_number(
+      key, keys, "dict key lookup", find_call.location()));
+  assign.location() = find_call.location();
+  return assign;
+}
+
+exprt python_dict_handler::contains_key(const exprt &key, const exprt &keys)
+{
+  const nlohmann::json no_node;
+  python_list list_handler(converter_, no_node);
+  return may_hold_other_number_key(key, keys)
+           ? list_handler.contains(key, keys)
+           : list_handler.contains_same_type(key, keys);
+}
+
 void python_dict_handler::refuse(
   const std::string &message,
   const locationt &location)
@@ -298,7 +341,7 @@ exprt python_dict_handler::handle_dict_subscript(
   find_call.arguments().push_back(key_info.elem_size);
   find_call.type() = size_type();
   find_call.location() = location;
-  converter_.add_instruction(find_call);
+  converter_.add_instruction(key_lookup(find_call, key_expr, slice_node));
 
   // If index == SIZE_MAX the key was not found: throw KeyError so that
   // try/except KeyError handlers can catch it (instead of failing the
@@ -689,12 +732,9 @@ void python_dict_handler::handle_dict_subscript_assign(
   exprt values_member = build_member(dict_expr, "values", list_type);
 
   // Check if key exists using membership test
-  nlohmann::json dummy_json;
-  python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists =
-    list_handler_check.contains_same_type(key_expr, keys_member);
+  exprt key_exists = contains_key(key_expr, keys_member);
 
   // Create the "key exists" branch: update existing value
   code_blockt update_block;
@@ -771,7 +811,7 @@ void python_dict_handler::handle_dict_subscript_assign(
   find_call.arguments().push_back(key_info.elem_size);
   find_call.type() = size_type();
   find_call.location() = location;
-  update_block.copy_to_operands(find_call);
+  update_block.copy_to_operands(key_lookup(find_call, key_expr, node));
 
   // Update value at index using list_set_at
   list_elem_info value_info = list_handler.get_list_element_info(node, value);
@@ -872,13 +912,9 @@ exprt python_dict_handler::handle_dict_membership(
   typet list_type = type_handler_.get_list_type();
   exprt keys_member = build_member(dict_expr, "keys", list_type);
 
-  nlohmann::json dummy_json;
-  python_list list_handler(converter_, dummy_json);
-
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", key_expr.location());
-  exprt contains_result =
-    list_handler.contains_same_type(key_expr, keys_member);
+  exprt contains_result = contains_key(key_expr, keys_member);
 
   if (negated)
   {
@@ -907,12 +943,9 @@ void python_dict_handler::handle_dict_delete(
 
   // First, check if key exists using membership test
   // This avoids calling __ESBMC_list_find_index on empty dict or missing key
-  nlohmann::json dummy_json;
-  python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists =
-    list_handler_check.contains_same_type(key_expr, keys_member);
+  exprt key_exists = contains_key(key_expr, keys_member);
 
   // Create KeyError exception for when key doesn't exist
   std::string exc_type_str = "KeyError";
@@ -1001,7 +1034,7 @@ void python_dict_handler::handle_dict_delete(
   find_call.arguments().push_back(key_info.elem_size);
   find_call.type() = size_type();
   find_call.location() = location;
-  delete_block.copy_to_operands(find_call);
+  delete_block.copy_to_operands(key_lookup(find_call, key_expr, slice_node));
 
   // Call list_remove_at(keys, index) to remove the key
   code_function_callt remove_key_call;
