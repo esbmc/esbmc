@@ -18,8 +18,8 @@ maintainer must do to get a formula accepted and keep it current.
 
 Homebrew has three kinds of packages:
 
-- **Formula** — open-source software Homebrew builds from source. This is what
-  ESBMC would be.
+- **Formula** — open-source software Homebrew builds from source. ESBMC is
+  packaged as one.
 - **Cask** — a pre-built binary application (not applicable here).
 - **Tap** — a third-party repository of formulae. You can ship a formula from
   your own tap immediately; getting it into the official `homebrew/core` tap
@@ -58,6 +58,21 @@ Homebrew's rules are documented; read these before submitting:
   reading if you used an LLM (see below).
 - [Homebrew/homebrew-core Maintainer Guide](https://docs.brew.sh/Homebrew-homebrew-core-Maintainer-Guide).
 
+## Updating the Formula for a Release
+
+After a release is published, point the formula at the new tag. The formula
+in `homebrew/core` (8.9 at the time of writing) downloads
+`https://github.com/esbmc/esbmc/archive/refs/tags/v<version>.tar.gz`, so:
+
+```bash
+brew bump-formula-pr --url https://github.com/esbmc/esbmc/archive/refs/tags/v8.9.tar.gz esbmc
+```
+
+`brew bump-formula-pr` computes the new SHA-256 and opens the pull request.
+Run the checks in [Building, Testing, and Auditing](#building-testing-and-auditing)
+on the bumped formula first, especially when the release changes ESBMC's
+dependencies (for example a new LLVM major version).
+
 ## Creating the Formula
 
 ```bash
@@ -67,12 +82,14 @@ brew create https://github.com/esbmc/esbmc/archive/refs/tags/v8.4.tar.gz
 
 Then refine the generated Ruby formula:
 
-- Use upstream's canonical homepage (`https://esbmc.org`) and an immutable
-  source URL (the tagged tarball), verified with a SHA-256.
-- Declare **only** required dependencies (ESBMC needs a C++ toolchain, CMake,
-  Bison, Flex, Boost, Z3, GMP, fmt, yaml-cpp, nlohmann-json, immer, and
-  LLVM/Clang — mirror the real build system,
-  as in the [Debian dependency example](/docs/development/debian-packaging#debiancontrol--declare-minimal-justified-dependencies)).
+- Use upstream's canonical homepage (the formula uses
+  `https://esbmc.github.io/`) and an immutable source URL (the tagged tarball),
+  verified with a SHA-256.
+- Declare **only** required dependencies, mirroring the real build system (see
+  the [Debian dependency example](/docs/development/debian-packaging#debiancontrol--declare-minimal-justified-dependencies)).
+  The current formula builds with `bison`, `cmake`, `immer`, `nlohmann-json` and
+  `pkgconf`, and depends on `bitwuzla`, `boost`, `fmt`, `gmp`, `llvm@22`,
+  `python@3.15`, `yaml-cpp` and `z3`.
 - Add a meaningful `test do` block — for a verifier, feed ESBMC a tiny program
   with a known bug and assert it reports `VERIFICATION FAILED`, plus a safe
   program that reports `VERIFICATION SUCCESSFUL`.

@@ -17,6 +17,26 @@ than 18 and warns on one newer than 22 (`CMakeLists.txt`,
 > [!NOTE] At least 6 GB of RAM is recommended. ESBMC is distributed mainly under
 > the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
+When no solver is named on the command line, ESBMC uses the first one built in,
+in the order Bitwuzla, Boolector, Z3, MiniSat, CVC4, CVC5, MathSAT, Yices
+(`src/solvers/solve.cpp`). `scripts/build.sh` builds Bitwuzla, so it is the
+default there. To add it to the builds below, pass `-DENABLE_BITWUZLA=On`; with
+`-DDOWNLOAD_DEPENDENCIES=On` CMake downloads and builds Bitwuzla 0.9.0, which
+needs Meson (`src/solvers/bitwuzla/CMakeLists.txt`).
+
+Contributors validate a change with both Bitwuzla and Z3
+(`docs/agents/regression-tests.md`). CI checks that the C and C++ lines a pull
+request changes are formatted with clang-format 23
+(`scripts/install-format-hook.sh` installs a pre-commit hook, and `--fix`
+reformats committed lines); Python follows `.style.yapf`.
+`python3 scripts/complexity/ccn_report.py --gate` reports the cyclomatic
+complexity a branch adds; the check is advisory for now. `AGENTS.md` in the
+repository root collects these rules.
+
+Always configure into `build/` or a subdirectory of it, as every command on
+this page does. Never run CMake in the repository root: `.gitignore` covers
+only `build/`, so an in-tree build leaves hundreds of untracked files.
+
 For a build with several solvers, or CHERI/fuzzing support, see
 [Building with all solvers](#building-with-all-solvers) and
 [Advanced](#advanced).
@@ -250,20 +270,21 @@ building LLVM from source.
 
 ## Dependency reference
 
-| package   | required | minimum version |
-| --------- | -------- | --------------- |
-| clang     | yes      | 18.0.0          |
-| boost     | yes      | 1.77            |
-| CMake     | yes      | 3.22            |
-| Boolector | no       | 3.2.2           |
-| CVC4      | no       | 1.8             |
-| CVC5      | no       | 1.1.2           |
-| MathSAT   | no       | 5.5.4           |
-| Yices     | no       | 2.6.4 (2.7 also supported) |
-| Z3        | no       | 4.13.3          |
-| Bitwuzla  | no       | 0.9.0           |
+| package   | required | minimum checked by CMake | version in the recipes on this page |
+| --------- | -------- | ------------------------ | ----------------------------------- |
+| clang     | yes      | 18                       | 18 to 22                            |
+| boost     | yes      | not checked              | 1.77 or newer                       |
+| CMake     | yes      | 3.22                     |                                     |
+| Bitwuzla  | no       | 0.4                      | 0.9.0                               |
+| Boolector | no       | 3.2.0                    | 3.2.3                               |
+| CVC4      | no       | 1.6                      | commit `b826fc8ae95fc`              |
+| CVC5      | no       | 1.0.2                    | 1.1.2                               |
+| MathSAT   | no       | 5.5.4                    | 5.5.4                               |
+| Yices     | no       | 2.6.1                    | 2.6.4 (2.7 also supported)          |
+| Z3        | no       | 4.8.9                    | 4.13.3                              |
 
-The version requirements are stable but can change between releases. For all
+The minimum versions come from the `*_MIN_VERSION` checks in
+`src/solvers/*/CMakeLists.txt` and can change between releases. For all
 available CMake options, see
 [Options.cmake](https://github.com/esbmc/esbmc/blob/master/scripts/cmake/Options.cmake).
 
@@ -307,6 +328,28 @@ Python type checks. {{% /details %}}
 `-DENABLE_SOLIDITY_FRONTEND=On` to the configure step. The Solidity frontend
 verifies smart contracts against predefined safety properties (bounds, overflow,
 underflow) and user-defined assertions. {{% /details %}}
+
+{{% details title="Java and Kotlin (Jimple)" closed="true" %}} Add
+`-DENABLE_JIMPLE_FRONTEND=On` to the configure step. The frontend reads Jimple
+converted to JSON; see [Java and Kotlin](/docs/jimple) for producing the input.
+{{% /details %}}
+
+{{% details title="Ladder Diagram (IEC 61131-3)" closed="true" %}} Add
+`-DENABLE_LD_FRONTEND=On` to the configure step; see
+[Ladder Diagram usage](/docs/ld/usage). {{% /details %}}
+
+{{% details title="Rust (experimental)" closed="true" %}} Add
+`-DENABLE_RUST_FRONTEND=On -DRUSTC=<absolute path to rustc>` to the configure
+step ([#12025](https://github.com/esbmc/esbmc/pull/12025)). The configure step
+(`src/rust-frontend/CMakeLists.txt`) stops with an error unless:
+
+- the host is Linux x86_64 or macOS arm64, and the build is not static
+  (`-DBUILD_STATIC=On` is rejected);
+- `RUSTC` is the pinned nightly toolchain, `nightly-2026-05-01` (rustc commit
+  `f53b654a8`), with its `rustc-dev` component installed.
+
+The frontend runs only from the build tree: `ninja install` fails while it is
+enabled. {{% /details %}}
 
 {{% details title="IBEX (interval constraint solving)" closed="true" %}} Enables
 `--goto-contractor`. Install IBEX following its
