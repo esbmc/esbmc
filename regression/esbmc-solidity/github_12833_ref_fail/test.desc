@@ -1,0 +1,6 @@
+CORE
+contract.solast
+--sol contract.sol --contract D --bound --unwind 2 --no-unwinding-assertions
+^  assertion return_value.*_get.* == 3$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

@@ -1615,6 +1615,8 @@ bool solidity_convertert::get_call_expr(
 
     typet t = callee_expr.type();
     exprt inits = gen_zero(t);
+    locationt location;
+    get_location_from_node(expr, location);
 
     int ref_id = callee_expr_json["referencedDeclaration"].get<int>();
     const nlohmann::json &struct_ref = find_decl_ref(ref_id);
@@ -1641,6 +1643,14 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
+      const bool is_storage =
+        get_data_location(args.at(i)["typeDescriptions"]).find("storage") == 0;
+      if (
+        get_sol_type(elem_type) == SolidityGrammar::SolType::ARRAY &&
+        (init.id() == irept::id_array || is_storage))
+        init = copy_static_array(init, elem_type, location);
+      else if (is_storage)
+        init = make_struct_with_own_arrays(init, true, location);
       c_implicit_typecast(init, elem_type, ns);
       inits.operands().at(i) = init;
     }
@@ -1832,64 +1842,71 @@ bool solidity_convertert::get_contract_member_call_expr(
       return true;
     const irep_idt comp_name = comp.name();
 
-    // special checks for mapping
+    // special checks for mapping, whose getter takes one argument per level
     // e.g. _b.map(0)
     // => map[0] or map_uint_get(ins , 0);
     if (get_sol_type(comp.type()) == SolidityGrammar::SolType::MAPPING)
     {
-      assert(func_call_json.contains("arguments"));
-      assert(member_decl_ref.contains("typeName"));
-      assert(member_decl_ref["typeName"].contains("valueType"));
-      exprt pos;
-      if (
-        get_expr(
-          func_call_json["arguments"][0],
-          member_decl_ref["typeName"]["valueType"]["typeDescriptions"],
-          pos))
-        return true;
-
-      bool is_new_expr = should_treat_as_new(base_cname);
-      // get key/value type
-      typet key_t, value_t;
-      SolidityGrammar::SolType key_sol_type, val_sol_type;
-      if (
-        get_mapping_key_value_type(
-          member_decl_ref, key_t, value_t, key_sol_type, val_sol_type))
+      const bool is_new_expr = should_treat_as_new(base_cname);
+      const nlohmann::json *type_name = &member_decl_ref["typeName"];
+      exprt value = comp;
+      if (is_new_expr)
+        value = member_exprt(base, comp.name(), comp.type());
+      typet value_t;
+      for (const auto &arg : func_call_json["arguments"])
       {
-        log_error("cannot get mapping key/value type");
-        return true;
+        exprt pos;
+        if (get_expr(arg, arg["typeDescriptions"], pos))
+          return true;
+
+        if (!type_name->contains("keyType"))
+        {
+          // the index into an array held by the mapping
+          if (!value_t.is_pointer() || !type_name->contains("baseType"))
+          {
+            log_error("Unsupported value type in the getter of a mapping");
+            return true;
+          }
+          value_t = typet(value_t.subtype());
+          value = index_exprt(value, pos, value_t);
+          type_name = &(*type_name)["baseType"];
+          continue;
+        }
+
+        typet key_t;
+        SolidityGrammar::SolType key_sol_type, val_sol_type;
+        if (
+          get_mapping_key_value_type(
+            *type_name, key_t, value_t, key_sol_type, val_sol_type))
+        {
+          log_error("cannot get mapping key/value type");
+          return true;
+        }
+        gen_mapping_key_typecast(pos, location, key_t);
+
+        if (!is_new_expr)
+        {
+          assert(value.type().is_array());
+          xor_fold_key_to_64bit(pos);
+          const typet elem_t = value.type().subtype();
+          value = index_exprt(value, pos, elem_t);
+        }
+        else
+        {
+          const exprt mapping = value;
+          if (
+            get_new_mapping_index_access(
+              value_t, val_sol_type, false, mapping, pos, location, value))
+            return true;
+        }
+        type_name = &(*type_name)["valueType"];
       }
-      gen_mapping_key_typecast(pos, location, key_t);
 
-      if (!is_bound)
-      {
+      if (is_bound)
+        new_expr = value;
+      else
         // x.member(); ==> nondet();
         get_nondet_expr(value_t, new_expr);
-        break;
-      }
-
-      if (!is_new_expr)
-      {
-        assert(comp.type().is_array());
-        xor_fold_key_to_64bit(pos);
-        new_expr = index_exprt(comp, pos, value_t);
-      }
-      else
-      {
-        bool is_mapping_set = false;
-        auto _mem_call = member_exprt(base, comp.name(), comp.type());
-        if (
-          get_new_mapping_index_access(
-            value_t,
-            val_sol_type,
-            is_mapping_set,
-            _mem_call,
-            pos,
-            location,
-            new_expr))
-          return true;
-      }
-
       break;
     }
 
@@ -2233,18 +2250,23 @@ bool solidity_convertert::get_index_access_expr(
   {
     bool is_new_expr = should_treat_as_new(current_contractName);
 
-    if (base_json.contains("referencedDeclaration"))
+    if (is_new_expr || base_json.contains("referencedDeclaration"))
     {
-      // Direct mapping access: m[k]
-      const nlohmann::json &map_node =
-        find_decl_ref(base_json["referencedDeclaration"].get<int>());
+      // Direct mapping access: m[k]. A nested one, m[k1][k2], also comes here
+      // when each contract instance keeps its own mappings.
+      const nlohmann::json &type_name = get_mapping_type_name(base_json);
+      if (!type_name.contains("keyType"))
+      {
+        log_error("cannot find the type of the mapping being accessed");
+        return true;
+      }
 
       // get key/value type
       typet key_t, value_t;
       SolidityGrammar::SolType key_sol_type, val_sol_type;
       if (
         get_mapping_key_value_type(
-          map_node, key_t, value_t, key_sol_type, val_sol_type))
+          type_name, key_t, value_t, key_sol_type, val_sol_type))
       {
         log_error("cannot get mapping key/value type");
         return true;
@@ -3306,9 +3328,16 @@ bool solidity_convertert::get_binary_operator_expr(
     }
     else if (lt_sol == SolidityGrammar::SolType::STRING)
     {
+      evaluate_rhs_first(lhs, rhs, l);
       get_string_assignment(lhs, rhs, new_expr);
       return false;
     }
+    copy_struct_across_storage(
+      expr["leftHandSide"]["typeDescriptions"],
+      expr["rightHandSide"]["typeDescriptions"],
+      l,
+      rhs,
+      &lhs);
 
     new_expr = side_effect_exprt("assign", t);
     break;
@@ -3474,6 +3503,7 @@ bool solidity_convertert::get_binary_operator_expr(
   }
   default:
   {
+    evaluate_rhs_first(lhs, rhs, l);
     if (get_compound_assign_expr(expr, lhs, rhs, common_type, new_expr))
     {
       log_error("Unimplemented binary operator");
@@ -3492,6 +3522,9 @@ bool solidity_convertert::get_binary_operator_expr(
     opcode == SolidityGrammar::ExpressionT::BO_Shl ||
       opcode == SolidityGrammar::ExpressionT::BO_Shr,
     expr);
+
+  if (opcode == SolidityGrammar::ExpressionT::BO_Assign)
+    evaluate_rhs_first(lhs, rhs, l);
 
   // 4.2 Copy to operands
   new_expr.copy_to_operands(lhs, rhs);

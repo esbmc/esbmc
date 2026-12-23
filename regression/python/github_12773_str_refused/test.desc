@@ -1,4 +1,4 @@
 CORE
 main.py
 --unwind 8
-^ERROR: Unsupported: a str argument read before a later argument.s call here$
+^ERROR: Unsupported: a str or bytes argument read before a later argument.s call here$

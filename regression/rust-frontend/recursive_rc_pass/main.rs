@@ -15,5 +15,7 @@ fn main() {
     let leaf = node(1);
     let branch = node(x);
     *leaf.parent.borrow_mut() = Rc::downgrade(&branch);
-    assert!(leaf.parent.borrow().upgrade().unwrap().value == x);
+    drop(branch);
+    assert!(leaf.parent.borrow().upgrade().is_none());
+    assert!(leaf.value == 1);
 }

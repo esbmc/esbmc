@@ -12,7 +12,7 @@ call, and any reflection anywhere in the module, keeps the module unchanged.
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, parent_map
 from preprocessor.function_value_methods import _binding_count
 
 _REFLECTION = {
@@ -191,10 +191,7 @@ def _is_type_test(call, node):
 def _constructor_calls(module, cls):
     """The calls of `cls` and the `isinstance` calls testing against it, when every other read
     of its name is a module-level call of it."""
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(module)
     module_nodes = {id(n) for n in _module_level_nodes(module)}
     calls, tests = [], []
     for node in ast.walk(module):
