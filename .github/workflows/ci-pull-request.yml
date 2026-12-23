@@ -5,8 +5,9 @@ name: PR
 
 on: [pull_request]
 
+# ci-cancel-merged-pr.yml joins this group when the PR closes.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: pr-ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:

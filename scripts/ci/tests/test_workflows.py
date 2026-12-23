@@ -29,6 +29,16 @@ class WorkflowTest(unittest.TestCase):
         }
         self.assertEqual({job: jobs[job]["name"] for job in expected}, expected)
 
+    def test_closing_a_pr_cancels_its_run_without_a_runner(self):
+        closed = workflow("ci-cancel-merged-pr.yml")
+        # YAML 1.1 reads the `on` key as true.
+        self.assertEqual(closed[True], {"pull_request": {"types": ["closed"]}})
+        self.assertEqual(closed["concurrency"], workflow("ci-pull-request.yml")["concurrency"])
+        self.assertIn("github.event.pull_request.number", closed["concurrency"]["group"])
+        self.assertIs(closed["concurrency"]["cancel-in-progress"], True)
+        for job in closed["jobs"].values():
+            self.assertEqual(job["if"], "${{ github.event.action != 'closed' }}")
+
     def test_shards_do_not_depend_on_cpython(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
         self.assertEqual(jobs["linux-regression"]["needs"], ["linux-build"])
