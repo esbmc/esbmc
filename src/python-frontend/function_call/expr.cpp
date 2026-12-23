@@ -5172,23 +5172,23 @@ exprt function_call_expr::dispatch_math_call()
       try_bounded_math_call(math_function_name(function_id_.get_function())))
     return *bounded;
   const std::string func_name = math_function_name(function_id_.get_function());
-  if (calls_overflow_model(func_name))
-    return handle_general_function_call();
+  if (calls_raising_model(func_name))
+    return to_value_expr(handle_general_function_call(), converter_.ns);
   const exprt result = handle_math_function_dispatch();
   return may_overflow(func_name, result) ? handle_general_function_call()
                                          : result;
 }
 
-// These math.py models raise OverflowError themselves; as calls they also
+// These math.py models raise CPython's errors themselves; as calls they also
 // keep short-circuit evaluation of the expression around them. A literal
 // argument is folded instead (may_overflow), and exp/sinh/cosh of a run-time
 // number take bounded_math, which raises too.
-bool function_call_expr::calls_overflow_model(const std::string &f) const
+bool function_call_expr::calls_raising_model(const std::string &f) const
 {
   const nlohmann::json &args = call_["args"];
-  const bool modelled =
-    f == "ldexp" || ((f == "expm1" || f == "exp2") && args.size() == 1 &&
-                     !is_number_literal(args[0]));
+  const bool modelled = f == "ldexp" || f == "fmod" ||
+                        ((f == "expm1" || f == "exp2") && args.size() == 1 &&
+                         !is_number_literal(args[0]));
   if (!modelled || converter_.is_model_file(call_))
     return false;
   if (

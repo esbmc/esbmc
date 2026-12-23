@@ -40,6 +40,9 @@ bool has_return_none(const nlohmann::json &body);
 // top level or inside nested `body`/`orelse` blocks.
 bool has_return_value(const nlohmann::json &body);
 
+// Whether no path through `block` reaches its end.
+bool never_falls_off(const nlohmann::json &block);
+
 // Appends `return None` to each function in `node` that has no return
 // annotation, returns a value and may fall off its end, as CPython returns None
 // there. An annotated function is left alone, so the converter still reports
