@@ -49,7 +49,14 @@ defined.
 Arithmetic and compound assignment on two `_BitInt(N)` operands run at width
 `N`, since C23 6.3.1.1p2 exempts bit-precise integers from the integer
 promotions, so `--overflow-check` tests the `_BitInt(N)` range rather than
-`int`'s. Shifts still promote.
+`int`'s. Shifts still promote. An integer literal wider than 64 bits, such as
+`0x10000000000000000uwb`, keeps all its bits
+([#12268](https://github.com/esbmc/esbmc/pull/12268)).
+
+A compound literal in an unbraced `if`, `else`, `for`, `while` or `do` body
+lives only as long as that body (C11 6.8.4p3, 6.8.5p5), so in
+`if (c) p = (int[]){1, 2};` a later `*p` is reported as a dereference of an
+expired pointer ([#12728](https://github.com/esbmc/esbmc/pull/12728)).
 
 `#pragma comment(...)` directives are ignored in C and C++, since they only
 pass information to the linker.
@@ -62,7 +69,17 @@ On the library side, C11 concurrency is modelled as well as POSIX threads:
 lowered onto the same pthread model, and the `__c11_atomic_*` builtins behind
 `<stdatomic.h>` are modelled directly. The pthread model itself covers barriers,
 spinlocks, read/write locks, and the recursive and error-checking mutex kinds
-selected through `pthread_mutexattr_settype` — see
+selected through `pthread_mutexattr_settype`. `pthread_mutex_unlock` on a
+recursive mutex the caller does not hold returns `EPERM` and releases nothing
+([#12746](https://github.com/esbmc/esbmc/pull/12746)).
+`pthread_mutex_timedlock` and the read/write timed locks take a free lock at
+once; on a held lock they either fail with `ETIMEDOUT` or wait and take it,
+chosen nondeterministically, so the timeout value is not modelled. `pthread_key_delete`
+(and `tss_delete`) removes the key's destructor
+([#12738](https://github.com/esbmc/esbmc/pull/12738)). A thread with a pending
+`pthread_cancel` ends with `PTHREAD_CANCELED` at `pthread_join`, `sem_wait`,
+`nanosleep`, `clock_nanosleep` and a timed-out `sem_timedwait`
+([#12767](https://github.com/esbmc/esbmc/pull/12767)). See
 [Concurrency](/docs/theory/concurrency).
 
 Clang's `__builtin_` spellings of the memory and string routines — including
@@ -156,7 +173,12 @@ infinities, NaNs, subnormals, overflow and unrecognised modes; and `frexpl`,
 encodes. `timegm` normalises every `struct tm` field, recomputes `tm_wday` and
 `tm_yday`, and returns the exact `time_t`, or -1 when the result does not fit.
 Under `--fixedbv`, `fmod`, `remainder`, `remquo` and `nearbyint` have exact
-fixed-point bodies.
+fixed-point bodies, and `sqrt` keeps its C body instead of being rewritten to
+the floating-point `ieee_sqrt`
+([#12538](https://github.com/esbmc/esbmc/pull/12538)). `pow(x, -n)` for an
+integral `n` that fits 32 bits is computed as `1 / x^n` rather than
+`(1/x)^n`, so `pow(10, -2)` equals `1 / 100.0`
+([#12513](https://github.com/esbmc/esbmc/pull/12513)).
 `pthread_exit` runs the cleanup handlers pushed with `pthread_cleanup_push`
 outside its atomic section, so other threads can interleave with them.
 
@@ -252,11 +274,11 @@ exceptions: control goes on at `setjmp` or in the other threads.
 
 When `main` returns or the program calls `exit`, the handlers registered with
 `atexit` run, and in C++ the destructors of objects with static storage
-duration run after them — constructed function-local statics first, then
-globals in reverse definition order, skipping namespace `std`. A static array
-of class type is destroyed element by element in reverse order. An assertion in
-either is therefore checked, and a global that frees memory in its destructor is
-not reported as a leak ([#8339](https://github.com/esbmc/esbmc/pull/8339)).
+duration run after them, skipping namespace `std` (order as in
+[C++ Support](/docs/c-cpp/supported-features#constructors-and-destructors)).
+An assertion in either is therefore checked, and a global that frees memory in
+its destructor is not reported as a leak
+([#8339](https://github.com/esbmc/esbmc/pull/8339)).
 
 {{< cards >}}
   {{< card link="/docs/c-cpp/supported-features" title="C++ Support" subtitle="Which C++ language and STL features ESBMC supports." >}}

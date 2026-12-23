@@ -1252,7 +1252,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
                 "core" => true,
-                "std" => float_method() || sync_item(tcx, def),
+                "std" => float_method() || sync_item(tcx, def) || thread_local_item(tcx, def),
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
                 "alloc" => {
                     tcx.trait_item_of(def)
@@ -1711,6 +1711,20 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             )
         })
 }
+// A method of std's `LocalKey` or of the storage `thread_local!` declares.
+fn thread_local_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    path.starts_with("::thread::local::") || path.starts_with("::sys::thread_local::native::")
+}
+// Whether `t` is the storage of a thread-local whose drop glue std registers to
+// run at thread exit: `EagerStorage<T>` or `LazyStorage<T, ()>`. One without
+// drop glue is a plain `T` or a `LazyStorage<T, !>`.
+fn drops_at_thread_exit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(adt, args)
+        if tcx.crate_name(adt.did().krate).as_str() == "std"
+            && thread_local_item(tcx, adt.did())
+            && args.types().last().is_some_and(|state| !state.is_never()))
+}
 // An associated item of alloc's `BinaryHeap`, its `PeekMut` guard or its
 // `Hole` (the sift functions and the iterators over the heap), or of its
 // `VecDeque` and that type's iterators.
@@ -2058,6 +2072,19 @@ fn byteless_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
+}
+fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
+    tcx.symbol_name(ty::Instance::mono(tcx, def)).name
+}
+// The name of a static's global. Unlike `def_path_str`, it tells apart statics of
+// one name declared in different blocks. The `extern` declarations of one symbol
+// are one static.
+fn static_name(tcx: TyCtxt<'_>, def: DefId) -> String {
+    if tcx.is_foreign_item(def) {
+        return static_symbol(tcx, def).to_string();
+    }
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    format!("{}{path}", tcx.crate_name(def.krate))
 }
 fn is_type_id(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::TypeId))
@@ -2805,7 +2832,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // assigned.
     fn static_object(&self, def_id: DefId, t: Ty<'tcx>) -> Option<FfiOperand> {
         let temp = self.temp(t, 2)?;
-        self.temps.borrow_mut().last_mut()?.name = self.tcx.def_path_str(def_id);
+        self.temps.borrow_mut().last_mut()?.name = static_name(self.tcx, def_id);
         Some(self.slot(temp, vec![]))
     }
     // Assigns each of the crate's mutable statics its initializer. A static
@@ -2816,9 +2843,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         for id in items.definitions() {
             let def_id = id.to_def_id();
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
-                continue;
-            }
-            if self.tcx.is_thread_local_static(def_id) {
                 continue;
             }
             let object = self
@@ -2833,11 +2857,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             let Ok(memory) = self.tcx.eval_static_initializer(def_id) else {
                 continue;
             };
-            if !memory.inner().mutability.is_mut() {
+            // A thread-local one is a global too: threads are rejected.
+            if !memory.inner().mutability.is_mut() && !self.tcx.is_thread_local_static(def_id) {
                 continue;
             }
             let before = (self.pending.borrow().len(), self.temps.borrow().len());
-            let initial = self.tcx.reserve_and_set_memory_alloc(memory);
+            // rustc reads no discriminant from a mutable allocation.
+            let mut initial = memory.inner().clone();
+            initial.mutability = ty::Mutability::Not;
+            let initial = self
+                .tcx
+                .reserve_and_set_memory_alloc(self.tcx.mk_const_alloc(initial));
             let contents = self.materialize(
                 ConstValue::Indirect {
                     alloc_id: initial,
@@ -2846,7 +2876,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 object,
             );
             let global =
-                contents.and_then(|c| self.global_object(self.tcx.def_path_str(def_id), object, c));
+                contents.and_then(|c| self.global_object(static_name(self.tcx, def_id), object, c));
             let mut types = self.types.borrow_mut();
             if global.is_some() && types.statics.get(&def_id).is_none_or(|&t| t == object) {
                 types.statics.insert(def_id, object);
@@ -2859,17 +2889,41 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
     }
     // An `extern` static has no definition the frontend can see, so it is a
-    // global of any value, fixed until written. Only scalars are lowered.
+    // global of any value, fixed until written. Only scalars are lowered. Every
+    // declaration of a symbol names that global, so one whose symbol the crate
+    // defines or declares with another type is not lowered.
     fn initialise_extern_static(&self, def_id: DefId, object: Ty<'tcx>) {
         let Some(ty) = scalar(object).filter(|_| !object.is_char()) else {
             return;
         };
+        let symbol = static_symbol(self.tcx, def_id);
+        let mut declared = false;
+        for id in self.tcx.hir_crate_items(()).definitions() {
+            let other = id.to_def_id();
+            if other == def_id
+                || !matches!(self.tcx.def_kind(other), DefKind::Static { .. })
+                || static_symbol(self.tcx, other) != symbol
+            {
+                continue;
+            }
+            let t = self.tcx.type_of(other).instantiate_identity();
+            if !self.tcx.is_foreign_item(other) || t.skip_normalization() != object {
+                return;
+            }
+            declared |= self.types.borrow().statics.contains_key(&other);
+        }
+        if declared {
+            let mut types = self.types.borrow_mut();
+            types.statics.insert(def_id, object);
+            types.mutable_statics.insert(def_id);
+            return;
+        }
         let value = FfiOperand {
             ty,
             ..Default::default()
         };
         if self.build(object, 2, Op::Nondet, value).is_some() {
-            self.temps.borrow_mut().last_mut().unwrap().name = self.tcx.def_path_str(def_id);
+            self.temps.borrow_mut().last_mut().unwrap().name = static_name(self.tcx, def_id);
             let mut types = self.types.borrow_mut();
             types.statics.insert(def_id, object);
             types.mutable_statics.insert(def_id);
@@ -3041,7 +3095,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 {
                     return None;
                 }
-                Some(self.tcx.def_path_str(def_id))
+                Some(static_name(self.tcx, def_id))
             }
             Some((id, interpret::GlobalAlloc::Memory(_), offset)) if at_start(offset) => {
                 (*self.types.borrow_mut().allocs.entry(id).or_insert(object) == object)
@@ -3505,25 +3559,26 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return self.fail(span, "closure coerced to a fn pointer");
         };
         let shim = ty::Instance::resolve_closure(self.tcx, id, args, ty::ClosureKind::FnOnce);
-        let body = ty::Instance::new_raw(id, args);
-        if !matches!(shim.def, ty::InstanceKind::ClosureOnceShim { .. })
-            || !args.as_closure().upvar_tys().is_empty()
-            || !lowerable(self.tcx, body.def)
-            || self
-                .types
-                .borrow_mut()
-                .index(self.tcx, Ty::new_closure(self.tcx, id, args))
-                .is_none()
-        {
-            return self.fail(span, "closure coerced to a fn pointer");
-        }
-        self.function_index(shim, span)
+        self.instance_address(shim, span)
     }
     fn instance_address(
         &self,
         f: ty::Instance<'tcx>,
         span: rustc_span::Span,
     ) -> Result<usize, String> {
+        if matches!(f.def, ty::InstanceKind::ClosureOnceShim { .. }) {
+            let closure = f.args.type_at(0);
+            return match *closure.kind() {
+                ty::Closure(id, args)
+                    if args.as_closure().upvar_tys().is_empty()
+                        && lowerable(self.tcx, ty::InstanceKind::Item(id))
+                        && self.types.borrow_mut().index(self.tcx, closure).is_some() =>
+                {
+                    self.function_index(f, span)
+                }
+                _ => self.fail(span, "closure coerced to a fn pointer"),
+            };
+        }
         if lowerable(self.tcx, f.def)
             && matches!(
                 self.tcx.def_kind(f.def_id()),
@@ -4231,6 +4286,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     }
                 } else {
                     self.local(*p)?
+                };
+            }
+            Rvalue::ThreadLocalRef(id) => {
+                let declared = self.tcx.type_of(*id).instantiate_identity();
+                if drops_at_thread_exit(self.tcx, declared.skip_normalization()) {
+                    return self.fail(
+                        span.source_callsite(),
+                        "thread-local of a type with drop glue",
+                    );
+                }
+                let object = self.types.borrow().statics.get(id).copied();
+                s.op = Op::Ref;
+                s.lhs = match object.and_then(|object| self.static_object(*id, object)) {
+                    Some(global) => global,
+                    None => return self.fail(span, "thread-local static"),
                 };
             }
             // `()` is a unit scalar, not a tuple.
@@ -6659,6 +6729,12 @@ fn lower<'tcx>(
                     {
                         t.op = Op::Panic;
                         message = "called `Option::unwrap()` on a `None` value".into();
+                    }
+                    ("std", "std::thread::local::panic_access_error", [_], None) => {
+                        t.op = Op::Panic;
+                        message = "cannot access a Thread Local Storage value during or after \
+                                   destruction: {}"
+                            .into();
                     }
                     // Not exported as MIR; they panic with `msg`, followed
                     // by the error for `unwrap_failed`.

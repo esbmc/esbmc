@@ -12,8 +12,9 @@ call, and any reflection anywhere in the module, keeps the module unchanged.
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, parent_map
 from preprocessor.function_value_methods import _binding_count
+from preprocessor.iter_next_lowering import _scope_nodes
 
 _REFLECTION = {
     "type", "repr", "str", "format", "vars", "dir", "getattr", "setattr", "hasattr", "delattr",
@@ -23,7 +24,6 @@ _DUNDERS = {
     "__class__", "__name__", "__qualname__", "__dict__", "__module__", "__mro__", "__bases__",
     "__subclasses__"
 }
-_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _SAME_KIND_OPS = (ast.Add, ast.Sub, ast.Mult, ast.Mod, ast.FloorDiv)
 
 
@@ -172,16 +172,6 @@ class _Typer:
         return None
 
 
-def _module_level_nodes(module):
-    """The nodes that run at module level, outside every def, lambda and class."""
-    stack = list(module.body)
-    while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, _SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
-
-
 def _is_type_test(call, node):
     """Whether `node` is the class `call`, an `isinstance`, tests against."""
     return (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -191,11 +181,8 @@ def _is_type_test(call, node):
 def _constructor_calls(module, cls):
     """The calls of `cls` and the `isinstance` calls testing against it, when every other read
     of its name is a module-level call of it."""
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
-    module_nodes = {id(n) for n in _module_level_nodes(module)}
+    parents = parent_map(module)
+    module_nodes = {id(n) for n in _scope_nodes(module)}
     calls, tests = [], []
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id == cls.name:
