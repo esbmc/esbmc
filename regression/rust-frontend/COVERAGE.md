@@ -191,6 +191,7 @@ limitations.
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
 | `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_rc_slice`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
+| `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
 
 ## Kani suite
 
@@ -4423,3 +4424,51 @@ earlier increments named it next.
   of a located diagnostic, also on master.
 - Next run: structs with a slice or `str` tail, with the address and length
   representation used here for `dyn`; that also opens `Rc<[T]>`.
+
+## `array::from_fn` and `MaybeUninit` constants increment
+
+`array::from_fn`, `<[T; N]>::map` and the `clone` of an array of non-`Copy` elements
+stopped at the constant `MaybeUninit::uninit()` in core's `try_from_fn`. The driver now
+builds such a constant with the existing union aggregate; core's bodies need nothing
+else. No irep2 extension, no C++ change. Taken because the previous increment named
+these the most basic core functions that do not verify, and the larger groups are
+claimed by open PRs.
+
+- Fixtures (new, 15): `array_from_fn_{pass,fail}`, `array_map_{pass,fail,overflow_fail}`,
+  `array_map_drop_{pass,fail}`, `array_clone_{pass,fail}`,
+  `maybe_uninit_constant_{pass,fail,read_fail}`,
+  `unsupported_maybe_uninit_constant_{partial,padding,invalid}`.
+- GOTO (`array_from_fn_fail`, `try_from_fn`): `const#11=NONDET(MaybeUninit<u8> {...});
+  array={ const#11, const#11, const#11 }; _5=&array; _4={ .data=&(*_5)[0], .len=3 };
+  _3=try_from_fn_erased(_4, cb)`, then `_8={ array[0].value.value.0, ... }`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1273/1273, Z3 4.13.3 1273/1273 (`chars_count_nondet_fail` and `memrchr_rfind_pass`
+  exceeded the cap while the machine was loaded and passed when run again; their GOTO
+  programs equal master's). Unit tests: 985/985.
+- Native oracle: 11/12 agree with Bitwuzla's counterexamples, and 6/7 `_fail` fixtures
+  with Z3's. Kani 0.69.0: 11/12 agree. The other is `maybe_uninit_constant_read_fail` in
+  each: it reads an uninitialised byte, which does not panic and which Kani does not
+  check by default; Miri reports undefined behaviour at that read.
+- Mutation: master rejects the 12 verdict fixtures; initialised constants of any `T`
+  accepted: 2 change (`padding`, `invalid`); every constant taken as uninitialised: 4;
+  a partly initialised one taken as uninitialised: 1 (`partial`).
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `64ba348`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. No harness changes outcome:
+  none that is adapted calls these functions.
+
+| Outcome (per harness) | master `6ce00a736` | this PR |
+|---|---|---|
+| verdict matches Kani | 285 (35.5%) | 285 (35.5%) |
+| verdict differs | 10 (1.2%) | 10 (1.2%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 71 (8.8%) | 71 (8.8%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: `MaybeUninit` constants of `bool`, `char`, floats, references, enums and
+  padded structs are rejected unless uninitialised. A read of an uninitialised byte is
+  an arbitrary value, not a failure. The padding of a struct built at run time reads as
+  zero through a `*const u8`, on master too. `Box::new` passed as a function value
+  (`map(Box::new)`) is rejected, as for `Option::map`.
+- Next run: `<[T; N]>::each_ref` and `each_mut`, which stop at the transmute of
+  `[*const T; N]` to `[&T; N]`, with `Box::new` as a function value.
