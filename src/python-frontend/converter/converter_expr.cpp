@@ -3488,7 +3488,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             {
               // Return a constant char-array so that string comparisons can be
               // resolved at compile time via compare_constants_internal.
-              expr = string_builder_->build_string_literal(member_name);
+              expr = string_builder_->build_string_literal(
+                python_frontend::enum_canonical_member(
+                  class_name, member_name, *ast_json));
               break;
             }
           }

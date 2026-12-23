@@ -46,14 +46,17 @@ exprt python_converter::make_enum_member_struct_expr(
   }
 
   // Create (or reuse) a static char-array symbol for the member name string.
+  // An alias names the member it is, so the two compare equal (#13045).
+  const std::string name =
+    python_frontend::enum_canonical_member(class_name, member_name, *ast_json);
   const std::string str_id =
-    "py:" + current_python_file + "@C@" + class_name + "@_name_" + member_name;
+    "py:" + current_python_file + "@C@" + class_name + "@_name_" + name;
   if (!symbol_table_.find_symbol(str_id))
   {
-    exprt str_val = string_builder_->build_string_literal(member_name);
+    exprt str_val = string_builder_->build_string_literal(name);
     symbolt str_sym;
     str_sym.id = str_id;
-    str_sym.name = "_name_" + member_name;
+    str_sym.name = "_name_" + name;
     str_sym.set_type(migrate_type(str_val.type()));
     str_sym.set_value(migrate_expr(str_val));
     str_sym.static_lifetime = true;
