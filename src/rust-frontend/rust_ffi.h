@@ -250,6 +250,9 @@ using rust_textt = rust_slicet<char>;
 // in pointee. An enum has its discriminant type as field 0 and the payload
 // struct of variant v as field v + 1, with one discriminant per variant as two
 // words: bits 0 to 63, then bits 64 to 127.
+// offsets, if not empty, are rustc's byte offsets of the fields of a tuple,
+// struct or enum, which is then length bytes long. The payloads of such an enum
+// all start at one offset and span the rest of it, if they have a sized field.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 struct rust_type_infot
 {
@@ -260,6 +263,7 @@ struct rust_type_infot
   rust_slicet<rust_textt> field_names;
   uint64_t length;
   rust_slicet<uint64_t> discriminants;
+  rust_slicet<uint64_t> offsets;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -372,12 +376,13 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 88 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 104 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
   offsetof(rust_type_infot, length) == 64 &&
-  offsetof(rust_type_infot, discriminants) == 72);
+  offsetof(rust_type_infot, discriminants) == 72 &&
+  offsetof(rust_type_infot, offsets) == 88);
 static_assert(
   sizeof(rust_projectiont) == 16 && offsetof(rust_projectiont, value) == 4 &&
   offsetof(rust_projectiont, to) == 8 &&

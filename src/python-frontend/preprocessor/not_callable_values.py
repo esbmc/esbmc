@@ -15,7 +15,7 @@ parameter that its function only calls or returns. Any other use keeps the modul
 import ast
 
 from preprocessor.function_value_methods import _binding_count, _is_local_to, _module_scope_walk
-from preprocessor.function_value_types import _REFLECTIVE, _REFLECTIVE_ATTRS, _own_nodes
+from preprocessor.function_value_types import _own_nodes, _reflective
 
 _PREFIX = "_esbmc_not_callable"
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp,
@@ -219,11 +219,6 @@ def _arity(calls, flow):
         return None
     counts = {len(c.args) for c in calls}
     return counts.pop() if len(counts) == 1 else None
-
-
-def _reflective(module):
-    return any((isinstance(n, ast.Name) and n.id in _REFLECTIVE) or (
-        isinstance(n, ast.Attribute) and n.attr in _REFLECTIVE_ATTRS) for n in ast.walk(module))
 
 
 def _wrapper_defs(arity):

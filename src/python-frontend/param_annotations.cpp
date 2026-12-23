@@ -264,10 +264,7 @@ list_annotation_of(const nlohmann::json &elem, const nlohmann::json &origin)
     {"value", {{"_type", "Name"}, {"id", "list"}}},
     {"slice", elem}};
 
-  for (const char *field :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (origin.contains(field))
-      annotation[field] = origin[field];
+  json_utils::copy_location(origin, annotation);
 
   return annotation;
 }
@@ -1444,10 +1441,7 @@ private:
   static void annotate(nlohmann::json &arg, const std::string &type)
   {
     nlohmann::json annotation{{"_type", "Name"}, {"id", type}};
-    for (const char *field :
-         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-      if (arg.contains(field))
-        annotation[field] = arg[field];
+    json_utils::copy_location(arg, annotation);
     arg["annotation"] = annotation;
   }
 
