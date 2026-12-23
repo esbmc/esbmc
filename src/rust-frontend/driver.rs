@@ -1726,6 +1726,16 @@ fn core_integer_copy<'tcx>(
         && integer(src)
         && integer(dst)
 }
+// Size 0 and alignment 1: an access reads no byte and every address will do.
+fn byteless<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    tcx.layout_of(env.as_query_input(t))
+        .is_ok_and(|layout| layout.is_zst() && layout.align.abi.bytes() == 1)
+}
+// A raw pointer or `NonNull` to such a type.
+fn byteless_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    thin_pointee(tcx, t).is_some_and(|pointee| byteless(tcx, pointee))
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
@@ -2001,7 +2011,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return None;
         }
         let layout = self.tcx.layout_of(env.as_query_input(pointee)).ok()?;
-        if !layout.is_zst() || layout.align.abi.bytes() != 1 || layout.is_uninhabited() {
+        if !byteless(self.tcx, pointee) || layout.is_uninhabited() {
             return None;
         }
         // A reference or a box (whose pointer is transmuted from its `NonNull`)
@@ -2018,6 +2028,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             });
         }
         Some(p.ty(self.body, self.tcx).ty)
+    }
+    // The element count of a copy to the raw pointer (or `NonNull`) `dst`. A
+    // zero-sized element has no bytes, and an access of size zero is valid at
+    // every address (`core::ptr`, "Safety"), but the frontend gives `()` one
+    // byte: copy none. Alignment is required even so; an element that needs
+    // more than a byte keeps its count, and so its checks.
+    fn copy_count(&self, dst: &Operand<'tcx>, count: &Operand<'tcx>) -> Result<FfiOperand, String> {
+        let dst = dst.ty(&self.body.local_decls, self.tcx);
+        if byteless_pointee(self.tcx, dst) {
+            return Ok(FfiOperand {
+                ty: Type::U64,
+                ..Default::default()
+            });
+        }
+        self.operand(count)
     }
     // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
@@ -2343,6 +2368,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if t.is_closure() {
             return self.closure_constant(t);
         }
+        if maybe_uninit(self.tcx, t) {
+            return self.maybe_uninit_constant(value, t);
+        }
         let parts = self
             .tcx
             .try_destructure_mir_constant_for_user_output(value, t)?;
@@ -2357,6 +2385,43 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let statement = pending.last_mut().unwrap();
         statement.operands = Slice::from_slice(&operands);
         statement.variant = parts.variant.map_or(0, |v| v.as_usize());
+        self.arena.borrow_mut().operands.push(operands);
+        Some(temp)
+    }
+    // `MaybeUninit::uninit()` holds no initialised byte. Another constant may
+    // hold bytes that are no value of `T` or lie in its padding, which reading
+    // it as a `T` would lose, so `T` must be plain integer data or zero-sized.
+    fn maybe_uninit_constant(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ty::Adt(def, args) = t.kind() else {
+            return None;
+        };
+        let env = ty::TypingEnv::fully_monomorphized();
+        let layout = self.tcx.layout_of(env.as_query_input(t)).ok()?;
+        let uninit = match value {
+            ConstValue::Indirect { alloc_id, offset } => {
+                let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+                    return None;
+                };
+                let range = interpret::alloc_range(offset, layout.size);
+                let mask = memory.inner().init_mask();
+                matches!(mask.is_range_initialized(range), Err(hole) if hole.size == layout.size)
+            }
+            _ => false,
+        };
+        let operand = if uninit {
+            FfiOperand::bits(Type::Unit, 0)
+        } else if layout.is_zst() || plain_bytes(self.tcx, args.type_at(0)).is_some() {
+            let field = &def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)];
+            self.materialize(value, field.ty(self.tcx, args))?
+        } else {
+            return None;
+        };
+        let operands: Box<[FfiOperand]> = Box::new([operand]);
+        let temp = self.build(t, 0, Op::UnionAggregate, FfiOperand::default())?;
+        let mut pending = self.pending.borrow_mut();
+        let statement = pending.last_mut().unwrap();
+        statement.operands = Slice::from_slice(&operands);
+        statement.variant = usize::from(!uninit);
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
     }
@@ -4568,8 +4633,9 @@ fn lower<'tcx>(
                                 body,
                                 &copy.src.ty(&body.local_decls, tcx),
                                 &copy.dst.ty(&body.local_decls, tcx),
-                            );
-                        let mut operands = vec![ctx.operand(&copy.count)?];
+                            )
+                            || byteless_pointee(tcx, copy.dst.ty(&body.local_decls, tcx));
+                        let mut operands = vec![ctx.copy_count(&copy.dst, &copy.count)?];
                         if modelled {
                             let index = ctx
                                 .temp(tcx.types.usize, 0)
@@ -5349,7 +5415,8 @@ fn lower<'tcx>(
                     // crate's `unsafe` code are lowered in place, with the
                     // non-overlap check (`copy` allows overlap) and a
                     // per-element copy that symex checks. core's own copies of
-                    // integers are lowered the same way (one memcpy or memmove);
+                    // integers (one memcpy or memmove) and every copy of
+                    // zero-sized elements (no bytes) are lowered the same way;
                     // other pointees (a `Vec` growing with another alignment)
                     // keep the unmodelled statement: a modelled loop there
                     // leaves a path only the solver can rule out.
@@ -5364,7 +5431,8 @@ fn lower<'tcx>(
                                 body,
                                 &src.node.ty(&body.local_decls, tcx),
                                 &dst.node.ty(&body.local_decls, tcx),
-                            ))
+                            )
+                            || byteless_pointee(tcx, dst.node.ty(&body.local_decls, tcx)))
                             && matches!(
                                 tcx.item_name(id).as_str(),
                                 "copy_nonoverlapping" | "copy"
@@ -5376,8 +5444,9 @@ fn lower<'tcx>(
                         let index = ctx
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let count = ctx.copy_count(&dst.node, &count.node)?;
                         let operands: Box<[FfiOperand]> =
-                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                            Box::new([count, ctx.slot(index, vec![])]);
                         let (lhs, rhs) = (ctx.operand(&src.node)?, ctx.operand(&dst.node)?);
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
@@ -5412,8 +5481,9 @@ fn lower<'tcx>(
                         let index = ctx
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let count = ctx.copy_count(&this.node, &count.node)?;
                         let operands: Box<[FfiOperand]> =
-                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                            Box::new([count, ctx.slot(index, vec![])]);
                         let (this, other) =
                             (ctx.raw_pointer(&this.node)?, ctx.raw_pointer(&other.node)?);
                         let (lhs, rhs) = if from_this {
