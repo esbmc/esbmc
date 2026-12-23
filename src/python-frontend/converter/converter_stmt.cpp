@@ -2160,6 +2160,14 @@ exprt python_converter::get_rhs_with_dict_resolution(
     call_dict_value_type(ast_node["value"]["value"]))
     return get_expr(ast_node["value"]);
 
+  // A type probe keeps only the subscript's type, so what building it plants
+  // -- a list display's elements, calls included -- is discarded rather than
+  // planted ahead of the real build (#12981).
+  const auto value_expr = [&]() {
+    return in_rhs_type_probe_ ? probe_expr(ast_node["value"])
+                              : get_expr(ast_node["value"]);
+  };
+
   // Check if we need special dict subscript handling for typed variables
   // Including list type and dict type
   typet list_type = type_handler_.get_list_type();
@@ -2168,15 +2176,14 @@ exprt python_converter::get_rhs_with_dict_resolution(
     !is_bv_type(target_kind) && !is_bool_type(target_kind) &&
     target_type != list_type && !dict_handler_->is_dict_type(target_type))
   {
-    return get_expr(ast_node["value"]);
+    return value_expr();
   }
 
-  exprt dict_expr = get_expr(ast_node["value"]["value"]);
-  if (
-    !dict_expr.type().is_struct() ||
-    !dict_handler_->is_dict_type(dict_expr.type()))
-    return get_expr(ast_node["value"]);
+  const typet base_type = probe_expr(ast_node["value"]["value"]).type();
+  if (!base_type.is_struct() || !dict_handler_->is_dict_type(base_type))
+    return value_expr();
 
+  exprt dict_expr = get_expr(ast_node["value"]["value"]);
   return dict_handler_->handle_dict_subscript(
     dict_expr,
     ast_node["value"]["slice"],
