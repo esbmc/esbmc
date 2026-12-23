@@ -692,6 +692,14 @@ public:
    */
   void retype_element_store(exprt &lhs, exprt &rhs);
 
+  /// For `x = xs[i]` with a `void *` x read from a list whose element type
+  /// was lost, store the element's type_id in item_type_id_symbol(x), so
+  /// isinstance(x, list) can read it.
+  void record_item_type(const exprt &lhs, const exprt &rhs, codet &block);
+
+  /// The symbol record_item_type stores @p var's element type_id in, if any.
+  static std::string item_type_id_symbol(const exprt &var);
+
   bool has_shared_payload(const typet &type) const;
 
   /// Whether @p lhs is a list subscript target `*(T *)item->value`.
