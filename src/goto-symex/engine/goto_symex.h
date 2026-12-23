@@ -2119,6 +2119,9 @@ protected:
   bool claim_skips_deferred = false;
   /** Set while claim() handles a user claim --check-vacuity probes. */
   bool claim_probes_vacuity = false;
+  /// The source-level pointer the dereference check being claimed is about;
+  /// nil for any other claim.
+  expr2tc claim_pointer;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -2334,10 +2337,15 @@ protected:
   goto_symext &goto_symex;
   goto_symext::statet &state;
 
+  /// The pointer that \p expr, a part of the current instruction, dereferences
+  /// and symex evaluates as \p pointer; nil if it dereferences no such pointer.
+  expr2tc source_pointer(const expr2tc &expr, const expr2tc &pointer) const;
+
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 

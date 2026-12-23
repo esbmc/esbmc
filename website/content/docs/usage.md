@@ -2034,9 +2034,10 @@ claims `FAILED`.
 Two assertions at the same position with the same description, such as the two
 bound checks of `a[i] + a[j]`, get one row each, and rows that would otherwise
 read the same end with their condition, e.g. `[(signed long int)j < 4]`
-([#7923](https://github.com/esbmc/esbmc/pull/7923)). Two claims that symbolic
-execution raises at one instruction still share a row
-([#7900](https://github.com/esbmc/esbmc/discussions/7900)).
+([#7923](https://github.com/esbmc/esbmc/pull/7923)). The dereference checks of
+two pointers, such as those of `*p + *q`, end with the pointer, e.g. `[p]`. Two
+other claims of one kind that symbolic execution raises at one instruction still
+share a row ([#7900](https://github.com/esbmc/esbmc/discussions/7900)).
 
 ### Enumerating all violating inputs
 

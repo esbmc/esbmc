@@ -43,26 +43,33 @@ struct property_locationt
   /// of assertions that share a description and a position.
   unsigned instruction = 0;
   expr2tc condition;
+  /// The source-level pointer a dereference check is about, else nil: it
+  /// orders and labels the checks of several pointers at one position.
+  expr2tc pointer;
   /// The class a CBMC goto-binary tagged the assertion with, when the report
   /// names the row after it rather than after the description.
   std::string property_class;
 };
 
 /// Where the claim \p description raised at \p pc lives, with the assertion's
-/// instruction and condition when the claim is \p pc's own assertion.
+/// instruction and condition when the claim is \p pc's own assertion, or with
+/// \p pointer when it checks a dereference of that pointer.
 property_locationt property_location(
   const goto_programt::instructiont &pc,
-  const std::string &description);
+  const std::string &description,
+  const expr2tc &pointer = expr2tc());
 
 /// The table key for the claim \p description raised at \p pc. Two assertions
 /// can share a description and a source position -- `a[i] + a[j]` has two
 /// array bound checks on one column -- so an assertion's key also names its
 /// instruction; without it they share a row, and one's violation skips the
-/// other. Any other claim symex raises there, such as a dereference check in
-/// the asserted expression, keeps description and position only.
+/// other. A dereference check symex raises there is told apart by \p pointer,
+/// the source-level pointer it is about, so `*p + *q` has two NULL checks
+/// (#13099). Any other claim keeps description and position only.
 std::string property_key(
   const goto_programt::instructiont &pc,
-  const std::string &description);
+  const std::string &description,
+  const expr2tc &pointer = expr2tc());
 
 /// A verdict together with where it applies and a note explaining how it was
 /// reached -- that a discharge came from interval analysis rather than the
@@ -169,7 +176,8 @@ reported_property_class(const optionst &options, const locationt &location);
 property_locationt classified_location(
   const optionst &options,
   const goto_programt::instructiont &pc,
-  const std::string &description);
+  const std::string &description,
+  const expr2tc &pointer = expr2tc());
 
 /// The table a claim at \p loc belongs in: a reported check's answer is kept
 /// apart from the run's verdicts.
