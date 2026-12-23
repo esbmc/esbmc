@@ -2143,24 +2143,14 @@ class CoreVisitorsMixin:
         if rewritten_nondet is not None:
             self.generic_visit(rewritten_nondet)
             return rewritten_nondet
-        rewritten_dunder = self._maybe_rewrite_operator_dunder_call(node)
-        if rewritten_dunder is not None:
-            return rewritten_dunder
-        rewritten_dict_list = self._maybe_rewrite_dict_to_list_call(node)
-        if rewritten_dict_list is not None:
-            return rewritten_dict_list
-        rewritten_iter_list = self._maybe_rewrite_list_over_iterator(node)
-        if rewritten_iter_list is not None:
-            return rewritten_iter_list
-        rewritten_instance_list = self._maybe_rewrite_list_over_instance(node)
-        if rewritten_instance_list is not None:
-            return rewritten_instance_list
-        rewritten_newtype = self._maybe_rewrite_newtype_call(node)
-        if rewritten_newtype is not None:
-            return rewritten_newtype
-        rewritten_sorted = self._maybe_rewrite_sorted_over_str(node)
-        if rewritten_sorted is not None:
-            return rewritten_sorted
+        for rewrite in (self._maybe_rewrite_operator_dunder_call,
+                        self._maybe_rewrite_dict_to_list_call,
+                        self._maybe_rewrite_list_over_iterator,
+                        self._maybe_rewrite_list_over_instance, self._maybe_rewrite_newtype_call,
+                        self._maybe_rewrite_sorted_over_str):
+            rewritten_call = rewrite(node)
+            if rewritten_call is not None:
+                return rewritten_call
 
         rewritten = self._rewrite_dataclass_api_call(node)
         if rewritten is not node:
