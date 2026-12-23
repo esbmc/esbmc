@@ -8339,6 +8339,22 @@ bool python_converter::try_bound_method_store(
   return true;
 }
 
+/// `l[i] = (n := v)`: the value runs once, ahead of the target's own checks,
+/// which may raise or read n (#12909).
+bool python_converter::try_walrus_item_store(
+  const nlohmann::json &ast_node,
+  codet &block)
+{
+  if (
+    !assignment_target_is_subscript(ast_node) ||
+    !has_non_null_value(ast_node) || !contains_named_expr(ast_node["value"]))
+    return false;
+  nlohmann::json store = ast_node;
+  store["value"] = bind_to_fresh_name(ast_node["value"], "ESBMC_item_value_");
+  get_var_assign(store, block);
+  return true;
+}
+
 bool python_converter::try_dedicated_assign(
   const nlohmann::json &ast_node,
   codet &block)
@@ -8347,7 +8363,8 @@ bool python_converter::try_dedicated_assign(
          try_numpy_slice_copy_assign(ast_node) ||
          rewrite_divergent_conditional_assign(ast_node, block) ||
          try_tagged_var_assign(ast_node, block) ||
-         try_bound_method_store(ast_node, block);
+         try_bound_method_store(ast_node, block) ||
+         try_walrus_item_store(ast_node, block);
 }
 
 // NumPy truncates a string stored into a fixed-width string array to the
@@ -8903,19 +8920,15 @@ void python_converter::get_var_assign(
 
     if (
       container_is_list && target.contains("slice") &&
-      target["slice"].is_object() && has_non_null_value(ast_node))
+      target["slice"].is_object() && ast_node.contains("value") &&
+      !ast_node["value"].is_null())
     {
       is_converting_rhs = true;
-      // Any value but None is converted again below, where its walrus binds.
-      code_blockt walrus_block;
-      const exprt rhs = contains_named_expr(ast_node["value"])
-                          ? convert_into_block(ast_node["value"], walrus_block)
-                          : get_expr(ast_node["value"]);
+      exprt rhs = get_expr(ast_node["value"]);
       is_converting_rhs = false;
 
       if (rhs.type() == none_type())
       {
-        target_block.copy_to_operands(walrus_block);
         python_list list_handler(*this, target);
         list_handler.handle_subscript_assign_none(
           container_expr, target["slice"]);

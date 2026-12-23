@@ -2268,6 +2268,7 @@ private:
     const std::string &m,
     const std::string &reader) const;
   bool try_bound_method_store(const nlohmann::json &ast_node, codet &block);
+  bool try_walrus_item_store(const nlohmann::json &ast_node, codet &block);
   /// An assignment get_var_assign leaves to a dedicated lowering, which
   /// returns true once it has converted it.
   bool try_dedicated_assign(const nlohmann::json &ast_node, codet &block);
