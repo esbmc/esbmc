@@ -4601,7 +4601,11 @@ shared-code change; `rust_type_infot` grows by three members.
 - Mutation, both solvers: master fails 8 of the 15; the others fail if the tag is never
   read, if every variant gets the first tag, or if all nested tags are equal.
 - Unit tests: 985/985. Coverage: unmeasured.
-- Limitations: `Option<bool>` and the other types under Notes in the matrix. `Vec::insert`,
+- Limitations: `Option<bool>` and the other types under Notes in the matrix. Casts of niche
+  enums were rejected before, so two gaps that `Option<u8>` and `char` already have now
+  reach them, and undefined behaviour verifies: a raw read of the payload bytes that
+  `None` leaves uninitialised gives zero (#12850), and an invalid niche value written
+  through a raw pointer (`0x110000` in an `Option<char>`) reads as `Some`. `Vec::insert`,
   `remove` and `swap_remove` of such an element are rejected as before (they accept only
   integers and zero-sized elements).
 - Next: those three methods for elements that are not integers, which 24 of the 88 crates
