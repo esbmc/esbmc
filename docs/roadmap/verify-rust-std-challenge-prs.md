@@ -3443,7 +3443,7 @@ Ch24 ask for a generic `T`, which includes `Option<&T>`, `Option<Box<T>>`,
 `Option<NonZero<T>>` and `Option<char>`.
 
 Measured 2026-12-23 on ESBMC 8.9.0, master `d8696ec7f` plus this PR, Linux x86_64, LLVM
-18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `04af9455373`
+22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `04af9455373`
 (unchanged from the Ch23 entry; nothing is copied from it). CBMC was not run on these
 crates: "expected" is the native verdict (5 seeded runs per crate).
 
