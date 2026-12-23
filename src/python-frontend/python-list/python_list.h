@@ -51,7 +51,8 @@ public:
     const std::string &input,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   static exprt build_split_list(
     python_converter &converter,
@@ -59,7 +60,8 @@ public:
     const exprt &input_expr,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   exprt get();
 
@@ -652,6 +654,15 @@ public:
     const locationt &loc,
     const exprt &start = from_integer(0, long_long_int_type()),
     const exprt &end = from_integer(INT64_MAX, long_long_int_type()));
+  /// Calls @p model (find_number's or count_number's) on @p item and @p list,
+  /// with @p bounds appended to the arguments.
+  exprt call_number_model(
+    const std::string &model,
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const std::vector<exprt> &bounds = {});
   static exprt is_absent(const exprt &index);
   exprt raise_if_absent(const exprt &index, const locationt &loc);
 
@@ -799,11 +810,12 @@ public:
   /**
    * @brief Inside a try body, raises a catchable IndexError ahead of a pop()
    * whose list is empty or whose index is out of range, before
-   * __ESBMC_list_pop asserts it
+   * __ESBMC_list_pop asserts it; returns the index the call is to read
    */
-  void guard_pop_index(
+  exprt guard_pop_index(
     const symbolt &list,
     const exprt &index,
+    const nlohmann::json &element,
     const locationt &location);
 
   /// Whether storing a `new_type` value into an element read as `old_type`

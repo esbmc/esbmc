@@ -28,13 +28,14 @@ bool is_float_type(const typet &t)
   return is_floatbv_type(python_expr::scalar_probe_type(t));
 }
 
-// A char comes from indexing a str; it is stored as a one-character str
-// (python_list::get_list_element_info), so it is read back as one.
+// The type python_list::get_list_element_info stores an element as, so the type
+// it is read back as: a char from indexing a str becomes a one-character str,
+// and an int takes its storage type.
 typet stored_element_type(const typet &t)
 {
   if (t == char_type())
     return array_typet(char_type(), from_integer(2, size_type()));
-  return t;
+  return type_handler::int_storage_type(t);
 }
 } // namespace
 
@@ -108,12 +109,21 @@ void element_type_registry::append_from(
 
 void element_type_registry::pop_last(const std::string &id, type_slot slot)
 {
+  if (const size_t n = size(id, slot))
+    erase_at(id, n - 1, slot);
+}
+
+void element_type_registry::erase_at(
+  const std::string &id,
+  size_t index,
+  type_slot slot)
+{
   slot_map &m = map_for(slot);
   auto it = m.find(id);
-  if (it == m.end())
+  if (it == m.end() || index >= it->second.size())
     return;
 
-  it->second.pop_back();
+  it->second.erase(it->second.begin() + index);
   if (it->second.empty())
     m.erase(it);
 }

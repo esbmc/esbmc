@@ -324,14 +324,20 @@ bool python_converter::is_identity_function(
   return false;
 }
 
-// reversed() is modelled as a reversed list, which has a length, but Python
-// returns an iterator, which has none. A __reversed__ may return anything.
-bool python_converter::is_reverse_iterator_len(const nlohmann::json &arg)
+// The type of a len() argument that CPython gives no length, or "". reversed()
+// is modelled as a reversed list, which has a length, but Python returns an
+// iterator, which has none; a __reversed__ may return anything. A generator or
+// a held reversed() is marked by lenless_iterators.py.
+std::string python_converter::lenless_type(const nlohmann::json &len_call)
 {
-  return json_utils::is_named_call(arg) && arg["func"]["id"] == "reversed" &&
-         arg["args"].size() == 1 && count_bindings(*ast_json, "len") == 0 &&
-         count_bindings(*ast_json, "reversed") == 0 &&
-         !is_class_instance(arg["args"][0]);
+  const nlohmann::json &arg = len_call["args"][0];
+  if (
+    json_utils::is_named_call(arg) && arg["func"]["id"] == "reversed" &&
+    arg["args"].size() == 1 && count_bindings(*ast_json, "len") == 0 &&
+    count_bindings(*ast_json, "reversed") == 0 &&
+    !is_class_instance(arg["args"][0]))
+    return "list_reverseiterator";
+  return len_call.value("esbmc_lenless", std::string());
 }
 
 exprt python_converter::get_len_on_class_instance(const nlohmann::json &element)
@@ -345,15 +351,18 @@ exprt python_converter::get_len_on_class_instance(const nlohmann::json &element)
 
   const nlohmann::json &arg = element["args"][0];
   const locationt location = get_location_from_decl(element);
-  if (is_reverse_iterator_len(arg))
+  const std::string lenless = lenless_type(element);
+  if (!lenless.empty())
   {
-    exprt sequence = get_expr(arg["args"][0]);
+    // Of a direct reversed(xs), only xs is evaluated.
+    exprt sequence =
+      get_expr(element.contains("esbmc_lenless") ? arg : arg["args"][0]);
     convert_function_call_to_side_effect(sequence);
     code_expressiont evaluate(sequence);
     evaluate.location() = location;
     current_block->copy_to_operands(evaluate);
     return get_exception_handler().gen_exception_raise(
-      "TypeError", "object of type 'list_reverseiterator' has no len()");
+      "TypeError", "object of type '" + lenless + "' has no len()");
   }
   if (has_dunder_method(arg, "__len__"))
     return checked_len_result(
@@ -1013,6 +1022,110 @@ static exprt call_as_value(const exprt &call)
   return value;
 }
 
+/// The characters a str argument \p arg points to, or \p arg itself.
+static const exprt &argument_value(const exprt &arg)
+{
+  if (!arg.is_address_of() || !arg.op0().is_index())
+    return arg;
+  const exprt &storage = arg.op0().op0();
+  return storage.type().is_array() &&
+             type_utils::is_char_storage(storage.type().subtype())
+           ? storage
+           : arg;
+}
+
+/// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
+/// where \p arg stands, or in \p before_next for a str held as an array.
+/// \p before_next is null when code planted ahead of it may change the str.
+void python_converter::keep_argument(
+  const nlohmann::json &call,
+  exprt &arg,
+  bool hoist,
+  code_blockt &planted,
+  code_blockt *before_next)
+{
+  const exprt value = argument_value(arg);
+  const bool is_str = value.type().is_array();
+  // A numpy array is passed as a reference.
+  if (
+    is_str && (!safe_to_emit_side_effecting_statement() ||
+               !type_utils::is_char_storage(value.type().subtype())))
+    return;
+  // Bound where it stands, an array would decay to a pointer, which a number
+  // parameter takes unchecked.
+  const bool bind_before_next = arg.type().is_array() && !hoist;
+  if (bind_before_next && !before_next)
+    throw std::runtime_error(
+      "Unsupported: a str argument read before a later argument's call here");
+
+  const locationt location = get_location_from_decl(call);
+  const exprt tmp = python_expr::build_symbol(
+    create_tmp_symbol(call, "$arg$", value.type(), exprt()));
+  code_declt decl(tmp);
+  decl.location() = location;
+  code_assignt assign(tmp, value);
+  assign.location() = location;
+
+  code_blockt binding;
+  code_blockt &in_place = bind_before_next ? *before_next : binding;
+  // The callee reads the str's characters, so they outlive the binding.
+  (hoist || is_str ? planted : binding).copy_to_operands(decl);
+  (hoist ? planted : in_place).copy_to_operands(assign);
+  arg = with_binding(
+    binding, is_str && arg.is_address_of() ? array_argument_address(tmp) : tmp);
+}
+
+/// Converts \p node, the argument of \p call for \p slot of \p args. Python
+/// reads an argument before a later one runs, but goto conversion moves the
+/// calls in a call's arguments ahead of the reads (#12759), so this binds each
+/// earlier argument whose value \p node may change.
+exprt python_converter::convert_argument(
+  const nlohmann::json &call,
+  const nlohmann::json &node,
+  exprt::operandst &args,
+  size_t slot)
+{
+  code_blockt *const block = current_block;
+  if (!block)
+    return get_expr(node);
+
+  const auto runs_code = [](const exprt &e) {
+    return e.is_function_call() || has_side_effect(e);
+  };
+  const size_t planted_from = block->operands().size();
+  exprt next = get_expr(node);
+  const bool effect = runs_code(next);
+  // Slot order is not evaluation order where node planted statements, or where
+  // a keyword fills a slot ahead of an argument evaluated before it.
+  const bool ordered =
+    std::none_of(
+      block->operands().begin() + planted_from,
+      block->operands().end(),
+      runs_code) &&
+    std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
+      return has_side_effect(arg) ||
+             (effect && reads_shared_storage(argument_value(arg)));
+    });
+  if (ordered && !effect)
+    return next;
+
+  const bool hoist = !ordered && can_emit_operand_statement();
+  code_blockt kept;
+  code_blockt before_next;
+  for (exprt &arg : args)
+    if (
+      reads_shared_storage(argument_value(arg)) ||
+      (hoist && has_side_effect(arg)))
+      keep_argument(call, arg, hoist, kept, ordered ? &before_next : nullptr);
+  block->operands().insert(
+    block->operands().begin() + planted_from,
+    kept.operands().begin(),
+    kept.operands().end());
+  return before_next.operands().empty()
+           ? next
+           : with_binding(before_next, call_as_value(next));
+}
+
 /// The type of the function a call of the name `name` runs: the function a
 /// variable holds, else a nested or module function of that name.
 typet python_converter::named_callee_type(const std::string &name)
@@ -1126,7 +1239,8 @@ void python_converter::convert_lambda_call(
   std::vector<std::optional<typet>> types;
   for (const auto &arg : element["args"])
   {
-    call.arguments().push_back(call_as_value(get_expr(arg)));
+    call.arguments().push_back(call_as_value(convert_argument(
+      element, arg, call.arguments(), call.arguments().size())));
     const typet &type = call.arguments().back().type();
     const type2tc probe = python_expr::scalar_probe_type(type);
     types.push_back(
@@ -1162,6 +1276,32 @@ own_parameters_named(const nlohmann::json &args, const std::string &name)
     if (args.contains(field) && args[field].is_object())
       n += args[field].value("arg", "") == name;
   return n;
+}
+
+void python_converter::pass_str_literals(
+  const nlohmann::json &args,
+  const code_typet *callee,
+  exprt::operandst &arguments)
+{
+  if (!callee)
+    return;
+  const std::size_t first = arguments.size() - args.size();
+  for (std::size_t i = 0; i < args.size(); ++i)
+  {
+    const nlohmann::json &arg = args[i];
+    exprt &value = arguments[first + i];
+    // A str literal bound to a str parameter is passed as a string constant,
+    // as a direct call passes it, so the callee knows it is not null (#12815).
+    if (
+      first + i < callee->arguments().size() &&
+      callee->arguments()[first + i].type().is_pointer() &&
+      value.type().is_array() && arg.value("_type", "") == "Constant" &&
+      arg["value"].is_string() && !is_bytes_literal(arg))
+      value = string_constantt(
+        arg["value"].get<std::string>(),
+        value.type(),
+        string_constantt::k_default);
+  }
 }
 
 /// The variable a call `name(...)` reads its callee from, `name` being
@@ -1302,12 +1442,17 @@ python_converter::call_returned_function(const nlohmann::json &element)
   }
   else
   {
-    call.function() = call_as_value(get_expr(inner));
+    exprt callee = call_as_value(get_expr(inner));
     const typet callee_pointer = pointer_typet(*callee_type);
-    if (call.function().type() != callee_pointer)
-      call.function() = typecast_exprt(call.function(), callee_pointer);
+    if (callee.type() != callee_pointer)
+      callee = typecast_exprt(callee, callee_pointer);
+    // The call that returns the callee runs ahead of the arguments.
+    exprt::operandst operands{callee};
     for (const auto &arg : element["args"])
-      call.arguments().push_back(call_as_value(get_expr(arg)));
+      operands.push_back(call_as_value(
+        convert_argument(element, arg, operands, operands.size())));
+    call.function() = operands.front();
+    call.arguments().assign(operands.begin() + 1, operands.end());
   }
   refuse_unbound_parameters(call, *callee_type, is_lambda);
   call.type() = callee_type->return_type();
@@ -1874,6 +2019,20 @@ void python_converter::refuse_mixed_instance_dict_argument(
     check(kw["value"]);
 }
 
+/// The value the call builder already bound to argument \p i, else \p kw
+/// converted now: converting it again would run what it plants twice.
+static exprt keyword_argument_value(
+  python_converter &converter,
+  const exprt::operandst &args,
+  size_t i,
+  const nlohmann::json &kw)
+{
+  const bool bound =
+    i < args.size() && !args[i].id().empty() && !args[i].is_nil();
+  // A method call converts as a statement, which has no value to pass.
+  return call_as_value(bound ? args[i] : converter.get_expr(kw["value"]));
+}
+
 exprt python_converter::get_function_call(const nlohmann::json &element)
 {
   if (!element.contains("func") || element["_type"] != "Call")
@@ -1899,10 +2058,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     attr["_type"] = "Attribute";
     attr["value"] = element["func"];
     attr["attr"] = "__call__";
-    for (const char *f :
-         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-      if (element["func"].contains(f))
-        attr[f] = element["func"][f];
+    copy_location(element["func"], attr);
     call_node["func"] = attr;
     return get_function_call(call_node);
   }
@@ -1971,10 +2127,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     nlohmann::json list_node;
     list_node["_type"] = "List";
     list_node["elts"] = nlohmann::json::array();
-    for (const char *k :
-         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-      if (element.contains(k))
-        list_node[k] = element[k];
+    copy_location(element, list_node);
     return get_expr(list_node);
   }
 
@@ -2254,7 +2407,8 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     if (element.contains("args"))
       for (const auto &arg : element["args"])
       {
-        exprt arg_expr = get_expr(arg);
+        exprt arg_expr = convert_argument(
+          element, arg, call.arguments(), call.arguments().size());
         // No parameter types to check against here, so refuse cleanly.
         if (type_handler_.is_tagged_scalar_type(arg_expr.type()))
           dynamic_type_handler_.refuse_tagged_argument();
@@ -2352,7 +2506,13 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       {
         for (const auto &arg_element : positional["args"])
         {
-          exprt arg_expr = to_value_expr(get_expr(arg_element), ns);
+          exprt arg_expr = to_value_expr(
+            convert_argument(
+              positional,
+              arg_element,
+              call.arguments(),
+              call.arguments().size()),
+            ns);
           // The pointer target only carries a return type, no parameter
           // types, so refuse cleanly instead of passing a mistyped arg.
           if (type_handler_.is_tagged_scalar_type(arg_expr.type()))
@@ -2362,6 +2522,8 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
             arg_expr = address_of_exprt(arg_expr);
           call.arguments().push_back(arg_expr);
         }
+        pass_str_literals(
+          positional["args"], resolved_func_type, call.arguments());
       }
 
       // Fill omitted trailing parameters that carry a default value (e.g. a
@@ -2647,7 +2809,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       }
 
       exprt arg_expr = function_call_expr::fold_from_bytes_byteorder(
-        get_expr(kw["value"]),
+        keyword_argument_value(*this, args, it->second, kw),
         kw["value"],
         *func_symbol,
         params,

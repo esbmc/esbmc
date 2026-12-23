@@ -269,7 +269,20 @@ protected:
     const std::string &f_name,
     const code_typet &f_type,
     bool add_reentry,
+    const code_blockt &copy_out,
+    const code_blockt &copy_in,
     exprt &body_exprt);
+  bool get_storage_param_copies(
+    const nlohmann::json &ast_node,
+    const std::string &c_name,
+    const std::string &f_name,
+    code_blockt &copy_out,
+    code_blockt &copy_in);
+  void add_code_before_returns(exprt &code, const code_blockt &exit_code);
+  void add_exit_code(exprt &body, const code_blockt &exit_code);
+  exprt copy_back_storage_args(
+    const nlohmann::json &func_ref,
+    const side_effect_expr_function_callt &call);
   bool get_struct_getter_value(
     const nlohmann::json &call,
     const exprt &object,

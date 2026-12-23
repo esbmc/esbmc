@@ -234,8 +234,16 @@ __ESBMC_HIDE:;
   return 1;
 }
 
-// Python string isspace: checks if all characters are whitespace
-_Bool __python_str_isspace(const char *s)
+// Whether c is whitespace: for a str method (str_ws) the C set and \x1c-\x1f,
+// for a bytes method the C set only.
+static _Bool __python_is_ws(unsigned char c, _Bool str_ws)
+{
+__ESBMC_HIDE:;
+  return c == ' ' || (c >= '\t' && c <= '\r') ||
+         (str_ws && c >= 0x1c && c <= 0x1f);
+}
+
+static _Bool __python_isspace_impl(const char *s, _Bool str_ws)
 {
 __ESBMC_HIDE:;
   if (!s || !*s)
@@ -243,112 +251,110 @@ __ESBMC_HIDE:;
 
   while (*s)
   {
-    unsigned char c = (unsigned char)*s;
-
-    if (!(c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-          c == '\r'))
+    if (!__python_is_ws((unsigned char)*s, str_ws))
       return 0;
-
     s++;
   }
 
   return 1;
 }
 
-// Python string lstrip: removes leading whitespace characters
-const char *__python_str_lstrip(const char *s)
+// Python string isspace: checks if all characters are whitespace
+_Bool __python_str_isspace(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_isspace_impl(s, 1);
+}
+
+_Bool __python_bytes_isspace(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_isspace_impl(s, 0);
+}
+
+static const char *__python_lstrip_impl(const char *s, _Bool str_ws)
 {
 __ESBMC_HIDE:;
   if (!s)
     return s;
 
-  while (*s && (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\v' ||
-                *s == '\f' || *s == '\r'))
-  {
+  while (*s && __python_is_ws((unsigned char)*s, str_ws))
     s++;
-  }
 
   return s;
+}
+
+static const char *__python_rstrip_impl(const char *s, _Bool str_ws)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return s;
+
+  const char *start = s;
+  const char *end = start;
+
+  while (*end)
+  {
+    end++;
+  }
+
+  while (end > start && __python_is_ws((unsigned char)*(end - 1), str_ws))
+  {
+    end--;
+  }
+
+  size_t len = (size_t)(end - start);
+  char *buffer = __ESBMC_alloca(len + 1);
+
+  size_t i = 0;
+  while (i < len)
+  {
+    buffer[i] = start[i];
+    ++i;
+  }
+
+  buffer[len] = '\0';
+
+  return buffer;
+}
+
+// Python string lstrip: removes leading whitespace characters
+const char *__python_str_lstrip(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_lstrip_impl(s, 1);
+}
+
+const char *__python_bytes_lstrip(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_lstrip_impl(s, 0);
 }
 
 // Python string rstrip: removes trailing whitespace characters
 const char *__python_str_rstrip(const char *s)
 {
 __ESBMC_HIDE:;
-  if (!s)
-    return s;
+  return __python_rstrip_impl(s, 1);
+}
 
-  const char *start = s;
-  const char *end = start;
-
-  while (*end)
-  {
-    end++;
-  }
-
-  while (end > start &&
-         (*(end - 1) == ' ' || *(end - 1) == '\t' || *(end - 1) == '\n' ||
-          *(end - 1) == '\v' || *(end - 1) == '\f' || *(end - 1) == '\r'))
-  {
-    end--;
-  }
-
-  size_t len = (size_t)(end - start);
-  char *buffer = __ESBMC_alloca(len + 1);
-
-  size_t i = 0;
-  while (i < len)
-  {
-    buffer[i] = start[i];
-    ++i;
-  }
-
-  buffer[len] = '\0';
-
-  return buffer;
+const char *__python_bytes_rstrip(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_rstrip_impl(s, 0);
 }
 
 // Python string strip: removes leading and trailing whitespace characters
 const char *__python_str_strip(const char *s)
 {
 __ESBMC_HIDE:;
-  if (!s)
-    return s;
+  return __python_rstrip_impl(__python_lstrip_impl(s, 1), 1);
+}
 
-  while (*s && (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\v' ||
-                *s == '\f' || *s == '\r'))
-  {
-    s++;
-  }
-
-  const char *start = s;
-  const char *end = start;
-
-  while (*end)
-  {
-    end++;
-  }
-
-  while (end > start &&
-         (*(end - 1) == ' ' || *(end - 1) == '\t' || *(end - 1) == '\n' ||
-          *(end - 1) == '\v' || *(end - 1) == '\f' || *(end - 1) == '\r'))
-  {
-    end--;
-  }
-
-  size_t len = (size_t)(end - start);
-  char *buffer = __ESBMC_alloca(len + 1);
-
-  size_t i = 0;
-  while (i < len)
-  {
-    buffer[i] = start[i];
-    ++i;
-  }
-
-  buffer[len] = '\0';
-
-  return buffer;
+const char *__python_bytes_strip(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_rstrip_impl(__python_lstrip_impl(s, 0), 0);
 }
 
 // Python string strip with custom chars - removes chars from both ends
@@ -1160,15 +1166,6 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
-// Whitespace predicate matching CPython str.split(None) and the constant-fold
-// path in python_list.cpp (space, tab, newline, vertical tab, form feed, CR).
-static _Bool __python_str_split_isspace(char c)
-{
-__ESBMC_HIDE:;
-  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-         c == '\r';
-}
-
 // Copy str[start, end) into a fresh NUL-terminated __ESBMC_alloca buffer and
 // append it as the next list element. Each token gets its own allocation (the
 // frontend reads element pointers independently); __ESBMC_alloca survives the
@@ -1208,8 +1205,11 @@ __ESBMC_HIDE:;
 // The string is traversed with a single monotonic scan (O(n)); each token is
 // copied into its own buffer. Keeping the scan linear (rather than re-searching
 // from each token start) matters under tight --unwind bounds.
-struct __ESBMC_PyListObj *
-__python_str_split(const char *str, const char *sep, long long maxsplit)
+static struct __ESBMC_PyListObj *__python_split_impl(
+  const char *str,
+  const char *sep,
+  long long maxsplit,
+  _Bool str_ws)
 {
 __ESBMC_HIDE:;
   if (!str)
@@ -1232,7 +1232,7 @@ __ESBMC_HIDE:;
     size_t i = 0;
     while (i < len_str)
     {
-      while (i < len_str && __python_str_split_isspace(str[i]))
+      while (i < len_str && __python_is_ws((unsigned char)str[i], str_ws))
         i++;
       if (i == len_str)
         break;
@@ -1247,7 +1247,7 @@ __ESBMC_HIDE:;
         break;
       }
 
-      while (i < len_str && !__python_str_split_isspace(str[i]))
+      while (i < len_str && !__python_is_ws((unsigned char)str[i], str_ws))
         i++;
       __python_str_split_emit(items, &count, str, start, i);
       splits++;
@@ -1291,6 +1291,21 @@ __ESBMC_HIDE:;
   list->size = count;
   return list;
 }
+
+struct __ESBMC_PyListObj *
+__python_str_split(const char *str, const char *sep, long long maxsplit)
+{
+__ESBMC_HIDE:;
+  return __python_split_impl(str, sep, maxsplit, 1);
+}
+
+struct __ESBMC_PyListObj *
+__python_bytes_split(const char *str, const char *sep, long long maxsplit)
+{
+__ESBMC_HIDE:;
+  return __python_split_impl(str, sep, maxsplit, 0);
+}
+
 // Python int() builtin - converts string to integer.
 // Returns a 64-bit value: Python ints are modelled as 64-bit everywhere else
 // in the frontend (type_handler::get_typet("int")), so a 32-bit return here
@@ -1356,6 +1371,18 @@ __ESBMC_HIDE:;
   if (*base == 0)
     *base = 10;
   return s;
+}
+
+/// Whether @p s starts with a 0 that a nonzero digit follows, which base 0
+/// rejects: int("010", 0).
+static _Bool __python_zero_led_nonzero(const char *s)
+{
+__ESBMC_HIDE:;
+  if (*s != '0')
+    return 0;
+  while (*s == '0' || *s == '_')
+    s++;
+  return *s >= '1' && *s <= '9';
 }
 
 /// Folds the digits at @p *sp into @p *result, advancing @p *sp past them and
@@ -1435,7 +1462,13 @@ __ESBMC_HIDE:;
   }
 
   const char *number_begin = s;
+  const _Bool base_zero = base == 0;
   s = __python_base_prefix(s, &base);
+  if (base_zero && s == number_begin && __python_zero_led_nonzero(s))
+  {
+    *status = 1;
+    return 0;
+  }
 
   long long result = 0;
   *status =
