@@ -35,8 +35,13 @@ should not, or vice versa.
   spelling would turn a compile error into a silently wrong answer.
 - **Comparing two `std::list` iterators with `<` is rejected**, as it is against
   libc++: a list iterator is not random-access, so the ordering has to come from
-  a user-declared `operator<`. What changed is that such a user-declared
-  operator is now *found* by argument-dependent lookup.
+  a user-declared `operator<`, which argument-dependent lookup finds.
+- **Iterator validity checks are partial.** Several containers check an
+  iterator when it is dereferenced, but the ordered associative containers,
+  `deque` and `basic_string` compare only its position with the current size,
+  and `vector` iterators get only the heap bounds check. An invalidated
+  iterator that still points in range can be dereferenced without a report; see
+  [Iterator and element-access checks](/docs/c-cpp/supported-features#iterator-and-element-access-checks).
 - Some STL container regression tests remain marked `KNOWNBUG`
   ([#4400](https://github.com/esbmc/esbmc/issues/4400)); the `regression/esbmc-cpp`
   suites are the authoritative record of which specific cases fail.
@@ -60,14 +65,18 @@ should not, or vice versa.
 
 ## Inheritance and polymorphism
 
-Base-subobject displacements — the override thunk adapting a `Base*` receiver,
+Base-subobject displacements (the override thunk adapting a `Base*` receiver,
 both arms of `dynamic_cast`, and derived-to-base conversions under a virtual
-base — are now taken from ESBMC's own class layout rather than Clang's
-`ASTRecordLayout`, which disagreed with it under the Itanium primary-base rule
-([#3894](https://github.com/esbmc/esbmc/issues/3894)). A hierarchy containing a
-virtual base keeps a flattened layout that cannot express every shape; the
-remaining ones are pinned as `KNOWNBUG` under
-`regression/esbmc-cpp/inheritance/`.
+base) are taken from ESBMC's own class layout rather than Clang's
+`ASTRecordLayout`. When no virtual base in the program is polymorphic, classes
+nest their bases and store each virtual base once
+([#12200](https://github.com/esbmc/esbmc/pull/12200)). A polymorphic virtual
+base anywhere in the program, as in the stream models, keeps the flattened
+layout, since dispatch through such a base needs per-object thunks. In the nested
+layout, `sizeof` of a class with a virtual base is the size of that layout,
+which can differ from the size the compiler gives: for `struct D : B, C` with
+`B` and `C` sharing a `virtual V`, all with one `int` member, clang on arm64
+macOS gives 40 bytes and `assert(sizeof(D) == 40)` fails under ESBMC.
 
 Converting `&Base::f` itself to a pointer to member of a derived class adjusts
 `this` to the `Base` subobject. Two conversions still only retag the pointer,
@@ -158,13 +167,15 @@ headers that have one; the models are not systematically versioned
 These are properties of bounded model checking rather than of the C++ frontend,
 but they shape what a C++ result means:
 
-- Loops are unwound to a finite bound. A plain `--unwind N` run proves the
-  absence of bugs only up to `N` iterations; use `--incremental-bmc` or
-  `--k-induction` to seek an unbounded proof.
+- Loops are unwound to a finite bound. An `--unwind N` run whose unwinding
+  assertions (on by default) pass covers every execution; with
+  `--no-unwinding-assertions` it covers only executions within `N`
+  iterations. `--incremental-bmc` raises the bound until the unwinding
+  assertions pass, a bug is found or its iteration limit is reached, and `--k-induction` seeks a proof for
+  loops that no bound covers.
 - ESBMC targets the host's architecture and operating system by default; the
   `--i386-linux`, `--i386-macos`, `--i386-win32` and `--ppc-macos` options
-  select another. Target architectures other than x86_64 are not yet
-  generically supported ([#1585](https://github.com/esbmc/esbmc/issues/1585)).
-  A target clang no longer maps — `--ppc-macos`, whose triple it rejects as
-  unknown — is reported as `PARSING ERROR` carrying clang's own diagnostic,
-  rather than crashing ESBMC.
+  select another. There is no generic option for other targets yet
+  ([#1585](https://github.com/esbmc/esbmc/issues/1585)). A target clang
+  rejects, such as `--ppc-macos`, whose triple clang reports as unknown, is
+  reported as `PARSING ERROR` with clang's own diagnostic.

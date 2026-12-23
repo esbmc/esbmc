@@ -1808,10 +1808,74 @@ frontend, so the next increments are other challenges by shape: a ZST probe of
 `slice::Iter` (`[(); N]`), `get_disjoint_unchecked_mut` and `copy_from_slice`
 from the Ch17 table, and a bound for the `Split` drain loops.
 
+### Native frontend: copies of `()` elements (esbmc#12914)
+
+Status: done in this PR (`vrs/fix-12914-unit-copy`, esbmc#12962). Chosen by the
+rule that a wrong verdict outranks a missing feature: `append`, `insert`,
+`remove` and `swap_remove` are Ch23 (`Vec` part 1) targets, and that challenge
+asks for a generic `T`, which includes zero-sized types.
+
+Measured 2026-12-22 on ESBMC master `6ce00a736` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3).
+`scripts/vrs/ch23_harnesses.py` gains 32 crates over `Vec<()>`: 16 functions,
+each with a `_fail` twin. The harnesses run alloc's MIR; nothing is copied. The
+reference is Kani 0.68.0 (`#[kani::unwind(6)]`), which gives the expected verdict
+on 32 of 32.
+
+| Result (32 crates), against Kani | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| same verdict, plain BMC | 15 (46.9%) | 22 (68.8%) | 22 (68.8%) |
+| same verdict, only with `--incremental-bmc --max-k-step 8` | 4 (12.5%) | 4 (12.5%) | 4 (12.5%) |
+| different verdict | 1 (3.1%, `append`) | 0 | 0 |
+| rejected by the frontend | 12 (37.5%) | 6 (18.8%) | 6 (18.8%) |
+
+On master `append_unit_fail` reads FAILED for the wrong reason, the false alarm.
+Left (2 crates each): `extend_from_within` and `into_iter` stop at a raw pointer
+cast of a type that holds a `()`, `split_off` at its `assert_failed` helper
+(`vec/mod.rs:3093`), as for `u8`.
+
+`push`, `pop`, `append`, `truncate`, `clear`, `insert`, `remove`, `swap_remove`,
+`deref` and `leak` are proved for `Vec<()>` of **every** length: no element
+occupies memory, so there is no loop and no bound. `extend_trusted`, `retain_mut`
+and `dedup_by` are bounded to 3 elements. This is one `T`; the challenge requires a
+generic one, so nothing here solves it.
+
+**What this PR changes.** A copy (`ptr::copy`, `ptr::copy_nonoverlapping`, their
+method forms and the MIR intrinsic) of elements of size 0 and alignment 1 gets
+the count 0. An access of size zero is valid at every address (`core::ptr`,
+"Safety"), but the frontend gives `()` one byte. Alignment is required even for
+size zero, so an element of a larger alignment keeps its count and its checks.
+Copies of such elements in core and alloc bodies are now lowered, not rejected.
+
+**Found on the way, not fixed (esbmc#12964).** `append` of a zero-sized type of
+alignment above 1 is a false alarm on master and here: the vector's dangling
+pointer is not aligned, so core's precondition fails. Kani accepts the program.
+
+Fixtures (9): `vec_unit_append_{pass,fail}`, `vec_unit_shift_{pass,fail}`,
+`vec_unit_shift_drop_{pass,fail}` (elements with a destructor),
+`unsafe_unit_copy_{pass,end_fail,misaligned_fail}`. Mutation, both solvers: with
+master's driver the first seven fail; without the alignment condition
+`unsafe_unit_copy_misaligned_fail` reads SUCCESSFUL; with "holds a `()`" in place
+of "has size 0" `unsafe_unit_copy_end_fail` reads SUCCESSFUL. All 1267
+`rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s, `CORE` and
+`THOROUGH`).
+The native oracle agrees with seven. Natively and in Kani the other two fail too,
+with another message: core's precondition, or Kani's `memcpy source region
+readable` and `` `src` must be properly aligned ``. Kani gives the expected verdict
+on all nine. No C++ changed, so there are no C++ lines to cover.
+
+**What a submission would need.** As for Challenge 23 above.
+
+Next: the false alarm esbmc#12964, then by the ranking `split_off` (6 crates with
+the `u8` and `u32` ones), `Vec::from_raw_parts` with its allocation contract
+asserted, and `drain`.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#13029 | `vrs/fix-12964-repr-align` | this PR (fixes esbmc#12964): objects, allocations and dangling pointers are aligned as rustc aligns them; 32 crates over a zero-sized type of alignment 4 added to Ch23 (18 with Kani's verdict before, 19 after under both solvers; 2 false alarms before, none after). 9 fixtures |
+| esbmc#12962 | `vrs/fix-12914-unit-copy` | this PR (fixes esbmc#12914): copies of zero-sized elements copy no bytes, `Vec<()>::append`, `insert`, `remove` and `swap_remove`; 32 `Vec<()>` crates added to Ch23 (26 with Kani's verdict under both solvers, 19 before; 6 rejected; none wrong) |
 | esbmc#12807 | `vrs/fix-12779-vec-spare-capacity` | this PR (fixes esbmc#12779): `Vec::spare_capacity_mut`, `extend_from_within`, `retain_mut`, `retain`, `dedup_by` and `dedup` lowered; Ch23 (`Vec` part 1) measured with the native frontend (112 crates, bounded; 72 to 88 with the expected verdict under Bitwuzla and Z3, none wrong, 24 rejected), `scripts/vrs/ch23_harnesses.py`. 14 fixtures |
 | esbmc#12632 | `vrs/ch22-str-iter-harnesses` | this PR (fixes esbmc#12635): Ch22 (`str` iterators) measured with the native frontend (56 crates, bounded; 26 to 45 with the expected verdict under Bitwuzla, 15 under Z3, none wrong), `scripts/vrs/ch22_harnesses.py`; `*mut [u8]` to `*mut str` casts and closure constants of closures lowered (`str[a..b]`, `str::from_utf8_mut`, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern, `Chars::nth`). 12 fixtures replace 2 `unsupported_*` ones: 955 of 955 `rust-frontend` fixtures under Bitwuzla, 954 of 955 under `--z3` |
 | esbmc#12608 | `vrs/cstr-from-bytes-with-nul-unchecked` | this PR: `CStr::from_bytes_with_nul_unchecked` in the crate's unsafe code with its safety contract (nonempty, last byte nul, no other nul) asserted at the call site; 4 `unsafe_cstr_unchecked_*` fixtures; Ch13 38 to 40 of 46 crates with the expected verdict |
@@ -3322,3 +3386,120 @@ fn main() {
 
 Next by priority: the crash esbmc#12794 (esbmc#12805 is open for it), then the
 `append` false alarm esbmc#12914, then `vec![(); n]` and `VecDeque<()>`.
+
+### Native frontend: rustc's layout for structs and enums (esbmc#12851)
+
+Status: done in this PR (`vrs/fix-12851-rust-layout`, esbmc#12946) except for
+enums with a niche tag, so esbmc#12851 stays open. Chosen by the rule that a wrong
+verdict outranks a missing feature: esbmc#12851 is a false proof, and Ch23 and Ch24
+ask for a generic `T`, which includes enums and reordered structs. esbmc#12914 (a
+false alarm) and esbmc#12850 (reads of uninitialised memory) remain. All
+1284 `rust-frontend` fixtures pass under Bitwuzla and under Z3 (120 s).
+
+Measured 2026-12-22 on ESBMC 8.9.0, master `400349d15` plus this PR, Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std
+`a53917f2dab` (nothing is copied from it here). Kani 0.68.0 (CBMC 6.11.0) is the
+reference.
+
+| Program | Kani | Before (both solvers) | After (both solvers) |
+|---|---|---|---|
+| `enum { A(u32), B(u32) }`, `Option<u32>`: raw read past the end | FAILED | SUCCESSFUL | FAILED |
+| `struct { a: u8, b: u32, c: u8 }`: raw read at byte 8 of 8 | FAILED | SUCCESSFUL | FAILED |
+| `vec![E::C, E::B(b), E::A(a)]`, payloads `u8` and `u32`: indexing | SUCCESSFUL | FAILED (`array bounds violated`) | SUCCESSFUL |
+| `struct { a: u8, b: u16, c: u8 }` transmuted to `[u8; 4]` and back | SUCCESSFUL | FAILED | SUCCESSFUL |
+| `Option<&u32>` cast to `*const u64`, read past the end | FAILED | SUCCESSFUL | rejected |
+| `vec![None, Some(I::B(2))]`, `I` an enum with a tag (niche) | not run | FAILED (false alarm) | FAILED (false alarm) |
+
+Challenge harnesses: the 2950 crates of the 22 generators in `scripts/vrs/` for
+Ch1, 2, 3, 6, 7, 9, 11, 12, 13, 14, 16, 17, 18, 20, 22, 23, 24, 25, 26, 27, 29 and 31,
+plain `esbmc main.rs`, Bitwuzla, 12 s each, 4 jobs. This run
+used commit `043bd6666` and its master `83354e930`, before the later fixes for
+references to structs ending in a slice and for `dyn` tails:
+
+| Result (2950 crates) | Master | This PR |
+|---|---|---|
+| expected verdict | 2499 (84.7%) | 2502 (84.8%) |
+| wrong verdict | 0 | 0 |
+| rejected | 156 (5.3%) | 156 (5.3%) |
+| no verdict in 12 s | 295 (10.0%) | 292 (9.9%) |
+
+The three crates that differ were over the limit on master; alone, both builds
+decide them: `ch31/pop_order_3` in 22.0 s before and 1.6 s after,
+`ch31/into_sorted_vec_3` in 9.9 s and 1.4 s, `ch2/write_bytes_u8` in 3.6 s and
+3.9 s. Under Z3 commit `9496b6080` gives the same verdict as Bitwuzla on 526 of the
+529 crates of Ch1, 2, 23, 24, 26, 27 and 29; three `ch2/write_bytes_*` exceed 12 s.
+Many crates need `--incremental-bmc`, which this comparison did not use, so the
+counts are below those of the challenges' own sections. Bounded evidence, as
+stated there; no challenge is solved.
+
+Next by priority: niche tags (the rest of esbmc#12851), then the `append` false
+alarm esbmc#12914, then initialisation tracking (esbmc#12850), which Ch23 requires.
+
+### Native frontend: the alignment of objects and pointers (esbmc#12964)
+
+Status: done in this PR (`vrs/fix-12964-repr-align`, esbmc#13029). Chosen by the
+rule that a wrong verdict outranks a missing feature: `Vec::append` is a Ch23
+(`Vec` part 1) target and that challenge asks for a generic `T`, which includes
+over-aligned types.
+
+Measured 2026-12-23 on ESBMC master `ed7b98fee` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 22, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3).
+`scripts/vrs/ch23_harnesses.py` gains 32 crates: the 16 functions of the `Vec<()>`
+ones over a zero-sized type of alignment 4, each with a `_fail` twin. The harnesses
+run alloc's MIR; nothing is copied. Kani 0.69.0 (`#[kani::unwind(6)]`) gives the
+expected verdict on 32 of 32.
+
+| Result (32 crates), against Kani | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| same verdict, plain BMC | 13 (40.6%) | 14 (43.8%) | 14 (43.8%) |
+| same verdict, only with `--incremental-bmc --max-k-step 8` | 5 (15.6%) | 5 (15.6%) | 5 (15.6%) |
+| different verdict (`leak`, `append`: false alarms) | 2 (6.3%) | 0 | 0 |
+| no verdict (`append`) | 0 | 1 (3.1%) | 1 (3.1%) |
+| rejected by the frontend | 12 (37.5%) | 12 (37.5%) | 12 (37.5%) |
+
+`append` of vectors of any length is UNKNOWN: a copy of elements of alignment above
+1 keeps its count, so its loop has no bound symex can see. With concrete lengths it
+verifies (`repr_align_zst_append_pass`). Rejected (2 crates each): `insert`,
+`remove` and `swap_remove` at a copy in alloc's body, `extend_from_within` and
+`into_iter` at an expression in `core::ptr`, `split_off` at its `assert_failed`
+helper.
+
+Cause: the frontend did not pass on the alignment rustc gives a type, so three
+kinds of address were too weakly aligned, each a false alarm on master.
+
+| Address | Master | This PR |
+|---|---|---|
+| a local, static or constant whose type has `repr(align(N))` | natural alignment of its fields | N |
+| a heap object with a layout alignment above 16 | 16 | the layout's |
+| the buffer of an empty `Vec<T>`, also `Vec<u32>`; `Layout::dangling_ptr` | 1 | the layout's |
+
+A dangling pointer addresses one empty static per alignment. A first version
+assumed the alignment on one static per call site; a site that runs twice with
+different alignments then gave the first pointer the second's alignment, a false
+proof that `dangling_align_shared_fail` pins.
+
+Crates of the Ch6, 23, 24, 25, 26, 27, 29 and 31 generators, plain `esbmc main.rs`,
+Bitwuzla, 8 s each:
+
+| Result (774 crates) | Master | This PR |
+|---|---|---|
+| expected verdict | 647 (83.6%) | 648 (83.7%) |
+| wrong verdict (`ch23/leak_aligned`) | 1 (0.1%) | 0 |
+| rejected by the frontend or by rustc | 98 (12.7%) | 98 (12.7%) |
+| no verdict in 8 s | 28 (3.6%) | 28 (3.6%) |
+
+Fixtures (9): `repr_align_{object,heap,zst_append}_{pass,fail}`,
+`vec_empty_align_{pass,fail}`, `dangling_align_shared_fail`. All 1336
+`rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s, `CORE` and
+`THOROUGH`).
+
+**Found on the way, not fixed; all three are false proofs on master too.**
+`[u8; 16]` is taken to be 16-aligned (esbmc#13032), a `repr(packed)` struct to be
+aligned for its fields (esbmc#13033), and `dealloc` or `realloc` with another
+alignment than the allocation's is not reported (esbmc#13034).
+
+**What a submission would need.** As for Challenge 23 above.
+
+Next: esbmc#13033 and esbmc#13034 (both in the frontend), initialisation tracking
+(esbmc#12850), then by the ranking `split_off` (8 crates over the four element
+types), `Vec::from_raw_parts` and `drain`.

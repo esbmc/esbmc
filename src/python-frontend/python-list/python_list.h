@@ -620,7 +620,8 @@ public:
 
   void handle_subscript_assign_none(
     const exprt &list_expr,
-    const nlohmann::json &slice_node);
+    const nlohmann::json &slice_node,
+    exprt value);
 
   size_t
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;
@@ -917,6 +918,14 @@ public:
     const exprt &src_list,
     const nlohmann::json &element,
     const std::string &model = "__ESBMC_list_copy_shallow_sz");
+
+  /// Whether @p seq is a str, or a conditional with a str arm.
+  static bool may_be_str(const exprt &seq);
+
+  /// reversed(@p value) for a str: a new list of its one-character strs, last
+  /// first. An arm of a conditional @p value that is a list is reversed as
+  /// one.
+  exprt build_reversed_str_call(const exprt &value);
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt

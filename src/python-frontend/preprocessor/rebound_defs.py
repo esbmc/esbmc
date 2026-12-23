@@ -1,16 +1,22 @@
-"""Give a def that a later import rebinds a name of its own (#12870).
+"""Give a def or import that a later import or def rebinds a name of its own
+(#12870, #12895, #12897).
 
-The converter holds one function per module-level name, and the module's own
-def hides an import of that name wherever the import stands. Such a def is
-renamed here, with the reads that run before the import. The body of a function
-runs later, so a read there means the import.
+The converter holds one meaning per module-level name: the first def, which
+also hides an import of that name wherever the import stands, or else the first
+import. A binding that is rebound is renamed here, with the reads that run
+before the statement that rebinds it. The body of a function runs later, so a
+read there means the last binding.
 """
 
 # pylint: disable=missing-function-docstring
 
 import ast
 import builtins
+import copy
 import importlib
+import sys
+from collections import defaultdict
+from types import FunctionType
 
 from preprocessor.binding_sites import binding_sites
 from preprocessor.rejection import attach_location
@@ -20,9 +26,15 @@ _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
+_RAISES = object()
+
 # Statements built from these alone run no function of the program.
 _QUIET = (ast.Import, ast.ImportFrom, ast.alias, ast.Pass, ast.Expr, ast.Assign, ast.Constant,
           ast.Name, ast.expr_context)
+
+# Nor do annotations built from these, such as `dict[str, a.B] | None`.
+_QUIET_ANNOTATION = _QUIET + (ast.Attribute, ast.Subscript, ast.Tuple, ast.List, ast.BinOp,
+                              ast.BitOr)
 
 
 def _imported_module(node):
@@ -36,9 +48,12 @@ def _imported_module(node):
     return module if str(getattr(module, "__file__", None)).endswith(".py") else None
 
 
-def _star_binds(module, name):
-    public = getattr(module, "__all__", None)
-    return hasattr(module, name) and (name in public if public is not None else name[0] != "_")
+def _star_names(stmt):
+    """The names that the star import `stmt` binds, as far as they are known."""
+    module = _imported_module(stmt)
+    if module is None:
+        return []
+    return dict.fromkeys(getattr(module, "__all__", [n for n in vars(module) if n[0] != "_"]))
 
 
 def _unwrap_guarded_import(stmt, defs):
@@ -54,13 +69,66 @@ def _unwrap_guarded_import(stmt, defs):
     return node if module and all(hasattr(module, a.name) for a in node.names) else stmt
 
 
-def _import_binds(stmt, name):
-    if not isinstance(stmt, ast.ImportFrom):
-        return False
-    if stmt.names[0].name == "*":
-        module = _imported_module(stmt)
-        return module is not None and _star_binds(module, name)
-    return any((a.asname or a.name) == name for a in stmt.names)
+def _is_star(stmt):
+    return isinstance(stmt, ast.ImportFrom) and stmt.names[0].name == "*"
+
+
+def _statement_binds(stmt):
+    """The names a def or an import binds, when the converter can hold them
+    under another name."""
+    if isinstance(stmt, _FUNCTIONS):
+        return [] if _keeps_its_name(stmt) else [stmt.name]
+    if _is_star(stmt):
+        return _star_names(stmt)
+    if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+        return [a.asname or a.name for a in stmt.names if a.asname or "." not in a.name]
+    return []
+
+
+def _spell_out_stars(body):
+    """List the names of a star import that binds one bound again later."""
+    later = set()
+    for stmt in reversed(body):
+        names = _statement_binds(stmt)
+        if _is_star(stmt) and not later.isdisjoint(names):
+            stmt.names = [ast.copy_location(ast.alias(n), stmt.names[0]) for n in names]
+        later.update(names)
+
+
+def _imported_object(stmt, name):
+    """What the import `stmt` binds `name` to, or `_RAISES` when it fails and so
+    rebinds nothing."""
+    source = next((a.name for a in stmt.names if (a.asname or a.name) == name), name)
+    try:
+        if isinstance(stmt, ast.Import):
+            return importlib.import_module(source)
+        return getattr(importlib.import_module("." * stmt.level + stmt.module), source)
+    except (Exception, SystemExit):  # pylint: disable=broad-except
+        return _RAISES
+
+
+def _imports_rebind(imports, name):
+    """Whether `imports` all succeed and bind `name` to different objects."""
+    objects = {id(_imported_object(stmt, name)) for stmt in imports}
+    return len(objects) > 1 and id(_RAISES) not in objects
+
+
+def _shadow(stmt, name, renamed):
+    """Have the def or import `stmt` no longer bind `name`. Return what a read
+    of `name` becomes, and the import of the module itself that it goes through:
+    the converter tells apart what two modules call `name` by the module read."""
+    value = ast.Name(renamed, ast.Load())
+    if isinstance(stmt, _FUNCTIONS):
+        stmt.name = renamed
+        return value, []
+    alias = next(a for a in stmt.names if (a.asname or a.name) == name)
+    if isinstance(stmt, ast.Import):
+        alias.asname = renamed
+        return value, []
+    stmt.names.remove(alias)
+    module = ast.copy_location(ast.Import([ast.alias(stmt.module, renamed)]), stmt)
+    ast.fix_missing_locations(module)
+    return ast.Attribute(value, alias.name, ast.Load()), [module]
 
 
 def _scope_binds(node, name):
@@ -106,48 +174,175 @@ def _split_reads(root, name):
 def _runs_no_function(stmt):
     if not isinstance(stmt, _FUNCTIONS):
         return all(isinstance(n, _QUIET) for n in ast.walk(stmt))
-    evaluated = [stmt.returns, *stmt.args.defaults, *stmt.args.kw_defaults]
-    evaluated += [a.annotation for a in ast.walk(stmt.args) if isinstance(a, ast.arg)]
-    return not stmt.decorator_list and all(e is None or isinstance(e, _QUIET) for e in evaluated)
+    defaults = [*stmt.args.defaults, *stmt.args.kw_defaults]
+    annotations = [
+        stmt.returns, *(a.annotation for a in ast.walk(stmt.args) if isinstance(a, ast.arg))
+    ]
+    return not stmt.decorator_list and all(
+        isinstance(n, quiet)
+        for exprs, quiet in ((defaults, _QUIET), (annotations, _QUIET_ANNOTATION))
+        for e in exprs if e for n in ast.walk(e))
 
 
-def _rename_defs(module, name, sites, module_name):
-    """Rename the defs of `name`, at each index of `sites` but the last, which
-    is that of the import that rebinds them."""
+def _keeps_its_name(function):
+    """Whether the converter gives a meaning to the name of `function`: that of
+    an overload stub, or a prefix that makes any call of it a nondet value."""
+    names = [getattr(d, "id", getattr(d, "attr", None)) for d in function.decorator_list]
+    return "overload" in names or function.name.startswith("nondet_")
+
+
+def _recursive_calls(function, name):
+    """The calls `function`, the def of `name`, makes to itself, when `name` is
+    read in no other way there and the body runs within the call."""
+    reads = _split_reads(function, name)[1]
+    direct = [n for stmt in function.body for n in _split_reads(stmt, name)[0]]
+    runs_later = isinstance(function, ast.AsyncFunctionDef) or any(
+        isinstance(n, (ast.Yield, ast.YieldFrom)) for n in _own_scope_nodes(function))
+    within = not runs_later and len(direct) == len(reads) and _all_called(function, reads)
+    return reads if within else []
+
+
+def _all_called(root, reads):
+    called = {id(n.func) for n in ast.walk(root) if isinstance(n, ast.Call)}
+    return all(id(read) in called for read in reads)
+
+
+def _refuse_early_reads(body, name, sites, module_name):
+    """Raise when a function that reads `name` may run before the last of
+    `sites` binds it. The defaults and decorators of a def run first, its body
+    does not."""
+    rebinding = body[sites[-1]]
+    header = copy.copy(rebinding)
+    header.body = []
+    stmts = [*body[:sites[-1]], header]
+    if not any(
+            _split_reads(stmt, name)[1] and not all(map(_runs_no_function, stmts[index:]))
+            for index, stmt in enumerate(stmts)):
+        return
+    verb = "defining" if isinstance(rebinding, _FUNCTIONS) else "importing"
+    over = "a def" if isinstance(body[sites[-2]], _FUNCTIONS) else "an import"
+    exc = NotImplementedError(f"{verb} '{name}' over {over} of that name, which a function that "
+                              "may already have run reads, is not supported")
+    attach_location(exc, rebinding, module_name)
+    raise exc
+
+
+class _ReplaceReads(ast.NodeTransformer):
+    """Put a copy of `value` in place of each node of `reads`."""
+
+    def __init__(self, reads, value):
+        self.reads = set(map(id, reads))
+        self.value = value
+
+    def visit_Name(self, node):  # pylint: disable=invalid-name
+        if id(node) not in self.reads:
+            return node
+        value = ast.copy_location(copy.deepcopy(self.value), node)
+        return ast.fix_missing_locations(value)
+
+
+def _plainly_called(body, reads):
+    """Whether each of `reads` is the callee of a call that is neither called
+    in turn nor a decorator."""
+    nodes = [n for stmt in body for n in ast.walk(stmt)]
+    chained = [n.func for n in nodes if isinstance(n, ast.Call)]
+    chained += [d for n in nodes for d in getattr(n, "decorator_list", [])]
+    chained = set(map(id, chained))
+    callees = {id(n.func) for n in nodes if isinstance(n, ast.Call) and id(n) not in chained}
+    return all(id(read) in callees for read in reads)
+
+
+def _reads_through_module(stmt, name, only_called):
+    """Whether the converter gives a read of the import `stmt` through its
+    module the meaning of `name`. It does so for a module, a number and a
+    called function of the program, but not for a class, a decorator, a
+    function used as a value or a name of a modelled module."""
+    value = _imported_object(stmt, name)
+    if isinstance(stmt, ast.Import):
+        origins = [getattr(value, "__name__", "")]
+    else:
+        origins = [stmt.module or "", getattr(value, "__module__", None) or ""]
+    if any(origin.split(".")[0] in sys.stdlib_module_names for origin in origins):
+        return False
+    return (isinstance(stmt, ast.Import) or isinstance(value, (int, float))
+            or (only_called and isinstance(value, FunctionType)))
+
+
+def _can_shadow(body, name, sites):
+    """Whether what the imports at `sites` but the last bind `name` to keeps its
+    meaning under another name."""
+    before = body[:sites[-1]]
+    reads = [n for stmt in before for part in _split_reads(stmt, name) for n in part]
+    reads += _split_reads(body[sites[-1]], name)[0]
+    only_called = _plainly_called(body[:sites[-1] + 1], reads)
+    imports = [body[i] for i in sites[:-1] if not isinstance(body[i], _FUNCTIONS)]
+    return not reads or all(_reads_through_module(stmt, name, only_called) for stmt in imports)
+
+
+def _rename_rebound(module, name, sites):
+    """Rename what binds `name` at each index of `sites` but the last, which is
+    that of the import or def that rebinds it. Return the imports this adds
+    after the statement at an index."""
     body = module.body
-    last = sites[-1]
-    if not all(map(_runs_no_function, body[sites[0] + 1:last])) and _split_reads(module, name)[1]:
-        exc = NotImplementedError(
-            f"importing '{name}' over a def of that name, which a function that may "
-            "already have run reads, is not supported")
-        attach_location(exc, body[last], module_name)
-        raise exc
     taken = binding_sites(module)
+    added = {}
     for index, following in zip(sites, sites[1:]):
         renamed = f"{name}__esbmc_shadowed"
         while renamed in taken:
             renamed += "_"
         taken[renamed] += 1
-        for stmt in body[index + 1:following + 1]:
-            for read in _split_reads(stmt, name)[0]:
-                read.id = renamed
-        body[index].name = renamed
+        stmt = body[index]
+        reads = [n for s in body[index + 1:following + 1] for n in _split_reads(s, name)[0]]
+        # A def that is only called has returned by the time its name is rebound.
+        if not getattr(stmt, "decorator_list", True) and _all_called(module, reads):
+            reads += _recursive_calls(stmt, name)
+        value, added[index] = _shadow(stmt, name, renamed)
+        replace = _ReplaceReads(reads, value)
+        for s in body[index:following + 1]:
+            replace.visit(s)
+    return added
 
 
-def rename_defs_rebound_by_imports(module, module_name):
-    """Keep a def apart from the one `from` import that rebinds its name."""
-    defs = {}
-    for index, stmt in enumerate(module.body):
-        # The converter runs the builtin for an import of its name, def or not.
-        if isinstance(stmt, _FUNCTIONS) and not hasattr(builtins, stmt.name):
-            defs.setdefault(stmt.name, []).append(index)
-    module.body = [_unwrap_guarded_import(stmt, defs) for stmt in module.body]
-    declarations = [n for n in ast.walk(module) if isinstance(n, ast.Global)]
+def _rebound_names(module):
+    """The indices of the statements that bind each name that defs and imports
+    alone bind, more than once and to more than one object."""
+    body = module.body
+    sites = defaultdict(list)
+    for index, stmt in enumerate(body):
+        for name in _statement_binds(stmt):
+            sites[name].append(index)
+    # These bind a module-level name from inside a nested scope.
+    declarations = [
+        getattr(n, "target", n) for n in ast.walk(module)
+        if isinstance(n, (ast.Global, ast.NamedExpr))
+    ]
     bound = binding_sites(module, [*_own_scope_nodes(module), *declarations])
-    for name, sites in defs.items():
-        imports = [i for i, stmt in enumerate(module.body) if _import_binds(stmt, name)]
-        if len(imports) != 1 or imports[0] < sites[-1]:
+    for name, indices in sites.items():
+        if len(indices) < 2 or bound[name] != sum(not _is_star(body[i]) for i in indices):
             continue
-        named = module.body[imports[0]].names[0].name != "*"
-        if bound[name] == len(sites) + named:
-            _rename_defs(module, name, sites + imports, module_name)
+        imports = [body[i] for i in indices if not isinstance(body[i], _FUNCTIONS)]
+        if len(imports) == len(indices) and not _imports_rebind(imports, name):
+            continue
+        # The converter runs the builtin for an import of its name, def or not.
+        if not (imports and hasattr(builtins, name)):
+            yield name, indices
+
+
+def rename_rebound_defs(module, module_name):
+    """Keep a def or an import apart from those that rebind its name."""
+    defs = {name for s in module.body if isinstance(s, _FUNCTIONS) for name in _statement_binds(s)}
+    module.body = [_unwrap_guarded_import(stmt, defs) for stmt in module.body]
+    _spell_out_stars(module.body)
+    added = defaultdict(list)
+    for name, indices in list(_rebound_names(module)):
+        if any(getattr(module.body[i], "level", 0) for i in indices[:-1]):
+            continue
+        if not _can_shadow(module.body, name, indices):
+            continue
+        for index, imports in _rename_rebound(module, name, indices).items():
+            added[index] += imports
+        _refuse_early_reads(module.body, name, indices, module_name)
+    module.body = [
+        s for index, stmt in enumerate(module.body) for s in (stmt, *added[index])
+        if getattr(s, "names", True)
+    ]

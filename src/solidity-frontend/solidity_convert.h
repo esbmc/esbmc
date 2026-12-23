@@ -269,7 +269,20 @@ protected:
     const std::string &f_name,
     const code_typet &f_type,
     bool add_reentry,
+    const code_blockt &copy_out,
+    const code_blockt &copy_in,
     exprt &body_exprt);
+  bool get_storage_param_copies(
+    const nlohmann::json &ast_node,
+    const std::string &c_name,
+    const std::string &f_name,
+    code_blockt &copy_out,
+    code_blockt &copy_in);
+  void add_code_before_returns(exprt &code, const code_blockt &exit_code);
+  void add_exit_code(exprt &body, const code_blockt &exit_code);
+  exprt copy_back_storage_args(
+    const nlohmann::json &func_ref,
+    const side_effect_expr_function_callt &call);
   bool get_struct_getter_value(
     const nlohmann::json &call,
     const exprt &object,
@@ -671,8 +684,11 @@ protected:
     std::string &arr_name,
     std::string &arr_id);
   bool is_mapping_set_lvalue(const nlohmann::json &json);
+  /// The `typeName` node of the mapping or array that \p expr denotes, or
+  /// empty_json if it is neither a declaration nor an index access.
+  const nlohmann::json &get_mapping_type_name(const nlohmann::json &expr);
   bool get_mapping_key_value_type(
-    const nlohmann::json &map_node,
+    const nlohmann::json &type_name,
     typet &key_t,
     typet &value_t,
     SolidityGrammar::SolType &key_sol_type,
@@ -737,6 +753,34 @@ protected:
     const exprt &src,
     const typet &dest_type,
     const locationt &location);
+  static std::string get_data_location(const nlohmann::json &type_descrpt);
+  bool has_static_array_member(const typet &t) const;
+  void allocate_member_arrays(
+    const exprt &object,
+    bool is_copy,
+    const locationt &location,
+    code_blockt &block);
+  exprt make_struct_with_own_arrays(
+    const exprt &value,
+    bool is_copy,
+    const locationt &location,
+    const exprt &target = nil_exprt());
+  void keep_member_arrays(
+    const exprt &target,
+    const exprt &copy,
+    const locationt &location,
+    code_blockt &block);
+  exprt copy_static_array(
+    const exprt &src,
+    const typet &dest_type,
+    const locationt &location);
+  exprt make_statement_expr(code_blockt block, const exprt &value);
+  void copy_struct_across_storage(
+    const nlohmann::json &dest_type,
+    const nlohmann::json &src_type,
+    const locationt &location,
+    exprt &value,
+    exprt *target = nullptr);
   bool convert_array_argument(
     const nlohmann::json &param,
     const nlohmann::json &arg_json,
@@ -966,6 +1010,10 @@ protected:
   bool is_bytes_type(const typet &t);
   bool is_bytesN_type(const typet &t);
   exprt make_aux_var(const exprt &val, const locationt &location);
+  /// Solidity runs the right-hand side of an assignment before the left one,
+  /// goto-convert the calls of the left one first.
+  void
+  evaluate_rhs_first(const exprt &lhs, exprt &rhs, const locationt &location);
   void get_bytesN_size(const exprt &src_expr, exprt &len_expr);
   exprt get_dynamic_pool();
   exprt get_opaque_bytes(const exprt &call);

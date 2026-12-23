@@ -182,6 +182,7 @@ enum Op {
     RcRaw = 105,
     BoxRaw = 106,
     NonNull = 107,
+    Dangling = 108,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -251,6 +252,8 @@ struct FfiType {
     field_names: Slice<Slice<u8>>,
     length: u64,
     discriminants: Slice<u64>,
+    offsets: Slice<u64>,
+    align: u64,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -323,10 +326,11 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 88 && offset_of!(FfiType, pointee) == 8);
+    assert!(size_of::<FfiType>() == 112 && offset_of!(FfiType, align) == 104);
+    assert!(offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
-    assert!(offset_of!(FfiType, discriminants) == 72);
+    assert!(offset_of!(FfiType, discriminants) == 72 && offset_of!(FfiType, offsets) == 88);
     assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
@@ -389,6 +393,9 @@ struct TypeInfo {
     field_names: Vec<String>,
     length: u64,
     discriminants: Vec<u64>,
+    offsets: Vec<u64>,
+    // rustc's alignment, or 0 for an unsized type.
+    align: u64,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -543,6 +550,12 @@ impl<'tcx> Types<'tcx> {
         self.visiting.pop();
         let mut info = info?;
         info.name = self.unique(info.name);
+        let env = ty::TypingEnv::fully_monomorphized();
+        info.align = tcx
+            .layout_of(env.as_query_input(t))
+            .ok()
+            .filter(|layout| layout.is_sized())
+            .map_or(0, |layout| layout.align.abi.bytes());
         let entry = self.list.len();
         if info.pointee == DEFERRED {
             self.deferred.push((entry, pointee(t)?));
@@ -663,6 +676,10 @@ impl<'tcx> Types<'tcx> {
                     def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)].ty(tcx, args),
                 )],
             ),
+            // The pointers a `TypeId` holds are always integers: its hash.
+            ty::Adt(..) if is_type_id(tcx, t) => {
+                (Type::Struct, vec![("data".to_string(), type_id_data(tcx))])
+            }
             ty::Adt(def, args) if def.is_union() => {
                 (Type::Union, union_fields(tcx, t, *def, args)?)
             }
@@ -698,6 +715,18 @@ impl<'tcx> Types<'tcx> {
             info.fields.push(self.entry(tcx, ty)?);
             info.field_names.push(name);
         }
+        if matches!(kind, Type::Struct | Type::Tuple) && rust_layout(tcx, t, 0) {
+            let env = ty::TypingEnv::fully_monomorphized();
+            let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+            info.length = layout.size.bytes();
+            // A `MaybeUninit` is represented by its `value`, at offset 0.
+            info.offsets = (0..info.fields.len())
+                .map(|i| match maybe_uninit(tcx, t) {
+                    true => 0,
+                    false => layout.fields.offset(i).bytes(),
+                })
+                .collect();
+        }
         Some(info)
     }
     // The discriminant comes first, then one struct per variant, named after
@@ -710,16 +739,30 @@ impl<'tcx> Types<'tcx> {
         def: ty::AdtDef<'tcx>,
         args: ty::GenericArgsRef<'tcx>,
     ) -> Option<TypeInfo> {
+        let placed = tagged_layout(tcx, t, 0);
+        let tag = placed.map_or_else(|| t.discriminant_ty(tcx), |(tag, _)| tag);
         let mut info = TypeInfo {
             kind: Type::Enum,
             name: t.to_string(),
-            fields: vec![self.entry(tcx, t.discriminant_ty(tcx))?],
+            fields: vec![self.entry(tcx, tag)?],
             field_names: vec!["discriminant".into()],
             ..Default::default()
         };
+        // Every payload spans from the first field that has a size to the end.
+        let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
+        let start = placed.map_or(0, |(_, layout)| {
+            let variants = def.variants().indices();
+            variants
+                .map(|index| layout.for_variant(&cx, index))
+                .flat_map(|v| (0..v.fields.count()).map(move |i| (v, i)))
+                .filter(|(v, i)| !v.field(&cx, *i).is_zst())
+                .map(|(v, i)| v.fields.offset(i).bytes())
+                .min()
+                .unwrap_or_else(|| layout.size.bytes())
+        });
         for (index, variant) in def.variants().iter_enumerated() {
             let name = variant.name.to_string();
-            if name == "discriminant" {
+            if matches!(name.as_str(), "discriminant" | "payload") {
                 return None;
             }
             let mut payload = TypeInfo {
@@ -731,16 +774,146 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
+            if let Some((_, layout)) = placed {
+                let variant = layout.for_variant(&cx, index);
+                payload.length = layout.size.bytes() - start;
+                payload.offsets = (0..payload.fields.len())
+                    .map(|i| variant.fields.offset(i).bytes().saturating_sub(start))
+                    .collect();
+                info.offsets.push(start);
+            }
             payload.name = self.unique(payload.name);
             self.list.push(payload);
             info.fields.push(self.list.len() - 1);
             info.field_names.push(name);
-            let discr = def.discriminant_for_variant(tcx, index);
-            info.discriminants.push(discr.val as u64);
-            info.discriminants.push((discr.val >> 64) as u64);
+            let mut discr = def.discriminant_for_variant(tcx, index).val;
+            if let Some((tag, _)) = placed {
+                let env = ty::TypingEnv::fully_monomorphized();
+                let tag = tcx.layout_of(env.as_query_input(tag)).ok()?;
+                discr = tag.size.truncate(discr);
+            }
+            info.discriminants.push(discr as u64);
+            info.discriminants.push((discr >> 64) as u64);
+        }
+        if let Some((_, layout)) = placed {
+            info.length = layout.size.bytes();
+            info.offsets.insert(0, 0);
         }
         Some(info)
     }
+}
+// Whether the frontend gives `t` the size and the field offsets rustc does
+// (esbmc#12851). `()` and the other zero-sized scalars take a byte.
+fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let t = tcx
+        .try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+        .unwrap_or(t);
+    let inner = |t| depth < 32 && rust_layout(tcx, t, depth + 1);
+    match t.kind() {
+        ty::Never | ty::FnDef(..) => false,
+        ty::Pat(base, _) => inner(*base),
+        // A reference to a struct ending in a slice has a pointer per field.
+        ty::Ref(_, to, _) | ty::RawPtr(to, _) => {
+            to.is_sized(tcx, env)
+                || matches!(to.kind(), ty::Slice(_) | ty::Str | ty::Dynamic(..))
+                || slice_newtype(tcx, *to).is_some()
+        }
+        ty::Array(element, _) | ty::Slice(element) => inner(*element),
+        ty::Tuple(ts) => !ts.is_empty() && ts.iter().all(inner),
+        ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
+        ty::Adt(_, args) if maybe_uninit(tcx, t) => inner(args.type_at(0)),
+        ty::Adt(def, args) if def.is_union() => union_fields(tcx, t, *def, args).is_some(),
+        ty::Adt(def, _) if def.is_enum() => tagged_layout(tcx, t, depth).is_some(),
+        ty::Adt(def, args) => {
+            def.repr().pack.is_none()
+                && !def.repr().simd()
+                && def.all_fields().all(|f| inner(f.ty(tcx, args)))
+                && (!maybe_unsized(tcx, *def) || declared_order(tcx, t))
+        }
+        _ => true,
+    }
+}
+// Whether the last field of a struct is unsized in some instance. A reference
+// to that instance finds the other fields where declaration order puts them.
+fn maybe_unsized<'tcx>(tcx: TyCtxt<'tcx>, def: ty::AdtDef<'tcx>) -> bool {
+    def.non_enum_variant().tail_opt().is_some_and(|f| {
+        let t = tcx.type_of(f.did).instantiate_identity().skip_norm_wip();
+        !t.is_sized(tcx, ty::TypingEnv::post_analysis(tcx, def.did()))
+    })
+}
+// Whether rustc places the fields of the struct `t` in declaration order, each
+// at the first multiple of its alignment.
+fn declared_order<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
+    let Ok(layout) = tcx.layout_of(cx.typing_env.as_query_input(t)) else {
+        return false;
+    };
+    let mut end = rustc_abi::Size::ZERO;
+    (0..layout.fields.count()).all(|i| {
+        let field = layout.field(&cx, i);
+        let start = end.align_to(field.align.abi);
+        end = start + field.size;
+        layout.fields.offset(i) == start
+    })
+}
+// Whether a value of type `t` holds no pointer.
+fn pointer_free<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let t = tcx
+        .try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+        .unwrap_or(t);
+    let inner = |t| depth < 32 && pointer_free(tcx, t, depth + 1);
+    match t.kind() {
+        ty::Pat(base, _) => inner(*base),
+        ty::Array(element, _) => inner(*element),
+        ty::Tuple(ts) => ts.iter().all(inner),
+        ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
+        ty::Adt(def, args) => def.all_fields().all(|f| inner(f.ty(tcx, args))),
+        _ => scalar(t).is_some(),
+    }
+}
+// The tag's type and the layout of an enum with a tag of its own whose fields
+// are laid out as rustc does. The payloads of several variants overlap in a
+// union, which cannot track what a pointer in it points to.
+fn tagged_layout<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    depth: u32,
+) -> Option<(Ty<'tcx>, ty::layout::TyAndLayout<'tcx>)> {
+    use rustc_abi::{Primitive, TagEncoding, Variants};
+    let env = ty::TypingEnv::fully_monomorphized();
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    let Variants::Multiple {
+        tag,
+        tag_encoding: TagEncoding::Direct,
+        ..
+    } = &layout.variants
+    else {
+        return None;
+    };
+    let Primitive::Int(tag, signed) = tag.primitive() else {
+        return None;
+    };
+    let mut payloads = 0;
+    for variant in def.variants() {
+        let mut empty = true;
+        for f in &variant.fields {
+            let f = tcx
+                .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
+                .ok()?;
+            if depth >= 32 || !rust_layout(tcx, f, depth + 1) {
+                return None;
+            }
+            empty &= tcx.layout_of(env.as_query_input(f)).ok()?.is_zst();
+        }
+        payloads += usize::from(!empty);
+    }
+    ((payloads <= 1 || pointer_free(tcx, t, 0)) && layout.fields.offset(0).bytes() == 0)
+        .then(|| (ty::layout::IntegerExt::to_ty(&tag, tcx, signed), layout))
 }
 // The pointee of an entry whose pointee is not in the type table yet.
 const DEFERRED: usize = usize::MAX;
@@ -777,9 +950,17 @@ fn components<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Vec<Ty<'tcx>> {
 // Levels of components searched: a finite chain of distinct types is far
 // shorter, at about six per `Option<Box<_>>` link.
 const COMPONENT_LEVELS: usize = 4096;
-// Whether `t` holds or points to itself. None if its components never repeat
-// (`struct S<'a, T>(T, Option<&'a S<'a, (T, T)>>)`).
+// Whether `t` holds or points to itself.
 fn recursive<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<bool> {
+    reaches(tcx, t, |component| component == t)
+}
+// Whether `t` holds or points to a type that `wanted` accepts. None if its
+// components never repeat (`struct S<'a, T>(T, Option<&'a S<'a, (T, T)>>)`).
+fn reaches<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    wanted: impl Fn(Ty<'tcx>) -> bool,
+) -> Option<bool> {
     let mut seen = std::collections::HashSet::new();
     let mut level = vec![t];
     for _ in 0..COMPONENT_LEVELS {
@@ -787,7 +968,7 @@ fn recursive<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<bool> {
             return Some(false);
         }
         level = level.iter().flat_map(|&t| components(tcx, t)).collect();
-        if level.contains(&t) {
+        if level.iter().any(|&t| wanted(t)) {
             return Some(true);
         }
         level.retain(|&t| seen.insert(t));
@@ -1071,6 +1252,7 @@ fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::boxed::Box::<T, A>::into_pin"
                 | "std::boxed::Box::<T>::pin"
         )
+        || box_downcast(tcx, def)
         || box_deref_method(tcx, def)
         || pin_box_from(tcx, def)
 }
@@ -1087,6 +1269,16 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::boxed::Box::<T, A>::new_uninit_in"
                 | "std::boxed::Box::<T, A>::try_new_uninit_in"
         )
+}
+// `downcast` of a `Box<dyn Any>` or `Box<dyn Error>` and the unchecked form it
+// calls once the `TypeId`s agree: the box's pointer, retyped.
+fn box_downcast(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.def_path(def)
+        .to_string_no_crate_verbose()
+        .starts_with("::boxed::convert::")
+        && tcx
+            .opt_item_name(def)
+            .is_some_and(|n| matches!(n.as_str(), "downcast" | "downcast_unchecked"))
 }
 // `From<Box<T, A>> for Pin<Box<T, A>>`, which `Box::pin` uses.
 fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -1579,11 +1771,10 @@ fn holds_unit_member<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         }
 }
 
-// A raw pointer cast between pointees of different types where either holds a
-// `()`. The frontend gives `()` one byte, so the
-// object behind the pointer is larger than Rust's, and an access through the
-// new type could pass a bounds check Rust's layout fails (esbmc#12622).
-fn zst_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+// The pointees of a raw pointer cast that changes them; a slice pointer's is
+// its element. The alignment check rustc inserts at a dereference casts to
+// `*const ()` and takes the address; a `()` pointee reads no byte.
+fn retyped<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<[Ty<'tcx>; 2]> {
     let env = ty::TypingEnv::fully_monomorphized();
     let element = |t: Ty<'tcx>| match t.kind() {
         ty::RawPtr(inner, _) if inner.is_slice() => inner.sequence_element_type(tcx),
@@ -1591,13 +1782,22 @@ fn zst_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> boo
         _ => t,
     };
     let (from, to) = (element(from), element(to));
-    // The alignment check rustc inserts at a dereference casts to `*const ()`
-    // and takes the address; a `()` pointee reads no byte.
-    from != to
-        && !to.is_unit()
-        && from.is_sized(tcx, env)
-        && to.is_sized(tcx, env)
-        && (holds_unit_member(tcx, from, 0) || holds_unit_member(tcx, to, 0))
+    (from != to && !to.is_unit() && from.is_sized(tcx, env) && to.is_sized(tcx, env))
+        .then_some([from, to])
+}
+
+// A raw pointer cast between pointees of different types where either holds a
+// `()`. The frontend gives `()` one byte, so the
+// object behind the pointer is larger than Rust's, and an access through the
+// new type could pass a bounds check Rust's layout fails (esbmc#12622).
+fn zst_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    retyped(tcx, from, to).is_some_and(|ts| ts.iter().any(|&t| holds_unit_member(tcx, t, 0)))
+}
+
+// The same for any type whose layout is not rustc's (esbmc#12851), such as
+// `Option<&T>`, whose tag is a niche of its payload in Rust.
+fn foreign_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    retyped(tcx, from, to).is_some_and(|ts| ts.iter().any(|&t| !rust_layout(tcx, t, 0)))
 }
 
 // `<[T]>::get_disjoint_unchecked_mut::<I, N>`: the index type `I` is the
@@ -1726,9 +1926,26 @@ fn core_integer_copy<'tcx>(
         && integer(src)
         && integer(dst)
 }
+// Size 0 and alignment 1: an access reads no byte and every address will do.
+fn byteless<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    tcx.layout_of(env.as_query_input(t))
+        .is_ok_and(|layout| layout.is_zst() && layout.align.abi.bytes() == 1)
+}
+// A raw pointer or `NonNull` to such a type.
+fn byteless_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    thin_pointee(tcx, t).is_some_and(|pointee| byteless(tcx, pointee))
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
+}
+fn is_type_id(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::TypeId))
+}
+// The two halves of a `TypeId`'s 128-bit hash, declared as pointers in core.
+fn type_id_data<'tcx>(tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
+    Ty::new_array(tcx, tcx.types.usize, 2)
 }
 // The bytes of the integers a type holds, if it is only integers, arrays,
 // tuples and structs of them with no padding; every bit pattern of such a
@@ -1745,6 +1962,7 @@ fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
             plain_bytes(tcx, *element)?.checked_mul(length.try_to_target_usize(tcx)?)?
         }
         ty::Tuple(ts) => sum(ts.iter().collect())?,
+        ty::Adt(..) if is_type_id(tcx, t) => plain_bytes(tcx, type_id_data(tcx))?,
         ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => sum(def
             .all_fields()
             .map(|f| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args))))
@@ -1801,6 +2019,17 @@ fn str_to_bytes<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     matches!((from.kind(), to.kind()),
         (ty::Ref(_, f, ty::Mutability::Not), ty::Ref(_, t, ty::Mutability::Not))
             if f.is_str() && *t == Ty::new_slice(tcx, tcx.types.u8))
+}
+// `[*const T; N]` as `[&T; N]`, or `[*mut T; N]` as `[&mut T; N]`, of a sized T:
+// both sides are arrays of the same pointers.
+fn pointer_array<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let (ty::Array(from, n), ty::Array(to, m)) = (from.kind(), to.kind()) else {
+        return false;
+    };
+    n == m
+        && thin_pointer(tcx, *from)
+        && matches!((from.kind(), to.kind()),
+            (ty::RawPtr(p, a), ty::Ref(_, q, b)) if p == q && a == b)
 }
 // A transmute between two plain-data types of the same size.
 fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
@@ -2001,7 +2230,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return None;
         }
         let layout = self.tcx.layout_of(env.as_query_input(pointee)).ok()?;
-        if !layout.is_zst() || layout.align.abi.bytes() != 1 || layout.is_uninhabited() {
+        if !byteless(self.tcx, pointee) || layout.is_uninhabited() {
             return None;
         }
         // A reference or a box (whose pointer is transmuted from its `NonNull`)
@@ -2018,6 +2247,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             });
         }
         Some(p.ty(self.body, self.tcx).ty)
+    }
+    // The element count of a copy to the raw pointer (or `NonNull`) `dst`. A
+    // zero-sized element has no bytes, and an access of size zero is valid at
+    // every address (`core::ptr`, "Safety"), but the frontend gives `()` one
+    // byte: copy none. Alignment is required even so; an element that needs
+    // more than a byte keeps its count, and so its checks.
+    fn copy_count(&self, dst: &Operand<'tcx>, count: &Operand<'tcx>) -> Result<FfiOperand, String> {
+        let dst = dst.ty(&self.body.local_decls, self.tcx);
+        if byteless_pointee(self.tcx, dst) {
+            return Ok(FfiOperand {
+                ty: Type::U64,
+                ..Default::default()
+            });
+        }
+        self.operand(count)
     }
     // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
@@ -2037,6 +2281,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 }
                 _ => self.fail(span, "place"),
             };
+        }
+        if p.iter_projections().any(|(base, e)| {
+            matches!(e, ProjectionElem::Field(..))
+                && is_type_id(self.tcx, base.ty(self.body, self.tcx).ty)
+        }) {
+            return self.fail(span, "access to the data of a TypeId");
         }
         let projection = p
             .iter_projections()
@@ -2234,17 +2484,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let ty::Closure(_, args) = t.kind() else {
             return None;
         };
-        let operands: Box<[FfiOperand]> = args
+        let operands = args
             .as_closure()
             .upvar_tys()
             .iter()
             .map(|upvar| upvar.is_closure().then(|| self.closure_constant(upvar))?)
-            .collect::<Option<Vec<_>>>()?
-            .into();
-        let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
-        self.pending.borrow_mut().last_mut().unwrap().operands = Slice::from_slice(&operands);
-        self.arena.borrow_mut().operands.push(operands);
-        Some(temp)
+            .collect::<Option<Vec<_>>>()?;
+        self.build_aggregate(t, operands.into())
     }
     // A scalar constant is an operand; a tuple, struct, enum or array constant
     // is built field by field into a fresh local, and a reference constant
@@ -2331,32 +2577,92 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => None,
         };
         if let Some(base) = niche {
-            let operands: Box<[FfiOperand]> = Box::new([self.materialize(value, base)?]);
-            let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
-            let mut pending = self.pending.borrow_mut();
-            pending.last_mut().unwrap().operands = Slice::from_slice(&operands);
-            self.arena.borrow_mut().operands.push(operands);
-            return Some(temp);
+            return self.build_aggregate(t, [self.materialize(value, base)?].into());
+        }
+        if is_type_id(self.tcx, t) {
+            return self.type_id_constant(value, t);
         }
         // A closure constant has no data: each upvar is itself a closure
         // constant (`map_fold`'s closure holds two).
         if t.is_closure() {
             return self.closure_constant(t);
         }
+        if maybe_uninit(self.tcx, t) {
+            return self.maybe_uninit_constant(value, t);
+        }
         let parts = self
             .tcx
             .try_destructure_mir_constant_for_user_output(value, t)?;
-        let operands: Box<[FfiOperand]> = parts
+        let operands = parts
             .fields
             .iter()
             .map(|(v, ft)| self.materialize(*v, *ft))
-            .collect::<Option<Vec<_>>>()?
-            .into();
-        let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
+            .collect::<Option<Vec<_>>>()?;
+        let temp = self.build_aggregate(t, operands.into())?;
+        self.pending.borrow_mut().last_mut()?.variant = parts.variant.map_or(0, |v| v.as_usize());
+        Some(temp)
+    }
+    // A `TypeId` constant: each pointer it holds has the offset that is half
+    // of the type's hash, the integer codegen emits.
+    fn type_id_constant(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ConstValue::Indirect { alloc_id, offset } = value else {
+            return None;
+        };
+        let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+            return None;
+        };
+        let size = self.tcx.data_layout.pointer_size();
+        let half = |at| {
+            let range = interpret::alloc_range(at, size);
+            let half = memory.inner().read_scalar(&self.tcx, range, true).ok()?;
+            let interpret::Scalar::Ptr(pointer, _) = half else {
+                return None;
+            };
+            let (provenance, hash) = pointer.into_raw_parts();
+            matches!(
+                self.tcx.global_alloc(provenance.alloc_id()),
+                interpret::GlobalAlloc::TypeId { .. }
+            )
+            .then(|| FfiOperand::bits(Type::U64, hash.bytes().into()))
+        };
+        let halves = [half(offset)?, half(offset + size)?];
+        let data = self.build_aggregate(type_id_data(self.tcx), halves.into())?;
+        self.build_aggregate(t, [data].into())
+    }
+    // `MaybeUninit::uninit()` holds no initialised byte. Another constant may
+    // hold bytes that are no value of `T` or lie in its padding, which reading
+    // it as a `T` would lose, so `T` must be plain integer data or zero-sized.
+    fn maybe_uninit_constant(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ty::Adt(def, args) = t.kind() else {
+            return None;
+        };
+        let env = ty::TypingEnv::fully_monomorphized();
+        let layout = self.tcx.layout_of(env.as_query_input(t)).ok()?;
+        let uninit = match value {
+            ConstValue::Indirect { alloc_id, offset } => {
+                let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+                    return None;
+                };
+                let range = interpret::alloc_range(offset, layout.size);
+                let mask = memory.inner().init_mask();
+                matches!(mask.is_range_initialized(range), Err(hole) if hole.size == layout.size)
+            }
+            _ => false,
+        };
+        let operand = if uninit {
+            FfiOperand::bits(Type::Unit, 0)
+        } else if layout.is_zst() || plain_bytes(self.tcx, args.type_at(0)).is_some() {
+            let field = &def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)];
+            self.materialize(value, field.ty(self.tcx, args))?
+        } else {
+            return None;
+        };
+        let operands: Box<[FfiOperand]> = Box::new([operand]);
+        let temp = self.build(t, 0, Op::UnionAggregate, FfiOperand::default())?;
         let mut pending = self.pending.borrow_mut();
         let statement = pending.last_mut().unwrap();
         statement.operands = Slice::from_slice(&operands);
-        statement.variant = parts.variant.map_or(0, |v| v.as_usize());
+        statement.variant = usize::from(!uninit);
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
     }
@@ -2471,6 +2777,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ..Default::default()
         });
         Some(self.slot(temp, vec![]))
+    }
+    fn build_aggregate(&self, t: Ty<'tcx>, operands: Box<[FfiOperand]>) -> Option<FfiOperand> {
+        let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
+        self.pending.borrow_mut().last_mut()?.operands = Slice::from_slice(&operands);
+        self.arena.borrow_mut().operands.push(operands);
+        Some(temp)
     }
     // An immutable static reads as a constant of its initializer. A static
     // whose memory may change (`static mut`, interior mutability) is rejected:
@@ -3126,6 +3438,30 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         Ok((self.slot(id, projection), self.untuple(&tuple.node)?))
     }
     // An operand of `dyn` type, which only `move *p` of a fat pointer p is.
+    // Whether a cast in a crate with `unsafe` code gives memory that holds a
+    // `TypeId` another type, through which its hash could be read: rustc
+    // derives the hash from the crate's name too, so no verdict on it holds in
+    // general. Only `TypeId`'s `==` may compare the hashes.
+    fn exposes_type_id(&self, kind: CastKind, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+        let retypes = matches!(
+            kind,
+            CastKind::Transmute | CastKind::PtrToPtr | CastKind::PointerExposeProvenance
+        ) || (matches!(
+            kind,
+            CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _)
+        ) && reaches(self.tcx, to, |t| t.is_trait()) != Some(false));
+        // core inlines `TypeId`'s `==` into its callers.
+        let core_eq =
+            self.entry.is_some() && is_type_id(self.tcx, from) && to == self.tcx.types.u128;
+        self.crate_unsafe
+            && retypes
+            && from != to
+            && (from.builtin_deref(true).is_none()
+                || from.builtin_deref(true) != to.builtin_deref(true))
+            && (is_type_id(self.tcx, from)
+                || reaches(self.tcx, from, |t| is_type_id(self.tcx, t)) != Some(false))
+            && !core_eq
+    }
     fn unsized_operand(&self, op: &Operand<'tcx>) -> bool {
         op.ty(&self.body.local_decls, self.tcx).is_trait()
     }
@@ -3163,6 +3499,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             },
             ..Default::default()
         };
+        if let Rvalue::Cast(kind, o, to) = rv {
+            if self.exposes_type_id(*kind, o.ty(&self.body.local_decls, self.tcx), *to) {
+                return self.fail(span, "cast of memory that holds a TypeId");
+            }
+        }
         // A transmute is lowered by representation, which core's callers keep
         // valid; in the crate only a char (checked), a pointer's address, plain
         // integer data, an array into its `MaybeUninit` elements and the
@@ -3190,6 +3531,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && zst_layout_cast(self.tcx, from, *to)
             {
                 return self.fail(span, "raw pointer cast of a type that holds a ()");
+            }
+            // alloc's own casts serve accesses of the allocation's type.
+            if self.body.source.def_id().is_local()
+                && matches!(from.kind(), ty::RawPtr(..))
+                && matches!(to.kind(), ty::RawPtr(..))
+                && foreign_layout_cast(self.tcx, from, *to)
+            {
+                return self.fail(
+                    span,
+                    "raw pointer cast of a type whose layout differs from Rust's",
+                );
             }
         }
         match rv {
@@ -3262,6 +3614,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 ) =>
             {
                 s.op = Op::FloatBits;
+                s.lhs = self.operand(o)?;
+            }
+            // `<[T; N]>::each_ref` and `each_mut`: an array of thin raw
+            // pointers as the references they were taken from. A transmute in the
+            // crate may make an invalid reference.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if !self.body.source.def_id().is_local()
+                    && pointer_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                s.op = Op::Use;
                 s.lhs = self.operand(o)?;
             }
             // `[T; N] == [U; N]` transmutes `&[U; N]` to `&[T; N]`, a copy
@@ -3406,7 +3768,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 if !to.is_raw_ptr() {
                     projection.push(Projection::Field(0));
                 }
-                return self.dangling(self.tcx.types.u8, self.slot(id, projection));
+                s.dst = self.slot(id, projection);
+                s.op = Op::Dangling;
+                s.lhs = self.operand(o)?;
             }
             // `NonNull::from_ref` after erasing the pointee: a thin raw
             // pointer becomes the `NonNull`'s own pointer field, cast to
@@ -4568,8 +4932,9 @@ fn lower<'tcx>(
                                 body,
                                 &copy.src.ty(&body.local_decls, tcx),
                                 &copy.dst.ty(&body.local_decls, tcx),
-                            );
-                        let mut operands = vec![ctx.operand(&copy.count)?];
+                            )
+                            || byteless_pointee(tcx, copy.dst.ty(&body.local_decls, tcx));
+                        let mut operands = vec![ctx.copy_count(&copy.dst, &copy.count)?];
                         if modelled {
                             let index = ctx
                                 .temp(tcx.types.usize, 0)
@@ -4913,6 +5278,18 @@ fn lower<'tcx>(
                 let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
+                // The `cast` methods of raw pointers and `NonNull`.
+                if body.source.def_id().is_local()
+                    && tcx.crate_name(id.krate).as_str() == "core"
+                    && tcx.item_name(id).as_str() == "cast"
+                    && matches!(fn_args.types().collect::<Vec<_>>()[..], [from, to]
+                        if foreign_layout_cast(tcx, from, to))
+                {
+                    return ctx.fail(
+                        term.source_info.span,
+                        "raw pointer cast of a type whose layout differs from Rust's",
+                    );
+                }
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
@@ -4979,7 +5356,9 @@ fn lower<'tcx>(
                             thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
                         }))
                     && !(byte_offset_method(tcx, id)
-                        && !fn_args.types().any(|t| holds_unit(tcx, t, 0)))
+                        && !fn_args
+                            .types()
+                            .any(|t| holds_unit(tcx, t, 0) || !rust_layout(tcx, t, 0)))
                     // `align_to` and `align_to_mut` transmute the aligned middle
                     // of the slice, which is sound for any bit pattern only
                     // between integers (no padding, no invalid values).
@@ -5349,7 +5728,8 @@ fn lower<'tcx>(
                     // crate's `unsafe` code are lowered in place, with the
                     // non-overlap check (`copy` allows overlap) and a
                     // per-element copy that symex checks. core's own copies of
-                    // integers are lowered the same way (one memcpy or memmove);
+                    // integers (one memcpy or memmove) and every copy of
+                    // zero-sized elements (no bytes) are lowered the same way;
                     // other pointees (a `Vec` growing with another alignment)
                     // keep the unmodelled statement: a modelled loop there
                     // leaves a path only the solver can rule out.
@@ -5364,7 +5744,8 @@ fn lower<'tcx>(
                                 body,
                                 &src.node.ty(&body.local_decls, tcx),
                                 &dst.node.ty(&body.local_decls, tcx),
-                            ))
+                            )
+                            || byteless_pointee(tcx, dst.node.ty(&body.local_decls, tcx)))
                             && matches!(
                                 tcx.item_name(id).as_str(),
                                 "copy_nonoverlapping" | "copy"
@@ -5376,8 +5757,9 @@ fn lower<'tcx>(
                         let index = ctx
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let count = ctx.copy_count(&dst.node, &count.node)?;
                         let operands: Box<[FfiOperand]> =
-                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                            Box::new([count, ctx.slot(index, vec![])]);
                         let (lhs, rhs) = (ctx.operand(&src.node)?, ctx.operand(&dst.node)?);
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
@@ -5412,8 +5794,9 @@ fn lower<'tcx>(
                         let index = ctx
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let count = ctx.copy_count(&this.node, &count.node)?;
                         let operands: Box<[FfiOperand]> =
-                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                            Box::new([count, ctx.slot(index, vec![])]);
                         let (this, other) =
                             (ctx.raw_pointer(&this.node)?, ctx.raw_pointer(&other.node)?);
                         let (lhs, rhs) = if from_this {
@@ -6070,15 +6453,16 @@ fn lower<'tcx>(
                     // inlines. The C++ side models them as `malloc`, `realloc`
                     // and `free` and assumes allocation succeeds, as it does
                     // for `Box::new`.
-                    ("alloc", _, [size, _], Some(target))
+                    ("alloc", _, [size, align], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_alloc" =>
                     {
                         t.op = Op::Alloc;
                         t.dst = ctx.local(*destination)?;
                         t.arg = ctx.operand(&size.node)?;
+                        call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [size, _], Some(target))
+                    ("alloc", _, [size, align], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_alloc_zeroed" =>
                     {
                         t.op = Op::AllocZeroed;
@@ -6089,9 +6473,10 @@ fn lower<'tcx>(
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         call_args.push(ctx.slot(index, vec![]));
+                        call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, old_size, _, size], Some(target))
+                    ("alloc", _, [pointer, old_size, align, size], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_realloc" =>
                     {
                         t.op = Op::Realloc;
@@ -6099,6 +6484,7 @@ fn lower<'tcx>(
                         t.arg = ctx.raw_pointer(&pointer.node)?;
                         call_args.push(ctx.operand(&size.node)?);
                         call_args.push(ctx.operand(&old_size.node)?);
+                        call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
                     ("alloc", _, [pointer, size, _], Some(target))
@@ -6462,6 +6848,8 @@ unsafe extern "C" fn esbmc_rust_compile(
                 field_names: Slice::from_slice(names),
                 length: t.length,
                 discriminants: Slice::from_slice(&t.discriminants),
+                offsets: Slice::from_slice(&t.offsets),
+                align: t.align,
             })
             .collect();
         let ffi = FfiMir {

@@ -70,7 +70,7 @@ def _deleted_ids(stmt):
 
 def _bound_ids(stmt):
     """Return the names a statement binds (an AnnAssign without value binds none)."""
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return {stmt.name}
     if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
         return set()
@@ -305,6 +305,18 @@ def _guard_function(func):
     func.body = body
 
 
+def _deleted_classes(module):
+    """Return the module-level classes defined once, before any `del` of their
+    name, which a read after that `del` finds unbound (#12869)."""
+    classes, deleted = [], set()
+    for node in _own_scope_nodes(module):
+        if isinstance(node, ast.ClassDef):
+            classes.append(node.name)
+        deleted.update((name, name in classes) for name in _deleted_ids(node))
+    once = {name for name, defined in deleted if defined and classes.count(name) == 1}
+    return once - {name for name, defined in deleted if not defined}
+
+
 def _module_candidates(module):
     """Return the globals bound only by module-level defs and assignments the
     analysis sees."""
@@ -327,6 +339,9 @@ def _module_candidates(module):
     hidden = _names_bound_elsewhere(module)
     if hidden is None:
         return set()
+    classes = _deleted_classes(module)
+    bound |= classes
+    excluded -= classes
     return {name for name in bound - excluded - hidden if not hasattr(builtins, name)}
 
 

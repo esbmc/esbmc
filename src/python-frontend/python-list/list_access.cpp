@@ -4553,11 +4553,9 @@ void python_list::handle_slice_assignment(
   // RHS) keeps elem_size 0, making the model fall back to the per-element
   // o->size read — exact prior behaviour, so a wrong length is impossible.
   auto scalar_width = [](const typet &t) -> size_t {
-    if (
-      (t.id() == "signedbv" || t.id() == "unsignedbv" || t.id() == "floatbv" ||
-       t.id() == "fixedbv") &&
-      !t.width().empty())
-      return std::stoull(t.width().as_string(), nullptr, 10) / 8;
+    const type2tc probe = scalar_probe_type(t);
+    if (is_bv_type(probe) || is_floatbv_type(probe) || is_fixedbv_type(probe))
+      return probe->get_width() / 8;
     return 0;
   };
   size_t elem_size_bytes = 0;
@@ -4633,8 +4631,13 @@ void python_list::forget_static_length(const exprt &list)
 
 void python_list::handle_subscript_assign_none(
   const exprt &list_expr,
-  const nlohmann::json &slice_node)
+  const nlohmann::json &slice_node,
+  exprt value)
 {
+  // A call whose result is None still runs, before the target is read (#12987).
+  python_converter::convert_function_call_to_side_effect(value);
+  converter_.hoist_side_effecting_operand(value, slice_node, "$none_call$");
+
   const symbolt *set_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_at");
   if (!set_func)
@@ -6080,7 +6083,7 @@ bool python_list::is_bytes_param_pointer(
   const typet &resolved_array_type) const
 {
   return array.is_symbol() && resolved_array_type.is_pointer() &&
-         type_utils::is_integer_type(resolved_array_type.subtype()) &&
+         is_bv_type(scalar_probe_type(resolved_array_type.subtype())) &&
          list_value_.contains("value") &&
          list_value_["value"].value("_type", "") == "Name" &&
          converter_.get_type_handler().get_var_type(

@@ -129,9 +129,10 @@ named by file/identifier; grep to locate the current line.
   files; a new flag-gated theory will likely touch the same set. Keep the branch
   logic in the shared `smt/` layer, not copied into each backend.
 - **An approximation is a soundness commitment.** Integer/real mode trades
-  bit-precise wraparound for unbounded Int/Real. That is not an
-  over-approximation of C: a property that fails only through wrap-around or
-  floating-point rounding is reported as holding (see
+  bit-precise wraparound for unbounded Int/Real (under `--ir-ieee`, integers
+  narrower than 32 bits still wrap). That is not an over-approximation of C: a
+  property that fails only through wrap-around or, under `--ir`, floating-point
+  rounding is reported as holding (see
   [Integer and real encodings](/docs/theory/smt-formula-generation#ir)). Document
   precisely what your theory approximates, and which checks become unsound
   under it.
