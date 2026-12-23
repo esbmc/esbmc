@@ -1,12 +1,11 @@
 import ast
-import builtins
 import copy
-import types
 from collections import Counter
 
-from preprocessor.binding_sites import binding_sites, has_star_import
+from preprocessor.binding_sites import binding_sites
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
+from preprocessor.builtin_named_defs import rename_builtin_defs
 from preprocessor.check_type_lowering import lower_check_type
 from preprocessor.class_copies import copy_classes_per_argument_kinds
 from preprocessor.closure_copies import (copy_closure_factories_per_call_site,
@@ -106,46 +105,6 @@ def _drop_none_slice_bounds(module):
                 bound = getattr(n, key)
                 if isinstance(bound, ast.Constant) and bound.value is None:
                     setattr(n, key, None)
-
-
-_BUILTIN_FUNCTIONS = {
-    name
-    for name, value in vars(builtins).items() if isinstance(value, types.BuiltinFunctionType)
-}
-
-
-def _read_before_def(module, i):
-    """Whether `module.body[i]`'s name occurs in an earlier top-level
-    statement or in the def's own header, which runs before it binds."""
-    stmt = module.body[i]
-    header = [stmt.args, *stmt.decorator_list] + ([stmt.returns] if stmt.returns else [])
-    return any(
-        isinstance(n, ast.Name) and n.id == stmt.name for part in module.body[:i] + header
-        for n in ast.walk(part))
-
-
-def _rename_builtin_defs(module):
-    """Rename a module-level `def len(...)` and every read of `len`, so that
-    the converter calls it instead of the builtin (#10159). Only when the def
-    binds the name nowhere else and nothing reads the name before the def
-    runs: every read then means the def."""
-    if has_star_import(module):
-        return  # a star import binds names that binding_sites cannot see
-    sites = binding_sites(module)
-    taken = set(sites) | {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
-    for i, stmt in enumerate(module.body):
-        if (not isinstance(stmt, ast.FunctionDef) or stmt.name not in _BUILTIN_FUNCTIONS
-                or sites[stmt.name] != 1 or _read_before_def(module, i)):
-            continue
-        name = stmt.name
-        renamed = f"{name}__esbmc_user"
-        while renamed in taken:
-            renamed += "_"
-        taken.add(renamed)
-        stmt.name = renamed
-        for n in ast.walk(module):
-            if isinstance(n, ast.Name) and n.id == name:
-                n.id = renamed
 
 
 def _referenced_names(module):
@@ -635,7 +594,7 @@ class ModuleRewriteMixin:
         module imports."""
         rename_rebound_defs(node, self.module_name)
         if entry:
-            _rename_builtin_defs(node)
+            rename_builtin_defs(node)
             mark_unread_loop_targets(node)
             mark_lenless_len_calls(node)
             inline_def_aliases(node)

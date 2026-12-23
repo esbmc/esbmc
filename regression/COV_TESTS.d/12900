@@ -4,3 +4,4 @@ regression/python/github_12900_kinds
 regression/python/github_12900_star_fail
 regression/python/github_13060
 regression/python/github_13060_fail
+regression/python/github_13060_reexport_fail

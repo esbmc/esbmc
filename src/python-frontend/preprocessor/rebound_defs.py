@@ -342,8 +342,8 @@ def _rebound_names(module):
         imports = [body[i] for i in indices if not isinstance(body[i], _FUNCTIONS)]
         if len(imports) == len(indices) and not _imports_rebind(imports, name):
             continue
-        # The converter runs the builtin for an import of its name, def or not.
-        if not (imports and hasattr(builtins, name)):
+        # The converter runs a builtin class for an import of its name, def or not.
+        if not (imports and isinstance(getattr(builtins, name, None), type)):
             yield name, indices
 
 
