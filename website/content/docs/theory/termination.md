@@ -12,11 +12,13 @@ Most ESBMC modes prove *safety* — that nothing bad happens within a bound. The
 esbmc file.c --termination
 ```
 
-A `VERIFICATION SUCCESSFUL` here means every loop in the program is guaranteed to
-finish; a `VERIFICATION FAILED` means ESBMC found an input under which some loop
-runs forever, and reports the non-terminating execution as a counterexample.
-Termination is undecidable in general [1], so — like every other ESBMC mode —
-the analysis is sound but incomplete: it answers `TRUE`, `FALSE`, or `UNKNOWN`.
+A `VERIFICATION SUCCESSFUL` here means every loop in the program finishes on
+every input; a `VERIFICATION FAILED` means ESBMC found an input under which some
+loop runs forever, and reports the non-terminating execution as a
+counterexample. Termination is undecidable in general [1], so the analysis is
+incomplete: a run that settles neither way ends `VERIFICATION UNKNOWN`. Both
+definite verdicts are relative to ESBMC's models of the library and the
+environment, as in its other modes.
 
 ## Reduction to a safety property {#reduction}
 
@@ -123,11 +125,11 @@ non-terminating program terminates. Two places need care.
 esbmc file.c --termination --max-inductive-step 3 --interval-analysis
 ```
 
-- `--termination` — enable the reduction and the three-pass pipeline above. It
-  is mutually exclusive with `--k-induction`: when both are given,
-  `--termination` takes priority and the run routes to the sequential
-  termination strategy, keeping the verdict deterministic (the parallel
-  k-induction driver has no termination handling).
+- `--termination` — enable the reduction and the three-pass pipeline above.
+  With `--k-induction-parallel` also given, `--termination` takes priority and
+  the run uses the sequential termination strategy, since the parallel
+  k-induction driver has no termination handling
+  (`src/esbmc/parseoptions/driver.cpp`).
 - `--max-inductive-step N` — cap how far the inductive step unwinds. The decisive
   non-termination proofs typically fire at small *k* (2 or 3), so a small cap is
   usually enough.

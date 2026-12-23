@@ -124,8 +124,6 @@ bool solidity_convertert::get_block(
     {
       locationt cl;
       get_location_from_node(stmt_kv.value(), cl);
-      if (in_unchecked_block)
-        cl.set("#sol_unchecked", "1");
 
       exprt statement;
       if (get_statement(stmt_kv.value(), statement))
@@ -466,6 +464,8 @@ bool solidity_convertert::get_statement(
         "ReturnStatement");
       return true;
     }
+    locationt location;
+    get_start_location_from_stmt(stmt, location);
 
     // 1. get return type
     // TODO: Fix me! Assumptions:
@@ -557,6 +557,12 @@ bool solidity_convertert::get_statement(
 
           // rop: constant/symbol
           exprt rop = rhs.operands().at(i);
+          copy_struct_across_storage(
+            (*current_functionDecl)["returnParameters"]["parameters"][i]
+                                   ["typeDescriptions"],
+            tuple_json["components"][i]["typeDescriptions"],
+            location,
+            rop);
 
           // do assignment
           get_tuple_assignment(stmt, lop, rop);
@@ -653,6 +659,11 @@ bool solidity_convertert::get_statement(
     exprt rhs;
     if (get_expr(implicit_cast_expr, literal_type, rhs))
       return true;
+    copy_struct_across_storage(
+      (*ret_params_src)["parameters"][0]["typeDescriptions"],
+      rtn_expr["typeDescriptions"],
+      location,
+      rhs);
 
     if (is_byte_type(return_type))
       convert_type_expr(ns, rhs, return_type, stmt["expression"]);

@@ -121,7 +121,7 @@ top block and `add_subdirectory(newsolver)` to the solver list. Declare the
    (mind the trailing comma on the last live entry).
 3. Add `"newsolver"` to the `all_solvers[]` array. **Order matters** — that array
    encodes default-selection priority (first compiled-in entry, excluding
-   `smtlib`, wins when no solver is requested). `resolve_user_solver_choice` and
+   `smtlib`, `bitwuzllob` and `neurosym`, wins when no solver is requested). `resolve_user_solver_choice` and
    `check_solver_availability` then recognise it automatically via
    `options.get_bool_option("newsolver")` — no further factory edits needed.
 
@@ -158,9 +158,10 @@ depth of the existing Z3/Bitwuzla entries.
 
 ## 9. CI integration
 
-- [`aux-build.yml`](https://github.com/esbmc/esbmc/blob/master/.github/workflows/aux-build.yml)
-  — add a matrix entry that installs `NewSolver`, configures with
-  `-DENABLE_NEWSOLVER=On`, and runs the regression label subset against it.
+- [`scripts/build.sh`](https://github.com/esbmc/esbmc/blob/master/scripts/build.sh)
+  — the Linux and macOS CI builds (`aux-build-unix.yml`) run this script, which
+  chooses the solvers per platform in its `SOLVER_FLAGS` array. Add
+  `-DENABLE_NEWSOLVER=On` there; the Windows build uses `scripts/build.ps1`.
 - [`ci-release.yml`](https://github.com/esbmc/esbmc/blob/master/.github/workflows/ci-release.yml)
   — ensure the released artifact links/bundles the library (and installs the DLL
   on Windows, cf. the Z3 `install(FILES …)` block). Decide and document
@@ -204,7 +205,9 @@ build/src/esbmc/esbmc --list-solvers   # expect "newsolver" listed
 ### Known limitations
 
 - Integer/real arithmetic auto-selects Z3; a BV-only backend won't serve `--ir`.
-- Quantifiers, FP, and tuples are optional surfaces — the flatteners keep results
-  correct if `NewSolver` lacks them, at some performance cost.
+- FP, arrays and tuples are optional surfaces: the flatteners keep results
+  correct if `NewSolver` lacks them, at some performance cost. Quantifiers have
+  no flattener: `smt_solver_baset::mk_quantifier` aborts unless the backend
+  overrides it.
 - Static-link symbol collisions with cvc5/Bitwuzla bundled SAT cores are the most
   likely release-build failure and must be resolved in CMake, not at runtime.
