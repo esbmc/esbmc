@@ -448,6 +448,10 @@ bool solidity_convertert::move_initializer_to_ctor(
     return expr;
   };
 
+  // A base constructor may be given a mapping of this contract, so the
+  // mappings, and the address they hold, are set before it is called.
+  exprt::operandst before_bases;
+
   // queue insert initialization of the state
   for (auto it = initializers.operands().rbegin();
        it != initializers.operands().rend();
@@ -509,8 +513,12 @@ bool solidity_convertert::move_initializer_to_ctor(
       }
       convert_expression_to_code(_assign);
 
-      // insert before the sym.value.operands
-      sym_value.operands().insert(sym_value.operands().begin(), _assign);
+      exprt::operandst &target =
+        comp.name() == "$address" ||
+            get_sol_type(comp.type()) == SolidityGrammar::SolType::MAPPING
+          ? before_bases
+          : sym_value.operands();
+      target.insert(target.begin(), _assign);
 
       // we might need to insert some expression
       // due to the convert_type_expr and get_string_assignment
@@ -519,7 +527,7 @@ bool solidity_convertert::move_initializer_to_ctor(
         for (auto &op : ctor_frontBlockDecl.operands())
         {
           convert_expression_to_code(op);
-          sym_value.operands().insert(sym_value.operands().begin(), op);
+          target.insert(target.begin(), op);
         }
         ctor_frontBlockDecl.clear();
       }
@@ -537,6 +545,8 @@ bool solidity_convertert::move_initializer_to_ctor(
   if (move_inheritance_to_ctor(based_contracts, contract_name, ctor_id, sym))
     return true;
   sym_value = sym.get_value();
+  sym_value.operands().insert(
+    sym_value.operands().begin(), before_bases.begin(), before_bases.end());
 
   if (is_aux_ctor)
   {

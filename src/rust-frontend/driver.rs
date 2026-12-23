@@ -625,7 +625,7 @@ impl<'tcx> Types<'tcx> {
                     || inner.is_str()
                     || inner.is_trait()
                     || slice_newtype(tcx, *inner).is_some()
-                    || dyn_tail(tcx, *inner).is_some()
+                    || unsized_tail(tcx, *inner).is_some()
                     || inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized()) =>
             {
                 return Some(TypeInfo {
@@ -707,9 +707,7 @@ impl<'tcx> Types<'tcx> {
                         Some((f.name.to_string(), field.ok()?))
                     })
                     .collect::<Option<_>>()?;
-                let tail = fields.last().is_some_and(|(_, f)| {
-                    f.is_slice() || f.is_trait() || dyn_tail(tcx, *f).is_some()
-                });
+                let tail = unsized_tail(tcx, t).is_some();
                 (if tail { Type::TailStruct } else { Type::Struct }, fields)
             }
             _ => return None,
@@ -836,12 +834,6 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     match t.kind() {
         ty::Never | ty::FnDef(..) => false,
         ty::Pat(base, _) => inner(*base),
-        // A reference to a struct ending in a slice has a pointer per field.
-        ty::Ref(_, to, _) | ty::RawPtr(to, _) => {
-            to.is_sized(tcx, env)
-                || matches!(to.kind(), ty::Slice(_) | ty::Str | ty::Dynamic(..))
-                || slice_newtype(tcx, *to).is_some()
-        }
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
         ty::Tuple(ts) => !ts.is_empty() && ts.iter().all(inner),
         ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
@@ -1444,12 +1436,12 @@ fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
 }
 // The slice or `str` a struct wraps when it is the struct's only field
-// (`CStr`'s `inner: [c_char]`, `OsStr`, `Path`).
+// (`CStr`'s `inner: [c_char]`, `OsStr`, `Path`) and does not raise its alignment.
 fn slice_newtype<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     let ty::Adt(def, args) = t.kind() else {
         return None;
     };
-    if !def.is_struct() || def.non_enum_variant().fields.len() != 1 {
+    if !def.is_struct() || def.repr().align.is_some() || def.non_enum_variant().fields.len() != 1 {
         return None;
     }
     let field = tcx
@@ -1476,28 +1468,77 @@ fn last_field<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     )
     .ok()
 }
-// Whether `from` and `to` are one struct whose last field is an array in `from`
-// and the slice of its element type in `to` (`PolymorphicIter<[T; N]>` and
-// `PolymorphicIter<[T]>`).
-fn tail_unsize<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
-    match (from.kind(), to.kind()) {
-        (ty::Adt(f, _), ty::Adt(t, _)) if f == t => {}
-        _ => return false,
+// The slice, `str` or `dyn` type at the end of the unsized struct `t`
+// (`RcInner<[T]>`, `Mutex<dyn Trait>`), unless `t` is a `slice_newtype`.
+fn unsized_tail<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    if slice_newtype(tcx, t).is_some() {
+        return None;
     }
-    matches!(
-        (last_field(tcx, from).map(|t| t.kind()), last_field(tcx, to).map(|t| t.kind())),
-        (Some(ty::Array(a, _)), Some(ty::Slice(b))) if a == b
-    )
-}
-// The `dyn` type at the end of the unsized struct `t` (`RcInner<dyn Trait>`,
-// `Mutex<dyn Trait>`).
-fn dyn_tail<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     let last = last_field(tcx, t)?;
-    if last.is_trait() {
-        Some(last)
-    } else {
-        dyn_tail(tcx, last)
+    if last.is_slice() || last.is_str() || last.is_trait() {
+        return Some(last);
     }
+    slice_newtype(tcx, last).or_else(|| unsized_tail(tcx, last))
+}
+fn dyn_tail<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    unsized_tail(tcx, t).filter(|tail| tail.is_trait())
+}
+fn slice_tail<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    unsized_tail(tcx, t).filter(|tail| !tail.is_trait())
+}
+fn slice_element<'tcx>(tcx: TyCtxt<'tcx>, slice: Ty<'tcx>) -> Ty<'tcx> {
+    if slice.is_str() {
+        tcx.types.u8
+    } else {
+        slice.sequence_element_type(tcx)
+    }
+}
+// Whether a slice of `from` may be read as the struct `to` that ends in a
+// slice or `str`: both hold only integers, and the fields of `to` are in
+// declaration order at their natural offsets, as the C++ side lays them out. A
+// sized field has the struct's alignment, so `check_slice_like` checks it.
+fn slice_as_struct<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    if !(from.is_slice() || from.is_str()) || slice_tail(tcx, to).is_none() {
+        return false;
+    }
+    let (Ok(layout), Some((tail, sized))) = (
+        tcx.layout_of(env.as_query_input(to)),
+        components(tcx, to)
+            .split_last()
+            .map(|(t, s)| (*t, s.to_vec())),
+    ) else {
+        return false;
+    };
+    if !(tail.is_slice() || tail.is_str()) {
+        return false;
+    }
+    let mut end = rustc_abi::Size::ZERO;
+    let mut align = rustc_abi::Align::ONE;
+    for (i, &field) in sized.iter().enumerate() {
+        let element = match field.kind() {
+            ty::Array(element, _) => *element,
+            _ => field,
+        };
+        let Ok(field) = tcx.layout_of(env.as_query_input(field)) else {
+            return false;
+        };
+        if !element.is_integral() || layout.fields.offset(i) != end.align_to(field.align.abi) {
+            return false;
+        }
+        // A zero-sized field is not read, so its alignment is not checked.
+        if field.size != rustc_abi::Size::ZERO {
+            align = align.max(field.align.abi);
+        }
+        end = layout.fields.offset(i) + field.size;
+    }
+    let element = slice_element(tcx, tail);
+    slice_element(tcx, from).is_integral()
+        && element.is_integral()
+        && tcx
+            .layout_of(env.as_query_input(element))
+            .is_ok_and(|e| layout.fields.offset(sized.len()) == end.align_to(e.align.abi))
+        && align == layout.align.abi
 }
 // How many single-field structs `from`'s pointee, which ends in a `dyn`, nests
 // around the pointee of the raw pointer or `NonNull` `to`.
@@ -2027,11 +2068,13 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     }
 }
 // The pointee whose drop glue `drop_in_place` runs: a sized type, a slice, a
-// `dyn` value or a struct that ends in one.
+// `dyn` value or a struct that ends in either.
 fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     match t.kind() {
         ty::RawPtr(pointee, _)
-            if pointee.is_slice() || pointee.is_trait() || dyn_tail(tcx, *pointee).is_some() =>
+            if pointee.is_slice()
+                || pointee.is_trait()
+                || unsized_tail(tcx, *pointee).is_some() =>
         {
             Some(*pointee)
         }
@@ -3020,7 +3063,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => None,
         };
         // A dyn constant's coercion is never lowered, so its tag is unknown.
-        if pointee.is_trait() || dyn_tail(self.tcx, pointee).is_some() {
+        // A constant that ends in a slice has no sized object to borrow.
+        if pointee.is_trait() || unsized_tail(self.tcx, pointee).is_some() {
             return None;
         }
         let (place, object) = match (value, element) {
@@ -3136,7 +3180,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         );
     }
     // `&*p`, `&mut *p` or `&(*p).f` of a raw pointer `p`, in a crate with
-    // `unsafe` code, of a sized pointee that occupies memory.
+    // `unsafe` code, of a sized pointee that occupies memory or a `slice_like`.
     fn reborrows_raw_pointer(&self, q: &Place<'tcx>) -> bool {
         let env = ty::TypingEnv::fully_monomorphized();
         let mut place = rustc_middle::mir::PlaceTy::from_ty(self.body.local_decls[q.local].ty);
@@ -3145,11 +3189,102 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             raw |= matches!(elem, ProjectionElem::Deref) && place.ty.is_raw_ptr();
             place = place.projection_ty(self.tcx, elem);
         }
+        if self.slice_like(place.ty) {
+            return self.crate_unsafe && raw;
+        }
         let layout = self.tcx.layout_of(env.as_query_input(place.ty));
         self.crate_unsafe
             && raw
             && place.ty.is_sized(self.tcx, env)
             && layout.is_ok_and(|layout| !layout.is_zst())
+    }
+    // A slice, a `str` or a struct that ends in one.
+    fn slice_like(&self, t: Ty<'tcx>) -> bool {
+        t.is_slice()
+            || t.is_str()
+            || slice_newtype(self.tcx, t).is_some()
+            || slice_tail(self.tcx, t).is_some()
+    }
+    // The size of the value of type `t`, a `slice_like`,
+    // that the wide pointer points to: at each level the tail's offset plus its
+    // size, rounded up to the struct's alignment.
+    fn slice_tail_size(&self, t: Ty<'tcx>, pointer: FfiOperand) -> Option<FfiOperand> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let usize = self.tcx.types.usize;
+        let bits = |value: u64| FfiOperand::bits(Type::U64, value.into());
+        let binary = |op, lhs, rhs| {
+            let temp = self.build(usize, 0, op, lhs)?;
+            self.pending.borrow_mut().last_mut()?.rhs = rhs;
+            Some(temp)
+        };
+        if slice_tail(self.tcx, t).is_none() {
+            let slice = slice_newtype(self.tcx, t).unwrap_or(t);
+            let element = slice_element(self.tcx, slice);
+            let element = self.tcx.layout_of(env.as_query_input(element)).ok()?;
+            let length = self.build(usize, 0, Op::Length, pointer)?;
+            return binary(Op::UncheckedMul, length, bits(element.size.bytes()));
+        }
+        let layout = self.tcx.layout_of(env.as_query_input(t)).ok()?;
+        let offset = layout.fields.offset(layout.fields.count().checked_sub(1)?);
+        let align = layout.align.abi.bytes();
+        let tail = self.slice_tail_size(last_field(self.tcx, t)?, pointer)?;
+        let end = binary(Op::UncheckedAdd, tail, bits(offset.bytes() + align - 1))?;
+        binary(Op::BitAnd, end, bits(!(align - 1)))
+    }
+    // The checks that `q`, a `slice_like` reached through a raw pointer, is valid:
+    // its size is at most `isize::MAX`, and a read of the ends of a slice, or of
+    // each sized field of a struct and the ends of the bytes it spans, its
+    // trailing padding included. None if ESBMC's object lacks the padding of a
+    // `repr(align)`.
+    fn check_slice_like(&self, q: Place<'tcx>) -> Option<Vec<Statement>> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let align = |t| Some(self.tcx.layout_of(env.as_query_input(t)).ok()?.align.abi);
+        let t = q.ty(&self.body.local_decls, self.tcx).ty;
+        let (id, mut projection) = self.place(q).ok()?;
+        let wide = Ty::new_imm_ptr(self.tcx, t);
+        let wide = self.build(wide, 0, Op::Ref, self.slot(id, projection.clone()))?;
+        let size = self.slice_tail_size(t, wide)?;
+        // Overflows if and only if the size exceeds `isize::MAX`.
+        self.build(self.tcx.types.usize, 0, Op::UncheckedAdd, size)?;
+        self.pending.borrow_mut().last_mut()?.rhs = FfiOperand::bits(Type::U64, 1 << 63);
+        let range = |lhs, rhs| Statement {
+            op: Op::ValidRange,
+            lhs,
+            rhs,
+            ..Default::default()
+        };
+        if slice_tail(self.tcx, t).is_none() {
+            let slice = slice_newtype(self.tcx, t).unwrap_or(t);
+            let element = env.as_query_input(slice_element(self.tcx, slice));
+            // Reading a zero-sized element reads no byte, but ESBMC's `()` has one.
+            if self.tcx.layout_of(element).ok()?.is_zst() {
+                return Some(vec![]);
+            }
+            let slice = self.slot(id, projection);
+            return Some(vec![range(slice, slice)]);
+        }
+        let bytes = Ty::new_imm_ptr(self.tcx, self.tcx.types.u8);
+        let mut checks = vec![range(self.build(bytes, 0, Op::Cast, wide)?, size)];
+        let mut tail = t;
+        while slice_tail(self.tcx, tail).is_some() {
+            let fields = components(self.tcx, tail);
+            if align(tail) > fields.iter().filter_map(|&f| align(f)).max() {
+                return None;
+            }
+            let last = fields.len() - 1;
+            for i in 0..last {
+                let mut field = projection.clone();
+                field.push(Projection::Field(i as u32));
+                checks.push(Statement {
+                    op: Op::DerefCheck,
+                    lhs: self.slot(id, field),
+                    ..Default::default()
+                });
+            }
+            projection.push(Projection::Field(last as u32));
+            tail = fields[last];
+        }
+        Some(checks)
     }
     fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
         let (id, projection) = self.place(p)?;
@@ -3997,6 +4132,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         || inner.is_str()
                         || inner.is_trait()
                         || dyn_tail(self.tcx, *inner).is_some()
+                        // The crate may read the fields at rustc's offsets.
+                        || slice_tail(self.tcx, *inner).is_some()
+                            && (!self.body.source.def_id().is_local()
+                                || slice_as_struct(self.tcx,
+                                    Ty::new_slice(self.tcx, self.tcx.types.u8), *inner))
                 ) && thin_pointer(self.tcx, *to) =>
             {
                 s.op = Op::Cast;
@@ -4005,13 +4145,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             // `*const [u8]` as `*const CStr`, `*const [i8]` or `*const str`
             // (core's `from_utf8_unchecked_mut`): a slice newtype and `str`
             // have the slice's layout, so the pointer keeps its address and
-            // length.
+            // length. So does `*const [u8]` as a struct that ends in a slice.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
                     (ty::RawPtr(from, _), ty::RawPtr(to, _))
                         if (from.is_slice() || from.is_str() || slice_newtype(self.tcx, *from).is_some())
                             && (to.is_slice() || to.is_str() || slice_newtype(self.tcx, *to).is_some())
+                            || slice_as_struct(self.tcx, *from, *to)
                 ) =>
             {
                 s.op = Op::Cast;
@@ -4037,13 +4178,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     s.dst = self.slot(id, projection);
                 }
             }
-            // `*const dyn T` as `*mut dyn T` (and the identity cast after an
-            // unsize coercion) keeps the pointer and its tag.
+            // `*const dyn T` as `*mut dyn T`, or `*mut S<[T]>` as `*const S<[T]>`
+            // (and the identity cast after an unsize coercion), keeps the pointer
+            // and its metadata.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
                     (ty::RawPtr(from, _), ty::RawPtr(to, _)) if from == to
-                        && (from.is_trait() || dyn_tail(self.tcx, *from).is_some())
+                        && (from.is_trait() || unsized_tail(self.tcx, *from).is_some())
                 ) =>
             {
                 s.op = Op::Use;
@@ -4086,21 +4228,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Unsize;
                 s.lhs = self.operand(o)?;
             }
-            // `&mut PolymorphicIter<[T; N]>` to `&mut PolymorphicIter<[T]>`
-            // (`array::IntoIter::unsize_mut`) points each sized field and the
-            // tail array at the original object.
-            Rvalue::Cast(
-                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
-                o,
-                to,
-            ) if matches!(
-                (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
-                (ty::Ref(_, from, _), ty::Ref(_, to, _)) if tail_unsize(self.tcx, *from, *to)
-            ) =>
-            {
-                s.op = Op::UnsizeTailStruct;
-                s.lhs = self.operand(o)?;
-            }
             // `Box<[T; N]>` to `Box<[T]>` (`vec![..]`) converts the box's
             // pointer as a raw array pointer is converted.
             Rvalue::Cast(
@@ -4121,10 +4248,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.dst = pointer(dst)?;
                 s.lhs = pointer(*p)?;
             }
-            // A coercion to `dyn Trait`, or to a struct that ends in one, of a
-            // reference, a raw pointer, or the pointer a `Box`, `Rc`, `Arc` or
-            // `Weak` holds. The tag of the concrete type selects the methods a
-            // dyn call runs; an upcast keeps the tag.
+            // A coercion to `dyn Trait`, or to a struct that ends in one or in a
+            // slice, of a reference, a raw pointer, or the pointer a `Box`, `Rc`,
+            // `Arc` or `Weak` holds. The tag of the concrete type selects the
+            // methods a dyn call runs; an upcast keeps the tag. A slice tail's
+            // metadata is the length of the array it was.
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
                 o,
@@ -4145,8 +4273,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     .tcx
                     .struct_lockstep_tails_for_codegen(source, target, env);
                 let upcast = concrete.is_trait() && object.is_trait();
+                let length = match (concrete.kind(), object.kind()) {
+                    (ty::Array(a, n), ty::Slice(b)) if a == b && !target.is_slice() => {
+                        n.try_to_target_usize(self.tcx)
+                    }
+                    _ => None,
+                };
                 let mut types = self.types.borrow_mut();
-                if !object.is_trait()
+                if (!object.is_trait() && length.is_none())
                     || !(upcast || concrete.is_sized(self.tcx, env))
                     || (!upcast && forwards_dyn(concrete, object))
                     || types.index(self.tcx, source).is_none()
@@ -4169,14 +4303,25 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     s.dst = pointer(self.place(dst)?);
                     s.lhs = pointer(self.operand_place(o)?);
                 }
+                // A struct around only a slice is represented as that slice.
+                if slice_newtype(self.tcx, target).is_some() {
+                    let (id, mut projection) = self.operand_place(o)?;
+                    projection.extend(path);
+                    projection.extend([Projection::Deref, Projection::Field(0)]);
+                    let array = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, concrete);
+                    let array = self.build(array, 0, Op::Ref, self.slot(id, projection));
+                    s.lhs = array.map_or_else(|| self.fail(span, "unsize coercion"), Ok)?;
+                }
                 s.op = if upcast {
                     Op::DynUpcast
-                } else if target.is_trait() {
+                } else if target.is_trait() || slice_newtype(self.tcx, target).is_some() {
                     Op::Unsize
                 } else {
                     Op::UnsizeTailStruct
                 };
-                if !upcast {
+                if let Some(length) = length {
+                    s.rhs = FfiOperand::bits(Type::U64, length.into());
+                } else if !upcast {
                     s.rhs = self.dyn_tag(object, concrete);
                 }
             }
@@ -5346,7 +5491,14 @@ fn lower<'tcx>(
                         // and aligned: read the place first so that symex
                         // checks it.
                         if let Rvalue::Ref(_, _, q) = rv {
-                            if ctx.reborrows_raw_pointer(q) {
+                            let referent = q.ty(&body.local_decls, tcx).ty;
+                            if ctx.reborrows_raw_pointer(q) && ctx.slice_like(referent) {
+                                let checks = ctx
+                                    .check_slice_like(*q)
+                                    .map_or_else(|| ctx.fail(s.source_info.span, "borrow"), Ok)?;
+                                ctx.flush(&mut stmts, line);
+                                stmts.extend(checks.into_iter().map(|s| Statement { line, ..s }));
+                            } else if ctx.reborrows_raw_pointer(q) {
                                 stmts.push(Statement {
                                     op: Op::DerefCheck,
                                     line,
@@ -6409,6 +6561,21 @@ fn lower<'tcx>(
                                     (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
                                 }
                             }
+                            ("size_of_val" | "min_align_of_val" | "align_of_val", [ptr])
+                                if slice_tail(tcx, fn_args.type_at(0)).is_some() =>
+                            {
+                                let pointee = fn_args.type_at(0);
+                                let value = if name.as_str() == "size_of_val" {
+                                    ctx.slice_tail_size(pointee, ctx.operand(&ptr.node)?)
+                                } else {
+                                    tcx.layout_of(env.as_query_input(pointee)).ok().map(|layout| {
+                                        FfiOperand::bits(Type::U64, layout.align.abi.bytes().into())
+                                    })
+                                };
+                                let value =
+                                    value.map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                (Op::Use, value, unit)
+                            }
                             // The size and the alignment of the pointee: constant for a
                             // sized type, the element's for a slice, and 1 for `str`.
                             ("size_of_val" | "min_align_of_val" | "align_of_val", [ptr]) => {
@@ -6509,10 +6676,15 @@ fn lower<'tcx>(
                             ),
                             ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
                             ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
-                            ("sinf32" | "sinf64" | "cosf32" | "cosf64", [x]) => {
+                            (
+                                "sinf32" | "sinf64" | "cosf32" | "cosf64" | "expf32" | "expf64"
+                                | "exp2f32" | "exp2f64" | "logf32" | "logf64" | "log2f32"
+                                | "log2f64" | "log10f32" | "log10f64",
+                                [x],
+                            ) => {
                                 (Op::FloatEnclosure, ctx.operand(&x.node)?, unit)
                             }
-                            ("powif32" | "powif64", [x, n]) => {
+                            ("powif32" | "powif64" | "powf32" | "powf64", [x, n]) => {
                                 (Op::FloatEnclosure, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
                             }
                             ("copysignf32" | "copysignf64", [x, y]) => {
@@ -6544,9 +6716,15 @@ fn lower<'tcx>(
                         let variant = match name.as_str() {
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
-                            // FloatEnclosure: 0 is sin, 1 is cos, 2 is powi.
+                            // FloatEnclosure: numbered as in rust_ffi.h.
                             "cosf32" | "cosf64" => 1,
                             "powif32" | "powif64" => 2,
+                            "expf32" | "expf64" => 3,
+                            "exp2f32" | "exp2f64" => 4,
+                            "logf32" | "logf64" => 5,
+                            "log2f32" | "log2f64" => 6,
+                            "log10f32" | "log10f64" => 7,
+                            "powf32" | "powf64" => 8,
                             "floorf32" | "floorf64" => 3,
                             "truncf32" | "truncf64" => 4,
                             _ => 0,

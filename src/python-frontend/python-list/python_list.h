@@ -808,6 +808,10 @@ public:
     const exprt &index,
     const nlohmann::json &element);
 
+  /// A constructed class instance arrives as a value struct; the element read
+  /// expects a reference. Box it so the two agree (#7685).
+  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
+
   /**
    * @brief Inside a try body, raises a catchable IndexError ahead of a pop()
    * whose list is empty or whose index is out of range, before
@@ -1257,10 +1261,6 @@ private:
     const exprt &rhs,
     const exprt &converted_lhs,
     const exprt &converted_rhs);
-
-  /// A constructed class instance arrives as a value struct; the element read
-  /// expects a reference. Box it so the two agree (#7685).
-  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
 
   list_elem_info
   get_tagged_element_info(const nlohmann::json &op, const exprt &elem);
