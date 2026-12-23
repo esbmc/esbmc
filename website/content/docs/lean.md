@@ -168,6 +168,19 @@ unstructured jumps, and assertions in code that runs before the entry function
 in a function, select it with `--function`, and give the function a return
 type other than `None`.
 
+## Soundness proof
+
+`src/goto2lean/lean` holds a GOTO semantics written in Lean, a weakest
+precondition `wp` over it, and two theorems: a program whose `wp` holds fails no
+assertion (`safe_of_wp`), and with forward jumps only, `wp` holds of every such
+program (`safe_iff_wp`). Run `lake build` there to check them.
+
+This does not yet cover what `--goto2lean` prints: ESBMC cannot emit its GOTO
+program in this form, so the C++ translator remains unverified. The semantics
+covers bools and bit-vectors with branches; `wp` treats a loop as unprovable,
+and calls and quantifiers are not modelled. It follows the bit-vector encoding,
+not `--ir`, and says nothing about termination.
+
 ## Exit status
 
 | Status | Meaning |

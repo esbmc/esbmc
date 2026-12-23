@@ -153,7 +153,7 @@ inline exprt promote_to_complex(const exprt &value)
   // Bool cannot be directly typecast to float64 in the SMT encoder.
   // Convert bool → int first; make_complex will then typecast int → double.
   exprt real = value;
-  if (real.type().is_bool())
+  if (is_bool_type(migrate_type(real.type())))
     real = typecast_exprt(real, long_long_int_type());
 
   return make_complex(real, from_double(0.0, cached_double_type()));
