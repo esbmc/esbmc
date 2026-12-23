@@ -376,6 +376,7 @@ private:
   exprt bind_isinstance_call(exprt &obj_expr) const;
   std::optional<exprt>
   list_isinstance(const exprt &obj, const std::string &type_name) const;
+  std::optional<exprt> isinstance_list_item(const exprt &obj) const;
   std::optional<exprt> str_isinstance(
     const exprt &obj,
     const typet &expected_type,
