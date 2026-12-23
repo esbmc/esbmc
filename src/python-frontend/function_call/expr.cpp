@@ -7619,6 +7619,8 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
      (func_name == "sum" && (n_args == 1 || n_args == 2))))
   {
     exprt list_arg = converter_.get_expr(call_["args"][0]);
+    if (func_name == "reversed" && python_list::may_be_str(list_arg))
+      return python_list(converter_, call_).build_reversed_str_call(list_arg);
     typet elem_type;
     const std::string list_id = list_arg_id(list_arg);
     refuse_skipped_ordering(list_id);
