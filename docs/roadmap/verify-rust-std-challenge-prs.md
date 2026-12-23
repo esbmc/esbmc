@@ -3385,3 +3385,51 @@ fn main() {
 
 Next by priority: the crash esbmc#12794 (esbmc#12805 is open for it), then the
 `append` false alarm esbmc#12914, then `vec![(); n]` and `VecDeque<()>`.
+
+### Native frontend: rustc's layout for structs and enums (esbmc#12851)
+
+Status: done in this PR (`vrs/fix-12851-rust-layout`, esbmc#12946) except for
+enums with a niche tag, so esbmc#12851 stays open. Chosen by the rule that a wrong
+verdict outranks a missing feature: esbmc#12851 is a false proof, and Ch23 and Ch24
+ask for a generic `T`, which includes enums and reordered structs. esbmc#12914 (a
+false alarm) and esbmc#12850 (reads of uninitialised memory) remain. All
+1284 `rust-frontend` fixtures pass under Bitwuzla and under Z3 (120 s).
+
+Measured 2026-12-22 on ESBMC 8.9.0, master `400349d15` plus this PR, Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std
+`a53917f2dab` (nothing is copied from it here). Kani 0.68.0 (CBMC 6.11.0) is the
+reference.
+
+| Program | Kani | Before (both solvers) | After (both solvers) |
+|---|---|---|---|
+| `enum { A(u32), B(u32) }`, `Option<u32>`: raw read past the end | FAILED | SUCCESSFUL | FAILED |
+| `struct { a: u8, b: u32, c: u8 }`: raw read at byte 8 of 8 | FAILED | SUCCESSFUL | FAILED |
+| `vec![E::C, E::B(b), E::A(a)]`, payloads `u8` and `u32`: indexing | SUCCESSFUL | FAILED (`array bounds violated`) | SUCCESSFUL |
+| `struct { a: u8, b: u16, c: u8 }` transmuted to `[u8; 4]` and back | SUCCESSFUL | FAILED | SUCCESSFUL |
+| `Option<&u32>` cast to `*const u64`, read past the end | FAILED | SUCCESSFUL | rejected |
+| `vec![None, Some(I::B(2))]`, `I` an enum with a tag (niche) | not run | FAILED (false alarm) | FAILED (false alarm) |
+
+Challenge harnesses: the 2950 crates of the 22 generators in `scripts/vrs/` for
+Ch1, 2, 3, 6, 7, 9, 11, 12, 13, 14, 16, 17, 18, 20, 22, 23, 24, 25, 26, 27, 29 and 31,
+plain `esbmc main.rs`, Bitwuzla, 12 s each, 4 jobs. This run
+used commit `043bd6666` and its master `83354e930`, before the later fixes for
+references to structs ending in a slice and for `dyn` tails:
+
+| Result (2950 crates) | Master | This PR |
+|---|---|---|
+| expected verdict | 2499 (84.7%) | 2502 (84.8%) |
+| wrong verdict | 0 | 0 |
+| rejected | 156 (5.3%) | 156 (5.3%) |
+| no verdict in 12 s | 295 (10.0%) | 292 (9.9%) |
+
+The three crates that differ were over the limit on master; alone, both builds
+decide them: `ch31/pop_order_3` in 22.0 s before and 1.6 s after,
+`ch31/into_sorted_vec_3` in 9.9 s and 1.4 s, `ch2/write_bytes_u8` in 3.6 s and
+3.9 s. Under Z3 commit `9496b6080` gives the same verdict as Bitwuzla on 526 of the
+529 crates of Ch1, 2, 23, 24, 26, 27 and 29; three `ch2/write_bytes_*` exceed 12 s.
+Many crates need `--incremental-bmc`, which this comparison did not use, so the
+counts are below those of the challenges' own sections. Bounded evidence, as
+stated there; no challenge is solved.
+
+Next by priority: niche tags (the rest of esbmc#12851), then the `append` false
+alarm esbmc#12914, then initialisation tracking (esbmc#12850), which Ch23 requires.
