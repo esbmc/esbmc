@@ -4,6 +4,7 @@
 #include <optional>
 #include <limits>
 #include <optional>
+#include <set>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -4321,6 +4322,28 @@ static void narrow_by_relation(
   }
 }
 
+/// Add to \p excluded the constant that \p cmp says \p e, or an integer cast of
+/// it, differs from. No width check: a constant of the cast's type that \p e
+/// equals converts to itself.
+static void collect_excluded(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  std::set<BigInt> &excluded)
+{
+  if (!is_notequal2t(cmp))
+    return;
+  const notequal2t &ne = to_notequal2t(cmp);
+  const bool e_left = is_constant_int2t(ne.side_2);
+  const expr2tc &k = e_left ? ne.side_2 : ne.side_1;
+  const expr2tc &side = e_left ? ne.side_1 : ne.side_2;
+  if (!is_constant_int2t(k))
+    return;
+  if (
+    side == e ||
+    (is_bv_type(side) && is_typecast2t(side) && to_typecast2t(side).from == e))
+    excluded.insert(to_constant_int2t(k).value);
+}
+
 static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
 
 /// Bounds on the symbol \p e from its type, when unsigned, and the conditions
@@ -4335,10 +4358,16 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   simplify_assumptions::canonicalise(key);
   if (is_if2t(key))
     return selected_bound(to_if2t(key), lo, hi);
+  std::set<BigInt> excluded;
   simplify_assumptions::for_each([&](const expr2tc &cond) {
     narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
     narrow_by_relation(cond, key, hi, have_lo, have_hi);
+    collect_excluded(cond, key, excluded);
   });
+  while (lo <= hi && excluded.count(hi))
+    --hi;
+  while (lo <= hi && excluded.count(lo))
+    ++lo;
   return have_lo && have_hi && lo <= hi && hi <= max;
 }
 
