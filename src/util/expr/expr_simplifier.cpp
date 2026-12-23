@@ -1030,6 +1030,44 @@ fold_address_difference(const expr2tc &a, const expr2tc &b, const type2tc &type)
   }
 }
 
+static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k);
+
+/// `((uintptr_t)p + k) - (uintptr_t)q` as k plus the constant distance from q
+/// to p, when both point into one object. The offset of a read through
+/// `(uintptr_t)p + k` is this difference, and with the addresses left in it
+/// known_low_bits cannot tell which bytes the read may reach (plan §16, Q6).
+static expr2tc fold_integer_address_difference(
+  const expr2tc &a,
+  const expr2tc &b,
+  const type2tc &type)
+{
+  expr2tc addr, k;
+  if (
+    config.ansi_c.cheri || !is_bv_type(type) ||
+    type->get_width() != config.ansi_c.pointer_width() || !is_typecast2t(b) ||
+    !split_address_sum(a, addr, k))
+    return expr2tc();
+
+  try
+  {
+    expr2tc root_a, root_b;
+    BigInt off_a, off_b;
+    if (
+      !address_root_and_offset(addr, root_a, off_a) ||
+      !address_root_and_offset(b, root_b, off_b) || root_a != root_b)
+      return expr2tc();
+
+    const expr2tc moved = typecast_check_return(type, k);
+    if (off_a < off_b)
+      return sub2tc(type, moved, constant_int2tc(type, off_b - off_a));
+    return add2tc(type, moved, constant_int2tc(type, off_a - off_b));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
 /// (w + x) - (y + z) with one shared addend cancels the common term; nil when
 /// no addend is shared or the surviving pair cannot be rebuilt.
 ///
@@ -1106,8 +1144,9 @@ static expr2tc fold_pointer_minus_const(
     constant_int2tc(side_2->type, -to_constant_int2t(side_2).value));
 }
 
-/// The two folds a subtraction over addresses has: the distance between two of
-/// them, and a decrement re-spelled as an increment.
+/// The folds a subtraction over addresses has: the distance between two of
+/// them, as pointers or as integers, and a decrement re-spelled as an
+/// increment.
 static expr2tc fold_pointer_sub(
   const type2tc &type,
   const expr2tc &side_1,
@@ -1115,6 +1154,11 @@ static expr2tc fold_pointer_sub(
 {
   if (
     expr2tc diff = fold_address_difference(side_1, side_2, type);
+    !is_nil_expr(diff))
+    return diff;
+
+  if (
+    expr2tc diff = fold_integer_address_difference(side_1, side_2, type);
     !is_nil_expr(diff))
     return diff;
 
