@@ -1,2 +1,3 @@
 regression/python/isinstance_untyped_list
 regression/python/isinstance_untyped_list_fail
+regression/python/isinstance_untyped_list_tuple_fail
