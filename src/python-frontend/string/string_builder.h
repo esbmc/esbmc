@@ -82,6 +82,9 @@ public:
   exprt
   build_runtime_str_join_call(const exprt &separator, const exprt &list_expr);
 
+  /// A call to the `__python_str_join_chars` model: `separator.join(str)`.
+  exprt build_str_join_chars_call(const exprt &separator, const exprt &str);
+
   /// A call to the `__python_list_repr` model: repr() of the list
   /// `list_expr`, which is also its str().
   exprt build_runtime_list_repr_call(const exprt &list_expr);

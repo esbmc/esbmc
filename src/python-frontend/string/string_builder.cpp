@@ -665,6 +665,20 @@ exprt string_builder::build_runtime_str_join_call(
      types.tagged_scalar_type_id(bool_type())});
 }
 
+exprt string_builder::build_str_join_chars_call(
+  const exprt &separator,
+  const exprt &str)
+{
+  const typet char_ptr = gen_pointer_type(char_type());
+  const symbolt &fn_symbol =
+    char_ptr_model_function("__python_str_join_chars", {char_ptr, char_ptr});
+  return build_call_expr(
+    fn_symbol,
+    char_ptr,
+    {str_handler_->get_array_base_address(separator),
+     str_handler_->get_array_base_address(str)});
+}
+
 exprt string_builder::build_runtime_list_repr_call(const exprt &list_expr)
 {
   const symbolt &fn_symbol = char_ptr_model_function(
