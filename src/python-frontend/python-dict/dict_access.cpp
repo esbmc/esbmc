@@ -244,8 +244,9 @@ exprt python_dict_handler::handle_dict_subscript(
   if (resolved_type.is_nil() || resolved_type.is_empty())
     resolved_type = resolve_expected_type_for_dict_subscript(dict_expr);
   // An instance is read as the class it was stored as, not the first value's.
-  resolved_type =
-    stored_instance_type(dict_expr, slice_node, resolved_type, location);
+  // An int is read at the size of its cell, whatever it is compared with.
+  resolved_type = type_handler::int_storage_type(
+    stored_instance_type(dict_expr, slice_node, resolved_type, location));
 
   exprt key_expr = get_key_expr(slice_node);
 
