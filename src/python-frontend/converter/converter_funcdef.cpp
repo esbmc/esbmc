@@ -1629,22 +1629,6 @@ find_function_def(const nlohmann::json &module_body, const std::string &name)
   return nullptr;
 }
 
-// True when `param_name` is ever the *base* or the (bare-variable) *index*
-// of a Subscript node anywhere in `node` -- i.e. it plays either role in an
-// `a[mask]` pattern (fancy/boolean-mask indexing).
-// Ordinary C-style array-to-pointer decay (pointer-to-element, or
-// pointer-to-row for a 2-D array) erases enough shape information that a
-// mask array is indistinguishable from a scalar pointer, so a parameter
-// flagged here decays to pointer-to-*whole-array* instead (see
-// register_function_argument), preserving its length/rank for the
-// SUBSCRIPT converter to recognize.
-static bool
-is_name_target(const nlohmann::json &target, const std::string &name)
-{
-  return target.is_object() && target.value("_type", "") == "Name" &&
-         target.value("id", "") == name;
-}
-
 static bool is_integer_valued(const nlohmann::json &value)
 {
   if (!value.is_object())
@@ -1670,16 +1654,16 @@ statement_binds_integer(const std::string &name, const nlohmann::json &node)
            node["annotation"].is_object() &&
            node["annotation"].value("id", "") == "int";
   if (type == "AnnAssign")
-    return is_name_target(node["target"], name) &&
+    return is_name(node["target"], name) &&
            node["annotation"].value("id", "") == "int";
   if (type == "For")
-    return is_name_target(node["target"], name) &&
+    return is_name(node["target"], name) &&
            node["iter"].value("_type", "") == "Call" &&
            node["iter"]["func"].value("id", "") == "range";
   if (type != "Assign" || !node.contains("targets"))
     return false;
   for (const auto &target : node["targets"])
-    if (is_name_target(target, name) && is_integer_valued(node["value"]))
+    if (is_name(target, name) && is_integer_valued(node["value"]))
       return true;
   return false;
 }
@@ -1716,6 +1700,15 @@ static bool is_variable_index_subscript_of(
          !binds_integer_index(index, function);
 }
 
+// True when `param_name` is ever the *base* or the (bare-variable) *index*
+// of a Subscript node anywhere in `node` -- i.e. it plays either role in an
+// `a[mask]` pattern (fancy/boolean-mask indexing).
+// Ordinary C-style array-to-pointer decay (pointer-to-element, or
+// pointer-to-row for a 2-D array) erases enough shape information that a
+// mask array is indistinguishable from a scalar pointer, so a parameter
+// flagged here decays to pointer-to-*whole-array* instead (see
+// register_function_argument), preserving its length/rank for the
+// SUBSCRIPT converter to recognize.
 static bool param_used_in_variable_index_subscript(
   const std::string &param_name,
   const nlohmann::json &node,
@@ -2981,23 +2974,6 @@ std::optional<typet> python_converter::try_infer_numpy_array_arg_type(
   return literal_numpy_array_type(literal_call);
 }
 
-// True when `node` (or, recursively, any of its descendants) reads one of
-// the numpy metadata/methods that need a statically known shape --
-// `.shape`/`.ndim`/`.size`/`.T` on `param_name`, or `numpy.transpose`/
-// `numpy.sort`/`numpy.argsort` (module or method form) applied to it.
-// Deliberately excludes `len()`: unlike the others, len(a) on a symbolic-
-// shape parameter is already handled soundly elsewhere (it resolves to the
-// dynamic list-size runtime call, not a static shape read), so rejecting it
-// here would be a regression, not a fix -- see array_param_shape_symbolic_
-// len_success.
-static bool is_numpy_static_shape_name(
-  const nlohmann::json &node,
-  const std::string &param_name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == param_name;
-}
-
 // `param_name.shape`/`.ndim`/`.size`/`.T`. Split out of
 // uses_numpy_static_shape_op to keep its own decision count down.
 static bool is_numpy_static_shape_attribute_of(
@@ -3006,7 +2982,7 @@ static bool is_numpy_static_shape_attribute_of(
 {
   if (
     node.value("_type", "") != "Attribute" || !node.contains("value") ||
-    !is_numpy_static_shape_name(node["value"], param_name))
+    !is_name(node["value"], param_name))
     return false;
 
   static const std::set<std::string> shape_attrs = {
@@ -3036,10 +3012,9 @@ static bool is_numpy_static_shape_call_on(
 
   if (
     node.contains("args") && !node["args"].empty() &&
-    is_numpy_static_shape_name(node["args"][0], param_name))
+    is_name(node["args"][0], param_name))
     return true;
-  return func.contains("value") &&
-         is_numpy_static_shape_name(func["value"], param_name);
+  return func.contains("value") && is_name(func["value"], param_name);
 }
 
 // True when `node` (or, recursively, any of its descendants) reads one of
@@ -3273,7 +3248,7 @@ sole_local_numpy_literal(const nlohmann::json &def, const std::string &name)
       target = &stmt["target"];
     const nlohmann::json value = stmt.value("value", nlohmann::json());
     if (
-      target != nullptr && is_name_target(*target, name) &&
+      target != nullptr && is_name(*target, name) &&
       (is_numpy_array_literal_call(value) ||
        is_numpy_literal_constructor(value)))
       return &stmt["value"];

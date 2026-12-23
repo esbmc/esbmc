@@ -188,6 +188,34 @@ void pre_register_addresses(
   }
 }
 
+void note_int_to_pointer_casts(
+  equation_conversion_statet &state,
+  symex_target_equationt::SSA_stepst::const_iterator begin,
+  symex_target_equationt::SSA_stepst::const_iterator end)
+{
+  std::unordered_set<const expr2t *> seen;
+  state.has_int_to_pointer_cast =
+    state.has_int_to_pointer_cast ||
+    std::any_of(begin, end, [&](const auto &step) {
+      return !step.ignore && (casts_int_to_pointer(step.guard, seen) ||
+                              casts_int_to_pointer(step.cond, seen) ||
+                              casts_int_to_pointer(step.rhs, seen));
+    });
+}
+
+/// Reports where the pointers the steps assign may come from, ahead of the
+/// comparisons that depend on it.
+void note_pointer_provenance(
+  smt_convt &smt_conv,
+  symex_target_equationt::SSA_stepst::const_iterator begin,
+  symex_target_equationt::SSA_stepst::const_iterator end)
+{
+  smt_conv.track_pointer_provenance();
+  for (auto it = begin; it != end; ++it)
+    if (!it->ignore && it->is_assignment())
+      smt_conv.note_pointer_provenance(it->lhs, it->rhs);
+}
+
 /// An automatic or dynamic object whose address a sliced step takes is still
 /// exposed from that step on, so register it there, in program order, for a
 /// later int-to-ptr cast to reach, as it does under --no-slice (#9272).
@@ -560,22 +588,11 @@ void symex_target_equationt::convert(smt_convt &smt_conv, assertion_modet mode)
     }
   }
 
-  smt_conv.track_pointer_provenance();
-  for (const auto &step : SSA_steps)
-    if (!step.ignore && step.is_assignment())
-      smt_conv.note_pointer_provenance(step.lhs, step.rhs);
+  note_pointer_provenance(smt_conv, SSA_steps.begin(), SSA_steps.end());
 
   equation_conversion_statet state;
   state.assumpt_expr = gen_true_expr();
-  {
-    std::unordered_set<const expr2t *> cast_seen;
-    state.has_int_to_pointer_cast = std::any_of(
-      SSA_steps.begin(), SSA_steps.end(), [&](const SSA_stept &step) {
-        return !step.ignore && (casts_int_to_pointer(step.guard, cast_seen) ||
-                                casts_int_to_pointer(step.cond, cast_seen) ||
-                                casts_int_to_pointer(step.rhs, cast_seen));
-      });
-  }
+  note_int_to_pointer_casts(state, SSA_steps.begin(), SSA_steps.end());
 
   for_each_step(
     [&](SSA_stept &step) {
@@ -915,6 +932,10 @@ void runtime_encoded_equationt::flush_latest_instructions()
   // pre_register_addresses for scope).
   ::pre_register_addresses(ns, conv, run_it, SSA_steps.end());
 
+  note_pointer_provenance(conv, run_it, SSA_steps.end());
+  note_int_to_pointer_casts(
+    solver_state->states.back(), run_it, SSA_steps.end());
+
   // Now iterate from the start insn to convert, to the end of the list.
   for (; run_it != SSA_steps.end(); ++run_it)
     ::convert_internal_step(
@@ -1173,6 +1194,8 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // The proposition also needs to be guarded with the in-program assumptions,
   // which are not necessarily going to be part of the state guard.
   conv.assert_expr(solver_state->states.back().assumpt_expr);
+  // Once for both probes, which would otherwise each encode and solve it anew.
+  conv.close_int_to_ptr();
 
   // Now, how to ask the question? We make an assertion, check it, pop it, then
   // check another.

@@ -1096,8 +1096,18 @@ std::string python_annotation<Json>::user_method_call_type(const Json &call)
   const Json &func = call["func"];
   if (func["_type"] != "Attribute" || !func.contains("value"))
     return "";
-  const std::string method = func["attr"].template get<std::string>();
-  const std::string receiver = get_argument_type(func["value"]);
+  return user_method_type(
+    get_argument_type(func["value"]),
+    func["attr"].template get<std::string>());
+}
+
+/// The type @p method returns on an instance of @p receiver, a class the
+/// program defines, or "" when unknown.
+template <class Json>
+std::string python_annotation<Json>::user_method_type(
+  const std::string &receiver,
+  const std::string &method)
+{
   if (
     !json_utils::is_class(receiver, ast_) ||
     overridden_below(ast_["body"], receiver, method))
@@ -1356,6 +1366,11 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
         // Simple name annotation (e.g., list without subtype)
         if (annot.contains("id") && annot["id"] == "list")
           return bare_list_subscript_type(var_node, var_name, is_slice);
+        // A parameter has no bound value to read below: `d: str` types d[0].
+        const std::string by_annotation = subscript_result_type(
+          json_utils::render_annotation_type(annot), is_slice);
+        if (!by_annotation.empty())
+          return by_annotation;
       }
 
       // No annotation yet: this pass runs before plain assignments are
@@ -1457,7 +1472,9 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
     Json dummy_stmt = {{"value", arg}};
     const Json func =
       json_utils::try_find_function(ast_["body"], get_current_func_name());
-    return get_type_from_binary_expr(dummy_stmt, func.empty() ? ast_ : func);
+    return operator_result_type(
+      arg,
+      get_type_from_binary_expr(dummy_stmt, func.empty() ? ast_ : func));
   }
   else if (arg["_type"] == "List")
   {
@@ -1580,7 +1597,8 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       for (const auto &val : arg["values"])
       {
         const std::string type = get_argument_type(val);
-        if (type.empty())
+        // A list or None is held as a nullable list.
+        if (type.empty() || type == "NoneType")
           continue;
         if (
           type.rfind("list", 0) != 0 ||
@@ -1591,6 +1609,7 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       }
       if (all_lists && !list_type.empty())
         return list_type;
+      return python_annotation_utils::boolop_numeric_type(operand_types);
     }
     return "bool";
   }
@@ -2619,7 +2638,23 @@ std::string python_annotation<Json>::get_type_from_binary_expr(
 
   if (is_str_operation(stmt, type, body))
     return "str";
-  return promote_to_float_operand(stmt, type);
+  return arithmetic_result_type(stmt, type);
+}
+
+/// The type of binary operation @p binop whose left operand has type
+/// @p left_type: an instance's operator calls its class's dunder, as `a + 1`
+/// calls `A.__add__`, so the result has the type that method returns (#12781).
+template <class Json>
+std::string python_annotation<Json>::operator_result_type(
+  const Json &binop,
+  const std::string &left_type)
+{
+  if (!json_utils::is_class(left_type, ast_))
+    return left_type;
+  const std::string returned = user_method_type(
+    left_type,
+    python_converter::op_to_dunder(binop["op"].value("_type", "")));
+  return returned.empty() ? left_type : returned;
 }
 
 /// Whether `+` on an untyped left operand, or `*` on an int count, has a str
@@ -2788,10 +2823,11 @@ bool python_annotation<Json>::is_array_operand(
 }
 
 /// True division of an int or bool yields a float, and so does other
-/// arithmetic with a float operand, but the type above is read from the left
-/// operand alone (`n / 2` or `n * 0.5` with an int `n`).
+/// arithmetic with a float operand; other arithmetic on a bool yields an int.
+/// But the type above is read from the left operand alone (`n / 2` or
+/// `n * 0.5` with an int `n`, `b + b` with a bool `b`).
 template <class Json>
-std::string python_annotation<Json>::promote_to_float_operand(
+std::string python_annotation<Json>::arithmetic_result_type(
   const Json &stmt,
   const std::string &type)
 {
@@ -2805,9 +2841,9 @@ std::string python_annotation<Json>::promote_to_float_operand(
   const std::string op = expr["op"].value("_type", "");
   if (op == "Div")
     return "float";
-  return arithmetic.count(op) != 0 && get_operand_type(expr["right"]) == "float"
-           ? "float"
-           : type;
+  if (arithmetic.count(op) == 0)
+    return type;
+  return get_operand_type(expr["right"]) == "float" ? "float" : "int";
 }
 
 template <class Json>
@@ -4565,6 +4601,16 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   return type;
 }
 
+/// Whether a conditional expression's arm may be a function, such as one a
+/// star import binds.
+template <class Json>
+bool python_annotation<Json>::is_function_arm(const Json &arm)
+{
+  const std::string id = arm.value("id", "");
+  return function_values(ast_, extra_subscript_inference_asts_).of(arm) ||
+         (reads_import(id, arm) && !resolve_wildcard_import_func(id).empty());
+}
+
 // Method to infer type from conditional expressions (IfExp)
 template <class Json>
 InferResult python_annotation<Json>::infer_type_from_ifexp(
@@ -4649,8 +4695,9 @@ InferResult python_annotation<Json>::infer_type_from_ifexp(
 
   // A function arm makes the value a function on one path, which no other
   // arm's type describes; leave the name to the converter (#10231).
-  function_values values(ast_, extra_subscript_inference_asts_);
-  if (values.of(ifexp_node["body"]) || values.of(ifexp_node["orelse"]))
+  if (
+    is_function_arm(ifexp_node["body"]) ||
+    is_function_arm(ifexp_node["orelse"]))
     return InferResult::UNKNOWN;
 
   // If only one branch succeeded, use that type
@@ -4955,7 +5002,8 @@ InferResult python_annotation<Json>::infer_type(
   // Get type from RHS binary expression
   else if (value_type == "BinOp")
   {
-    std::string got_type = get_type_from_binary_expr(stmt, body);
+    std::string got_type = operator_result_type(
+      stmt["value"], get_type_from_binary_expr(stmt, body));
     if (!got_type.empty())
       inferred_type = got_type;
   }

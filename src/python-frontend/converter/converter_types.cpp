@@ -112,7 +112,9 @@ exprt python_converter::wrap_in_optional(
     if (component.get_name() == "is_none")
       member = is_none ? gen_true_expr() : gen_false_expr();
     else if (component.get_name() == "value" && !is_none)
-      migrate_expr(value, member);
+      // A call converts as a statement, which goto conversion does not hoist
+      // out of a struct: store the value it returns (#12776).
+      migrate_expr(to_value_expr(value, ns), member);
     else
       // Follow a class payload's symbol type: gen_zero has no zero for the
       // symbol itself, and a nil payload crashes symex (#12356).
@@ -938,6 +940,15 @@ typet python_converter::infer_tuple_struct_from_value(
   return tuple_handler_->create_tuple_struct_type(elem_types);
 }
 
+/// A str operand of any length decays to a char pointer, as in an IfExp.
+static bool decay_str_operand(typet &type)
+{
+  if (!type.is_array() || !type_utils::is_string_type(type))
+    return false;
+  type = pointer_typet(type.subtype());
+  return true;
+}
+
 /// The type of a tuple literal's element @p elt, or an empty typet when it is
 /// not known from the literal and @p param_annotations alone.
 typet python_converter::tuple_element_type(
@@ -961,9 +972,13 @@ typet python_converter::tuple_element_type(
   if (kind == "Name")
   {
     auto it = param_annotations.find(elt.value("id", ""));
-    return it == param_annotations.end()
-             ? typet()
-             : get_type_from_annotation(it->second, elt);
+    if (it == param_annotations.end())
+      return typet();
+    // A str parameter has the type of a str literal: its annotation names an
+    // array of no particular length.
+    typet type = get_type_from_annotation(it->second, elt);
+    decay_str_operand(type);
+    return type;
   }
   return kind == "BinOp" ? tuple_binop_type(elt, param_annotations) : typet();
 }
@@ -988,15 +1003,6 @@ typet python_converter::tuple_binop_type(
   if (op == "Div" || is_floatbv_type(l2) || is_floatbv_type(r2))
     return double_type();
   return l;
-}
-
-/// A str operand of any length decays to a char pointer, as in an IfExp.
-static bool decay_str_operand(typet &type)
-{
-  if (!type.is_array() || !type_utils::is_string_type(type))
-    return false;
-  type = pointer_typet(type.subtype());
-  return true;
 }
 
 exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)

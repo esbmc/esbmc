@@ -716,9 +716,12 @@ class CoreVisitorsMixin:
         return assignments
 
     def _track_literal_binding(self, name, value):
+        # `axis = [axis]`: replaying the literal would read the new binding.
+        reads_self = isinstance(value, (ast.List, ast.Dict)) and any(
+            isinstance(n, ast.Name) and n.id == name for n in ast.walk(value))
         for store, kind in ((self.list_literal_values, ast.List), (self.dict_literal_values,
                                                                    ast.Dict)):
-            if isinstance(value, kind):
+            if isinstance(value, kind) and not reads_self:
                 store[name] = copy.deepcopy(value)
             else:
                 store.pop(name, None)

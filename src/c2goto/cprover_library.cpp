@@ -348,6 +348,7 @@ const static std::vector<std::string> solidity_c_models = {
   "_ESBMC_get_addr_array_idx",
   "_ESBMC_cmp_cname",
   "_ESBMC_get_obj",
+  "_ESBMC_is_contract_at",
   "update_addr_obj",
   "_ESBMC_get_unique_address",
   "_ESBMC_get_nondet_cont_name",

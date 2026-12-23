@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 51 function rust::main\n\s+assertion failed: b\.inner\.value\.value != 200$
+^VERIFICATION FAILED$

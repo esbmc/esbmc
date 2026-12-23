@@ -647,6 +647,9 @@ public:
   /// meaning that a function rebinds it through `global`.
   static scope_bindings
   module_scope_bindings(const nlohmann::json &module, const std::string &name);
+  /// The dunder method a binary operator such as "Add" calls, or "".
+  static std::string op_to_dunder(const std::string &op);
+
   /// Whether @p name, read at @p use inside @p function (null at module or
   /// class level), reads a binding made by an import (true), another binding
   /// (false), or none in this module (empty). @p global is
@@ -1396,7 +1399,19 @@ private:
     const exprt &operand,
     const nlohmann::json &element,
     code_blockt &binding);
+  bool reads_shared_storage(const exprt &e);
   static exprt with_binding(code_blockt binding, const exprt &value);
+  void keep_argument(
+    const nlohmann::json &call,
+    exprt &arg,
+    bool hoist,
+    code_blockt &planted,
+    code_blockt *before_next);
+  exprt convert_argument(
+    const nlohmann::json &call,
+    const nlohmann::json &node,
+    exprt::operandst &args,
+    size_t slot);
 
   exprt convert_boolop_operands(
     const nlohmann::json &element,
@@ -1497,7 +1512,7 @@ private:
   /// __len__, or raising TypeError as CPython does when it defines none.
   /// Returns nil when @p element is not such a call.
   exprt get_len_on_class_instance(const nlohmann::json &element);
-  bool is_reverse_iterator_len(const nlohmann::json &arg);
+  std::string lenless_type(const nlohmann::json &len_call);
   static bool is_pure_read(const nlohmann::json &node);
   exprt
   get_len_on_list_element(const nlohmann::json &arg, const locationt &location);
@@ -2267,6 +2282,7 @@ private:
     const std::string &m,
     const std::string &reader) const;
   bool try_bound_method_store(const nlohmann::json &ast_node, codet &block);
+  bool try_walrus_item_store(const nlohmann::json &ast_node, codet &block);
   /// An assignment get_var_assign leaves to a dedicated lowering, which
   /// returns true once it has converted it.
   bool try_dedicated_assign(const nlohmann::json &ast_node, codet &block);
@@ -2688,6 +2704,12 @@ private:
   forward_guarded_local(const symbol_id &sid, const nlohmann::json &element);
   nlohmann::json binding_annotation(const nlohmann::json &binding);
   symbolt *find_callee_variable(const nlohmann::json &func);
+  /// Pass the str literals in @p args, the last of @p arguments of a call
+  /// through a function pointer to @p callee, as string constants.
+  void pass_str_literals(
+    const nlohmann::json &args,
+    const code_typet *callee,
+    exprt::operandst &arguments);
   symbolt *forward_function_global(
     const std::string &name,
     const nlohmann::json &binding);
@@ -2874,6 +2896,12 @@ private:
   bool is_tracked_numpy_view_name_node(const nlohmann::json &node);
 
   bool is_basic_numpy_view_subscript_escape(const nlohmann::json &node);
+  /// Runs @p convert, the conversion of the assigned @p value, for its type.
+  /// The value is converted again for the store, so a walrus in it would bind
+  /// its target twice if what this conversion plants were kept (#12909).
+  exprt probe_rhs_type(
+    const nlohmann::json &value,
+    const std::function<exprt()> &convert);
   /// Converts @p node into a discarded block, so only its value is kept and
   /// nothing it would emit reaches the program.
   exprt probe_expr(const nlohmann::json &node);
@@ -2989,11 +3017,13 @@ private:
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id,
-    const symbol_id &sid) const;
+    const symbol_id &sid,
+    const nlohmann::json &stmt) const;
   bool is_local_number_to_list_rebind(
     const exprt &lhs,
     const exprt &rhs,
-    const symbol_id &sid) const;
+    const symbol_id &sid,
+    const nlohmann::json &stmt) const;
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,
@@ -3012,6 +3042,10 @@ private:
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
+  void reject_bool_to_int_retype(
+    const symbolt *symbol,
+    const typet &type,
+    const nlohmann::json &assignment) const;
   bool needs_fresh_numpy_array_slot(
     const exprt &lhs,
     const exprt &rhs,
@@ -4106,7 +4140,6 @@ private:
   // Dunder method dispatch for user-defined struct types
   // =========================================================================
 
-  static std::string op_to_dunder(const std::string &op);
   static std::string op_to_rdunder(const std::string &op);
   /// Rewrite @p cond into its class's __bool__, or else __len__() != 0, when
   /// it has one.
@@ -4975,4 +5008,7 @@ private:
   std::vector<std::string> scope_stack_;
 
   exprt extract_type_from_boolean_op(const exprt &bool_op);
+  void type_none_operands_as_list(exprt &logical_expr) const;
+  bool is_list_value(const typet &type) const;
+  exprt list_truthiness(const exprt &value, const locationt &location);
 };

@@ -10,8 +10,12 @@
 
 #include <rust-frontend/rust_ffi.h>
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <limits>
+#include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -77,60 +81,84 @@ BigInt alignment_of(const type2tc &type)
   }
 }
 
-// type_byte_size() sums member sizes, so a struct whose fields differ in
-// alignment gets explicit padding members, as the C frontend does: each field
-// at a multiple of its alignment and the size a multiple of the struct's.
-// Without them an array element or a field sits at an offset that the
-// alignment check of a pointer to it rejects (esbmc#12227).
-type2tc padded_struct(
+// The offset of each field, then the size, as the C frontend pads a struct:
+// each field at a multiple of its alignment and the size a multiple of the
+// struct's.
+std::vector<uint64_t> natural_offsets(const std::vector<type2tc> &fields)
+{
+  std::vector<uint64_t> offsets;
+  uint64_t end = 0;
+  uint64_t struct_alignment = 1;
+  const auto align_to = [&](uint64_t alignment) {
+    end += (alignment - end % alignment) % alignment;
+    offsets.push_back(end);
+  };
+  for (const type2tc &field : fields)
+  {
+    const uint64_t alignment = alignment_of(field).to_uint64();
+    struct_alignment = std::max(struct_alignment, alignment);
+    align_to(alignment);
+    end += type_byte_size(field).to_uint64();
+  }
+  align_to(struct_alignment);
+  return offsets;
+}
+
+// The indices of n fields in the order of their offsets.
+std::vector<size_t> memory_order(const std::vector<uint64_t> &offsets, size_t n)
+{
+  std::vector<size_t> order(n);
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return offsets[a] < offsets[b];
+  });
+  return order;
+}
+
+// A struct with its fields at the given offsets, which the size follows.
+// type_byte_size() sums member sizes, so a gap is an explicit padding member,
+// as in the C frontend; without it an array element or a field sits at an
+// offset that the alignment check of a pointer to it rejects (esbmc#12227).
+type2tc placed_struct(
+  const std::vector<uint64_t> &offsets,
   const std::vector<type2tc> &fields,
   const std::vector<irep_idt> &field_names,
   const std::string &tag)
 {
   std::vector<type2tc> members;
   std::vector<irep_idt> names;
-  uint64_t offset = 0;
-  uint64_t struct_alignment = 1;
-  const auto pad_to = [&](uint64_t alignment) {
-    const uint64_t gap = (alignment - offset % alignment) % alignment;
-    if (!gap)
+  uint64_t end = 0;
+  const auto pad_to = [&](uint64_t offset) {
+    if (offset < end)
+      invalid("overlapping fields");
+    if (offset == end)
       return;
     members.push_back(array_type2tc(
       unsignedbv_type2tc(8),
-      constant_int2tc(size_type2(), BigInt(gap)),
+      constant_int2tc(size_type2(), BigInt(offset - end)),
       false));
     names.emplace_back(std::string(pad_prefix) + std::to_string(names.size()));
-    offset += gap;
+    end = offset;
   };
-  for (size_t i = 0; i < fields.size(); ++i)
+  for (const size_t i : memory_order(offsets, fields.size()))
   {
-    const uint64_t alignment = alignment_of(fields[i]).to_uint64();
-    struct_alignment = std::max(struct_alignment, alignment);
-    pad_to(alignment);
+    const uint64_t size = type_byte_size(fields[i]).to_uint64();
+    if (size)
+      pad_to(offsets[i]);
     members.push_back(fields[i]);
     names.push_back(field_names[i]);
-    offset += type_byte_size(fields[i]).to_uint64();
+    end += size;
   }
-  pad_to(struct_alignment);
+  pad_to(offsets.back());
   return struct_type2tc(members, names, names, tag);
 }
 
-// A value of a struct type from padded_struct(), given the fields' values.
-expr2tc padded_value(const type2tc &type, const std::vector<expr2tc> &fields)
+type2tc padded_struct(
+  const std::vector<type2tc> &fields,
+  const std::vector<irep_idt> &field_names,
+  const std::string &tag)
 {
-  const struct_type2t &object = to_struct_type(type);
-  std::vector<expr2tc> members;
-  size_t next = 0;
-  for (size_t i = 0; i < object.members.size(); ++i)
-  {
-    if (is_padding_name(object.member_names[i].as_string()))
-      members.push_back(gen_zero(object.members[i]));
-    else if (next < fields.size())
-      members.push_back(fields[next++]);
-  }
-  if (next != fields.size())
-    invalid("struct value does not match the type");
-  return constant_struct2tc(type, members);
+  return placed_struct(natural_offsets(fields), fields, field_names, tag);
 }
 
 bool is_signed(rust_typet kind)
@@ -312,15 +340,16 @@ expr2tc cast(const type2tc &to, const expr2tc &from)
     return typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_EVEN));
   if (is_struct_type(from) && is_struct_type(to))
   {
-    // A raw slice pointer as one of another element type: same address and
-    // length.
-    const auto &source = to_struct_type(from->type).members;
-    const auto &target = to_struct_type(to).members;
+    // A raw slice pointer as one of another element type, or a dyn pointer
+    // upcast: same address and length or tag.
+    const auto &source = to_struct_type(from->type);
     return constant_struct2tc(
       to,
       std::vector<expr2tc>{
-        typecast2tc(target[0], member2tc(source[0], from, "data")),
-        member2tc(source[1], from, "len")});
+        typecast2tc(
+          to_struct_type(to).members[0],
+          member2tc(source.members[0], from, "data")),
+        member2tc(source.members[1], from, source.member_names[1])});
   }
   if (is_struct_type(from))
     return typecast2tc(
@@ -477,12 +506,21 @@ private:
   std::vector<type2tc> types;
   // The recursive types: those a pointer or slice entry precedes.
   std::set<size_t> recursive;
+  // The declared indices of a struct's fields in memory order, by its tag.
+  std::map<std::string, std::vector<size_t>> field_order;
   std::vector<localt> locals;
   size_t block_count = 0;
   std::vector<expr2tc> body;
 
   type2tc type(rust_typet kind) const;
   void declare_types();
+  type2tc struct_type(
+    const rust_type_infot &info,
+    std::vector<type2tc> fields,
+    std::vector<irep_idt> field_names);
+  expr2tc field(const expr2tc &value, size_t type, size_t number) const;
+  expr2tc
+  padded_value(const type2tc &type, const std::vector<expr2tc> &fields) const;
   type2tc declare_pointer(size_t pointee);
   void declare_recursive_types();
   irep_idt type_id(size_t type) const;
@@ -514,7 +552,12 @@ private:
   expr2tc unsize(const rust_statementt &value, size_t type) const;
   expr2tc unsize_tail_struct(const rust_statementt &value, size_t type) const;
   void declare_tail_struct(const rust_type_infot &info, size_t i);
-  expr2tc dyn_upcast(const rust_statementt &value, size_t type) const;
+  type2tc with_dyn_tail(size_t type, uint64_t align) const;
+  uint64_t dyn_tail_offset(size_t type, uint64_t align) const;
+  expr2tc dyn_metadata(size_t from, size_t to, const rust_operandt &tag) const;
+  expr2tc
+  tail_struct_field(const expr2tc &base, size_t type, size_t field) const;
+  rust_typet tail_kind(size_t type) const;
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
   std::pair<expr2tc, rust_typet>
@@ -534,7 +577,7 @@ private:
     const std::string &id,
     const type2tc &type,
     const expr2tc &value);
-  std::vector<expr2tc> add_allocation_arrays();
+  std::vector<expr2tc> add_symex_globals();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
   expr2tc memset_function();
@@ -647,12 +690,50 @@ type2tc convertert::type(rust_typet kind) const
   invalid("unknown scalar type");
 }
 
+// The kind of what the unsized type `type` ends in: a slice or a `dyn`.
+rust_typet convertert::tail_kind(size_t type) const
+{
+  while (kind(type) == rust_typet::tail_struct)
+  {
+    const auto &fields = mir.types.data[type].fields;
+    validate_slice(fields);
+    if (!fields.size)
+      invalid("malformed struct with an unsized tail");
+    type = index(fields.data[fields.size - 1], type);
+  }
+  return kind(type);
+}
+
 // The members of a struct ending in a slice are a pointer to each sized field
-// and the slice itself.
+// and the slice itself. A struct ending in a `dyn` is, like the `dyn`, the
+// address of the object, whose sized fields are read as the struct `data`
+// points to, and the metadata from dyn_metadata().
 void convertert::declare_tail_struct(const rust_type_infot &info, size_t i)
 {
   validate_slice(info.fields);
   validate_slice(info.field_names);
+  if (tail_kind(i) == rust_typet::dyn_)
+  {
+    if (info.fields.size != info.field_names.size)
+      invalid("field name count mismatch");
+    std::vector<type2tc> members;
+    std::vector<irep_idt> names;
+    for (size_t j = 0; j + 1 < info.fields.size; ++j)
+    {
+      members.push_back(types[index(info.fields.data[j], i)]);
+      names.push_back(text(info.field_names.data[j]));
+    }
+    const std::string tag = "tag-" + text(info.name);
+    const std::vector<irep_idt> wide{"data", "vtable"};
+    types.push_back(struct_type2tc(
+      std::vector<type2tc>{
+        pointer_type2tc(padded_struct(members, names, tag + "::sized")),
+        unsignedbv_type2tc(64)},
+      wide,
+      wide,
+      tag));
+    return;
+  }
   if (info.fields.size < 2 || info.fields.size != info.field_names.size)
     invalid("malformed struct with a slice tail");
   std::vector<type2tc> members;
@@ -718,9 +799,114 @@ void convertert::declare_recursive_types()
   }
 }
 
+// The payloads of an enum's variants that hold data overlap: those of several
+// become the members of a union, the enum's last member `payload`.
+void overlap_payloads(
+  const std::string &tag,
+  std::vector<type2tc> &fields,
+  std::vector<irep_idt> &names,
+  std::vector<uint64_t> &offsets)
+{
+  std::vector<type2tc> payloads;
+  std::vector<irep_idt> payload_names;
+  std::vector<type2tc> others;
+  std::vector<irep_idt> other_names;
+  uint64_t start = 0;
+  for (size_t i = 0; i < fields.size(); ++i)
+  {
+    const bool payload = i && type_byte_size(fields[i]) != 0;
+    (payload ? payloads : others).push_back(fields[i]);
+    (payload ? payload_names : other_names).push_back(names[i]);
+    start = std::max(start, payload * offsets[i]);
+  }
+  if (payloads.size() < 2)
+    return;
+  const uint64_t size = offsets.back();
+  offsets.assign(others.size(), 0);
+  offsets.insert(offsets.end(), {start, size});
+  others.push_back(
+    union_type2tc(payloads, payload_names, payload_names, tag + "::payload"));
+  other_names.emplace_back("payload");
+  fields = others;
+  names = other_names;
+}
+
+// The union overlap_payloads() put in an enum's type.
+const type2tc &overlap_type(const type2tc &type)
+{
+  const auto number = struct_union_get_component_number(type, "payload");
+  if (!number)
+    invalid("unknown field");
+  return to_struct_type(type).members[*number];
+}
+
+// A tuple, struct or enum with its fields at rustc's offsets, which need not
+// follow the declaration order, or at their natural ones if the driver gives
+// none.
+type2tc convertert::struct_type(
+  const rust_type_infot &info,
+  std::vector<type2tc> fields,
+  std::vector<irep_idt> field_names)
+{
+  const std::string tag = "tag-" + text(info.name);
+  validate_slice(info.offsets);
+  std::vector<uint64_t> offsets = natural_offsets(fields);
+  if (info.offsets.size)
+  {
+    if (info.offsets.size != fields.size())
+      invalid("field offset count mismatch");
+    offsets.assign(info.offsets.data, info.offsets.data + info.offsets.size);
+    offsets.push_back(info.length);
+    if (info.kind == rust_typet::enum_)
+      overlap_payloads(tag, fields, field_names, offsets);
+  }
+  field_order[tag] = memory_order(offsets, fields.size());
+  return placed_struct(offsets, fields, field_names, tag);
+}
+
+// A field of an aggregate; the payload of a variant may be in the enum's union.
+expr2tc
+convertert::field(const expr2tc &value, size_t type, size_t number) const
+{
+  const auto &info = mir.types.data[type];
+  const type2tc &result = types[info.fields.data[number]];
+  const irep_idt name = text(info.field_names.data[number]);
+  if (struct_union_get_component_number(types[type], name))
+    return member2tc(result, value, name);
+  return member2tc(
+    result, member2tc(overlap_type(types[type]), value, "payload"), name);
+}
+
+// A value of a struct type from struct_type(), given the fields' values in
+// declaration order; an enum's `payload` comes last.
+expr2tc convertert::padded_value(
+  const type2tc &type,
+  const std::vector<expr2tc> &fields) const
+{
+  const struct_type2t &object = to_struct_type(type);
+  const auto order = field_order.find(object.name.as_string());
+  std::vector<expr2tc> members;
+  size_t next = 0;
+  for (size_t i = 0; i < object.members.size(); ++i)
+  {
+    if (is_padding_name(object.member_names[i].as_string()))
+      members.push_back(gen_zero(object.members[i]));
+    else if (next < fields.size())
+    {
+      members.push_back(
+        fields[order == field_order.end() ? next : order->second[next]]);
+      ++next;
+    }
+  }
+  if (next != fields.size())
+    invalid("struct value does not match the type");
+  return constant_struct2tc(type, members);
+}
+
 // Rust tuples, structs and enums become IREP2 structs; tuple fields are named
-// by position. An enum holds its discriminant and every variant's payload side
-// by side: safe Rust reads a payload only after matching its discriminant.
+// by position. An enum holds its tag and the variants' payloads, which overlap
+// only if the driver gives rustc's layout; Rust reads a payload only after
+// matching its discriminant.
 void convertert::declare_types()
 {
   validate_slice(mir.types);
@@ -743,7 +929,7 @@ void convertert::declare_types()
     }
     // A struct ending in `[T]` is unsized like the slice: a reference to it
     // and the place share one value, a pointer to each sized field and the
-    // tail slice.
+    // tail slice. One ending in `dyn` is a pointer and metadata.
     case rust_typet::tail_struct:
       declare_tail_struct(info, i);
       continue;
@@ -802,11 +988,11 @@ void convertert::declare_types()
       members.push_back(types[index(info.fields.data[j], i)]);
       names.push_back(text(info.field_names.data[j]));
     }
-    const std::string tag = "tag-" + text(info.name);
     types.push_back(
       info.kind == rust_typet::union_
-        ? type2tc(union_type2tc(members, names, names, tag))
-        : padded_struct(members, names, tag));
+        ? type2tc(
+            union_type2tc(members, names, names, "tag-" + text(info.name)))
+        : struct_type(info, members, names));
   }
   declare_recursive_types();
 }
@@ -865,17 +1051,13 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
         invalid("field of a non-aggregate");
       const size_t field =
         index(size_t(element.value) + downcast, info.fields.size);
-      type = info.fields.data[field];
-      if (info.kind == rust_typet::tail_struct && field + 1 != info.fields.size)
+      const size_t object = std::exchange(type, info.fields.data[field]);
+      if (info.kind == rust_typet::tail_struct)
       {
-        result = dereference2tc(
-          types[type],
-          member2tc(
-            pointer_to(type), result, text(info.field_names.data[field])));
+        result = tail_struct_field(result, object, field);
         continue;
       }
-      result =
-        member2tc(types[type], result, text(info.field_names.data[field]));
+      result = this->field(result, object, field);
       continue;
     }
     case rust_projection_kindt::index:
@@ -1038,12 +1220,21 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
     kind(info.fields.data[0]),
     info.discriminants.data[2 * (active - 1)],
     info.discriminants.data[2 * (active - 1) + 1])};
+  expr2tc overlap;
   for (size_t i = 1; i < info.fields.size; ++i)
   {
     const size_t field = info.fields.data[i];
-    members.push_back(
-      i == active ? aggregate(value, field) : gen_zero(types[field]));
+    const irep_idt name = text(info.field_names.data[i]);
+    const expr2tc payload =
+      i == active ? aggregate(value, field) : gen_zero(types[field]);
+    if (struct_union_get_component_number(types[type], name))
+      members.push_back(payload);
+    else if (i == active || !overlap)
+      overlap = constant_union2tc(
+        overlap_type(types[type]), name, std::vector<expr2tc>{payload});
   }
+  if (overlap)
+    members.push_back(overlap);
   return padded_value(types[type], members);
 }
 
@@ -1132,10 +1323,16 @@ expr2tc convertert::from_bytes(
   if (
     array || info.kind == rust_typet::tuple || info.kind == rust_typet::struct_)
   {
-    std::vector<expr2tc> members;
-    for (size_t i = 0; i < (array ? info.length : info.fields.size); ++i)
-      members.push_back(
-        from_bytes(array ? info.pointee : info.fields.data[i], bytes, next));
+    const size_t length = array ? info.length : info.fields.size;
+    const auto order = field_order.find("tag-" + text(info.name));
+    std::vector<expr2tc> members(length);
+    for (size_t i = 0; i < length; ++i)
+    {
+      const size_t at =
+        array || order == field_order.end() ? i : order->second[i];
+      members[at] =
+        from_bytes(array ? info.pointee : info.fields.data[at], bytes, next);
+    }
     return array ? constant_array2tc(types[type], members)
                  : padded_value(types[type], members);
   }
@@ -1342,6 +1539,12 @@ convertert::unsize_tail_struct(const rust_statementt &value, size_t type) const
     to.kind != rust_typet::reference ||
     kind(to.pointee) != rust_typet::tail_struct)
     invalid("unsize of a non-struct reference");
+  if (tail_kind(to.pointee) == rust_typet::dyn_)
+    return constant_struct2tc(
+      types[to.pointee],
+      std::vector<expr2tc>{
+        typecast2tc(to_struct_type(types[to.pointee]).members[0], source),
+        dyn_metadata(from.pointee, to.pointee, value.rhs)});
   const auto &object = mir.types.data[from.pointee];
   const auto &tail = mir.types.data[to.pointee];
   validate_slice(object.fields);
@@ -1381,18 +1584,142 @@ convertert::unsize_tail_struct(const rust_statementt &value, size_t type) const
   return constant_struct2tc(types[type], members);
 }
 
-// `&dyn Sub` as `&dyn Super`: the address and tag are unchanged, since a tag
-// names the concrete type whatever dyn type holds it.
-expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
+// The fields of a tail_struct ending in `dyn` before its unsized last field,
+// followed by a stand-in for that field with alignment `align`.
+type2tc convertert::with_dyn_tail(size_t type, uint64_t align) const
 {
-  const auto [source, source_type] = place(value.lhs);
-  const auto &sub = mir.types.data[mir.types.data[source_type].pointee];
-  const auto &sup = mir.types.data[mir.types.data[type].pointee];
-  std::vector<expr2tc> fields;
-  for (size_t i = 0; i < 2; ++i)
-    fields.push_back(member2tc(
-      types[sup.fields.data[i]], source, text(sub.field_names.data[i])));
-  return constant_struct2tc(types[type], fields);
+  const auto &info = mir.types.data[type];
+  std::vector<type2tc> members;
+  std::vector<irep_idt> names;
+  for (size_t i = 0; i + 1 < info.fields.size; ++i)
+  {
+    members.push_back(types[info.fields.data[i]]);
+    names.push_back(text(info.field_names.data[i]));
+  }
+  const size_t last = info.fields.data[info.fields.size - 1];
+  if (kind(last) == rust_typet::tail_struct)
+    align =
+      std::max(align, alignment_of(with_dyn_tail(last, align)).to_uint64());
+  members.push_back(unsignedbv_type2tc(8 * align));
+  names.push_back(text(info.field_names.data[info.fields.size - 1]));
+  return padded_struct(members, names, "tag-#dyn-tail");
+}
+
+uint64_t convertert::dyn_tail_offset(size_t type, uint64_t align) const
+{
+  const auto &names = mir.types.data[type].field_names;
+  return member_offset(
+           with_dyn_tail(type, align), text(names.data[names.size - 1]))
+    .to_uint64();
+}
+
+// The second word of a pointer to a tail_struct `to` ending in `dyn`, made from
+// a pointer to the struct `from`: the concrete type's tag in bits 0 to 31 and
+// the logarithm of its alignment, which fixes where the tail starts, above. A
+// pointer to the `dyn` itself holds only the tag.
+constexpr unsigned dyn_align_shift = 32;
+constexpr unsigned max_dyn_align_log2 = 4;
+
+expr2tc
+convertert::dyn_metadata(size_t from, size_t to, const rust_operandt &tag) const
+{
+  if (
+    tag.is_local || tag.type != rust_typet::u64 || tag.value >> dyn_align_shift)
+    invalid("dyn tag must be a 32-bit constant");
+  std::vector<std::pair<size_t, size_t>> levels;
+  while (kind(to) == rust_typet::tail_struct)
+  {
+    const auto &object = mir.types.data[from];
+    const auto &tail = mir.types.data[to];
+    validate_slice(object.fields);
+    if (
+      object.kind != rust_typet::struct_ ||
+      object.fields.size != tail.fields.size)
+      invalid("unsize of structs with different fields");
+    const size_t last = tail.fields.size - 1;
+    for (size_t i = 0; i <= last; ++i)
+      if (
+        text(object.field_names.data[i]) != text(tail.field_names.data[i]) ||
+        (i < last &&
+         types[object.fields.data[i]] != types[tail.fields.data[i]]))
+        invalid("unsize of structs with different fields");
+    levels.emplace_back(from, to);
+    from = object.fields.data[last];
+    to = tail.fields.data[last];
+  }
+  const uint64_t align = alignment_of(types[from]).to_uint64();
+  const unsigned log2 = std::countr_zero(align);
+  if (log2 > max_dyn_align_log2)
+    invalid("alignment of a dyn value");
+  for (const auto &[object, tail] : levels)
+  {
+    const auto &info = mir.types.data[object];
+    const type2tc view = with_dyn_tail(tail, align);
+    for (size_t i = 0; i < info.fields.size; ++i)
+    {
+      const std::string name = text(info.field_names.data[i]);
+      if (member_offset(types[object], name) != member_offset(view, name))
+        invalid("offset of a field of a struct with a dyn tail");
+    }
+  }
+  return constant_int2tc(
+    unsignedbv_type2tc(64),
+    BigInt(tag.value | uint64_t(log2) << dyn_align_shift));
+}
+
+// Field `field` of the tail_struct `base`. A sized field is read through its
+// own pointer if the tail is a slice, and through the object's address if it is
+// a `dyn`. The tail is an unsized place of its own.
+expr2tc convertert::tail_struct_field(
+  const expr2tc &base,
+  size_t type,
+  size_t field) const
+{
+  const auto &info = mir.types.data[type];
+  const size_t field_type = info.fields.data[field];
+  const auto name = text(info.field_names.data[field]);
+  const bool sized = field + 1 != info.fields.size;
+  if (tail_kind(type) == rust_typet::slice)
+    return sized ? dereference2tc(
+                     types[field_type],
+                     member2tc(pointer_to(field_type), base, name))
+                 : member2tc(types[field_type], base, name);
+
+  const type2tc &pointer = to_struct_type(types[type]).members[0];
+  const expr2tc data = member2tc(pointer, base, "data");
+  if (sized)
+    return member2tc(
+      types[field_type],
+      dereference2tc(to_pointer_type(pointer).subtype, data),
+      name);
+
+  const type2tc word = unsignedbv_type2tc(64);
+  const auto constant = [&word](uint64_t value) {
+    return constant_int2tc(word, BigInt(value));
+  };
+  const expr2tc metadata = member2tc(word, base, "vtable");
+  uint64_t last = dyn_tail_offset(type, 1 << max_dyn_align_log2);
+  expr2tc offset = constant(last);
+  for (unsigned log2 = max_dyn_align_log2; log2-- > 0;)
+  {
+    const uint64_t value = dyn_tail_offset(type, 1 << log2);
+    if (value == last)
+      continue;
+    const expr2tc align = lshr2tc(word, metadata, constant(dyn_align_shift));
+    offset = if2tc(
+      word, lessthanequal2tc(align, constant(log2)), constant(value), offset);
+    last = value;
+  }
+  const type2tc bytes = pointer_type2tc(unsignedbv_type2tc(8));
+  const expr2tc address = add2tc(bytes, typecast2tc(bytes, data), offset);
+  const bool nested = kind(field_type) == rust_typet::tail_struct;
+  return constant_struct2tc(
+    types[field_type],
+    std::vector<expr2tc>{
+      typecast2tc(to_struct_type(types[field_type]).members[0], address),
+      nested
+        ? metadata
+        : bitand2tc(word, metadata, constant((1ull << dyn_align_shift) - 1))});
 }
 
 expr2tc convertert::length(const rust_operandt &value) const
@@ -1688,7 +2015,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
   case rust_opt::dyn_upcast:
-    return {dyn_upcast(value, destination), reference};
+    return {cast(types[destination], lhs), reference};
   case rust_opt::unsize_tail_struct:
     return {unsize_tail_struct(value, destination), reference};
   case rust_opt::length:
@@ -1711,10 +2038,11 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     const auto &info = mir.types.data[value_type];
     if (info.kind != rust_typet::enum_)
       invalid("discriminant of a non-enum");
-    const size_t tag = info.fields.data[0];
-    return {
-      member2tc(types[tag], value_place, text(info.field_names.data[0])),
-      this->kind(tag)};
+    const expr2tc tag = member2tc(
+      types[info.fields.data[0]], value_place, text(info.field_names.data[0]));
+    // The tag may be narrower than the discriminant.
+    const rust_typet to = this->kind(destination);
+    return {cast(type(to), tag), to};
   }
   case rust_opt::cast:
   {
@@ -3485,19 +3813,23 @@ expr2tc convertert::allocation_function(const std::string &name)
   return symbol2tc(type, id);
 }
 
-// Symbolic execution reads these when a dereference may hit an invalid
-// pointer, as with references havocked by the k-induction step. The returned
-// assignments zero them at entry, as the C frontend's static initialisation
-// does; left free, they let a stack object look dynamic and freed.
-std::vector<expr2tc> convertert::add_allocation_arrays()
+// Symbolic execution reads the arrays when a dereference may hit an invalid
+// pointer, as with references havocked by the k-induction step; left free,
+// they let a stack object look dynamic and freed. Every typecast2t names the
+// rounding mode (0, to nearest even); without a definition symex does not
+// propagate the address of a pointer cast more than once, and the exit test of
+// a loop over a `vec![..]` buffer never folds. The returned assignments zero
+// them at entry, as the C frontend's static initialisation does.
+std::vector<expr2tc> convertert::add_symex_globals()
 {
   std::vector<expr2tc> init;
   const type2tc flags = array_type2tc(get_bool_type(), expr2tc(), true);
   const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
-  for (const auto &[name, array] :
+  for (const auto &[name, type] :
        {std::pair{"__ESBMC_alloc", flags},
         {"__ESBMC_is_dynamic", flags},
-        {"__ESBMC_alloc_size", sizes}})
+        {"__ESBMC_alloc_size", sizes},
+        {"__ESBMC_rounding_mode", get_int32_type()}})
   {
     symbolt symbol;
     symbol.id = std::string("c:@") + name;
@@ -3506,12 +3838,12 @@ std::vector<expr2tc> convertert::add_allocation_arrays()
     symbol.module = "rust";
     symbol.lvalue = true;
     symbol.static_lifetime = true;
-    symbol.set_type(array);
-    symbol.set_value(gen_zero(array, true));
+    symbol.set_type(type);
+    symbol.set_value(gen_zero(type, true));
     init.push_back(
-      code_assign2tc(symbol2tc(array, symbol.id), gen_zero(array, true)));
+      code_assign2tc(symbol2tc(type, symbol.id), gen_zero(type, true)));
     if (context.move(symbol))
-      invalid("duplicate allocation array");
+      invalid("duplicate global");
   }
   return init;
 }
@@ -3685,7 +4017,7 @@ void convertert::convert()
     declare(mir.functions.data[i]);
   for (size_t i = 0; i < mir.functions.size; ++i)
     function(i);
-  std::vector<expr2tc> entry = add_allocation_arrays();
+  std::vector<expr2tc> entry = add_symex_globals();
   entry.push_back(code_function_call2tc(
     expr2tc(),
     symbol2tc(signatures.front(), ids.front()),
