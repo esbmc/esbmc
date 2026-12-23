@@ -43,6 +43,7 @@
 #include <unordered_map>
 #include <boost/algorithm/string/predicate.hpp>
 #include <deque>
+#include <numeric>
 #include <optional>
 #include <python-frontend/consteval/python_consteval.h>
 #include <regex>
@@ -433,7 +434,8 @@ exprt function_call_expr::build_value_receiver(const symbolt &method) const
   // IndexError (`ps[3].m()`); a null self keeps the dead call well typed.
   if (receiver.is_nil() || receiver.is_constant())
     return gen_zero(to_code_type(method.get_type()).arguments()[0].type());
-  return receiver;
+  return converter_.guard_method_receiver(
+    receiver, call_["func"]["attr"].get<std::string>(), call_);
 }
 
 bool function_call_expr::is_nondet_call() const
@@ -1060,6 +1062,40 @@ static void fold_str_of_none(const nlohmann::json &call, nlohmann::json &arg)
     arg["value"] = "None";
 }
 
+/// Rewrite the bytes argument of `str(b, encoding)` to `b.decode(encoding)`,
+/// which is what CPython computes.
+static void fold_str_of_bytes(
+  python_converter &converter,
+  const nlohmann::json &call,
+  nlohmann::json &arg)
+{
+  const nlohmann::json &args = call["args"];
+  const nlohmann::json keywords =
+    call.value("keywords", nlohmann::json::array());
+  const bool positional = args.size() == 2 && keywords.empty();
+  const bool by_keyword = args.size() == 1 && keywords.size() == 1 &&
+                          keywords[0].value("arg", "") == "encoding";
+  if (
+    (!positional && !by_keyword) ||
+    !(arg.contains("encoded_bytes") ||
+      (arg.value("_type", "") == "Name" &&
+       type_utils::is_bytes_array(converter.get_expr(arg).type()))))
+    return;
+  nlohmann::json decode = {
+    {"_type", "Call"},
+    {"func",
+     {{"_type", "Attribute"},
+      {"value", arg},
+      {"attr", "decode"},
+      {"ctx", {{"_type", "Load"}}}}},
+    {"args",
+     positional ? nlohmann::json::array({args[1]}) : nlohmann::json::array()},
+    {"keywords", keywords}};
+  converter.copy_location_fields_from_decl(call, decode);
+  converter.copy_location_fields_from_decl(call, decode["func"]);
+  arg = decode;
+}
+
 /// Whether @p name is a builtin class that the module never rebinds.
 static bool is_builtin_class(const std::string &name, const nlohmann::json &ast)
 {
@@ -1293,17 +1329,6 @@ static std::string strip_py_space(const std::string &s)
   const auto first = std::find_if_not(s.begin(), s.end(), is_space);
   const auto last = std::find_if_not(s.rbegin(), s.rend(), is_space).base();
   return first < last ? std::string(first, last) : std::string();
-}
-
-// strtod does not know PEP 515, so drop the separators first (#7558).
-static bool parse_py_float(const std::string &s, double &out)
-{
-  std::string digits;
-  if (s.empty() || !type_utils::strip_pep515_underscores(s, digits))
-    return false;
-  char *end = nullptr;
-  out = std::strtod(digits.c_str(), &end);
-  return end == digits.c_str() + digits.size();
 }
 
 // bytes([i0, i1, ...]) or bytes((i0, ...)): constant ints in range(0, 256).
@@ -1687,7 +1712,7 @@ exprt function_call_expr::build_constant_from_arg() const
       // Try to parse as regular float
       {
         double dval;
-        if (!parse_py_float(trimmed, dval))
+        if (!type_utils::parse_py_float(trimmed, dval))
         {
           std::string m =
             "could not convert string to float : '" + raw_val + "'";
@@ -1787,6 +1812,7 @@ exprt function_call_expr::build_constant_from_arg() const
   else if (func_name == "str")
   {
     fold_str_of_none(call_, arg);
+    fold_str_of_bytes(converter_, call_, arg);
 
     // Try __str__ dispatch for custom objects with __str__ defined.
     exprt value_expr = converter_.get_expr(arg);
@@ -2673,10 +2699,11 @@ bool function_call_expr::is_min_max_call() const
   if (args.size() >= 2)
     return true;
 
-  // Handle single-argument case if it's a tuple
+  // Handle single-argument case if it's a tuple. Only its type is read, so it
+  // is probed: converting it would plant its calls a second time.
   if (args.size() == 1)
   {
-    exprt arg = converter_.get_expr(args[0]);
+    exprt arg = converter_.probe_expr(args[0]);
     const typet &arg_type = converter_.ns.follow(arg.type());
 
     // Check if it's a tuple (struct with tag-tuple prefix)
@@ -2841,11 +2868,7 @@ exprt function_call_expr::handle_list_popleft() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
-  // build_pop_list_call infers the popped element's compile-time type from the
-  // back of the type map (it was written for pop()); for a homogeneous deque
-  // — the FIFO use case (e.g. breadth_first_search) — front and back share a
-  // type, so this is exact. A heterogeneous deque could mis-type the front
-  // element; that richer case is left to a future index-aware type map.
+  // pop(0) takes the front entry's type from the type map.
   python_list list_helper(converter_, call_);
   return list_helper.build_pop_list_call(
     *list_symbol, from_integer(0, signedbv_typet(64)), call_);
@@ -3397,8 +3420,8 @@ exprt function_call_expr::handle_list_sort() const
   sort_call.type() = empty_typet();
   sort_call.location() = converter_.get_location_from_decl(call_);
 
-  // For reverse=True, sort ascending then reverse in place via the existing
-  // __ESBMC_list_reverse model. Wrap both calls in a code_blockt.
+  // For reverse=True, reverse, sort ascending and reverse back, as sorted()
+  // does: the sort is stable, so equal elements keep their order.
   if (reverse.is_false())
     return sort_call;
 
@@ -3415,19 +3438,24 @@ exprt function_call_expr::handle_list_sort() const
   reverse_call.location() = converter_.get_location_from_decl(call_);
 
   code_blockt block;
-  block.copy_to_operands(sort_call);
   if (reverse.is_true())
   {
-    converter_.get_element_type_registry().reverse(list_id);
-    block.copy_to_operands(reverse_call);
+    block.copy_to_operands(reverse_call, sort_call, reverse_call);
+    return block;
   }
-  else
-  {
-    code_ifthenelset reverse_if;
-    reverse_if.cond() = reverse;
-    reverse_if.then_case() = reverse_call;
-    block.copy_to_operands(reverse_if);
-  }
+
+  // reverse= is tested twice, so it is evaluated once into a temporary.
+  const symbolt &flag =
+    converter_.create_tmp_symbol(call_, "$reverse$", bool_typet(), exprt());
+  code_declt decl(symbol_expr(flag));
+  decl.location() = reverse_call.location();
+  code_assignt assign(symbol_expr(flag), reverse);
+  assign.location() = reverse_call.location();
+  code_ifthenelset reverse_if;
+  reverse_if.cond() = symbol_expr(flag);
+  reverse_if.then_case() = reverse_call;
+  block.copy_to_operands(decl, assign, reverse_if);
+  block.copy_to_operands(sort_call, reverse_if);
   return block;
 }
 
@@ -5144,23 +5172,23 @@ exprt function_call_expr::dispatch_math_call()
       try_bounded_math_call(math_function_name(function_id_.get_function())))
     return *bounded;
   const std::string func_name = math_function_name(function_id_.get_function());
-  if (calls_overflow_model(func_name))
-    return handle_general_function_call();
+  if (calls_raising_model(func_name))
+    return to_value_expr(handle_general_function_call(), converter_.ns);
   const exprt result = handle_math_function_dispatch();
   return may_overflow(func_name, result) ? handle_general_function_call()
                                          : result;
 }
 
-// These math.py models raise OverflowError themselves; as calls they also
+// These math.py models raise CPython's errors themselves; as calls they also
 // keep short-circuit evaluation of the expression around them. A literal
 // argument is folded instead (may_overflow), and exp/sinh/cosh of a run-time
 // number take bounded_math, which raises too.
-bool function_call_expr::calls_overflow_model(const std::string &f) const
+bool function_call_expr::calls_raising_model(const std::string &f) const
 {
   const nlohmann::json &args = call_["args"];
-  const bool modelled =
-    f == "ldexp" || ((f == "expm1" || f == "exp2") && args.size() == 1 &&
-                     !is_number_literal(args[0]));
+  const bool modelled = f == "ldexp" || f == "fmod" ||
+                        ((f == "expm1" || f == "exp2") && args.size() == 1 &&
+                         !is_number_literal(args[0]));
   if (!modelled || converter_.is_model_file(call_))
     return false;
   if (
@@ -5267,16 +5295,20 @@ exprt function_call_expr::handle_math_function_dispatch()
       call_, converter_, type_handler_, converter_.current_function_name());
   };
 
+  // A call such as max(l) is typed by its callee's return type.
+  auto arg_value = [&](const nlohmann::json &arg) -> exprt {
+    return to_value_expr(converter_.get_expr(arg), converter_.ns);
+  };
   auto require_one_arg = [&]() -> exprt {
     if (args.size() != 1)
       throw std::runtime_error(func_name + "() expects exactly 1 argument");
-    return converter_.get_expr(args[0]);
+    return arg_value(args[0]);
   };
 
   auto require_two_args = [&]() -> std::pair<exprt, exprt> {
     if (args.size() != 2)
       throw std::runtime_error(func_name + "() expects exactly 2 arguments");
-    return {converter_.get_expr(args[0]), converter_.get_expr(args[1])};
+    return {arg_value(args[0]), arg_value(args[1])};
   };
   auto validate_real_arg = [&](const exprt &arg_expr) -> std::optional<exprt> {
     if (is_cpp_throw_expr(arg_expr))
@@ -8929,6 +8961,119 @@ typet function_call_expr::dict_param_value_type(const symbolt *func, size_t idx)
     fn["args"]["args"][idx].value("annotation", nlohmann::json()));
 }
 
+/// The characters a str argument \p arg points to, or \p arg itself.
+static const exprt &argument_value(const exprt &arg)
+{
+  if (!arg.is_address_of() || !arg.op0().is_index())
+    return arg;
+  const exprt &storage = arg.op0().op0();
+  return storage.type().is_array() &&
+             type_utils::is_char_storage(storage.type().subtype())
+           ? storage
+           : arg;
+}
+
+/// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
+/// where \p arg stands.
+void function_call_expr::keep_argument(
+  exprt &arg,
+  bool hoist,
+  code_blockt &planted)
+{
+  const exprt value = argument_value(arg);
+  const bool is_str = value.type().is_array();
+  if (is_str && !converter_.safe_to_emit_side_effecting_statement())
+    return;
+
+  const locationt location = converter_.get_location_from_decl(call_);
+  const exprt tmp = build_symbol(
+    converter_.create_tmp_symbol(call_, "$arg$", value.type(), exprt()));
+  code_declt decl(tmp);
+  decl.location() = location;
+  code_assignt assign(tmp, value);
+  assign.location() = location;
+
+  code_blockt binding;
+  // The callee reads the str's characters, so they outlive the binding.
+  (hoist || is_str ? planted : binding).copy_to_operands(decl);
+  (hoist ? planted : binding).copy_to_operands(assign);
+  arg = converter_.with_binding(
+    binding, is_str ? array_argument_address(tmp) : tmp);
+}
+
+/// Converts \p node, the argument for \p slot of \p args. Python reads an
+/// argument before a later one runs, but goto conversion moves the calls in a
+/// call's arguments ahead of the reads (#12759), so this binds each earlier
+/// argument whose value \p node may change.
+exprt function_call_expr::convert_argument(
+  const nlohmann::json &node,
+  exprt::operandst &args,
+  size_t slot)
+{
+  code_blockt *const block = converter_.current_block;
+  if (!block)
+    return converter_.get_expr(node);
+
+  const auto runs_code = [](const exprt &e) {
+    return e.is_function_call() || has_side_effect(e);
+  };
+  const size_t planted_from = block->operands().size();
+  const exprt next = converter_.get_expr(node);
+  const bool effect = runs_code(next);
+  // Slot order is not evaluation order where node planted statements, or where
+  // a keyword fills a slot ahead of an argument evaluated before it.
+  const bool ordered =
+    std::none_of(
+      block->operands().begin() + planted_from,
+      block->operands().end(),
+      runs_code) &&
+    std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
+      return has_side_effect(arg) ||
+             (effect && converter_.reads_shared_storage(argument_value(arg)));
+    });
+  if (ordered && !effect)
+    return next;
+
+  const bool hoist = !ordered && converter_.can_emit_operand_statement();
+  code_blockt kept;
+  for (exprt &arg : args)
+    if (
+      converter_.reads_shared_storage(argument_value(arg)) ||
+      (hoist && has_side_effect(arg)))
+      keep_argument(arg, hoist, kept);
+  block->operands().insert(
+    block->operands().begin() + planted_from,
+    kept.operands().begin(),
+    kept.operands().end());
+  return next;
+}
+
+/// The indices of the call's arguments in evaluation order. The preprocessor
+/// makes keywords positional and notes the order they were written in.
+std::vector<size_t> function_call_expr::argument_evaluation_order(
+  const code_typet::argumentst &params,
+  size_t param_offset) const
+{
+  std::vector<size_t> order(call_["args"].size());
+  std::iota(order.begin(), order.end(), 0);
+  const auto noted = call_.find("esbmc_keyword_order");
+  if (noted == call_.end() || order.size() + param_offset > params.size())
+    return order;
+
+  // One past a keyword's place, or 0 for a positional argument or a default.
+  const auto rank = [&](size_t i) {
+    const auto it = std::find(
+      noted->rbegin(),
+      noted->rend(),
+      params[i + param_offset].get_base_name().as_string());
+    return noted->rend() - it;
+  };
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return rank(a) < rank(b);
+  });
+  return order;
+}
+
 std::optional<exprt> function_call_expr::build_positional_arguments(
   code_function_callt &call,
   size_t param_offset,
@@ -8936,9 +9081,13 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
   const symbolt *func_symbol)
 {
   const auto &params = to_code_type(func_symbol->get_type()).arguments();
-  size_t arg_index = 0;
-  for (const auto &arg_node : call_["args"])
+  const nlohmann::json &arg_nodes = call_["args"];
+  const size_t first_slot = call.arguments().size();
+  call.arguments().resize(first_slot + arg_nodes.size());
+  for (const size_t arg_index : argument_evaluation_order(params, param_offset))
   {
+    const nlohmann::json &arg_node = arg_nodes[arg_index];
+    exprt &slot = call.arguments()[first_slot + arg_index];
     // An argument expression does not bind to the outer assignment's LHS.
     // Clearing `current_lhs` while evaluating each argument prevents inner
     // constructor calls (e.g. `f(A())`) from using an unrelated LHS as their
@@ -8950,8 +9099,10 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     // A dict literal argument stores its values as the parameter's dict does.
     typet &value_hint = converter_.get_dict_handler()->literal_value_type_hint;
     value_hint = dict_param_value_type(func_symbol, param_idx);
-    exprt arg =
-      converter_.get_expr(converter_.bind_numpy_constructor_argument(arg_node));
+    exprt arg = convert_argument(
+      converter_.bind_numpy_constructor_argument(arg_node),
+      call.arguments(),
+      first_slot + arg_index);
     value_hint = typet();
     converter_.current_lhs = saved_lhs;
 
@@ -9277,8 +9428,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       type_utils::is_bytes_array(arg.type()) && param_idx < params.size() &&
       params[param_idx].type().is_array())
     {
-      call.arguments().push_back(arg);
-      arg_index++;
+      slot = arg;
       continue;
     }
 
@@ -9340,12 +9490,10 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       }
       reject_numpy_layout_mismatch(
         arg.type(), *func_symbol, param_idx, arg_is_bytes_literal);
-      call.arguments().push_back(array_argument_address(arg));
+      slot = array_argument_address(arg);
     }
     else
-      call.arguments().push_back(arg);
-
-    arg_index++;
+      slot = arg;
   }
   return raise_positional_oversupply(*func_symbol);
 }

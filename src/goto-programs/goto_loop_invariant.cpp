@@ -620,15 +620,6 @@ static bool is_trivial_rhs(const expr2tc &expr)
   return false;
 }
 
-/// Heuristic: compiler-generated temporaries (e.g. for short-circuit
-/// evaluation) typically have '$' in their name; user variables do not. Used to
-/// avoid moving user variable DECLs/ASSIGNs while still collecting compiler
-/// temps.
-static bool is_likely_compiler_temp(const irep_idt &id)
-{
-  return id2string(id).find('$') != std::string::npos;
-}
-
 /// True if \p full_or_short matches \p decl_id: either exact match, or
 /// (when \p allow_suffix) \p full_or_short ends with "::" + decl_id.
 static bool symbol_name_matches(
@@ -827,7 +818,7 @@ static void extract_and_remove_side_effects_impl(
       irep_idt lhs_sym = to_symbol2t(assign.target).get_symbol_name();
       if (dep_symbols.count(lhs_sym) == 0)
         break;
-      if (!is_likely_compiler_temp(lhs_sym))
+      if (!is_generated_name(lhs_sym))
         break;
       if (is_trivial_rhs(assign.source))
         continue;
@@ -864,7 +855,7 @@ static void extract_and_remove_side_effects_impl(
       {
         continue;
       }
-      const bool allow_suffix = is_likely_compiler_temp(decl.value);
+      const bool allow_suffix = is_generated_name(decl.value);
       bool is_fc_ret = false;
       bool is_extra_dep = false;
       for (const auto &sym : fc_return_syms)

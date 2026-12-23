@@ -581,6 +581,36 @@ private:
     const std::string &func_name,
     std::vector<ptr_deref_snapshot_t> &result);
 
+  /// Snapshots, in the form of global_ptr_snapshot_t, of the objects that the
+  /// pointer fields of each pointer parameter's struct point at, for the
+  /// fields no assigns target writes through (#11938).
+  void materialize_param_field_pointee_snapshots(
+    const std::vector<expr2tc> &assigns_targets,
+    const symbolt &original_func,
+    const std::map<irep_idt, param_extentt> &param_extents,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name,
+    std::vector<global_ptr_snapshot_t> &result);
+
+  void snapshot_field_pointee(
+    const expr2tc &p,
+    const expr2tc &field_expr,
+    const std::vector<expr2tc> &params,
+    const std::vector<expr2tc> &assigns_targets,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name,
+    std::vector<global_ptr_snapshot_t> &result);
+
+  /// Declare a local \p name and assign it \p rhs in \p wrapper.
+  expr2tc capture_pre_state(
+    const std::string &name,
+    const expr2tc &rhs,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &comment);
+
   /// \brief Emit ASSERT instructions for pointer-parameter dereference
   /// compliance. For each snapshot: asserts *p == snapshot (scalar) or p->field
   /// == snapshot (struct).

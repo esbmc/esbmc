@@ -295,6 +295,7 @@ private:
   std::string imported_call_type(const Json &call);
   std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);
+  bool is_function_arm(const Json &arm);
   InferResult infer_type_from_ifexp(
     const Json &ifexp_node,
     const Json &body,

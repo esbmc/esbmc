@@ -299,6 +299,10 @@ public:
   }
 
   void pre_solve();
+  /** Closes the pointers made from integers over the objects registered so
+   *  far. pre_solve() does it; doing it once ahead of several solves in nested
+   *  contexts lets them share the constraints. */
+  void close_int_to_ptr();
 
   /** Convert @p expr, laying out the objects it first registers lazily:
    *  their non-overlap constraints wait for assert_overlapping_layouts(). An
@@ -1118,6 +1122,11 @@ public:
   std::optional<provenance_tagt>
   struct_provenance_tag(const expr2tc &x, provenance_memot &memo);
   void track_pointer_provenance();
+  /** The symbols symbol_provenance holds, in the order recorded, each with the
+   *  context level it was recorded at. Another interleaving may define the
+   *  same name differently, so a pop forgets them. */
+  std::vector<std::pair<irep_idt, unsigned int>> provenance_levels;
+  void pop_pointer_provenance();
   void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
   struct operand_pair_hash

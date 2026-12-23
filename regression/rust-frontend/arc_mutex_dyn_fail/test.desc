@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 39 function rust::main\n\s+assertion failed: total == by as u32$
+^VERIFICATION FAILED$
