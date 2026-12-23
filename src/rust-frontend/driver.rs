@@ -252,6 +252,9 @@ struct FfiType {
     length: u64,
     discriminants: Slice<u64>,
     offsets: Slice<u64>,
+    untagged: usize,
+    niche_values: Slice<u64>,
+    niche_path: Slice<usize>,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -324,10 +327,12 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 104 && offset_of!(FfiType, pointee) == 8);
+    assert!(size_of::<FfiType>() == 144 && offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
     assert!(offset_of!(FfiType, discriminants) == 72 && offset_of!(FfiType, offsets) == 88);
+    assert!(offset_of!(FfiType, untagged) == 104 && offset_of!(FfiType, niche_values) == 112);
+    assert!(offset_of!(FfiType, niche_path) == 128);
     assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
@@ -391,6 +396,9 @@ struct TypeInfo {
     length: u64,
     discriminants: Vec<u64>,
     offsets: Vec<u64>,
+    untagged: usize,
+    niche_values: Vec<u64>,
+    niche_path: Vec<usize>,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -728,8 +736,11 @@ impl<'tcx> Types<'tcx> {
         def: ty::AdtDef<'tcx>,
         args: ty::GenericArgsRef<'tcx>,
     ) -> Option<TypeInfo> {
-        let placed = tagged_layout(tcx, t, 0);
-        let tag = placed.map_or_else(|| t.discriminant_ty(tcx), |(tag, _)| tag);
+        let placed = enum_layout(tcx, t, 0);
+        let tag = placed
+            .as_ref()
+            .and_then(|p| p.tag)
+            .unwrap_or_else(|| t.discriminant_ty(tcx));
         let mut info = TypeInfo {
             kind: Type::Enum,
             name: t.to_string(),
@@ -739,7 +750,7 @@ impl<'tcx> Types<'tcx> {
         };
         // Every payload spans from the first field that has a size to the end.
         let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
-        let start = placed.map_or(0, |(_, layout)| {
+        let start = placed.as_ref().map_or(0, |EnumLayout { layout, .. }| {
             let variants = def.variants().indices();
             variants
                 .map(|index| layout.for_variant(&cx, index))
@@ -763,12 +774,15 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
-            if let Some((_, layout)) = placed {
+            if let Some(EnumLayout { layout, .. }) = &placed {
                 let variant = layout.for_variant(&cx, index);
-                payload.length = layout.size.bytes() - start;
-                payload.offsets = (0..payload.fields.len())
-                    .map(|i| variant.fields.offset(i).bytes().saturating_sub(start))
-                    .collect();
+                // A payload without a sized field takes no space.
+                if (0..variant.fields.count()).any(|i| !variant.field(&cx, i).is_zst()) {
+                    payload.length = layout.size.bytes() - start;
+                    payload.offsets = (0..payload.fields.len())
+                        .map(|i| variant.fields.offset(i).bytes().saturating_sub(start))
+                        .collect();
+                }
                 info.offsets.push(start);
             }
             payload.name = self.unique(payload.name);
@@ -776,17 +790,26 @@ impl<'tcx> Types<'tcx> {
             info.fields.push(self.list.len() - 1);
             info.field_names.push(name);
             let mut discr = def.discriminant_for_variant(tcx, index).val;
-            if let Some((tag, _)) = placed {
+            if placed.is_some() {
                 let env = ty::TypingEnv::fully_monomorphized();
                 let tag = tcx.layout_of(env.as_query_input(tag)).ok()?;
                 discr = tag.size.truncate(discr);
             }
             info.discriminants.push(discr as u64);
             info.discriminants.push((discr >> 64) as u64);
+            if let Some(niche) = placed.as_ref().and_then(|p| p.niche.as_ref()) {
+                let value = niche.values[index.as_usize()];
+                info.niche_values.push(value as u64);
+                info.niche_values.push((value >> 64) as u64);
+            }
         }
-        if let Some((_, layout)) = placed {
+        if let Some(EnumLayout { layout, niche, .. }) = placed {
             info.length = layout.size.bytes();
             info.offsets.insert(0, 0);
+            if let Some(niche) = niche {
+                info.untagged = niche.untagged;
+                info.niche_path = niche.path;
+            }
         }
         Some(info)
     }
@@ -813,7 +836,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
         ty::Adt(_, args) if maybe_uninit(tcx, t) => inner(args.type_at(0)),
         ty::Adt(def, args) if def.is_union() => union_fields(tcx, t, *def, args).is_some(),
-        ty::Adt(def, _) if def.is_enum() => tagged_layout(tcx, t, depth).is_some(),
+        ty::Adt(def, _) if def.is_enum() => enum_layout(tcx, t, depth).is_some(),
         ty::Adt(def, args) => {
             def.repr().pack.is_none()
                 && !def.repr().simd()
@@ -862,14 +885,24 @@ fn pointer_free<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         _ => scalar(t).is_some(),
     }
 }
-// The tag's type and the layout of an enum with a tag of its own whose fields
-// are laid out as rustc does. The payloads of several variants overlap in a
-// union, which cannot track what a pointer in it points to.
-fn tagged_layout<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    t: Ty<'tcx>,
-    depth: u32,
-) -> Option<(Ty<'tcx>, ty::layout::TyAndLayout<'tcx>)> {
+// The layout of an enum whose fields are laid out as rustc does.
+struct EnumLayout<'tcx> {
+    // The type of a tag of its own; None if the tag is a niche.
+    tag: Option<Ty<'tcx>>,
+    niche: Option<NicheTag>,
+    layout: ty::layout::TyAndLayout<'tcx>,
+}
+// A tag held in a field of the variant `untagged`: the value the field has for
+// each other variant, and the fields that lead to it from that payload.
+struct NicheTag {
+    untagged: usize,
+    values: Vec<u128>,
+    path: Vec<usize>,
+}
+// None if the frontend lays the enum out in its own way. The payloads of
+// several variants overlap in a union, which cannot track what a pointer in it
+// points to.
+fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumLayout<'tcx>> {
     use rustc_abi::{Primitive, TagEncoding, Variants};
     let env = ty::TypingEnv::fully_monomorphized();
     let ty::Adt(def, args) = t.kind() else {
@@ -877,18 +910,13 @@ fn tagged_layout<'tcx>(
     };
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     let Variants::Multiple {
-        tag,
-        tag_encoding: TagEncoding::Direct,
-        ..
+        tag, tag_encoding, ..
     } = &layout.variants
     else {
         return None;
     };
-    let Primitive::Int(tag, signed) = tag.primitive() else {
-        return None;
-    };
-    let mut payloads = 0;
-    for variant in def.variants() {
+    let mut payloads = Vec::new();
+    for (index, variant) in def.variants().iter_enumerated() {
         let mut empty = true;
         for f in &variant.fields {
             let f = tcx
@@ -899,10 +927,101 @@ fn tagged_layout<'tcx>(
             }
             empty &= tcx.layout_of(env.as_query_input(f)).ok()?.is_zst();
         }
-        payloads += usize::from(!empty);
+        if !empty {
+            payloads.push(index);
+        }
     }
-    ((payloads <= 1 || pointer_free(tcx, t, 0)) && layout.fields.offset(0).bytes() == 0)
-        .then(|| (ty::layout::IntegerExt::to_ty(&tag, tcx, signed), layout))
+    let offset = layout.fields.offset(0);
+    match tag_encoding {
+        TagEncoding::Direct => {
+            let Primitive::Int(tag, signed) = tag.primitive() else {
+                return None;
+            };
+            ((payloads.len() <= 1 || pointer_free(tcx, t, 0)) && offset.bytes() == 0).then(|| {
+                EnumLayout {
+                    tag: Some(ty::layout::IntegerExt::to_ty(&tag, tcx, signed)),
+                    niche: None,
+                    layout,
+                }
+            })
+        }
+        TagEncoding::Niche {
+            untagged_variant,
+            niche_variants,
+            niche_start,
+        } => {
+            // A variant outside the range is uninhabited and has no tag value.
+            let tagged = |v| v == *untagged_variant || niche_variants.contains(&v);
+            if payloads != [*untagged_variant] || !def.variants().indices().all(tagged) {
+                return None;
+            }
+            let cx = ty::layout::LayoutCx::new(tcx, env);
+            let payload = layout.for_variant(&cx, *untagged_variant);
+            let first = niche_variants.start().as_u32() as u128;
+            let values: Vec<_> = (0..def.variants().len() as u128)
+                .map(|v| {
+                    let value = niche_start.wrapping_add(v.wrapping_sub(first));
+                    tag.size(&tcx).truncate(value)
+                })
+                .collect();
+            // Null is the only invalid value of a pointer the frontend writes.
+            if matches!(tag.primitive(), Primitive::Pointer(_))
+                && (values.len() != 2 || *niche_start != 0)
+            {
+                return None;
+            }
+            Some(EnumLayout {
+                tag: None,
+                niche: Some(NicheTag {
+                    untagged: untagged_variant.as_usize(),
+                    values,
+                    path: niche_field(tcx, payload, offset)?,
+                }),
+                layout,
+            })
+        }
+    }
+}
+// The entries of `TypeInfo::fields` that lead from the fields of `layout` to
+// the scalar or pointer at `offset`; a wide pointer ends the path, as its
+// address is its niche. None for a `bool`, which holds no third value in IREP2,
+// and where the frontend keeps no such field.
+fn niche_field<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    layout: ty::layout::TyAndLayout<'tcx>,
+    offset: rustc_abi::Size,
+) -> Option<Vec<usize>> {
+    let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
+    let (i, field) = (0..layout.fields.count())
+        .map(|i| (i, layout.field(&cx, i)))
+        .find(|(i, field)| {
+            let start = layout.fields.offset(*i);
+            start <= offset && offset < start + field.size
+        })?;
+    let offset = offset - layout.fields.offset(i);
+    let mut t = field.ty;
+    while let ty::Pat(base, _) = t.kind() {
+        t = *base;
+    }
+    let rest = match t.kind() {
+        ty::Char | ty::Int(_) | ty::Uint(_) | ty::Ref(..) | ty::RawPtr(..) | ty::FnPtr(..) => {
+            (offset.bytes() == 0).then(Vec::new)?
+        }
+        ty::Adt(def, _) if def.is_enum() => {
+            let inner = enum_layout(tcx, t, 0)?;
+            if inner.layout.fields.offset(0) != offset {
+                return None;
+            }
+            match inner.niche {
+                Some(niche) => [vec![niche.untagged + 1], niche.path].concat(),
+                None => vec![0],
+            }
+        }
+        ty::Adt(def, _) if !def.is_struct() || maybe_uninit(tcx, t) => return None,
+        ty::Adt(..) | ty::Tuple(_) | ty::Closure(..) => niche_field(tcx, field, offset)?,
+        _ => return None,
+    };
+    Some([vec![i], rest].concat())
 }
 // The pointee of an entry whose pointee is not in the type table yet.
 const DEFERRED: usize = usize::MAX;
@@ -6812,6 +6931,9 @@ unsafe extern "C" fn esbmc_rust_compile(
                 length: t.length,
                 discriminants: Slice::from_slice(&t.discriminants),
                 offsets: Slice::from_slice(&t.offsets),
+                untagged: t.untagged,
+                niche_values: Slice::from_slice(&t.niche_values),
+                niche_path: Slice::from_slice(&t.niche_path),
             })
             .collect();
         let ffi = FfiMir {

@@ -1874,6 +1874,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#13028 | `vrs/fix-12851-niche-tags` | this PR (part of esbmc#12851): enums with a niche tag laid out as rustc does; `scripts/vrs/niche_element_harnesses.py` (88 crates, bounded): 32 wrong verdicts on master, 0 with it, 24 rejected. 15 fixtures |
 | esbmc#12962 | `vrs/fix-12914-unit-copy` | this PR (fixes esbmc#12914): copies of zero-sized elements copy no bytes, `Vec<()>::append`, `insert`, `remove` and `swap_remove`; 32 `Vec<()>` crates added to Ch23 (26 with Kani's verdict under both solvers, 19 before; 6 rejected; none wrong) |
 | esbmc#12807 | `vrs/fix-12779-vec-spare-capacity` | this PR (fixes esbmc#12779): `Vec::spare_capacity_mut`, `extend_from_within`, `retain_mut`, `retain`, `dedup_by` and `dedup` lowered; Ch23 (`Vec` part 1) measured with the native frontend (112 crates, bounded; 72 to 88 with the expected verdict under Bitwuzla and Z3, none wrong, 24 rejected), `scripts/vrs/ch23_harnesses.py`. 14 fixtures |
 | esbmc#12632 | `vrs/ch22-str-iter-harnesses` | this PR (fixes esbmc#12635): Ch22 (`str` iterators) measured with the native frontend (56 crates, bounded; 26 to 45 with the expected verdict under Bitwuzla, 15 under Z3, none wrong), `scripts/vrs/ch22_harnesses.py`; `*mut [u8]` to `*mut str` casts and closure constants of closures lowered (`str[a..b]`, `str::from_utf8_mut`, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern, `Chars::nth`). 12 fixtures replace 2 `unsupported_*` ones: 955 of 955 `rust-frontend` fixtures under Bitwuzla, 954 of 955 under `--z3` |
@@ -3436,4 +3437,40 @@ alarm esbmc#12914, then initialisation tracking (esbmc#12850), which Ch23 requir
 
 ### Native frontend: enums with a niche tag (esbmc#12851)
 
-Status: in progress (this PR, `vrs/fix-12851-niche-tags`).
+Status: done in this PR (`vrs/fix-12851-niche-tags`, esbmc#13028). Chosen by the rule
+that a wrong verdict outranks a missing feature, as the entry above ranked it: Ch23 and
+Ch24 ask for a generic `T`, which includes `Option<&T>`, `Option<Box<T>>`,
+`Option<NonZero<T>>` and `Option<char>`.
+
+Measured 2026-12-23 on ESBMC 8.9.0, master `d8696ec7f` plus this PR, Linux x86_64, LLVM
+18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `04af9455373`
+(unchanged from the Ch23 entry; nothing is copied from it). CBMC was not run on these
+crates: "expected" is the native verdict (5 seeded runs per crate).
+
+`scripts/vrs/niche_element_harnesses.py` writes 88 crates: 11 `Vec` operations over 3
+nondeterministic elements of `Option<&u16>`, `Option<NonZeroU16>`, `Option<char>` and
+`Option` of an enum with a tag, each with a `_fail` twin. **Bounded evidence.** Plain
+`esbmc main.rs` with 12 s each; the 8 `dedup` crates do not terminate that way and were
+run with `--incremental-bmc --max-k-step 8`, 60 s.
+
+| Result (88 crates) | Master, Bitwuzla and Z3 | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 32 (36.4%) | 64 (72.7%) | 63 (71.6%) |
+| wrong verdict (FAILED, expected SUCCESSFUL) | 32 (36.4%) | 0 | 0 |
+| rejected: `insert`, `remove`, `swap_remove` | 24 (27.3%) | 24 (27.3%) | 24 (27.3%) |
+| no verdict (`dedup_ref`) | 0 | 0 | 1 (1.1%) |
+
+`insert` first stops at its `ptr::copy` (`ptr/mod.rs:642`), modelled only for integers
+and zero-sized elements.
+
+The 998 existing crates of Ch6, 16, 18, 23, 24, 25, 26, 27, 29 and 31 give the same result
+on master and with this PR, crate by crate (Bitwuzla, plain `esbmc main.rs`, 12 s): 852 expected
+(85.4%), 0 wrong, 98 rejected (9.8%), 48 without a verdict (4.8%). They were not re-run
+under Z3. No challenge is solved.
+
+**Open in esbmc#12851.** `Option<bool>` (IREP2's `bool` holds no third value), and an
+enum with a niche tag and data in a second variant.
+
+Next by priority: initialisation tracking (esbmc#12850, a false proof that Ch23 requires),
+then `Vec::insert`, `remove` and `swap_remove` of elements that are not integers (24
+crates above).

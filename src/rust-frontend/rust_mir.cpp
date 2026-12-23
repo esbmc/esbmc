@@ -537,6 +537,13 @@ private:
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
   expr2tc slice_pointer(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
+  expr2tc niche_value(
+    size_t type,
+    size_t depth,
+    const rust_type_infot &tagged,
+    size_t v) const;
+  expr2tc
+  discriminant(const expr2tc &value, size_t type, const type2tc &result) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
   void bytes_of(const expr2tc &value, std::vector<expr2tc> &bytes) const;
   expr2tc from_bytes(
@@ -857,7 +864,18 @@ type2tc convertert::struct_type(
       invalid("field offset count mismatch");
     offsets.assign(info.offsets.data, info.offsets.data + info.offsets.size);
     offsets.push_back(info.length);
-    if (info.kind == rust_typet::enum_)
+    validate_slice(info.niche_values);
+    validate_slice(info.niche_path);
+    if (info.niche_path.size)
+    {
+      index(info.untagged + 1, fields.size());
+      if (info.niche_values.size != info.discriminants.size)
+        invalid("malformed niche");
+      fields.erase(fields.begin());
+      field_names.erase(field_names.begin());
+      offsets.erase(offsets.begin());
+    }
+    else if (info.kind == rust_typet::enum_)
       overlap_payloads(tag, fields, field_names, offsets);
   }
   field_order[tag] = memory_order(offsets, fields.size());
@@ -904,9 +922,9 @@ expr2tc convertert::padded_value(
 }
 
 // Rust tuples, structs and enums become IREP2 structs; tuple fields are named
-// by position. An enum holds its tag and the variants' payloads, which overlap
-// only if the driver gives rustc's layout; Rust reads a payload only after
-// matching its discriminant.
+// by position. An enum holds its tag, unless a payload does, and the variants'
+// payloads, which overlap only if the driver gives rustc's layout; Rust reads a
+// payload only after matching its discriminant.
 void convertert::declare_types()
 {
   validate_slice(mir.types);
@@ -1216,17 +1234,22 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
   const size_t active = index(value.variant + 1, info.fields.size);
-  std::vector<expr2tc> members{constant(
-    kind(info.fields.data[0]),
-    info.discriminants.data[2 * (active - 1)],
-    info.discriminants.data[2 * (active - 1) + 1])};
+  const bool niche = info.niche_path.size;
+  std::vector<expr2tc> members;
+  if (!niche)
+    members.push_back(constant(
+      kind(info.fields.data[0]),
+      info.discriminants.data[2 * (active - 1)],
+      info.discriminants.data[2 * (active - 1) + 1]));
   expr2tc overlap;
   for (size_t i = 1; i < info.fields.size; ++i)
   {
     const size_t field = info.fields.data[i];
     const irep_idt name = text(info.field_names.data[i]);
-    const expr2tc payload =
-      i == active ? aggregate(value, field) : gen_zero(types[field]);
+    const expr2tc payload = i == active ? aggregate(value, field)
+                            : niche && i == info.untagged + 1
+                              ? niche_value(field, 0, info, active - 1)
+                              : gen_zero(types[field]);
     if (struct_union_get_component_number(types[type], name))
       members.push_back(payload);
     else if (i == active || !overlap)
@@ -1236,6 +1259,82 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
   if (overlap)
     members.push_back(overlap);
   return padded_value(types[type], members);
+}
+
+// The zero value of a type on the niche path of the enum `tagged`, `depth`
+// steps along it, except that the niche holds the tag of variant v. The driver
+// admits a pointer there only for the tag null.
+expr2tc convertert::niche_value(
+  size_t type,
+  size_t depth,
+  const rust_type_infot &tagged,
+  size_t v) const
+{
+  if (depth == tagged.niche_path.size)
+  {
+    if (!is_integer(kind(type)))
+      return gen_zero(types[type]);
+    // The tag is not a valid char.
+    const bool is_char = kind(type) == rust_typet::char_;
+    return constant(
+      is_char ? rust_typet::u32 : kind(type),
+      tagged.niche_values.data[2 * v],
+      tagged.niche_values.data[2 * v + 1]);
+  }
+  const auto &info = mir.types.data[type];
+  const size_t number = index(tagged.niche_path.data[depth], info.fields.size);
+  const auto position = struct_union_get_component_number(
+    types[type], text(info.field_names.data[number]));
+  if (!is_struct_type(types[type]) || !position)
+    invalid("niche of a missing field");
+  std::vector<expr2tc> members =
+    to_constant_struct2t(gen_zero(types[type])).datatype_members;
+  members[*position] =
+    niche_value(info.fields.data[number], depth + 1, tagged, v);
+  return constant_struct2tc(types[type], members);
+}
+
+// The discriminant of an enum value. A niche that holds no other variant's tag
+// means the untagged variant.
+expr2tc convertert::discriminant(
+  const expr2tc &value,
+  size_t type,
+  const type2tc &result) const
+{
+  const auto &info = mir.types.data[type];
+  if (!info.niche_path.size)
+    return cast(result, field(value, type, 0));
+  size_t at = info.fields.data[info.untagged + 1];
+  expr2tc tag = field(value, type, info.untagged + 1);
+  for (size_t i = 0; i < info.niche_path.size; ++i)
+  {
+    const auto &step = mir.types.data[at];
+    const size_t number = index(info.niche_path.data[i], step.fields.size);
+    tag = field(tag, at, number);
+    at = step.fields.data[number];
+  }
+  // A wide pointer's address.
+  if (is_struct_type(tag))
+    tag = member2tc(to_struct_type(tag->type).members[0], tag, "data");
+  const auto number = [&](size_t v) {
+    return cast(
+      result,
+      constant(
+        kind(info.fields.data[0]),
+        info.discriminants.data[2 * v],
+        info.discriminants.data[2 * v + 1]));
+  };
+  expr2tc active = number(info.untagged);
+  for (size_t v = 0; v + 1 < info.fields.size; ++v)
+  {
+    if (v == info.untagged)
+      continue;
+    const expr2tc held = is_pointer_type(tag)
+                           ? gen_zero(tag->type)
+                           : niche_value(at, info.niche_path.size, info, v);
+    active = if2tc(result, equality2tc(tag, held), number(v), active);
+  }
+  return active;
 }
 
 // MIR's three-way comparison yields core::cmp::Ordering, whose variants are
@@ -2038,11 +2137,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     const auto &info = mir.types.data[value_type];
     if (info.kind != rust_typet::enum_)
       invalid("discriminant of a non-enum");
-    const expr2tc tag = member2tc(
-      types[info.fields.data[0]], value_place, text(info.field_names.data[0]));
     // The tag may be narrower than the discriminant.
     const rust_typet to = this->kind(destination);
-    return {cast(type(to), tag), to};
+    return {discriminant(value_place, value_type, type(to)), to};
   }
   case rust_opt::cast:
   {
