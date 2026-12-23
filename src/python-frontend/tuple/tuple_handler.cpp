@@ -379,7 +379,7 @@ static bool is_coercible_member(const typet &from, const typet &to)
            type_utils::is_char_storage(to.subtype()) &&
            to_array_type(to).size().is_constant();
   auto is_int = [](const typet &t) {
-    return t.id() == "signedbv" || t.id() == "unsignedbv";
+    return is_bv_type(python_expr::scalar_probe_type(t));
   };
   return is_int(from) && is_int(to);
 }

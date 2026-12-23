@@ -14409,10 +14409,7 @@ static nlohmann::json build_hoist_temp_name_node(
   node["_type"] = "Name";
   node["id"] = id;
   node["ctx"] = {{"_type", ctx}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (loc_source.contains(key))
-      node[key] = loc_source[key];
+  json_utils::copy_location(loc_source, node);
   return node;
 }
 
@@ -14440,10 +14437,7 @@ numpy_call_expr::hoist_call_argument_into_temp(const nlohmann::json &call_node)
   synthetic["targets"] = nlohmann::json::array(
     {build_hoist_temp_name_node(call_node, temp_id, "Store")});
   synthetic["value"] = call_node;
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (call_node.contains(key))
-      synthetic[key] = call_node[key];
+  json_utils::copy_location(call_node, synthetic);
 
   if (!converter_.emit_statement_into_current_block(synthetic))
     return std::nullopt;

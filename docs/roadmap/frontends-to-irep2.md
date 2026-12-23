@@ -7422,3 +7422,126 @@ the three result-type tests and the two tests of the last signed/unsigned cast.
 Unit tests 1085/1085. Of 511 `regression/python` and `numpy` tests that reach a changed probe or pin one, all pass under Bitwuzla and 494
 under Z3; the other 17 fail or give no verdict in 100 s under Z3 on master too, with identical GOTO output. Not run: the full python and
 numpy labels, SV-COMP, an instrumented coverage build.
+
+## 240. The remaining builtin type tests read the IREP2 type (2026-12-23)
+
+The last scalar tests of `function_call/builtins.cpp` on a legacy type now read the IREP2 kind: the `abs()` overflow refusal, the string
+tests of a name passed to `complex()`, the operand check and the common type of `min()`/`max()` with several arguments, and the element
+truthiness of `any()`/`all()`. Integer widths come from the probe. Same type ids, except that `migrate_type` maps a `c_enum` to
+`signedbv`; the Python frontend builds none. The test of `complex()` for an unsigned 8-bit element is removed: an earlier test has already
+refused every such array. No refusal changed. Pointer, array and string tests stay legacy.
+
+Evidence: `--goto-functions-only` output of the 799 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs that name one
+of these builtins is identical to master's, apart from timings, temporary paths, `__file__` and `unpack` names; 136 of them reach a
+changed test with a matching type. Each of the 14 tests was then made to never match, one at a time. Eleven change a test's verdict.
+Existing tests pin `abs()` (`github_8892_abs_min_expr_unsupported`), the int/float pairs and the float operands (`github_3849_6-nondet`,
+`github_10671_lambda_max_float`, `github_10486`). The new `irep2_minmax_bool_args{,_fail}`, `irep2_minmax_fixedbv{,_fail}` and
+`irep2_any_number_truthiness{,_fail}` (python) and `irep2_minmax_mixed_width_{success,fail}` (numpy) pin the bool, fixed-point and integer
+operands, the common width and the truthiness of an int and a float. No program tried pins the three tests of `complex()`: the unsigned
+byte array is refused with the same error by the next test, a one-character name is refused either way, and `complex()` of an `int8` array
+raises `ValueError` where CPython raises `TypeError`.
+
+Two false proofs in this code, present before this entry, are kept and pinned as KNOWNBUG. `common_min_max_type` gives operands of
+different integer types a signed type of the wider width, so `max(uint8(1), uint16(60000)) != 60000` verifies
+(`numpy/minmax_unsigned_width_fail`). `compute_element_truthiness` has no fixed-point case, so under `--fixedbv` a float element is always
+true (`python/all_float_fixedbv_fail`).
+
+Unit tests 1085/1085. The 136 existing tests give their expected result under Bitwuzla, with a 100 s cap, except `cmath_utilities_core`,
+which gives no verdict in 900 s on master either; under Z3 `np_linalg_eigvals_dense_3x3_success` needs more than the cap on a loaded
+machine and passes without it. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 241. The conditional, truthiness and remaining assignment type tests read the IREP2 type (2026-12-22)
+
+The scalar tests entry 238 left in `converter/converter_stmt.cpp` now read the IREP2 kind: the common type of a conditional expression's
+arms (`resolve_ternary_type`), the bool tests of the truthiness helpers and of `if`, `while` and `assert` conditions, the refusal of an
+int arm in a float lambda, the check of a float returned from a function annotated `-> int`, the result type of a lambda call and of an
+array operation, `tolist()`, the scalar read of a view parameter, the element type of a sorted list literal, the two tests of a one-character
+`str` before `+=`, the string-literal store and the pointee test of an annotation. The bool tests share `has_bool_type`.
+`string_literal_address` decodes its characters with `constant_int_value`. No `is_bool`, `is_floatbv`, `is_signedbv`, `is_unsignedbv` or
+`type_utils::is_integer_type` call on a type remains in that file. Same type ids, except that `migrate_type` maps a `c_enum` to
+`signedbv`; the Python frontend builds none. No refusal changed. Pointer, array, struct and string tests stay legacy.
+
+Evidence: `--goto-functions-only` output of 2000 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs is identical to
+master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary names. Each of the 28 probes was then given a wrong answer, one
+at a time: the empty type, or true and false for a bool test. Nineteen change a test's verdict. The new `irep2_ifexp_int_float_arms{,_fail}`,
+`irep2_char_str_augassign{,_fail}` and `irep2_lambda_result_type{,_fail}` (python), and `irep2_ifexp_mixed_sign_arms_{success,fail}` and
+`irep2_tolist_float32_{success,fail}` (numpy) pin six of them; existing tests pin the rest (for example `github_1966_fail` for the
+`-> int` check). The bool test of an `if` value in `apply_bool_dunder` changes only the GOTO program. No program tried pins the other
+eight: the annotation pointee test, the element of `(a * 2)[1]`, the sorted list literal, the string-literal store, the two tests of
+`bound_value_truthiness`, the `if` value test of `apply_string_truthiness` and the bool result of a truth dunder.
+
+Unit tests 1085/1085. Of the 284 sampled tests that reach one of the less common probes, all pass under Bitwuzla except `humaneval_117`, a
+FUTURE test, and 280 pass under Z3; the other three (`github_10672_lambda_split_zero_div_fail`, `humaneval_17`, `list_copy_slot_rebind`)
+give no verdict in 100 s under Z3 on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 242. The numpy element-wise type tests read the IREP2 type (2026-12-22)
+
+The scalar tests of the element-wise operators in `converter/converter_binop.cpp`, which entry 239 left legacy, now probe with
+`scalar_probe_type` and test the IREP2 kind: `is_numeric_scalar_type`, `is_char_element`, the float test of `numpy_element_op`, the
+narrow-integer test of `numpy_elementwise`, `cast_weak_float_compare`, the result test of `numpy_array_arithmetic`, `is_numpy_uint64`,
+the two-bool-arrays refusal, the rank of `reject_unsafe_in_place_cast`, and the numeric test of `handle_array_operations`. Same type ids,
+except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. Integer widths come from the probe. No refusal
+changed. A second float test in `numpy_element_op` could not be reached, as a float `%` or `//` has already returned, and is removed.
+`operand_shape` tests for an array first, so an array type is not migrated to learn that it is no scalar. The `%` format, and/or, chained
+comparison, class handle, tuple, string-operand and list-addend tests of the file stay legacy.
+
+Evidence: `--goto-functions-only` output of 993 `regression/numpy` and `regression/python` programs is identical to master's, apart from
+timings, `__file__`, `unpack`, `compvar` and temporary names; 836 of them reach a changed probe. Each of the 12 probes was then made the
+empty type (never matches), one at a time. Eleven change a test's verdict. Existing tests pin nine (for example `array_floordiv_success`,
+`int8_mod_floordiv`, `advanced_dtype_uint64_mix_fail`), the two operands of the float32 comparison only through one assertion of
+`advanced_dtype_complex_success`; `irep2_weak_float_compare_{success,fail}` now test it directly. No test was found for the other two:
+the new `irep2_str_plus_array_unsupported` pins the character test, and `irep2_inplace_*_array_unsupported` the in-place rank, without
+which `uint8_array += int8_array` was accepted and verified. `irep2_inplace_unsigned_array_success` fails when only
+the signed rank is broken. No program tried pins the numeric test of `handle_array_operations`: the four programs that reach it add
+strings, and breaking it leaves the GOTO program of `github_4668_string` unchanged.
+
+Unit tests 1085/1085. Of 233 existing tests that reach a changed probe, all pass under Bitwuzla and 229 under Z3 with a 100 s cap: three
+fail or give no verdict on master too, and `sklearn_logistic_robust_fail` exceeded the cap under load but gives its verdict in 66 s
+(62 s on master). The GOTO output of all four is identical to master's. The seven new tests pass under both. Not run: the full python and
+numpy labels, SV-COMP, an instrumented coverage build.
+
+## 243. The remaining binary-operation type tests read the IREP2 type (2026-12-23)
+
+The scalar tests entries 239 and 242 left in `converter/converter_binop.cpp` now read the IREP2 kind: the operand tests of `%d`, `%s` and
+`%f` formatting, the float test of `guard_nonfinite_float_to_int`, the bool and float tests of and/or, the integer test of a chained
+comparison, the constant test of `keep_operand_calls`, the object-handle test, the float test of a string ordering, the number tests of
+tuple comparison, and the operand tests of a tuple or list plus a number. No `is_bool`, `is_floatbv`, `is_signedbv` or `is_unsignedbv`
+call on a type remains in that file. `has_bool_type` moves from `converter_stmt.cpp` to `converter_internal.h`, and one
+`has_number_kind` replaces three copies of a lambda. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python
+frontend builds none. No refusal changed. Pointer, array, struct and string tests stay legacy.
+
+Evidence: `--goto-functions-only` output of 1525 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs is identical to
+master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary names; 1217 of them reach a changed test and 496 with a
+matching type. Each of the 20 tests was then made to never match, one at a time. Seventeen change a test's verdict. Existing tests pin
+thirteen (for example `github_8224` for `%s`, `tuple_ordering` for tuple order, `github_4796_object_handle_eq` for the handle). The new
+`irep2_chained_compare_any{,_fail}`, `irep2_tuple_eq_int_float{,_fail}`, `irep2_concat_number_type_error{,_fail}` and
+`irep2_boolop_bool_or_instance_unsupported` pin the other four. The bool test in `emit_guarded_boolop` changes only the GOTO program (a
+redundant cast). No program tried pins the one in `guard_boolop_operands`. No program tried gives the result-type test of a
+value-producing and/or a bool; made to always match, it breaks `boolop_instance_bool`.
+
+Unit tests 1085/1085. Of the 485 CORE and THOROUGH tests that reach a changed test with a matching type, the new ones included, all pass
+under Bitwuzla or the solver and mode their flags name, and 468 under Z3; the other 17 give no verdict in 60 s under Z3 on master either.
+Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 244. The container and bytes-literal type tests read the IREP2 type (2026-12-23)
+
+The scalar tests on a legacy type in the list, dict and tuple handlers now read the IREP2 kind through
+`scalar_probe_type`: the int value and float default of `get`/`pop`/`setdefault` (`result_type_with_default`), the element width of a
+slice store, the pointee of an indexed `bytes` parameter, the asserts of `list_repetition`, and the int members of
+`is_coercible_member`. So do the element test of `is_bytes_literal` and the two tests of `reject_bool_to_int_retype`, which postdates
+entry 241. `type_utils::is_integer_type` lost its last caller and is removed. Same type ids, except that `migrate_type` maps a `c_enum`
+to `signedbv`; the Python frontend builds none. No refusal changed. Pointer, array, struct and string tests stay legacy, and so do
+`is_char_type`, `is_float_vs_char`, `is_numpy_scalar_type` and the legacy `is_number_type` of `type_utils.h`, and the bool test of
+`promote_to_complex`.
+
+Evidence: `--goto-functions-only` output of 2202 `regression/python` and `regression/numpy` programs, chosen by a grep for these
+constructs, is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`, `compvar` and temporary names; 1071
+of them reach a changed test. Each of the eight tests was then made to never match, one at a time. Six change a test's verdict:
+`github_12704{,_fail}` pin the two dict tests, `bytes_param_subscript` the `bytes` parameter,
+`bool_arithmetic_branch_retype_fail` the two bool rebind tests, and the new `irep2_tuple_member_width{,_fail}` the tuple members. The
+other two are not pinned. Without the slice element width the model reads each element's own size, so no verdict changes; the new
+`irep2_slice_store_width` fails when the width is halved, but its `_fail` counterpart fails either way. No program tried gives
+`is_bytes_literal` an unsigned element. The asserts are compiled out of a RelWithDebInfo build and were not exercised.
+
+Unit tests 1085/1085. The 57 existing tests that reach a changed test with a matching type, and the four new ones, pass under Bitwuzla
+or the solver their flags name, and under Z3. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.

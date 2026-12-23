@@ -40,10 +40,18 @@
 #include <cstdio>
 #include <sstream>
 
+using python_expr::cast_to;
 using python_expr::scalar_probe_type;
+using python_frontend::has_bool_type;
 
 namespace
 {
+/// A bool, an int or a float.
+bool has_number_kind(const typet &t)
+{
+  return type_utils::is_number_type(scalar_probe_type(t));
+}
+
 // Parse a constant integer from a Python AST argument node: a Constant int or
 // bool, or a UnaryOp(USub) over one (the parser emits negative literals that
 // way). Returns false when the node is not a compile-time integer.
@@ -469,7 +477,8 @@ std::string py_percent_format(
 // A char is a one-character str (`s[i]`), not an int.
 bool percent_d_accepts(const typet &t)
 {
-  return (t.is_signedbv() || t.is_unsignedbv() || t.is_bool()) &&
+  const type2tc kind = scalar_probe_type(t);
+  return (is_bv_type(kind) || is_bool_type(kind)) &&
          !type_utils::is_char_type(t);
 }
 
@@ -477,7 +486,7 @@ bool percent_d_accepts(const typet &t)
 bool percent_s_accepts(const typet &t)
 {
   return percent_d_accepts(t) || type_utils::is_char_type(t) ||
-         t.is_floatbv() || type_utils::is_string_type(t);
+         is_floatbv_type(scalar_probe_type(t)) || type_utils::is_string_type(t);
 }
 
 // `%s` and `%r` of a type whose f-string lowering matches; repr() of a char is
@@ -498,9 +507,7 @@ int fstring_conversion_code(char c)
 nlohmann::json ast_node(const char *type, const nlohmann::json &loc)
 {
   nlohmann::json node = {{"_type", type}};
-  for (const char *f : {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (loc.contains(f))
-      node[f] = loc[f];
+  json_utils::copy_location(loc, node);
   return node;
 }
 
@@ -522,7 +529,7 @@ percent_f_operand(const nlohmann::json &value, const typet &type)
 {
   if (percent_d_accepts(type))
     return builtin_call("float", value);
-  if (type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(type)))
     return value;
   return std::nullopt;
 }
@@ -1002,7 +1009,7 @@ exprt python_converter::guard_nonfinite_float_to_int(
   const nlohmann::json &element,
   bool reject_none)
 {
-  const bool is_float = operand.type().is_floatbv();
+  const bool is_float = is_floatbv_type(scalar_probe_type(operand.type()));
   const bool may_be_none = reject_none && operand.type().is_pointer();
   if (
     (!is_float && !may_be_none) || !current_block ||
@@ -1172,8 +1179,19 @@ exprt python_converter::lower_short_circuit_boolop(
   if (in_type_probe() || std::none_of(effects.begin(), effects.end(), planted))
     return nil_exprt();
 
+  // A call bound ahead of its operand may change what an earlier operand reads.
+  const bool binds_call =
+    std::any_of(effects.begin(), effects.end(), [](const code_blockt &b) {
+      return std::any_of(
+        b.operands().begin(), b.operands().end(), [](const exprt &statement) {
+          return statement.statement() == "assign" &&
+                 has_side_effect(statement.op1());
+        });
+    });
   const bool asserted_and = logical_expr.is_and() && &element == asserted_test_;
-  if (asserted_and || !can_emit_runtime_guard())
+  if (
+    binds_call ? !can_emit_operand_statement()
+               : asserted_and || !can_emit_runtime_guard())
   {
     emit_unguarded_boolop_effects(effects);
     return nil_exprt();
@@ -1229,7 +1247,7 @@ void python_converter::guard_boolop_operands(
   const locationt location = get_location_from_decl(element);
   const auto guard_after = [&](const exprt &operand, code_blockt rest) {
     exprt cond = truthy(operand);
-    if (!cond.type().is_bool())
+    if (!has_bool_type(cond))
       cond = typecast_exprt(cond, bool_type());
     if (!logical_expr.is_and())
       cond = not_exprt(cond);
@@ -1280,7 +1298,7 @@ exprt python_converter::emit_guarded_boolop(
   current_block->copy_to_operands(result_init);
 
   exprt cond = truthy(result);
-  if (!cond.type().is_bool())
+  if (!has_bool_type(cond))
     cond = typecast_exprt(cond, bool_type());
   if (!logical_expr.is_and())
     cond = not_exprt(cond);
@@ -1317,13 +1335,12 @@ void python_converter::refuse_bool_with_list_operand(
 {
   const exprt::operandst &operands = logical_expr.operands();
   const typet list_type = type_handler_.get_list_type();
-  const auto is_bool = [](const exprt &e) { return e.type().is_bool(); };
   const auto is_list = [&](const exprt &e) {
     return e.type() == list_type ||
            (e.type().is_pointer() && e.type().subtype() == list_type);
   };
   if (
-    std::any_of(operands.begin(), operands.end(), is_bool) &&
+    std::any_of(operands.begin(), operands.end(), has_bool_type) &&
     std::any_of(operands.begin(), operands.end(), is_list))
     throw std::runtime_error(
       "an and/or whose value is a list or a bool is not supported");
@@ -1358,9 +1375,7 @@ void python_converter::refuse_lossy_any_boolop_operand(
 {
   const exprt::operandst &operands = logical_expr.operands();
   const bool has_bool =
-    std::any_of(operands.begin(), operands.end(), [](const exprt &e) {
-      return e.type().is_bool();
-    });
+    std::any_of(operands.begin(), operands.end(), has_bool_type);
   const bool returned = &element == returned_value_;
   const bool stored = &element == assigned_value_ || (has_bool && returned);
   const typet list_type = type_handler_.get_list_type();
@@ -1380,7 +1395,7 @@ void python_converter::refuse_lossy_any_boolop_operand(
     const bool result_when_false =
       logical_expr.is_and() || i + 1 == operands.size();
     if (
-      operands[i].type().is_floatbv() ||
+      is_floatbv_type(scalar_probe_type(operands[i].type())) ||
       (result_when_false &&
        boolop_operand_may_be_empty(operands[i], list_type)))
       throw std::runtime_error(
@@ -1417,7 +1432,7 @@ void python_converter::refuse_lossy_instance_boolop_operand(
     const bool result_when_false =
       logical_expr.is_and() || i + 1 == operands.size();
     if (
-      (instance_result && operands[i].type().is_bool()) ||
+      (instance_result && has_bool_type(operands[i])) ||
       (result_when_false && instance_may_be_false(operands[i])))
       throw std::runtime_error(
         "an and/or whose value may be a class instance next to another type "
@@ -1683,7 +1698,7 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
     type_none_operands_as_list(logical_expr);
     typet t = extract_type_from_boolean_op(logical_expr).type();
     // Are we dealing with an actual bool expression?
-    if (t.is_bool())
+    if (is_bool_type(scalar_probe_type(t)))
       return build_boolean_chain(logical_expr);
     refuse_bool_with_list_operand(logical_expr);
     refuse_lossy_any_boolop_operand(logical_expr, t, element);
@@ -2011,7 +2026,7 @@ exprt python_converter::handle_chained_comparisons_logic(
       // float-bounded chained comparison over an unannotated param stays a
       // pre-existing crash, unchanged by this patch.
       auto is_integer = [](const typet &t) {
-        return t.is_signedbv() || t.is_unsignedbv();
+        return is_bv_type(scalar_probe_type(t));
       };
       if (op1.type().is_pointer() && is_integer(op2.type()))
         op1 = typecast_exprt(op1, op2.type());
@@ -3374,7 +3389,7 @@ exprt python_converter::keep_operand_calls(
   const exprt &lhs,
   const exprt &rhs)
 {
-  if (!result.is_constant() || !result.type().is_bool())
+  if (!result.is_constant() || !has_bool_type(result))
     return result;
 
   code_blockt block;
@@ -3966,8 +3981,9 @@ exprt python_converter::get_binary_operator_expr(
     // numeric-vs-numeric paths above before this block when compared to a
     // number, and comparing one to a class instance is nonsensical in Python.
     auto is_object_handle = [](const typet &t) {
-      return t.is_unsignedbv() &&
-             to_unsignedbv_type(t).get_width() == config.ansi_c.pointer_width();
+      const type2tc kind = scalar_probe_type(t);
+      return is_unsignedbv_type(kind) &&
+             kind->get_width() == config.ansi_c.pointer_width();
     };
     // A by-value user-defined class instance. dict/tuple are also structs and
     // own the equality paths above; list values are pointer-typed, not structs.
@@ -4365,7 +4381,7 @@ static bool is_wrapping_unsigned(const typet &type)
 }
 
 // The type to wrap a //, % or >> of a declared fixed-width unsigned (uint64,
-// uint256, ...) by an int or bool back to, once read_unsigned_as_python_int
+// uint256, ...) by an int or bool back to, once read_as_python_int
 // has computed it exactly; empty otherwise. Left wide, the result would
 // retype the variable it is stored in. With the int on the left it stays
 // wide, as the int variable it is stored in would truncate it.
@@ -4539,15 +4555,10 @@ static void reject_unmodelled_complex_operator(
       "' over complex numbers is not supported");
 }
 
-static exprt cast_to(const exprt &value, const typet &type)
-{
-  return value.type() == type ? value : exprt(typecast_exprt(value, type));
-}
-
 static bool is_numeric_scalar_type(const typet &type)
 {
-  return type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
-         is_complex_type(type);
+  const type2tc kind = scalar_probe_type(type);
+  return is_bv_type(kind) || is_floatbv_type(kind) || is_complex_type(type);
 }
 
 // Characters are 8-bit integers, as in the frontend's string arrays.
@@ -4555,8 +4566,8 @@ static bool is_char_element(const typet &type)
 {
   if (type_utils::is_numpy_numeric_element(type))
     return false;
-  return (type.is_signedbv() && to_signedbv_type(type).get_width() == 8) ||
-         (type.is_unsignedbv() && to_unsignedbv_type(type).get_width() == 8);
+  const type2tc kind = scalar_probe_type(type);
+  return is_bv_type(kind) && kind->get_width() == 8;
 }
 
 // The shape of a NumPy array of numbers with constant extents; nullopt for
@@ -4632,9 +4643,11 @@ static bool is_elementwise_op(const std::string &op)
 // nullopt for anything else.
 static std::optional<std::vector<long long>> operand_shape(const typet &type)
 {
+  if (type.is_array())
+    return numeric_array_shape(type);
   if (is_numeric_scalar_type(type))
     return std::vector<long long>();
-  return numeric_array_shape(type);
+  return std::nullopt;
 }
 
 // NumPy broadcasting: the shapes aligned on their last axes, each axis equal
@@ -4769,9 +4782,10 @@ exprt python_converter::numpy_element_op(
 {
   if (op == "Pow")
     return cast_to(math_handler_.handle_power(x, y), type);
-  if (op == "Mod" && type.is_floatbv())
+  const bool is_float = is_floatbv_type(scalar_probe_type(type));
+  if (op == "Mod" && is_float)
     return numpy_float_remainder(x, y, type);
-  if (op == "FloorDiv" && type.is_floatbv())
+  if (op == "FloorDiv" && is_float)
     return numpy_float_floor_divide(x, y, type);
   exprt raw(python_frontend::map_operator(op, type), type);
   raw.copy_to_operands(x, y);
@@ -4780,8 +4794,6 @@ exprt python_converter::numpy_element_op(
   else if (op == "Mod")
     raw = math_handler_.handle_int_modulo(x, y, raw);
   else
-    return raw;
-  if (type.is_floatbv())
     return raw;
   return if_exprt(
     equality_exprt(y, from_integer(0, type)), from_integer(0, type), raw);
@@ -4894,8 +4906,8 @@ exprt python_converter::numpy_elementwise(
   {
     // Narrow integers are computed at 64 bits and wrapped by the cast back, as
     // the operators would otherwise promote them to `int` under the array.
-    const bool narrow =
-      (type.is_signedbv() || type.is_unsignedbv()) && bv_width(type) < 64;
+    const type2tc kind = scalar_probe_type(type);
+    const bool narrow = is_bv_type(kind) && kind->get_width() < 64;
     if (!narrow)
       return numpy_element_op(op, cast_to(lhs, type), cast_to(rhs, type), type);
     const typet wide = long_long_int_type();
@@ -5070,13 +5082,15 @@ void python_converter::cast_weak_float_compare(
     "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE"};
   if (comparisons.count(op) == 0)
     return;
+  if (!is_float_operand(lhs) || !is_float_operand(rhs))
+    return;
   if (
-    lhs.type().is_floatbv() && type_utils::is_numpy_scalar_type(lhs.type()) &&
-    rhs.type().is_floatbv() && is_weak_numpy_operand(right, rhs.type()))
+    type_utils::is_numpy_scalar_type(lhs.type()) &&
+    is_weak_numpy_operand(right, rhs.type()))
     rhs = cast_to(rhs, lhs.type());
   else if (
-    rhs.type().is_floatbv() && type_utils::is_numpy_scalar_type(rhs.type()) &&
-    lhs.type().is_floatbv() && is_weak_numpy_operand(left, lhs.type()))
+    type_utils::is_numpy_scalar_type(rhs.type()) &&
+    is_weak_numpy_operand(left, lhs.type()))
     lhs = cast_to(lhs, rhs.type());
 }
 
@@ -5123,11 +5137,10 @@ exprt python_converter::numpy_array_arithmetic(
       return raised;
   }
   reject_unmodelled_complex_operator(op, result_leaf);
-  if (op == "Pow" && !result_leaf.is_floatbv())
+  const bool float_result = is_floatbv_type(scalar_probe_type(result_leaf));
+  if (op == "Pow" && !float_result)
     guard_negative_exponents(rhs, location);
-  if (
-    bitwise_ops().count(op) &&
-    (result_leaf.is_floatbv() || is_complex_type(result_leaf)))
+  if (bitwise_ops().count(op) && (float_result || is_complex_type(result_leaf)))
     return raise_in_expression(
       "TypeError",
       "ufunc '" + bitwise_ufunc(op) + "' not supported for the input types",
@@ -5189,8 +5202,9 @@ static void reject_narrow_view_operand(const std::string &op, const typet &type)
 
 static bool is_numpy_uint64(const typet &type)
 {
-  return type.is_unsignedbv() && type_utils::is_numpy_numeric_element(type) &&
-         bv_width(type) == 64;
+  const type2tc kind = scalar_probe_type(type);
+  return is_unsignedbv_type(kind) &&
+         type_utils::is_numpy_numeric_element(type) && kind->get_width() == 64;
 }
 
 static bool is_non_negative_constant(const exprt &value)
@@ -5229,7 +5243,8 @@ static void reject_unmodelled_numeric_operator(
   static const std::set<std::string> no_bool_form = {
     "Sub", "Mult", "Mod", "FloorDiv", "LShift", "RShift", "Pow"};
   if (
-    leaf_of(lhs.type()).is_bool() && leaf_of(rhs.type()).is_bool() &&
+    is_bool_type(scalar_probe_type(leaf_of(lhs.type()))) &&
+    is_bool_type(scalar_probe_type(leaf_of(rhs.type()))) &&
     no_bool_form.count(op) && (lhs.type().is_array() || rhs.type().is_array()))
     throw std::runtime_error(
       "TypeError: numpy element-wise '" + op +
@@ -5246,11 +5261,12 @@ static void reject_unsafe_in_place_cast(
   const auto rank = [](const typet &leaf) {
     if (is_complex_type(leaf))
       return 4;
-    if (leaf.is_floatbv())
+    const type2tc kind = scalar_probe_type(leaf);
+    if (is_floatbv_type(kind))
       return 3;
-    if (leaf.is_signedbv())
+    if (is_signedbv_type(kind))
       return 2;
-    return leaf.is_unsignedbv() ? 1 : 0;
+    return is_unsignedbv_type(kind) ? 1 : 0;
   };
   if (
     element.value("_type", "") == "AugAssign" && lhs.is_array() &&
@@ -5399,7 +5415,7 @@ exprt python_converter::str_arithmetic_type_error(
   const std::string cat = get_python_type_category(other.type());
   if (
     cat == "string" || cat.empty() ||
-    (is_ordering && other.type().is_floatbv()))
+    (is_ordering && is_floatbv_type(scalar_probe_type(other.type()))))
     return nil_exprt();
 
   const std::string lhs_name = type_handler_.get_python_type_name(lhs.type());
@@ -5498,7 +5514,8 @@ exprt python_converter::handle_array_operations(
   }
 
   auto is_numeric_type = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv();
+    const type2tc kind = scalar_probe_type(t);
+    return is_bv_type(kind) || is_floatbv_type(kind);
   };
 
   auto is_char_array = [](const typet &t) {
@@ -5663,11 +5680,7 @@ bool python_converter::scalar_order(
   expr2tc &lt,
   expr2tc &eq)
 {
-  auto is_num = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
-           t == bool_type();
-  };
-  if (is_num(a.type()) && is_num(b.type()))
+  if (has_number_kind(a.type()) && has_number_kind(b.type()))
   {
     lt = exact_int_float_relation("Lt", a, b);
     eq = exact_int_float_relation("Eq", a, b);
@@ -5721,10 +5734,6 @@ size_t python_converter::unordered_tuple_component(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  auto is_num = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
-           t == bool_type();
-  };
   const struct_typet &sa = to_struct_type(lhs.type());
   const struct_typet &sb = to_struct_type(rhs.type());
   const size_t m = std::min(sa.components().size(), sb.components().size());
@@ -5733,7 +5742,7 @@ size_t python_converter::unordered_tuple_component(
     const typet a = tuple_handler_->get_tuple_element(lhs, sa, k).type();
     const typet b = tuple_handler_->get_tuple_element(rhs, sb, k).type();
     const bool ordered =
-      (is_num(a) && is_num(b)) ||
+      (has_number_kind(a) && has_number_kind(b)) ||
       (type_utils::is_string_type(a) && type_utils::is_string_type(b)) ||
       (tuple_handler_->is_tuple_type(a) && tuple_handler_->is_tuple_type(b));
     if (ordered)
@@ -5797,9 +5806,8 @@ exprt python_converter::handle_tuple_add(
     const typet &other = lhs_is_tuple ? rhs.type() : lhs.type();
     if (other == type_handler_.get_list_type())
       return concat_tuple_with_list(lhs, rhs, element);
-    if (
-      lhs_is_tuple &&
-      (other.is_signedbv() || other.is_unsignedbv() || other.is_floatbv()))
+    const type2tc other_kind = scalar_probe_type(other);
+    if (lhs_is_tuple && (is_bv_type(other_kind) || is_floatbv_type(other_kind)))
       return get_exception_handler().gen_exception_raise(
         "TypeError",
         "can only concatenate tuple (not \"" +
@@ -6086,11 +6094,6 @@ exprt python_converter::handle_tuple_operations(
     if (lt.components().size() != rt.components().size())
       return constant_bool(false);
 
-    auto is_num = [](const typet &t) {
-      return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
-             t == bool_type();
-    };
-
     expr2tc result2 = gen_true_expr();
     for (size_t i = 0; i < lt.components().size(); i++)
     {
@@ -6116,7 +6119,7 @@ exprt python_converter::handle_tuple_operations(
         else
           migrate_expr(equality, eq2);
       }
-      else if (is_num(li.type()) && is_num(ri.type()))
+      else if (has_number_kind(li.type()) && has_number_kind(ri.type()))
       {
         expr2tc lt2;
         scalar_order(li, ri, element, lt2, eq2);
@@ -6148,8 +6151,9 @@ bool python_converter::is_definite_non_list_addend(
   const typet &type,
   const nlohmann::json &element) const
 {
+  const type2tc kind = scalar_probe_type(type);
   if (
-    type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
+    is_bv_type(kind) || is_floatbv_type(kind) ||
     type_utils::is_string_type(type))
     return true;
   return get_tuple_handler().is_tuple_type(ns.follow(type)) &&
@@ -6504,8 +6508,7 @@ static void read_as_signed(bool ring, exprt &unsigned_op, exprt &signed_op)
     signed_op = typecast_exprt(signed_op, wide);
 }
 
-static void
-read_unsigned_as_python_int(const std::string &op, exprt &lhs, exprt &rhs)
+static void read_as_python_int(const std::string &op, exprt &lhs, exprt &rhs)
 {
   if (
     type_utils::is_numpy_numeric_element(lhs.type()) ||
@@ -6514,7 +6517,15 @@ read_unsigned_as_python_int(const std::string &op, exprt &lhs, exprt &rhs)
   const bool ring = is_ring_op(op);
   const type2tc lhs_kind = scalar_probe_type(lhs.type());
   const type2tc rhs_kind = scalar_probe_type(rhs.type());
-  if (is_unsignedbv_type(lhs_kind) && is_signedbv_type(rhs_kind))
+  // bool is an int subclass without arithmetic of its own: True + True is 2.
+  if (
+    is_bool_type(lhs_kind) && is_bool_type(rhs_kind) &&
+    !type_utils::is_relational_op(op))
+  {
+    lhs = typecast_exprt(lhs, long_long_int_type());
+    rhs = typecast_exprt(rhs, long_long_int_type());
+  }
+  else if (is_unsignedbv_type(lhs_kind) && is_signedbv_type(rhs_kind))
     read_as_signed(ring, lhs, rhs);
   else if (is_unsignedbv_type(rhs_kind) && is_signedbv_type(lhs_kind))
     read_as_signed(ring, rhs, lhs);
@@ -6550,7 +6561,7 @@ exprt python_converter::build_binary_expression(
     return is_bool_type(t) ? 1 : t->get_width();
   };
 
-  read_unsigned_as_python_int(op, lhs, rhs);
+  read_as_python_int(op, lhs, rhs);
 
   // Reconcile the int/float and float/float-width mixes the arms below do
   // not cover, following the C usual arithmetic conversions (CPython agrees

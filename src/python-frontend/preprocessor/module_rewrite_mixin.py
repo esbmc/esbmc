@@ -33,7 +33,7 @@ from preprocessor.function_value_types import apply_imported_tags, reject_mixed_
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
 from preprocessor.mixed_class_loops import unroll_mixed_class_loops
-from preprocessor.rebound_defs import rename_defs_rebound_by_imports
+from preprocessor.rebound_defs import rename_rebound_defs
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_value_calls import dispatch_class_value_calls
@@ -633,7 +633,7 @@ class ModuleRewriteMixin:
 
         `entry` marks the program itself, whose module-level names no other
         module imports."""
-        rename_defs_rebound_by_imports(node, self.module_name)
+        rename_rebound_defs(node, self.module_name)
         if entry:
             _rename_builtin_defs(node)
             mark_unread_loop_targets(node)
