@@ -29,6 +29,16 @@ class WorkflowTest(unittest.TestCase):
         }
         self.assertEqual({job: jobs[job]["name"] for job in expected}, expected)
 
+    def test_closing_a_pr_cancels_its_run_without_a_runner(self):
+        closed = workflow("ci-cancel-merged-pr.yml")
+        # YAML 1.1 reads the `on` key as true.
+        self.assertEqual(closed[True], {"pull_request": {"types": ["closed"]}})
+        self.assertEqual(closed["concurrency"], workflow("ci-pull-request.yml")["concurrency"])
+        self.assertIn("github.event.pull_request.number", closed["concurrency"]["group"])
+        self.assertIs(closed["concurrency"]["cancel-in-progress"], True)
+        for job in closed["jobs"].values():
+            self.assertEqual(job["if"], "${{ github.event.action != 'closed' }}")
+
     def test_shards_do_not_depend_on_cpython(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
         self.assertEqual(jobs["linux-regression"]["needs"], ["linux-build"])
@@ -47,6 +57,18 @@ class WorkflowTest(unittest.TestCase):
                 f"${{{{ !cancelled() && needs.changes.outputs.{output} != 'false' }}}}")
         self.assertEqual(jobs["linux-regression"]["if"],
                          "${{ !cancelled() && needs.linux-build.result == 'success' }}")
+
+    def test_plan_and_gate_get_the_same_scope(self):
+        jobs = workflow("ci-pull-request.yml")["jobs"]
+        scope = "${{ needs.changes.outputs.scope || 'all' }}"
+        self.assertEqual(jobs["linux-build"]["with"]["test-scope"], scope)
+        judge = jobs["linux-test-summary"]["steps"][-1]
+        self.assertEqual(judge["env"]["SCOPE"], scope)
+        self.assertIn('--scope "$SCOPE"', judge["run"])
+        steps = workflow("aux-build-unix.yml")["jobs"]["build"]["steps"]
+        plan = next(step for step in steps if step.get("name") == "Plan the Linux tests")
+        self.assertEqual(plan["env"]["SCOPE"], "${{ inputs.test-scope }}")
+        self.assertIn('--scope "$SCOPE"', plan["run"])
 
     def test_bundle_is_uploaded_before_producer_tests(self):
         build = workflow("aux-build-unix.yml")["jobs"]["build"]

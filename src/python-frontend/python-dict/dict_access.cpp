@@ -35,7 +35,7 @@ void python_dict_handler::refuse_untyped_key(
   const typet &key_type,
   const locationt &location)
 {
-  if (key_type.is_pointer() && key_type.subtype().is_empty())
+  if (python_expr::is_void_pointer(key_type))
     refuse(
       "Unsupported: a dict lookup with a key whose type is not known",
       location);
