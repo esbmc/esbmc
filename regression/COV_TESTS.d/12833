@@ -4,3 +4,9 @@ regression/esbmc-solidity/github_12833_array
 regression/esbmc-solidity/github_12833_array_fail
 regression/esbmc-solidity/github_12833_getter
 regression/esbmc-solidity/github_12833_getter_fail
+regression/esbmc-solidity/github_12833_order
+regression/esbmc-solidity/github_12833_order_fail
+regression/esbmc-solidity/github_12833_ref
+regression/esbmc-solidity/github_12833_ref_fail
+regression/esbmc-solidity/github_12833_array_order
+regression/esbmc-solidity/github_12833_array_order_fail

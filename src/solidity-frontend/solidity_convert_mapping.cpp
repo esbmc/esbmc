@@ -287,7 +287,8 @@ bool solidity_convertert::get_new_mapping_index_access(
     val_sol_type == SolidityGrammar::SolType::DYNARRAY;
   if (is_array_value || val_sol_type == SolidityGrammar::SolType::MAPPING)
   {
-    // x[1] => *map_mapping_slot(&x, 1) or *map_array_slot(&x, 1)
+    // x[1] => *map_mapping_slot(&x, 1) or *map_array_slot(&x, 1). The call
+    // stays in place: x[k][0] = f() reads k after f() has run.
     const typet slot_t = gen_pointer_type(
       is_array_value ? value_t : symbol_typet(lib_prefix + "mapping_t"));
     const std::string func_name =
@@ -303,7 +304,7 @@ bool solidity_convertert::get_new_mapping_index_access(
     call.arguments().push_back(pos);
     exprt slot = call;
     c_implicit_typecast(slot, slot_t, ns);
-    new_expr = dereference_exprt(make_aux_var(slot, location), slot_t);
+    new_expr = dereference_exprt(slot, slot_t);
     new_expr.location() = location;
     return false;
   }

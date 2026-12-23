@@ -969,6 +969,10 @@ protected:
   bool is_bytes_type(const typet &t);
   bool is_bytesN_type(const typet &t);
   exprt make_aux_var(const exprt &val, const locationt &location);
+  /// Solidity runs the right-hand side of an assignment before the left one,
+  /// goto-convert the calls of the left one first.
+  void
+  evaluate_rhs_first(const exprt &lhs, exprt &rhs, const locationt &location);
   void get_bytesN_size(const exprt &src_expr, exprt &len_expr);
   exprt get_dynamic_pool();
   exprt get_opaque_bytes(const exprt &call);

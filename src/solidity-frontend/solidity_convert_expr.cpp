@@ -3273,6 +3273,7 @@ bool solidity_convertert::get_binary_operator_expr(
     }
     else if (lt_sol == SolidityGrammar::SolType::STRING)
     {
+      evaluate_rhs_first(lhs, rhs, l);
       get_string_assignment(lhs, rhs, new_expr);
       return false;
     }
@@ -3441,6 +3442,7 @@ bool solidity_convertert::get_binary_operator_expr(
   }
   default:
   {
+    evaluate_rhs_first(lhs, rhs, l);
     if (get_compound_assign_expr(expr, lhs, rhs, common_type, new_expr))
     {
       log_error("Unimplemented binary operator");
@@ -3459,6 +3461,9 @@ bool solidity_convertert::get_binary_operator_expr(
     opcode == SolidityGrammar::ExpressionT::BO_Shl ||
       opcode == SolidityGrammar::ExpressionT::BO_Shr,
     expr);
+
+  if (opcode == SolidityGrammar::ExpressionT::BO_Assign)
+    evaluate_rhs_first(lhs, rhs, l);
 
   // 4.2 Copy to operands
   new_expr.copy_to_operands(lhs, rhs);
