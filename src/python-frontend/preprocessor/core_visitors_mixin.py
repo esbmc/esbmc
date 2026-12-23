@@ -414,9 +414,10 @@ class CoreVisitorsMixin:
         for part in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]):
             self._rename_free_name(part, old, new)
 
-    def _dictcomp_needs_loop(self, gen):
+    def _dictcomp_needs_loop(self, comp):
         """True when the converter's dict-comprehension handler cannot iterate
-        @p gen, the comprehension's first generator, but a for-loop can."""
+        the first generator of @p comp, but a for-loop can."""
+        gen = comp.generators[0]
         outer = gen.iter
         is_items_call = (isinstance(outer, ast.Call) and isinstance(outer.func, ast.Attribute)
                          and outer.func.attr == "items")
@@ -432,7 +433,13 @@ class CoreVisitorsMixin:
         is_tuple_target = isinstance(gen.target, ast.Tuple) and (
             isinstance(outer, ast.Name) or isinstance(outer, ast.Call)
             and isinstance(outer.func, ast.Name) and outer.func.id in ("enumerate", "zip"))
-        return is_items_call or is_dict_iter or is_keys_call or is_tuple_target
+        # The handler's loop variable has no declaration to read its type from,
+        # so an item of it (``r["a"]``) cannot be typed; a for-loop types it.
+        reads_item = isinstance(gen.target, ast.Name) and any(
+            isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+            and n.value.id == gen.target.id for part in [comp.key, comp.value] + gen.ifs
+            for n in ast.walk(part))
+        return is_items_call or is_dict_iter or is_keys_call or is_tuple_target or reads_item
 
     def _maybe_lower_dictcomp_over_items(self, node):
         """Lower a dict comprehension whose iterable is a dict view into ``x = {}``
@@ -457,7 +464,7 @@ class CoreVisitorsMixin:
         if not comp.generators or any(gen.is_async for gen in comp.generators):
             return None
         # The converter's dict-comprehension handler takes one generator only.
-        if len(comp.generators) == 1 and not self._dictcomp_needs_loop(comp.generators[0]):
+        if len(comp.generators) == 1 and not self._dictcomp_needs_loop(comp):
             return None
 
         target_id = node.targets[0].id
