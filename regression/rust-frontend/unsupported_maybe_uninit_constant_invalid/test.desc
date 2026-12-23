@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-invalid Rust MIR: invalid boolean constant
+unsupported Rust constant at .*main\.rs:[0-9]+:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

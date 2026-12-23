@@ -2,8 +2,8 @@ use std::mem::MaybeUninit;
 
 const EMPTY: MaybeUninit<u32> = MaybeUninit::uninit();
 const SEVEN: MaybeUninit<u32> = MaybeUninit::new(7);
-const PADDED: MaybeUninit<(u8, u32)> = MaybeUninit::new((1, 2));
-const ZEROED: MaybeUninit<(u8, u32)> = MaybeUninit::zeroed();
+const PAIR: MaybeUninit<(u16, i16)> = MaybeUninit::new((1, -2));
+const ZEROED: MaybeUninit<[u8; 4]> = MaybeUninit::zeroed();
 const MIXED: [MaybeUninit<u16>; 2] = [MaybeUninit::new(3), MaybeUninit::uninit()];
 
 fn main() {
@@ -17,8 +17,8 @@ fn main() {
         assert!(*b.as_ptr() == 7);
         *b.as_mut_ptr() = 8;
         assert!(*SEVEN.as_ptr() == 7);
-        assert!((*PADDED.as_ptr()).0 == 1 && (*PADDED.as_ptr()).1 == 2);
-        assert!((*ZEROED.as_ptr()).1 == 0);
+        assert!((*PAIR.as_ptr()).0 == 1 && (*PAIR.as_ptr()).1 == -2);
+        assert!((*ZEROED.as_ptr())[3] == 0);
         assert!(*MIXED[0].as_ptr() == 3);
     }
 

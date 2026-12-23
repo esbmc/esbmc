@@ -1,8 +1,10 @@
-use std::mem::{transmute, MaybeUninit};
+use std::mem::MaybeUninit;
+use std::num::NonZeroU8;
 
-const TWO: MaybeUninit<bool> = unsafe { transmute(2u8) };
+// Zero is no value of a NonZeroU8, so reading it as one is undefined behaviour.
+const ZERO: MaybeUninit<NonZeroU8> = MaybeUninit::zeroed();
 
 fn main() {
-    let two = TWO;
-    assert!(unsafe { *(two.as_ptr() as *const u8) } == 2);
+    let zero = ZERO;
+    assert!(unsafe { *zero.as_ptr() }.get() == 0);
 }

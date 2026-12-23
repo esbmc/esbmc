@@ -2363,30 +2363,33 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
     }
-    // `MaybeUninit::uninit()` holds no initialised byte. Any other constant is
-    // read as its `T`, which fails at an uninitialised scalar.
+    // `MaybeUninit::uninit()` holds no initialised byte. Another constant may
+    // hold bytes that are no value of `T` or lie in its padding, which reading
+    // it as a `T` would lose, so `T` must be plain integer data or zero-sized.
     fn maybe_uninit_constant(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
         let ty::Adt(def, args) = t.kind() else {
             return None;
         };
+        let env = ty::TypingEnv::fully_monomorphized();
+        let layout = self.tcx.layout_of(env.as_query_input(t)).ok()?;
         let uninit = match value {
             ConstValue::Indirect { alloc_id, offset } => {
                 let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
                     return None;
                 };
-                let env = ty::TypingEnv::fully_monomorphized();
-                let size = self.tcx.layout_of(env.as_query_input(t)).ok()?.size;
-                let range = interpret::alloc_range(offset, size);
+                let range = interpret::alloc_range(offset, layout.size);
                 let mask = memory.inner().init_mask();
-                matches!(mask.is_range_initialized(range), Err(hole) if hole.size == size)
+                matches!(mask.is_range_initialized(range), Err(hole) if hole.size == layout.size)
             }
             _ => false,
         };
         let operand = if uninit {
             FfiOperand::bits(Type::Unit, 0)
-        } else {
+        } else if layout.is_zst() || plain_bytes(self.tcx, args.type_at(0)).is_some() {
             let field = &def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)];
             self.materialize(value, field.ty(self.tcx, args))?
+        } else {
+            return None;
         };
         let operands: Box<[FfiOperand]> = Box::new([operand]);
         let temp = self.build(t, 0, Op::UnionAggregate, FfiOperand::default())?;
