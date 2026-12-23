@@ -5912,6 +5912,24 @@ void python_converter::prepend_runtime_numpy_view_prologue(
     function_body.operands().begin(), prologue.begin(), prologue.end());
 }
 
+// Declares each walrus target local to the function at the top of its body.
+// A walrus binds through a plain assignment, which declares nothing, so a
+// recursive call shared the caller's binding (#12986).
+void python_converter::declare_walrus_locals(
+  const std::string &function_id,
+  exprt &function_body)
+{
+  exprt::operandst declarations;
+  for (const std::string &local : walrus_locals_)
+  {
+    const symbolt *symbol = symbol_table_.find_symbol(local);
+    if (symbol && !symbol->is_parameter && is_local_of(local, function_id))
+      declarations.push_back(code_declt(symbol_expr(*symbol)));
+  }
+  function_body.operands().insert(
+    function_body.operands().begin(), declarations.begin(), declarations.end());
+}
+
 static const char *const runtime_view_call_error =
   "TypeError: passing a numpy view whose layout is read at run time to a "
   "function is supported only where the call is what its statement "
@@ -7762,6 +7780,7 @@ void python_converter::get_function_definition(
     // own unconditional statements — see the retype gate in get_var_assign.
     function_body = get_function_body_or_unsupported(function_node);
     prepend_runtime_numpy_view_prologue(id.to_string(), function_body);
+    declare_walrus_locals(id.to_string(), function_body);
     clear_presence_flags(type, function_body);
   }
 

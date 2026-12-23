@@ -591,7 +591,12 @@ exprt python_converter::get_named_expr(const nlohmann::json &element)
   lhs_store_target_ = saved_store_target;
   current_element_type = saved_elem_type;
 
-  return get_expr(target);
+  // The assignment declares nothing; declare_walrus_locals declares a target
+  // local to a function, so each call has its own (#12986).
+  exprt bound = get_expr(target);
+  if (bound.is_symbol())
+    walrus_locals_.insert(bound.identifier().as_string());
+  return bound;
 }
 /// Whether an attribute access reads off the value \p node produces: an
 /// expression, or a name read through that is bound to an Optional struct, as

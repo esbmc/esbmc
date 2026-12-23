@@ -4617,6 +4617,8 @@ private:
   void prepend_runtime_numpy_view_prologue(
     const std::string &function_id,
     exprt &function_body);
+  void
+  declare_walrus_locals(const std::string &function_id, exprt &function_body);
   void bind_runtime_numpy_view_arguments(
     const nlohmann::json &statement,
     codet &target_block);
@@ -4726,6 +4728,8 @@ private:
   // and the names whose metadata reads them.
   std::map<std::string, numpy_runtime_view_layoutt> numpy_view_layout_vars_;
   std::vector<std::string> numpy_view_layout_locals_;
+  // The names a walrus binds, declared at the top of their function.
+  std::set<std::string> walrus_locals_;
   std::set<std::string> numpy_merged_views_;
   std::map<std::string, std::set<std::string>> numpy_view_other_sources_;
   std::set<std::string> numpy_view_storage_roots(const std::string &id) const;
