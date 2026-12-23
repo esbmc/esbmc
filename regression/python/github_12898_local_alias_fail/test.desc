@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  assertion !return_value\$_t\$1$
+^VERIFICATION FAILED$
