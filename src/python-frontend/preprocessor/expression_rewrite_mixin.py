@@ -1,6 +1,8 @@
 import ast
 import copy
 from collections import Counter
+
+from preprocessor.binding_sites import parent_map
 # pylint: disable=protected-access,too-many-locals,too-many-boolean-expressions,too-many-statements
 
 
@@ -371,11 +373,7 @@ for {i} in range(0, len({seq})):
         def _other_code_may_run(self, comp):
             """True when the expression may run code outside @p comp other than
             the calls enclosing it, which hoisting @p comp would reorder."""
-            parents = {
-                id(child): parent
-                for parent in ast.walk(self.root)
-                for child in ast.iter_child_nodes(parent)
-            }
+            parents = parent_map(self.root)
             exempt = {id(n) for n in ast.walk(comp)}
             node = comp
             while id(node) in parents:

@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 4 --no-unwinding-assertions
+^ERROR: Mappings to structs are not supported when a function takes or returns a mapping$
+^ERROR: CONVERSION ERROR$
