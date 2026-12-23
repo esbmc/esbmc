@@ -7602,7 +7602,8 @@ void python_converter::reject_bool_to_int_retype(
   // &, | and ^ on bools give a bool.
   if (
     block_nesting_ != function_body_depth_ + 1 && symbol &&
-    symbol->get_type().is_bool() && type.is_signedbv() &&
+    is_bool_type(scalar_probe_type(symbol->get_type())) &&
+    is_signedbv_type(scalar_probe_type(type)) &&
     value.value("_type", "") == "BinOp" &&
     value["op"]["_type"].get<std::string>().rfind("Bit", 0) != 0)
     throw std::runtime_error(
