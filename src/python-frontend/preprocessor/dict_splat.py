@@ -14,6 +14,7 @@ method call, a class body or a lambda, is left to the converter.
 import ast
 
 from preprocessor.binding_sites import binding_sites
+from preprocessor.receiver_classes import _own_nodes
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
@@ -29,16 +30,6 @@ def _literal_keys(node):
     if None in keys or len(set(keys)) != len(keys):
         return None
     return keys
-
-
-def _own_nodes(body):
-    """The nodes of a scope, without the bodies of the scopes nested in it."""
-    stack = list(body)
-    while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, _SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
 
 
 def _nested_names(body):

@@ -2605,6 +2605,24 @@ exprt string_handler::handle_string_find(
   return find_call;
 }
 
+// The search models take C int bounds, and INT_MIN for an omitted end. A wider
+// bound is clamped rather than truncated: past either end of the string it
+// selects the same slice.
+static exprt search_bound(const exprt &bound)
+{
+  if (bound.type() == int_type())
+    return bound;
+  const typet wide = long_long_int_type();
+  const exprt n = typecast_exprt(bound, wide);
+  return if_exprt(
+    binary_relation_exprt(n, ">", from_integer(INT_MAX, wide)),
+    from_integer(INT_MAX, int_type()),
+    if_exprt(
+      binary_relation_exprt(n, "<=", from_integer(INT_MIN, wide)),
+      from_integer(INT_MIN + 1, int_type()),
+      typecast_exprt(n, int_type())));
+}
+
 exprt string_handler::handle_string_find_range(
   const exprt &string_obj,
   const exprt &find_arg,
@@ -2620,13 +2638,8 @@ exprt string_handler::handle_string_find_range(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  exprt start_expr = start_arg;
-  if (start_expr.type() != int_type())
-    start_expr = build_typecast(start_expr, int_type());
-
-  exprt end_expr = end_arg;
-  if (end_expr.type() != int_type())
-    end_expr = build_typecast(end_expr, int_type());
+  const exprt start_expr = search_bound(start_arg);
+  const exprt end_expr = search_bound(end_arg);
 
   symbolt *find_range_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_find_range");
@@ -2740,13 +2753,8 @@ exprt string_handler::handle_string_rfind_range(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  exprt start_expr = start_arg;
-  if (start_expr.type() != int_type())
-    start_expr = build_typecast(start_expr, int_type());
-
-  exprt end_expr = end_arg;
-  if (end_expr.type() != int_type())
-    end_expr = build_typecast(end_expr, int_type());
+  const exprt start_expr = search_bound(start_arg);
+  const exprt end_expr = search_bound(end_arg);
 
   symbolt *rfind_range_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_rfind_range");
