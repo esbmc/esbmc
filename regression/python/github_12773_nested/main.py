@@ -31,6 +31,7 @@ class Holder:
 
 
 checks = {"same": same}
+makers = {"t": t}
 h = Holder()
 
 assert not second(u(), h.op(s, t() + 0))
@@ -41,3 +42,5 @@ assert second(1, h.op(s, t() + 0))
 s = "ab"
 i = 0
 assert 0 <= i <= checks["same"](s, t() + 0)
+s = "ab"
+assert checks["same"](s, makers["t"]() + 0)

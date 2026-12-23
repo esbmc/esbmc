@@ -1403,7 +1403,7 @@ private:
     exprt &arg,
     bool hoist,
     code_blockt &planted,
-    code_blockt &before_next);
+    code_blockt *before_next);
   exprt convert_argument(
     const nlohmann::json &call,
     const nlohmann::json &node,

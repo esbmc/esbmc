@@ -1036,12 +1036,13 @@ static const exprt &argument_value(const exprt &arg)
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
 /// where \p arg stands, or in \p before_next for a str held as an array.
+/// \p before_next is null when code planted ahead of it may change the str.
 void python_converter::keep_argument(
   const nlohmann::json &call,
   exprt &arg,
   bool hoist,
   code_blockt &planted,
-  code_blockt &before_next)
+  code_blockt *before_next)
 {
   const exprt value = argument_value(arg);
   const bool is_str = value.type().is_array();
@@ -1050,6 +1051,13 @@ void python_converter::keep_argument(
     is_str && (!safe_to_emit_side_effecting_statement() ||
                !type_utils::is_char_storage(value.type().subtype())))
     return;
+  // Bound where it stands, an array would decay to a pointer, which a number
+  // parameter takes unchecked.
+  const bool bind_before_next = arg.type().is_array() && !hoist;
+  if (bind_before_next && !before_next)
+    throw std::runtime_error(
+      "Unsupported: a str argument read before a later argument's call here");
+
   const locationt location = get_location_from_decl(call);
   const exprt tmp = python_expr::build_symbol(
     create_tmp_symbol(call, "$arg$", value.type(), exprt()));
@@ -1059,9 +1067,7 @@ void python_converter::keep_argument(
   assign.location() = location;
 
   code_blockt binding;
-  // Bound where it stands, an array would decay to a pointer, which a number
-  // parameter takes unchecked.
-  code_blockt &in_place = arg.type().is_array() ? before_next : binding;
+  code_blockt &in_place = bind_before_next ? *before_next : binding;
   // The callee reads the str's characters, so they outlive the binding.
   (hoist || is_str ? planted : binding).copy_to_operands(decl);
   (hoist ? planted : in_place).copy_to_operands(assign);
@@ -1104,20 +1110,13 @@ exprt python_converter::convert_argument(
     return next;
 
   const bool hoist = !ordered && can_emit_operand_statement();
-  if (
-    !ordered && !hoist &&
-    std::any_of(args.begin(), args.end(), [&](const exprt &arg) {
-      return arg.type().is_array() && reads_shared_storage(arg);
-    }))
-    throw std::runtime_error(
-      "Unsupported: a str argument read before a later argument's call here");
   code_blockt kept;
   code_blockt before_next;
   for (exprt &arg : args)
     if (
       reads_shared_storage(argument_value(arg)) ||
       (hoist && has_side_effect(arg)))
-      keep_argument(call, arg, hoist, kept, before_next);
+      keep_argument(call, arg, hoist, kept, ordered ? &before_next : nullptr);
   block->operands().insert(
     block->operands().begin() + planted_from,
     kept.operands().begin(),
