@@ -4413,6 +4413,16 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
   // Get the list argument (the iterable to join)
   const nlohmann::json &list_arg = call_json["args"][0];
 
+  const std::string arg_kind = list_arg.value("_type", "");
+  if (arg_kind == "Constant" || arg_kind == "Name")
+  {
+    const exprt iterable = converter_.get_expr(list_arg);
+    if (
+      type_utils::is_string_type(iterable.type()) &&
+      !type_utils::is_bytes_value(iterable.type()))
+      return string_builder_->build_str_join_chars_call(separator, iterable);
+  }
+
   // Resolve the list JSON node from either a Name reference or a direct List
   // literal
   const nlohmann::json *list_node = nullptr;
