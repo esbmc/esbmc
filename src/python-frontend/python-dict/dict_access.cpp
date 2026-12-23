@@ -72,7 +72,7 @@ exprt python_dict_handler::read_as_float(const exprt &obj) const
 {
   const exprt value = build_member(obj, "value", pointer_typet(empty_typet()));
   const exprt type_id = build_member(obj, "type_id", size_type());
-  const auto read = [&](const typet &type) {
+  const auto value_as = [&](const typet &type) {
     exprt number =
       build_dereference(build_typecast(value, pointer_typet(type)), type);
     number.type() = type;
@@ -83,15 +83,15 @@ exprt python_dict_handler::read_as_float(const exprt &obj) const
   };
   // The list model reads an int cell as int64_t (list.c), whatever the width
   // of long is on the target.
-  const typet int_type = long_long_int_type();
-  const typet float_type = double_type();
+  const typet stored_int = long_long_int_type();
+  const typet stored_float = double_type();
   if_exprt widened(
     holds(bool_type()),
-    build_typecast(read(bool_type()), float_type),
-    build_typecast(read(int_type), float_type));
-  widened.type() = float_type;
-  if_exprt result(holds(float_type), read(float_type), widened);
-  result.type() = float_type;
+    build_typecast(value_as(bool_type()), stored_float),
+    build_typecast(value_as(stored_int), stored_float));
+  widened.type() = stored_float;
+  if_exprt result(holds(stored_float), value_as(stored_float), widened);
+  result.type() = stored_float;
   return result;
 }
 
