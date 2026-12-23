@@ -1,0 +1,11 @@
+regression/python/github_12896
+regression/python/github_12896_fail
+regression/python/github_12896_global_refused
+regression/python/github_12896_guarded_fail
+regression/python/github_12896_handler
+regression/python/github_12896_handler_fail
+regression/python/github_12896_if_refused
+regression/python/github_12896_kinds
+regression/python/github_12896_method_refused
+regression/python/github_12896_relative_refused
+regression/python/github_12896_value_refused
