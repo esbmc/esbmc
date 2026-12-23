@@ -254,6 +254,9 @@ struct FfiType {
     discriminants: Slice<u64>,
     offsets: Slice<u64>,
     align: u64,
+    untagged: usize,
+    niche_values: Slice<u64>,
+    niche_path: Slice<usize>,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -326,11 +329,13 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 112 && offset_of!(FfiType, align) == 104);
+    assert!(size_of::<FfiType>() == 152 && offset_of!(FfiType, align) == 104);
     assert!(offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
     assert!(offset_of!(FfiType, discriminants) == 72 && offset_of!(FfiType, offsets) == 88);
+    assert!(offset_of!(FfiType, untagged) == 112 && offset_of!(FfiType, niche_values) == 120);
+    assert!(offset_of!(FfiType, niche_path) == 136);
     assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
@@ -396,6 +401,9 @@ struct TypeInfo {
     offsets: Vec<u64>,
     // rustc's alignment, or 0 for an unsized type.
     align: u64,
+    untagged: usize,
+    niche_values: Vec<u64>,
+    niche_path: Vec<usize>,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -739,8 +747,11 @@ impl<'tcx> Types<'tcx> {
         def: ty::AdtDef<'tcx>,
         args: ty::GenericArgsRef<'tcx>,
     ) -> Option<TypeInfo> {
-        let placed = tagged_layout(tcx, t, 0);
-        let tag = placed.map_or_else(|| t.discriminant_ty(tcx), |(tag, _)| tag);
+        let placed = enum_layout(tcx, t, 0);
+        let tag = placed
+            .as_ref()
+            .and_then(|p| p.tag)
+            .unwrap_or_else(|| t.discriminant_ty(tcx));
         let mut info = TypeInfo {
             kind: Type::Enum,
             name: t.to_string(),
@@ -750,7 +761,7 @@ impl<'tcx> Types<'tcx> {
         };
         // Every payload spans from the first field that has a size to the end.
         let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
-        let start = placed.map_or(0, |(_, layout)| {
+        let start = placed.as_ref().map_or(0, |EnumLayout { layout, .. }| {
             let variants = def.variants().indices();
             variants
                 .map(|index| layout.for_variant(&cx, index))
@@ -774,12 +785,15 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
-            if let Some((_, layout)) = placed {
+            if let Some(EnumLayout { layout, .. }) = &placed {
                 let variant = layout.for_variant(&cx, index);
-                payload.length = layout.size.bytes() - start;
-                payload.offsets = (0..payload.fields.len())
-                    .map(|i| variant.fields.offset(i).bytes().saturating_sub(start))
-                    .collect();
+                // A payload without a sized field takes no space.
+                if (0..variant.fields.count()).any(|i| !variant.field(&cx, i).is_zst()) {
+                    payload.length = layout.size.bytes() - start;
+                    payload.offsets = (0..payload.fields.len())
+                        .map(|i| variant.fields.offset(i).bytes().saturating_sub(start))
+                        .collect();
+                }
                 info.offsets.push(start);
             }
             payload.name = self.unique(payload.name);
@@ -787,17 +801,26 @@ impl<'tcx> Types<'tcx> {
             info.fields.push(self.list.len() - 1);
             info.field_names.push(name);
             let mut discr = def.discriminant_for_variant(tcx, index).val;
-            if let Some((tag, _)) = placed {
+            if placed.is_some() {
                 let env = ty::TypingEnv::fully_monomorphized();
                 let tag = tcx.layout_of(env.as_query_input(tag)).ok()?;
                 discr = tag.size.truncate(discr);
             }
             info.discriminants.push(discr as u64);
             info.discriminants.push((discr >> 64) as u64);
+            if let Some(niche) = placed.as_ref().and_then(|p| p.niche.as_ref()) {
+                let value = niche.values[index.as_usize()];
+                info.niche_values.push(value as u64);
+                info.niche_values.push((value >> 64) as u64);
+            }
         }
-        if let Some((_, layout)) = placed {
+        if let Some(EnumLayout { layout, niche, .. }) = placed {
             info.length = layout.size.bytes();
             info.offsets.insert(0, 0);
+            if let Some(niche) = niche {
+                info.untagged = niche.untagged;
+                info.niche_path = niche.path;
+            }
         }
         Some(info)
     }
@@ -824,7 +847,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
         ty::Adt(_, args) if maybe_uninit(tcx, t) => inner(args.type_at(0)),
         ty::Adt(def, args) if def.is_union() => union_fields(tcx, t, *def, args).is_some(),
-        ty::Adt(def, _) if def.is_enum() => tagged_layout(tcx, t, depth).is_some(),
+        ty::Adt(def, _) if def.is_enum() => enum_layout(tcx, t, depth).is_some(),
         ty::Adt(def, args) => {
             def.repr().pack.is_none()
                 && !def.repr().simd()
@@ -873,14 +896,24 @@ fn pointer_free<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         _ => scalar(t).is_some(),
     }
 }
-// The tag's type and the layout of an enum with a tag of its own whose fields
-// are laid out as rustc does. The payloads of several variants overlap in a
-// union, which cannot track what a pointer in it points to.
-fn tagged_layout<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    t: Ty<'tcx>,
-    depth: u32,
-) -> Option<(Ty<'tcx>, ty::layout::TyAndLayout<'tcx>)> {
+// The layout of an enum whose fields are laid out as rustc does.
+struct EnumLayout<'tcx> {
+    // The type of a tag of its own; None if the tag is a niche.
+    tag: Option<Ty<'tcx>>,
+    niche: Option<NicheTag>,
+    layout: ty::layout::TyAndLayout<'tcx>,
+}
+// A tag held in a field of the variant `untagged`: the value the field has for
+// each other variant, and the fields that lead to it from that payload.
+struct NicheTag {
+    untagged: usize,
+    values: Vec<u128>,
+    path: Vec<usize>,
+}
+// None if the frontend lays the enum out in its own way. The payloads of
+// several variants overlap in a union, which cannot track what a pointer in it
+// points to.
+fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumLayout<'tcx>> {
     use rustc_abi::{Primitive, TagEncoding, Variants};
     let env = ty::TypingEnv::fully_monomorphized();
     let ty::Adt(def, args) = t.kind() else {
@@ -888,18 +921,13 @@ fn tagged_layout<'tcx>(
     };
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     let Variants::Multiple {
-        tag,
-        tag_encoding: TagEncoding::Direct,
-        ..
+        tag, tag_encoding, ..
     } = &layout.variants
     else {
         return None;
     };
-    let Primitive::Int(tag, signed) = tag.primitive() else {
-        return None;
-    };
-    let mut payloads = 0;
-    for variant in def.variants() {
+    let mut payloads = Vec::new();
+    for (index, variant) in def.variants().iter_enumerated() {
         let mut empty = true;
         for f in &variant.fields {
             let f = tcx
@@ -910,10 +938,101 @@ fn tagged_layout<'tcx>(
             }
             empty &= tcx.layout_of(env.as_query_input(f)).ok()?.is_zst();
         }
-        payloads += usize::from(!empty);
+        if !empty {
+            payloads.push(index);
+        }
     }
-    ((payloads <= 1 || pointer_free(tcx, t, 0)) && layout.fields.offset(0).bytes() == 0)
-        .then(|| (ty::layout::IntegerExt::to_ty(&tag, tcx, signed), layout))
+    let offset = layout.fields.offset(0);
+    match tag_encoding {
+        TagEncoding::Direct => {
+            let Primitive::Int(tag, signed) = tag.primitive() else {
+                return None;
+            };
+            ((payloads.len() <= 1 || pointer_free(tcx, t, 0)) && offset.bytes() == 0).then(|| {
+                EnumLayout {
+                    tag: Some(ty::layout::IntegerExt::to_ty(&tag, tcx, signed)),
+                    niche: None,
+                    layout,
+                }
+            })
+        }
+        TagEncoding::Niche {
+            untagged_variant,
+            niche_variants,
+            niche_start,
+        } => {
+            // A variant outside the range is uninhabited and has no tag value.
+            let tagged = |v| v == *untagged_variant || niche_variants.contains(&v);
+            if payloads != [*untagged_variant] || !def.variants().indices().all(tagged) {
+                return None;
+            }
+            let cx = ty::layout::LayoutCx::new(tcx, env);
+            let payload = layout.for_variant(&cx, *untagged_variant);
+            let first = niche_variants.start().as_u32() as u128;
+            let values: Vec<_> = (0..def.variants().len() as u128)
+                .map(|v| {
+                    let value = niche_start.wrapping_add(v.wrapping_sub(first));
+                    tag.size(&tcx).truncate(value)
+                })
+                .collect();
+            // Null is the only invalid value of a pointer the frontend writes.
+            if matches!(tag.primitive(), Primitive::Pointer(_))
+                && (values.len() != 2 || *niche_start != 0)
+            {
+                return None;
+            }
+            Some(EnumLayout {
+                tag: None,
+                niche: Some(NicheTag {
+                    untagged: untagged_variant.as_usize(),
+                    values,
+                    path: niche_field(tcx, payload, offset)?,
+                }),
+                layout,
+            })
+        }
+    }
+}
+// The entries of `TypeInfo::fields` that lead from the fields of `layout` to
+// the scalar or pointer at `offset`; a wide pointer ends the path, as its
+// address is its niche. None for a `bool`, which holds no third value in IREP2,
+// and where the frontend keeps no such field.
+fn niche_field<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    layout: ty::layout::TyAndLayout<'tcx>,
+    offset: rustc_abi::Size,
+) -> Option<Vec<usize>> {
+    let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
+    let (i, field) = (0..layout.fields.count())
+        .map(|i| (i, layout.field(&cx, i)))
+        .find(|(i, field)| {
+            let start = layout.fields.offset(*i);
+            start <= offset && offset < start + field.size
+        })?;
+    let offset = offset - layout.fields.offset(i);
+    let mut t = field.ty;
+    while let ty::Pat(base, _) = t.kind() {
+        t = *base;
+    }
+    let rest = match t.kind() {
+        ty::Char | ty::Int(_) | ty::Uint(_) | ty::Ref(..) | ty::RawPtr(..) | ty::FnPtr(..) => {
+            (offset.bytes() == 0).then(Vec::new)?
+        }
+        ty::Adt(def, _) if def.is_enum() => {
+            let inner = enum_layout(tcx, t, 0)?;
+            if inner.layout.fields.offset(0) != offset {
+                return None;
+            }
+            match inner.niche {
+                Some(niche) => [vec![niche.untagged + 1], niche.path].concat(),
+                None => vec![0],
+            }
+        }
+        ty::Adt(def, _) if !def.is_struct() || maybe_uninit(tcx, t) => return None,
+        ty::Adt(..) | ty::Tuple(_) | ty::Closure(..) => niche_field(tcx, field, offset)?,
+        _ => return None,
+    };
+    Some([vec![i], rest].concat())
 }
 // The pointee of an entry whose pointee is not in the type table yet.
 const DEFERRED: usize = usize::MAX;
@@ -1133,7 +1252,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
                 "core" => true,
-                "std" => float_method() || sync_item(tcx, def),
+                "std" => float_method() || sync_item(tcx, def) || thread_local_item(tcx, def),
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
                 "alloc" => {
                     tcx.trait_item_of(def)
@@ -1604,6 +1723,20 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             )
         })
 }
+// A method of std's `LocalKey` or of the storage `thread_local!` declares.
+fn thread_local_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    path.starts_with("::thread::local::") || path.starts_with("::sys::thread_local::native::")
+}
+// Whether `t` is the storage of a thread-local whose drop glue std registers to
+// run at thread exit: `EagerStorage<T>` or `LazyStorage<T, ()>`. One without
+// drop glue is a plain `T` or a `LazyStorage<T, !>`.
+fn drops_at_thread_exit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(adt, args)
+        if tcx.crate_name(adt.did().krate).as_str() == "std"
+            && thread_local_item(tcx, adt.did())
+            && args.types().last().is_some_and(|state| !state.is_never()))
+}
 // An associated item of alloc's `BinaryHeap`, its `PeekMut` guard or its
 // `Hole` (the sift functions and the iterators over the heap), or of its
 // `VecDeque` and that type's iterators.
@@ -1951,6 +2084,19 @@ fn byteless_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
+}
+fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
+    tcx.symbol_name(ty::Instance::mono(tcx, def)).name
+}
+// The name of a static's global. Unlike `def_path_str`, it tells apart statics of
+// one name declared in different blocks. The `extern` declarations of one symbol
+// are one static.
+fn static_name(tcx: TyCtxt<'_>, def: DefId) -> String {
+    if tcx.is_foreign_item(def) {
+        return static_symbol(tcx, def).to_string();
+    }
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    format!("{}{path}", tcx.crate_name(def.krate))
 }
 fn is_type_id(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::TypeId))
@@ -2698,7 +2844,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // assigned.
     fn static_object(&self, def_id: DefId, t: Ty<'tcx>) -> Option<FfiOperand> {
         let temp = self.temp(t, 2)?;
-        self.temps.borrow_mut().last_mut()?.name = self.tcx.def_path_str(def_id);
+        self.temps.borrow_mut().last_mut()?.name = static_name(self.tcx, def_id);
         Some(self.slot(temp, vec![]))
     }
     // Assigns each of the crate's mutable statics its initializer. A static
@@ -2709,9 +2855,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         for id in items.definitions() {
             let def_id = id.to_def_id();
             if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
-                continue;
-            }
-            if self.tcx.is_thread_local_static(def_id) {
                 continue;
             }
             let object = self
@@ -2726,11 +2869,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             let Ok(memory) = self.tcx.eval_static_initializer(def_id) else {
                 continue;
             };
-            if !memory.inner().mutability.is_mut() {
+            // A thread-local one is a global too: threads are rejected.
+            if !memory.inner().mutability.is_mut() && !self.tcx.is_thread_local_static(def_id) {
                 continue;
             }
             let before = (self.pending.borrow().len(), self.temps.borrow().len());
-            let initial = self.tcx.reserve_and_set_memory_alloc(memory);
+            // rustc reads no discriminant from a mutable allocation.
+            let mut initial = memory.inner().clone();
+            initial.mutability = ty::Mutability::Not;
+            let initial = self
+                .tcx
+                .reserve_and_set_memory_alloc(self.tcx.mk_const_alloc(initial));
             let contents = self.materialize(
                 ConstValue::Indirect {
                     alloc_id: initial,
@@ -2739,7 +2888,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 object,
             );
             let global =
-                contents.and_then(|c| self.global_object(self.tcx.def_path_str(def_id), object, c));
+                contents.and_then(|c| self.global_object(static_name(self.tcx, def_id), object, c));
             let mut types = self.types.borrow_mut();
             if global.is_some() && types.statics.get(&def_id).is_none_or(|&t| t == object) {
                 types.statics.insert(def_id, object);
@@ -2752,17 +2901,41 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
     }
     // An `extern` static has no definition the frontend can see, so it is a
-    // global of any value, fixed until written. Only scalars are lowered.
+    // global of any value, fixed until written. Only scalars are lowered. Every
+    // declaration of a symbol names that global, so one whose symbol the crate
+    // defines or declares with another type is not lowered.
     fn initialise_extern_static(&self, def_id: DefId, object: Ty<'tcx>) {
         let Some(ty) = scalar(object).filter(|_| !object.is_char()) else {
             return;
         };
+        let symbol = static_symbol(self.tcx, def_id);
+        let mut declared = false;
+        for id in self.tcx.hir_crate_items(()).definitions() {
+            let other = id.to_def_id();
+            if other == def_id
+                || !matches!(self.tcx.def_kind(other), DefKind::Static { .. })
+                || static_symbol(self.tcx, other) != symbol
+            {
+                continue;
+            }
+            let t = self.tcx.type_of(other).instantiate_identity();
+            if !self.tcx.is_foreign_item(other) || t.skip_normalization() != object {
+                return;
+            }
+            declared |= self.types.borrow().statics.contains_key(&other);
+        }
+        if declared {
+            let mut types = self.types.borrow_mut();
+            types.statics.insert(def_id, object);
+            types.mutable_statics.insert(def_id);
+            return;
+        }
         let value = FfiOperand {
             ty,
             ..Default::default()
         };
         if self.build(object, 2, Op::Nondet, value).is_some() {
-            self.temps.borrow_mut().last_mut().unwrap().name = self.tcx.def_path_str(def_id);
+            self.temps.borrow_mut().last_mut().unwrap().name = static_name(self.tcx, def_id);
             let mut types = self.types.borrow_mut();
             types.statics.insert(def_id, object);
             types.mutable_statics.insert(def_id);
@@ -2934,7 +3107,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 {
                     return None;
                 }
-                Some(self.tcx.def_path_str(def_id))
+                Some(static_name(self.tcx, def_id))
             }
             Some((id, interpret::GlobalAlloc::Memory(_), offset)) if at_start(offset) => {
                 (*self.types.borrow_mut().allocs.entry(id).or_insert(object) == object)
@@ -3398,25 +3571,26 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return self.fail(span, "closure coerced to a fn pointer");
         };
         let shim = ty::Instance::resolve_closure(self.tcx, id, args, ty::ClosureKind::FnOnce);
-        let body = ty::Instance::new_raw(id, args);
-        if !matches!(shim.def, ty::InstanceKind::ClosureOnceShim { .. })
-            || !args.as_closure().upvar_tys().is_empty()
-            || !lowerable(self.tcx, body.def)
-            || self
-                .types
-                .borrow_mut()
-                .index(self.tcx, Ty::new_closure(self.tcx, id, args))
-                .is_none()
-        {
-            return self.fail(span, "closure coerced to a fn pointer");
-        }
-        self.function_index(shim, span)
+        self.instance_address(shim, span)
     }
     fn instance_address(
         &self,
         f: ty::Instance<'tcx>,
         span: rustc_span::Span,
     ) -> Result<usize, String> {
+        if matches!(f.def, ty::InstanceKind::ClosureOnceShim { .. }) {
+            let closure = f.args.type_at(0);
+            return match *closure.kind() {
+                ty::Closure(id, args)
+                    if args.as_closure().upvar_tys().is_empty()
+                        && lowerable(self.tcx, ty::InstanceKind::Item(id))
+                        && self.types.borrow_mut().index(self.tcx, closure).is_some() =>
+                {
+                    self.function_index(f, span)
+                }
+                _ => self.fail(span, "closure coerced to a fn pointer"),
+            };
+        }
         if lowerable(self.tcx, f.def)
             && matches!(
                 self.tcx.def_kind(f.def_id()),
@@ -4124,6 +4298,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     }
                 } else {
                     self.local(*p)?
+                };
+            }
+            Rvalue::ThreadLocalRef(id) => {
+                let declared = self.tcx.type_of(*id).instantiate_identity();
+                if drops_at_thread_exit(self.tcx, declared.skip_normalization()) {
+                    return self.fail(
+                        span.source_callsite(),
+                        "thread-local of a type with drop glue",
+                    );
+                }
+                let object = self.types.borrow().statics.get(id).copied();
+                s.op = Op::Ref;
+                s.lhs = match object.and_then(|object| self.static_object(*id, object)) {
+                    Some(global) => global,
+                    None => return self.fail(span, "thread-local static"),
                 };
             }
             // `()` is a unit scalar, not a tuple.
@@ -6562,6 +6751,12 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "called `Option::unwrap()` on a `None` value".into();
                     }
+                    ("std", "std::thread::local::panic_access_error", [_], None) => {
+                        t.op = Op::Panic;
+                        message = "cannot access a Thread Local Storage value during or after \
+                                   destruction: {}"
+                            .into();
+                    }
                     // Not exported as MIR; they panic with `msg`, followed
                     // by the error for `unwrap_failed`.
                     ("core", _, [msg, ..], None)
@@ -6871,6 +7066,9 @@ unsafe extern "C" fn esbmc_rust_compile(
                 discriminants: Slice::from_slice(&t.discriminants),
                 offsets: Slice::from_slice(&t.offsets),
                 align: t.align,
+                untagged: t.untagged,
+                niche_values: Slice::from_slice(&t.niche_values),
+                niche_path: Slice::from_slice(&t.niche_path),
             })
             .collect();
         let ffi = FfiMir {

@@ -258,6 +258,10 @@ using rust_textt = rust_slicet<char>;
 // offsets, if not empty, are rustc's byte offsets of the fields of a tuple,
 // struct or enum, which is then length bytes long. The payloads of such an enum
 // all start at one offset and span the rest of it, if they have a sized field.
+// niche_path, if not empty, says that such an enum has no tag of its own: the
+// fields it names, from the payload of variant `untagged`, lead to an integer
+// or a pointer that holds niche_values[v] (two words, as a discriminant) for
+// each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 // align is rustc's alignment in bytes, or 0 for an unsized type.
 struct rust_type_infot
@@ -271,6 +275,9 @@ struct rust_type_infot
   rust_slicet<uint64_t> discriminants;
   rust_slicet<uint64_t> offsets;
   uint64_t align;
+  size_t untagged;
+  rust_slicet<uint64_t> niche_values;
+  rust_slicet<size_t> niche_path;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -383,14 +390,17 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 112 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 152 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
   offsetof(rust_type_infot, length) == 64 &&
   offsetof(rust_type_infot, discriminants) == 72 &&
   offsetof(rust_type_infot, offsets) == 88 &&
-  offsetof(rust_type_infot, align) == 104);
+  offsetof(rust_type_infot, align) == 104 &&
+  offsetof(rust_type_infot, untagged) == 112 &&
+  offsetof(rust_type_infot, niche_values) == 120 &&
+  offsetof(rust_type_infot, niche_path) == 136);
 static_assert(
   sizeof(rust_projectiont) == 16 && offsetof(rust_projectiont, value) == 4 &&
   offsetof(rust_projectiont, to) == 8 &&
