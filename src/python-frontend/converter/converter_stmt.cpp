@@ -7598,7 +7598,8 @@ void python_converter::reject_bool_to_int_retype(
   // &, | and ^ on bools give a bool.
   if (
     block_nesting_ != function_body_depth_ + 1 && symbol &&
-    symbol->get_type().is_bool() && type.is_signedbv() &&
+    is_bool_type(scalar_probe_type(symbol->get_type())) &&
+    is_signedbv_type(scalar_probe_type(type)) &&
     value.value("_type", "") == "BinOp" &&
     value["op"]["_type"].get<std::string>().rfind("Bit", 0) != 0)
     throw std::runtime_error(
@@ -9896,12 +9897,6 @@ python_converter::find_symbol_in_enclosing_scopes(const std::string &name)
   return nullptr;
 }
 
-static bool is_char_sequence(const typet &type)
-{
-  return (type.is_array() || type.is_pointer()) &&
-         type_utils::is_char_storage(type.subtype());
-}
-
 void python_converter::get_compound_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
@@ -9995,7 +9990,9 @@ void python_converter::get_compound_assign(
   if (op == "Add")
   {
     // Array- or pointer-based string concatenation
-    if (is_char_sequence(lhs.type()) || is_char_sequence(current_element_type))
+    if (
+      type_handler_.is_string_type(lhs.type()) ||
+      type_handler_.is_string_type(current_element_type))
     {
       is_string_concat = true;
     }

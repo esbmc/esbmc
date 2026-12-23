@@ -31,8 +31,11 @@ fresh non-deterministic value of its return type**, so an external function that
 is declared but not defined behaves like a `nondet_` call. Such a call writes no
 memory, unless `--havoc-undefined-functions` is given: then each object its
 non-const pointer arguments may point to also gets a non-deterministic value.
-A call through a function pointer that matches no function in the program is
-skipped, and its result is non-deterministic in the same way, unless
+A call to a function with no body that is declared `_Noreturn`,
+`__attribute__((noreturn))` or `[[noreturn]]` ends the path instead
+([#12247](https://github.com/esbmc/esbmc/pull/12247)); see
+[C and C++](/docs/c-cpp) for the exceptions. A call through a function pointer
+that matches no function in the program is skipped, and its result is non-deterministic in the same way, unless
 `--closed-world-fnptr` makes such a call unreachable.
 
 `__ESBMC_assume(e)` ignores the current execution when `e` is false, and is a

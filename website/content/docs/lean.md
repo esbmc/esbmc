@@ -19,8 +19,9 @@ error rather than translating it approximately.
 
 ## Getting started
 
-You need [Lean 4](https://lean-lang.org/) (tested with 4.35). The generated
-file imports only Lean core, so no Lake project or Mathlib is required.
+You need [Lean 4](https://lean-lang.org/) (tested with 4.35 and 4.37). The
+generated file imports only Lean core, so no Lake project or Mathlib is
+required.
 
 ```c
 #include <assert.h>
@@ -42,15 +43,17 @@ esbmc mid.c --goto2lean --output mid.lean
 lean mid.lean
 ```
 
-Lean reports the same counterexample as ESBMC (`lo + hi` wraps around):
+Lean reports a counterexample to the theorem, as ESBMC reports one to the
+assertion (`lo + hi` wraps around). With Lean 4.37:
 
 ```
 mid.lean:30:12: error: The prover found a counterexample, consider the following assignment:
-hi✝ = 4294967295#32
-lo✝ = 4294967295#32
+hi✝ = 2147483648#32
+lo✝ = 2147483648#32
 ```
 
-(The `✝` marks names that Lean introduced itself.)
+(The `✝` marks names that Lean introduced itself. The values can differ
+between Lean versions.)
 
 With `return lo + (hi - lo) / 2;` instead, `lean mid.lean` prints nothing: the
 theorem is proved.
@@ -94,7 +97,27 @@ theorem or prints a counterexample.
 
 For a program with a loop, the theorem ends in `sorry`: the proof needs a loop
 invariant. Each loop definition comes with a coinduction principle; apply it
-with the invariant and let `bv_decide` discharge the rest:
+with the invariant and let `bv_decide` discharge the rest. For this program:
+
+```c
+#include <assert.h>
+unsigned nondet_uint(void);
+
+int main(void) {
+  unsigned n = nondet_uint();
+  unsigned s = 0, i = 0;
+  while (i < n) {
+    s++;
+    i++;
+  }
+  assert(s == n);
+  return 0;
+}
+```
+
+the translation defines `Prog.main_loop1` over `n`, `s` and `i`. Replacing the
+generated theorem with this one, which uses the invariant `s = i ∧ i ≤ n`,
+makes `lean` accept the file:
 
 ```lean
 theorem main_safe : Prog.main (fun _ => True) := by
@@ -144,6 +167,19 @@ unstructured jumps, and assertions in code that runs before the entry function
 (C++ static constructors, Python module-level code). In Python, put the logic
 in a function, select it with `--function`, and give the function a return
 type other than `None`.
+
+## Soundness proof
+
+`src/goto2lean/lean` holds a GOTO semantics written in Lean, a weakest
+precondition `wp` over it, and two theorems: a program whose `wp` holds fails no
+assertion (`safe_of_wp`), and with forward jumps only, `wp` holds of every such
+program (`safe_iff_wp`). Run `lake build` there to check them.
+
+This does not yet cover what `--goto2lean` prints: ESBMC cannot emit its GOTO
+program in this form, so the C++ translator remains unverified. The semantics
+covers bools and bit-vectors with branches; `wp` treats a loop as unprovable,
+and calls and quantifiers are not modelled. It follows the bit-vector encoding,
+not `--ir`, and says nothing about termination.
 
 ## Exit status
 

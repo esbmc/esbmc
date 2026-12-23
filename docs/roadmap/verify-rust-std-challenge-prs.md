@@ -1875,6 +1875,7 @@ asserted, and `drain`.
 | PR | Branch | Status |
 |---|---|---|
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | this PR (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
+| esbmc#13028 | `vrs/fix-12851-niche-tags` | this PR (part of esbmc#12851): enums with a niche tag laid out as rustc does; `scripts/vrs/niche_element_harnesses.py` (88 crates, bounded): 32 wrong verdicts on master, 0 with it, 24 rejected. 17 fixtures |
 | esbmc#13029 | `vrs/fix-12964-repr-align` | this PR (fixes esbmc#12964): objects, allocations and dangling pointers are aligned as rustc aligns them; 32 crates over a zero-sized type of alignment 4 added to Ch23 (18 with Kani's verdict before, 19 after under both solvers; 2 false alarms before, none after). 9 fixtures |
 | esbmc#12946 | `vrs/fix-12851-rust-layout` | merged 2026-12-23 (part of esbmc#12851): structs and enums with a tag of their own laid out at rustc's offsets, raw pointer casts of the other types rejected; 26 `layout_*` and `unsupported_layout_*` fixtures |
 | esbmc#12962 | `vrs/fix-12914-unit-copy` | this PR (fixes esbmc#12914): copies of zero-sized elements copy no bytes, `Vec<()>::append`, `insert`, `remove` and `swap_remove`; 32 `Vec<()>` crates added to Ch23 (26 with Kani's verdict under both solvers, 19 before; 6 rejected; none wrong) |
@@ -3604,3 +3605,49 @@ alignment than the allocation's is not reported (esbmc#13034).
 Next: esbmc#13033 and esbmc#13034 (both in the frontend), initialisation tracking
 (esbmc#12850), then by the ranking `split_off` (8 crates over the four element
 types), `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: enums with a niche tag (esbmc#12851)
+
+Status: done in this PR (`vrs/fix-12851-niche-tags`, esbmc#13028). Chosen by the rule
+that a wrong verdict outranks a missing feature, as the entry above ranked it: Ch23 and
+Ch24 ask for a generic `T`, which includes `Option<&T>`, `Option<Box<T>>`,
+`Option<NonZero<T>>` and `Option<char>`.
+
+Measured 2026-12-23 on ESBMC 8.9.0, master `d8696ec7f` plus this PR, Linux x86_64, LLVM
+22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `04af9455373`
+(unchanged from the Ch23 entry; nothing is copied from it). CBMC was not run on these
+crates: "expected" is the native verdict (5 seeded runs per crate).
+
+`scripts/vrs/niche_element_harnesses.py` writes 88 crates: 11 `Vec` operations over 3
+nondeterministic elements of `Option<&u16>`, `Option<NonZeroU16>`, `Option<char>` and
+`Option` of an enum with a tag, each with a `_fail` twin. **Bounded evidence.** Plain
+`esbmc main.rs` with 12 s each; the 8 `dedup` crates do not terminate that way and were
+run with `--incremental-bmc --max-k-step 8`, 60 s.
+
+| Result (88 crates) | Master, Bitwuzla and Z3 | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 32 (36.4%) | 64 (72.7%) | 63 (71.6%) |
+| wrong verdict (FAILED, expected SUCCESSFUL) | 32 (36.4%) | 0 | 0 |
+| rejected: `insert`, `remove`, `swap_remove` | 24 (27.3%) | 24 (27.3%) | 24 (27.3%) |
+| no verdict (`dedup_ref`) | 0 | 0 | 1 (1.1%) |
+
+`insert` first stops at its `ptr::copy` (`ptr/mod.rs:642`), modelled only for integers
+and zero-sized elements.
+
+The 998 existing crates of Ch6, 16, 18, 23, 24, 25, 26, 27, 29 and 31 give the same result
+on master and with this PR, crate by crate (Bitwuzla, plain `esbmc main.rs`, 12 s): 852 expected
+(85.4%), 0 wrong, 98 rejected (9.8%), 48 without a verdict (4.8%). They were not re-run
+under Z3. No challenge is solved.
+
+After merging master `37ad04cec` (esbmc#13029 and esbmc#13043) the 88 crates give the same
+counts under both solvers. Of the 176 crates of `scripts/vrs/ch23_harnesses.py`
+(Bitwuzla, 8 s each, plain `esbmc main.rs`) 120 give the expected verdict, none a wrong one,
+38 are rejected and 18 give no verdict. The merge adds `layout_niche_align_{pass,fail}`:
+a niche tag in an over-aligned payload.
+
+**Open in esbmc#12851.** `Option<bool>` (IREP2's `bool` holds no third value), and an
+enum with a niche tag and data in a second variant.
+
+Next by priority: initialisation tracking (esbmc#12850, a false proof that Ch23 requires),
+then `Vec::insert`, `remove` and `swap_remove` of elements that are not integers (24
+crates above).
