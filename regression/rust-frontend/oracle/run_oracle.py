@@ -163,7 +163,11 @@ FLOATS = {
 
 def to_float(ty, text):
     """text rounded to ty, as a double."""
-    return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], float(text)))[0]
+    value = float(text)
+    try:
+        return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
 
 
 def same_input(ty, value, expected):
@@ -317,9 +321,9 @@ class Fixture:
         definition for each (assigned the next input at the start of `main`,
         as ESBMC's nondet global is assigned at entry). Lines are kept."""
         text = (self.dir / self.source).read_text()
-        names = [
-            m for block in EXTERN_BLOCK.findall(text) for m in EXTERN_STATIC.findall(block)
-        ]
+        names = list(
+            dict.fromkeys(m for block in EXTERN_BLOCK.findall(text)
+                          for m in EXTERN_STATIC.findall(block)))
         if not names:
             return self.dir / self.source
         defs = "".join(

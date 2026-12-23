@@ -19,6 +19,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.binding_sites import parent_map
 from preprocessor.function_value_types import _Analysis
 
 _KNOWN_RETURNS = {"int", "str", "float", "bool"}
@@ -66,10 +67,6 @@ def _receivers(module, fixed_receivers):
                     and m.name in fixed_receivers[name] and _plain_method(m)
                 })
     return found
-
-
-def _parents(module):
-    return {id(c): n for n in ast.walk(module) for c in ast.iter_child_nodes(n)}
 
 
 def _passed_on(node, parents, functions):
@@ -195,7 +192,7 @@ def _read_above(module, receivers):
 
 
 def _read_sites(module, receivers):
-    parents = _parents(module)
+    parents = parent_map(module)
     functions = _functions(module)
     return [
         n for n in ast.walk(module)

@@ -1615,6 +1615,8 @@ bool solidity_convertert::get_call_expr(
 
     typet t = callee_expr.type();
     exprt inits = gen_zero(t);
+    locationt location;
+    get_location_from_node(expr, location);
 
     int ref_id = callee_expr_json["referencedDeclaration"].get<int>();
     const nlohmann::json &struct_ref = find_decl_ref(ref_id);
@@ -1641,6 +1643,14 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
+      const bool is_storage =
+        get_data_location(args.at(i)["typeDescriptions"]).find("storage") == 0;
+      if (
+        get_sol_type(elem_type) == SolidityGrammar::SolType::ARRAY &&
+        (init.id() == irept::id_array || is_storage))
+        init = copy_static_array(init, elem_type, location);
+      else if (is_storage)
+        init = make_struct_with_own_arrays(init, true, location);
       c_implicit_typecast(init, elem_type, ns);
       inits.operands().at(i) = init;
     }
@@ -3322,6 +3332,12 @@ bool solidity_convertert::get_binary_operator_expr(
       get_string_assignment(lhs, rhs, new_expr);
       return false;
     }
+    copy_struct_across_storage(
+      expr["leftHandSide"]["typeDescriptions"],
+      expr["rightHandSide"]["typeDescriptions"],
+      l,
+      rhs,
+      &lhs);
 
     new_expr = side_effect_exprt("assign", t);
     break;
@@ -3513,6 +3529,20 @@ bool solidity_convertert::get_binary_operator_expr(
   // 4.2 Copy to operands
   new_expr.copy_to_operands(lhs, rhs);
 
+  switch (opcode)
+  {
+  case SolidityGrammar::ExpressionT::BO_Add:
+  case SolidityGrammar::ExpressionT::BO_Sub:
+  case SolidityGrammar::ExpressionT::BO_Mul:
+  case SolidityGrammar::ExpressionT::BO_Div:
+  case SolidityGrammar::ExpressionT::BO_Rem:
+    // Keeps the C adjuster from promoting the operands to int.
+    new_expr.type().set("#extint", true);
+    break;
+  default:
+    break;
+  }
+
   // Solidity has no integer promotion: the bits shifted out of the left
   // operand's type are lost. They are masked off, as --overflow-check reports
   // a cast that drops them.
@@ -3668,6 +3698,13 @@ bool solidity_convertert::get_compound_assign_expr(
 
   new_expr.copy_to_operands(lhs, rhs);
   new_expr.location() = location;
+  if (lhs.type() == rhs.type())
+  {
+    // Keeps the C adjuster from promoting the operands to int.
+    typet computation_type = lhs.type();
+    computation_type.set("#extint", true);
+    new_expr.set("computation_type", computation_type);
+  }
   return false;
 }
 

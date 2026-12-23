@@ -5,8 +5,9 @@ name: PR
 
 on: [pull_request]
 
+# ci-cancel-merged-pr.yml joins this group when the PR closes.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: pr-ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -34,8 +35,35 @@ jobs:
     - name: Check regression timing report
       run: python3 scripts/ci/test_regression_timing_report.py
 
+  # A failed detection leaves the outputs empty, so every job below still runs.
+  changes:
+    name: Linux / Changed paths
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.paths.outputs.code }}
+      build: ${{ steps.paths.outputs.build }}
+      rust: ${{ steps.paths.outputs.rust }}
+      scope: ${{ steps.paths.outputs.scope }}
+    steps:
+    # HEAD is the PR's merge commit: its first parent is the base.
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 2
+        sparse-checkout: scripts/ci
+    # The list goes through a file so that a failed diff writes no output.
+    - name: Classify the changed paths
+      id: paths
+      run: |
+        git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/paths"
+        python3 scripts/ci/ci_changes.py < "$RUNNER_TEMP/paths" | tee -a "$GITHUB_OUTPUT"
+
   # See docs/ci/linux-regression.md.
   linux-build:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     uses: ./.github/workflows/aux-build-unix.yml
     name: Linux / Build ESBMC (llvm-22 DebugOpt)
     with:
@@ -44,10 +72,12 @@ jobs:
       testing: true
       linux-test-layout: pr-bundle
       check-python-regressions: false
+      test-scope: ${{ needs.changes.outputs.scope || 'all' }}
 
   linux-regression:
     name: Linux / Regression shards
     needs: [linux-build]
+    if: ${{ !cancelled() && needs.linux-build.result == 'success' }}
     uses: ./.github/workflows/aux-test-linux.yml
     with:
       executors: ${{ needs.linux-build.outputs.shard-executors }}
@@ -57,11 +87,15 @@ jobs:
 
   cpython-check:
     name: Linux / CPython regression check
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     uses: ./.github/workflows/aux-cpython-check.yml
 
   # See regression/rust-frontend/README.md.
   rust-frontend:
     name: Linux / Rust frontend regressions
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -99,8 +133,8 @@ jobs:
 
   linux-test-summary:
     name: Linux / Regression summary
-    needs: [linux-build, linux-regression, cpython-check, ci-helpers]
-    if: ${{ always() }}
+    needs: [changes, linux-build, linux-regression, cpython-check, rust-frontend, ci-helpers]
+    if: ${{ always() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
@@ -108,6 +142,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
     - name: Download the reports
+      if: ${{ needs.changes.outputs.scope != 'rust' }}
       uses: actions/download-artifact@v8
       with:
         pattern: linux-result-*
@@ -117,11 +152,12 @@ jobs:
         NEEDS: ${{ toJSON(needs) }}
         PLAN_DIGEST: ${{ needs.linux-build.outputs.plan-digest }}
         SHA256: ${{ needs.linux-build.outputs.bundle-sha256 }}
+        SCOPE: ${{ needs.changes.outputs.scope || 'all' }}
       run: |
         mkdir -p results
         python3 scripts/ci/linux_tests.py summary --needs "$NEEDS" \
           --results-dir results --plan-digest "$PLAN_DIGEST" --bundle-sha256 "$SHA256" \
-          --summary "$GITHUB_STEP_SUMMARY"
+          --scope "$SCOPE" --summary "$GITHUB_STEP_SUMMARY"
 
   # Check project with clang-format. This job no longer auto-commits fixes:
   # it only *checks* that the lines changed in the PR are formatted, and on
@@ -364,6 +400,8 @@ jobs:
 
   coverage:
     name: Build and upload coverage to Codecov
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ['self-hosted', 'Linux', 'x64', 'cov']
     steps:
       - name: Clean stale tmp files

@@ -44,8 +44,7 @@ git push
 
 > [!NOTE]
 >
-> You can do this from the GitHub UI as well. But for convenience I show the
-> commands.
+> You can also create the PR from the GitHub web interface.
 
 Make sure to change the title and body to your version number.
 
