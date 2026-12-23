@@ -7576,6 +7576,7 @@ void python_converter::reject_numpy_array_retype(
 // A number parameter, or a local in a branch, rebound to a list where it
 // cannot get its own symbol (see is_local_number_to_list_rebind): retyping it
 // in place makes every path that skips the rebind read the number as a list.
+// A local bound once never held a number: the annotation pass guessed its type.
 void python_converter::reject_number_to_list_retype(
   const symbolt &symbol,
   const typet &type) const
@@ -7584,7 +7585,9 @@ void python_converter::reject_number_to_list_retype(
     (symbol.is_parameter ||
      (enclosing_function_node_ != nullptr &&
       block_nesting_ > function_body_depth_ + 1 &&
-      symbol.location.get_function() == current_func_name_)) &&
+      symbol.location.get_function() == current_func_name_ &&
+      dynamic_type_detail::count_bindings(
+        *enclosing_function_node_, symbol.name.as_string()) > 1)) &&
     type_handler_.is_numeric_scalar_type(symbol.get_type()) &&
     type == type_handler_.get_list_type())
     throw std::runtime_error(
