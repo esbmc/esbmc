@@ -20,9 +20,9 @@ fn main() {
     {
         let moved = [Counted(x as u32, &dropped)].map(|c| {
             let next = c.0 + 1;
-            [c, Counted(next, &dropped)]
+            (c, Counted(next, &dropped))
         });
-        assert!(moved[0][1].0 == x as u32 + 1 && dropped.get() == 6);
+        assert!(moved[0].1 .0 == x as u32 + 1 && dropped.get() == 6);
     }
     let dropped = dropped.get();
     assert!(dropped == 6 + 2 * x as u32 + 1);
