@@ -110,12 +110,18 @@ smt_astt smt_solver_baset::convert_byte_extract_int_mode(
     return convert_ast(whole);
 
   // A typecast would take an aggregate's value, which has none (#11014).
-  if (
-    is_structure_type(source) || is_complex_type(source) ||
-    is_array_type(source))
+  switch (source->type->type_id)
+  {
+  case type2t::struct_id:
+  case type2t::union_id:
+  case type2t::complex_id:
+  case type2t::array_id:
+  case type2t::floatbv_id:
     source = bitcast2tc(get_uint_type(src_width), source);
-  else if (is_floatbv_type(source))
-    source = bitcast2tc(get_uint_type(src_width), source);
+    break;
+  default:
+    break;
+  }
 
   // Ensure we work with integer types only in int_encoding mode
   type2tc target_type = get_uint_type(src_width);

@@ -1822,11 +1822,16 @@ void dereferencet::construct_from_array(
 
   // If an array contains structs, the dereferencing process
   // accesses the indexed structure and resolves nested fields.
-  if (has_struct_layout(arr_subtype) || is_union_type(arr_subtype))
+  switch (arr_subtype->type_id)
   {
+  case type2t::struct_id:
+  case type2t::union_id:
+  case type2t::complex_id:
     construct_from_struct_array(
       value, offset, div, mod, type, guard, mode, alignment);
     return;
+  default:
+    break;
   }
   // prevent unexpected behaviors when handling non-structure
   // and non-scalar types
