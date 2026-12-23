@@ -464,8 +464,8 @@ static void replace_placeholder(exprt &code, const exprt &replacement)
   if (code.get_bool("#is_modifier_placeholder"))
     code = replacement;
   else
-    for (exprt &op : code.operands())
-      replace_placeholder(op, replacement);
+    Forall_operands (it, code)
+      replace_placeholder(*it, replacement);
 }
 
 // Lower `f(args) m1(x) m2(y) { body }` to
