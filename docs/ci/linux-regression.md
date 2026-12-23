@@ -26,6 +26,14 @@ This replaces the `static llvm-22 DebugOpt` jobs for rest, Python, NumPy
 and other Python suites with one shared build.
 The native C/C++ and tool regressions are also split into four executors.
 
+## Skipped jobs
+
+`changes` passes the PR's changed paths to `scripts/ci/ci_changes.py`. A PR
+that only touches documentation skips the build, the regression, CPython,
+Rust, coverage and summary jobs; GitHub counts a skipped required check as
+passed. The Rust job is also skipped when no changed path can alter its
+result. A path the script does not know runs every job.
+
 ## What runs where
 
 The PR baseline is `ctest -LE python-intensive` after `cmake
