@@ -34,7 +34,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(jobs["linux-regression"]["needs"], ["linux-build"])
         self.assertEqual(set(jobs["linux-test-summary"]["needs"]), set(ci_gate.REQUIRED_JOBS))
         self.assertIn("cpython-check", ci_gate.REQUIRED_JOBS)
-        self.assertEqual(jobs["linux-test-summary"]["if"], "${{ always() }}")
+        self.assertEqual(jobs["linux-test-summary"]["if"],
+                         "${{ always() && needs.changes.outputs.code != 'false' }}")
+
+    def test_path_filtered_jobs_run_unless_told_not_to(self):
+        jobs = workflow("ci-pull-request.yml")["jobs"]
+        for job, output in (("linux-build", "code"), ("cpython-check", "code"),
+                            ("coverage", "code"), ("rust-frontend", "rust")):
+            self.assertEqual(jobs[job]["needs"], ["changes"], job)
+            self.assertEqual(
+                jobs[job]["if"],
+                f"${{{{ !cancelled() && needs.changes.outputs.{output} != 'false' }}}}")
+        self.assertEqual(jobs["linux-regression"]["if"],
+                         "${{ !cancelled() && needs.linux-build.result == 'success' }}")
 
     def test_bundle_is_uploaded_before_producer_tests(self):
         build = workflow("aux-build-unix.yml")["jobs"]["build"]
