@@ -2343,6 +2343,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if t.is_closure() {
             return self.closure_constant(t);
         }
+        if maybe_uninit(self.tcx, t) {
+            return self.maybe_uninit_constant(value, t);
+        }
         let parts = self
             .tcx
             .try_destructure_mir_constant_for_user_output(value, t)?;
@@ -2357,6 +2360,40 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let statement = pending.last_mut().unwrap();
         statement.operands = Slice::from_slice(&operands);
         statement.variant = parts.variant.map_or(0, |v| v.as_usize());
+        self.arena.borrow_mut().operands.push(operands);
+        Some(temp)
+    }
+    // `MaybeUninit::uninit()` holds no initialised byte. Any other constant is
+    // read as its `T`, which fails at an uninitialised scalar.
+    fn maybe_uninit_constant(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ty::Adt(def, args) = t.kind() else {
+            return None;
+        };
+        let uninit = match value {
+            ConstValue::Indirect { alloc_id, offset } => {
+                let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+                    return None;
+                };
+                let env = ty::TypingEnv::fully_monomorphized();
+                let size = self.tcx.layout_of(env.as_query_input(t)).ok()?.size;
+                let range = interpret::alloc_range(offset, size);
+                let mask = memory.inner().init_mask();
+                matches!(mask.is_range_initialized(range), Err(hole) if hole.size == size)
+            }
+            _ => false,
+        };
+        let operand = if uninit {
+            FfiOperand::bits(Type::Unit, 0)
+        } else {
+            let field = &def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)];
+            self.materialize(value, field.ty(self.tcx, args))?
+        };
+        let operands: Box<[FfiOperand]> = Box::new([operand]);
+        let temp = self.build(t, 0, Op::UnionAggregate, FfiOperand::default())?;
+        let mut pending = self.pending.borrow_mut();
+        let statement = pending.last_mut().unwrap();
+        statement.operands = Slice::from_slice(&operands);
+        statement.variant = usize::from(!uninit);
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
     }
