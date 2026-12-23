@@ -2771,6 +2771,7 @@ exprt function_call_expr::handle_list_insert() const
   }
 
   python_list list(converter_, nlohmann::json());
+  value_to_insert = list.as_object_reference(call_, value_to_insert);
   converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
     value_to_insert.identifier().as_string(),
@@ -2901,6 +2902,7 @@ exprt function_call_expr::handle_list_appendleft() const
   }
 
   python_list list(converter_, nlohmann::json());
+  value_to_insert = list.as_object_reference(call_, value_to_insert);
   converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
     value_to_insert.identifier().as_string(),
@@ -4464,6 +4466,7 @@ exprt function_call_expr::handle_list_append() const
   }
 
   python_list list(converter_, nlohmann::json());
+  value_to_append = list.as_object_reference(call_, value_to_append);
 
   converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
