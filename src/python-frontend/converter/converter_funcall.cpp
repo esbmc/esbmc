@@ -1948,10 +1948,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     attr["_type"] = "Attribute";
     attr["value"] = element["func"];
     attr["attr"] = "__call__";
-    for (const char *f :
-         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-      if (element["func"].contains(f))
-        attr[f] = element["func"][f];
+    copy_location(element["func"], attr);
     call_node["func"] = attr;
     return get_function_call(call_node);
   }
@@ -2020,10 +2017,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     nlohmann::json list_node;
     list_node["_type"] = "List";
     list_node["elts"] = nlohmann::json::array();
-    for (const char *k :
-         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-      if (element.contains(k))
-        list_node[k] = element[k];
+    copy_location(element, list_node);
     return get_expr(list_node);
   }
 

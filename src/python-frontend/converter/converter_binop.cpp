@@ -498,9 +498,7 @@ int fstring_conversion_code(char c)
 nlohmann::json ast_node(const char *type, const nlohmann::json &loc)
 {
   nlohmann::json node = {{"_type", type}};
-  for (const char *f : {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (loc.contains(f))
-      node[f] = loc[f];
+  json_utils::copy_location(loc, node);
   return node;
 }
 
