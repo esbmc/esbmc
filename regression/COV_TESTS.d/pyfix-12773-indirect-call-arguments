@@ -2,4 +2,6 @@ regression/python/github_12773
 regression/python/github_12773_fail
 regression/python/github_12773_kinds
 regression/python/github_12773_kinds_fail
+regression/python/github_12773_nested
+regression/python/github_12773_nested_fail
 regression/python/github_12773_str_refused

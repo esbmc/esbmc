@@ -1,4 +1,4 @@
-# A str argument cannot be copied ahead of the call here (#12773).
+# A lookup planted ahead of the statement leaves no place to copy the str (#12773).
 s = "ab"
 
 
@@ -13,5 +13,6 @@ def same(a: str, b: int) -> bool:
 
 
 checks = {"same": same}
+makers = {"t": t}
 i = 0
-assert 0 <= i <= checks["same"](s, t() + 0)
+assert 0 <= i <= checks["same"](s, makers["t"]() + 0)

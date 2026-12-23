@@ -1035,12 +1035,13 @@ static const exprt &argument_value(const exprt &arg)
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
-/// where \p arg stands.
+/// where \p arg stands, or in \p before_next for a str held as an array.
 void python_converter::keep_argument(
   const nlohmann::json &call,
   exprt &arg,
   bool hoist,
-  code_blockt &planted)
+  code_blockt &planted,
+  code_blockt &before_next)
 {
   const exprt value = argument_value(arg);
   const bool is_str = value.type().is_array();
@@ -1049,12 +1050,6 @@ void python_converter::keep_argument(
     is_str && (!safe_to_emit_side_effecting_statement() ||
                !type_utils::is_char_storage(value.type().subtype())))
     return;
-  // As a value the copy would decay to a pointer, which a number parameter
-  // takes unchecked.
-  if (arg.type().is_array() && !hoist)
-    throw std::runtime_error(
-      "Unsupported: a str argument read before a later argument's call here");
-
   const locationt location = get_location_from_decl(call);
   const exprt tmp = python_expr::build_symbol(
     create_tmp_symbol(call, "$arg$", value.type(), exprt()));
@@ -1064,9 +1059,12 @@ void python_converter::keep_argument(
   assign.location() = location;
 
   code_blockt binding;
+  // Bound where it stands, an array would decay to a pointer, which a number
+  // parameter takes unchecked.
+  code_blockt &in_place = arg.type().is_array() ? before_next : binding;
   // The callee reads the str's characters, so they outlive the binding.
   (hoist || is_str ? planted : binding).copy_to_operands(decl);
-  (hoist ? planted : binding).copy_to_operands(assign);
+  (hoist ? planted : in_place).copy_to_operands(assign);
   arg = with_binding(
     binding, is_str && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
@@ -1089,7 +1087,7 @@ exprt python_converter::convert_argument(
     return e.is_function_call() || has_side_effect(e);
   };
   const size_t planted_from = block->operands().size();
-  const exprt next = get_expr(node);
+  exprt next = get_expr(node);
   const bool effect = runs_code(next);
   // Slot order is not evaluation order where node planted statements, or where
   // a keyword fills a slot ahead of an argument evaluated before it.
@@ -1105,22 +1103,28 @@ exprt python_converter::convert_argument(
   if (ordered && !effect)
     return next;
 
-  const bool hoist =
-    can_emit_operand_statement() &&
-    (!ordered || std::any_of(args.begin(), args.end(), [](const exprt &arg) {
-      return arg.type().is_array();
-    }));
+  const bool hoist = !ordered && can_emit_operand_statement();
+  if (
+    !ordered && !hoist &&
+    std::any_of(args.begin(), args.end(), [&](const exprt &arg) {
+      return arg.type().is_array() && reads_shared_storage(arg);
+    }))
+    throw std::runtime_error(
+      "Unsupported: a str argument read before a later argument's call here");
   code_blockt kept;
+  code_blockt before_next;
   for (exprt &arg : args)
     if (
       reads_shared_storage(argument_value(arg)) ||
       (hoist && has_side_effect(arg)))
-      keep_argument(call, arg, hoist, kept);
+      keep_argument(call, arg, hoist, kept, before_next);
   block->operands().insert(
     block->operands().begin() + planted_from,
     kept.operands().begin(),
     kept.operands().end());
-  return next;
+  return before_next.operands().empty()
+           ? next
+           : with_binding(before_next, call_as_value(next));
 }
 
 /// The type of the function a call of the name `name` runs: the function a
