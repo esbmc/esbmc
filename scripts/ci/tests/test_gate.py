@@ -102,6 +102,18 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("native-2 published no report", text)
 
+    def test_a_rust_scope_run_requires_the_rust_job(self):
+        skipped = {job: "skipped" for job in ("linux-build", "linux-regression", "cpython-check")}
+        shutil.rmtree(self.results)
+        code, text = self.summary(needs(**skipped, **{"rust-frontend": "success"}), scope="rust")
+        self.assertEqual(code, 0, text)
+        for job in ("rust-frontend", "changes", "ci-helpers"):
+            for state in ("failure", "cancelled", "skipped"):
+                jobs = {"rust-frontend": "success", **skipped, job: state}
+                code, text = self.summary(needs(**jobs), scope="rust")
+                self.assertEqual(code, 1)
+                self.assertIn(f"job {job} is {state}", text)
+
     def test_every_module_and_the_cpython_check_are_required(self):
         for job, result in (("cpython-check", "failure"), ("linux-build", "cancelled"),
                             ("linux-regression", "skipped")):
