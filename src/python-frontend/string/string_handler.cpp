@@ -4352,9 +4352,12 @@ exprt string_handler::join_unfoldable_iterable(
   // A list built at run time, such as s.split(" ") on a symbolic s, is read
   // by the runtime join model rather than left nondet.
   const nlohmann::json &list_arg = call_json["args"][0];
-  exprt list_expr = is_runtime_list_iterable(list_arg)
+  exprt list_expr = is_runtime_list_iterable(list_arg) ||
+                        list_arg.value("_type", "") == "Constant"
                       ? converter_.get_expr(list_arg)
                       : nil_exprt();
+  if (string_builder::is_str_value(list_expr))
+    return string_builder_->build_str_join_chars_call(separator, list_expr);
   if (type_handler::is_list_type(list_expr.type()))
   {
     // get_expr gives a call such as reversed(xs) as a statement; its result
@@ -4412,16 +4415,6 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
 
   // Get the list argument (the iterable to join)
   const nlohmann::json &list_arg = call_json["args"][0];
-
-  const std::string arg_kind = list_arg.value("_type", "");
-  if (arg_kind == "Constant" || arg_kind == "Name")
-  {
-    const exprt iterable = converter_.get_expr(list_arg);
-    if (
-      type_utils::is_string_type(iterable.type()) &&
-      !type_utils::is_bytes_value(iterable.type()))
-      return string_builder_->build_str_join_chars_call(separator, iterable);
-  }
 
   // Resolve the list JSON node from either a Name reference or a direct List
   // literal

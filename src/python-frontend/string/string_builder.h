@@ -78,9 +78,13 @@ public:
   /// Build a side-effect call to the runtime `__python_str_join` operational
   /// model. `separator` is decayed to `const char *` and `list_expr` is passed
   /// as `__ESBMC_PyListObj *` (taking the address if needed). Used by
-  /// `handle_str_join` when compile-time folding of the iterable fails.
+  /// `handle_str_join` when compile-time folding of the iterable fails. A
+  /// str `list_expr` goes to the `__python_str_join_chars` model instead.
   exprt
   build_runtime_str_join_call(const exprt &separator, const exprt &list_expr);
+
+  /// Whether @p value is a str, not bytes.
+  static bool is_str_value(const exprt &value);
 
   /// A call to the `__python_str_join_chars` model: `separator.join(str)`.
   exprt build_str_join_chars_call(const exprt &separator, const exprt &str);
