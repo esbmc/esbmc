@@ -648,17 +648,7 @@ class ModuleRewriteMixin:
         self.hoist_nested_classes(node)
         self.copy_aliased_methods(node)
 
-        for n in ast.walk(node):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
-                self.called_names.add(n.func.id)
-        self.referenced_names = _referenced_names(node)
-        self.outer_stored_names = self._outer_stored_names(node)
-        self.rebindable_names = self._rebindable_names(node)
-        self._scan_fixed_receivers(node)
-        self._scan_subscript_stored_values(node)
-        self.variable_names = self._variable_names(node)
-        self.scope_binding_counts = self._scope_binding_counts(node)
-        self.unscoped_binding_names = self._unscoped_binding_names(node)
+        self._scan_names(node)
 
         self._scan_shadowed_nondet_collections(node)
         self._scan_imported_module_names(node)
@@ -688,13 +678,35 @@ class ModuleRewriteMixin:
         self.list_var_element_classes = self._scan_list_var_element_classes(node)
         self.module_dunder_all = self._capture_dunder_all(node)
         self._scan_sequence_iterators(node)
+        self._scan_functions(node)
+        self.apply_range_rewrites(node, alias_seed=alias_seed, wrapper_seed=wrapper_seed)
+
+    def _scan_names(self, node):
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                self.called_names.add(n.func.id)
+        self.referenced_names = _referenced_names(node)
+        self.outer_stored_names = self._outer_stored_names(node)
+        self.rebindable_names = self._rebindable_names(node)
+        self._scan_fixed_receivers(node)
+        self._scan_subscript_stored_values(node)
+        self.variable_names = self._variable_names(node)
+        self.scope_binding_counts = self._scope_binding_counts(node)
+        self.unscoped_binding_names = self._unscoped_binding_names(node)
+
+    def _scan_functions(self, node):
         self._scan_starred_calls(node)
         self._scan_generator_consumers(node)
         self._scan_module_vararg_defs(node)
         self._single_return_funcs = self._collect_single_return_funcs(node)
         self._param_subscripting_funcs = self._collect_param_subscripting_funcs(node)
         self._plain_function_names = self._collect_plain_function_names(node)
-        self.apply_range_rewrites(node, alias_seed=alias_seed, wrapper_seed=wrapper_seed)
+
+    def rescan_renamed(self, node):
+        """Look up again what `prepare_module` keeps by the name of a function,
+        now that some of `node` are renamed."""
+        self._scan_names(node)
+        self._scan_functions(node)
 
     @staticmethod
     def _collect_plain_function_names(node):
