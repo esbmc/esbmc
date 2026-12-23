@@ -18,7 +18,7 @@ than 18 and warns on one newer than 22 (`CMakeLists.txt`,
 > the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
 When no solver is named on the command line, ESBMC uses the first one built in,
-in the order Bitwuzla, Boolector, Z3, MiniSat, CVC4, CVC5, MathSAT, Yices
+in the order Bitwuzla, Boolector, Z3, CVC4, CVC5, MathSAT, Yices
 (`src/solvers/solve.cpp`). `scripts/build.sh` builds Bitwuzla, so it is the
 default there. To add it to the builds below, pass `-DENABLE_BITWUZLA=On`; with
 `-DDOWNLOAD_DEPENDENCIES=On` CMake downloads and builds Bitwuzla 0.9.0, which

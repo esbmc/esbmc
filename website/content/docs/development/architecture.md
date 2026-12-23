@@ -30,7 +30,7 @@ directories follow it:
 | `irep2/` | The internal representation (IRep2) for expressions and types |
 | `goto-programs/` | The GOTO intermediate representation and its transformations |
 | `goto-symex/` | The symbolic execution engine (see below) |
-| `solvers/` | Solver backends: Bitwuzla, Boolector, CVC4, CVC5, MathSAT, MiniSat, Yices, Z3, the SMT-LIB text backend, and Bitwuzllob as an external process |
+| `solvers/` | Solver backends: Bitwuzla, Boolector, CVC4, CVC5, MathSAT, Yices, Z3, the SMT-LIB text backend, and Bitwuzllob and NeuroSym, which run external programs |
 | `langapi/` | Language API abstractions shared across frontends |
 | `pointer-analysis/` | The memory model and pointer-safety analysis |
 | `util/` | Shared utilities and data structures |
