@@ -453,6 +453,10 @@ public:
     const typet &type,
     bool as_reference = false);
 
+  /// The number the PyObject @p obj holds, as a float. A `dict[K, float]` may
+  /// hold an int or a bool, which keeps its own type_id and bytes.
+  exprt read_as_float(const exprt &obj) const;
+
   /// The value type a dict literal not bound to an annotated name takes, such
   /// as one passed straight to an annotated parameter (#8016).
   typet literal_value_type_hint;

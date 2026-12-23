@@ -68,6 +68,33 @@ static exprt float_type_id_arg(const list_elem_info &info)
   return from_integer(BigInt(0), size_type());
 }
 
+exprt python_dict_handler::read_as_float(const exprt &obj) const
+{
+  const exprt value = build_member(obj, "value", pointer_typet(empty_typet()));
+  const exprt type_id = build_member(obj, "type_id", size_type());
+  const auto read = [&](const typet &type) {
+    exprt number =
+      build_dereference(build_typecast(value, pointer_typet(type)), type);
+    number.type() = type;
+    return number;
+  };
+  const auto holds = [&](const typet &type) {
+    return equality_exprt(type_id, type_handler_.tagged_scalar_type_id(type));
+  };
+  // The list model reads an int cell as int64_t (list.c), whatever the width
+  // of long is on the target.
+  const typet int_type = long_long_int_type();
+  const typet float_type = double_type();
+  if_exprt widened(
+    holds(bool_type()),
+    build_typecast(read(bool_type()), float_type),
+    build_typecast(read(int_type), float_type));
+  widened.type() = float_type;
+  if_exprt result(holds(float_type), read(float_type), widened);
+  result.type() = float_type;
+  return result;
+}
+
 static char scalar_kind(const typet &t)
 {
   if (type_utils::is_string_type(t))
@@ -529,18 +556,14 @@ exprt python_dict_handler::handle_dict_subscript(
   // A heterogeneous int/float dict stores each value inline with its own
   // type_id and native bit pattern (the float path is disabled for mixed
   // dicts — see dict_construction.cpp — so there is no float_buf indirection).
-  // A single static resolved_type misreads whichever value carries the other
-  // type: {0: 1, 1: 2.5} resolves to int and reads 2.5's bits through the int
-  // path, and symmetrically {0: 2.5, 1: 1} misreads the int. Read by the
-  // value's runtime type_id instead, yielding a double either way (int values
-  // widen; value equality still holds), mirroring how .values()/dict_eq read a
-  // mixed dict. Only literal-built dicts have a values-list in the map; a dict
-  // parameter returns an empty id and falls through to the static paths below.
+  // {0: 1, 1: 2.5} resolves to int and would read 2.5's bits through the int
+  // path; read as a float instead (int values widen; value equality still
+  // holds), mirroring how .values()/dict_eq read a mixed dict. Only
+  // literal-built dicts have a values-list in the map; a dict parameter returns
+  // an empty id and falls through to the static paths below.
   const type2tc resolved2 =
     resolved_type.is_nil() ? get_empty_type() : migrate_type(resolved_type);
-  if (
-    is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2) ||
-    is_floatbv_type(resolved2))
+  if (is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2))
   {
     const std::string dict_id = dict_expr.is_symbol()
                                   ? dict_expr.identifier().as_string()
@@ -551,45 +574,11 @@ exprt python_dict_handler::handle_dict_subscript(
       !vals_id.empty() &&
       converter_.get_element_type_registry().has_mixed_numeric(
         vals_id, type_slot::dict_value_types))
-    {
-      const size_t float_type_id =
-        std::hash<std::string>{}(type_handler_.type_to_string(
-          type_handler_.get_typet(std::string("float"))));
-      // Python int values are stored as long_long (64-bit) and read as int64_t
-      // by the model (list.c), so recover them at that width — not
-      // config.ansi_c.long_int_width, which is 32 under LLP64/ILP32. (Bignum
-      // --int-encoding stores ints wider than 8 bytes and is out of scope here,
-      // matching list.c's own size==8-gated numeric path.)
-      const typet long_t = long_long_int_type();
-
-      exprt tid = build_member(deref_obj, "type_id", size_type());
-      exprt is_float =
-        equality_exprt(tid, from_integer(float_type_id, size_type()));
-
-      exprt as_double = build_dereference(
-        build_typecast(obj_value, pointer_typet(double_type())), double_type());
-      as_double.type() = double_type();
-
-      exprt as_int = build_dereference(
-        build_typecast(obj_value, pointer_typet(long_t)), long_t);
-      as_int.type() = long_t;
-
-      exprt result =
-        if_exprt(is_float, as_double, build_typecast(as_int, double_type()));
-      result.type() = double_type();
-      return result;
-    }
+      return read_as_float(deref_obj);
   }
 
-  // Handle float types
   if (is_floatbv_type(resolved2))
-  {
-    exprt value_as_float_ptr =
-      build_typecast(obj_value, pointer_typet(resolved_type));
-    exprt result = build_dereference(value_as_float_ptr, resolved_type);
-    result.type() = resolved_type;
-    return result;
-  }
+    return read_as_float(deref_obj);
 
   // Handle integer types
   if (is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2))
