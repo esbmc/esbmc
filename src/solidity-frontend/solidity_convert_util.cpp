@@ -675,7 +675,8 @@ void solidity_convertert::copy_struct_across_storage(
   const std::string src = get_data_location(src_type);
   if (
     !has_static_array_member(value.type()) ||
-    (dest != "storage" && (dest != "memory_ptr" || src.find("storage") != 0)))
+    (dest != "storage" &&
+     (dest != "memory_ptr" || !src.starts_with("storage"))))
     return;
   if (dest != "storage" || !target)
   {
