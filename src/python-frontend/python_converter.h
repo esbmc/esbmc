@@ -2268,6 +2268,7 @@ private:
     const std::string &m,
     const std::string &reader) const;
   bool try_bound_method_store(const nlohmann::json &ast_node, codet &block);
+  bool try_walrus_item_store(const nlohmann::json &ast_node, codet &block);
   /// An assignment get_var_assign leaves to a dedicated lowering, which
   /// returns true once it has converted it.
   bool try_dedicated_assign(const nlohmann::json &ast_node, codet &block);
@@ -2875,6 +2876,12 @@ private:
   bool is_tracked_numpy_view_name_node(const nlohmann::json &node);
 
   bool is_basic_numpy_view_subscript_escape(const nlohmann::json &node);
+  /// Runs @p convert, the conversion of the assigned @p value, for its type.
+  /// The value is converted again for the store, so a walrus in it would bind
+  /// its target twice if what this conversion plants were kept (#12909).
+  exprt probe_rhs_type(
+    const nlohmann::json &value,
+    const std::function<exprt()> &convert);
   /// Converts @p node into a discarded block, so only its value is kept and
   /// nothing it would emit reaches the program.
   exprt probe_expr(const nlohmann::json &node);
@@ -3015,6 +3022,10 @@ private:
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
+  void reject_bool_to_int_retype(
+    const symbolt *symbol,
+    const typet &type,
+    const nlohmann::json &assignment) const;
   bool needs_fresh_numpy_array_slot(
     const exprt &lhs,
     const exprt &rhs,

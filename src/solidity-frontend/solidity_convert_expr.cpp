@@ -592,63 +592,7 @@ bool solidity_convertert::get_expr(
       // this means it is a using for library
       call.arguments().insert(call.arguments().begin(), base);
 
-    // For library calls, copy modified storage-reference parameters back to
-    // the caller's state variable via the global $out bridge created in
-    // solidity_convert_modifier.cpp. The bridge is needed because the
-    // parameter's SSA version is scoped to the function and not visible
-    // after the call returns.
-    if (
-      func_ref.contains("id") &&
-      (SolidityGrammar::is_sol_library_function(func_ref["id"].get<int>()) ||
-       SolidityGrammar::is_sol_free_function(func_ref["id"].get<int>())) &&
-      func_ref.contains("parameters") &&
-      func_ref["parameters"].contains("parameters"))
-    {
-      const auto &params = func_ref["parameters"]["parameters"];
-      bool has_storage_param = false;
-      for (const auto &p : params)
-      {
-        if (p.contains("storageLocation") && p["storageLocation"] == "storage")
-        {
-          has_storage_param = true;
-          break;
-        }
-      }
-
-      if (has_storage_param)
-      {
-        std::string lib_cname =
-          find_contract_name_for_id(func_ref["id"].get<int>());
-        std::string func_name = func_ref.value("name", std::string());
-
-        for (size_t i = 0; i < params.size() && i < call.arguments().size();
-             ++i)
-        {
-          const auto &p = params[i];
-          if (
-            !p.contains("storageLocation") || p["storageLocation"] != "storage")
-            continue;
-
-          std::string out_id = get_library_param_id(
-                                 lib_cname,
-                                 func_name,
-                                 p["name"].get<std::string>(),
-                                 p["id"].get<int>()) +
-                               "$out";
-          const symbolt *out_sym = context.find_symbol(out_id);
-          if (!out_sym)
-            continue;
-
-          exprt &arg = call.arguments()[i];
-          if (arg.type() != out_sym->get_type())
-            continue;
-
-          move_to_back_block(code_assignt(arg, symbol_expr(*out_sym)));
-        }
-      }
-    }
-
-    new_expr = call;
+    new_expr = copy_back_storage_args(func_ref, call);
     break;
   }
   case SolidityGrammar::ExpressionT::BuiltinMemberCall:
@@ -2078,6 +2022,107 @@ bool solidity_convertert::get_contract_member_call_expr(
   }
 
   return false;
+}
+
+// A library or free function changes copies of its storage parameters, which it
+// leaves in the $out bridges (see get_storage_param_copies). Turn the call into
+//   ({ T result = call; arg = param$out; ...; result; })
+// so that the rest of the statement already sees the changes.
+exprt solidity_convertert::copy_back_storage_args(
+  const nlohmann::json &func_ref,
+  const side_effect_expr_function_callt &call)
+{
+  const int func_id = func_ref["id"].get<int>();
+  const std::string mutability = func_ref.value("stateMutability", "");
+  if (
+    mutability == "view" || mutability == "pure" ||
+    (!SolidityGrammar::is_sol_library_function(func_id) &&
+     !SolidityGrammar::is_sol_free_function(func_id)))
+    return call;
+
+  const std::string lib_cname = find_contract_name_for_id(func_id);
+  code_blockt alias_checks, tail;
+  exprt::operandst targets;
+  const auto &params = func_ref["parameters"]["parameters"];
+  const size_t count = std::min(params.size(), call.arguments().size());
+  for (size_t i = 0; i < count; ++i)
+  {
+    const auto &p = params[i];
+    if (p.value("storageLocation", "") != "storage")
+      continue;
+
+    const std::string param_id = get_library_param_id(
+      lib_cname,
+      func_ref["name"].get<std::string>(),
+      p["name"].get<std::string>(),
+      p["id"].get<int>());
+    const symbolt *out_sym = context.find_symbol(param_id + "$out");
+    const exprt &arg = call.arguments()[i];
+    if (!out_sym || arg.type() != out_sym->get_type())
+      continue;
+
+    // Separate copies of one object cannot be merged
+    for (const exprt &other : targets)
+    {
+      if (other.type() != arg.type())
+        continue;
+      const exprt same =
+        equality_exprt(address_of_exprt(other), address_of_exprt(arg));
+      code_assertt check{not_exprt(same)};
+      check.location() = call.location();
+      check.location().comment("unsupported: storage arguments alias");
+      alias_checks.copy_to_operands(check);
+    }
+    targets.push_back(arg);
+    tail.copy_to_operands(code_assignt(arg, symbol_expr(*out_sym)));
+  }
+  if (targets.empty())
+    return call;
+
+  // the assignment of a returned tuple needs the call itself
+  if (get_sol_type(call.type()) == SolidityGrammar::SolType::TUPLE_RETURNS)
+  {
+    move_to_front_block(alias_checks);
+    move_to_back_block(tail);
+    return call;
+  }
+
+  code_blockt block;
+  block.copy_to_operands(alias_checks);
+  if (call.type().is_empty())
+  {
+    exprt code = call;
+    convert_expression_to_code(code);
+    block.copy_to_operands(code);
+  }
+  else
+  {
+    symbolt sym;
+    std::string name, id;
+    get_aux_var(name, id);
+    get_default_symbol(
+      sym,
+      get_modulename_from_path(absolute_path),
+      call.type(),
+      name,
+      id,
+      call.location());
+    sym.lvalue = true;
+    sym.file_local = true;
+    exprt result = symbol_expr(*move_symbol_to_context(sym));
+    code_declt decl(result);
+    decl.copy_to_operands(call);
+    block.copy_to_operands(decl);
+    convert_expression_to_code(result);
+    tail.copy_to_operands(result);
+  }
+  for (const exprt &op : tail.operands())
+    block.copy_to_operands(op);
+
+  side_effect_exprt expr("statement_expression", call.type());
+  expr.copy_to_operands(block);
+  expr.location() = call.location();
+  return expr;
 }
 
 // The getter of a struct returns its members, without arrays and mappings
