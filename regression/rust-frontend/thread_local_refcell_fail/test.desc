@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: q.try_borrow_mut\(\).is_ok\(\)$
+^VERIFICATION FAILED$
