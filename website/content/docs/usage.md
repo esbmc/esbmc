@@ -1902,7 +1902,7 @@ Windows (`Can't memlimit on Windows, sorry`), and macOS refuses every value:
 Couldn't set memory limit: Invalid argument
 ```
 
-After a bad suffix or a refused limit, ESBMC aborts (`SIGABRT`) instead of
+After a bad suffix or a refused limit, ESBMC exits with status 1 instead of
 verifying.
 
 ## Copying a `realloc` of symbolic size

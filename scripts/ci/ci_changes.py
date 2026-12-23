@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Decide which PR jobs the changed paths, one per line on stdin, can affect.
 
-Prints `code=`, `rust=` and `scope=` lines for GITHUB_OUTPUT. A path not listed here
-counts as affecting everything.
+Prints `code=`, `build=`, `rust=` and `scope=` lines for GITHUB_OUTPUT. A path not
+listed here counts as affecting everything.
 """
 
 import re
@@ -15,18 +15,25 @@ _NOT_RUST = re.compile(r"^(src/(python-frontend|solidity-frontend|jimple-fronten
 _PYTHON = re.compile(r"^(src/python-frontend|unit/python-frontend|"
                      r"regression/(python|python-intensive|python-coverage|python-contracts|"
                      r"numpy|quixbugs|humaneval|mopsa|consensus|ai-generated-code|typeevalpy))/")
+# Only the Rust job builds this frontend.
+_RUST_ONLY = re.compile(r"^(src|regression)/rust-frontend/")
 
 
 def affected(paths):
     """Return which of the heavy job groups must run, and the regression scope."""
     if not paths:
-        return {"code": True, "rust": True, "scope": "all"}
+        return {"code": True, "build": True, "rust": True, "scope": "all"}
     code = [path for path in paths if not _DOCS.search(path)]
-    python = bool(code) and all(_PYTHON.search(path) for path in code)
+    scope = "all"
+    if code and all(_PYTHON.search(path) for path in code):
+        scope = "python"
+    elif code and all(_RUST_ONLY.search(path) for path in code):
+        scope = "rust"
     return {
         "code": bool(code),
+        "build": bool(code) and scope != "rust",
         "rust": any(not _NOT_RUST.search(path) for path in code),
-        "scope": "python" if python else "all"
+        "scope": scope
     }
 
 
