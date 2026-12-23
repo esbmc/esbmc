@@ -938,5 +938,5 @@ so that a name encountered in a counterexample or a GOTO dump can be identified.
 | `__ESBMC_memory_leak_checks` | Emits the memory-leak claims at program exit |
 | `__ESBMC_witness_assume` | Injected by the witness validator to replay an assumption waypoint |
 | `__ESBMC_witness_assert` | Injected by the witness validator to check a location invariant; kept under `--no-assertions` |
-| `__ESBMC_assigns_impl`, `__ESBMC_loop_assigns_impl` | Variadic backends behind the `__ESBMC_assigns` / `__ESBMC_loop_assigns` macros, which dispatch on argument count: `__ESBMC_assigns` takes zero to six targets and `__ESBMC_loop_assigns` one to five. Any other count expands to an undeclared `__ESBMC_`-prefixed name and is rejected, as a parse error or with `Function call to non-intrinsic prefixed with __ESBMC` depending on the last argument |
+| `__ESBMC_assigns_impl`, `__ESBMC_loop_assigns_impl` | Variadic backends behind the `__ESBMC_assigns` / `__ESBMC_loop_assigns` macros, which dispatch on argument count: `__ESBMC_assigns` takes zero to sixteen targets and `__ESBMC_loop_assigns` one to sixteen. A seventeenth target fails with the static assertion `__ESBMC_assigns takes at most 16 targets` (or `__ESBMC_loop_assigns ...`) |
 | `__ESBMC_old_raw` | Backend behind the `__ESBMC_old` macro |

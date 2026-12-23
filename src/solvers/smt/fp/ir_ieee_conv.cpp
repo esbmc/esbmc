@@ -17,31 +17,84 @@ void ir_ieee_convt::propagate_interval(smt_astt lhs, smt_astt rhs)
     ir_ra_interval_map[lhs] = it->second;
 }
 
+bool ir_ieee_convt::has_ranged_values(const type2tc &type) const
+{
+  return ctx->ir_ieee && ctx->int_encoding && is_bv_type(type) &&
+         type->get_width() < 32;
+}
+
+/// Smallest and largest value of the bit-vector type @p type.
+static std::pair<BigInt, BigInt> type_range(const type2tc &type)
+{
+  const unsigned w = type->get_width();
+  if (is_signedbv_type(type))
+    return {-BigInt::power2(w - 1), BigInt::power2(w - 1) - 1};
+  return {BigInt(0), BigInt::power2(w) - 1};
+}
+
+smt_astt ir_ieee_convt::wrap_narrow_int(const expr2tc &expr, smt_astt a)
+{
+  if (!has_ranged_values(expr->type))
+    return a;
+
+  const auto [lo, hi] = type_range(expr->type);
+  const BigInt modulus = hi - lo + 1;
+  switch (expr->expr_id)
+  {
+  case expr2t::constant_int_id:
+  {
+    const BigInt &value = to_constant_int2t(expr).value;
+    if (lo <= value && value <= hi)
+      return a;
+    break;
+  }
+  case expr2t::typecast_id:
+  {
+    const type2tc &from = to_typecast2t(expr).from->type;
+    if (is_bool_type(from))
+      return a;
+    if (has_ranged_values(from))
+    {
+      const auto [from_lo, from_hi] = type_range(from);
+      if (lo <= from_lo && from_hi <= hi)
+        return a;
+    }
+    break;
+  }
+  case expr2t::add_id:
+  case expr2t::sub_id:
+  case expr2t::mul_id:
+  case expr2t::div_id:
+  case expr2t::neg_id:
+  case expr2t::shl_id:
+  case expr2t::bitnot_id:
+  case expr2t::byte_update_id:
+    break;
+  default:
+    return a;
+  }
+
+  smt_astt lo_i = ctx->mk_smt_int(lo), hi_i = ctx->mk_smt_int(hi);
+  smt_astt modulus_i = ctx->mk_smt_int(modulus);
+  smt_astt wrapped = ctx->mk_mod(a, modulus_i);
+  if (is_signedbv_type(expr->type))
+    wrapped = ctx->mk_ite(
+      ctx->mk_le(wrapped, hi_i), wrapped, ctx->mk_sub(wrapped, modulus_i));
+  return ctx->mk_ite(
+    ctx->mk_and(ctx->mk_le(lo_i, a), ctx->mk_le(a, hi_i)), a, wrapped);
+}
+
 void ir_ieee_convt::assert_symbol_range(
   const std::string &name,
   smt_astt sym_ast,
   const symbol2t &sym)
 {
-  if (
-    !ctx->ir_ieee || !ctx->int_encoding ||
-    (!is_unsignedbv_type(sym.type) && !is_signedbv_type(sym.type)) ||
-    sym.type->get_width() >= 32 || !ir_ieee_ranged_syms.insert(name).second)
+  if (!has_ranged_values(sym.type) || !ir_ieee_ranged_syms.insert(name).second)
     return;
 
-  const unsigned w = sym.type->get_width();
-  if (is_unsignedbv_type(sym.type))
-  {
-    ctx->assert_ast(ctx->mk_le(ctx->mk_smt_int(BigInt(0)), sym_ast));
-    ctx->assert_ast(
-      ctx->mk_le(sym_ast, ctx->mk_smt_int(BigInt::power2(w) - 1)));
-  }
-  else
-  {
-    ctx->assert_ast(
-      ctx->mk_le(ctx->mk_smt_int(-BigInt::power2(w - 1)), sym_ast));
-    ctx->assert_ast(
-      ctx->mk_le(sym_ast, ctx->mk_smt_int(BigInt::power2(w - 1) - 1)));
-  }
+  const auto [lo, hi] = type_range(sym.type);
+  ctx->assert_ast(ctx->mk_le(ctx->mk_smt_int(lo), sym_ast));
+  ctx->assert_ast(ctx->mk_le(sym_ast, ctx->mk_smt_int(hi)));
 }
 
 void ir_ieee_convt::assert_representable_magnitude(
@@ -828,12 +881,45 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
   const floatbv_type2t &from = to_floatbv_type(cast.from->type);
   const expr2tc &rm = cast.rounding_mode;
   if (
-    !ctx->ir_ieee || to.fraction >= from.fraction || !is_single_or_double(to) ||
-    !is_single_or_double(from))
+    !ctx->ir_ieee ||
+    (to.fraction >= from.fraction && to.exponent >= from.exponent))
     return nullptr;
 
   smt_astt value = ctx->convert_ast(cast.from);
   smt_astt zero = ctx->get_zero_real();
+  smt_astt max_int =
+    ctx->mk_smt_real(integer2string(power(2, to.fraction + 1)));
+  smt_astt small_int = ctx->mk_and(
+    ctx->mk_isint(value),
+    ctx->mk_and(
+      ctx->mk_le(ctx->mk_sub(zero, max_int), value),
+      ctx->mk_le(value, max_int)));
+
+  // Long double holds finite values past the sentinel, and its arithmetic does
+  // not keep an infinity on the sentinel, so a value there may be either.
+  smt_astt inf = ctx->get_double_inf_sentinel();
+  smt_astt maybe_inf = ctx->mk_fresh(ctx->mk_bool_sort(), "ra_narrow_inf::");
+  smt_astt from_pos_inf = ctx->mk_or(
+    ctx->mk_eq(value, inf),
+    ctx->mk_and(maybe_inf, is_pos_inf_real(value, from)));
+  smt_astt from_neg_inf = ctx->mk_or(
+    ctx->mk_eq(value, ctx->mk_sub(zero, inf)),
+    ctx->mk_and(maybe_inf, is_neg_inf_real(value, from)));
+
+  if (!is_single_or_double(to))
+  {
+    smt_astt rounded = ctx->apply_ieee754_semantics(value, to, nullptr, rm);
+    smt_astt result = ctx->mk_ite(
+      from_pos_inf,
+      inf,
+      ctx->mk_ite(
+        from_neg_inf,
+        ctx->mk_sub(zero, inf),
+        ctx->mk_ite(small_int, value, rounded)));
+    propagate_nan_pred(result, value);
+    store_zero_sign(result, value, false);
+    return result;
+  }
 
   // A finite value: any real in the rounding enclosure, of the same sign, and
   // the value itself when it is zero or an integer within the significand.
@@ -847,27 +933,14 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
     ctx->mk_implies(ctx->mk_lt(zero, flushed), ctx->mk_lt(zero, rounded)));
   ctx->assert_ast(
     ctx->mk_implies(ctx->mk_lt(flushed, zero), ctx->mk_lt(rounded, zero)));
-  smt_astt max_int =
-    ctx->mk_smt_real(integer2string(power(2, to.fraction + 1)));
-  smt_astt small_int = ctx->mk_and(
-    ctx->mk_isint(value),
-    ctx->mk_and(
-      ctx->mk_le(ctx->mk_sub(zero, max_int), value),
-      ctx->mk_le(value, max_int)));
   ctx->assert_ast(ctx->mk_implies(
     ctx->mk_or(ctx->mk_eq(flushed, zero), small_int),
     ctx->mk_eq(rounded, flushed)));
 
-  smt_astt result = saturate(
-    value,
-    rounded,
-    to,
-    rm,
-    is_pos_inf_real(value, from),
-    is_neg_inf_real(value, from));
+  smt_astt result =
+    saturate(value, rounded, to, rm, from_pos_inf, from_neg_inf);
 
-  if (smt_astt nan_p = get_nan_pred(value))
-    store_nan_pred(result, nan_p);
+  propagate_nan_pred(result, value);
   smt_astt neg_zero =
     combine_nan_preds(get_neg_zero_pred(value), get_neg_zero_pred(flushed));
   if (neg_zero)

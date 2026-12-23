@@ -20,14 +20,23 @@ namespace json_utils
 inline bool
 ast_equal_ignoring_location(const nlohmann::json &a, const nlohmann::json &b);
 
+inline constexpr const char *ast_location_keys[] =
+  {"lineno", "col_offset", "end_lineno", "end_col_offset"};
+
 inline bool ast_location_key(const std::string &k)
 {
-  static constexpr const char *loc_keys[] = {
-    "lineno", "col_offset", "end_lineno", "end_col_offset"};
-  for (const char *lk : loc_keys)
+  for (const char *lk : ast_location_keys)
     if (k == lk)
       return true;
   return false;
+}
+
+/// Copies the source-location fields @p from has to @p to.
+inline void copy_location(const nlohmann::json &from, nlohmann::json &to)
+{
+  for (const char *k : ast_location_keys)
+    if (from.contains(k))
+      to[k] = from[k];
 }
 
 // Object case of ast_equal_ignoring_location. Split out to keep that
@@ -1219,8 +1228,8 @@ count_name_bindings(const nlohmann::json &node, const std::string &name)
   {
     const std::string kind = node.value("_type", "");
     if (kind == "Name")
-      n += node.value("id", "") == name &&
-           node["ctx"].value("_type", "") != "Load";
+      n += node.value("id", "") == name && node.contains("ctx") &&
+           node["ctx"].is_object() && node["ctx"].value("_type", "") != "Load";
     else if (kind == "alias")
       n += (node["asname"].is_null() ? node["name"] : node["asname"]) == name;
     else
@@ -1508,14 +1517,6 @@ JsonType build_char_sequence_node(
   const std::string &chars,
   const JsonType &loc_src)
 {
-  static constexpr const char *loc_keys[] = {
-    "lineno", "col_offset", "end_lineno", "end_col_offset"};
-  auto copy_loc = [&](JsonType &node) {
-    for (const char *k : loc_keys)
-      if (loc_src.contains(k))
-        node[k] = loc_src[k];
-  };
-
   JsonType node;
   node["_type"] = kind;
   node["elts"] = JsonType::array();
@@ -1524,10 +1525,10 @@ JsonType build_char_sequence_node(
     JsonType elt;
     elt["_type"] = "Constant";
     elt["value"] = std::string(1, ch);
-    copy_loc(elt);
+    copy_location(loc_src, elt);
     node["elts"].push_back(elt);
   }
-  copy_loc(node);
+  copy_location(loc_src, node);
   return node;
 }
 

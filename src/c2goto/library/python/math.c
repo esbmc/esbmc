@@ -84,6 +84,34 @@ __ESBMC_HIDE:;
   return fmod(x, y);
 }
 
+// CPython's _float_div_mod (Objects/floatobject.c) for a nonzero y: x % y and
+// x // y. fmod is exact; x - floor(x / y) * y rounds.
+double __ESBMC_float_mod(double x, double y)
+{
+__ESBMC_HIDE:;
+  double mod = fmod(x, y);
+  if (mod == 0.0)
+    return copysign(0.0, y);
+  if ((y < 0.0) != (mod < 0.0))
+    mod += y;
+  return mod;
+}
+
+double __ESBMC_float_floordiv(double x, double y)
+{
+__ESBMC_HIDE:;
+  double mod = fmod(x, y);
+  double div = (x - mod) / y;
+  if (mod != 0.0 && (y < 0.0) != (mod < 0.0))
+    div -= 1.0;
+  if (div == 0.0)
+    return (signbit(x) != 0) != (signbit(y) != 0) ? -0.0 : 0.0;
+  double floored = floor(div);
+  if (div - floored > 0.5)
+    floored += 1.0;
+  return floored;
+}
+
 double __ESBMC_copysign(double x, double y)
 {
 __ESBMC_HIDE:;

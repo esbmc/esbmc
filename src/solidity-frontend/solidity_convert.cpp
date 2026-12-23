@@ -242,6 +242,18 @@ bool solidity_convertert::convert()
   };
   add_unique(absolute_path);
 
+  // An enum may be used before the contract or library that declares it is
+  // converted.
+  for (auto &node : nodes)
+  {
+    if (node["nodeType"] == "EnumDefinition")
+      add_enum_member_val(node);
+    else if (node["nodeType"] == "ContractDefinition")
+      for (auto &member : node["nodes"])
+        if (member["nodeType"] == "EnumDefinition")
+          add_enum_member_val(member);
+  }
+
   std::string old_path = absolute_path;
   // first round: handle definitions that can be outside of the contract
   // including struct, enum, interface, event, error, library, constant...
@@ -290,6 +302,9 @@ bool solidity_convertert::convert()
     // reset
     reset_auxiliary_vars();
   }
+
+  if (convert_super_functions())
+    return true;
 
   // add static instance
   // note that we populate the static instance in the end

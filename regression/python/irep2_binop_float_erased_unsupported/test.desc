@@ -1,0 +1,5 @@
+CORE
+main.py
+--multi-property
+^VERIFICATION FAILED$
+FAILED .* line +8 +Unsupported: arithmetic on a value whose type was lost

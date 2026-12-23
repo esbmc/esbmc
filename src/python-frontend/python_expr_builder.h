@@ -59,6 +59,9 @@ exprt build_typecast(const exprt &from, const typet &t);
 // target type that survives migrate_type unchanged.
 exprt build_plain_typecast(const exprt &from, const typet &t);
 
+// `value` as type `type`: unchanged when it already has that type.
+exprt cast_to(const exprt &value, const typet &type);
+
 // Address-of an lvalue `obj` (symbol/member/index source).
 exprt build_address_of(const exprt &obj);
 

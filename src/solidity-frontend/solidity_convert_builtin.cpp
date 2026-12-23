@@ -135,46 +135,6 @@ bool solidity_convertert::add_auxiliary_members(
     _ndt_uint,
     contract_name);
 
-  // for dynamic bytes
-  // for each contract, we add a static infinity array {$cname}_pool
-  // e.g. __attribute__((annotate("__ESBMC_inf_size"))) unsigned char
-  // base_pool[1]; then we add symbol call $dynamic_pool e.g. BytesPool pool =
-  // bytes_pool_init(base_pool);
-  // 1. declare static base pool
-
-  // however, this will affect the performance,
-  // so first check if we need to add this
-  if (has_contract_bytes(json))
-  {
-    symbolt pool_sym;
-    typet pool_t = array_typet(unsigned_char_type(), exprt("infinity"));
-    std::string pool_name = "$" + contract_name + "_pool#";
-    std::string pool_id = "sol:@C@" + contract_name + "@" + pool_name;
-
-    get_default_symbol(pool_sym, "C++", pool_t, pool_name, pool_id, l);
-    pool_sym.file_local = true;
-    pool_sym.lvalue = true;
-    pool_sym.static_lifetime = true;
-    auto &added_pool_sym = *move_symbol_to_context(pool_sym);
-
-    side_effect_expr_function_callt init_call;
-    get_library_function_call_no_args(
-      "bytes_pool_init",
-      "c:@F@bytes_pool_init",
-      symbol_typet(lib_prefix + "BytesPool"),
-      l,
-      init_call);
-
-    init_call.arguments().push_back(symbol_expr(added_pool_sym));
-    get_builtin_symbol(
-      "$dynamic_pool",
-      sol_prefix + "$dynamic_pool#",
-      symbol_typet(lib_prefix + "BytesPool"),
-      l,
-      init_call,
-      contract_name);
-  }
-
   if (is_reentry_check)
   {
     // populate reentry mutex flag
