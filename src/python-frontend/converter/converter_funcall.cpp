@@ -1416,13 +1416,17 @@ python_converter::call_returned_function(const nlohmann::json &element)
   }
   else
   {
-    call.function() = call_as_value(get_expr(inner));
+    exprt callee = call_as_value(get_expr(inner));
     const typet callee_pointer = pointer_typet(*callee_type);
-    if (call.function().type() != callee_pointer)
-      call.function() = typecast_exprt(call.function(), callee_pointer);
+    if (callee.type() != callee_pointer)
+      callee = typecast_exprt(callee, callee_pointer);
+    // The call that returns the callee runs ahead of the arguments.
+    exprt::operandst operands{callee};
     for (const auto &arg : element["args"])
-      call.arguments().push_back(call_as_value(convert_argument(
-        element, arg, call.arguments(), call.arguments().size())));
+      operands.push_back(call_as_value(
+        convert_argument(element, arg, operands, operands.size())));
+    call.function() = operands.front();
+    call.arguments().assign(operands.begin() + 1, operands.end());
   }
   refuse_unbound_parameters(call, *callee_type, is_lambda);
   call.type() = callee_type->return_type();

@@ -1172,8 +1172,19 @@ exprt python_converter::lower_short_circuit_boolop(
   if (in_type_probe() || std::none_of(effects.begin(), effects.end(), planted))
     return nil_exprt();
 
+  // A call bound ahead of its operand may change what an earlier operand reads.
+  const bool binds_call =
+    std::any_of(effects.begin(), effects.end(), [](const code_blockt &b) {
+      return std::any_of(
+        b.operands().begin(), b.operands().end(), [](const exprt &statement) {
+          return statement.statement() == "assign" &&
+                 has_side_effect(statement.op1());
+        });
+    });
   const bool asserted_and = logical_expr.is_and() && &element == asserted_test_;
-  if (asserted_and || !can_emit_runtime_guard())
+  if (
+    binds_call ? !can_emit_operand_statement()
+               : asserted_and || !can_emit_runtime_guard())
   {
     emit_unguarded_boolop_effects(effects);
     return nil_exprt();
