@@ -29,6 +29,7 @@
 #include <util/irep/std_code.h>
 
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -37,6 +38,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cfenv>
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 
@@ -4236,6 +4238,76 @@ exprt python_converter::get_binary_operator_expr(
   return build_guarded_binop(op, lhs, rhs, element);
 }
 
+// Whether a double holds every power of the constant int @p base that is in
+// its range: 0, 1, 2 and so on up the powers of two, of either sign.
+static bool has_exact_double_powers(const exprt &base)
+{
+  expr2tc value;
+  migrate_expr(base, value);
+  simplify(value);
+  if (!is_constant_int2t(value))
+    return false;
+  BigInt magnitude = to_constant_int2t(value).value;
+  if (magnitude < 0)
+    magnitude = -magnitude;
+  while (magnitude > 1 && magnitude % 2 == 0)
+    magnitude /= 2;
+  return magnitude <= 1;
+}
+
+// `int ** n` is lowered to a double when n is not constant, as a negative n
+// gives a float. From 2 ** 53 on a double may round the int Python computes,
+// so such a result is refused (#12706).
+exprt python_converter::refuse_rounded_int_power(
+  exprt power,
+  const exprt &base,
+  const exprt &exponent,
+  const nlohmann::json &element)
+{
+  auto is_int = [](const exprt &e) {
+    const type2tc kind = scalar_probe_type(e.type());
+    return is_bv_type(kind) || is_bool_type(kind);
+  };
+  if (
+    !is_float_operand(power) || !is_int(base) || !is_int(exponent) ||
+    in_rhs_type_probe_ || in_contract_clause_)
+    return power;
+
+  // Python computes a float for a negative exponent.
+  expr2tc constant;
+  migrate_expr(exponent, constant);
+  simplify(constant);
+  if (is_constant_int2t(constant) && to_constant_int2t(constant).value < 0)
+    return power;
+
+  const double largest = has_exact_double_powers(base)
+                           ? std::numeric_limits<double>::max()
+                           : std::ldexp(1.0, 53) - 1;
+  // Checked in place: an operand on the left may still rebind n or raise.
+  const bool saved_lazy = in_lazy_operand_;
+  in_lazy_operand_ = true;
+  exprt guarded = guard_operand(
+    std::move(power),
+    element,
+    "int_pow",
+    [this, largest](const expr2tc &value, const locationt &loc) {
+      expr2tc limit;
+      migrate_expr(from_double(largest, double_type()), limit);
+      const exprt exact =
+        migrate_expr_back(lessthanequal2tc(abs2tc(value->type, value), limit));
+      code_assertt check(exact);
+      check.location() = loc;
+      check.location().user_provided(true);
+      check.location().comment(
+        "Unsupported: an int raised to a power that is not a constant, whose "
+        "result is too large to represent exactly");
+      add_instruction(check);
+      add_instruction(code_assumet(exact));
+    });
+  in_lazy_operand_ = saved_lazy;
+  return guarded;
+}
+
 // Python raises ZeroDivisionError for zero to a negative power, for int and
 // float operands alike, and OverflowError when finite operands give an
 // infinite float.
@@ -4262,7 +4334,7 @@ exprt python_converter::build_power(
                    ? math_handler_.handle_power(base, exponent)
                    : build_guarded_binop("Pow", base, exponent, element);
   if (!check_overflow || !is_float_operand(result))
-    return result;
+    return refuse_rounded_int_power(std::move(result), base, exponent, element);
 
   return guard_operand(
     std::move(result),
