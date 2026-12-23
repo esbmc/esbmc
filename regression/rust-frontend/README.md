@@ -37,7 +37,8 @@ crate-local traits, those core traits and `Fn`/`FnMut`/`FnOnce` (dynamic calls, 
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
-`esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
+`esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, `fn`
+pointers to a library `unsafe fn`, core
 functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls,
 `str` comparison, `fn`
