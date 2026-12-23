@@ -245,6 +245,43 @@ TEST_CASE("mutating a recorded sequence", "[python-frontend][types]")
     REQUIRE(registry.element_type("lst") == string_type());
   }
 
+  SECTION("a placeholder gives way to a recorded element and comes back")
+  {
+    registry.assign_placeholder("lst", int_type());
+    registry.erase_at("lst", 0);
+    REQUIRE(registry.element_type("lst") == int_type());
+
+    registry.assign_from("lst", "copy");
+    registry.record("other", "e1", double_type());
+    registry.append_from("other", "copy");
+    REQUIRE(registry.size("copy") == 1);
+    REQUIRE(registry.element_type("copy") == double_type());
+
+    registry.record("lst", "e0", string_type());
+    registry.record("lst", "e1", double_type());
+    REQUIRE(registry.size("lst") == 2);
+    REQUIRE(registry.element_type("lst") == string_type());
+
+    registry.erase_at("lst", 0);
+    registry.erase_at("lst", 0);
+    REQUIRE(registry.size("lst") == 1);
+    REQUIRE(registry.element_type("lst") == int_type());
+  }
+
+  SECTION("a store makes a placeholder entry a real one")
+  {
+    registry.assign_placeholder("lst", int_type());
+    registry.set_element_type("lst", 0, string_type());
+    registry.record("lst", "e1", double_type());
+    REQUIRE(registry.size("lst") == 2);
+    REQUIRE(registry.element_type("lst") == string_type());
+
+    registry.assign_placeholder("lst", int_type());
+    registry.assign("lst", string_type());
+    registry.erase_at("lst", 0);
+    REQUIRE(registry.size("lst") == 0);
+  }
+
   SECTION("reverse mirrors an in-place reversal")
   {
     registry.record("lst", "e0", int_type());

@@ -647,6 +647,9 @@ public:
   /// meaning that a function rebinds it through `global`.
   static scope_bindings
   module_scope_bindings(const nlohmann::json &module, const std::string &name);
+  /// The dunder method a binary operator such as "Add" calls, or "".
+  static std::string op_to_dunder(const std::string &op);
+
   /// Whether @p name, read at @p use inside @p function (null at module or
   /// class level), reads a binding made by an import (true), another binding
   /// (false), or none in this module (empty). @p global is
@@ -1069,6 +1072,11 @@ private:
     const nlohmann::json &right,
     exprt &lhs);
   exprt build_power(exprt base, exprt exponent, const nlohmann::json &element);
+  exprt refuse_rounded_int_power(
+    exprt power,
+    const exprt &base,
+    const exprt &exponent,
+    const nlohmann::json &element);
   exprt build_guarded_binop(
     const std::string &op,
     exprt lhs,
@@ -1397,7 +1405,9 @@ private:
     const nlohmann::json &element,
     code_blockt &binding);
   bool reads_shared_storage(const exprt &e);
+  static bool may_write(const exprt &code, const exprt &read, bool shared);
   static exprt with_binding(code_blockt binding, const exprt &value);
+  exprt current_storage(const exprt &value, bool hoist);
   void keep_argument(
     const nlohmann::json &call,
     exprt &arg,
@@ -4137,7 +4147,6 @@ private:
   // Dunder method dispatch for user-defined struct types
   // =========================================================================
 
-  static std::string op_to_dunder(const std::string &op);
   static std::string op_to_rdunder(const std::string &op);
   /// Rewrite @p cond into its class's __bool__, or else __len__() != 0, when
   /// it has one.
