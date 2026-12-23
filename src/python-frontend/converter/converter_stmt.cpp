@@ -2800,6 +2800,31 @@ exprt python_converter::convert_into_block(
   }
 }
 
+exprt python_converter::probe_rhs_type(
+  const nlohmann::json &value,
+  const std::function<exprt()> &convert)
+{
+  code_blockt dropped;
+  code_blockt *saved_block = current_block;
+  if (contains_named_expr(value))
+    current_block = &dropped;
+  const bool saved_probe = std::exchange(in_rhs_type_probe_, true);
+  exprt probed;
+  try
+  {
+    probed = convert();
+  }
+  catch (...)
+  {
+    current_block = saved_block;
+    in_rhs_type_probe_ = saved_probe;
+    throw;
+  }
+  current_block = saved_block;
+  in_rhs_type_probe_ = saved_probe;
+  return probed;
+}
+
 exprt python_converter::probe_expr(const nlohmann::json &node)
 {
   code_blockt scratch_block;
@@ -6105,9 +6130,8 @@ symbolt *python_converter::create_symbol_for_unannotated_assign(
     else
     {
       is_converting_rhs = true;
-      in_rhs_type_probe_ = true;
-      exprt rhs_expr = get_expr(ast_node["value"]);
-      in_rhs_type_probe_ = false;
+      const exprt rhs_expr = probe_rhs_type(
+        ast_node["value"], [&] { return get_expr(ast_node["value"]); });
       is_converting_rhs = false;
       inferred_type = rhs_expr.type();
       if (inferred_type.is_empty())
@@ -6129,9 +6153,9 @@ symbolt *python_converter::create_symbol_for_unannotated_assign(
     // the original, unrewritten Attribute node before the real pass ever
     // runs.
     is_converting_rhs = true;
-    in_rhs_type_probe_ = true;
-    exprt rhs_expr = get_expr(rewrite_assign_rhs_node(ast_node)["value"]);
-    in_rhs_type_probe_ = false;
+    const exprt rhs_expr = probe_rhs_type(ast_node["value"], [&] {
+      return get_expr(rewrite_assign_rhs_node(ast_node)["value"]);
+    });
     is_converting_rhs = false;
 
     inferred_type = rhs_expr.type();
@@ -8879,15 +8903,19 @@ void python_converter::get_var_assign(
 
     if (
       container_is_list && target.contains("slice") &&
-      target["slice"].is_object() && ast_node.contains("value") &&
-      !ast_node["value"].is_null())
+      target["slice"].is_object() && has_non_null_value(ast_node))
     {
       is_converting_rhs = true;
-      exprt rhs = get_expr(ast_node["value"]);
+      // Any value but None is converted again below, where its walrus binds.
+      code_blockt walrus_block;
+      const exprt rhs = contains_named_expr(ast_node["value"])
+                          ? convert_into_block(ast_node["value"], walrus_block)
+                          : get_expr(ast_node["value"]);
       is_converting_rhs = false;
 
       if (rhs.type() == none_type())
       {
+        target_block.copy_to_operands(walrus_block);
         python_list list_handler(*this, target);
         list_handler.handle_subscript_assign_none(
           container_expr, target["slice"]);
@@ -8955,9 +8983,10 @@ void python_converter::get_var_assign(
             // Discarded probe: suppress the ZeroDivisionError guard so a
             // division here is not emitted (and its divisor not evaluated) an
             // extra time; the real RHS build below emits it once.
-            in_rhs_type_probe_ = true;
-            rhs = get_rhs_with_dict_resolution(ast_node, current_element_type);
-            in_rhs_type_probe_ = false;
+            rhs = probe_rhs_type(ast_node["value"], [&] {
+              return get_rhs_with_dict_resolution(
+                ast_node, current_element_type);
+            });
           }
         }
       }
