@@ -6681,10 +6681,15 @@ fn lower<'tcx>(
                             ),
                             ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
                             ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
-                            ("sinf32" | "sinf64" | "cosf32" | "cosf64", [x]) => {
+                            (
+                                "sinf32" | "sinf64" | "cosf32" | "cosf64" | "expf32" | "expf64"
+                                | "exp2f32" | "exp2f64" | "logf32" | "logf64" | "log2f32"
+                                | "log2f64" | "log10f32" | "log10f64",
+                                [x],
+                            ) => {
                                 (Op::FloatEnclosure, ctx.operand(&x.node)?, unit)
                             }
-                            ("powif32" | "powif64", [x, n]) => {
+                            ("powif32" | "powif64" | "powf32" | "powf64", [x, n]) => {
                                 (Op::FloatEnclosure, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
                             }
                             ("copysignf32" | "copysignf64", [x, y]) => {
@@ -6716,9 +6721,15 @@ fn lower<'tcx>(
                         let variant = match name.as_str() {
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
-                            // FloatEnclosure: 0 is sin, 1 is cos, 2 is powi.
+                            // FloatEnclosure: numbered as in rust_ffi.h.
                             "cosf32" | "cosf64" => 1,
                             "powif32" | "powif64" => 2,
+                            "expf32" | "expf64" => 3,
+                            "exp2f32" | "exp2f64" => 4,
+                            "logf32" | "logf64" => 5,
+                            "log2f32" | "log2f64" => 6,
+                            "log10f32" | "log10f64" => 7,
+                            "powf32" | "powf64" => 8,
                             "floorf32" | "floorf64" => 3,
                             "truncf32" | "truncf64" => 4,
                             _ => 0,

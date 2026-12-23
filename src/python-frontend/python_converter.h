@@ -1072,6 +1072,11 @@ private:
     const nlohmann::json &right,
     exprt &lhs);
   exprt build_power(exprt base, exprt exponent, const nlohmann::json &element);
+  exprt refuse_rounded_int_power(
+    exprt power,
+    const exprt &base,
+    const exprt &exponent,
+    const nlohmann::json &element);
   exprt build_guarded_binop(
     const std::string &op,
     exprt lhs,
@@ -1400,7 +1405,9 @@ private:
     const nlohmann::json &element,
     code_blockt &binding);
   bool reads_shared_storage(const exprt &e);
+  static bool may_write(const exprt &code, const exprt &read, bool shared);
   static exprt with_binding(code_blockt binding, const exprt &value);
+  exprt current_storage(const exprt &value, bool hoist);
   void keep_argument(
     const nlohmann::json &call,
     exprt &arg,
