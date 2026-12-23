@@ -322,6 +322,16 @@ def _rename_rebound(module, name, sites):
     return added
 
 
+def _module_bindings(module):
+    """How many places bind each module-level name."""
+    # These bind one from inside a nested scope.
+    declarations = [
+        getattr(n, "target", n) for n in ast.walk(module)
+        if isinstance(n, (ast.Global, ast.NamedExpr))
+    ]
+    return binding_sites(module, [*_own_scope_nodes(module), *declarations])
+
+
 def _rebound_names(module):
     """The indices of the statements that bind each name that defs and imports
     alone bind, more than once and to more than one object."""
@@ -330,20 +340,15 @@ def _rebound_names(module):
     for index, stmt in enumerate(body):
         for name in _statement_binds(stmt):
             sites[name].append(index)
-    # These bind a module-level name from inside a nested scope.
-    declarations = [
-        getattr(n, "target", n) for n in ast.walk(module)
-        if isinstance(n, (ast.Global, ast.NamedExpr))
-    ]
-    bound = binding_sites(module, [*_own_scope_nodes(module), *declarations])
+    bound = _module_bindings(module)
     for name, indices in sites.items():
         if len(indices) < 2 or bound[name] != sum(not _is_star(body[i]) for i in indices):
             continue
         imports = [body[i] for i in indices if not isinstance(body[i], _FUNCTIONS)]
         if len(imports) == len(indices) and not _imports_rebind(imports, name):
             continue
-        # The converter runs the builtin for an import of its name, def or not.
-        if not (imports and hasattr(builtins, name)):
+        # The converter runs a builtin class for an import of its name, def or not.
+        if not (imports and isinstance(getattr(builtins, name, None), type)):
             yield name, indices
 
 

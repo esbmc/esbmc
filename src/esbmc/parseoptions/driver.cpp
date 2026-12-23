@@ -105,8 +105,8 @@ extern "C"
 #define CLR_RESET "\033[0m"
 
 /// The forked k-induction processes each keep their own property table, and
-/// the one that concludes the run reports its base-case bound as PASSED (D4 of
-/// docs/roadmap/multi-property-strategy-plan.md). The other flags listed turn
+/// the one that concludes the run reports its base-case bound as PASSED
+/// (#7968). The other flags listed turn
 /// --multi-property on. The TS strategies never run under this driver, yet
 /// they drop the loop-entry flags its inductive step needs (#10154).
 /// --statistics would print once per forked process.

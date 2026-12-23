@@ -3529,6 +3529,20 @@ bool solidity_convertert::get_binary_operator_expr(
   // 4.2 Copy to operands
   new_expr.copy_to_operands(lhs, rhs);
 
+  switch (opcode)
+  {
+  case SolidityGrammar::ExpressionT::BO_Add:
+  case SolidityGrammar::ExpressionT::BO_Sub:
+  case SolidityGrammar::ExpressionT::BO_Mul:
+  case SolidityGrammar::ExpressionT::BO_Div:
+  case SolidityGrammar::ExpressionT::BO_Rem:
+    // Keeps the C adjuster from promoting the operands to int.
+    new_expr.type().set("#extint", true);
+    break;
+  default:
+    break;
+  }
+
   // Solidity has no integer promotion: the bits shifted out of the left
   // operand's type are lost. They are masked off, as --overflow-check reports
   // a cast that drops them.
@@ -3684,6 +3698,13 @@ bool solidity_convertert::get_compound_assign_expr(
 
   new_expr.copy_to_operands(lhs, rhs);
   new_expr.location() = location;
+  if (lhs.type() == rhs.type())
+  {
+    // Keeps the C adjuster from promoting the operands to int.
+    typet computation_type = lhs.type();
+    computation_type.set("#extint", true);
+    new_expr.set("computation_type", computation_type);
+  }
   return false;
 }
 

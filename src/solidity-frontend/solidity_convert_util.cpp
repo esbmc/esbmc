@@ -24,6 +24,17 @@
 
 #include <fstream>
 
+// The converter lowers a.pop() to `length = length - 1`, an operator the source
+// does not have.
+static bool is_array_pop(const nlohmann::json &ast_node)
+{
+  const nlohmann::json *call = &ast_node;
+  if (call->value("nodeType", "") == "ExpressionStatement")
+    call = &call->at("expression");
+  return call->value("nodeType", "") == "FunctionCall" &&
+         call->at("expression").value("memberName", "") == "pop";
+}
+
 void solidity_convertert::get_location_from_node(
   const nlohmann::json &ast_node,
   locationt &location)
@@ -32,6 +43,10 @@ void solidity_convertert::get_location_from_node(
   location.set_file(
     absolute_path); // assume absolute_path is the name of the contrace file,
                     // since we ran solc in the same directory
+  if (in_unchecked_block)
+    location.set("#sol_unchecked", "1");
+  else if (has_checked_arithmetic && !is_array_pop(ast_node))
+    location.set("#sol_checked", "1");
 
   // To annotate local declaration within a function
   if (current_functionDecl)
