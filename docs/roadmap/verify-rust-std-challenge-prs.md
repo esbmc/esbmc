@@ -3433,3 +3433,7 @@ stated there; no challenge is solved.
 
 Next by priority: niche tags (the rest of esbmc#12851), then the `append` false
 alarm esbmc#12914, then initialisation tracking (esbmc#12850), which Ch23 requires.
+
+### Native frontend: enums with a niche tag (esbmc#12851)
+
+Status: in progress (this PR, `vrs/fix-12851-niche-tags`).
