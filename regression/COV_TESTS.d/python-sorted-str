@@ -1,2 +1,3 @@
 regression/python/sorted_str
 regression/python/sorted_str_fail
+regression/python/sorted_str_param_fail
