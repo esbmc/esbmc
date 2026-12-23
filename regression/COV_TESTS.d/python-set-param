@@ -1,2 +1,3 @@
 regression/python/set_param
 regression/python/set_param_eq_list_fail
+regression/python/set_param_ne_reordered_fail
