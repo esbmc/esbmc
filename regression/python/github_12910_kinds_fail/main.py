@@ -25,6 +25,14 @@ def first(a: list[int], b: list[int]) -> int:
     return a[0] * 10 + b[0]
 
 
+def grow(a: list[int], b: list[int]) -> None:
+    a.append(9)
+
+
+def add_x(a: Point, b: Point) -> int:
+    return a.x * 10 + b.x
+
+
 def local() -> int:
     k = 1
     return add(k, (k := 5))
@@ -65,6 +73,19 @@ def lists() -> int:
     return first(xs, (xs := [2]))
 
 
+def aliased() -> int:
+    xs = [1]
+    ys = xs
+    grow(xs, (xs := [2]))
+    return len(ys) * 10 + len(xs)
+
+
+def instances() -> int:
+    p = Point(1, 0)
+    q = Point(2, 0)
+    return add_x(p, (p := q))
+
+
 assert local() == 55
 assert compound() == 26
 assert keyword() == 51
@@ -73,6 +94,10 @@ assert from_call() == 31
 assert through_value() == 15
 assert strings() == "ab"
 assert lists() == 12
+assert aliased() == 21
+assert instances() == 12
+in_lambda = lambda k: add(k, (k := 5))
+assert in_lambda(1) == 15
 n = 1
 p = Point(n, (n := 5))
 assert p.x == 1 and p.y == 5

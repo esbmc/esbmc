@@ -1579,6 +1579,25 @@ bool python_converter::reads_shared_storage(const exprt &e)
            });
 }
 
+/// Whether running \p code may write a variable \p read names; \p shared tells
+/// whether a call can.
+bool python_converter::may_write(
+  const exprt &code,
+  const exprt &read,
+  bool shared)
+{
+  if (shared && (code.is_function_call() || code.id() == "sideeffect"))
+    return true;
+  if (
+    code.is_code() && code.statement() == "assign" && code.op0().is_symbol() &&
+    mentions_symbol(read, {code.op0().identifier()}))
+    return true;
+  return std::any_of(
+    code.operands().begin(), code.operands().end(), [&](const exprt &op) {
+      return may_write(op, read, shared);
+    });
+}
+
 /// \p value evaluated after \p binding, where it stands.
 exprt python_converter::with_binding(code_blockt binding, const exprt &value)
 {

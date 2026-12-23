@@ -1096,19 +1096,27 @@ exprt python_converter::convert_argument(
   if (!block)
     return get_expr(node);
 
-  const auto runs_code = [](const exprt &e) {
-    return e.is_function_call() || has_side_effect(e);
-  };
   const size_t planted_from = block->operands().size();
   exprt next = get_expr(node);
-  const bool effect = runs_code(next);
+  // No variable is asked about, so this holds only if next makes a call.
+  const bool effect = may_write(next, nil_exprt(), true);
+  // Whether what node planted, a walrus's assignment (#12910) say, may write
+  // what arg reads; calls tells whether a call counts.
+  const auto overwritten = [&](const exprt &arg, bool calls) {
+    return std::any_of(
+      block->operands().begin() + planted_from,
+      block->operands().end(),
+      [&](const exprt &code) {
+        return may_write(code, argument_value(arg), calls);
+      });
+  };
   // Slot order is not evaluation order where node planted statements, or where
   // a keyword fills a slot ahead of an argument evaluated before it.
   const bool ordered =
     std::none_of(
-      block->operands().begin() + planted_from,
-      block->operands().end(),
-      runs_code) &&
+      args.begin(),
+      args.end(),
+      [&](const exprt &arg) { return overwritten(arg, true); }) &&
     std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
       return has_side_effect(arg) ||
              (effect && reads_shared_storage(argument_value(arg)));
@@ -1121,7 +1129,7 @@ exprt python_converter::convert_argument(
   code_blockt before_next;
   for (exprt &arg : args)
     if (
-      reads_shared_storage(argument_value(arg)) ||
+      reads_shared_storage(argument_value(arg)) || overwritten(arg, false) ||
       (hoist && has_side_effect(arg)))
       keep_argument(call, arg, hoist, kept, ordered ? &before_next : nullptr);
   block->operands().insert(
