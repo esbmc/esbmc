@@ -515,8 +515,10 @@ exprt python_list::compare(
         if (!lhs_elem_sym || !rhs_elem_sym)
           return false;
 
-        const typet &lhs_elem_type = lhs_elem_sym->get_type();
-        const typet &rhs_elem_type = rhs_elem_sym->get_type();
+        const typet lhs_elem_type =
+          type_handler::int_storage_type(lhs_elem_sym->get_type());
+        const typet rhs_elem_type =
+          type_handler::int_storage_type(rhs_elem_sym->get_type());
         const bool lhs_is_list = lhs_elem_type == list_model_type;
         const bool rhs_is_list = rhs_elem_type == list_model_type;
         const exprt index = from_integer(BigInt(i), size_type());
@@ -623,12 +625,12 @@ exprt python_list::compare(
             const std::string rhs_elem_id = elem_types().element_id(rhs_id, i);
             const symbolt *lhs_elem_sym = converter_.find_symbol(lhs_elem_id);
             const symbolt *rhs_elem_sym = converter_.find_symbol(rhs_elem_id);
-            const typet lhs_elem_type =
+            const typet lhs_elem_type = type_handler::int_storage_type(
               lhs_elem_sym ? lhs_elem_sym->get_type()
-                           : elem_types().element_type(lhs_id, i);
-            const typet rhs_elem_type =
+                           : elem_types().element_type(lhs_id, i));
+            const typet rhs_elem_type = type_handler::int_storage_type(
               rhs_elem_sym ? rhs_elem_sym->get_type()
-                           : elem_types().element_type(rhs_id, i);
+                           : elem_types().element_type(rhs_id, i));
             if (lhs_elem_type.is_nil() || rhs_elem_type.is_nil())
             {
               comparable = false;

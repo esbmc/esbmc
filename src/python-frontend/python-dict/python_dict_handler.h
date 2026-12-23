@@ -245,6 +245,20 @@ public:
   /// Stop a lookup with a key of unknown type, which would never match.
   void refuse_untyped_key(const typet &key_type, const locationt &location);
 
+  /// Whether the dict whose keys member is @p keys may hold @p key's number
+  /// under another type: 1, 1.0 and True are one key. False when no key type
+  /// is recorded, as for a nondet dict or a parameter.
+  bool may_hold_other_number_key(const exprt &key, const exprt &keys) const;
+
+  /// @p find_call, or a search of the same keys for @p key by value.
+  codet key_lookup(
+    const code_function_callt &find_call,
+    const exprt &key,
+    const nlohmann::json &node);
+
+  /// Whether @p key is one of @p keys.
+  exprt contains_key(const exprt &key, const exprt &keys);
+
   /// Stop a read of unknown type that can see a value other than a scalar.
   void refuse_untyped_aggregate_read(
     const exprt &dict_expr,

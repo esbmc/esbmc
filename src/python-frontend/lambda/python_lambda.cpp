@@ -236,16 +236,18 @@ typet python_lambda::infer_lambda_return_type(
 
 // Whether a lambda's signature takes the type its body actually returns
 // rather than the inferred default: a function pointer (nested lambda), an
-// Optional[T] struct, or an integral value, which a `double` default rounds
-// above 2**53 (#7745).
+// Optional[T] struct, a tuple, or an integral value, which a `double` default
+// rounds above 2**53 (#7745).
 static bool declares_body_return_type(const typet &actual)
 {
-  const bool is_optional_struct =
-    actual.is_struct() &&
-    actual.get("tag").as_string().find("Optional_") != std::string::npos;
+  const std::string tag =
+    actual.is_struct() ? actual.get("tag").as_string() : std::string();
+  const bool is_optional_or_tuple =
+    tag.find("Optional_") != std::string::npos ||
+    tag.rfind("tag-tuple", 0) == 0;
   const type2tc probe = python_expr::scalar_probe_type(actual);
   return (actual.is_pointer() && actual.subtype().is_code()) ||
-         is_optional_struct || is_signedbv_type(probe) ||
+         is_optional_or_tuple || is_signedbv_type(probe) ||
          is_unsignedbv_type(probe) || is_bool_type(probe) ||
          type_utils::is_string_type(actual);
 }
@@ -695,6 +697,9 @@ literal_type(const nlohmann::json &value, type_handler &types)
     return types.get_typet(std::string("int"));
   if (literal.is_number_float())
     return types.get_typet(std::string("float"));
+  // A str parameter is a char pointer, as an annotated one is (#12815).
+  if (literal.is_string() && !value.contains("encoded_bytes"))
+    return gen_pointer_type(signed_char_type());
   return std::nullopt;
 }
 
@@ -709,6 +714,8 @@ assigned_scalar_type(const nlohmann::json &stmt, type_handler &types)
     return literal;
 
   const std::string annotation = stmt["annotation"].value("id", "");
+  if (annotation == "str" && literal && literal->is_pointer())
+    return literal;
   if (annotation != "int" && annotation != "bool" && annotation != "float")
     return std::nullopt;
   const typet annotated = types.get_typet(annotation);

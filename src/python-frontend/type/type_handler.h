@@ -279,6 +279,11 @@ public:
    */
   static typet python_int_typet();
 
+  /// The type a container cell of type @p t has. The list model compares sizes
+  /// before values, so python_int_typet() is stored at the size of other ints;
+  /// under --ir the cast keeps the value.
+  static typet int_storage_type(const typet &t);
+
   /// Bit width of python_int_typet() — exposed for callsites that need to
   /// compute representable ranges (e.g. constant-fold exponent caps).
   static unsigned python_int_width();
