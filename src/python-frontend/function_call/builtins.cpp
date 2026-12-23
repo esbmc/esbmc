@@ -520,15 +520,25 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
 
 /// isinstance(obj, list) or isinstance(obj, tuple) when either answer comes
 /// from the list model: a list that tuple(x) built is marked as a tuple
-/// (#8777), and None is neither. Empty for any other check.
+/// (#8777), and None is neither. Empty for any other check, and for a
+/// parameter whose type was lost (`void *`), which may point to a list.
 std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
 {
   const bool list_typed = obj.type() == type_handler_.get_list_type();
+  // symex traces a parameter to the object its caller passed; a value read
+  // out of a list's storage it cannot trace.
+  const symbolt *symbol =
+    obj.is_symbol() ? converter_.find_symbol(obj.identifier().as_string())
+                    : nullptr;
+  const bool untyped_parameter = symbol && symbol->is_parameter &&
+                                 obj.type().is_pointer() &&
+                                 obj.type().subtype().id() == "empty";
   if (!list_typed)
-    return type_name == "list" ? std::optional<exprt>(false_exprt())
-                               : std::nullopt;
+    return type_name == "list" && !untyped_parameter
+             ? std::optional<exprt>(false_exprt())
+             : std::nullopt;
   if (type_name != "list" && type_name != "tuple")
     return std::nullopt;
   const exprt is_tuple =
@@ -775,7 +785,7 @@ void function_call_expr::plant_untyped_isinstance_refusal(
 {
   if (
     binding.is_not_nil() || !operand.is_symbol() ||
-    !operand.type().is_pointer() || operand.type().subtype().id() != "empty" ||
+    !python_expr::is_void_pointer(operand.type()) ||
     !tests_type_of(answer, operand) || !converter_.can_emit_runtime_guard())
     return;
   expr2tc value, untyped;

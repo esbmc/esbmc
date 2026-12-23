@@ -34,12 +34,13 @@ multinomial coefficient `(k₁ + … + kₙ)! / (k₁! ⋯ kₙ!)` — so ESBMC 
 explosion in complementary ways: bounding context switches [2], partial-order
 reduction [3], state hashing, and sleep sets.
 
-At the end of a run ESBMC reports how the exploration spent its schedules and
-what each reduction pruned, so a reduction's contribution can be measured
-without re-running with each knob toggled:
+At the end of a run ESBMC reports how many schedules the exploration visited
+and what each reduction pruned, so a reduction's contribution can be measured
+without re-running with each option toggled. For the two-thread lost-update
+program above:
 
 ```
-Schedules explored: 940 (pruned by MPOR: 296, by state hashing: 0)
+Schedule reduction: peak_threads 3, schedules_explored 174, pruned_by_mpor 141, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 0
 ```
 
 The line is omitted for sequential programs, which never have a schedule to
@@ -196,21 +197,26 @@ them. It sets no context bound, but loops and recursion are still unwound, so a
 An assumption that fails halts only the thread that runs it. Despite the name,
 the encoding is separate from the partial-order *reduction* above.
 
-The shared objects are globals that are scalars, or arrays or structs of them;
-heap objects that threads share; and locals whose address a thread receives as
-its argument. A global pointer may hold null, the address of (part of) a shared
-global, or a heap object. A scope check runs first and stops with
+The shared objects are globals that are scalars or pointers, or arrays, structs
+or unions of them; heap objects that threads share; and locals whose address
+reaches another thread, through a thread argument, a global pointer or a store
+through a pointer. A scope check runs first and stops with
 `--partial-order does not support … yet, at <location>` at the first construct
 it does not handle; symbolic execution stops with the same message for the
-pointer and thread-argument cases it cannot resolve. Calls through function
-pointers, barriers, thread-specific data, `sem_getvalue`, recursive or
-error-checking mutexes, and pthread calls outside the modelled set are rejected
-(`src/goto-programs/partial_order_scope.cpp`). Under `--deadlock-check` the
-check also rejects assumptions, `pthread_once`, semaphores, condition waits,
-`mtx_timedlock` and `cnd_timedwait`; read/write locks, trylocks and
-`pthread_exit` are accepted
+pointer and thread-argument cases it cannot resolve. The check accepts the
+modelled mutexes (normal, recursive and error-checking), spinlocks, read/write
+locks, condition variables, semaphores, barriers, thread-specific data,
+cancellation and cleanup handlers, and calls through function pointers to user
+functions or to functions without a body. It rejects thread API calls outside
+the modelled set, taking the address of a function of the operational model,
+reads of the scheduler's thread counters, and a few order-dependent uses such
+as `pthread_key_create` outside `main`
+(`src/goto-programs/partial_order_scope.cpp`). Under `--deadlock-check` it also
+rejects `pthread_once`, semaphores, `pthread_barrier_wait`,
+`pthread_cond_timedwait`, `mtx_timedlock`, `cnd_wait` and `cnd_timedwait`;
+assumptions, read/write locks, trylocks and `pthread_exit` are accepted
 ([#11554](https://github.com/esbmc/esbmc/pull/11554),
-[#11573](https://github.com/esbmc/esbmc/pull/11573)).
+[#12210](https://github.com/esbmc/esbmc/pull/12210)).
 
 `--data-races-check` claims races between events, on scalars and on the
 elements and fields of arrays and structs, including those of locals that
@@ -232,7 +238,7 @@ concurrent program only through the forward condition. It is rejected with
 `--schedule`, `--incremental-context-bound`, `--state-hashing`,
 `--termination`, `--ltl`, `--interactive-ileaves`, `--interval-symex-assert`,
 `--slice-assumes` and `--falsify-context-bound`
-(`src/esbmc/parseoptions/driver.cpp`). Because `--sv-comp` sets
+(`src/esbmc/parseoptions/driver.cpp`, `bmc_strategy.cpp`). Because `--sv-comp` sets
 `--falsify-context-bound` for a program that starts a thread, `--sv-comp
 --partial-order` on such a program stops with that error unless
 `--multi-property` or `--falsify-context-bound 0` is also given. Counterexample
@@ -358,12 +364,12 @@ rather than the host implementation. On the POSIX side that model covers:
 
 | Primitive | Notes |
 |---|---|
-| Mutexes | `PTHREAD_MUTEX_NORMAL`, `PTHREAD_MUTEX_RECURSIVE` and `PTHREAD_MUTEX_ERRORCHECK`, selected through `pthread_mutexattr_settype`. A recursive re-lock by the owner is not a deadlock; an error-checking one returns `EDEADLK` |
-| Read/write locks | `pthread_rwlock_rdlock` / `wrlock` participate in the wait graph, so a genuine rwlock deadlock is reported |
+| Mutexes | `PTHREAD_MUTEX_NORMAL`, `PTHREAD_MUTEX_RECURSIVE` and `PTHREAD_MUTEX_ERRORCHECK`, selected through `pthread_mutexattr_settype`. A recursive re-lock by the owner is not a deadlock; an error-checking one returns `EDEADLK`. Unlocking a recursive mutex the caller does not hold returns `EPERM` and releases nothing ([#12746](https://github.com/esbmc/esbmc/pull/12746)). `pthread_mutex_timedlock` takes a free lock at once; on a held lock it either fails with `ETIMEDOUT` or waits and takes it, chosen nondeterministically, so the timeout value is not modelled |
+| Read/write locks | `pthread_rwlock_rdlock` / `wrlock` participate in the wait graph, so a genuine rwlock deadlock is reported. The timed variants behave like `pthread_mutex_timedlock` ([#12738](https://github.com/esbmc/esbmc/pull/12738)) |
 | Barriers | `pthread_barrier_init` / `wait` / `destroy`, with waiter accounting |
 | Spinlocks | `pthread_spin_lock` / `trylock` / `unlock` |
 | Condition variables, semaphores | `pthread_cond_*`, `sem_*`. `sem_trywait` fails with `EAGAIN` instead of blocking, and `sem_timedwait` may fail with `ETIMEDOUT`; the timeout value is not modelled. `sem_getvalue` stores the count, or 0 while threads wait ([#11306](https://github.com/esbmc/esbmc/pull/11306)) |
-| Thread-specific data | `pthread_key_create`, `pthread_getspecific` and `pthread_setspecific` keep one value per thread and key. `pthread_exit` runs the cleanup handlers before the key destructors, and the destructors run before `pthread_join` returns, interleaved with other threads |
+| Thread-specific data | `pthread_key_create`, `pthread_getspecific` and `pthread_setspecific` keep one value per thread and key. `pthread_exit` runs the cleanup handlers before the key destructors, and the destructors run before `pthread_join` returns, interleaved with other threads. `pthread_key_delete` (and `tss_delete`) removes the key's destructor ([#12738](https://github.com/esbmc/esbmc/pull/12738)) |
 
 Every mutex, spinlock and read/write lock release, every read/write lock
 acquire, and a thread that starts waiting at a barrier is a context switch
@@ -387,9 +393,9 @@ bound — increasing `--context-bound` (or removing it) explores deeper schedule
 at higher cost. A clean `--partial-order` result is relative to the unwinding
 bound, a clean `--rounds K` result covers only executions within *K* rounds,
 and the no-race answer of `--static-race-check` assumes no out-of-bounds
-access. `--interval-analysis` analyses each thread as if it ran alone, so on a
-program that starts a thread it can exclude values another thread writes and
-hide a violation (see [Interval Analysis](/docs/theory/interval-analysis#limitations)).
+access. `--interval-analysis` analyses each thread as if it ran alone, so ESBMC
+ignores it on a program that may create a thread (see
+[Interval Analysis](/docs/theory/interval-analysis#limitations)).
 
 ## References
 

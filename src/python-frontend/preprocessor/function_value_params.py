@@ -10,7 +10,7 @@ module unchanged.
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, parent_map
 from preprocessor.function_value_methods import (_binding_count, _has_plain_signature, _is_local_to,
                                                  _module_scope_walk)
 from preprocessor.function_value_types import _own_nodes
@@ -20,10 +20,7 @@ _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 def _call_sites(module, name):
     """The calls whose callee is the module-level `name`, or None when it is read otherwise."""
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(module)
     calls = []
     for node in _module_scope_walk(module, name):
         if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load):

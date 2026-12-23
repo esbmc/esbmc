@@ -25,7 +25,7 @@ This page is a reference of Solidity language constructs and built-ins currently
 - **Fixed-size arrays**: `T[N]`
 - **Dynamic arrays**: `T[]`
 - **Multi-dimensional arrays**: `T[][]`, `T[][N]`, `T[N][]`, `T[N][M]`
-- **Mappings**: `mapping(K => V)`, including nested mappings
+- **Mappings**: `mapping(K => V)`, including nested mappings and mappings with array values, also in contracts created with `new` ([#13007](https://github.com/esbmc/esbmc/pull/13007)); see [Limitations](/docs/solidity/limitations#unsupported-or-partially-supported-constructs) for mappings passed as storage parameters
 - **Structs**
 - **Tuples** (used in destructuring assignments and multi-return)
 
@@ -38,10 +38,10 @@ This page is a reference of Solidity language constructs and built-ins currently
 - **Contract definitions**, including the contract-as-type pattern (`MyContract c = new MyContract(...)`)
 - **Abstract contracts**, **interfaces**, and **libraries**
 - **Single and multiple inheritance** with C3 linearisation
-- **`super` calls** resolved against the linearised base list
+- **`super` calls** resolved by the linearisation of the most derived contract, and run in its context ([#12904](https://github.com/esbmc/esbmc/pull/12904))
 - **`this`** as the implicit receiver
 - **Visibility modifiers**: `public`, `private`, `internal`, `external`
-- **Function modifiers** (inlined into call sites)
+- **Function modifiers**, with parameters, `return` and more than one `_`; the function body and each modifier run in their own frame ([#12879](https://github.com/esbmc/esbmc/pull/12879))
 - **Constructors**, **`receive`** functions, **`fallback`** functions, **`payable`** attribute
 - **Virtual / override** with linearised dispatch
 - **Events** (parsed; treated as no-ops for verification)
@@ -58,6 +58,7 @@ This page is a reference of Solidity language constructs and built-ins currently
 - `require(cond)` — modelled as `__ESBMC_assume(cond)`
 - `assert(cond)` — modelled as a verification claim
 - `revert(msg)` / `revert MyError(...)` — modelled as `__ESBMC_assume(false)`
+- Checked arithmetic: when the pragma requires Solidity 0.8.0 or later, an overflow reverts, which ends the path as `revert()` does. `--overflow-check` also reports it. Other contracts wrap
 - `unchecked { ... }` blocks: arithmetic inside is never checked for overflow, even under `--overflow-check` or `--unsigned-overflow-check`, and wraps as Solidity specifies. A left shift is never checked for overflow, inside or outside such a block, since Solidity truncates its result
 
 ## Operators
@@ -87,7 +88,7 @@ These are non-deterministic per call but stable within a single call's body.
 
 ### Address Members
 
-- `address(x).balance`
+- `address(x).balance` (see [Balance Model](/docs/solidity/limitations#balance-model))
 - `payable(addr).transfer(amt)`, `payable(addr).send(amt)`
 - `addr.call(data)`, `addr.delegatecall(data)`, `addr.staticcall(data)`
 - `address(this)`, `address(c)` for a contract instance `c`
@@ -124,7 +125,7 @@ These are non-deterministic per call but stable within a single call's body.
 ### Contract-Related
 
 - `selfdestruct(payable)` — drains the contract's balance to the recipient address
-- Contract deployment via `new T(...)` and `new T{value: ...}(...)`
+- Contract deployment via `new T(...)` and `new T{value: ...}(...)`; each created contract gets its own address ([#12931](https://github.com/esbmc/esbmc/pull/12931))
 
 ### Ether and Time Units
 
