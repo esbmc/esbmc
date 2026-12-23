@@ -2718,7 +2718,7 @@ exprt function_call_expr::handle_complex() const
     // SMT expression that aborts the encoder, so reject it explicitly.
     auto is_char_subtype = [](const typet &t) {
       const type2tc probe = python_expr::scalar_probe_type(t);
-      return t == char_type() ||
+      return type_utils::is_char_integer(t) ||
              (is_signedbv_type(probe) &&
               to_signedbv_type(t).get_width() == 8) ||
              (is_unsignedbv_type(probe) &&

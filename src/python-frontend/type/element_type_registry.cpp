@@ -1,5 +1,6 @@
 #include <python-frontend/type/element_type_registry.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_expr_builder.h>
 #include <irep2/irep2_utils.h>
 
@@ -13,8 +14,8 @@ namespace
 {
 bool is_string_type(const typet &t)
 {
-  return (t.is_array() && t.subtype() == char_type()) ||
-         (t.is_pointer() && t.subtype() == char_type());
+  return (t.is_array() && type_utils::is_char_integer(t.subtype())) ||
+         (t.is_pointer() && type_utils::is_char_integer(t.subtype()));
 }
 
 bool is_integer_type(const typet &t)
@@ -33,7 +34,7 @@ bool is_float_type(const typet &t)
 // and an int takes its storage type.
 typet stored_element_type(const typet &t)
 {
-  if (t == char_type())
+  if (type_utils::is_char_integer(t))
     return array_typet(char_type(), from_integer(2, size_type()));
   return type_handler::int_storage_type(t);
 }
@@ -240,7 +241,8 @@ bool element_type_registry::mixes_str_and_number(
   const std::vector<typet> &types)
 {
   auto is_str = [](const typet &t) {
-    return (t.is_array() || t.is_pointer()) && t.subtype() == char_type();
+    return (t.is_array() || t.is_pointer()) &&
+           type_utils::is_char_integer(t.subtype());
   };
   auto is_number = [](const typet &t) {
     const type2tc probe = python_expr::scalar_probe_type(t);

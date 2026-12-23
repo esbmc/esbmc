@@ -7682,7 +7682,7 @@ std::vector<std::vector<exprt>> numpy_call_expr::runtime_entries(
   const exprt value = converter_.get_expr(arg);
   converter_.current_lhs = lhs;
   const typet &leaf = array_leaf_type(value.type());
-  if (!type_utils::is_number_type(leaf) || leaf == char_type())
+  if (!type_utils::is_number_type(leaf) || type_utils::is_char_integer(leaf))
     return {};
   shape = type_handler_.get_array_type_shape(value.type());
   if (shape->empty())
@@ -11245,7 +11245,7 @@ void numpy_call_expr::reject_non_numeric_elements(
   const typet &type)
 {
   const typet &leaf = array_leaf_type(type);
-  if (type.is_array() && leaf == char_type())
+  if (type.is_array() && type_utils::is_char_integer(leaf))
     throw std::runtime_error(
       "TypeError: numpy." + function + " of a string array is not supported");
   if (is_complex_type(leaf))

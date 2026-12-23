@@ -7593,3 +7593,31 @@ verify that is a false alarm on master. No caller enables the branch in `char_ut
 Unit tests 1086/1086. Of the 235 tests with a true answer, seven are KNOWNBUG and unchanged; the other 228 pass under Bitwuzla or the
 solver their flags name, and 225 under Z3. The other three give no verdict in 150 s under Z3 on master either. The five new tests pass
 under both. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 247. The character type tests read the IREP2 type (2026-12-23)
+
+A `str` is a char array or a `char *`, and 51 places in the Python frontend recognised its element by comparing a legacy type with
+`char_type()`. They now share `type_utils::is_char_integer`, which reads the IREP2 type. `is_char_storage`, the same test without the
+elements `numpy_integer_type` tags, and `is_fixed_width_unsigned` read it too, and so do the callers that go through them: both
+`is_string_type` and `is_numpy_string_array`. The comparison ignored the tag, so the 51 places use `is_char_integer` and still accept a
+NumPy `int8`. `scalar_kind` also answers a union without migrating it. No refusal changed. An 8-bit C bitfield would now read as a char;
+no operational model declares one. Still legacy: the array and pointer tests around these, and `is_complex64_type`.
+
+Evidence: `--goto-functions-only` output of 1113 `regression/python` and `regression/numpy` programs, half chosen by name and half at
+random from those a grep for these constructs selects, is identical to master's, apart from timings, temporary paths, `__file__`,
+`unpack` and `compvar` names. The build compared the old and new answer at each call; over those and 202 more programs none disagrees.
+
+Each of the 51 places was then made to answer false, one at a time, in up to 26 of the tests where it answers true. Existing tests change
+verdict for 19. The new `irep2_dict_popitem_str{,_fail}`, `irep2_char_argument_str{,_fail}`, `irep2_list_append_char{,_fail}`,
+`irep2_char_ifexp_str{,_fail}`, `irep2_list_for_str_parameter{,_fail}` and `irep2_ufunc_out_str_array_unsupported` pin six more, and
+`irep2_str_of_str{,_fail}` pin `convert_to_string` again. Twelve change only the GOTO program: the string default of `dict.get`, the
+interned tag of a dynamic value, a pointer and a character in the element type registry, `strlen` of a `char *`, `ord` of a folded
+string, `len` of a constant, format padding, the folds of `replace`, `find` and a tuple of affixes, and the operand name of a `complex`
+error. Nine answer true without effect: `complex()` of a character, both tests of `char_as_string`, the number-to-string rebind, two in
+`dict.pop`, two in the registry, and `ensure_null_terminated_string`. Five never answer true in the programs tried: an array result of
+`setdefault`, the linear algebra entries, a constant without operands, and the two that keep a `str` out of the `bytes` folds.
+`is_fixed_width_unsigned` is pinned by `uint64_above_int64_max{,_fail}`, and a unit test covers all three predicates.
+
+Unit tests 1088/1088. Of the 778 tests in which a changed predicate answers true, seven are KNOWNBUG or FUTURE; the other 771, the new
+ones included, pass under Bitwuzla or the solver their flags name, and 762 under Z3. The other nine give no verdict in 120 s under Z3 on
+master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.

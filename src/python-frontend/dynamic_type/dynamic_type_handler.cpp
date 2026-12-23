@@ -1122,7 +1122,7 @@ exprt dynamic_type_handler::build_scalar_payload(
   // the bounded-length helper, +1 for the trailing NUL.
   if (
     value_to_store.type().is_pointer() &&
-    value_to_store.type().subtype() == char_type())
+    type_utils::is_char_integer(value_to_store.type().subtype()))
   {
     const symbolt *strlen_func = converter_.symbol_table().find_symbol(
       "c:@F@__python_scalar_strlen_bounded");
@@ -1172,7 +1172,7 @@ std::vector<codet> dynamic_type_handler::build_tag_field_assigns(
   exprt tag_value;
   if (
     interned_text && rhs.type().is_array() &&
-    rhs.type().subtype() == char_type())
+    type_utils::is_char_integer(rhs.type().subtype()))
     tag_value = interned_str_payload(*interned_text, rhs, elem_size);
   else
     tag_value = module_name_payload(rhs, location, instructions, elem_size);

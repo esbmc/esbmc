@@ -495,6 +495,68 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "the character tests tell a str's character from an 8-bit number",
+  "[python-frontend][irep2][char-storage]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  struct expectation
+  {
+    typet type;
+    bool is_integer, is_storage, is_fixed_width;
+  };
+  typet char_tag = char_type();
+  type_utils::set_cpp_type(char_tag, "char");
+  typet const_char = char_type();
+  const_char.cmt_constant(true);
+  typet uint64_tag = unsignedbv_typet(64);
+  type_utils::set_cpp_type(uint64_tag, "fixed_width_unsigned");
+  const typet other_sign = char_type().id() == typet::t_signedbv
+                             ? typet(unsignedbv_typet(8))
+                             : typet(signedbv_typet(8));
+  const typet unsized = array_typet(char_type(), nil_exprt());
+  struct_typet holds_unsized;
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  code_typet returns_unsized;
+  returns_unsized.return_type() = unsized;
+  union_typet union_of_unsized;
+  union_of_unsized.components().emplace_back("a", "a", unsized);
+
+  const std::vector<expectation> cases = {
+    {char_type(), true, true, false},
+    {char_tag, true, true, false},
+    {const_char, true, true, false},
+    {type_utils::numpy_integer_type(char_type()), true, false, false},
+    {other_sign, false, false, false},
+    {signedbv_typet(7), false, false, false},
+    {signedbv_typet(9), false, false, false},
+    {bool_typet(), false, false, false},
+    {double_type(), false, false, false},
+    {uint64_tag, false, false, true},
+    {unsignedbv_typet(64), false, false, false},
+    {unsized, false, false, false},
+    {pointer_typet(char_type()), false, false, false},
+    {holds_unsized, false, false, false},
+    {union_of_unsized, false, false, false},
+    {returns_unsized, false, false, false},
+    {empty_typet(), false, false, false},
+    {typet(), false, false, false},
+    {static_cast<const typet &>(get_nil_irep()), false, false, false}};
+
+  for (const expectation &c : cases)
+  {
+    INFO(c.type.pretty());
+    REQUIRE(type_utils::is_char_integer(c.type) == c.is_integer);
+    REQUIRE(type_utils::is_char_storage(c.type) == c.is_storage);
+    REQUIRE(type_utils::is_fixed_width_unsigned(c.type) == c.is_fixed_width);
+  }
+
+  REQUIRE(type_utils::is_string_type(unsized));
+  REQUIRE(type_utils::is_string_type(pointer_typet(unsized)));
+}
+
+TEST_CASE(
   "is_void_pointer accepts only a pointer to the empty type",
   "[python-frontend][irep2][void-pointer]")
 {

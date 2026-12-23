@@ -275,7 +275,8 @@ public:
   /// holds an array without a size.
   static type2tc scalar_kind(const typet &t)
   {
-    return t.is_array() || t.is_pointer() || t.is_struct() || t.is_code()
+    return t.is_array() || t.is_pointer() || t.is_struct() || t.is_union() ||
+               t.is_code()
              ? get_empty_type()
              : python_expr::scalar_probe_type(t);
   }
@@ -495,7 +496,7 @@ public:
   /// rather than reading as a Python int.
   static bool is_fixed_width_unsigned(const typet &type)
   {
-    return type.cpp_type() == "fixed_width_unsigned";
+    return integer_spelling(scalar_kind(type)) == "fixed_width_unsigned";
   }
 
   /// A scalar a NumPy operation reads at its dtype: a tagged integer, or a
@@ -508,15 +509,27 @@ public:
     return is_numpy_numeric_element(probe) || is_complex64_type(type);
   }
 
-  /// A character of a string's storage, which a numeric 8-bit element is not.
-  static bool is_char_storage(const typet &type)
+  /// An integer of char's width and sign, whatever its tag: a string's
+  /// character, or a numeric 8-bit element.
+  static bool is_char_integer(const type2tc &type)
   {
-    return type == char_type() && !is_numpy_numeric_element(type);
+    return type == migrate_type(char_type());
   }
 
+  static bool is_char_integer(const typet &type)
+  {
+    return is_char_integer(scalar_kind(type));
+  }
+
+  /// A character of a string's storage, which a numeric 8-bit element is not.
   static bool is_char_storage(const type2tc &type)
   {
-    return type == migrate_type(char_type()) && !is_numpy_numeric_element(type);
+    return is_char_integer(type) && !is_numpy_numeric_element(type);
+  }
+
+  static bool is_char_storage(const typet &type)
+  {
+    return is_char_storage(scalar_kind(type));
   }
 
   /// The scalar type at the leaves of the (possibly nested) array @p type.

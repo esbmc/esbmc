@@ -94,8 +94,10 @@ exprt python_dict_handler::handle_dict_get(
   // handle_dict_subscript which always returns char* for string values.
   const bool no_explicit_default = !has_explicit_default(args);
   const bool is_string_result =
-    (result_type.is_array() && result_type.subtype() == char_type()) ||
-    (result_type.is_pointer() && result_type.subtype() == char_type());
+    (result_type.is_array() &&
+     type_utils::is_char_integer(result_type.subtype())) ||
+    (result_type.is_pointer() &&
+     type_utils::is_char_integer(result_type.subtype()));
   const bool use_optional = no_explicit_default && !is_string_result;
   // Normalize string types to char* so the result variable holds a proper
   // pointer, not a zero-length char array.
@@ -322,8 +324,10 @@ exprt python_dict_handler::handle_dict_setdefault(
   // Strings are stored as char arrays; list_at returns a void* to the first
   // character.
   bool is_string_result =
-    (result_type.is_pointer() && result_type.subtype() == char_type()) ||
-    (result_type.is_array() && result_type.subtype() == char_type());
+    (result_type.is_pointer() &&
+     type_utils::is_char_integer(result_type.subtype())) ||
+    (result_type.is_array() &&
+     type_utils::is_char_integer(result_type.subtype()));
   if (is_string_result)
     result_type = gen_pointer_type(char_type());
 
@@ -442,7 +446,8 @@ exprt python_dict_handler::handle_dict_setdefault(
     retrieved_value = build_typecast(obj_value, result_type);
   }
   else if (
-    result_type.is_pointer() && result_type.subtype() != char_type() &&
+    result_type.is_pointer() &&
+    !type_utils::is_char_integer(result_type.subtype()) &&
     !result_type.is_nil())
   {
     // Non-char pointer (e.g., Optional[T] stored as T*): stored by-reference,
@@ -677,7 +682,9 @@ static exprt retrieve_list_value(
 {
   const exprt obj_value =
     build_member(obj, "value", pointer_typet(empty_typet()));
-  if (result_type.is_pointer() && result_type.subtype() == char_type())
+  if (
+    result_type.is_pointer() &&
+    type_utils::is_char_integer(result_type.subtype()))
     return build_typecast(obj_value, gen_pointer_type(char_type()));
   const type2tc result2 = migrate_type(result_type);
   if (is_floatbv_type(result2))
@@ -726,8 +733,10 @@ exprt python_dict_handler::handle_dict_pop(
 
   // Normalize string types to char*
   const bool is_string_result =
-    (result_type.is_array() && result_type.subtype() == char_type()) ||
-    (result_type.is_pointer() && result_type.subtype() == char_type());
+    (result_type.is_array() &&
+     type_utils::is_char_integer(result_type.subtype())) ||
+    (result_type.is_pointer() &&
+     type_utils::is_char_integer(result_type.subtype()));
   if (is_string_result)
     result_type = gen_pointer_type(char_type());
   const typet value_type = result_type;
@@ -943,14 +952,14 @@ typet python_dict_handler::get_popitem_tuple_type(const exprt &dict_expr)
     }
   }
   key_type = key_type_or_default(key_type, dict_expr);
-  if (key_type.is_array() && key_type.subtype() == char_type())
+  if (key_type.is_array() && type_utils::is_char_integer(key_type.subtype()))
     key_type = gen_pointer_type(char_type());
 
   // Get value type from annotation (default: long int)
   typet val_type = resolve_expected_type_for_dict_subscript(dict_expr);
   if (val_type.is_nil() || val_type.is_empty())
     val_type = long_int_type();
-  if (val_type.is_array() && val_type.subtype() == char_type())
+  if (val_type.is_array() && type_utils::is_char_integer(val_type.subtype()))
     val_type = gen_pointer_type(char_type());
 
   return converter_.get_tuple_handler().create_tuple_struct_type(
