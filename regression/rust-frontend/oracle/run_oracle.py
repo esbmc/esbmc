@@ -163,7 +163,11 @@ FLOATS = {
 
 def to_float(ty, text):
     """text rounded to ty, as a double."""
-    return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], float(text)))[0]
+    value = float(text)
+    try:
+        return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
 
 
 def same_input(ty, value, expected):

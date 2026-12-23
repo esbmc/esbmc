@@ -202,8 +202,10 @@ enum class rust_opt : uint32_t
   float_to_int_unchecked = 95,
   // lhs, a usize, as the thin raw pointer type of the destination.
   int_to_ptr = 96,
-  // dst, a float, is the sine (variant 0) or cosine (variant 1) of the float
-  // lhs. libm's result is unspecified: an enclosure, not one value.
+  // dst, a float, is a function of the float lhs: sin (variant 0), cos (1),
+  // powi (2, by the i32 rhs), exp (3), exp2 (4), ln (5), log2 (6), log10 (7)
+  // or powf (8, by the float rhs). libm's result is unspecified: an enclosure,
+  // not one value.
   float_enclosure = 97,
   // dst is the all-zero value of its type. The driver passes only types whose
   // all-zero bit pattern is valid.

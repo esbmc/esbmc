@@ -6616,6 +6616,17 @@ void python_converter::record_annotated_list_elem_type(
     element_type_registry_.record(lhs_id, std::string(), elem_type);
 }
 
+/// Whether \p call is a `deque()` given no iterable, so its model's `list[int]`
+/// annotation describes no element.
+static bool is_empty_deque_call(const code_function_callt &call)
+{
+  const symbol_id callee =
+    symbol_id::from_string(call.function().identifier().as_string());
+  return callee.get_function() == "deque" &&
+         model_path::is_model(callee.get_filename(), "collections.py") &&
+         !call.arguments().empty() && call.arguments()[0].is_zero();
+}
+
 /// The symbol the textually last `return` of \p code that returns one hands
 /// back, at any depth, else nil. A function that returns a list from inside a
 /// loop and None after it ends in `return None`.
@@ -6724,12 +6735,7 @@ void python_converter::handle_function_call_rhs(
   widen_int_target_for_float_call(lhs, rhs, is_ctor_call);
 
   // Set return destination
-  if (rhs.type().is_pointer() && !is_ctor_call)
-  {
-    rhs.op0() = lhs;
-    wrap_call_result_in_optional(ast_node, lhs, rhs, location, target_block);
-  }
-  else if (!rhs.type().is_pointer() && !rhs.type().is_empty() && !is_ctor_call)
+  if (!rhs.type().is_empty() && !is_ctor_call)
   {
     rhs.op0() = lhs;
     wrap_call_result_in_optional(ast_node, lhs, rhs, location, target_block);
@@ -6755,6 +6761,9 @@ void python_converter::handle_function_call_rhs(
     copy_elem_types_from_reordering_builtin(ast_node["value"], rhs, lhs_id);
     if (element_type_registry_.size(lhs_id) == 0)
       record_annotated_list_elem_type(ast_node, lhs_id);
+    if (is_empty_deque_call(to_code_function_call(to_code(rhs))))
+      element_type_registry_.assign_placeholder(
+        lhs_id, type_handler_.get_typet(std::string("int")));
 
     typet l_type = type_handler_.get_list_type();
     symbolt &tmp_var_symbol =

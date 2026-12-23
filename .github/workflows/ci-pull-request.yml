@@ -44,6 +44,7 @@ jobs:
       contents: read
     outputs:
       code: ${{ steps.paths.outputs.code }}
+      build: ${{ steps.paths.outputs.build }}
       rust: ${{ steps.paths.outputs.rust }}
       scope: ${{ steps.paths.outputs.scope }}
     steps:
@@ -62,7 +63,7 @@ jobs:
   # See docs/ci/linux-regression.md.
   linux-build:
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     uses: ./.github/workflows/aux-build-unix.yml
     name: Linux / Build ESBMC (llvm-22 DebugOpt)
     with:
@@ -87,7 +88,7 @@ jobs:
   cpython-check:
     name: Linux / CPython regression check
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     uses: ./.github/workflows/aux-cpython-check.yml
 
   # See regression/rust-frontend/README.md.
@@ -132,7 +133,7 @@ jobs:
 
   linux-test-summary:
     name: Linux / Regression summary
-    needs: [changes, linux-build, linux-regression, cpython-check, ci-helpers]
+    needs: [changes, linux-build, linux-regression, cpython-check, rust-frontend, ci-helpers]
     if: ${{ always() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
@@ -141,6 +142,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
     - name: Download the reports
+      if: ${{ needs.changes.outputs.scope != 'rust' }}
       uses: actions/download-artifact@v8
       with:
         pattern: linux-result-*
@@ -399,7 +401,7 @@ jobs:
   coverage:
     name: Build and upload coverage to Codecov
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ['self-hosted', 'Linux', 'x64', 'cov']
     steps:
       - name: Clean stale tmp files
