@@ -3576,13 +3576,66 @@ bool function_call_expr::is_unknown_method_on_list_attribute() const
            type_handler_.get_list_type();
 }
 
-exprt function_call_expr::raise_list_has_no_method() const
+exprt function_call_expr::raise_has_no_method(const std::string &type) const
 {
   exprt raise = converter_.get_exception_handler().gen_exception_raise(
     "AttributeError",
-    "'list' object has no attribute '" + function_id_.get_function() + "'");
+    "'" + type + "' object has no attribute '" + function_id_.get_function() +
+      "'");
   raise.location() = converter_.get_location_from_decl(call_);
   return raise;
+}
+
+std::string function_call_expr::display_missing_method_type() const
+{
+  // The methods of a tuple, dict and set, as CPython 3.12 defines them.
+  static const std::map<std::string, std::set<std::string>> methods = {
+    {"tuple", {"count", "index"}},
+    {"dict",
+     {"clear",
+      "copy",
+      "fromkeys",
+      "get",
+      "items",
+      "keys",
+      "pop",
+      "popitem",
+      "setdefault",
+      "update",
+      "values"}},
+    {"set",
+     {"add",
+      "clear",
+      "copy",
+      "difference",
+      "difference_update",
+      "discard",
+      "intersection",
+      "intersection_update",
+      "isdisjoint",
+      "issubset",
+      "issuperset",
+      "pop",
+      "remove",
+      "symmetric_difference",
+      "symmetric_difference_update",
+      "union",
+      "update"}}};
+  const auto &func = call_["func"];
+  if (func["_type"] != "Attribute")
+    return "";
+  // A display's node type names its type: List, Tuple, Dict or Set.
+  std::string type = func["value"].value("_type", "");
+  std::transform(type.begin(), type.end(), type.begin(), ::tolower);
+  const std::string &name = function_id_.get_function();
+  if (type == "list")
+    return is_list_method(name) ? "" : type;
+  const auto display = methods.find(type);
+  if (
+    display == methods.end() || name.rfind("__", 0) == 0 ||
+    display->second.count(name))
+    return "";
+  return type;
 }
 
 bool function_call_expr::is_set_method_call() const
@@ -5738,6 +5791,12 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_str_on_builtin_scalar(); },
      "__str__ on builtin scalars"},
 
+    // A method a list, tuple, dict or set display lacks: such a receiver
+    // resolves to no class, so the call would read as a null (#13062).
+    {[this]() { return !display_missing_method_type().empty(); },
+     [this]() { return raise_has_no_method(display_missing_method_type()); },
+     "unknown method on a container display"},
+
     // Tuple methods (count, index) — matched before list/dict so a tuple
     // receiver doesn't fall through to either.
     {[this]() { return is_tuple_method_call(); },
@@ -5752,7 +5811,7 @@ function_call_expr::get_dispatch_table()
 
     // A method a list lacks, on an attribute that only ever holds a list.
     {[this]() { return is_unknown_method_on_list_attribute(); },
-     [this]() { return raise_list_has_no_method(); },
+     [this]() { return raise_has_no_method("list"); },
      "unknown method on a list attribute"},
 
     // List methods
