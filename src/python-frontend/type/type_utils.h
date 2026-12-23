@@ -5,6 +5,7 @@
 #include <util/irep/std_types.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/type.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
 
 #include <nlohmann/json.hpp>
@@ -269,9 +270,32 @@ public:
            to_array_type(t.subtype()).size().is_zero();
   }
 
+  /// scalar_probe_type for a type that may be no scalar. An aggregate, pointer
+  /// or function reads as the empty type, as migrate_type crashes on one that
+  /// holds an array without a size.
+  static type2tc scalar_kind(const typet &t)
+  {
+    return t.is_array() || t.is_pointer() || t.is_struct() || t.is_code()
+             ? get_empty_type()
+             : python_expr::scalar_probe_type(t);
+  }
+
+  /// The `#cpp_type` of an integer type; empty for any other type.
+  static irep_idt integer_spelling(const type2tc &t)
+  {
+    if (is_signedbv_type(t))
+      return to_signedbv_type(t).cpp_type;
+    return is_unsignedbv_type(t) ? to_unsignedbv_type(t).cpp_type : irep_idt();
+  }
+
+  static bool is_char_type(const type2tc &t)
+  {
+    return integer_spelling(t) == "char";
+  }
+
   static bool is_char_type(const typet &t)
   {
-    return (t.is_signedbv() || t.is_unsignedbv()) && get_cpp_type(t) == "char";
+    return is_char_type(scalar_kind(t));
   }
 
   // Distinguishes a `bytes` value from a numpy-style numeric array, so `+`
@@ -293,10 +317,10 @@ public:
 
   static bool is_float_vs_char(const exprt &a, const exprt &b)
   {
-    const auto &type_a = a.type();
-    const auto &type_b = b.type();
-    return (type_a.is_floatbv() && is_char_type(type_b)) ||
-           (type_b.is_floatbv() && is_char_type(type_a));
+    const type2tc type_a = scalar_kind(a.type());
+    const type2tc type_b = scalar_kind(b.type());
+    return (is_floatbv_type(type_a) && is_char_type(type_b)) ||
+           (is_floatbv_type(type_b) && is_char_type(type_a));
   }
 
   static std::string remove_quotes(const std::string &str)
@@ -429,15 +453,14 @@ public:
   }
 
   /// A bool, an int or a float.
-  static bool is_number_type(const typet &t)
-  {
-    return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() ||
-           t.is_bool();
-  }
-
   static bool is_number_type(const type2tc &t)
   {
     return is_floatbv_type(t) || is_bv_type(t) || is_bool_type(t);
+  }
+
+  static bool is_number_type(const typet &t)
+  {
+    return is_number_type(scalar_kind(t));
   }
 
   /// A numpy array of fixed-width strings: arrays of char arrays.
@@ -458,9 +481,14 @@ public:
   }
 
   /// An element tagged by numpy_integer_type.
+  static bool is_numpy_numeric_element(const type2tc &type)
+  {
+    return integer_spelling(type) == "numpy_numeric";
+  }
+
   static bool is_numpy_numeric_element(const typet &type)
   {
-    return type.cpp_type() == "numpy_numeric";
+    return is_numpy_numeric_element(scalar_kind(type));
   }
 
   /// A declared fixed-width unsigned type (uint64, Gwei, ...), which wraps
@@ -474,9 +502,10 @@ public:
   /// float narrower than a Python float.
   static bool is_numpy_scalar_type(const typet &type)
   {
-    if (type.is_floatbv())
-      return to_floatbv_type(type).get_width() < 64;
-    return is_numpy_numeric_element(type) || is_complex64_type(type);
+    const type2tc probe = scalar_kind(type);
+    if (is_floatbv_type(probe))
+      return probe->get_width() < 64;
+    return is_numpy_numeric_element(probe) || is_complex64_type(type);
   }
 
   /// A character of a string's storage, which a numeric 8-bit element is not.
@@ -487,12 +516,7 @@ public:
 
   static bool is_char_storage(const type2tc &type)
   {
-    if (type != migrate_type(char_type()))
-      return false;
-    const irep_idt &spelling = is_signedbv_type(type)
-                                 ? to_signedbv_type(type).cpp_type
-                                 : to_unsignedbv_type(type).cpp_type;
-    return spelling != "numpy_numeric";
+    return type == migrate_type(char_type()) && !is_numpy_numeric_element(type);
   }
 
   /// The scalar type at the leaves of the (possibly nested) array @p type.
