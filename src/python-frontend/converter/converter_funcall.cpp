@@ -1040,6 +1040,22 @@ static const exprt &argument_value(const exprt &arg)
   return is_immutable_array(storage.type()) ? storage : arg;
 }
 
+/// \p value, or the pointer its variable now is. A walrus that binds a str of
+/// another length retypes the variable after \p value was converted.
+exprt python_converter::current_storage(const exprt &value, bool hoist)
+{
+  if (!value.is_symbol() || !value.type().is_array())
+    return value;
+  const symbolt &variable = *ns.lookup(value.identifier());
+  if (variable.get_type() == value.type())
+    return value;
+  if (hoist && variable.get_type().is_pointer())
+    return python_expr::build_symbol(variable);
+  throw std::runtime_error(
+    "Unsupported: a str or bytes argument read before a later argument's "
+    "walrus binds a value of another length");
+}
+
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
 /// where \p arg stands, or in \p before_next for an array argument.
 /// \p before_next is null when code planted ahead of it may change the array.
@@ -1050,7 +1066,7 @@ void python_converter::keep_argument(
   code_blockt &planted,
   code_blockt *before_next)
 {
-  const exprt value = argument_value(arg);
+  const exprt value = current_storage(argument_value(arg), hoist);
   const bool is_array = value.type().is_array();
   if (
     is_array && (!safe_to_emit_side_effecting_statement() ||

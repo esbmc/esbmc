@@ -1402,6 +1402,7 @@ private:
   bool reads_shared_storage(const exprt &e);
   static bool may_write(const exprt &code, const exprt &read, bool shared);
   static exprt with_binding(code_blockt binding, const exprt &value);
+  exprt current_storage(const exprt &value, bool hoist);
   void keep_argument(
     const nlohmann::json &call,
     exprt &arg,
