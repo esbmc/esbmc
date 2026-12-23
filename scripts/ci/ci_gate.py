@@ -10,7 +10,8 @@ import os
 import re
 
 _RESULT_DIR = re.compile(r"^linux-result-(?P<executor>.+)-(?P<attempt>\d+)$")
-REQUIRED_JOBS = ("linux-build", "linux-regression", "cpython-check", "ci-helpers")
+REQUIRED_JOBS = ("changes", "linux-build", "linux-regression", "cpython-check", "ci-helpers")
+RUST_SCOPE_JOBS = ("changes", "rust-frontend", "ci-helpers")
 
 
 def job_problems(needs, required):

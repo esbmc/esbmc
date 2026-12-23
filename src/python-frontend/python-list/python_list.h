@@ -620,7 +620,8 @@ public:
 
   void handle_subscript_assign_none(
     const exprt &list_expr,
-    const nlohmann::json &slice_node);
+    const nlohmann::json &slice_node,
+    exprt value);
 
   size_t
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;
@@ -806,6 +807,10 @@ public:
     const symbolt &list,
     const exprt &index,
     const nlohmann::json &element);
+
+  /// A constructed class instance arrives as a value struct; the element read
+  /// expects a reference. Box it so the two agree (#7685).
+  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
 
   /**
    * @brief Inside a try body, raises a catchable IndexError ahead of a pop()
@@ -1256,10 +1261,6 @@ private:
     const exprt &rhs,
     const exprt &converted_lhs,
     const exprt &converted_rhs);
-
-  /// A constructed class instance arrives as a value struct; the element read
-  /// expects a reference. Box it so the two agree (#7685).
-  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
 
   list_elem_info
   get_tagged_element_info(const nlohmann::json &op, const exprt &elem);

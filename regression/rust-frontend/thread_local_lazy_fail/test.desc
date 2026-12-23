@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: runs == 0$
+^VERIFICATION FAILED$

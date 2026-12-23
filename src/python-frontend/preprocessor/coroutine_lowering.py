@@ -10,13 +10,7 @@ way (stored, passed, scheduled) is refused, as is awaiting anything else.
 
 import ast
 
-from preprocessor.rejection import attach_location
-
-
-def _refuse(node, what, module_name):
-    exc = NotImplementedError(f"{what} is not supported")
-    attach_location(exc, node, module_name)
-    raise exc
+from preprocessor.rejection import refuse
 
 
 def _binding_counts(module):
@@ -64,7 +58,7 @@ class _Lowering(ast.NodeTransformer):
     def _lower_call(self, call):
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None
                                                                      for k in call.keywords):
-            _refuse(call, "unpacking arguments into a coroutine call", self.module_name)
+            refuse(call, "unpacking arguments into a coroutine call", self.module_name)
         call.args = [self.visit(a) for a in call.args]
         for k in call.keywords:
             k.value = self.visit(k.value)
@@ -77,21 +71,21 @@ class _Lowering(ast.NodeTransformer):
 
     def visit_Await(self, node):
         if not self._coroutine_call(node.value):
-            _refuse(node, "awaiting a value other than a call to a module-level async function",
-                    self.module_name)
+            refuse(node, "awaiting a value other than a call to a module-level async function",
+                   self.module_name)
         return self._lower_call(node.value)
 
     def visit_Call(self, node):
         if _is_asyncio_run(node, self.counts) and self._coroutine_call(node.args[0]):
             return self._lower_call(node.args[0])
         if self._coroutine_call(node):
-            _refuse(node, f"using the coroutine returned by '{node.func.id}' without awaiting it",
-                    self.module_name)
+            refuse(node, f"using the coroutine returned by '{node.func.id}' without awaiting it",
+                   self.module_name)
         return self.generic_visit(node)
 
     def visit_Name(self, node):
         if node.id in self.coroutines:
-            _refuse(node, f"using the async function '{node.id}' as a value", self.module_name)
+            refuse(node, f"using the async function '{node.id}' as a value", self.module_name)
         return node
 
     def visit_AsyncFunctionDef(self, node):

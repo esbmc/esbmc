@@ -73,6 +73,11 @@ public:
     const typet &elem_type,
     type_slot slot = type_slot::elements);
 
+  /// Gives an empty instance one entry of @p elem_type that stands in for
+  /// elements nothing records, such as those a callee appends. The first
+  /// recorded element replaces it, and it returns when the last one goes.
+  void assign_placeholder(const std::string &id, const typet &elem_type);
+
   /// Replaces @p to's entries with @p from's, leaving @p to untouched when
   /// @p from has nothing recorded.
   void assign_from(
@@ -221,6 +226,19 @@ private:
   }
 
   std::array<slot_map, static_cast<size_t>(type_slot::slot_count)> maps_;
+
+  struct placeholder
+  {
+    typet type;
+    /// Whether the instance's only entry is the placeholder.
+    bool active;
+  };
+
+  /// Makes @p id's entries real; returns whether they were its placeholder.
+  bool settle_placeholder(const std::string &id, type_slot slot);
+
+  /// The `elements` instances given a placeholder.
+  std::unordered_map<std::string, placeholder> placeholders_;
 
   /// Keyed by "<list id>:<line>:<column>" — one syntactic pop() site.
   std::unordered_map<std::string, typet> pop_memo_;
