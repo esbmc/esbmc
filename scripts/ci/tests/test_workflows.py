@@ -48,6 +48,18 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(jobs["linux-regression"]["if"],
                          "${{ !cancelled() && needs.linux-build.result == 'success' }}")
 
+    def test_plan_and_gate_get_the_same_scope(self):
+        jobs = workflow("ci-pull-request.yml")["jobs"]
+        scope = "${{ needs.changes.outputs.scope || 'all' }}"
+        self.assertEqual(jobs["linux-build"]["with"]["test-scope"], scope)
+        judge = jobs["linux-test-summary"]["steps"][-1]
+        self.assertEqual(judge["env"]["SCOPE"], scope)
+        self.assertIn('--scope "$SCOPE"', judge["run"])
+        steps = workflow("aux-build-unix.yml")["jobs"]["build"]["steps"]
+        plan = next(step for step in steps if step.get("name") == "Plan the Linux tests")
+        self.assertEqual(plan["env"]["SCOPE"], "${{ inputs.test-scope }}")
+        self.assertIn('--scope "$SCOPE"', plan["run"])
+
     def test_bundle_is_uploaded_before_producer_tests(self):
         build = workflow("aux-build-unix.yml")["jobs"]["build"]
         steps = build["steps"]
