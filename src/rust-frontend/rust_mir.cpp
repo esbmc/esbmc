@@ -2808,8 +2808,8 @@ void convertert::allocation(const rust_terminatort &object)
 
 // The driver frees only the pointer a box holds; a box of a slice holds the
 // slice struct, whose data pointer addresses the allocation. The arguments are
-// the size and alignment of the layout the global allocator's `dealloc` was
-// given.
+// the size and alignment of the layout given to the global allocator's
+// `dealloc`, by the caller or by the drop of a box.
 void convertert::deallocation(const rust_terminatort &object)
 {
   expr2tc pointer = operand(object.arg).first;

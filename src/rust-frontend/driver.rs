@@ -1299,8 +1299,20 @@ fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         tcx.is_lang_item(t, LangItem::Deref) || tcx.is_lang_item(t, LangItem::DerefMut)
     })
 }
+// The size and alignment a box passes to `dealloc` when dropped. None for a
+// pointee that is unsized, zero-sized (never allocated) or whose size in the
+// frontend is not rustc's: that drop is not checked.
+fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let inner = boxed(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
+    let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
+    (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
+        [layout.size.bytes(), layout.align.abi.bytes()]
+            .map(|bytes| FfiOperand::bits(Type::U64, bytes.into()))
+    })
+}
 // `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
-// that the pointer is the start of a heap object of `T`'s size.
+// that the pointer is the start of a heap object of `T`'s size and alignment.
 fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::boxed::Box::<T>::from_raw"
@@ -5167,6 +5179,11 @@ fn lower<'tcx>(
                 if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
                     .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
             {
+                call_args.extend(
+                    box_layout(tcx, place.ty(&body.local_decls, tcx).ty)
+                        .into_iter()
+                        .flatten(),
+                );
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
                 t.op = Op::Free;
@@ -5533,7 +5550,7 @@ fn lower<'tcx>(
                     }
                 }
                 // `Box::from_raw` takes the pointer `into_raw` returned: the
-                // start of a heap object of `T`'s size.
+                // start of a heap object of `T`'s size and alignment.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
                         let env = ty::TypingEnv::fully_monomorphized();
@@ -6374,6 +6391,7 @@ fn lower<'tcx>(
                         if tcx.is_lang_item(tcx.parent(id), LangItem::Drop)
                             && boxed(tcx, receiver).is_some() =>
                     {
+                        call_args.extend(box_layout(tcx, receiver).into_iter().flatten());
                         let (local, mut projection) = ctx.operand_place(&boxed_ref.node)?;
                         projection.push(Projection::Deref);
                         projection.extend(BOX_POINTER);

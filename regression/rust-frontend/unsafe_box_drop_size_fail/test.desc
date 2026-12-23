@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 11 function rust::main
+  the layout's size differs from the allocation's
+^VERIFICATION FAILED$
