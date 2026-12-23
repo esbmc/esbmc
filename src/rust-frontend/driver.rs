@@ -2026,7 +2026,8 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => thin_pointee(tcx, t),
     }
 }
-// A copy in a `core`, `VecDeque` or `vec_iterator_item` body between raw
+// A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
+// shifts the elements of a `Vec` or the bytes of a `String`, between raw
 // pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
 // loop. alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_integer_copy<'tcx>(
@@ -2044,17 +2045,21 @@ fn core_integer_copy<'tcx>(
                 .is_some_and(|n| n.as_str() == "vec_deque")
         })
     };
-    let in_vec_shift = || {
+    let in_shift = || {
         matches!(
             tcx.def_path_str(owner).as_str(),
             "std::vec::Vec::<T, A>::insert_mut"
                 | "std::vec::Vec::<T, A>::try_remove"
                 | "std::vec::Vec::<T, A>::swap_remove"
+                | "std::string::String::insert"
+                | "std::string::String::insert_str"
+                | "std::string::String::remove"
+                | "std::string::String::remove_matches"
         )
     };
     let krate = tcx.crate_name(owner.krate);
     (krate.as_str() == "core"
-        || krate.as_str() == "alloc" && (in_vec_deque() || in_vec_shift())
+        || krate.as_str() == "alloc" && (in_vec_deque() || in_shift())
         || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
@@ -6965,7 +6970,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];
