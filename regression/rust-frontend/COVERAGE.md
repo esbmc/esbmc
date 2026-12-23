@@ -4712,12 +4712,21 @@ that the whole pointee is valid and at most `isize::MAX` bytes. Before, `&*p` of
   harness changes outcome. The 63 rejections by first diagnostic: calls 24, local types
   11, `extern` functions 8, expressions 6, constants 4, transmutes in the crate 4,
   unsafe calls 3, `fn` pointer comparisons 2, unsize coercions 1.
+- After merging master `37ad04cec` (`repr(align)` objects, `each_ref`): fixtures 1386/1386
+  under Bitwuzla and under Z3, unit tests 985/985, native oracle of this increment's
+  fixtures 24/32 with the same eight unreported references, Kani 0.69.0 24/32 (it no
+  longer crashes on the five above). Kani suite (checkout `13557d0`): 298 match (37.1%),
+  8 differ, 9 resource-limited, 60 and 428 rejected.
+  `slice_tail_repr_align_{pass,fail}` and `unsupported_slice_tail_repr_align_element` are
+  new. Without the alignment of objects, the rounding in `size_of_val` and the check of
+  the tail's offset, respectively, each changes outcome.
 - Limitations: `Rc::from` and `Arc::from` of a slice, `str` or `Vec` (which
   `SliceDst/constant_index_dst_field` needs), `RefCell<[T]>::borrow` and `borrow_mut`,
   constants of type `&S<[T]>`, a borrow through a raw pointer to a `repr(align)` one,
   `as_ref` of a raw pointer to such a struct, and casts
   from a slice to a struct whose fields are not integers or integer arrays are rejected.
   A misaligned `&*p` of a `*const [T]` that is empty or has zero-sized elements is not
-  reported.
+  reported. A tail that `repr(align)` moves from its natural offset (`Rc<[A]>` with
+  `A` of alignment 64) is rejected, with the message `offset of an unsized tail`.
 - Next run: `Rc::from` and `Arc::from` of a slice (alloc's `copy_from_slice` into a
   `RcInner<[T]>`), with `RefCell<[T]>`.
