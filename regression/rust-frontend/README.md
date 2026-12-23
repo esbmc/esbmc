@@ -8,7 +8,7 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `powi` as a sign enclosure), tuples, structs, enums (also recursive ones, such as linked lists and trees), unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `exp`, `exp2`, `ln`, `log2` and `log10` as intervals around the result; `powi` and `powf` as a sign enclosure), tuples, structs, enums (also recursive ones, such as linked lists and trees), unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars, `array::from_fn`, `map`, `each_ref`, `each_mut`, `clone`), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
@@ -109,4 +109,12 @@ mechanical Kani copy. Every new or changed fixture must agree:
 python3 regression/rust-frontend/oracle/run_oracle.py --esbmc "$ESBMC" \
   --rustc "$(rustup which --toolchain nightly-2026-05-01 rustc)" \
   [--esbmc-flag=--z3] [--kani "$(command -v kani)"] [fixture ...]
+```
+
+`oracle/float_bounds.rs` checks the intervals of `exp`, `exp2`, `ln`, `log2`,
+`log10` and `powf` against the platform's libm (the unary ones on every `f32`):
+
+```sh
+rustc --edition=2021 -O regression/rust-frontend/oracle/float_bounds.rs -o build/float_bounds
+build/float_bounds
 ```
