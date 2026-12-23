@@ -11,8 +11,10 @@ import builtins
 import types
 
 from preprocessor.binding_sites import binding_sites, has_star_import
-from preprocessor.rebound_defs import (_FUNCTIONS, _imported_module, _is_star, _reads_in,
-                                       _ReplaceReads, _split_reads, _star_names)
+from preprocessor.rebound_defs import (_FUNCTIONS, _RAISES, _imported_object, _is_star,
+                                       _may_reach_read, _reads_in, _ReplaceReads, _runs_no_function,
+                                       _split_reads, _star_names)
+from preprocessor.rejection import attach_location
 from preprocessor.unbound_locals import _own_scope_nodes
 
 _BUILTIN_FUNCTIONS = {
@@ -71,27 +73,46 @@ def _binds_once(scope, name, imports):
     return binding_sites(scope, nodes)[name] == imports
 
 
-def _star_may_bind(stmt, name):
-    return _is_star(stmt) and (_imported_module(stmt) is None or name in _star_names(stmt))
+def _star_binds(stmt, name):
+    return _is_star(stmt) and _imported_object(stmt, name) is not _RAISES
 
 
-def _read_through_import(scope, stmt, name, renamed):
-    """Have what reads `name` after the import `stmt` in `scope` read `renamed`.
-    Return whether each read there that may mean the import now does."""
-    star = _is_star(stmt)
-    if (stmt not in scope.body or not _binds_once(scope, name, 0 if star else 1)
-            or star and name not in _star_names(stmt)):
-        return False
+def _reads_of_import(scope, stmt, name):
+    """What reads `name` in `scope` as the import `stmt` of its body binds it, or
+    None when a read may mean something else."""
+    if stmt not in scope.body or not _binds_once(scope, name, 0 if _is_star(stmt) else 1):
+        return None
     index = scope.body.index(stmt)
-    now, later = zip(*[_split_reads(s, name) for s in scope.body[:index]]) if index else ((), ())
-    # What a module reads before the import is the builtin; a local is unbound.
-    if any(later) or (any(now) and not isinstance(scope, ast.Module)):
+    reads = _reads_in(scope.body[index + 1:], name)
+    for i, early in enumerate(scope.body[:index]):
+        now, later = _split_reads(early, name)
+        # What a module reads before the import is the builtin; a local is unbound.
+        if (now and not isinstance(scope, ast.Module)) or (
+                later and not all(map(_runs_no_function, scope.body[i:index]))):
+            return None
+        reads += later
+    return reads
+
+
+def _read_through_import(tree, filename, scope, stmt, rename):
+    """Have what reads `name` as the import `stmt` in `scope` binds it read
+    `renamed`, given both as `rename`. Return whether `stmt` binds it for the
+    rest of `scope`."""
+    name, renamed = rename
+    after = scope.body[scope.body.index(stmt) + 1:] if stmt in scope.body else []
+    if (_is_star(stmt) and name not in _star_names(stmt)) or any(
+            _star_binds(s, name) for s in after):
         return False
-    after = scope.body[index + 1:]
-    if any(_star_may_bind(n, name) for s in after for n in ast.walk(s)):
-        return False
-    replace = _ReplaceReads(_reads_in(after, name), ast.Name(renamed, ast.Load()))
-    for s in after:
+    reads = _reads_of_import(scope, stmt, name)
+    if reads is None:
+        if not _may_reach_read(tree, scope, stmt, name):
+            return False
+        exc = NotImplementedError(
+            f"importing '{name}' here, over the builtin of that name, is not supported")
+        attach_location(exc, stmt, filename)
+        raise exc
+    replace = _ReplaceReads(reads, ast.Name(renamed, ast.Load()))
+    for s in scope.body:
         replace.visit(s)
     return True
 
@@ -102,31 +123,37 @@ def _rename_attribute(scope, alias, name, renamed):
     modules = set(map(id, _reads_in(scope.body, root)))
     for node in ast.walk(scope):
         if isinstance(node, ast.Attribute) and node.attr == name:
-            base = node.value
-            while isinstance(base, ast.Attribute):
-                base = base.value
-            if id(base) in modules and ast.unparse(node.value) == alias:
+            if ast.unparse(node.value) == alias and any(
+                    id(n) in modules for n in ast.walk(node.value)):
                 node.attr = renamed
 
 
-def follow_renamed_def(tree, module_name, name, renamed):
-    """Have `tree` import and read the def `name` of `module_name` as `renamed`.
-    Return whether `tree` holds it as a module-level name that is renamed too."""
-    exported = False
-    scopes = [n for n in ast.walk(tree) if isinstance(n, (ast.Module, *_FUNCTIONS))]
-    for scope in scopes:
+def _imported_names(tree, module_name):
+    """Each name that `tree` imports from `module_name`, or that module itself,
+    after the scope and the statement that import it."""
+    for scope in list(ast.walk(tree)):
+        if not isinstance(scope, (ast.Module, *_FUNCTIONS)):
+            continue
         for stmt in list(_own_scope_nodes(scope)):
-            if isinstance(stmt, ast.Import):
-                for alias in stmt.names:
-                    if alias.name == module_name:
-                        _rename_attribute(scope, alias.asname or alias.name, name, renamed)
-            elif isinstance(stmt, ast.ImportFrom) and stmt.module == module_name and not stmt.level:
-                for alias in stmt.names:
-                    if alias.name not in (name, "*"):
-                        continue
-                    plain = not alias.asname and _read_through_import(scope, stmt, name, renamed)
-                    exported |= plain and scope is tree
-                    if alias.name == name:
-                        alias.name = renamed
-                        alias.asname = alias.asname or (None if plain else name)
+            whole = isinstance(stmt, ast.Import)
+            if whole or (isinstance(stmt, ast.ImportFrom) and stmt.module == module_name):
+                yield from ((scope, stmt, a) for a in stmt.names
+                            if not whole or a.name == module_name)
+
+
+def follow_renamed_def(tree, filename, module_name, name, renamed):
+    """Have `tree`, parsed from `filename`, import and read the def `name` of
+    `module_name` as `renamed`. Return whether `tree` holds it as a module-level
+    name that is renamed too."""
+    exported = False
+    for scope, stmt, alias in _imported_names(tree, module_name):
+        if isinstance(stmt, ast.Import):
+            _rename_attribute(scope, alias.asname or alias.name, name, renamed)
+        elif alias.name in (name, "*"):
+            plain = not alias.asname and _read_through_import(tree, filename, scope, stmt,
+                                                              (name, renamed))
+            exported |= plain and scope is tree
+            if alias.name == name:
+                alias.name = renamed
+                alias.asname = alias.asname or (None if plain else name)
     return exported

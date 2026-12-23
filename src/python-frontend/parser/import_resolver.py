@@ -784,7 +784,8 @@ def ensure_default_helper_imports(tree: ast.AST) -> None:
 
 def process_collected_imports(output_dir: str,
                               callbacks: ResolverCallbacks,
-                              entry_tree: ast.Module | None = None) -> None:
+                              entry_tree: ast.Module | None = None,
+                              entry_filename: str = "") -> None:
     """Emit collected imports after transitive discovery converges.
 
     Callback parameters wire parser-owned routines (parse, rewrite propagation,
@@ -822,6 +823,8 @@ def process_collected_imports(output_dir: str,
 
     callbacks.propagate_range_aliases(parsed_trees)
 
+    if entry_tree is not None:
+        _rename_builtin_defs(parsed_trees, entry_tree, entry_filename)
     _finalize_parsed_trees(parsed_trees, entry_tree)
 
     # Each module was preprocessed in isolation, so it only knows its own call
@@ -962,38 +965,36 @@ def _adopt_type_specializations(entry_tree: ast.Module, parsed_trees: ParsedTree
                 ]
 
 
-def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module | None) -> None:
+def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
+                         entry_filename: str) -> None:
     """Rename each imported def named like a builtin, with what reads it."""
     # pylint: disable-next=import-outside-toplevel
     from preprocessor.builtin_named_defs import follow_renamed_def, rename_builtin_defs
     trees = {
-        name: tree
-        for name, (tree, _filename, _pp) in parsed_trees.items()
+        name: (tree, filename)
+        for name, (tree, filename, _pp) in parsed_trees.items()
         if not is_imported_model(_base_module_name(name))
     }
     pending = [
-        (module_name, name, renamed) for module_name, tree in trees.items()
+        (module_name, name, renamed) for module_name, (tree, _filename) in trees.items()
         for name, renamed in rename_builtin_defs(tree, "__esbmc_user_" +
                                                  module_name.replace(".", "_")).items()
     ]
-    seen = set()
+    # The last importer is the program, which no module imports.
+    importers = [*trees.items(), (None, (entry_tree, entry_filename))]
     for module_name, name, renamed in pending:
-        if (module_name, name) in seen:
-            continue
-        seen.add((module_name, name))
         names = module_imports[module_name]['specific_names']
         if name in names:
             names.discard(name)
             names.add(renamed)
-        for importer, tree in trees.items():
-            if importer != module_name and follow_renamed_def(tree, module_name, name, renamed):
+        for importer, (tree, filename) in importers:
+            if (importer != module_name
+                    and follow_renamed_def(tree, filename, module_name, name, renamed) and importer
+                    and (importer, name, renamed) not in pending):
                 pending.append((importer, name, renamed))
-        if entry_tree is not None:
-            follow_renamed_def(entry_tree, module_name, name, renamed)
 
 
 def _finalize_parsed_trees(parsed_trees: ParsedTreeState, entry_tree: ast.Module | None) -> None:
-    _rename_builtin_defs(parsed_trees, entry_tree)
     _qualify_imported_nested_classes(parsed_trees, entry_tree)
     if entry_tree is not None:
         _request_vararg_specializations(entry_tree, parsed_trees)

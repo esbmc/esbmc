@@ -237,6 +237,7 @@ def main(*, deps: CliDeps) -> int | None:
             generate_ast_json=callbacks_deps.generate_ast_json,
         ),
         entry_tree=tree,
+        entry_filename=filename,
     )
 
     for module_name, imported_preprocessor in import_resolver.imported_signature_sources:
