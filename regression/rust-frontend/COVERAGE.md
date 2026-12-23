@@ -193,8 +193,10 @@ limitations.
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
 | `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
 | structs whose last field is a slice or `str`, nested ones and those that end in a newtype of a slice: references and raw pointers to them, the unsize coercion of `&S<[T; N]>`, `Box`, `Rc` and `Arc` (`Rc<[T]>`, `Arc<Mutex<[T]>>`), drop glue, `size_of_val`, `align_of_val`; `*const [u8]` cast to such a struct of integers | `rust_typet::tail_struct` with a slice tail: a `struct_type2t` of the object's address and the length, as for `dyn`. A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail is the slice at `add2t` of its constant offset. `size_of_val` is length times element size, plus the offset, rounded up at each level | supported (this PR) | `struct_slice_tail_*`, `size_of_val_slice_tail_*`, `slice_newtype_coerce_*`, `rc_slice_*`, `arc_mutex_slice_*`, `box_rc_slice_tail_drop_*`, `unsafe_slice_tail_cast_*`, `unsafe_str_tail_cast_*` | a borrow through a raw pointer checks every sized field and all `size_of_val` bytes, trailing padding included, of at most `isize::MAX`; a cast from a slice is accepted only if rustc places the fields in declaration order at the offsets ESBMC uses and a sized field has the struct's alignment |
+| `#[repr(align(N))]`: the address of a local, a static, a constant, a `dangling()` pointer, an empty `Vec`'s buffer or a heap object | rustc's alignment of each type, set as the `alignment` attribute of the object's symbol where it exceeds the natural one; an assumption on the pointer after `malloc` and `realloc`, whose result is aligned only to 16; one empty static per alignment for a dangling pointer built from core's `Alignment` | supported (PR vrs/fix-12964-repr-align) | `repr_align_*`, `vec_empty_align_*`, `dangling_align_shared_fail` | the alignment passed to `dealloc` and `realloc` is not compared with the allocation's (esbmc#13034); a `[u8; 16]` (esbmc#13032) and a `repr(packed)` struct (esbmc#13033) are taken to be more aligned than Rust promises |
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
 | `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
+| `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
 
 ## Kani suite
 
@@ -4573,6 +4575,72 @@ tolerances that Rust does not guarantee (`exp`, `ln`, `log*`, 10).
   constructs, 119 verify on master and these two are the most basic that do not. By Kani
   harnesses: thread-locals 2 (`ThreadLocalRef`), `extern` functions 8 (need a model of an
   unknown body).
+
+## Object alignment increment
+
+`rust_type_infot` carries rustc's alignment. `object_type` in `rust_mir.cpp` sets it
+as the `alignment` attribute of a symbol when it exceeds the natural one,
+`align_allocation` assumes it of what `malloc` and `realloc` return, and the new op
+`dangling` selects an empty static by the runtime `Alignment`. No irep2 and no
+shared-code change.
+
+- Fixtures: 9 new. `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`:
+  Bitwuzla 0.9.0 1336/1336, Z3 4.13.3 1336/1336.
+- GOTO (`--goto-functions-only`): `Box::new` of a type of alignment 64 is followed by
+  `ASSUME 64 <= 16 || ((unsigned long int)b.0.pointer.pointer & 64 - 1) == 0`;
+  `Vec::new` assigns `_2._inner_repr_trick.discriminant == 536870912 ? (unsigned char
+  *)(&rust::dangling::536870912) : ...`, one static for each power of two up to 2^29.
+- Native oracle: 9/9 agree. Kani 0.69.0: 7/9. It reports SUCCESSFUL for
+  `repr_align_object_fail` and `repr_align_heap_fail`, where the native address is not
+  a multiple of twice the alignment. An assertion that is false at the end of each
+  `_pass` fixture still fails, so the assumptions are satisfiable.
+- Mutation, both solvers: with master's frontend the four `_pass` fixtures fail. Each
+  alignment (object, box, allocator, dangling) dropped fails a `_pass` fixture, and
+  doubled for an object, an allocation or a dangling pointer fails a `_fail` one; one
+  static for all dangling pointers fails `dangling_align_shared_fail`.
+  `repr_align_zst_append_fail` pins the length only.
+- Unit tests: 985/985. Coverage: unmeasured.
+
+## Array `each_ref` and `each_mut` increment
+
+`<[T; N]>::each_ref` and `each_mut` stopped at core's transmute of `[*const T; N]` to
+`[&T; N]`. Both types are an `array_type2t` of the same `pointer_type2t`, so the driver
+lowers it as a copy, in library bodies only. No irep2 extension, no C++ change. Taken
+because the `array::from_fn` increment named it next; #12949 holds the larger group
+(slice tails).
+
+- Fixtures (new, 10): `array_each_ref_{pass,fail,drop_pass,drop_fail,elements_pass}`,
+  `array_each_mut_{pass,fail,overflow_fail}`,
+  `unsupported_transmute_pointer_array{,_closure}`.
+- GOTO (`array_each_ref_fail`, `each_ref`): `DECL unsigned char *[2] buf;
+  _6=&(*self)[_7]; ASSERT _9 < 2 // index out of bounds; buf[_9]=_6`, then `_0=buf`.
+- Rust fixtures after merging master `bbd45d933`, `testing_tool.py --timeout 120`, `CORE`
+  and `THOROUGH`: Bitwuzla 0.9.0 1346/1346, Z3 4.13.3 1346/1346. Unit tests: 985/985.
+- Native oracle: 8/8 agree with Bitwuzla's counterexamples and 8/8 with Z3's; three of
+  the four `_pass` fixtures were run on every input, the other on 10007. Kani 0.69.0:
+  8/8 agree.
+- Mutation: master rejects the 8 verdict fixtures; every reference taken to element 0
+  changes 6; the transmute accepted in the crate changes both `unsupported_` ones.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. No harness changes outcome:
+  none calls these functions.
+
+| Outcome (per harness) | master `ed7b98fee` | this PR |
+|---|---|---|
+| verdict matches Kani | 290 (36.1%) | 290 (36.1%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 68 (8.5%) | 68 (8.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Known unsoundness, on master too: `user_unsafe` looks for an `unsafe` block only
+  inside the body itself, so a closure written within an outer `unsafe` block escapes
+  the checks on `unsafe` code. `unsafe { (|| transmute::<u8, NonZeroU8>(0))() }`
+  verifies, where the same transmute outside the closure is rejected.
+- Next run: that check. Then `Box::new` as a function value (`map(Box::new)`) and
+  `thread_local!`, two of the 31 rejections among 99 one-line probes of core and std
+  constructs (67 verify on master).
 
 ## Structs with a slice or `str` tail increment
 

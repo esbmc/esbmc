@@ -468,6 +468,23 @@ bool solidity_convertert::construct_tuple_assigments(
       rhs_by_pos.push_back(comp);
   }
 
+  // A call has no components to tell which of its values are in storage
+  const nlohmann::json targets =
+    expr.contains("leftHandSide")
+      ? strip_parentheses(expr["leftHandSide"]).value("components", empty_json)
+      : expr.value("declarations", empty_json);
+  const char *value_key =
+    expr.contains("rightHandSide") ? "rightHandSide" : "initialValue";
+  const nlohmann::json sources =
+    expr.contains(value_key)
+      ? strip_parentheses(expr[value_key]).value("components", empty_json)
+      : empty_json;
+  const auto get_type = [](const nlohmann::json &list, size_t i) {
+    return i < list.size() && !list[i].is_null()
+             ? list[i].value("typeDescriptions", empty_json)
+             : empty_json;
+  };
+
   // Match LHS targets to RHS components by position
   std::set<exprt> assigned_symbol;
   for (size_t i = 0; i < lhs.operands().size(); i++)
@@ -509,6 +526,8 @@ bool solidity_convertert::construct_tuple_assigments(
       continue;
     }
 
+    copy_struct_across_storage(
+      get_type(targets, i), get_type(sources, i), lop.location(), rop, &lop);
     assigned_symbol.insert(lop);
     get_tuple_assignment(expr, lop, rop);
   }

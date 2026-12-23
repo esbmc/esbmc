@@ -123,11 +123,12 @@ enum class rust_opt : uint32_t
   // lhs, a reference to a dyn type, as a reference to a super trait's dyn type.
   dyn_upcast = 60,
   // dst = malloc(arg), and dst = realloc(arg, args[0]); both assume success.
+  // The last of args is the layout's alignment, as for alloc_zeroed.
   alloc = 61,
   realloc = 62,
   // The set bits of lhs, an integer.
   ctpop = 63,
-  // dst = calloc(arg, 1).
+  // dst = calloc(arg, 1); args[0] is the loop index.
   alloc_zeroed = 64,
   // memset of args[0] elements from the pointer lhs to the byte rhs.
   write_bytes = 65,
@@ -232,7 +233,10 @@ enum class rust_opt : uint32_t
   // `overflow` bytes (`Box::from_raw`).
   box_raw = 106,
   // Asserts that the pointer lhs, of a reference or a box, is not null.
-  non_null = 107
+  non_null = 107,
+  // dst, a thin pointer, is valid for no access, not null and aligned to lhs,
+  // core's `Alignment`.
+  dangling = 108
 };
 
 template <typename T>
@@ -254,6 +258,7 @@ using rust_textt = rust_slicet<char>;
 // struct or enum, which is then length bytes long. The payloads of such an enum
 // all start at one offset and span the rest of it, if they have a sized field.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
+// align is rustc's alignment in bytes, or 0 for an unsized type.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -264,6 +269,7 @@ struct rust_type_infot
   uint64_t length;
   rust_slicet<uint64_t> discriminants;
   rust_slicet<uint64_t> offsets;
+  uint64_t align;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -376,13 +382,14 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 104 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 112 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
   offsetof(rust_type_infot, length) == 64 &&
   offsetof(rust_type_infot, discriminants) == 72 &&
-  offsetof(rust_type_infot, offsets) == 88);
+  offsetof(rust_type_infot, offsets) == 88 &&
+  offsetof(rust_type_infot, align) == 104);
 static_assert(
   sizeof(rust_projectiont) == 16 && offsetof(rust_projectiont, value) == 4 &&
   offsetof(rust_projectiont, to) == 8 &&

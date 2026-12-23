@@ -4553,11 +4553,9 @@ void python_list::handle_slice_assignment(
   // RHS) keeps elem_size 0, making the model fall back to the per-element
   // o->size read — exact prior behaviour, so a wrong length is impossible.
   auto scalar_width = [](const typet &t) -> size_t {
-    if (
-      (t.id() == "signedbv" || t.id() == "unsignedbv" || t.id() == "floatbv" ||
-       t.id() == "fixedbv") &&
-      !t.width().empty())
-      return std::stoull(t.width().as_string(), nullptr, 10) / 8;
+    const type2tc probe = scalar_probe_type(t);
+    if (is_bv_type(probe) || is_floatbv_type(probe) || is_fixedbv_type(probe))
+      return probe->get_width() / 8;
     return 0;
   };
   size_t elem_size_bytes = 0;
@@ -6085,7 +6083,7 @@ bool python_list::is_bytes_param_pointer(
   const typet &resolved_array_type) const
 {
   return array.is_symbol() && resolved_array_type.is_pointer() &&
-         type_utils::is_integer_type(resolved_array_type.subtype()) &&
+         is_bv_type(scalar_probe_type(resolved_array_type.subtype())) &&
          list_value_.contains("value") &&
          list_value_["value"].value("_type", "") == "Name" &&
          converter_.get_type_handler().get_var_type(
