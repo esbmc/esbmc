@@ -4365,7 +4365,7 @@ static bool is_wrapping_unsigned(const typet &type)
 }
 
 // The type to wrap a //, % or >> of a declared fixed-width unsigned (uint64,
-// uint256, ...) by an int or bool back to, once read_unsigned_as_python_int
+// uint256, ...) by an int or bool back to, once read_as_python_int
 // has computed it exactly; empty otherwise. Left wide, the result would
 // retype the variable it is stored in. With the int on the left it stays
 // wide, as the int variable it is stored in would truncate it.
@@ -6510,8 +6510,7 @@ static void read_as_signed(bool ring, exprt &unsigned_op, exprt &signed_op)
     signed_op = typecast_exprt(signed_op, wide);
 }
 
-static void
-read_unsigned_as_python_int(const std::string &op, exprt &lhs, exprt &rhs)
+static void read_as_python_int(const std::string &op, exprt &lhs, exprt &rhs)
 {
   if (
     type_utils::is_numpy_numeric_element(lhs.type()) ||
@@ -6520,7 +6519,15 @@ read_unsigned_as_python_int(const std::string &op, exprt &lhs, exprt &rhs)
   const bool ring = is_ring_op(op);
   const type2tc lhs_kind = scalar_probe_type(lhs.type());
   const type2tc rhs_kind = scalar_probe_type(rhs.type());
-  if (is_unsignedbv_type(lhs_kind) && is_signedbv_type(rhs_kind))
+  // bool is an int subclass without arithmetic of its own: True + True is 2.
+  if (
+    is_bool_type(lhs_kind) && is_bool_type(rhs_kind) &&
+    !type_utils::is_relational_op(op))
+  {
+    lhs = typecast_exprt(lhs, long_long_int_type());
+    rhs = typecast_exprt(rhs, long_long_int_type());
+  }
+  else if (is_unsignedbv_type(lhs_kind) && is_signedbv_type(rhs_kind))
     read_as_signed(ring, lhs, rhs);
   else if (is_unsignedbv_type(rhs_kind) && is_signedbv_type(lhs_kind))
     read_as_signed(ring, rhs, lhs);
@@ -6556,7 +6563,7 @@ exprt python_converter::build_binary_expression(
     return is_bool_type(t) ? 1 : t->get_width();
   };
 
-  read_unsigned_as_python_int(op, lhs, rhs);
+  read_as_python_int(op, lhs, rhs);
 
   // Reconcile the int/float and float/float-width mixes the arms below do
   // not cover, following the C usual arithmetic conversions (CPython agrees

@@ -3022,6 +3022,10 @@ private:
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
+  void reject_bool_to_int_retype(
+    const symbolt *symbol,
+    const typet &type,
+    const nlohmann::json &assignment) const;
   bool needs_fresh_numpy_array_slot(
     const exprt &lhs,
     const exprt &rhs,

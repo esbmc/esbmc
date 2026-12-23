@@ -101,8 +101,7 @@ public:
   }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
-  std::string
-  promote_to_float_operand(const Json &stmt, const std::string &type);
+  std::string arithmetic_result_type(const Json &stmt, const std::string &type);
   bool annotate_from_call_sites(
     Json &root,
     Json &param,
