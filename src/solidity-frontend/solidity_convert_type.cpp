@@ -532,7 +532,7 @@ bool solidity_convertert::get_type_description(
     */
     // we need to check if it's inside a contract used in a new expression
     // statement
-    assert(!current_baseContractName.empty());
+    assert(passes_mappings || !current_baseContractName.empty());
     bool is_new_expr = should_treat_as_new(current_baseContractName);
 
     if (is_new_expr)
