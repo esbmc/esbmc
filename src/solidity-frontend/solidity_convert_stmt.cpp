@@ -124,8 +124,6 @@ bool solidity_convertert::get_block(
     {
       locationt cl;
       get_location_from_node(stmt_kv.value(), cl);
-      if (in_unchecked_block)
-        cl.set("#sol_unchecked", "1");
 
       exprt statement;
       if (get_statement(stmt_kv.value(), statement))
