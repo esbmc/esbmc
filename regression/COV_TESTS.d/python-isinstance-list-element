@@ -1,3 +1,4 @@
 regression/python/isinstance_list_element
 regression/python/isinstance_list_element_fail
 regression/python/isinstance_list_element_str_fail
+regression/python/isinstance_list_element_untyped_refused
