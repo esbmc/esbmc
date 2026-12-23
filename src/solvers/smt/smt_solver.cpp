@@ -567,6 +567,7 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
   // that get_interval() lookups on the LHS variable find the stored interval
   // for compositional lifting.
   ir_ieee_api->propagate_interval(side1, side2);
+  ir_ieee_api->propagate_rounding(side1, side2);
   ir_ieee_api->propagate_nan_pred(side1, side2);
   ir_ieee_api->propagate_neg_zero_pred(side1, side2);
 
@@ -865,6 +866,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
 
   ir_ieee_api->uncarry_compared(expr, args);
+  ir_ieee_api->assert_monotone_rounding(expr, args);
 
   smt_astt a;
   switch (expr->expr_id)
