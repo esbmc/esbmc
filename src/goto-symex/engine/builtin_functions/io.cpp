@@ -1148,9 +1148,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 
         // Skip length modifiers
         while (i < format_str.length() &&
-               (format_str[i] == 'h' || format_str[i] == 'l' ||
-                format_str[i] == 'L' || format_str[i] == 'z' ||
-                format_str[i] == 'j' || format_str[i] == 't'))
+               std::string("hlLzjt").find(format_str[i]) != std::string::npos)
         {
           reads_to_nul = false;
           i++;

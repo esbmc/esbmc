@@ -202,17 +202,19 @@ std::pair<size_t, size_t> int_length_bounds(
 // finite, 8-bit-element array keeps the byte size well-defined without a
 // namespace; anything else (a bare pointer of unknown extent, an
 // incomplete/VLA array, a non-char element type) has no statically-known
-// bound.
-std::optional<size_t> string_length_bound(const expr2tc &object)
+// bound but the precision. An array the precision does not run past needs no
+// NUL (C11 7.21.6.1p8).
+std::optional<size_t>
+string_length_bound(const expr2tc &object, std::optional<size_t> precision)
 {
   if (
     !is_array_type(object->type) ||
     array_or_vector_size_is_infinite(object->type) ||
     !is_byte_type(to_array_type(object->type).subtype))
-    return std::nullopt;
+    return precision;
   const BigInt nbytes = type_byte_size_default(object->type, BigInt(0));
-  if (nbytes <= 0)
-    return std::nullopt;
+  if (nbytes <= 0 || (precision && nbytes >= BigInt(*precision)))
+    return precision;
   return (nbytes - 1).to_uint64();
 }
 
@@ -672,11 +674,9 @@ void printf_formattert::process_format(std::ostream &out)
         false));
       break;
     }
-    std::optional<size_t> max_len =
-      args_reliable ? string_length_bound(symbol2) : std::nullopt;
-    // An array the precision does not run past needs no NUL (C11 7.21.6.1p8).
-    if (conv.precision && (!max_len || *conv.precision <= *max_len + 1))
-      max_len = *conv.precision;
+    std::optional<size_t> max_len = conv.precision;
+    if (args_reliable)
+      max_len = string_length_bound(symbol2, max_len);
     if (!max_len)
     {
       bounded = false;
