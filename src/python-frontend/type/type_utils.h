@@ -251,8 +251,9 @@ public:
   // A scalar T whose `Optional[T]` is the Optional<T> struct, not a T*.
   static bool is_optional_scalar(const typet &t)
   {
-    return t == long_long_int_type() || t == long_long_uint_type() ||
-           t == double_type() || t == bool_type() || is_complex_type(t);
+    const type2tc kind = scalar_kind(t);
+    return kind == long_long_int_type2() || kind == long_long_uint_type2() ||
+           kind == double_type2() || is_bool_type(kind) || is_complex_type(t);
   }
 
   // The Optional<T> struct type_handler::build_optional_type makes.
@@ -311,8 +312,9 @@ public:
   // a pointer to its elements.
   static bool is_bytes_value(const typet &t)
   {
-    return is_bytes_array(t) ||
-           (t.is_pointer() && t.subtype() == long_long_int_type());
+    if (t.is_pointer())
+      return scalar_kind(t.subtype()) == long_long_int_type2();
+    return is_bytes_array(t);
   }
 
   static bool is_float_vs_char(const exprt &a, const exprt &b)
