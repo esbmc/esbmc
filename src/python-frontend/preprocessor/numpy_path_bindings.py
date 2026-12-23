@@ -25,6 +25,8 @@ accept or reject.
 import ast
 import copy
 
+from preprocessor.receiver_classes import _own_nodes
+
 _CONSTRUCTORS = {"array", "zeros", "ones", "full", "arange", "eye", "identity", "linspace"}
 _DTYPES = {"int", "float", "bool", "complex"}
 _SCALAR_ATTRIBUTES = {"ndim", "size"}
@@ -130,16 +132,6 @@ def _is_scalar(node, name, rank):
     return isinstance(node, ast.Constant) or _is_scalar_call(node)
 
 
-def _walk_scope(stmts):
-    """Every node of `stmts`, without entering nested scopes."""
-    stack = list(stmts)
-    while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, _SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
-
-
 def _is_site(stmt, name):
     return (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == name)
@@ -177,7 +169,7 @@ def _has_own_binding(function, name):
     """Whether `function` has its own `name`, so that it does not read the module's."""
     return _is_param(function, name) or any(
         isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
-        for n in _walk_scope(function.body))
+        for n in _own_nodes(function.body))
 
 
 class _Rewriter:
@@ -335,10 +327,10 @@ class _Rewriter:
 
 def _sites(scope_body, name, aliases):
     """The bindings of `name` in the scope, or None unless all are constructors."""
-    sites = [s for s in _walk_scope(scope_body) if _is_site(s, name)]
+    sites = [s for s in _own_nodes(scope_body) if _is_site(s, name)]
     if not all(_is_constructor(s.value, aliases) for s in sites):
         return None
-    if any(_binds_otherwise(n, name, sites) for n in _walk_scope(scope_body)):
+    if any(_binds_otherwise(n, name, sites) for n in _own_nodes(scope_body)):
         return None
     if any(
             isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names for stmt in scope_body
@@ -352,7 +344,7 @@ def _keeps_storage_elsewhere(scope_body, name):
     """Whether a statement of the scope may leave an array over the storage of `name`."""
     return any(
         isinstance(n, ast.Assign) and _reads(n.value, name) and not _is_scalar(n.value, name, 1)
-        for n in _walk_scope(scope_body))
+        for n in _own_nodes(scope_body))
 
 
 def _read_in_function(scope_body, name):
@@ -397,7 +389,7 @@ def _lower_name(scope, name, aliases):
 def _candidate_names(scope_body):
     names = {
         s.targets[0].id
-        for s in _walk_scope(scope_body)
+        for s in _own_nodes(scope_body)
         if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)
     }
     return sorted(names)
