@@ -6313,9 +6313,7 @@ exprt python_list::extract_pyobject_value(
   // (rvalue): callers that take its address (membership/find on heaps, queues,
   // sets) need the plain dereference lvalue, so only value-context reads
   // (subscript) opt in.
-  if (
-    string_safe && elem_type.is_pointer() &&
-    elem_type.subtype().id() == "empty")
+  if (string_safe && python_expr::is_void_pointer(elem_type))
   {
     const size_t str_type_id = std::hash<std::string>{}(
       converter_.get_type_handler().type_to_string(pointer_typet(char_type())));

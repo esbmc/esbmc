@@ -41,7 +41,7 @@ def _identity(bundle_sha256):
 
 def cmd_plan(args):
     """Write the current partition and its measured or explicit bootstrap costs."""
-    plan = ci_selection.make_plan(args.build_dir, bootstrap=args.bootstrap)
+    plan = ci_selection.make_plan(args.build_dir, bootstrap=args.bootstrap, scope=args.scope)
     _write_json(args.out, plan)
     print(f"plan {plan['digest']}: " + ", ".join(f"{e}={len(n)}"
                                                  for e, n in plan["executors"].items()))
@@ -176,7 +176,7 @@ def cmd_bundle(args):
         with open(args.github_output, "a", encoding="utf-8") as fp:
             fp.write(f"bundle-sha256={sha256}\nplan-digest={plan['digest']}\n")
             executors = [name for name in plan["executors"] if name != "producer"]
-            if set(executors) != set(ci_selection.shard_executors()):
+            if set(executors) != set(ci_selection.shard_executors(plan["scope"])):
                 raise ci_selection.SelectionError("bundle executors differ from the summary gate")
             fp.write(f"shard-executors={json.dumps(executors)}\n")
     return 0
@@ -214,7 +214,7 @@ def _publish(path, title, body, problems):
 def cmd_summary(args):
     """linux-test-summary: the required check of the Linux PR tests."""
     args.required = ",".join(ci_gate.REQUIRED_JOBS)
-    reports, problems = _run_problems(args, ci_selection.shard_executors())
+    reports, problems = _run_problems(args, ci_selection.shard_executors(args.scope))
     return _publish(args.summary, "Linux tests", ci_gate.timing_table(reports), problems)
 
 
@@ -235,6 +235,7 @@ def parser():
     plan.add_argument("--bootstrap",
                       action="store_true",
                       help="explicitly use unit weights instead of measured timing evidence")
+    plan.add_argument("--scope", choices=ci_selection.SCOPE_SHARDS, default="all")
     _add(commands, "probe", cmd_probe, "record the harness's dynamic capabilities", "plan", "out")
     evaluate = _add(commands, "evaluate", cmd_evaluate, "judge a JUnit file and exit code", "plan",
                     "probes", "executor", "junit", "out")
@@ -253,6 +254,7 @@ def parser():
     summary.add_argument("--plan-digest", default="")
     summary.add_argument("--bundle-sha256", default="")
     summary.add_argument("--summary")
+    summary.add_argument("--scope", choices=ci_selection.SCOPE_SHARDS, default="all")
     _add(commands, "preflight", cmd_preflight, "check a restored bundle before a shard runs",
          "build-dir", "plan", "plan-digest", "probes", "executor")
     return top

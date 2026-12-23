@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^  FAILED .*assertion x == 
+^  .*Unsupported: an int raised to a power that is not a constant, whose result is too large to represent exactly$
+^VERIFICATION FAILED$

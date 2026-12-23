@@ -1,5 +1,6 @@
 """Give a def or import that a later import or def rebinds a name of its own
-(#12870, #12895, #12897).
+(#12870, #12895, #12897), or that an import nested below module level hides
+(#12896).
 
 The converter holds one meaning per module-level name: the first def, which
 also hides an import of that name wherever the import stands, or else the first
@@ -56,14 +57,27 @@ def _star_names(stmt):
     return dict.fromkeys(getattr(module, "__all__", [n for n in vars(module) if n[0] != "_"]))
 
 
+def _def_names(stmts):
+    return {name for s in stmts if isinstance(s, _FUNCTIONS) for name in _statement_binds(s)}
+
+
+def _from_stdlib(stmt):
+    """Whether `stmt` imports names of a standard module. A def on another path
+    is a fallback that does what such a name does, so it stands in for it."""
+    return (stmt.module or "").split(".")[0] in sys.stdlib_module_names
+
+
 def _unwrap_guarded_import(stmt, defs):
-    """The `from` import a `try` holds alone, when it binds a name of `defs`
-    and succeeds, so that no handler runs; else `stmt`."""
+    """The `from` import a `try` holds alone, when it binds a name of `defs` or
+    of a def in a handler and succeeds, so that no handler runs; else `stmt`."""
     if not isinstance(stmt, ast.Try) or len(stmt.body) > 1 or stmt.orelse or stmt.finalbody:
         return stmt
     node = stmt.body[0]
-    if not isinstance(node, ast.ImportFrom) or not any(
-        (a.asname or a.name) in defs for a in node.names):
+    if not isinstance(node, ast.ImportFrom):
+        return stmt
+    if not _from_stdlib(node):
+        defs = defs | _def_names(ast.walk(stmt))
+    if defs.isdisjoint(a.asname or a.name for a in node.names):
         return stmt
     module = _imported_module(node)
     return node if module and all(hasattr(module, a.name) for a in node.names) else stmt
@@ -279,6 +293,13 @@ def _can_shadow(body, name, sites):
     return not reads or all(_reads_through_module(stmt, name, only_called) for stmt in imports)
 
 
+def _unused_name(name, taken):
+    renamed = f"{name}__esbmc_shadowed"
+    while renamed in taken:
+        renamed += "_"
+    return renamed
+
+
 def _rename_rebound(module, name, sites):
     """Rename what binds `name` at each index of `sites` but the last, which is
     that of the import or def that rebinds it. Return the imports this adds
@@ -287,9 +308,7 @@ def _rename_rebound(module, name, sites):
     taken = binding_sites(module)
     added = {}
     for index, following in zip(sites, sites[1:]):
-        renamed = f"{name}__esbmc_shadowed"
-        while renamed in taken:
-            renamed += "_"
+        renamed = _unused_name(name, taken)
         taken[renamed] += 1
         stmt = body[index]
         reads = [n for s in body[index + 1:following + 1] for n in _split_reads(s, name)[0]]
@@ -303,6 +322,16 @@ def _rename_rebound(module, name, sites):
     return added
 
 
+def _module_bindings(module):
+    """How many places bind each module-level name."""
+    # These bind one from inside a nested scope.
+    declarations = [
+        getattr(n, "target", n) for n in ast.walk(module)
+        if isinstance(n, (ast.Global, ast.NamedExpr))
+    ]
+    return binding_sites(module, [*_own_scope_nodes(module), *declarations])
+
+
 def _rebound_names(module):
     """The indices of the statements that bind each name that defs and imports
     alone bind, more than once and to more than one object."""
@@ -311,27 +340,103 @@ def _rebound_names(module):
     for index, stmt in enumerate(body):
         for name in _statement_binds(stmt):
             sites[name].append(index)
-    # These bind a module-level name from inside a nested scope.
-    declarations = [
-        getattr(n, "target", n) for n in ast.walk(module)
-        if isinstance(n, (ast.Global, ast.NamedExpr))
-    ]
-    bound = binding_sites(module, [*_own_scope_nodes(module), *declarations])
+    bound = _module_bindings(module)
     for name, indices in sites.items():
         if len(indices) < 2 or bound[name] != sum(not _is_star(body[i]) for i in indices):
             continue
         imports = [body[i] for i in indices if not isinstance(body[i], _FUNCTIONS)]
         if len(imports) == len(indices) and not _imports_rebind(imports, name):
             continue
-        # The converter runs the builtin for an import of its name, def or not.
-        if not (imports and hasattr(builtins, name)):
+        # The converter runs a builtin class for an import of its name, def or not.
+        if not (imports and isinstance(getattr(builtins, name, None), type)):
             yield name, indices
+
+
+def _nested_imports(module):
+    """Each `from` import below module level, after the function or module whose
+    names it binds. The converter tells the module `import m` binds from a def."""
+    for scope in ast.walk(module):
+        if isinstance(scope, (ast.Module, *_FUNCTIONS)):
+            for node in _own_scope_nodes(scope):
+                if isinstance(node, ast.ImportFrom) and node not in module.body:
+                    yield scope, node
+
+
+def _reads_in(stmts, name):
+    return [n for stmt in stmts for part in _split_reads(stmt, name) for n in part]
+
+
+def _may_reach_read(module, scope, stmt, name):
+    """Whether a read of `name` may mean what the import `stmt` in `scope` binds."""
+    if any(isinstance(n, ast.Global) and name in n.names for n in _own_scope_nodes(scope)):
+        scope = module
+    start = 0
+    if isinstance(scope, ast.Module):
+        # What runs ahead of the import reads the def.
+        start = next(i for i, s in enumerate(scope.body) if any(n is stmt for n in ast.walk(s)))
+    return bool(
+        _reads_in(scope.body[start:], name)
+        or any(_split_reads(s, name)[1] for s in scope.body[:start]))
+
+
+def _is_assigned(stmt, name):
+    """Whether a module binds the function `stmt` imports as `name` by an
+    assignment. The converter holds a variable apart from a def."""
+    value = _imported_object(stmt, name)
+    source = next(a.name for a in stmt.names if (a.asname or a.name) == name)
+    return isinstance(value, FunctionType) and value.__name__ != source
+
+
+def _shadow_nested_import(module, function, stmt, name):
+    """Import what `stmt` binds `name` to in `function` under a name of its own.
+    Return whether the converter then gives each read its meaning."""
+    # It converts no import nested deeper.
+    if (function not in module.body or not isinstance(function, ast.FunctionDef)
+            or stmt not in function.body or stmt.level):
+        return False
+    nodes = [*ast.walk(function.args), *_own_scope_nodes(function)]
+    index = function.body.index(stmt)
+    after = function.body[index + 1:]
+    reads = _reads_in(after, name)
+    if binding_sites(function, nodes)[name] == 1 and _is_assigned(stmt, name):
+        return True
+    if (binding_sites(function, nodes)[name] != 1 or hasattr(builtins, name)
+            or len(reads) != len(_reads_in(function.body, name))
+            or not _reads_through_module(stmt, name, _plainly_called(after, reads))):
+        return False
+    value, added = _shadow(stmt, name, _unused_name(name, binding_sites(module)))
+    replace = _ReplaceReads(reads, value)
+    for s in after:
+        replace.visit(s)
+    function.body[index:index + 1] = [s for s in (stmt, *added) if s.names]
+    return True
+
+
+def _shadow_nested_imports(module, module_name):
+    """Keep an import below module level apart from a def of the module, which
+    the converter would run in its place."""
+    top, every = _def_names(module.body), _def_names(_own_scope_nodes(module))
+    for scope, stmt in list(_nested_imports(module)):
+        # A relative import may fail for want of a package, and so run a fallback.
+        defs = top if _from_stdlib(stmt) or stmt.level else every | _def_names(
+            _own_scope_nodes(scope))
+        for name in [n for n in _statement_binds(stmt) if n in defs]:
+            fails = not stmt.level and _imported_object(stmt, name) is _RAISES
+            if (fails or not _may_reach_read(module, scope, stmt, name)
+                    or _shadow_nested_import(module, scope, stmt, name)):
+                continue
+            exc = NotImplementedError(
+                f"importing '{name}' here, over a def of that name in the module, is not supported")
+            attach_location(exc, stmt, module_name)
+            raise exc
 
 
 def rename_rebound_defs(module, module_name):
     """Keep a def or an import apart from those that rebind its name."""
-    defs = {name for s in module.body if isinstance(s, _FUNCTIONS) for name in _statement_binds(s)}
-    module.body = [_unwrap_guarded_import(stmt, defs) for stmt in module.body]
+    defs = _def_names(module.body)
+    for scope in ast.walk(module):
+        if isinstance(scope, (ast.Module, *_FUNCTIONS)):
+            scope.body = [_unwrap_guarded_import(stmt, defs) for stmt in scope.body]
     _spell_out_stars(module.body)
     added = defaultdict(list)
     for name, indices in list(_rebound_names(module)):
@@ -346,3 +451,4 @@ def rename_rebound_defs(module, module_name):
         s for index, stmt in enumerate(module.body) for s in (stmt, *added[index])
         if getattr(s, "names", True)
     ]
+    _shadow_nested_imports(module, module_name)

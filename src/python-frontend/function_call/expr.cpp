@@ -8471,7 +8471,7 @@ size_t function_call_expr::bind_call_receiver(
       // exposes no raw pointers).
       if (
         converter_.current_lhs->type().is_pointer() &&
-        (converter_.current_lhs->type().subtype().id() == "empty" ||
+        (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
          converter_.current_lhs->type().subtype().id().empty() ||
          converter_.current_lhs->type() == none_type()))
       {

@@ -1060,6 +1060,8 @@ protected:
   // Track whether we are inside a Solidity "unchecked { ... }" block.
   // When true, arithmetic overflow checks should be suppressed.
   bool in_unchecked_block = false;
+  // Set when the pragma excludes the compilers before 0.8.0, which wrap.
+  bool has_checked_arithmetic = false;
 
   // Auxiliary data structures:
   // Inheritance Order Record <contract_name, Contract_id>

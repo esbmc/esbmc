@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 24 function rust::main\n\s+assertion failed: size_of_val\(o\) == 16$
+^VERIFICATION FAILED$

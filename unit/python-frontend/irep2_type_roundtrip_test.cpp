@@ -4,6 +4,7 @@
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/module/global_scope.h>
 #include <util/config/config.h>
 #include <util/symtab/context.h>
@@ -423,6 +424,127 @@ TEST_CASE(
   REQUIRE_FALSE(type_utils::is_string_type(
     migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
   REQUIRE_FALSE(type_utils::is_string_type(migrate_type(char_type())));
+}
+
+TEST_CASE(
+  "type_utils scalar tests classify each Python type",
+  "[python-frontend][irep2][scalar-tests]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  struct expectation
+  {
+    typet type;
+    bool is_char, is_number, is_numpy_scalar;
+  };
+  typet char_tag = char_type();
+  type_utils::set_cpp_type(char_tag, "char");
+  typet unsigned_char_tag = unsignedbv_typet(8);
+  type_utils::set_cpp_type(unsigned_char_tag, "char");
+  // A tag counts on an integer only.
+  typet tagged_pointer = pointer_typet(signedbv_typet(8));
+  type_utils::set_cpp_type(tagged_pointer, "char");
+  const symbol_exprt length("n", size_type());
+  const typet unsized = array_typet(signedbv_typet(64), nil_exprt());
+  struct_typet holds_unsized;
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  code_typet returns_unsized;
+  returns_unsized.return_type() = unsized;
+
+  const std::vector<expectation> cases = {
+    {char_type(), false, true, false},
+    {char_tag, true, true, false},
+    {unsigned_char_tag, true, true, false},
+    {signedbv_typet(8), false, true, false},
+    {long_long_int_type(), false, true, false},
+    {type_utils::numpy_integer_type(signedbv_typet(8)), false, true, true},
+    {type_utils::numpy_integer_type(unsignedbv_typet(64)), false, true, true},
+    {bool_typet(), false, true, false},
+    {build_float_type(16), false, true, true},
+    {build_float_type(32), false, true, true},
+    {build_float_type(64), false, true, false},
+    {get_complex64_struct_type(), false, false, true},
+    {get_complex_struct_type(), false, false, false},
+    {tagged_pointer, false, false, false},
+    {array_typet(char_type(), from_integer(4, size_type())),
+     false,
+     false,
+     false},
+    {array_typet(signedbv_typet(64), length), false, false, false},
+    {unsized, false, false, false},
+    {pointer_typet(unsized), false, false, false},
+    {holds_unsized, false, false, false},
+    {returns_unsized, false, false, false},
+    {empty_typet(), false, false, false},
+    {typet(), false, false, false},
+    {static_cast<const typet &>(get_nil_irep()), false, false, false}};
+
+  for (const expectation &c : cases)
+  {
+    INFO(c.type.pretty());
+    REQUIRE(type_utils::is_char_type(c.type) == c.is_char);
+    REQUIRE(type_utils::is_number_type(c.type) == c.is_number);
+    REQUIRE(type_utils::is_numpy_scalar_type(c.type) == c.is_numpy_scalar);
+
+    const exprt value("symbol", c.type);
+    const exprt number("symbol", double_type());
+    REQUIRE(type_utils::is_float_vs_char(value, number) == c.is_char);
+    REQUIRE(type_utils::is_float_vs_char(number, value) == c.is_char);
+  }
+}
+
+TEST_CASE(
+  "is_void_pointer accepts only a pointer to the empty type",
+  "[python-frontend][irep2][void-pointer]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet unsized = array_typet(signedbv_typet(64), nil_exprt());
+  struct_typet holds_unsized;
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  code_typet returns_unsized;
+  returns_unsized.return_type() = unsized;
+
+  using python_expr::is_void_pointer;
+  REQUIRE(is_void_pointer(any_type()));
+  REQUIRE(is_void_pointer(migrate_type(any_type())));
+
+  const std::vector<typet> others = {
+    empty_typet(),
+    bool_typet(),
+    long_long_int_type(),
+    none_type(),
+    array_typet(empty_typet(), from_integer(4, size_type())),
+    pointer_typet(char_type()),
+    pointer_typet(any_type()),
+    pointer_typet(symbol_typet("tag-A")),
+    pointer_typet(array_typet(char_type(), from_integer(4, size_type()))),
+    pointer_typet(code_typet())};
+  for (const typet &t : others)
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(is_void_pointer(t));
+    REQUIRE_FALSE(is_void_pointer(migrate_type(t)));
+  }
+
+  // migrate_type crashes on these or reads them as empty.
+  const std::vector<typet> not_migrated = {
+    typet(),
+    static_cast<const typet &>(get_nil_irep()),
+    typet("pointer"),
+    pointer_typet(static_cast<const typet &>(get_nil_irep())),
+    unsized,
+    pointer_typet(unsized),
+    pointer_typet(pointer_typet(unsized)),
+    pointer_typet(holds_unsized),
+    pointer_typet(returns_unsized)};
+  for (const typet &t : not_migrated)
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(is_void_pointer(t));
+  }
 }
 
 TEST_CASE(

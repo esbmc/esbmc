@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+  assertion failed: a\.0 == char::from\(n\) && a\.1 != 7
+^VERIFICATION FAILED$
