@@ -4920,3 +4920,51 @@ irep2 extension and no shared code.
 - Limitations: monotonicity, inverse identities (`x.exp().ln()`) and any magnitude of `powf`
   are not provable; std's `cmath` functions are rejected.
 - Next run: unions with struct fields (`Uninit/fixme_union_copy_padding`, 7 harnesses).
+
+## `repr(packed)` increment
+
+A packed struct was lowered with C padding and natural alignment, so an assertion that its
+address is a multiple of 4 verified (esbmc#13033), and a `Vec` of three elements reported a
+false `array bounds violated`. Taken because a wrong verdict outranks a missing feature. No
+irep2 extension and no shared-code change.
+
+- Fixtures (new, 11): `github_13033_{pass,fail}`, `packed_layout_{pass,fail}`,
+  `packed_field_pointer_{pass,fail}`, `packed_vec_{pass,fail}`, `packed_size_fail`,
+  `unsupported_packed_{two,unit}`. `unsupported_size_of_val_packed_dyn` is now rejected at
+  the packed `dyn` type instead of at `size_of_val`.
+- GOTO (`packed_layout_fail`): `DECL tag-P p`, with `P` `{ unsigned char a; unsigned int b;
+  }`; master has `unsigned char [3] anon_pad#1` between them.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1468/1468, Z3 4.8.12 1467/1468. The other, `float_log_pass`, passed the 120 s limit under
+  load; alone it verifies in 97 s, and in 103 s on master. Unit tests: 985/985. LLVM 18.
+- Native oracle: 8/9 agree with Bitwuzla's and with Z3's counterexamples; `packed_size_fail`
+  reads out of bounds, which does not panic. Miri (`-Zmiri-symbolic-alignment-check`): 9/9.
+- Kani 0.69.0: 6/9. It reports SUCCESSFUL for `github_13033_fail` and
+  `packed_field_pointer_fail`, where the native address is misaligned, and `pointer outside
+  object bounds` for `packed_size_fail`.
+- Mutation: master fails 10 of the 11. Without the `packed` flag
+  `github_13033_fail`, `packed_field_pointer_fail` and `packed_vec_{pass,fail}` fail; without
+  the rejection the three `unsupported_` ones do.
+- Coverage: unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome.
+
+| Outcome (per harness) | master `db912cec8` | this PR |
+|---|---|---|
+| verdict matches Kani | 311 (38.7%) | 311 (38.7%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 47 (5.9%) | 47 (5.9%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: `packed(N)` that lowers an alignment to N > 1, unsized packed structs and
+  those with a `()` are rejected. A type of alignment 1 whose fields need no more, packed or
+  not (`[u8; 16]`), is still taken to be aligned up to 16 by its size, and so is a heap object
+  (esbmc#13032).
+- esbmc#13032 needs shared code. Giving the symbol of a byte array rustc's alignment alone
+  loses the alignment claim of a wider read at a constant offset (`unsafe_copy_align_fail`
+  verifies), because `dereferencet::construct_from_array` makes none on a base less aligned
+  than the access; `check_pointer_alignment` still claims the offset alone for a pointer with
+  an unknown target (`unsafe_align_to_pass` fails); and `p as usize + o` may then overflow at
+  the end of the address space (`unsafe_align_offset_u8_pass`).
+- Next run: esbmc#13032 with those three changes, or `bool` stored as a byte.
