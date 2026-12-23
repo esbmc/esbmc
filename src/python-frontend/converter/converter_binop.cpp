@@ -41,6 +41,7 @@
 #include <sstream>
 
 using python_expr::cast_to;
+using python_expr::is_void_pointer;
 using python_expr::scalar_probe_type;
 using python_frontend::has_bool_type;
 
@@ -1765,8 +1766,8 @@ type_untyped_nondet_operand(const std::string &op, exprt &lhs, exprt &rhs)
 
 static bool is_erased_operand(const exprt &e, const typet &list_type)
 {
-  return e.type().is_pointer() &&
-         (e.type().subtype().id() == "empty" || e.type() == list_type);
+  return is_void_pointer(e.type()) ||
+         (e.type().is_pointer() && e.type() == list_type);
 }
 
 // Whether two objects at different addresses are equal is \p unknown, but an
@@ -1824,10 +1825,9 @@ static exprt relational_nondet_fallback(
   // rather than the values (GitHub #7254); ordering them as integers would
   // silently truncate a boxed float. Equality is excluded: it compares the
   // handles, which is already correct for boxed values.
-  auto is_erased = [](const exprt &e) {
-    return e.type().is_pointer() && e.type().subtype().id() == "empty";
-  };
-  if (type_utils::is_ordered_comparison(op) && is_erased(lhs) && is_erased(rhs))
+  if (
+    type_utils::is_ordered_comparison(op) && is_void_pointer(lhs.type()) &&
+    is_void_pointer(rhs.type()))
     return nondet_comparison("ordered comparison between type-erased values");
 
   // `xs or 'a'` holds a list or a str as a void*. Compared with a list, only
@@ -1865,7 +1865,7 @@ static void attach_symbol_location(exprt &expr, contextt &symbol_table)
 std::string python_converter::get_python_type_category(const typet &t) const
 {
   // Unannotated any_type (void*) — caller keeps the existing coercion path.
-  if (t.is_pointer() && t.subtype().id() == "empty")
+  if (is_void_pointer(t))
     return "";
 
   // Python has no `char`: single-character results from `chr()` and string
@@ -3460,7 +3460,7 @@ exprt python_converter::checked_erased_int(
   const nlohmann::json &node,
   const nlohmann::json &element)
 {
-  if (operand.type().subtype().id() != "empty" || !current_block)
+  if (!is_void_pointer(operand.type()) || !current_block)
     return operand;
   if (!erased_operand_may_be_non_int(
         *ast_json, node, current_func_name_, !current_class_name_.empty()))
@@ -4066,15 +4066,12 @@ exprt python_converter::get_binary_operator_expr(
   // Hits when one side is an unannotated class attribute holding a string.
   if (op == "Eq" || op == "NotEq")
   {
-    auto is_void_ptr = [](const typet &t) {
-      return t.is_pointer() && t.subtype().id() == "empty";
-    };
     auto is_string_like = [](const typet &t) {
       return (t.is_array() || t.is_pointer()) &&
              type_utils::is_char_storage(t.subtype());
     };
-    const bool lhs_void = is_void_ptr(lhs.type());
-    const bool rhs_void = is_void_ptr(rhs.type());
+    const bool lhs_void = is_void_pointer(lhs.type());
+    const bool rhs_void = is_void_pointer(rhs.type());
     if (
       (lhs_void && is_string_like(rhs.type())) ||
       (rhs_void && is_string_like(lhs.type())))
@@ -4093,7 +4090,7 @@ exprt python_converter::get_binary_operator_expr(
             migrate_expr(string_handler_.get_array_base_address(e), e2);
           else
             migrate_expr(e, e2);
-          if (is_void_ptr(e.type()))
+          if (is_void_pointer(e.type()))
             return typecast2tc(migrate_type(char_ptr), e2);
           return e2;
         };
@@ -6228,12 +6225,9 @@ exprt python_converter::handle_list_operations(
   // List concatenation: also handle Any-typed (void*) right operand, which
   // occurs when iterating an untyped iterable (e.g. `for r in f()` with no
   // return annotation) and then concatenating with a typed list literal.
-  auto is_any_ptr = [](const typet &t) {
-    return t.is_pointer() && t.subtype().id() == "empty";
-  };
   if (
     lhs.type() == list_type && op == "Add" &&
-    (rhs.type() == list_type || is_any_ptr(rhs.type())))
+    (rhs.type() == list_type || is_void_pointer(rhs.type())))
   {
     if (rhs.type() != list_type)
       rhs = typecast_exprt(rhs, list_type);

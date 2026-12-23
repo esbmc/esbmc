@@ -28,6 +28,10 @@ namespace python_expr
 // A nil type migrates as the empty type, which fails every scalar test.
 type2tc scalar_probe_type(const typet &t);
 
+/// Whether @p t is `void *`, the type of a value whose Python type is lost.
+bool is_void_pointer(const type2tc &t);
+bool is_void_pointer(const typet &t);
+
 // Value of the integer constant `c`, decoded by the signedness of its IREP2
 // type. A nil type decodes unsigned.
 BigInt constant_int_value(const exprt &c);
