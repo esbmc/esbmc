@@ -1,0 +1,1 @@
+assert '-'.join('abc') == 'abc'
