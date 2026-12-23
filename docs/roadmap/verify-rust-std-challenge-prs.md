@@ -1874,6 +1874,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#13029 | `vrs/fix-12964-repr-align` | this PR (fixes esbmc#12964): objects, allocations and dangling pointers are aligned as rustc aligns them; 32 crates over a zero-sized type of alignment 4 added to Ch23 (18 with Kani's verdict before, 19 after under both solvers; 2 false alarms before, none after). 9 fixtures |
 | esbmc#12962 | `vrs/fix-12914-unit-copy` | this PR (fixes esbmc#12914): copies of zero-sized elements copy no bytes, `Vec<()>::append`, `insert`, `remove` and `swap_remove`; 32 `Vec<()>` crates added to Ch23 (26 with Kani's verdict under both solvers, 19 before; 6 rejected; none wrong) |
 | esbmc#12807 | `vrs/fix-12779-vec-spare-capacity` | this PR (fixes esbmc#12779): `Vec::spare_capacity_mut`, `extend_from_within`, `retain_mut`, `retain`, `dedup_by` and `dedup` lowered; Ch23 (`Vec` part 1) measured with the native frontend (112 crates, bounded; 72 to 88 with the expected verdict under Bitwuzla and Z3, none wrong, 24 rejected), `scripts/vrs/ch23_harnesses.py`. 14 fixtures |
 | esbmc#12632 | `vrs/ch22-str-iter-harnesses` | this PR (fixes esbmc#12635): Ch22 (`str` iterators) measured with the native frontend (56 crates, bounded; 26 to 45 with the expected verdict under Bitwuzla, 15 under Z3, none wrong), `scripts/vrs/ch22_harnesses.py`; `*mut [u8]` to `*mut str` casts and closure constants of closures lowered (`str[a..b]`, `str::from_utf8_mut`, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern, `Chars::nth`). 12 fixtures replace 2 `unsupported_*` ones: 955 of 955 `rust-frontend` fixtures under Bitwuzla, 954 of 955 under `--z3` |
@@ -3433,3 +3434,72 @@ stated there; no challenge is solved.
 
 Next by priority: niche tags (the rest of esbmc#12851), then the `append` false
 alarm esbmc#12914, then initialisation tracking (esbmc#12850), which Ch23 requires.
+
+### Native frontend: the alignment of objects and pointers (esbmc#12964)
+
+Status: done in this PR (`vrs/fix-12964-repr-align`, esbmc#13029). Chosen by the
+rule that a wrong verdict outranks a missing feature: `Vec::append` is a Ch23
+(`Vec` part 1) target and that challenge asks for a generic `T`, which includes
+over-aligned types.
+
+Measured 2026-12-23 on ESBMC master `ed7b98fee` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 22, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3).
+`scripts/vrs/ch23_harnesses.py` gains 32 crates: the 16 functions of the `Vec<()>`
+ones over a zero-sized type of alignment 4, each with a `_fail` twin. The harnesses
+run alloc's MIR; nothing is copied. Kani 0.69.0 (`#[kani::unwind(6)]`) gives the
+expected verdict on 32 of 32.
+
+| Result (32 crates), against Kani | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| same verdict, plain BMC | 13 (40.6%) | 14 (43.8%) | 14 (43.8%) |
+| same verdict, only with `--incremental-bmc --max-k-step 8` | 5 (15.6%) | 5 (15.6%) | 5 (15.6%) |
+| different verdict (`leak`, `append`: false alarms) | 2 (6.3%) | 0 | 0 |
+| no verdict (`append`) | 0 | 1 (3.1%) | 1 (3.1%) |
+| rejected by the frontend | 12 (37.5%) | 12 (37.5%) | 12 (37.5%) |
+
+`append` of vectors of any length is UNKNOWN: a copy of elements of alignment above
+1 keeps its count, so its loop has no bound symex can see. With concrete lengths it
+verifies (`repr_align_zst_append_pass`). Rejected (2 crates each): `insert`,
+`remove` and `swap_remove` at a copy in alloc's body, `extend_from_within` and
+`into_iter` at an expression in `core::ptr`, `split_off` at its `assert_failed`
+helper.
+
+Cause: the frontend did not pass on the alignment rustc gives a type, so three
+kinds of address were too weakly aligned, each a false alarm on master.
+
+| Address | Master | This PR |
+|---|---|---|
+| a local, static or constant whose type has `repr(align(N))` | natural alignment of its fields | N |
+| a heap object with a layout alignment above 16 | 16 | the layout's |
+| the buffer of an empty `Vec<T>`, also `Vec<u32>`; `Layout::dangling_ptr` | 1 | the layout's |
+
+A dangling pointer addresses one empty static per alignment. A first version
+assumed the alignment on one static per call site; a site that runs twice with
+different alignments then gave the first pointer the second's alignment, a false
+proof that `dangling_align_shared_fail` pins.
+
+Crates of the Ch6, 23, 24, 25, 26, 27, 29 and 31 generators, plain `esbmc main.rs`,
+Bitwuzla, 8 s each:
+
+| Result (774 crates) | Master | This PR |
+|---|---|---|
+| expected verdict | 647 (83.6%) | 648 (83.7%) |
+| wrong verdict (`ch23/leak_aligned`) | 1 (0.1%) | 0 |
+| rejected by the frontend or by rustc | 98 (12.7%) | 98 (12.7%) |
+| no verdict in 8 s | 28 (3.6%) | 28 (3.6%) |
+
+Fixtures (9): `repr_align_{object,heap,zst_append}_{pass,fail}`,
+`vec_empty_align_{pass,fail}`, `dangling_align_shared_fail`. All 1336
+`rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s, `CORE` and
+`THOROUGH`).
+
+**Found on the way, not fixed; all three are false proofs on master too.**
+`[u8; 16]` is taken to be 16-aligned (esbmc#13032), a `repr(packed)` struct to be
+aligned for its fields (esbmc#13033), and `dealloc` or `realloc` with another
+alignment than the allocation's is not reported (esbmc#13034).
+
+**What a submission would need.** As for Challenge 23 above.
+
+Next: esbmc#13033 and esbmc#13034 (both in the frontend), initialisation tracking
+(esbmc#12850), then by the ranking `split_off` (8 crates over the four element
+types), `Vec::from_raw_parts` and `drain`.
