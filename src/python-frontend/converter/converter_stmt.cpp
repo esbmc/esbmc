@@ -8949,7 +8949,7 @@ void python_converter::get_var_assign(
       {
         python_list list_handler(*this, target);
         list_handler.handle_subscript_assign_none(
-          container_expr, target["slice"]);
+          container_expr, target["slice"], rhs);
         return;
       }
     }
