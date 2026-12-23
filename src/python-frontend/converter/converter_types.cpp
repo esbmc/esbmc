@@ -112,7 +112,9 @@ exprt python_converter::wrap_in_optional(
     if (component.get_name() == "is_none")
       member = is_none ? gen_true_expr() : gen_false_expr();
     else if (component.get_name() == "value" && !is_none)
-      migrate_expr(value, member);
+      // A call converts as a statement, which goto conversion does not hoist
+      // out of a struct: store the value it returns (#12776).
+      migrate_expr(to_value_expr(value, ns), member);
     else
       // Follow a class payload's symbol type: gen_zero has no zero for the
       // symbol itself, and a nil payload crashes symex (#12356).
