@@ -7545,3 +7545,27 @@ other two are not pinned. Without the slice element width the model reads each e
 
 Unit tests 1085/1085. The 57 existing tests that reach a changed test with a matching type, and the four new ones, pass under Bitwuzla
 or the solver their flags name, and under Z3. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 246. The void pointer test reads the IREP2 type (2026-12-23)
+
+A value whose Python type is lost is held as a `void *`. The test for it, a pointer whose pointee id is `empty`, was written out at 23
+places on the legacy type. They now share `python_expr::is_void_pointer`, which reads the IREP2 type. `migrate_type` reads a pointee with
+no type as the empty type, and crashes on an array without a size, so the helper answers those, and the other aggregate pointees, without
+migrating them. A pointee of `constructor`, `destructor`, `ellipsis` or `ptrmem` would also migrate to the empty type; the frontend builds
+no such pointer. No refusal changed. Still legacy: `may_hold_class`, which also accepts an array of empty, `unpack_unresolved`, which
+follows the pointee first, and the comparisons with `any_type()`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2571 `regression/python` and `regression/numpy`
+programs, a sample of those a grep for these constructs selects; 2321 ask the question, 235 get a true answer, and none disagrees. Their
+`--goto-functions-only` output is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`, `compvar` and
+temporary names. Each call was then made to answer false, one at a time. Existing tests change verdict for twelve (for example
+`github_12308` for a tuple member, `type_eq_erased_type` for `type(x) == int`). The new `irep2_any_attribute_eq_str{,_fail}`,
+`irep2_concat_any_attribute{,_fail}` and `irep2_dict_untyped_key_unsupported` pin three more. Four change only the GOTO program: the
+ordering of two lost types, the `char *` cast of a `strcmp` operand, `is_cell_type`, and the divisor of `divmod`. The rest are not
+pinned: `get_python_type_category`, the right operand of a comparison with a string, `retype_placeholder_to_class`, the store into an int
+member and the string mismatch test show no effect in the programs tried. Breaking the tuple rebind test makes a scratch program
+verify that is a false alarm on master. No caller enables the branch in `char_utils.cpp`.
+
+Unit tests 1086/1086. Of the 235 tests with a true answer, seven are KNOWNBUG and unchanged; the other 228 pass under Bitwuzla or the
+solver their flags name, and 225 under Z3. The other three give no verdict in 150 s under Z3 on master either. The five new tests pass
+under both. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
