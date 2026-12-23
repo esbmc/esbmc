@@ -18,10 +18,10 @@ injected rather than included, a file that calls them will not compile with an
 ordinary compiler — see [The `esbmc.h` Header](#the-esbmch-header) for the
 supported way to keep such a file buildable.
 
-{{< callout type="info" >}} ESBMC is also compatible with the SV-COMP
-constructs. They can be used instead of these constructs. However, the ESBMC
-constructs are more powerful. It is recommended to use the ESBMC constructs if
-you're planning to verify your code with only ESBMC.
+{{< callout type="info" >}} ESBMC also accepts the SV-COMP constructs (see
+[SV-COMP compatibility](#sv-comp-compatibility)). The ESBMC constructs cover
+more, such as memory-model queries and assertions with a message, so prefer
+them when the code is verified only with ESBMC.
 
 SV-COMP Document: https://sv-comp.sosy-lab.org/2025/rules.php {{< /callout >}}
 
@@ -55,7 +55,7 @@ SV-COMP Document: https://sv-comp.sosy-lab.org/2025/rules.php {{< /callout >}}
 | [`__ESBMC_unroll(n)`](#unroll) | Bound the next loop to `n` iterations |
 | [`__ESBMC_forall` / `__ESBMC_exists`](#quantifiers) | Quantified predicates |
 | [`__ESBMC_requires` / `__ESBMC_ensures` / `__ESBMC_assigns` / `__ESBMC_old` / `__ESBMC_return_value` / `__ESBMC_is_fresh`](#function-contracts-and-loop-invariants) | Function contracts |
-| [`__ESBMC_loop_invariant` / `__ESBMC_loop_assigns`](#function-contracts-and-loop-invariants) | Loop contracts |
+| [`__ESBMC_loop_invariant` / `__ESBMC_loop_assigns` / `__ESBMC_loop_decreases`](#function-contracts-and-loop-invariants) | Loop contracts |
 | [`__ESBMC_and` / `__ESBMC_or` / `__ESBMC_implies`](#non-short-circuiting-connectives) | Non-short-circuiting connectives |
 | [`__esbmc_cheri_*`](#cheri-c) | CHERI capability accessors (CHERI builds only) |
 
@@ -118,11 +118,9 @@ int main() {
 
 ## Non-Deterministic Functions
 
-`nondet_X()` where `X` is a primitive C data type. This will mark the variable
-as non-deterministic, meaning it can have any value.
-
-In this example, ESBMC will find a verification failed outcome because `x` is
-marked as being able to hold any value:
+`nondet_X()`, where `X` names a primitive C type, returns a non-deterministic
+value of that type: ESBMC considers every value the type can hold. Here
+verification fails, because `x` can be 10 or more:
 
 ```c
 #include <assert.h>
@@ -183,8 +181,8 @@ or free mode` ([#10828](https://github.com/esbmc/esbmc/pull/10828)).
 
 ## Assert and Assume
 
-`__ESBMC_assert(cond, reason)` can be used instead of `assert()`, this brings
-the benefit of not needing to use `#include <assert.h>`.
+`__ESBMC_assert(cond, reason)` works like `assert(cond)`, needs no
+`#include <assert.h>`, and reports `reason` when the assertion fails.
 
 ```c
 int main() {
@@ -194,9 +192,9 @@ int main() {
 }
 ```
 
-`__ESBMC_assume(int)` can be used to narrow down the possible values of `x`. In
-this case, the verification will succeed because it narrows the possible values
-of `x` to be less than 5.
+`__ESBMC_assume(cond)` discards the executions in which `cond` is false. Here it
+restricts `x` to values below 5, so the assertion holds and verification
+succeeds:
 
 ```c
 #include <assert.h>
@@ -667,19 +665,16 @@ model can branch on it. It follows `--big-endian` / `--little-endian`.
 
 ## Pragma Utils
 
-The verification paramters can be modified using `#pragma` keyword. The
-following constructs are made available.
+A `#pragma` can set a verification parameter for the code that follows it.
 
 ### Unroll
 
-Unroll can be used to set the loop unwind bound for a loop. This is equivalent
-to using `--unwindset id:bound` where `id` is the loop ID and `bound` is `N`.
-This inlining, however, allows us to specify the parameter in a more stable
-manner as the `id` won't shift as the code changes. It also frees us from
-needing to specify the loop bound when invoking ESBMC.
-
-`#pragma unroll [N]` sets the next loop to be unwound `N` times. In the
-following example, the loop will be unwound 80 times max.
+`#pragma unroll N` sets the unwind bound of the next loop to `N`, as
+`--unwindset id:N` does for loop `id`. The bound stays with the loop when other
+loops are added or removed, the command line does not need to give it, and it
+takes priority over a global `--unwind` (with `--unwind 5`, the loop below is
+still unwound up to `N` times).
+In this example the loop is unwound at most 80 times:
 
 ```c
 int main() {
@@ -695,12 +690,16 @@ int main() {
 }
 ```
 
-You can also use `#pragma unroll` without `N` to make the loop unroll fully in
-the cases where `--unwind` is set. In this example, the loop will unroll fully
-regardless of the global unwind bound set.
+`x` can be as large as 99, so 80 copies are too few and the run fails with
+`unwinding assertion loop 3`; `#pragma unroll 100` verifies successfully. As
+with `--unwind`, a loop that runs exactly `N` times needs a bound of `N + 1`
+for its unwinding assertion to hold.
 
-{{< callout type="warning" >}} Be careful that the loop you use this construct
-to terminate, otherwise ESBMC will never stop verifying it. {{< /callout >}}
+`#pragma unroll` without `N` unwinds the next loop fully, whatever bound
+`--unwind` sets for the other loops:
+
+{{< callout type="warning" >}} Use it only on a loop that terminates;
+otherwise ESBMC never stops unwinding it. {{< /callout >}}
 
 ```c
 int main() {
@@ -716,8 +715,8 @@ int main() {
 }
 ```
 
-`N` can also be specified as a `#define` macro; however, if a value isn't found,
-it will throw a parsing error.
+`N` can be a macro defined with `#define`; an undefined name is a parsing
+error.
 
 ```c
 #define LOOP_BOUND 80
@@ -734,8 +733,7 @@ int main() {
 }
 ```
 
-Alternatively, the same behavior can be obtained through the
-`__ESBMC_unroll(LOOP_BOUND)` intrinsic.
+The `__ESBMC_unroll(N)` intrinsic does the same:
 
 ```c
 #define LOOP_BOUND 80
@@ -873,15 +871,16 @@ These constructs have pages of their own:
 | Construct | Documented in |
 | --- | --- |
 | `__ESBMC_requires`, `__ESBMC_ensures`, `__ESBMC_assigns`, `__ESBMC_old`, `__ESBMC_return_value`, `__ESBMC_is_fresh`, `__ESBMC_contract`, `__ESBMC_stack_used`, `__ESBMC_frame_size` | [Function Contracts](/docs/function-contracts) |
-| `__ESBMC_loop_invariant`, `__ESBMC_loop_assigns` | [Loop Invariants](/docs/loop-invariants) |
+| `__ESBMC_loop_invariant`, `__ESBMC_loop_assigns`, `__ESBMC_loop_decreases` | [Loop Invariants](/docs/loop-invariants) |
 
 Contract annotations are always declared, so an annotated file compiles under
 any ESBMC mode; in plain BMC they are dropped. Function contracts take effect
 only with `--enforce-contract`, `--replace-call-with-contract` or their
 `--*-all-contracts` forms, and loop contracts only with `--loop-invariant`,
 `--loop-invariant-check` or `--synthesise-loop-invariants`. The assigns
-macros take a limited number of targets: `__ESBMC_assigns` zero to six and
-`__ESBMC_loop_assigns` one to five (see [Internal
+macros take a limited number of targets: `__ESBMC_assigns` zero to sixteen and
+`__ESBMC_loop_assigns` one to sixteen
+([#11947](https://github.com/esbmc/esbmc/pull/11947); see [Internal
 intrinsics](#internal-intrinsics)).
 
 ### Non-short-circuiting connectives

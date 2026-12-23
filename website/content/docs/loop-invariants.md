@@ -34,14 +34,19 @@ in either mode. They differ in how the rest of the program is verified:
 |                                  | `--loop-invariant`                          | `--loop-invariant-check`                        |
 | -------------------------------- | ------------------------------------------- | ----------------------------------------------- |
 | Strategy                         | k-induction, enabled implicitly             | one BMC run; the annotated loop is cut          |
+| Unrolls the annotated loop       | yes, up to the current `k`                  | no                                              |
 | Loops without an invariant       | handled by k-induction                      | unwound by BMC: set `--unwind`                  |
-| Invariant too weak for the claim | k-induction falls back to unrolling         | claim reported `UNKNOWN`                        |
+| Invariant too weak for the claim | k-induction falls back to unrolling         | claim reported `UNKNOWN`, unless the invariant refutes it |
 | Cost in the loop bound           | independent once the inductive step closes  | independent for the cut loop                    |
 
 `--loop-invariant` keeps k-induction's base case, which still finds a real
 violation within the first `k` iterations, and its forward condition, which can
 prove a short loop outright. `--loop-invariant-check` is a single BMC run in
-which only the annotated loops are cut.
+which only the annotated loops are cut. Its `VERIFICATION SUCCESSFUL` holds for
+unboundedly many iterations only if every loop is either cut by an invariant
+whose base case and inductive step pass, or unwound with its unwinding
+assertion passing. A loop the schema declines (see below) counts as a loop
+without an invariant, and `--no-unwinding-assertions` makes the result bounded.
 
 ## Verification Modes
 
@@ -54,6 +59,12 @@ a small `k` regardless of how large the loop bound is.
 
 > **Note:** `--loop-invariant` implicitly enables k-induction. No extra
 > flags are required.
+
+This mode still unrolls the annotated loop, so an invariant with a quantifier
+can make it run without end. ESBMC warns `loop invariant at <location> has a
+quantifier: --loop-invariant still unwinds the loop and may not terminate;
+check it with --loop-invariant-check, which cuts the loop`
+([#12106](https://github.com/esbmc/esbmc/pull/12106)).
 
 `do`-`while` loops are verified by this mode. A `do`-`while` head is the first
 instruction of the body rather than a guard, so the verification branch used to
@@ -176,11 +187,18 @@ Caveats:
   modified-variable analysis to name, so the pointee is havocked *through the
   pointer* and symex resolves it against its own value set. That covers a stack,
   heap or `__ESBMC_is_fresh` pointee alike, including one written by a callee
-  ([#7518](https://github.com/esbmc/esbmc/pull/7518)). Before this, `(*p)--` in
-  the body left `p`'s pointee at its pre-loop value, and an assertion about it
-  after the loop was decided against state the loop had overwritten.
-- Where even that leaves nothing to havoc, the schema **declines the loop**
-  instead of claiming a proof. Such a loop is left to the unwinder, with a
+  ([#7518](https://github.com/esbmc/esbmc/pull/7518)). When the body points
+  the pointer at another object (`p = &y`), the objects it assigns to the
+  pointer are havocked too
+  ([#12593](https://github.com/esbmc/esbmc/pull/12593)). A write a callee makes
+  to its own locals is not counted as a loop write
+  ([#12522](https://github.com/esbmc/esbmc/pull/12522)).
+- Where the havoc cannot cover such a write, the schema **declines the loop**
+  instead of claiming a proof. This happens, for example, when the pointer
+  cannot be resolved, when the loop assigns the pointer a value that cannot be
+  resolved, or when the pointee is wider than 4096 bits
+  ([#12082](https://github.com/esbmc/esbmc/pull/12082)). Such a loop is left to
+  the unwinder, with a
   warning — `loop invariant at <location> not checked beyond its base case: the
   loop writes through a pointer the havoc cannot cover` — and its base case is
   still checked, since that runs from the concrete pre-loop state. A loop that a
@@ -202,13 +220,14 @@ Caveats:
 esbmc file.c --loop-invariant-check --loop-write-check
 ```
 
-The havoc covers what the loop is seen to modify, and a pointer is havocked
-through what it targets at the loop head. A body that points the pointer
-somewhere else and writes there changes storage the havoc skipped, and that
-storage keeps its pre-loop value in the abstract iteration.
-`--loop-write-check` marks the iteration, records what the havoc assigned, and
-adds a `loop write containment` claim at each write through a pointer: the write
-must land in havocked storage, or in a local of a function the iteration called
+By default, the havoc covers what the loop is seen to modify, including the
+objects a written pointer targets at the loop head and the objects the loop
+assigns to it (see the caveats above). `--loop-write-check` checks that
+coverage instead of extending it. It does not add the objects the loop assigns
+to a pointer; it marks the abstract iteration, records what the havoc
+assigned, and adds a `loop write containment` claim at each write through a
+pointer: the write must land in havocked storage, or in a local of a function
+the iteration called
 ([#12553](https://github.com/esbmc/esbmc/pull/12553)). A write that escapes is
 reported against the write itself:
 
@@ -239,9 +258,11 @@ int main(void)
 VERIFICATION UNKNOWN
 ```
 
-The option is off by default and takes effect only with
-`--loop-invariant-check`; without it, no containment claims are added. A write to a heap object the iteration allocates
-is not exempt yet, so such a loop reports `UNKNOWN`.
+Without the option, the same run havocs `y` as well, and the final assertion is
+reported `UNKNOWN` instead. The option is off by default and takes effect only
+with `--loop-invariant-check`; without it, no containment claims are added. A
+write to a heap object the iteration allocates is not exempt yet, so such a
+loop reports `UNKNOWN`.
 
 #### Loop contracts in CBMC goto-binaries (`--loop-declared-assigns`)
 
@@ -277,6 +298,15 @@ name, its `loop write containment` claim would be `UNKNOWN`. A clause target
 ESBMC cannot express is dropped, as by default. The option is off by default,
 takes effect only with `--loop-invariant-check`, and does not support
 `--loop-frame-rule`.
+
+Under `--loop-frame-rule` instead, the clause is read as a
+[frame](#loop-frame-rule---loop-frame-rule) when every target is an lvalue: a
+loop that writes a variable the clause does not list fails `assigns
+compliance: ... not in assigns clause`, as CBMC's `Check that s is assignable`
+does. A clause with a target that is not an lvalue, such as a
+`__CPROVER_object_upto` range, is dropped with `WARNING: CBMC adapter: ignoring
+a loop assigns clause: a target is not an lvalue`
+([#12504](https://github.com/esbmc/esbmc/pull/12504)).
 
 ## Example: Property Follows From the Invariant Alone
 
@@ -406,30 +436,27 @@ Without the `i++`, `loop variant decreases` fails.
 
 ## Companion Options
 
-The following options can be combined with the k-induction proof rule to produce
-or strengthen inductive invariants:
-
-- `--interval-analysis` — Enable interval analysis for integer variables and
-  inject assume statements into the program.
-- `--add-symex-value-sets` — Enable value-set analysis for pointers and inject
-  assume statements.
-- `--loop-invariant` — Use user-provided loop invariants with the combined
-  k-induction mode (described above).
+`--interval-analysis` (intervals for integer variables) and
+`--add-symex-value-sets` (value sets for pointers) inject `ASSUME`
+statements that can strengthen the inductive step of k-induction, and so of
+`--loop-invariant`.
 
 ## Known Limitations
 
-**Nested Loop Support:** The current implementation does not correctly handle
-nested loops with multiple invariants. State management between inner and outer
-loops requires further refinement.
+**Nested loops.** Each annotated loop is handled on its own, so nested
+annotated loops are supported; `regression/loop-invariants/nested-*` pins them
+under `--loop-invariant-check`.
+An inner loop's base case is checked inside the outer loop's abstract
+iteration, downstream of the outer havoc, so the inner invariant must follow
+from the outer one (see the caveats of
+[`--loop-invariant-check`](#--loop-invariant-check--havoc-abstraction-mode)).
 
-**Manual Invariant Specification:** Outside
+**Writing the invariant.** Apart from
 [`--synthesise-loop-invariants`](#synthesising-invariants-for-affine-loops),
 which covers one loop shape, and
 [`--llm-invariants`](#synthesising-invariants-with-a-language-model), which
-needs an LLM build and a model command, users must write the invariants
-themselves. ESBMC
-does not infer an invariant for you; it checks the one you write during
-verification. In both modes an invariant that does not hold on entry fails
+needs an LLM build and a model command, you write the invariants and ESBMC
+checks them. In both modes an invariant that does not hold on entry fails
 `loop invariant base case`, and one that an iteration does not preserve fails
 `loop invariant inductive step`.
 
@@ -438,13 +465,6 @@ verification. In both modes an invariant that does not hold on entry fails
 > undecided (commonly an integer-overflow report), and they are reported
 > `UNKNOWN`. Strengthen the invariant, or try `--loop-invariant`, where
 > k-induction can still close a claim that the invariant does not entail.
-
-## Mode Summary
-
-|                          | Unrolls the annotated loop  | Exit reasoning | Weak invariant           | Loops without an invariant |
-| ------------------------ | --------------------------- | -------------- | ------------------------ | -------------------------- |
-| `--loop-invariant`       | yes, up to the current `k`  | yes            | falls back to unrolling  | k-induction                |
-| `--loop-invariant-check` | no                          | yes            | reports `UNKNOWN` unless the invariant refutes the claim | plain BMC: needs `--unwind` |
 
 ## Synthesising Invariants for Affine Loops
 

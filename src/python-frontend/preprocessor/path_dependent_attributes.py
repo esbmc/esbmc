@@ -33,6 +33,8 @@ import ast
 import builtins
 import sys
 
+from preprocessor.binding_sites import parent_map
+
 _HOOKS = {
     "setattr", "delattr", "vars", "dir", "globals", "locals", "eval", "exec", "__dict__",
     "__class__", "__slots__", "__getattr__", "__getattribute__", "__setattr__", "__delattr__"
@@ -218,7 +220,7 @@ def _uses_by_attribute(module):
     """Each attribute name's uses, or None when a use names it dynamically."""
     uses = {}
     stores = set()
-    parents = {id(c): n for n in ast.walk(module) for c in ast.iter_child_nodes(n)}
+    parents = parent_map(module)
     for n in ast.walk(module):
         target = _store_target(n)
         if target is not None:

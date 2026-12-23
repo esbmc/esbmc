@@ -3,7 +3,7 @@ title: Reducing C Programs
 ---
 
 
-When reporting an issue you should always try to use [C-Reduce](https://embed.cs.utah.edu/creduce/). In Ubuntu, this is available on apt: `apt install creduce`
+When reporting an issue, try to reduce the failing program with [C-Reduce](https://embed.cs.utah.edu/creduce/) first. On Ubuntu it is available with `apt install creduce`.
 
 
 # Structure
@@ -16,19 +16,19 @@ The usual structure for you to run c-reduce is:
 
 # Generating a preprocessed file
 
-To generate a `.i` from a `.c` file, you should use the same compiler used by the language frontend, i.e., the Clang version ESBMC was built against (18 or later)
+To generate a `.i` from a `.c` file, use Clang, preferably the version ESBMC was built against, since ESBMC's C frontend is built on it:
 
 `clang -E main.c > main.i`
 
 # Creating the script for c-reduce
 
-You have to create a script that exits with core 0 if the failure you want occurs. Examples in the Cookbook section
+Write a script that exits with code 0 if, and only if, the failure you want to keep occurs. The Cookbook section below has examples.
 
 # Running
 
 1. Ensure that `test.sh` has execution permission: `chmod +x test.sh`
-1. Check if `esbmc` is in the path: `esbmc --help.`
-1. Based on your spec,s you should define the number of threads for creduce. In general, 9 is a good value
+1. Check that `esbmc` is on the `PATH`: `esbmc --version`.
+1. Choose the number of parallel jobs for creduce to suit your machine; the example below uses 9.
 
 Then run:
 
@@ -42,7 +42,7 @@ Here are some scripts for common issues:
 
 ## Segmentation Fault, Abort, and similar issues
 
-You can get the result value of esbmc (`$?`) and wrap it into an `if` statement
+Test the exit status of esbmc (`$?`):
 
 ```bash
 #!/bin/bash
@@ -57,8 +57,8 @@ exit 1
 
 ## When ESBMC throws a message but exits normally
 
-This example would check if the output contains the statement `Unexpected side-effect statement`.
-It is using the `goto-functions-only` parameter, which can be replaced.
+This example checks whether the output contains `Unexpected side-effect statement`.
+It uses `--goto-functions-only`, which stops before verification; replace it with the options that trigger your message.
 
 ```bash
 #!/bin/bash
@@ -68,7 +68,7 @@ grep 'Unexpected side-effect statement' esbmc_out.txt >/dev/null 2>&1
 
 ## When ESBMC fails but other tools find the result correctly
 
-In this example, ESBMC reports `VERIFICATION FAILED` while CBMC reports `VERIFICATION SUCCESSFUL`. You can replace this at will
+In this example, ESBMC reports `VERIFICATION FAILED` while CBMC reports `VERIFICATION SUCCESSFUL`. Adapt the commands and verdicts to your case.
 
 ```bash
 #!/bin/bash

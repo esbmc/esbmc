@@ -55,8 +55,8 @@ limitations.
 | `ptr.wrapping_add`, `wrapping_sub`, `wrapping_offset` on thin raw pointers (`intrinsics::arith_offset`) | the intrinsic is `Offset` (`add2t` on the pointer, scaled by the pointee size) by an `isize` | supported (this PR) | `ptr_wrapping_*` | no UB at creation, as in Rust; the scaling by the pointee size is what `ptr_wrapping_scale_fail` pins (an unscaled step reads SUCCESSFUL); a dereference of the result needs `unsafe` (forbidden) or core code, where symex checks it against its object; a wide pointer reaches the intrinsic only through core's cast to `*const u8`, so only thin pointers are lowered |
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | mutable statics: `static mut` of any supported type, read and written in `unsafe` through the constant address rustc makes for each access (`X += 1`, `X[i] = v`, `&mut X`, `&X`); statics with interior mutability (atomics, `Cell`) and references to them | one global `symbol2tc` per static, declared by each function that uses it; the entry function's first block assigns it the initializer once (`code_assign2tc` built from rustc's initial allocation, as an aggregate constant); a use is `address_of2t` of that global with no assignment; the raw pointer constant is a `pointer_type2t` assigned that address | supported (this PR) | `static_mut_*`, `static_atomic_*`, `static_cell_*`, `unsupported_static_mut_dyn`, `unsafe_raw_deref_static_mut_*`, `unsupported_null_pointer_constant` | the initial value is assigned once, not before each borrow, so writes persist across functions (`static_mut_fail`); a pointer held in a user variable (`&raw mut X`) is dereferenced like any raw pointer in the crate (`unsafe_raw_deref_static_mut_*`, see the raw pointer dereference row); a static whose type or initializer is not lowered (`dyn`) is not registered and its use is `unsupported Rust constant`; rustc's null and alignment checks before the dereference are kept; threads are rejected, so there are no data races |
-| `extern` statics of integer, `bool` and float type (`extern "C" { static X: u32; }`), read or written in `unsafe` | one global per static like a mutable static, assigned a nondet value (`gen_nondet`) in the entry function's first block | supported (this PR) | `extern_static_*`, `unsupported_extern_static_struct`, `unsupported_extern_fn_call` | no definition is visible, so any value is possible (a zero-initialised global would verify `X != 1`: `extern_static_nondet_fail`); every read sees the same value until a write; a static of another type is `unsupported Rust constant`; a call of an `extern` function is `unsupported Rust call of an extern function` (it made rustc abort with an internal compiler error before) |
-| enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
+| `extern` statics of integer, `bool` and float type (`extern "C" { static X: u32; }`), read or written in `unsafe` | one global per static like a mutable static, assigned a nondet value (`gen_nondet`) in the entry function's first block | supported (this PR) | `extern_static_*`, `unsupported_extern_static_struct`, `unsupported_extern_fn_call` | no definition is visible, so any value is possible (a zero-initialised global would verify `X != 1`: `extern_static_nondet_fail`); every read sees the same value until a write; the declarations of one symbol are one global (`extern_static_redeclared_*`); a static of another type, or whose symbol the crate defines or declares with another type (`unsupported_extern_static_{defined,two_types}`), is `unsupported Rust constant`; a call of an `extern` function is `unsupported Rust call of an extern function` (it made rustc abort with an internal compiler error before) |
+| enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | Rust reads a payload only after matching its discriminant; the layout is the "rustc's offsets" row's; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | `Result::unwrap`, `Result::expect`, `unwrap_err`, `expect_err`, `Option::expect` | core's MIR for the method; its call to `unwrap_failed`/`expect_failed` (no exported MIR) becomes `code_assert2t(false)` + `code_assume2t(false)` with the message, and the `&dyn Debug` it passes is panic metadata (only inside core bodies) | supported | `result_unwrap_*`, `result_expect_fail`, `result_unwrap_err_fail`, `option_expect_fail`, `unsupported_dyn_debug_local` | the error's `Debug` impl is not run: it only shapes the message, and the path ends in the panic; a non-constant `msg` (`expect`) is reported as `{}`. A `&dyn Debug` in crate code stays `unsupported Rust local type` |
@@ -80,7 +80,8 @@ limitations.
 | `Box<dyn Sub>` to `Box<dyn Super>` upcasts (and dropping `+ Send`/`+ Sync`) on crate-local traits | the box's pointer is upcast as a reference is (`dyn_upcast`) | supported (this PR) | `box_dyn_upcast_*` | the tag names the concrete type, so an upcast keeps it; the super trait's dispatchers must cover every type coerced to the sub trait |
 | `&dyn Fn`/`&mut dyn FnMut`/`Box<dyn Fn>`/`Box<dyn FnMut>` (with auto-trait bounds) of crate-local closures, fn items and core fns with exported MIR: unsize coercion and calls | the existing dyn representation (`{data, vtable}` tag) and per-trait dispatcher; a virtual `Fn::call`/`FnMut::call_mut` dispatches to the closure body, or for a fn item (rustc's `FnPtrShim`) to the item, passing the argument tuple's fields; alloc's `Fn`/`FnMut` impls for `Box<F>` are lowered from their MIR | supported | `dyn_fn_*`, `dyn_fnmut_*` | a tag no coercion produced reaches `assert(false)`; `dyn FnOnce` is the next row; a coercion whose concrete type is a pointer or box to a dyn value is rejected, since the dispatcher would call itself through core's forwarding impl without bound (`unsupported_dyn_fn_nested`, `unsupported_dyn_fn_boxed_ref`) |
 | `dyn` of auto traits only (`Box<dyn Send>`, `Box<dyn Trait + Send>` to `Box<dyn Send>`, a `Box<dyn Send>` in another) and of core traits outside `core::fmt` (`dyn Iterator`, `dyn Error`, `dyn Index`, `dyn Hasher`, crate-local traits with such a supertrait; `Iterator`, `DoubleEndedIterator` and `ExactSizeIterator` through `Box`): coercion, dynamic calls, drop | the existing dyn `struct_type2t` `{void *data; u64 vtable}` and dispatcher; for `dyn Send` the tag selects only the drop glue | supported (this PR) | `dyn_auto_*`, `dyn_core_trait_*`, `dyn_error_*`, `dyn_iterator_*` | dispatching every tag to one case fails 10 or more of the 16; no other tag exists (`ASSERT 0`) |
-| `dyn` of `core::fmt` traits (`&dyn Debug`) and of std and alloc traits, `dyn Any` methods (`downcast_ref` reads a `TypeId`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_dyn_any`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
+| `TypeId::of`, `TypeId` `==` and `!=`; `is`, `downcast_ref`, `downcast_mut` of `dyn Any` and `dyn Error`; `downcast` of `Box`, `Rc` and `Arc` of `dyn Any` and of `Box<dyn Error>` | `struct_type2t` of an `array_type2t` of two 64-bit `unsignedbv_type2t`, where core declares two pointers that are always integers; a constant is rustc's 128-bit type hash, read from the constant's memory; `==` is core's transmute of both sides to `u128` (the byte-level `transmute`) and `equality2t`; `Any::type_id` is a dyn call | supported | `type_id_*`, `dyn_any_*`, `box_dyn_any_*`, `rc_dyn_any_*`, `dyn_error_downcast_*` | two types share a `TypeId` only if their hashes collide, as in compiled code; the hash has no meaning to a program beyond equality, so `Ord` and `Hash` of a `TypeId`, which read it, are rejected (`unsupported_type_id_order`, `unsupported_type_id_hash`), and in a crate with `unsafe` code so is any cast of memory that holds a `TypeId` to another type (`unsupported_type_id_{pointer_cast,transmute,dyn_cast}`) |
+| `dyn` of `core::fmt` traits (`&dyn Debug`) and of std and alloc traits, `downcast` of `Box<dyn Error + Send>` (alloc transmutes the box), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_box_dyn_error_send_downcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | `fn` pointer comparisons (`==`, `<`), tuple-struct constructors coerced to `fn` | none | rejected | `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare` | `unsupported Rust fn pointer comparison`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | non-capturing closures coerced to `fn` pointers (`let f: fn(u8) -> u8 = |x| x + 1;`) and called through them | a wrapper function with the pointer's signature that takes a reference to a zero-sized local of the closure type and calls the closure body; `FunctionAddress` of the wrapper | supported (this PR) | `closure_fn_pointer_basic_pass`, `closure_fn_pointer_pass`, `closure_fn_pointer_{arg_order,overflow,select}_fail`, `unsupported_closure_fn_pointer_body` | rustc only permits the coercion without captures, so the environment carries no state |
@@ -98,7 +99,7 @@ limitations.
 | `Vec::sort` and other methods, `vec![x; n]` whose `Clone` is not lowered, drops whose glue reaches std code that is not lowered | none | rejected | | rejected before any drop |
 | drops of values with drop glue: `Option<Box<T>>`, `Box<Box<T>>`, tuples, structs, enums and arrays holding boxes, user `Drop` impls (also through generic code and `mem::drop`), drops on reassignment and of partly moved values | a `Drop` terminator on a type with drop glue is a `code_function_call2t` of rustc's `drop_in_place::<T>` shim (`InstanceKind::DropGlue`, lowered from `instance_mir` like any instance) on a fresh `*mut T` built with `address_of2t`; inside it, `<Box<T> as Drop>::drop` is `code_free2t` of the box's pointer after the shim has dropped the contents, and an array's glue unsizes `*mut [T; N]` to `*mut [T]` (the existing `{data, len}` struct) and loops over it | supported | `drop_glue_leak_*`, `drop_impl_*`, `drop_order_fail` | the shims come from rustc's drop elaboration, so drop order (locals in reverse, fields in declaration order), drop flags and enum variants follow rustc (`drop_order_fail`); every box is freed exactly once (`drop_glue_leak_pass` under `--memory-leak-check`, `drop_glue_leak_fail`); a destructor's assertions are checked (`drop_impl_fail`); a shim is core code, lowered once per crate drop site and reporting that line, while a crate `Drop::drop` reports its own lines |
 | single-threaded atomics: `AtomicBool`, `AtomicU8`-`AtomicU64`, `AtomicI8`-`AtomicI64`, `AtomicUsize`, `AtomicIsize` locals and references to them: `new`, `into_inner`, `get_mut`, `load`, `store`, `swap`, `fetch_add`/`sub`/`and`/`or`/`xor`/`nand`/`max`/`min`, `compare_exchange`, `compare_exchange_weak`, `fence`; `AtomicPtr` `load`/`store`/`swap` | core's MIR down to its `atomic_*` intrinsics, each a `dereference2t` read into the result then a store: `add2t`/`sub2t` (wrapping), `bitand2t`/`bitor2t`/`bitxor2t`, `bitnot2t` of the and, an `if2t` of `>`/`<` for max/min and of `old == expected` for compare-exchange, whose weak form also ands a nondet `bool`; `Atomic::new` writes the innermost field of `UnsafeCell<AlignN<T>>` | supported | `atomic_*` | with threads rejected every ordering behaves as `SeqCst` and fences do nothing; invalid orderings panic as core does (`atomic_load_order_fail`); a weak compare-exchange may fail spuriously, as Rust allows (`atomic_cas_weak_fail`) |
-| `AtomicPtr` compare-exchange and arithmetic, thread-locals, `extern` statics, threads, `Arc`, `Mutex` | none | rejected | `unsupported_atomic_ptr_cas` | `unsupported Rust atomic operation`: comparing pointers needs their addresses; thread-local and `extern` statics are `unsupported Rust constant`; std calls are rejected elsewhere |
+| `AtomicPtr` compare-exchange and arithmetic, threads | none | rejected | `unsupported_atomic_ptr_cas` | `unsupported Rust atomic operation`: comparing pointers needs their addresses; std calls are rejected elsewhere |
 | literal panics inside core bodies that inline `Arguments::from_str` (atomics' ordering panics, `to_digit`), `intrinsics::assume` (derived `PartialEq` on `Result`) | the template pointer is followed back to its `&str` constant for the message; the length word is panic metadata; `assume` is a `code_assert2t` ("assumption of intrinsics::assume violated") then a `code_assume2t` | supported | `atomic_load_order_fail`, `char_to_digit_*`, `atomic_bool_pass` | a false `assume` is undefined behaviour, so it is checked rather than assumed |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
 | constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to immutable statics are lowered the same way (`static_in_const_*`); `dyn` is rejected |
@@ -116,10 +117,12 @@ limitations.
 | `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail`  | `u128` and `i128` take the same path (`ilog128_pass`) |
 | `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected (`unsupported_print_user_display` pins an assertion inside a `Display` impl); the check covers every `fmt::rt::Argument` the calling body builds, and `_print`'s panic on a failed stdout write is not modelled |
 | `unsafe` blocks in the crate: calls to `NonZero::new_unchecked` and `hint::assert_unchecked`; transmutes of a pointer to `usize`, to `char` and of a type to itself | the crate is no longer compiled with `--forbid=unsafe_code`; core's `assert_unsafe_precondition!` for both calls is the panic that reports a violated condition | supported (#12184) | `unsafe_assert_unchecked_*`, `unsafe_new_unchecked_*` | only these calls lower; any other unsafe call, another transmute and a union read are rejected (`unsupported_unsafe_*`) rather than lowered without their checks; raw pointer dereferences are lowered with their checks (row below); the native oracle accepts the abort of a failed precondition check as a panic |
+| closures written inside an `unsafe` block or an `unsafe fn`; `fn` pointers to an `unsafe fn` | the closure body gets the checks and rejections of the `unsafe` code around it (`user_unsafe` also looks at the enclosing blocks and function); a pointer to a function of the crate is lowered as before, one to a library `unsafe fn` is rejected | supported (this PR) | `unsafe_closure_*`, `unsafe_fn_pointer_*`, `unsupported_unsafe_closure_*`, `unsupported_unsafe_fn_pointer_*` | before this, `unsafe { (\|\| slice::from_raw_parts(p, 3))() }` on two elements read SUCCESSFUL, and so did a call of `Box::from_raw` on a stack address through a `fn` pointer or a `const` one; the checks are made at a call by name, so a call through a pointer would have none |
 | `unsafe` calls to `char::from_u32_unchecked` and `Layout::from_size_align_unchecked` in the crate | core's body, whose `assert_unsafe_precondition!` reports an invalid `char` or an invalid size and alignment | supported (this PR) | `unsafe_char_from_u32_unchecked_*`, `unsafe_layout_unchecked_*` | the crate may call both; a `char` above `0x10FFFF` or a surrogate, an alignment that is not a power of two and a size whose round-up exceeds `isize::MAX` each fail core's precondition (`_fail` fixtures); the `Alignment` field of the `Layout` is a transmute lowered by core's body. The native oracle agrees (the `char` panic is reported inside core, not at the call site); Kani 0.68.0 reports the four `_fail` fixtures SUCCESSFUL because it does not check core's precondition |
 | `Vec<T>` of sized elements without drop glue: `new`, `with_capacity`, `push` (with growth), `pop`, `len`, `is_empty`, indexing, `&Vec` as `&[T]`, drop | alloc's own MIR for `Vec`, `RawVec`, `RawVecInner` and `Global` (struct, pointer, `Option`, `Layout` IREP2 as for other core code). Only the allocator edges are native: `__rust_alloc`/`__rust_realloc`/`__rust_dealloc` become `malloc`, `realloc` and `free` (allocation assumed to succeed, as for `Box::new`), `alloc::raw_vec::handle_error` is the `capacity overflow` panic, `NonNull::dangling` and `Layout::dangling_ptr` point at a static (ESBMC has no integer-to-pointer cast): of the pointee type when it is zero-sized, else an empty array, so any access of a non-zero-sized pointee is out of bounds (#12313), `ctpop` is a sum of bit tests, an `Alignment` is its enum discriminant (`field 0` of the enum), `UsizeNoHighBit` constants are one-field structs | supported (this PR) | `vec_push_pass`, `vec_two_pass`, `vec_nondet_pass`, `vec_grow_pass`, `vec_pop_pass`, `vec_empty_slice_pass`, `vec_index_fail`, `vec_value_fail`, `vec_len_fail`, `vec_pop_empty_fail`, `unsupported_vec_macro` | `write_bytes`, `copy_nonoverlapping` and zeroed allocation fail when reached (no memset/memcpy model is linked); allocation failure is not modelled; the empty `Vec`'s pointer is a distinct static, not a numeric alignment; failing verdicts with two or more pushes took 30 s to over 250 s under Z3 (the fixtures keep their failing cases to one push) |
-| reads and writes through a pointer of `()` and of zero-sized tuples, arrays and structs that hold a `()` (`*p`, `*p = ()`, `(*p).0`, `ptr::read`, `ptr::write`, `Vec<()>::push`, `pop` and indexing) | a write assigns a local instead of `*p`; a read is the zero-sized constant of the type (`0` for `()`); through a reference or a box, first `code_assert2t` that the pointer is not null (`non_null`) | supported (#12758) | `vec_unit_*`, `unsafe_unit_*` | `()` is one byte here and zero bytes in Rust, so the dereference checks failed at addresses where a size-zero access is valid (`core::ptr`, "Safety"): dangling, past the end and, for `read` and `write`, null. Only an inhabited pointee of size 0 and alignment 1 is exempt: `(u8, ())` keeps its checks (`unsafe_unit_field_ptr_end_fail`), and a borrow of a null `*mut ()` still fails (`unsafe_unit_ref_null_fail`), as does an access through a null reference (`unsafe_unit_null_*`). `vec![(); n]`, `vec![(), ()]`, `VecDeque<()>` and `<*mut ()>::as_ref` are still rejected. Copies are not exempt: `Vec::<()>::append` of a non-empty vector is a false alarm (#12914) |
-| `Vec<T>` of sized elements with drop glue (`Box`, `Box<dyn Trait>`, `String`, `Vec`, `Rc`, user `Drop`, also zero-sized): `push`, `pop`, `vec![a, b]`, `vec![x; n]` of boxes, indexing, `truncate`, `clear`, `into_iter` (partly consumed), drop | alloc's own MIR; its `ptr::drop_in_place` of `*mut [T]` is a `code_function_call2t` of rustc's `drop_in_place::<[T]>` shim, which reads the length with `member2t` and calls the element's glue on `address_of2t`(`index2t`) in a loop | supported (PR #12806) | `vec_drop_*`, `vec_box_*`, `vec_rc_*`, `vec_nested_*`, `vec_string_pass`, `vec_macro_box_pass`, `vec_into_iter_box_pass`, `unsupported_vec_remove_box`, `unsupported_vecdeque_box`, `unsupported_unsafe_drop_in_place_slice*` | elements drop in index order, each once, before the buffer is freed (`vec_drop_order_fail`, `vec_drop_second_fail`, `vec_drop_leak_fail`); a length symex cannot fold needs `--incremental-bmc`; `remove`, `swap_remove`, `insert` and `VecDeque` of such elements stay rejected at `ptr::copy` |
+| reads and writes through a pointer of `()` and of zero-sized tuples, arrays and structs that hold a `()` (`*p`, `*p = ()`, `(*p).0`, `ptr::read`, `ptr::write`, `Vec<()>::push`, `pop` and indexing) | a write assigns a local instead of `*p`; a read is the zero-sized constant of the type (`0` for `()`); through a reference or a box, first `code_assert2t` that the pointer is not null (`non_null`) | supported (#12758) | `vec_unit_*`, `unsafe_unit_*` | `()` is one byte here and zero bytes in Rust, so the dereference checks failed at addresses where a size-zero access is valid (`core::ptr`, "Safety"): dangling, past the end and, for `read` and `write`, null. Only an inhabited pointee of size 0 and alignment 1 is exempt: `(u8, ())` keeps its checks (`unsafe_unit_field_ptr_end_fail`), and a borrow of a null `*mut ()` still fails (`unsafe_unit_ref_null_fail`), as does an access through a null reference (`unsafe_unit_null_*`). `vec![(); n]`, `vec![(), ()]`, `VecDeque<()>` and `<*mut ()>::as_ref` are still rejected. Copies: next row |
+| copies of elements of size 0 and alignment 1 (`()`, tuples, arrays and structs of them): `ptr::copy`, `ptr::copy_nonoverlapping` and their method forms in the crate's `unsafe` code, `Vec<()>::append`, `insert`, `remove` and `swap_remove` | as other copies, with `constant_int2t` 0 for the count | supported (#12914) | `vec_unit_append_*`, `vec_unit_shift_*`, `unsafe_unit_copy_*` | a copy of size zero is valid at every address, but `()` is one byte here. `(u8, ())` has a byte and keeps its checks (`unsafe_unit_copy_end_fail`); an element of larger alignment keeps its count, as Rust requires aligned pointers even for size zero (`unsafe_unit_copy_misaligned_fail`) |
+| `Vec<T>` of sized elements with drop glue (`Box`, `Box<dyn Trait>`, `String`, `Vec`, `Rc`, user `Drop`, also zero-sized): `push`, `pop`, `vec![a, b]`, `vec![x; n]` of boxes, indexing, `truncate`, `clear`, `into_iter` (partly consumed), drop | alloc's own MIR; its `ptr::drop_in_place` of `*mut [T]` is a `code_function_call2t` of rustc's `drop_in_place::<[T]>` shim, which reads the length with `member2t` and calls the element's glue on `address_of2t`(`index2t`) in a loop | supported (PR #12806) | `vec_drop_*`, `vec_box_*`, `vec_rc_*`, `vec_nested_*`, `vec_string_pass`, `vec_macro_box_pass`, `vec_into_iter_box_pass`, `unsupported_vec_remove_box`, `unsupported_vecdeque_box`, `unsupported_unsafe_drop_in_place_slice*` | elements drop in index order, each once, before the buffer is freed (`vec_drop_order_fail`, `vec_drop_second_fail`, `vec_drop_leak_fail`); a length symex cannot fold needs `--incremental-bmc`; `remove`, `swap_remove`, `insert` and `VecDeque` of such elements stay rejected at `ptr::copy`, except of zero-sized ones (previous row) |
 | `Vec::into_iter` and `for x in vec` for sized, non-zero-sized elements: `IntoIter::next`, `len`, `size_hint`, drop of the iterator | alloc's own MIR for `vec::IntoIter` and its `DropGuard` (pointer reads and `NonNull` arithmetic, as for `Vec`). `into_iter`'s transmute of the buffer's `NonNull<u8>` to `NonNull<T>` is a `typecast2t` of the pointer inside; core's `assert_eq!` in `ExactSizeIterator::len` passes `AssertKind::Eq` and `None` as constants, which become the `left == right` `code_assert2t` message; core's `drop_in_place` of a pointee with no drop glue is a goto | supported (this PR) | `vec_into_iter_*`, `unsupported_vec_into_iter_*` | `Vec<ZST>` is rejected; elements with drop glue: previous row (`collect` and `extend`: next row); a loop over two or more elements does not finish in 100 s under Z3 (see the increment note) |
 | loops over a `Vec`, `VecDeque` or `BinaryHeap` by reference: `for x in &v`, `for x in &mut v` (not a heap), `&Vec` as `impl IntoIterator`; `&String` as the pattern of `starts_with`, `ends_with` and `strip_prefix`; a verdict from plain BMC for these, `v.iter()`, `v.iter_mut()` and `for x in v` when the buffer comes from `vec![..]` | alloc's own MIR for `IntoIterator` of `&Vec`, `&mut Vec`, `&VecDeque`, `&mut VecDeque` and `&BinaryHeap` (`member2t` of the pointer and length, then core's slice iterator); `c:@__ESBMC_rounding_mode`, the operand every `typecast2t` names, is a global assigned 0 at entry, so symex propagates a buffer address behind several pointer casts and the loop's exit test folds | supported (PR #12877) | `vec_for_*`, `vecdeque_for_*`, `binary_heap_for_ref_*`, `str_string_pattern_*`, `unsupported_vec_drain` | the mode is Rust's only one (to nearest, ties to even); `break` out of a loop that consumes a `Vec` of elements with drop glue, a `Vec` of `Vec`s and a symbolic length still need `--incremental-bmc` |
 | `Vec` from iterators: `collect::<Vec<_>>()` and `extend` of ranges, slice iterators, `from_fn` and their adapters; `collect` of a `vec::IntoIter` (reused allocation, partly consumed) and of its adapters (`map`, `filter`, `enumerate`, `skip`, `take`: in place when the element types have the same alignment, shrinking the buffer when needed); `extract_if` of integer elements | alloc's own MIR for `spec_from_iter`, `in_place_collect` and `extract_if`; their `ptr::copy` and `copy_nonoverlapping` of integers are one `memmove` or `memcpy` as in core (`core_integer_copy`) | supported (this PR) | `vec_collect_*`, `vec_extend_map_*`, `vec_extract_if_*`, `vec_into_iter_collect_pass`, `unsupported_vec_extract_if_struct` | a copy of non-integer elements (`extract_if` or a partly consumed `collect` of structs or `char`) and elements with drop glue are rejected. A loop over a `vec::IntoIter` does not terminate under plain BMC (see the increment note), so those fixtures use `--incremental-bmc`. `Vec<()>` is supported (`vec_unit_collect_*`) |
@@ -165,7 +168,9 @@ limitations.
 | `Atomic*::from_ptr` (`AtomicBool`, `AtomicPtr<T>` and the integer atomics) called from the crate's `unsafe` code | core's own body, `&*ptr.cast()`; the reference it makes from a raw pointer is preceded by a read of the pointee (`deref_check`, see the reference through a raw pointer row), so symex checks it as an access | supported (this PR) | `unsafe_atomic_from_ptr_*` | rustc's null and alignment checks are built into the user's crate only, so without that read a misaligned or out-of-bounds pointer passed to `from_ptr` and never used verified; the same read now applies to every raw-pointer reborrow in core's MIR (no other fixture changed). Valid for the pointee's whole size, not for the lifetime `'a`, so a pointer that dangles later is not caught; data races and mixed atomic and non-atomic access are not modelled (single thread) |
 | `size_of_val` and `align_of_val` (`min_align_of_val`) of a sized, slice or `str` pointee, and `typed_swap_nonoverlapping` (`mem::swap`, `mem::replace` is core's `read`/`write`) | the size and alignment are constants from rustc's layout; a slice or `str` size is the `Length` of the fat pointer times the element size as an unchecked multiply (`code_assert2t` of no `usize` overflow); `typed_swap_nonoverlapping` asserts `!same_object(x, y) \|\| x + size <= y \|\| y + size <= x`, then moves `*x` through a scratch local of the pointee type with three dereference assignments, so symex checks null, dangling, bounds and alignment | supported (PR vrs/mem-intrinsics-size-of-val-swap) | `size_of_val_*`, `align_of_val_fail`, `mem_swap_*`, `unsafe_mem_swap_*`, `unsafe_size_of_val_overflow_fail` | `size_of_val` of a `dyn` pointee stays `unsupported Rust call` (needs a vtable). The slice size is flagged only when `len * size` overflows `usize`, not when it exceeds `isize::MAX` (the intrinsic's documented limit). A zero-sized pointee swaps nothing. `mem::swap` of two `&mut` is safe Rust, so the overlap assert is reachable only through raw pointers (`unsafe_mem_swap_alias_fail`) |
 | `slice::from_raw_parts` and `from_raw_parts_mut` called from the crate's `unsafe` code | core's body (its `assert_unsafe_precondition!` asserts alignment, non-null and size), preceded by a `code_expression2t` of `*data` and `data[len - 1]` (`dereference2t`, `add2t`, `sub2t`) under `len != 0`, so symex checks null, dangling and out-of-bounds before the slice is formed | supported | `unsafe_slice_from_raw_parts_*` | core's precondition does not check that the range lies in one object: without the dereferences a length past the array reads SUCCESSFUL (`_len_fail`); a zero-sized element or `len == 0` makes no access; a constant or integer-cast pointer is still rejected |
-| structs, tuples and enum payloads whose fields have different alignments (esbmc#12227) | explicit padding members (`anon_pad#N`, `u8[n]`, the name the C frontend uses) between fields and after the last one, so each field offset and the element stride are multiples of the field's alignment and `type_byte_size` equals the C layout; a struct value is built by `padded_value`, which zero-fills the padding; a transmute skips it | supported (PR #12312) | `struct_padding_*` | before this, `&s[1]` for `s: [(u8, u32); 2]` sat at offset 5 and a valid read failed `Incorrect alignment` (a false failure, never a false pass). Without the padding `struct_padding_pass` reads FAILED and `struct_padding_value_fail` reports the alignment failure instead of its assertion (checked by mutation). `struct_padding_misaligned_fail` pins that a genuinely misaligned `u32` read is still reported. Fields stay in declaration order, so for a struct that rustc reorders (`{u8, u32, u8}`: rustc 8 bytes) ESBMC's size is larger (12); `size_of` constants come from rustc, so `Box::new`, `alloc` and `Vec` sizes and ESBMC's element stride can differ for such a struct (a false out-of-bounds, not a false pass). An enum is still its discriminant and every payload side by side (not rustc's size) |
+| structs, tuples and enum payloads whose fields have different alignments (esbmc#12227) | explicit padding members (`anon_pad#N`, `u8[n]`, the name the C frontend uses) between fields and after the last one, so each field offset and the element stride are multiples of the field's alignment and `type_byte_size` equals the C layout; a struct value is built by `padded_value`, which zero-fills the padding; a transmute skips it | supported (PR #12312) | `struct_padding_*` | before this, `&s[1]` for `s: [(u8, u32); 2]` sat at offset 5 and a valid read failed `Incorrect alignment` (a false failure, never a false pass). Without the padding `struct_padding_pass` reads FAILED and `struct_padding_value_fail` reports the alignment failure instead of its assertion (checked by mutation). `struct_padding_misaligned_fail` pins that a genuinely misaligned `u32` read is still reported. This natural layout, in declaration order, now applies only to the types the next row excludes |
+| structs, tuples, closures and enums laid out at rustc's offsets and size (#12851) | the driver sends each field's offset and the type's size (`rust_type_infot::offsets`, `length`); `struct_type` orders the members by offset with `anon_pad#N` in the gaps. An enum's `discriminant` member has the tag's type, cast to the discriminant's type when read; the payloads of several variants with data are a `union_type2t` member `payload` | supported, except the types under Notes (PR #12946) | `layout_*`, `unsupported_layout_*` | before this an object could be larger than in Rust: a raw read past its end read SUCCESSFUL (`layout_enum_end_fail`, `layout_option_end_fail`, `layout_struct_reorder_end_fail`), a valid `Vec` access failed (`layout_enum_vec_pass`), and a transmute of a reordered struct gave the wrong bytes (`layout_transmute_reorder_*`). Excluded, so laid out as before: enums whose tag is a niche of a `bool` (`Option<bool>`) or whose other variants also hold data, enums laid out as one variant, enums with several payloads of which one holds a pointer (the union would lose what it points to), `repr(packed)` structs, and any type that holds one of these a `()` or a reference to a struct ending in a slice. A cast in the crate of a raw pointer to such a type to or from another pointee, `cast` and `byte_*` included, is rejected (`unsupported_layout_*`); a `Vec` of one can still report a false `array bounds violated`; a round trip through `usize` is not caught |
+| enums whose tag is a niche of one variant's payload (`Option<&T>`, `Option<Box<T>>`, `Option<NonZero<T>>`, `Option<char>`) laid out as rustc does (#12851) | the enum has no `discriminant` member. The driver sends the path to the payload's integer or pointer that holds the niche and its value for each other variant (`rust_type_infot::niche_path`, `niche_values`); reading the discriminant is an `if2t` over that member, building a variant without data writes it | supported (PR #13028) | `layout_niche_*`, `unsupported_layout_niche_*` | the values are rustc's, so a raw read or write of the niche agrees with native execution (`layout_niche_bits_*`). A pointer niche holds null only. A niche in a `bool`, in an array or in a `MaybeUninit`, and an enum with data in a second variant, keep the old layout and the cast guard |
 | `Box<dyn FnOnce(..) -> R>` of closures and fn items (and `&fn item`): coercion, call by value, drop | alloc's `Box<F>::call_once` MIR (`_8 = transmute(box) as *const F`; `call_once(move *_8, args)`; `Box::drop`, a `free` of the data pointer). The unsized operand `move *p` is passed as the fat pointer `p`; the dispatcher takes it as `*const dyn` and switches on the tag as for `Fn`, calling each concrete `call_once` with the value read through the data pointer (`dereference2t`), or for a closure whose kind is `Fn`/`FnMut` (rustc's `ClosureOnceShim`) its body on the pointer, or for a fn item the item | supported | `box_dyn_fn_once_*` | the call consumes the box and the box is freed after it, so `--memory-leak-check` passes after a call and still reports a forgotten box; a closure written as `FnOnce` drops its captures in its body (`box_dyn_fn_once_glue_call_pass`, `box_dyn_fn_once_boxed_fail`), one of kind `Fn` or `FnMut` with drop glue is rejected at the call (`unsupported_box_dyn_fn_once_shim_glue`); `&dyn FnOnce` cannot be called, and `Box<Box<dyn FnOnce>>` is rejected as an unsize coercion |
 | `<*const T>::as_ref`, `as_mut` of an unsized pointee (`dyn Trait`, `[T]`, `str`) called from the crate's `unsafe` code | core's own body (`is_null`, then `Some(&*self)`); a raw `dyn` or slice pointer cast to its thin pointer is `typecast2t` of the struct's `data` member (as `str::as_ptr`); before the call a raw slice pointer gets `ValidRange`: under `len != 0`, `code_expression2t` of `dereference2t(data)` and `dereference2t(data + len - 1)`, so symex checks null, dangling and out-of-bounds before the reference exists | supported (this PR) | `unsafe_unsized_as_ref_*`, `unsupported_unsized_as_ref_nonnull_slice` | creating a dangling or out-of-bounds reference is undefined behaviour even if it is never read (Miri confirms the slice `_dangling_fail` and `_oob_fail` fixtures and `dyn_dangling_fail`); a `dyn` pointee has no range check at the borrow, so a dangling `dyn` pointer is caught only when a method reads `self`, as for `&*p` (a method that ignores `self` reads SUCCESSFUL); `NonNull<[T]>::as_ref`/`as_mut` stay `unsupported Rust unsafe call` (the range is not checked); natively the three UB fixtures do not panic, Kani agrees on every verdict at its own check |
 | `Vec::set_len` called from the crate's `unsafe` code | alloc's own body (`self.len = new_len`) preceded by its `assert_unsafe_precondition!` `new_len <= capacity()`, a `code_assert2t` in `precondition_check` | supported (this PR) | `unsafe_vec_set_len_*`, `unsupported_unsafe_vec_from_raw_parts` | elements between the old and new length are not checked for initialisation |
@@ -184,12 +189,17 @@ limitations.
 | `Arc<T>` of a sized `T` (including `T` with drop glue and `Arc<AtomicU8>` and the like): `Arc::new`, `clone`, `strong_count`, `weak_count`, `ptr_eq` of one allocation, `Deref`, `get_mut`, `into_inner`, `try_unwrap`, drop and the free on the last strong and weak drop; `Arc<Cell<_>>`, `Arc<RefCell<_>>` | alloc's `std::sync` bodies lowered from MIR like `Rc`'s, over `NonNull` and the single-threaded atomics; core's `x86 pause` (the end of `hint::spin_loop`) is a no-op `Op::Goto` | supported (this PR) | `arc_*`, `unsupported_arc_*` | the counts are real atomics, so a dropped clone, a forgotten `Arc` (leak check) and a missing last free are visible; `Arc::downgrade` and `sync::Weak::upgrade` retry a weak compare-exchange that may fail spuriously without bound (see Open limitations), so they are rejected; `Arc::make_mut` is rejected; threads are not modelled |
 | `std::sync::Mutex<T>` of a sized `T` without contention: `new`, `lock`, `try_lock`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop; `Arc<Mutex<T>>` | std's `Mutex`, `poison::Flag` and futex `Mutex` bodies lowered from MIR; the contended path and the wake are modelled | supported (this PR) | `mutex_*`, `unsupported_rwlock`, `unsupported_condvar` | no threads, so a held lock cannot be released: `lock` on a held mutex is a failing "deadlock" property; no panic unwinds, so a mutex is never poisoned; `RwLock`, `Condvar`, `Once`, `OnceLock` and threads are rejected |
 | `std::sync::RwLock<T>` of a sized `T` without contention: `new`, `read`, `write`, `try_read`, `try_write`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop, `static` locks, `RwLock<Box<_>>` | std's `RwLock`, `poison::Flag` and futex `RwLock` bodies lowered from MIR; the contended paths panic and the wake is a no-op; weak compare-exchanges inside the lock are strong | supported (this PR) | `rwlock_*` | no threads: `read` on a write-locked lock and `write` on a locked lock are failing "deadlock" properties; no panic unwinds, so the lock is never poisoned; `downgrade` is unstable and rejected; `Condvar`, `Once`, `OnceLock` and threads are rejected |
+| `thread_local!` statics of a type without drop glue, lazy and `const`: `LocalKey::with`, `try_with`, and the `Cell` and `RefCell` methods of `LocalKey` | `Rvalue::ThreadLocalRef` is `address_of2t` of one global `symbol2tc`, assigned its initializer at entry like a mutable static; std's `LocalKey` and storage bodies are lowered from MIR | supported (this PR) | `thread_local_*`, `unsupported_thread_local_drop*` | one global is exact because threads are rejected; std runs the drop glue of other types at thread exit, which is not modelled, so they are `unsupported Rust thread-local of a type with drop glue`; std's own thread-locals are rejected |
+| `fn` pointer constants to non-capturing closures (`const F: fn(u8) -> u8 = \|x\| ..`, also in structs, arrays and statics) | the address of the closure's `ClosureOnceShim`, as for a coerced closure | supported (this PR) | `closure_fn_pointer_const_*` | |
 
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
 | `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
 | `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_rc_slice`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
+| `#[repr(align(N))]`: the address of a local, a static, a constant, a `dangling()` pointer, an empty `Vec`'s buffer or a heap object | rustc's alignment of each type, set as the `alignment` attribute of the object's symbol where it exceeds the natural one; an assumption on the pointer after `malloc` and `realloc`, whose result is aligned only to 16; one empty static per alignment for a dangling pointer built from core's `Alignment` | supported (PR vrs/fix-12964-repr-align) | `repr_align_*`, `vec_empty_align_*`, `dangling_align_shared_fail` | the alignment passed to `dealloc` and `realloc` is not compared with the allocation's (esbmc#13034); a `[u8; 16]` (esbmc#13032) and a `repr(packed)` struct (esbmc#13033) are taken to be more aligned than Rust promises |
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
+| `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
+| `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
 
 ## Kani suite
 
@@ -4422,3 +4432,348 @@ earlier increments named it next.
   of a located diagnostic, also on master.
 - Next run: structs with a slice or `str` tail, with the address and length
   representation used here for `dyn`; that also opens `Rc<[T]>`.
+
+## Rust layout increment
+
+`Types::info` and `Types::enumeration` send rustc's offsets for every type
+`rust_layout` accepts; `struct_type` in `rust_mir.cpp` replaces `padded_struct`.
+No irep2 and no shared-code change. The FFI's `rust_type_infot` grows by one
+slice.
+
+- Fixtures: 26 new, 22 with a verdict and 4 rejections. After merging master
+  `400349d15`, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla
+  0.9.0 1284/1284, Z3 4.8.12 1284/1284.
+- A struct whose last field may be unsized (`T: ?Sized`) gets rustc's layout only
+  if that is its natural one: a `dyn` view reads the fields before the tail at
+  their natural offsets. `dyn_metadata` now compares every field's offset with
+  the view's, not only the tail's.
+- GOTO (`--goto-functions-only`): `enum E { A(u8), B(u32), C }` is `tag-E {
+  unsigned char discriminant; tag-E::C { } C; tag-E::payload { A { unsigned char
+  0; unsigned char [6] anon_pad#1; } A; B { unsigned char [3] anon_pad#0;
+  unsigned int 0; } B; } payload; }`, 8 bytes; `struct S { a: u8, b: u32, c: u8 }`
+  is `{ unsigned int b; unsigned char a; unsigned char c; unsigned char [2]
+  anon_pad#3; }`.
+- Native oracle (`--random 300 --max-runs 3000`): 19/22 agree. The three
+  `layout_*_end_fail` read out of bounds, which has no native symptom. Kani
+  0.68.0, `#[kani::unwind(6)]`: the expected verdict and check on 18/22, `pointer
+  outside object bounds` for those three. Its compiler panics on the two
+  `layout_tail_struct_ref_*`, and it fails `d.v.get()` in the two
+  `layout_dyn_tail_prefix_*`, which holds natively (it places an unsized field
+  without the vtable's alignment, as for `struct_dyn_tail_*` above). For three of
+  the four rejected programs Kani reports the out-of-bounds read, and SUCCESSFUL
+  for `unsupported_layout_niche_byte_add`, which is valid.
+- Mutation: with the frontend of master `83354e930` 14 fail, under both solvers.
+  `layout_tail_struct_ref_*` fail if a reference to a struct ending in a slice
+  counts as laid out like rustc's, and `layout_dyn_tail_prefix_*` without the
+  `T: ?Sized` rule. Each of the other eight fails under at least one of: field
+  values in declaration order, an unsigned tag, the first payload in place of the
+  active one, a zero payload, a zero discriminant. Without the cast guard three of
+  the rejections fail; without the byte-offset guard the fourth does.
+- Unit tests: 985/985. Coverage: unmeasured.
+- Challenge harnesses (`scripts/vrs/ch*_harnesses.py`, 2950 crates): no verdict
+  changes against master; see the ledger.
+- Next: read the tag of a niche enum from its payload, which would lay out
+  `Option<&T>` and `Option<Box<T>>` as rustc does and close #12851.
+## `array::from_fn` and `MaybeUninit` constants increment
+
+`array::from_fn`, `<[T; N]>::map` and the `clone` of an array of non-`Copy` elements
+stopped at the constant `MaybeUninit::uninit()` in core's `try_from_fn`. The driver now
+builds such a constant with the existing union aggregate; core's bodies need nothing
+else. No irep2 extension, no C++ change. Taken because the previous increment named
+these the most basic core functions that do not verify, and the larger groups are
+claimed by open PRs.
+
+- Fixtures (new, 15): `array_from_fn_{pass,fail}`, `array_map_{pass,fail,overflow_fail}`,
+  `array_map_drop_{pass,fail}`, `array_clone_{pass,fail}`,
+  `maybe_uninit_constant_{pass,fail,read_fail}`,
+  `unsupported_maybe_uninit_constant_{partial,padding,invalid}`.
+- GOTO (`array_from_fn_fail`, `try_from_fn`): `const#11=NONDET(MaybeUninit<u8> {...});
+  array={ const#11, const#11, const#11 }; _5=&array; _4={ .data=&(*_5)[0], .len=3 };
+  _3=try_from_fn_erased(_4, cb)`, then `_8={ array[0].value.value.0, ... }`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1273/1273, Z3 4.13.3 1273/1273 (`chars_count_nondet_fail` and `memrchr_rfind_pass`
+  exceeded the cap while the machine was loaded and passed when run again; their GOTO
+  programs equal master's). Unit tests: 985/985.
+- Native oracle: 11/12 agree with Bitwuzla's counterexamples, and 6/7 `_fail` fixtures
+  with Z3's. Kani 0.69.0: 11/12 agree. The other is `maybe_uninit_constant_read_fail` in
+  each: it reads an uninitialised byte, which does not panic and which Kani does not
+  check by default; Miri reports undefined behaviour at that read.
+- Mutation: master rejects the 12 verdict fixtures; initialised constants of any `T`
+  accepted: 2 change (`padding`, `invalid`); every constant taken as uninitialised: 4;
+  a partly initialised one taken as uninitialised: 1 (`partial`).
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `64ba348`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. No harness changes outcome:
+  none that is adapted calls these functions.
+
+| Outcome (per harness) | master `6ce00a736` | this PR |
+|---|---|---|
+| verdict matches Kani | 285 (35.5%) | 285 (35.5%) |
+| verdict differs | 10 (1.2%) | 10 (1.2%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 71 (8.8%) | 71 (8.8%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: `MaybeUninit` constants of `bool`, `char`, floats, references, enums and
+  padded structs are rejected unless uninitialised. A read of an uninitialised byte is
+  an arbitrary value, not a failure. The padding of a struct built at run time reads as
+  zero through a `*const u8`, on master too. `Box::new` passed as a function value
+  (`map(Box::new)`) is rejected, as for `Option::map`.
+- Next run: `<[T; N]>::each_ref` and `each_mut`, which stop at the transmute of
+  `[*const T; N]` to `[&T; N]`, with `Box::new` as a function value.
+
+## `TypeId` and `dyn Any` increment
+
+`TypeId::of` stopped at its constant and `dyn Any` and `dyn Error` downcasts at the
+transmute in `TypeId`'s `==`. A `TypeId` is now a struct of two 64-bit integers holding
+rustc's type hash, so both reuse the integer constants and the byte-level `transmute`;
+alloc's `Box::downcast` bodies are lowered. No irep2 extension, no C++ change. Taken
+because trait objects lead the priority list, 3 Kani harnesses stopped here, and the
+larger groups are claimed by open PRs (`slice` tails, padded unions) or assert
+tolerances that Rust does not guarantee (`exp`, `ln`, `log*`, 10).
+
+- Fixtures (new, 19; `unsupported_dyn_any` removed): `type_id_{pass,fail}`,
+  `dyn_any_{pass,fail,mut_fail,unsafe_pass}`, `box_dyn_any_{pass,fail,leak_fail}`,
+  `rc_dyn_any_{pass,fail}`, `dyn_error_downcast_{pass,fail}`,
+  `unsupported_type_id_{order,hash,pointer_cast,transmute,dyn_cast}`,
+  `unsupported_box_dyn_error_send_downcast`.
+- GOTO (`type_id_fail`, `TypeId`'s `==`): `_4=*this; _3=(unsigned _ExtInt(128))(0 |
+  ((unsigned _ExtInt(128))((unsigned char)(_4.data[0] >> 0))) << 0 | ...); _0=_3 == _5`,
+  with `_4` a `tag-std::any::TypeId { unsigned long int [2] data; }`.
+- Soundness: rustc derives the hash from the crate's name too, so a program that reads
+  it would verify or fail depending on its file name. Every way found to read it is
+  rejected: field access in core, and in a crate with `unsafe` code transmutes, pointer
+  casts, `expose_provenance` and coercions to `dyn` of memory that holds a `TypeId`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1276/1276, Z3 4.13.3 1276/1276. The `--goto-functions-only` output of the 1257 older
+  fixtures equalled master's before the `unsafe` rejection was added. Unit tests: 985/985.
+- Native oracle: 13/13 agree with Bitwuzla's counterexamples and 13/13 with Z3's. Kani
+  0.69.0: 11/12 agree (it is not given `box_dyn_any_leak_fail`); on `type_id_pass` its
+  compiler panics (`not yet implemented`) at the `static` `Option<TypeId>`, and without
+  that static it reports SUCCESSFUL.
+- Mutation: master rejects every fixture that needs a `TypeId`; one hash for every type
+  changes 10 of the first 15 fixtures; without the field check the `order` and `hash`
+  ones fail; without `box_downcast` the 6 that downcast a box do; without the cast check
+  `unsupported_type_id_{pointer_cast,transmute,dyn_cast}` do.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `64ba348`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB:
+
+| Outcome (per harness) | master `6ce00a736` | this PR |
+|---|---|---|
+| verdict matches Kani | 285 (35.5%) | 288 (35.9%) |
+| verdict differs | 10 (1.2%) | 10 (1.2%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 71 (8.8%) | 68 (8.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+  New matches: `AssociatedTypes/type_of`, `DynTrait/any_cast_int` and
+  `FunctionCall/type_check`; no other harness changes outcome.
+- Limitations: in a crate with `unsafe` code, `*p` of a raw `p` to a `TypeId`, a
+  `static mut` `TypeId` and a `Vec` of them are rejected too (rustc's alignment check
+  and alloc cast the pointer). `downcast` of `Box<dyn Error + Send>` is rejected
+  (alloc transmutes the box), and so is a `Box<dyn Any>` coerced to `dyn Any` again.
+- Next run: `array::from_fn` and `<[T; N]>::map`, which stop at the constant
+  `MaybeUninit::uninit()` in core's `try_from_fn`; of 161 one-line probes of core and std
+  constructs, 119 verify on master and these two are the most basic that do not. By Kani
+  harnesses: thread-locals 2 (`ThreadLocalRef`), `extern` functions 8 (need a model of an
+  unknown body).
+
+## Object alignment increment
+
+`rust_type_infot` carries rustc's alignment. `object_type` in `rust_mir.cpp` sets it
+as the `alignment` attribute of a symbol when it exceeds the natural one,
+`align_allocation` assumes it of what `malloc` and `realloc` return, and the new op
+`dangling` selects an empty static by the runtime `Alignment`. No irep2 and no
+shared-code change.
+
+- Fixtures: 9 new. `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`:
+  Bitwuzla 0.9.0 1336/1336, Z3 4.13.3 1336/1336.
+- GOTO (`--goto-functions-only`): `Box::new` of a type of alignment 64 is followed by
+  `ASSUME 64 <= 16 || ((unsigned long int)b.0.pointer.pointer & 64 - 1) == 0`;
+  `Vec::new` assigns `_2._inner_repr_trick.discriminant == 536870912 ? (unsigned char
+  *)(&rust::dangling::536870912) : ...`, one static for each power of two up to 2^29.
+- Native oracle: 9/9 agree. Kani 0.69.0: 7/9. It reports SUCCESSFUL for
+  `repr_align_object_fail` and `repr_align_heap_fail`, where the native address is not
+  a multiple of twice the alignment. An assertion that is false at the end of each
+  `_pass` fixture still fails, so the assumptions are satisfiable.
+- Mutation, both solvers: with master's frontend the four `_pass` fixtures fail. Each
+  alignment (object, box, allocator, dangling) dropped fails a `_pass` fixture, and
+  doubled for an object, an allocation or a dangling pointer fails a `_fail` one; one
+  static for all dangling pointers fails `dangling_align_shared_fail`.
+  `repr_align_zst_append_fail` pins the length only.
+- Unit tests: 985/985. Coverage: unmeasured.
+
+## Array `each_ref` and `each_mut` increment
+
+`<[T; N]>::each_ref` and `each_mut` stopped at core's transmute of `[*const T; N]` to
+`[&T; N]`. Both types are an `array_type2t` of the same `pointer_type2t`, so the driver
+lowers it as a copy, in library bodies only. No irep2 extension, no C++ change. Taken
+because the `array::from_fn` increment named it next; #12949 holds the larger group
+(slice tails).
+
+- Fixtures (new, 10): `array_each_ref_{pass,fail,drop_pass,drop_fail,elements_pass}`,
+  `array_each_mut_{pass,fail,overflow_fail}`,
+  `unsupported_transmute_pointer_array{,_closure}`.
+- GOTO (`array_each_ref_fail`, `each_ref`): `DECL unsigned char *[2] buf;
+  _6=&(*self)[_7]; ASSERT _9 < 2 // index out of bounds; buf[_9]=_6`, then `_0=buf`.
+- Rust fixtures after merging master `bbd45d933`, `testing_tool.py --timeout 120`, `CORE`
+  and `THOROUGH`: Bitwuzla 0.9.0 1346/1346, Z3 4.13.3 1346/1346. Unit tests: 985/985.
+- Native oracle: 8/8 agree with Bitwuzla's counterexamples and 8/8 with Z3's; three of
+  the four `_pass` fixtures were run on every input, the other on 10007. Kani 0.69.0:
+  8/8 agree.
+- Mutation: master rejects the 8 verdict fixtures; every reference taken to element 0
+  changes 6; the transmute accepted in the crate changes both `unsupported_` ones.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. No harness changes outcome:
+  none calls these functions.
+
+| Outcome (per harness) | master `ed7b98fee` | this PR |
+|---|---|---|
+| verdict matches Kani | 290 (36.1%) | 290 (36.1%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 68 (8.5%) | 68 (8.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- The unsoundness of closures within an outer `unsafe` block is fixed in the next
+  section.
+- Next run: `Box::new` as a function value (`map(Box::new)`) and
+  `thread_local!`, two of the 31 rejections among 99 one-line probes of core and std
+  constructs (67 verify on master).
+
+## Niche tag increment
+
+Enums whose tag is a niche of one payload were given a tag of their own, so they were
+larger than in Rust: indexing a `Vec<Option<&T>>` failed with a false `array bounds
+violated`, and raw pointer casts of them were rejected. Taken because a wrong verdict
+outranks a missing feature, and Ch23 and Ch24 ask for a generic `T`. No irep2 and no
+shared-code change; `rust_type_infot` grows by three members.
+
+- Fixtures (new, 17): `layout_niche_{vec,variants,bits,pointer,wide,box,nested,align}_{pass,fail}`
+  and `layout_niche_end_fail`. `unsupported_layout_niche_{cast,cast_method,byte_add}` now
+  use `Option<bool>`, whose layout is still not Rust's; two of the programs they held are
+  covered by `layout_niche_end_fail` and `layout_niche_pointer_pass`.
+- GOTO (`layout_niche_variants_pass`, `enum E { Low, Data(char, u8), High }`): `DECL tag-E
+  { tag-E::Low { } Low; tag-E::Data { unsigned int 0; unsigned char 1; unsigned char [3]
+  anon_pad#2; } Data; tag-E::High { } High; } e`, 8 bytes; `e={ .Low={}, .Data={
+  .0=1114112, .1=0 }, .High={} }`; `_2=e->Data.0 == 1114114 ? 2 : e->Data.0 == 1114112 ?
+  0 : 1`.
+- A variant whose only fields are zero-sized (`Err(AllocError)`) now has an empty payload;
+  it spanned the whole enum before.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1363/1363, Z3 4.13.3 1363/1363, after merging master `37ad04cec`.
+- Native oracle: 16/17 agree with Bitwuzla's and with Z3's counterexamples. The other is
+  `layout_niche_end_fail`, an out-of-bounds read without a native symptom. Kani 0.69.0:
+  16/17 agree, and it reports `pointer outside object bounds` for that one.
+- Mutation, both solvers: master fails 9 of the 17; the others fail if the tag is never
+  read, if every variant gets the first tag, if all nested tags are equal, or if the
+  discriminant is always the niche's (`layout_niche_align_fail`).
+- Unit tests: 985/985. Coverage: unmeasured.
+- Limitations: `Option<bool>` and the other types under Notes in the matrix. Casts of niche
+  enums were rejected before, so two gaps that `Option<u8>` and `char` already have now
+  reach them, and undefined behaviour verifies: a raw read of the payload bytes that
+  `None` leaves uninitialised gives zero (#12850), and an invalid niche value written
+  through a raw pointer (`0x110000` in an `Option<char>`) reads as `Some`. `Vec::insert`,
+  `remove` and `swap_remove` of such an element are rejected as before (they accept only
+  integers and zero-sized elements).
+- Next: those three methods for elements that are not integers, which 24 of the 88 crates
+  of `scripts/vrs/niche_element_harnesses.py` need.
+## `thread_local!` increment
+
+A `thread_local!` is a `const` `LocalKey` holding a `fn` pointer to a closure that returns
+the address of a `#[thread_local]` static. The frontend now lowers that static as a global,
+`fn` pointer constants to closures, and enums in the initializer of a mutable static
+(`static mut X: Option<u8>` was rejected). No irep2 extension, no C++ change. Taken because
+#13073 named it next; #12949 holds the larger group (slice tails).
+
+It also fixes two wrong verdicts. Statics of one name in different blocks shared one
+global, so `static_same_name_fail` verified on master; a static is now named by its full
+definition path. Two `extern` declarations of one symbol were two globals, so
+`extern_static_redeclared_fail` verified; they are now named by the symbol.
+
+- Fixtures (new, 27): `{pass,fail}` of `thread_local_{cell,const,refcell,lazy,scopes}`,
+  `static_same_name`, `static_mut_enum`, `extern_static_redeclared` and
+  `closure_fn_pointer_const`; `thread_local_{address,generic,types}_pass`,
+  `thread_local_init_overflow_fail`, `static_same_name_ref_pass`,
+  `unsupported_thread_local_drop{,_const}`,
+  `unsupported_extern_static_{defined,two_types}`.
+- GOTO (`thread_local_cell_fail`): `main` starts with
+  `ASSIGN main::COUNT::{constant#0}::{closure#1}::__RUST_STD_INTERNAL_VAL=const#26`, and
+  that closure has `_4=&main::COUNT::{constant#0}::{closure#1}::__RUST_STD_INTERNAL_VAL`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1373/1373, Z3 4.8.12 1373/1373. Unit tests: 985/985. Built with LLVM 18.
+- Native oracle: 23/23 agree with Bitwuzla's counterexamples, and the 10 `_fail` ones with
+  Z3's; 11 of the 13 `_pass` fixtures were run on every input, the others on 10021 and
+  10010. Kani: 23/23 agree. The oracle now defines an `extern` static once per symbol.
+- Mutation: master's driver fails all 27. Fixtures that fail of the 23 written before the
+  `extern` change: initializer read from the mutable allocation 11, immutable thread-locals
+  not registered 2, a fresh object per borrow 14, closure constants rejected 18, no check
+  for drop glue 2 (still rejected, with another message), statics named by `def_path_str`
+  5; the last fails the four `extern` ones too.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. The two new matches, also under
+  Z3, are `ThreadLocalRef`; no other harness changes outcome.
+
+| Outcome (per harness) | master `0abf82d5a` | this PR |
+|---|---|---|
+| verdict matches Kani | 290 (36.1%) | 292 (36.4%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 68 (8.5%) | 66 (8.2%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- The 66 rejections by first diagnostic: calls 23, local types 18, `extern` functions 8,
+  transmutes in the crate 4, expressions 3, unsafe calls 3, unsize coercions 4, `fn` pointer
+  comparisons 2, constants 1.
+- Limitations: thread-locals of types with drop glue (`RefCell<Vec<_>>`, `String`), and
+  `ptr::eq` of pointers to different objects, which still fails the same-object claim.
+- Next run: `Box::new` as a function value (`map(Box::new)`).
+
+## Closures in `unsafe` code increment
+
+`user_unsafe` decides which bodies get the checks of `unsafe` calls. It looked only inside
+the body, so a closure within an outer `unsafe` block or an `unsafe fn` had none of them,
+and neither had a library `unsafe fn` called through a `fn` pointer. No irep2 extension, no
+C++ change. Taken because the previous increment left it as a known unsoundness.
+
+- Fixtures (new, 16): `unsafe_closure_box_from_raw_{pass,fail}`,
+  `unsafe_closure_from_raw_parts_{pass,fail}`, `unsafe_closure_nested_cstr_{pass,fail}`,
+  `unsafe_closure_unsafe_fn_fail`, `unsafe_closure_outside_pass`,
+  `unsafe_fn_pointer_local_{pass,fail}`, `unsafe_fn_pointer_trait_impl_pass`,
+  `unsupported_unsafe_closure_{call,transmute}`,
+  `unsupported_unsafe_fn_pointer_{box_from_raw,const,utf8}`. Two older closure rejections
+  now stop at the `unsafe` checks, so their expected diagnostic names those.
+- GOTO (`unsafe_closure_box_from_raw_fail`, `main::{closure#0}`), absent on master:
+  `ASSERT is_dynamic[POINTER_OBJECT(_2)] && VALID_OBJECT(_2) && DYNAMIC_SIZE(_2) == 4 &&
+  POINTER_OFFSET(_2) == 0`, before `FUNCTION_CALL: _0=Box::<u32>::from_raw(_2)`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla
+  0.9.0 1362/1362, Z3 4.13.3 1362/1362. Unit tests: 985/985.
+- Native oracle: 7/11 agree with Bitwuzla's counterexamples and 7/11 with Z3's; Kani
+  0.69.0: 7/11. The other four are the `_fail` fixtures whose undefined behaviour does not
+  panic. Miri reports three of them (`box_from_raw`, `from_raw_parts`, `unsafe_fn`) and
+  accepts their valid counterparts. Kani fails the same three, inside the library.
+  `nested_cstr_fail` breaks the documented contract of `from_bytes_with_nul_unchecked`,
+  which neither Miri nor Kani checks.
+- Mutation: with master's driver 11 of the 18 new or changed fixtures fail; without the
+  enclosing blocks 7 do, without the enclosing function 8, with every closure
+  taken as `unsafe` 1 (`outside_pass`), without the pointer check 3, and with it applied to
+  the crate's functions too 3.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. No harness changes outcome.
+
+| Outcome (per harness) | master `3557f221f` | this PR |
+|---|---|---|
+| verdict matches Kani | 290 (36.1%) | 290 (36.1%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 68 (8.5%) | 68 (8.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: a `fn` pointer to a library `unsafe fn` whose own body checks its condition
+  (`Vec::set_len`) is rejected too, where master verified it; in a constant the diagnostic
+  is `unsupported Rust constant`.
+- Next run: `Box::new` as a function value (`map(Box::new)`) and `thread_local!`.

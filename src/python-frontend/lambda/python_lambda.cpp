@@ -236,16 +236,18 @@ typet python_lambda::infer_lambda_return_type(
 
 // Whether a lambda's signature takes the type its body actually returns
 // rather than the inferred default: a function pointer (nested lambda), an
-// Optional[T] struct, or an integral value, which a `double` default rounds
-// above 2**53 (#7745).
+// Optional[T] struct, a tuple, or an integral value, which a `double` default
+// rounds above 2**53 (#7745).
 static bool declares_body_return_type(const typet &actual)
 {
-  const bool is_optional_struct =
-    actual.is_struct() &&
-    actual.get("tag").as_string().find("Optional_") != std::string::npos;
+  const std::string tag =
+    actual.is_struct() ? actual.get("tag").as_string() : std::string();
+  const bool is_optional_or_tuple =
+    tag.find("Optional_") != std::string::npos ||
+    tag.rfind("tag-tuple", 0) == 0;
   const type2tc probe = python_expr::scalar_probe_type(actual);
   return (actual.is_pointer() && actual.subtype().is_code()) ||
-         is_optional_struct || is_signedbv_type(probe) ||
+         is_optional_or_tuple || is_signedbv_type(probe) ||
          is_unsignedbv_type(probe) || is_bool_type(probe) ||
          type_utils::is_string_type(actual);
 }
@@ -695,6 +697,9 @@ literal_type(const nlohmann::json &value, type_handler &types)
     return types.get_typet(std::string("int"));
   if (literal.is_number_float())
     return types.get_typet(std::string("float"));
+  // A str parameter is a char pointer, as an annotated one is (#12815).
+  if (literal.is_string() && !value.contains("encoded_bytes"))
+    return gen_pointer_type(signed_char_type());
   return std::nullopt;
 }
 
@@ -709,6 +714,8 @@ assigned_scalar_type(const nlohmann::json &stmt, type_handler &types)
     return literal;
 
   const std::string annotation = stmt["annotation"].value("id", "");
+  if (annotation == "str" && literal && literal->is_pointer())
+    return literal;
   if (annotation != "int" && annotation != "bool" && annotation != "float")
     return std::nullopt;
   const typet annotated = types.get_typet(annotation);
@@ -743,21 +750,49 @@ size_t count_scope_bindings(
   return n;
 }
 
-/// The scalar type of a call argument: a literal, or a name every binding of
-/// which, in the scope the lambda resolves names in, is a top-level
-/// assignment agreeing on one scalar type. Any other binding -- a parameter,
-/// a `global` write, an augmented or branch-local assignment -- makes the
-/// binding count exceed the top-level assignments, and answers nothing
-/// (#7745).
+/// The scalar type @p call returns: the int, bool or float annotation of the
+/// def it names, when that def is the name's only binding in @p scope, or in
+/// @p module where @p scope does not bind the name (#12996).
+std::optional<typet> returned_scalar_type(
+  const nlohmann::json &call,
+  const nlohmann::json &scope,
+  const nlohmann::json &module,
+  type_handler &types)
+{
+  const std::string callee = call["func"].value("id", "");
+  const nlohmann::json &home =
+    count_scope_bindings(scope, callee, scope) == 0 ? module : scope;
+  const nlohmann::json def =
+    json_utils::try_find_function(home["body"], callee);
+  if (
+    def.empty() || !def.contains("returns") || !def["returns"].is_object() ||
+    count_scope_bindings(home, callee, home) != 1)
+    return std::nullopt;
+  const std::string returned = def["returns"].value("id", "");
+  if (returned != "int" && returned != "bool" && returned != "float")
+    return std::nullopt;
+  return types.get_typet(returned);
+}
+
+/// The scalar type of a call argument: a literal, a call returning a scalar,
+/// or a name every binding of which, in the scope the lambda resolves names
+/// in, is a top-level assignment agreeing on one scalar type. Any other
+/// binding -- a parameter, a `global` write, an augmented or branch-local
+/// assignment -- makes the binding count exceed the top-level assignments,
+/// and answers nothing (#7745).
 std::optional<typet> scalar_argument_type(
   const nlohmann::json &arg,
   const nlohmann::json &scope,
-  type_handler &types)
+  type_handler &types,
+  const nlohmann::json &module)
 {
-  if (arg.value("_type", "") != "Name")
+  const std::string kind = arg.value("_type", "");
+  if (kind != "Name" && kind != "Call")
     return literal_type(arg, types);
   if (!scope.contains("body") || !scope["body"].is_array())
     return std::nullopt;
+  if (kind == "Call")
+    return returned_scalar_type(arg, scope, module, types);
 
   const std::string name = arg.value("id", "");
   std::optional<typet> agreed;
@@ -886,7 +921,8 @@ std::vector<std::optional<typet>> returned_lambda_argument_types(
     args.insert(args.end(), chained.args.begin(), chained.args.end());
     for (const nlohmann::json *arg : args)
     {
-      const std::optional<typet> one = scalar_argument_type(*arg, ast, types);
+      const std::optional<typet> one =
+        scalar_argument_type(*arg, ast, types, ast);
       known &= one.has_value() && (!agreed || *agreed == *one);
       agreed = one;
     }
@@ -948,7 +984,8 @@ std::vector<std::optional<typet>> python_lambda::call_site_argument_types(
         converter_.get_element_type_registry(),
         converter_.ast());
       if (!from_arg && name_scope != nullptr)
-        from_arg = scalar_argument_type(*arg, *name_scope, type_handler_);
+        from_arg = scalar_argument_type(
+          *arg, *name_scope, type_handler_, converter_.ast());
 
       // Every call has to agree: one disagreeing call means the single frozen
       // signature cannot serve them all, so leave the parameter as it was.
@@ -978,7 +1015,7 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
   {
     const nlohmann::json &passed = call["args"][i];
     std::optional<typet> arg =
-      scalar_argument_type(passed, scope, type_handler_);
+      scalar_argument_type(passed, scope, type_handler_, converter_.ast());
     // A name bound other than once at the top of the scope, such as in a
     // branch, still has the type of its variable.
     if (!arg && passed.value("_type", "") == "Name")

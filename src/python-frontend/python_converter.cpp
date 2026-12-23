@@ -159,6 +159,11 @@ void python_converter::load_c_intrisics(code_blockt &)
 
   auto type2 = array_typet(size_type(), exprt("infinity"));
   add_global_static_variable(symbol_table_, type2, "__ESBMC_alloc_size");
+
+  symbolt *int_type_id = symbol_table_.find_symbol("c:@__ESBMC_int_type_id");
+  if (int_type_id && config.options.get_bool_option("int-encoding"))
+    int_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(long_long_int_type()));
 }
 
 ///  Creates ``__name__`` and ``__file__``; ``__doc__`` / ``__package__``

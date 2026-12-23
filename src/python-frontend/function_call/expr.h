@@ -1216,11 +1216,6 @@ private:
     const typet &arg_type,
     const code_typet::argumentst &params,
     size_t param_idx) const;
-  void keep_argument(exprt &arg, bool hoist, code_blockt &planted);
-  exprt convert_argument(
-    const nlohmann::json &node,
-    exprt::operandst &args,
-    size_t slot);
   std::vector<size_t> argument_evaluation_order(
     const code_typet::argumentst &params,
     size_t param_offset) const;
@@ -1260,6 +1255,9 @@ protected:
 /// Convert a code_function_callt to a side_effect_expr_function_callt so it
 /// can be used as a value expression (e.g., as an operand of if_exprt).
 exprt to_value_expr(const exprt &arg, const namespacet &ns);
+
+/// The address passed for the array \p arg: for a str, its first character.
+exprt array_argument_address(const exprt &arg);
 
 /// True when the expression is a synthesized C++ throw used by the Python
 /// frontend to propagate exceptions through value positions.
