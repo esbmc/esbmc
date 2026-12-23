@@ -6257,16 +6257,14 @@ void python_converter::hoist_raising_arm(
     hoist(else_expr, else_side_effects);
 }
 
-/// The code type of \p arm, a function named by a symbol or a choice
-/// between such functions, which decay_function_choice made a pointer; null
-/// for any other value.
+/// The code type of \p arm, a function named by a symbol or a pointer to one:
+/// a choice between functions, which decay_function_choice made a pointer, or
+/// a call returning a function (#12999); null for any other value.
 static const typet *chosen_function_type(const exprt &arm)
 {
   if (arm.type().is_code() && arm.is_symbol())
     return &arm.type();
-  if (
-    arm.id() == "if" && arm.type().is_pointer() &&
-    arm.type().subtype().is_code())
+  if (arm.type().is_pointer() && arm.type().subtype().is_code())
     return &arm.type().subtype();
   return nullptr;
 }
@@ -6324,12 +6322,16 @@ void python_converter::decay_function_choice(
   const typet *else_code = chosen_function_type(else_expr);
   if (!then_code || !else_code || (!then.is_symbol() && !else_expr.is_symbol()))
     return;
-  if (*then_code != *else_code)
+  if (!same_signature(to_code_type(*then_code), to_code_type(*else_code)))
     throw std::runtime_error(
       "a conditional expression choosing between functions of different "
       "types is not supported");
   then = python_expr::decay_function_to_pointer(then);
   else_expr = python_expr::decay_function_to_pointer(else_expr);
+  // The signature a Callable annotation spells names no parameters, so the
+  // arms agree in signature but not in type.
+  if (else_expr.type() != then.type())
+    else_expr = python_expr::build_typecast(else_expr, then.type());
 }
 
 /// The bare name an AST node denotes: `id` for a Name, `attr` for an Attribute
