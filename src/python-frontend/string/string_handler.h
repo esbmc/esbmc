@@ -111,7 +111,10 @@ public:
   exprt format_fstring_part(const nlohmann::json &value);
 
   exprt build_nondet_string_fallback(const locationt &location);
-  exprt untyped_to_string(const exprt &value, const locationt &location);
+  exprt untyped_to_string(
+    const exprt &value,
+    const locationt &location,
+    bool repr = false);
 
   /// A bounded, NUL-terminated str of nondet content, as nondet_str() gives.
   exprt build_nondet_string(const locationt &location);
@@ -307,6 +310,9 @@ public:
   exprt join_unfoldable_iterable(
     const exprt &separator,
     const nlohmann::json &call_json);
+
+  /// Join the converted elements of a join() literal with `separator`.
+  exprt join_items(const exprt &separator, const std::vector<exprt> &items);
 
   /// Convert a join() literal's elements into `elem_exprs`. Returns a TypeError
   /// raise for an element that is known not to be a str, nil otherwise.

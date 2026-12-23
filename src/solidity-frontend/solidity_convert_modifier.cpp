@@ -193,61 +193,31 @@ bool solidity_convertert::get_function_definition(
       "solidity", "\t parsing function {}'s body", current_functionName);
     bool add_reentry = is_reentry_check && !is_event_err_lib && !is_ctor;
 
+    code_blockt copy_out, copy_in;
+    if (
+      (is_event_err_lib || is_free_function) &&
+      get_storage_param_copies(ast_node, c_name, name, copy_out, copy_in))
+      return true;
+
     if (has_modifier_invocation(ast_node))
     {
       if (
         get_func_modifier(
-          ast_node, c_name, name, type, add_reentry, body_exprt))
+          ast_node,
+          c_name,
+          name,
+          type,
+          add_reentry,
+          copy_out,
+          copy_in,
+          body_exprt))
         return true;
     }
-    else if (get_function_body(ast_node, type, add_reentry, body_exprt))
-      return true;
-  }
-
-  // For library functions with storage parameters, append a copy-out
-  // assignment to a global $out bridge at the end of the body. The
-  // matching call-site code in solidity_convert_expr.cpp reads from this
-  // bridge after the call to propagate modifications back to the caller.
-  if (
-    (is_event_err_lib || is_free_function) && ast_node.contains("parameters") &&
-    ast_node["parameters"].contains("parameters"))
-  {
-    for (const auto &p : ast_node["parameters"]["parameters"])
+    else
     {
-      if (!p.contains("storageLocation") || p["storageLocation"] != "storage")
-        continue;
-
-      std::string p_name = p["name"].get<std::string>();
-      std::string p_sym_id =
-        get_library_param_id(c_name, name, p_name, p["id"].get<int>());
-      std::string out_id = p_sym_id + "$out";
-
-      const symbolt *param_sym = context.find_symbol(p_sym_id);
-      if (!param_sym)
-      {
-        log_error("storage-ref bridge: param symbol {} not found", p_sym_id);
+      if (get_function_body(ast_node, type, add_reentry, body_exprt))
         return true;
-      }
-
-      if (context.find_symbol(out_id) == nullptr)
-      {
-        symbolt out_sym;
-        get_default_symbol(
-          out_sym,
-          debug_modulename,
-          param_sym->get_type(),
-          p_name + "$out",
-          out_id,
-          location_begin);
-        out_sym.static_lifetime = true;
-        out_sym.lvalue = true;
-        out_sym.set_value(
-          gen_zero(get_complete_type(param_sym->get_type(), ns), true));
-        move_symbol_to_context(out_sym);
-      }
-
-      body_exprt.copy_to_operands(code_assignt(
-        symbol_expr(*context.find_symbol(out_id)), symbol_expr(*param_sym)));
+      add_exit_code(body_exprt, copy_out);
     }
   }
 
@@ -259,6 +229,98 @@ bool solidity_convertert::get_function_definition(
     old_functionDecl; // for __ESBMC_assume, old_functionDecl == null
   current_functionName = old_functionName;
   return false;
+}
+
+// A library function gets a copy of each storage parameter. copy_out stores the
+// copies in global $out bridges, from which the call site updates the caller's
+// state variable (solidity_convert_expr.cpp); copy_in reads the bridges back.
+bool solidity_convertert::get_storage_param_copies(
+  const nlohmann::json &ast_node,
+  const std::string &c_name,
+  const std::string &f_name,
+  code_blockt &copy_out,
+  code_blockt &copy_in)
+{
+  if (
+    !ast_node.contains("parameters") ||
+    !ast_node["parameters"].contains("parameters"))
+    return false;
+
+  for (const auto &p : ast_node["parameters"]["parameters"])
+  {
+    if (p.value("storageLocation", "") != "storage")
+      continue;
+
+    const std::string p_name = p["name"].get<std::string>();
+    const std::string p_sym_id =
+      get_library_param_id(c_name, f_name, p_name, p["id"].get<int>());
+    const symbolt *param_sym = context.find_symbol(p_sym_id);
+    if (!param_sym)
+    {
+      log_error("storage-ref bridge: param symbol {} not found", p_sym_id);
+      return true;
+    }
+
+    const std::string out_id = p_sym_id + "$out";
+    if (context.find_symbol(out_id) == nullptr)
+    {
+      symbolt out_sym;
+      get_default_symbol(
+        out_sym,
+        get_modulename_from_path(absolute_path),
+        param_sym->get_type(),
+        p_name + "$out",
+        out_id,
+        param_sym->location);
+      out_sym.static_lifetime = true;
+      out_sym.lvalue = true;
+      out_sym.set_value(
+        gen_zero(get_complete_type(param_sym->get_type(), ns), true));
+      move_symbol_to_context(out_sym);
+    }
+
+    const exprt param = symbol_expr(*param_sym);
+    const exprt out = symbol_expr(*context.find_symbol(out_id));
+    copy_out.copy_to_operands(code_assignt(out, param));
+    copy_in.copy_to_operands(code_assignt(param, out));
+  }
+  return false;
+}
+
+// Run exit_code before each return, once its value is known
+void solidity_convertert::add_code_before_returns(
+  exprt &code,
+  const code_blockt &exit_code)
+{
+  if (!code.is_code())
+    return;
+  if (code.statement() != "return")
+  {
+    for (exprt &op : code.operands())
+      add_code_before_returns(op, exit_code);
+    return;
+  }
+
+  code_blockt block;
+  code_returnt &ret = to_code_return(to_code(code));
+  if (ret.has_return_value() && has_side_effect(ret.return_value()))
+  {
+    ret.return_value() = make_aux_var(ret.return_value(), ret.location());
+    flush_expr_blocks(block);
+  }
+  block.copy_to_operands(exit_code, ret);
+  code = block;
+}
+
+// Run exit_code whenever a function with this body is left
+void solidity_convertert::add_exit_code(
+  exprt &body,
+  const code_blockt &exit_code)
+{
+  if (exit_code.operands().empty())
+    return;
+  add_code_before_returns(body, exit_code);
+  body.copy_to_operands(exit_code);
 }
 
 // Append the statements queued by the expressions converted so far
@@ -464,8 +526,8 @@ static void replace_placeholder(exprt &code, const exprt &replacement)
   if (code.get_bool("#is_modifier_placeholder"))
     code = replacement;
   else
-    for (exprt &op : code.operands())
-      replace_placeholder(op, replacement);
+    Forall_operands (it, code)
+      replace_placeholder(*it, replacement);
 }
 
 // Lower `f(args) m1(x) m2(y) { body }` to
@@ -475,13 +537,16 @@ static void replace_placeholder(exprt &code, const exprt &replacement)
 //   f_body(args)          { body }
 // so that a return only leaves the body or modifier it is written in. All of
 // these functions declare f's own parameter symbols, `this` included: each call
-// hands their current values to the next frame.
+// hands their current values to the next frame. A storage parameter that the
+// next frame changed is read back with copy_in after the call.
 bool solidity_convertert::get_func_modifier(
   const nlohmann::json &ast_node,
   const std::string &c_name,
   const std::string &f_name,
   const code_typet &f_type,
   bool add_reentry,
+  const code_blockt &copy_out,
+  const code_blockt &copy_in,
   exprt &body_exprt)
 {
   log_debug("solidity", "parsing function modifiers");
@@ -533,6 +598,7 @@ bool solidity_convertert::get_func_modifier(
   exprt body;
   if (get_function_body(ast_node, f_type, add_reentry, body))
     return true;
+  add_exit_code(body, copy_out);
   // the arguments of an invocation, then the call that uses them
   code_blockt arguments;
   side_effect_expr_function_callt call =
@@ -593,6 +659,7 @@ bool solidity_convertert::get_func_modifier(
       }
       next.location() = loc;
       arguments.copy_to_operands(next);
+      arguments.copy_to_operands(copy_in);
 
       // only a virtual modifier of an abstract contract has no body
       exprt block = arguments;
@@ -614,6 +681,7 @@ bool solidity_convertert::get_func_modifier(
         ret.location() = loc;
         mod_body.copy_to_operands(ret);
       }
+      add_exit_code(mod_body, copy_out);
     }
 
     call = make_call(add_function(aux_name, mod_type, mod_body));

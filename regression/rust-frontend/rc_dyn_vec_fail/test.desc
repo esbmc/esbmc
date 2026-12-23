@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 34 function rust::main\n\s+assertion failed: sum\.total\.get\(\) == event as u32$
+^VERIFICATION FAILED$

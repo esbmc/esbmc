@@ -665,6 +665,8 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
     return nil_exprt();
   if (type == none_type())
     return converter_.get_string_builder().build_string_literal("None");
+  if (value.is_symbol() && type == any_type())
+    return untyped_to_string(value, location, true);
   const type2tc probe = python_expr::scalar_probe_type(type);
   if (
     is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
@@ -925,11 +927,13 @@ exprt string_handler::build_nondet_string(const locationt &location)
   return build_address_of(first_elem);
 }
 
-/// str() of a value whose type was lost: the value itself where it is a str,
-/// "None" where it is None, and any string otherwise.
+/// str() of a value whose type was lost, or repr() when @p repr is set: the
+/// value itself where it is a str (quoted for repr), "None" where it is None,
+/// and any string otherwise.
 exprt string_handler::untyped_to_string(
   const exprt &value,
-  const locationt &location)
+  const locationt &location,
+  bool repr)
 {
   expr2tc value2, str2;
   migrate_expr(value, value2);
@@ -940,9 +944,10 @@ exprt string_handler::untyped_to_string(
     "$none_str$",
     location);
   const exprt other = build_nondet_string_fallback(location);
+  const exprt str = build_typecast(value, gen_pointer_type(char_type()));
   return if_exprt(
     is_str,
-    build_typecast(value, gen_pointer_type(char_type())),
+    repr ? build_repr(str, location) : str,
     if_exprt(
       equality_exprt(value, gen_zero(value.type())),
       get_array_base_address(none_str),
@@ -4432,17 +4437,21 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
         std::vector<std::string> parts;
         if (sep.empty())
         {
+          const bool str_ws = !type_utils::is_bytes_value(
+            converter_.get_expr((*call_to_resolve)["func"]["value"]).type());
+          auto is_space = [str_ws](char c) {
+            return python_char_utils::is_space(
+              static_cast<unsigned char>(c), str_ws);
+          };
           size_t i = 0;
           while (i < input.size())
           {
-            while (i < input.size() &&
-                   std::isspace(static_cast<unsigned char>(input[i])))
+            while (i < input.size() && is_space(input[i]))
               i++;
             if (i >= input.size())
               break;
             size_t start = i;
-            while (i < input.size() &&
-                   !std::isspace(static_cast<unsigned char>(input[i])))
+            while (i < input.size() && !is_space(input[i]))
               i++;
             parts.push_back(input.substr(start, i - start));
           }
@@ -4508,6 +4517,8 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
   // Edge case: empty list literal
   if (elements.empty())
   {
+    if (type_utils::is_bytes_array(separator.type()))
+      return exprt("array", type_handler_.get_typet("bytes", 0));
     typet empty_string_type = type_handler_.build_array(char_type(), 1);
     exprt empty_str = gen_zero(empty_string_type);
     empty_str.operands().at(0) = from_integer(0, char_type());
@@ -4519,17 +4530,38 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
   if (raise.is_not_nil())
     return raise;
 
+  return join_items(separator, elem_exprs);
+}
+
+exprt string_handler::join_items(
+  const exprt &separator,
+  const std::vector<exprt> &items)
+{
   // Edge case: single element returns the element itself (no separator)
-  if (elem_exprs.size() == 1)
-    return elem_exprs[0];
+  if (items.size() == 1)
+    return items[0];
+
+  // bytes are not NUL-terminated, so they are joined as bytes, not as str.
+  if (type_utils::is_bytes_array(separator.type()))
+  {
+    exprt joined = items[0];
+    for (size_t i = 1; i < items.size() && joined.is_not_nil(); ++i)
+    {
+      joined = converter_.build_bytes_concat(joined, separator);
+      if (joined.is_not_nil())
+        joined = converter_.build_bytes_concat(joined, items[i]);
+    }
+    if (joined.is_not_nil())
+      return joined;
+  }
 
   // Concatenate pairwise: concatenate_strings folds constant operands and
   // falls back to the runtime model for an element whose characters are not
   // known here (a parameter, a call result), which would otherwise be dropped.
-  exprt joined = elem_exprs[0];
-  for (size_t i = 1; i < elem_exprs.size(); ++i)
+  exprt joined = items[0];
+  for (size_t i = 1; i < items.size(); ++i)
     joined = string_builder_->concatenate_strings(
-      string_builder_->concatenate_strings(joined, separator), elem_exprs[i]);
+      string_builder_->concatenate_strings(joined, separator), items[i]);
 
   return joined;
 }

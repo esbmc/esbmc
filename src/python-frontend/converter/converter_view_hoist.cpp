@@ -175,10 +175,7 @@ nlohmann::json python_converter::bind_numpy_view_temporary(
     {"_type", "Name"},
     {"id", prefix + std::to_string(numpy_view_arg_count_++)},
     {"ctx", {{"_type", "Load"}}}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (value.contains(key))
-      name[key] = value[key];
+  json_utils::copy_location(value, name);
   nlohmann::json binding = statement;
   binding.erase("test");
   binding.erase("msg");

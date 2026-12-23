@@ -212,6 +212,12 @@ def _check_below(x: float, limit: float) -> None:
         raise OverflowError("math range error")
 
 
+# x / y has no remainder for an infinite x or a zero y; a NaN passes through.
+def _check_remainder(x: float, y: float) -> None:
+    if (__ESBMC_isinf(x) and not __ESBMC_isnan(y)) or (y == 0.0 and not __ESBMC_isnan(x)):
+        raise ValueError("math domain error")
+
+
 def exp(x: float) -> float:
     """
     Calculate e raised to the power of x
@@ -483,6 +489,7 @@ def fmod(x: float, y: float) -> float:
     """
     Floating-point remainder of x / y
     """
+    _check_remainder(x, y)
     return __ESBMC_fmod(x, y)
 
 
@@ -532,9 +539,13 @@ def modf(x: float) -> tuple[float, float]:
     """
     Split x into fractional and integer parts
     """
+    if __ESBMC_isnan(x):
+        return (x, x)
+    # From 2**52 on every float is an integer, infinities included.
+    if __ESBMC_fabs(x) >= 4503599627370496.0:
+        return (__ESBMC_copysign(0.0, x), x)
     int_part: float = __ESBMC_trunc(x)
-    frac_part: float = x - int_part
-    return (frac_part, int_part)
+    return (__ESBMC_copysign(x - int_part, x), __ESBMC_copysign(int_part, x))
 
 
 def cbrt(x: float) -> float:
@@ -620,14 +631,31 @@ def fsum(values: list[float]) -> float:
     """
     total: float = 0.0
     c: float = 0.0
+    infinities: float = 0.0
+    specials: float = 0.0
     i: int = 0
     n: int = len(values)
     while i < n:
-        y: float = values[i] - c
-        t: float = total + y
-        c = (t - total) - y
-        total = t
+        v: float = values[i]
+        if __ESBMC_isinf(v) or __ESBMC_isnan(v):
+            if __ESBMC_isinf(v):
+                infinities = infinities + v
+            specials = specials + v
+            # CPython drops the partial sums here.
+            total = 0.0
+            c = 0.0
+        else:
+            y: float = v - c
+            t: float = total + y
+            c = (t - total) - y
+            total = t
+            if __ESBMC_isinf(total):
+                raise OverflowError("intermediate overflow in fsum")
         i = i + 1
+    if __ESBMC_isnan(infinities):
+        raise ValueError("-inf + inf in fsum")
+    if specials != 0.0:
+        return specials
     return total
 
 
@@ -713,9 +741,7 @@ def remainder(x: float, y: float) -> float:
     """
     Return IEEE 754-style remainder of x with respect to y
     """
-    if y == 0.0:
-        raise ValueError("math domain error")
-
+    _check_remainder(x, y)
     return __ESBMC_remainder(x, y)
 
 

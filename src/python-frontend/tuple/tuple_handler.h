@@ -177,6 +177,20 @@ private:
    */
   exprt pad_string_element(const exprt &elem) const;
 
+  /// A temporary holding @p value, declared and assigned in @p block.
+  exprt hold_value(
+    const nlohmann::json &element,
+    const exprt &value,
+    code_blockt &block);
+
+  /// Python reads an element before a later one runs. Rebinds each variable of
+  /// @p elems that the current block's statements from @p planted_from on may
+  /// write to a temporary read ahead of them (#12771).
+  void keep_overwritten_elements(
+    const nlohmann::json &element,
+    std::vector<exprt> &elems,
+    size_t planted_from);
+
   /// Index of the Starred node in @p targets, or targets.size() if none.
   exprt unpacked_list_source(const exprt &rhs, size_t i) const;
 

@@ -515,8 +515,10 @@ exprt python_list::compare(
         if (!lhs_elem_sym || !rhs_elem_sym)
           return false;
 
-        const typet &lhs_elem_type = lhs_elem_sym->get_type();
-        const typet &rhs_elem_type = rhs_elem_sym->get_type();
+        const typet lhs_elem_type =
+          type_handler::int_storage_type(lhs_elem_sym->get_type());
+        const typet rhs_elem_type =
+          type_handler::int_storage_type(rhs_elem_sym->get_type());
         const bool lhs_is_list = lhs_elem_type == list_model_type;
         const bool rhs_is_list = rhs_elem_type == list_model_type;
         const exprt index = from_integer(BigInt(i), size_type());
@@ -623,12 +625,12 @@ exprt python_list::compare(
             const std::string rhs_elem_id = elem_types().element_id(rhs_id, i);
             const symbolt *lhs_elem_sym = converter_.find_symbol(lhs_elem_id);
             const symbolt *rhs_elem_sym = converter_.find_symbol(rhs_elem_id);
-            const typet lhs_elem_type =
+            const typet lhs_elem_type = type_handler::int_storage_type(
               lhs_elem_sym ? lhs_elem_sym->get_type()
-                           : elem_types().element_type(lhs_id, i);
-            const typet rhs_elem_type =
+                           : elem_types().element_type(lhs_id, i));
+            const typet rhs_elem_type = type_handler::int_storage_type(
               rhs_elem_sym ? rhs_elem_sym->get_type()
-                           : elem_types().element_type(rhs_id, i);
+                           : elem_types().element_type(rhs_id, i));
             if (lhs_elem_type.is_nil() || rhs_elem_type.is_nil())
             {
               comparable = false;
@@ -877,9 +879,20 @@ exprt python_list::find_number(
   const exprt &start,
   const exprt &end)
 {
+  return call_number_model(
+    "c:@F@__ESBMC_list_find_number", item, list, operation, loc, {start, end});
+}
+
+exprt python_list::call_number_model(
+  const std::string &model,
+  const exprt &item,
+  const exprt &list,
+  const std::string &operation,
+  const locationt &loc,
+  const std::vector<exprt> &bounds)
+{
   refuse_skipped_eq(list, item, operation, loc);
-  const symbolt *func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_find_number");
+  const symbolt *func = converter_.symbol_table().find_symbol(model);
   assert(func);
 
   // A bool is stored as an int, the width list_push gives it.
@@ -912,9 +925,8 @@ exprt python_list::find_number(
     gen_boolean(is_float),
     th.tagged_scalar_type_id(long_long_int_type()),
     th.tagged_scalar_type_id(double_type()),
-    th.tagged_scalar_type_id(bool_type()),
-    start,
-    end};
+    th.tagged_scalar_type_id(bool_type())};
+  call.arguments().insert(call.arguments().end(), bounds.begin(), bounds.end());
   call.type() = size_type();
   call.location() = loc;
   converter_.add_instruction(call);
@@ -1004,7 +1016,11 @@ bool python_list::may_equal_other_number_type(
   if (!list.is_symbol())
     return true;
   const std::string id = list.identifier().as_string();
-  return elem_types().uniform_element_type(id) != item.type() ||
+  // A parameter's element types come from one call site's argument, and do
+  // not follow that argument's aliases.
+  const symbolt *sym = converter_.find_symbol(id);
+  return (sym && sym->is_parameter) ||
+         elem_types().uniform_element_type(id) != item.type() ||
          may_alias(converter_.ast(), id.substr(id.rfind('@') + 1));
 }
 
@@ -1230,6 +1246,13 @@ exprt python_list::build_count_list_call(
   const nlohmann::json &op,
   const exprt &elem)
 {
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+    return call_number_model(
+      "c:@F@__ESBMC_list_count_number",
+      elem,
+      build_symbol(list),
+      "list.count()",
+      converter_.get_location_from_decl(op));
   return build_count_index_list_call(list, op, elem, "c:@F@__ESBMC_list_count");
 }
 

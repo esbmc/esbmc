@@ -939,6 +939,15 @@ exprt solidity_convertert::make_aux_var(
   return symbol_expr(added_sym);
 }
 
+void solidity_convertert::evaluate_rhs_first(
+  const exprt &lhs,
+  exprt &rhs,
+  const locationt &location)
+{
+  if (has_side_effect(lhs) && has_side_effect(rhs))
+    rhs = make_aux_var(rhs, location);
+}
+
 // Find the last parent json node
 // It will not reliably find the correct parent if the same target appears under
 // multiple different parent nodes. To enusre correctness, the input is expected
