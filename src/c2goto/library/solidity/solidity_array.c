@@ -88,6 +88,15 @@ __ESBMC_HIDE:;
   return to_array;
 }
 
+/* An array argument of an external call: its elements are arbitrary */
+void *_ESBMC_nondet_array(size_t bytes)
+{
+__ESBMC_HIDE:;
+  void *array = malloc(bytes);
+  __ESBMC_assume(array != NULL);
+  return array;
+}
+
 void *_ESBMC_array_push(void *array, void *element, size_t size_of_element)
 {
 __ESBMC_HIDE:;

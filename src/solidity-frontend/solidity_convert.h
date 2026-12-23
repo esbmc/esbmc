@@ -22,6 +22,7 @@
 #include <util/irep/std_types.h>
 #include <util/irep/std_code.h>
 #include <util/expr/string_constant.h>
+#include <array>
 #include <nlohmann/json.hpp>
 #include <solidity-frontend/solidity_grammar.h>
 #include <solidity-frontend/pattern_check.h>
@@ -256,6 +257,7 @@ protected:
     const nlohmann::json &initialValue,
     exprt &new_expr);
   bool get_var_decl(const nlohmann::json &ast_node, exprt &new_expr);
+  bool bind_pushed_element(int var_id, const nlohmann::json &push_call);
   bool get_function_definition(const nlohmann::json &ast_node);
   bool add_reentry_check(
     const std::string &c_name,
@@ -265,25 +267,37 @@ protected:
     const nlohmann::json &ast_node,
     const std::string &c_name,
     const std::string &f_name,
-    const std::string &f_id,
-    const bool add_reentry,
+    const code_typet &f_type,
+    bool add_reentry,
+    const code_blockt &copy_out,
+    const code_blockt &copy_in,
     exprt &body_exprt);
-  bool has_modifier_invocation(const nlohmann::json &ast_node);
-  bool insert_modifier_json(
+  bool get_storage_param_copies(
     const nlohmann::json &ast_node,
-    const std::string &cname,
-    const std::string &fname,
-    nlohmann::json *&modifier_def);
-  bool delete_modifier_json(
-    const std::string &cname,
-    const std::string &fname,
-    nlohmann::json *&modifier_def);
-  void get_modifier_function_name(
-    const std::string &cname,
-    const std::string &mod_name,
-    const std::string &func_name,
-    std::string &name,
-    std::string &id);
+    const std::string &c_name,
+    const std::string &f_name,
+    code_blockt &copy_out,
+    code_blockt &copy_in);
+  void add_code_before_returns(exprt &code, const code_blockt &exit_code);
+  void add_exit_code(exprt &body, const code_blockt &exit_code);
+  exprt copy_back_storage_args(
+    const nlohmann::json &func_ref,
+    const side_effect_expr_function_callt &call);
+  bool get_struct_getter_value(
+    const nlohmann::json &call,
+    const exprt &object,
+    bool is_unknown,
+    exprt &new_expr);
+  bool get_function_body(
+    const nlohmann::json &ast_node,
+    const code_typet &type,
+    bool add_reentry,
+    exprt &body_exprt);
+  void flush_expr_blocks(code_blockt &block);
+  bool has_modifier_invocation(const nlohmann::json &ast_node);
+  const nlohmann::json &find_modifier_definition(
+    const nlohmann::json &invocation,
+    const std::string &c_name);
   bool get_function_params(
     const nlohmann::json &pd,
     const std::string &cname,
@@ -304,6 +318,10 @@ protected:
   void add_static_contract_instance(const std::string c_name);
   void
   get_static_contract_instance_ref(const std::string &c_name, exprt &new_expr);
+  exprt get_dispatch_guard(
+    const exprt &addr,
+    const std::string &cname,
+    const exprt &static_ins);
   void get_inherit_static_contract_instance_name(
     const std::string bs_c_name,
     const std::string c_name,
@@ -353,6 +371,8 @@ protected:
     nlohmann::json &c_node,
     std::set<std::string> &merged_list);
   void add_inherit_label(nlohmann::json &node, const std::string &cname);
+  static bool
+  is_same_virtual_function(const nlohmann::json &a, const nlohmann::json &b);
 
   // handle constructor
   bool get_constructor(
@@ -403,6 +423,25 @@ protected:
     const nlohmann::json &expr,
     exprt &new_expr); // For Solidity's mutually inclusive: rule block and rule
                       // statement
+  bool get_isolated_expr(
+    const nlohmann::json &expr,
+    const nlohmann::json &literal_type,
+    exprt &value,
+    code_blockt &front,
+    code_blockt &back);
+  bool get_loop_condition(
+    const nlohmann::json &condition,
+    exprt &cond,
+    code_blockt &check);
+  exprt new_aux_symbol(const typet &type, const locationt &location);
+  exprt queue_branches(
+    const exprt &cond,
+    const typet &type,
+    std::array<exprt, 2> values,
+    const std::array<code_blockt, 2> &front,
+    const std::array<code_blockt, 2> &back,
+    const locationt &location);
+  bool get_nested_statement(const nlohmann::json &stmt, codet &body);
   bool get_statement(const nlohmann::json &block, exprt &new_expr);
   bool get_expr(const nlohmann::json &expr, exprt &new_expr);
   bool get_expr(
@@ -486,7 +525,9 @@ protected:
   bool get_ctor_decl_this_ref(const nlohmann::json &caller, exprt &this_object);
   bool get_ctor_decl_this_ref(const std::string &c_name, exprt &this_object);
   bool get_enum_member_ref(const nlohmann::json &decl, exprt &new_expr);
+  bool get_enum_member_count(const nlohmann::json &type_descrpt, size_t &count);
   bool get_esbmc_builtin_ref(const nlohmann::json &decl, exprt &new_expr);
+  static bool is_unsupported_variable(const nlohmann::json &decl);
   bool get_type_description(const nlohmann::json &type_name, typet &new_type);
   bool get_type_description(
     const nlohmann::json &decl,
@@ -527,6 +568,12 @@ protected:
     const nlohmann::json &member_access,
     const nlohmann::json &call_expr,
     exprt &new_expr);
+  static bool
+  is_super_candidate(const nlohmann::json &member, const nlohmann::json &ref);
+  int resolve_super_function(const nlohmann::json &member_access);
+  const nlohmann::json &
+  find_super_function(const nlohmann::json &member_access);
+  bool convert_super_functions();
   std::string find_contract_name_for_id(int func_id);
   bool get_ctor_call(
     const nlohmann::json &decl_ref,
@@ -612,6 +659,15 @@ protected:
     const nlohmann::json &expr,
     const nlohmann::json &lhs_json,
     const nlohmann::json &rhs_json);
+  bool collect_tuple_assignments(
+    const nlohmann::json &expr,
+    const nlohmann::json &lhs_json,
+    const nlohmann::json &rhs_json,
+    std::vector<std::pair<exprt, exprt>> &assignments);
+  exprt snapshot_tuple_component(const exprt &value, const locationt &location);
+  void freeze_indices(exprt &target, const locationt &location);
+  static const nlohmann::json &strip_parentheses(const nlohmann::json &expr);
+  static bool is_tuple_literal(const nlohmann::json &expr);
   void
   get_tuple_assignment(const nlohmann::json &expr, const exprt &lop, exprt rop);
   void get_tuple_function_call(const exprt &op);
@@ -635,7 +691,6 @@ protected:
     SolidityGrammar::SolType &key_sol_type,
     SolidityGrammar::SolType &val_sol_type);
   void gen_mapping_key_typecast(
-    const std::string &c_name,
     exprt &pos,
     const locationt &l,
     const typet &key_type);
@@ -689,6 +744,17 @@ protected:
   nlohmann::json make_array_elementary_type(const nlohmann::json &type_descrpt);
   nlohmann::json make_array_to_pointer_type(const nlohmann::json &type_descrpt);
   std::string get_array_size(const nlohmann::json &type_descrpt);
+  typet get_padded_type(const typet &t) const;
+  static bool is_static_array_by_reference(const typet &t);
+  exprt allocate_static_array(
+    const exprt &src,
+    const typet &dest_type,
+    const locationt &location);
+  bool convert_array_argument(
+    const nlohmann::json &param,
+    const nlohmann::json &arg_json,
+    bool is_external,
+    exprt &arg);
   void get_size_of_expr(const typet &elem_type, exprt &size_of_expr);
   bool is_dyn_array(const nlohmann::json &json_in);
   bool is_func_sig_cover(const std::string &derived, const std::string &base);
@@ -705,7 +771,6 @@ protected:
     std::string id,
     locationt location);
 
-  bool get_constant_value(const int ref_id, std::string &value);
   bool get_array_pointer_type(
     const nlohmann::json &decl,
     const typet &base_type,
@@ -895,6 +960,7 @@ protected:
     const nlohmann::json &bool_literal,
     std::string the_value,
     exprt &dest);
+  static std::string get_literal_value(const nlohmann::json &literal);
   bool convert_string_literal(std::string the_value, exprt &dest);
   void convert_type_expr(
     const namespacet &ns,
@@ -912,11 +978,10 @@ protected:
   bool is_byte_type(const typet &t);
   bool is_bytes_type(const typet &t);
   bool is_bytesN_type(const typet &t);
-  exprt make_aux_var(exprt &val, const locationt &location);
+  exprt make_aux_var(const exprt &val, const locationt &location);
   void get_bytesN_size(const exprt &src_expr, exprt &len_expr);
-  bool has_contract_bytes(const nlohmann::json &json);
-  bool get_dynamic_pool(const std::string &c_name, exprt &pool);
-  bool get_dynamic_pool(const nlohmann::json &expr, exprt &pool);
+  exprt get_dynamic_pool();
+  exprt get_opaque_bytes(const exprt &call);
 
   contextt &context;
   namespacet ns;
@@ -938,6 +1003,8 @@ protected:
 
   const nlohmann::json *current_functionDecl;
   const nlohmann::json *current_forStmt;
+  // inside a modifier: what `return;` returns, nil in a void function
+  const exprt *current_modifier_return = nullptr;
   // store multiple exprt and flatten the block
   code_blockt expr_frontBlockDecl;
   code_blockt expr_backBlockDecl;
@@ -970,9 +1037,14 @@ protected:
     structureTypingMap;
   // virtual-override
   std::unordered_map<std::string, std::unordered_map<int, int>> overrideMap;
+  // Functions called through `super`, with the contract whose context they are
+  // to be converted in.
+  std::queue<std::pair<std::string, nlohmann::json>> superCalls;
   // Storage reference aliases: maps a local storage variable's AST id
   // to the AST id of its source (e.g. secondWrapper → wrapper).
   std::unordered_map<int, int> storage_ref_aliases;
+  // Local storage references bound to an array element, by AST id
+  std::unordered_map<int, exprt> storage_ref_elements;
 
   // Delegate-shadow parameter remap: when inlining a target function body
   // at a .delegatecall(...) call site, references to the target function's

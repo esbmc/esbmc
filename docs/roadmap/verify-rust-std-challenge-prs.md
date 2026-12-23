@@ -1808,10 +1808,74 @@ frontend, so the next increments are other challenges by shape: a ZST probe of
 `slice::Iter` (`[(); N]`), `get_disjoint_unchecked_mut` and `copy_from_slice`
 from the Ch17 table, and a bound for the `Split` drain loops.
 
+### Native frontend: copies of `()` elements (esbmc#12914)
+
+Status: done in this PR (`vrs/fix-12914-unit-copy`, esbmc#12962). Chosen by the
+rule that a wrong verdict outranks a missing feature: `append`, `insert`,
+`remove` and `swap_remove` are Ch23 (`Vec` part 1) targets, and that challenge
+asks for a generic `T`, which includes zero-sized types.
+
+Measured 2026-12-22 on ESBMC master `6ce00a736` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3).
+`scripts/vrs/ch23_harnesses.py` gains 32 crates over `Vec<()>`: 16 functions,
+each with a `_fail` twin. The harnesses run alloc's MIR; nothing is copied. The
+reference is Kani 0.68.0 (`#[kani::unwind(6)]`), which gives the expected verdict
+on 32 of 32.
+
+| Result (32 crates), against Kani | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| same verdict, plain BMC | 15 (46.9%) | 22 (68.8%) | 22 (68.8%) |
+| same verdict, only with `--incremental-bmc --max-k-step 8` | 4 (12.5%) | 4 (12.5%) | 4 (12.5%) |
+| different verdict | 1 (3.1%, `append`) | 0 | 0 |
+| rejected by the frontend | 12 (37.5%) | 6 (18.8%) | 6 (18.8%) |
+
+On master `append_unit_fail` reads FAILED for the wrong reason, the false alarm.
+Left (2 crates each): `extend_from_within` and `into_iter` stop at a raw pointer
+cast of a type that holds a `()`, `split_off` at its `assert_failed` helper
+(`vec/mod.rs:3093`), as for `u8`.
+
+`push`, `pop`, `append`, `truncate`, `clear`, `insert`, `remove`, `swap_remove`,
+`deref` and `leak` are proved for `Vec<()>` of **every** length: no element
+occupies memory, so there is no loop and no bound. `extend_trusted`, `retain_mut`
+and `dedup_by` are bounded to 3 elements. This is one `T`; the challenge requires a
+generic one, so nothing here solves it.
+
+**What this PR changes.** A copy (`ptr::copy`, `ptr::copy_nonoverlapping`, their
+method forms and the MIR intrinsic) of elements of size 0 and alignment 1 gets
+the count 0. An access of size zero is valid at every address (`core::ptr`,
+"Safety"), but the frontend gives `()` one byte. Alignment is required even for
+size zero, so an element of a larger alignment keeps its count and its checks.
+Copies of such elements in core and alloc bodies are now lowered, not rejected.
+
+**Found on the way, not fixed (esbmc#12964).** `append` of a zero-sized type of
+alignment above 1 is a false alarm on master and here: the vector's dangling
+pointer is not aligned, so core's precondition fails. Kani accepts the program.
+
+Fixtures (9): `vec_unit_append_{pass,fail}`, `vec_unit_shift_{pass,fail}`,
+`vec_unit_shift_drop_{pass,fail}` (elements with a destructor),
+`unsafe_unit_copy_{pass,end_fail,misaligned_fail}`. Mutation, both solvers: with
+master's driver the first seven fail; without the alignment condition
+`unsafe_unit_copy_misaligned_fail` reads SUCCESSFUL; with "holds a `()`" in place
+of "has size 0" `unsafe_unit_copy_end_fail` reads SUCCESSFUL. All 1267
+`rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s, `CORE` and
+`THOROUGH`).
+The native oracle agrees with seven. Natively and in Kani the other two fail too,
+with another message: core's precondition, or Kani's `memcpy source region
+readable` and `` `src` must be properly aligned ``. Kani gives the expected verdict
+on all nine. No C++ changed, so there are no C++ lines to cover.
+
+**What a submission would need.** As for Challenge 23 above.
+
+Next: the false alarm esbmc#12964, then by the ranking `split_off` (6 crates with
+the `u8` and `u32` ones), `Vec::from_raw_parts` with its allocation contract
+asserted, and `drain`.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12962 | `vrs/fix-12914-unit-copy` | this PR (fixes esbmc#12914): copies of zero-sized elements copy no bytes, `Vec<()>::append`, `insert`, `remove` and `swap_remove`; 32 `Vec<()>` crates added to Ch23 (26 with Kani's verdict under both solvers, 19 before; 6 rejected; none wrong) |
+| esbmc#12807 | `vrs/fix-12779-vec-spare-capacity` | this PR (fixes esbmc#12779): `Vec::spare_capacity_mut`, `extend_from_within`, `retain_mut`, `retain`, `dedup_by` and `dedup` lowered; Ch23 (`Vec` part 1) measured with the native frontend (112 crates, bounded; 72 to 88 with the expected verdict under Bitwuzla and Z3, none wrong, 24 rejected), `scripts/vrs/ch23_harnesses.py`. 14 fixtures |
 | esbmc#12632 | `vrs/ch22-str-iter-harnesses` | this PR (fixes esbmc#12635): Ch22 (`str` iterators) measured with the native frontend (56 crates, bounded; 26 to 45 with the expected verdict under Bitwuzla, 15 under Z3, none wrong), `scripts/vrs/ch22_harnesses.py`; `*mut [u8]` to `*mut str` casts and closure constants of closures lowered (`str[a..b]`, `str::from_utf8_mut`, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern, `Chars::nth`). 12 fixtures replace 2 `unsupported_*` ones: 955 of 955 `rust-frontend` fixtures under Bitwuzla, 954 of 955 under `--z3` |
 | esbmc#12608 | `vrs/cstr-from-bytes-with-nul-unchecked` | this PR: `CStr::from_bytes_with_nul_unchecked` in the crate's unsafe code with its safety contract (nonempty, last byte nul, no other nul) asserted at the call site; 4 `unsafe_cstr_unchecked_*` fixtures; Ch13 38 to 40 of 46 crates with the expected verdict |
 | esbmc#12579 | `vrs/ch8-smallsort-harnesses` | this PR: Ch8 (SmallSort) measured with the native frontend (47 crates, bounded, `u8`/`u32`; 45 of 47 with the expected verdict under Bitwuzla, 42 of 47 under Z3, none wrong, none rejected), `scripts/vrs/ch8_harnesses.py`. No frontend change, no fixture |
@@ -3162,3 +3226,162 @@ generic in `T`. These crates are evidence, not a submission.
 Next by the ranking: fold the pointer comparison above (16 crates here, and every
 `for` loop over a `Vec`; shared code, so it needs an SV-COMP run); then `Vec`
 part 1 (Ch23) once esbmc#12731 lands, and `String` (Ch10), both unmeasured.
+
+### Challenge 23 (`Vec` part 1): harnesses measured (PR vrs/fix-12779-vec-spare-capacity)
+
+Measured 2026-12-22 on ESBMC master `f88674af3` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3,
+verify-rust-std `04af94553731` for the challenge text only: the harnesses run
+alloc's MIR from the pinned toolchain, nothing is copied; the commit moved from
+`e7675c71520` because the checkout is a fresh clone of main). 4 jobs, 30 s each.
+Challenge 23 is open (tracking issue #284). Chosen as the next increment of the
+Ch24 entry: `Vec::remove` and `swap_remove` have landed.
+
+`scripts/vrs/ch23_harnesses.py` writes 112 crates over a `Vec` of 3
+nondeterministic elements (`u8` and `u32`): 56 pass crates, each with a `_fail`
+twin. Private functions are reached through the public API that calls them
+(`append` for `append_elements`, `extend_from_within` for
+`spec_extend_from_within` and `split_at_spare_mut_with_len`, `resize` for
+`extend_with`). They are not Kani's `proof_for_contract` harnesses and carry no
+contracts. **Bounded evidence:** the challenge requires arbitrary length and a
+generic `T`, so no result solves it. Reference verdicts: Kani 0.68.0 (CBMC
+6.11.0, `#[kani::unwind(6)]`) on the same crates gives the expected verdict on
+112 of 112.
+
+| Result (112 crates), against Kani | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| same verdict, plain BMC | 72 (64.3%) | 80 (71.4%) | 80 (71.4%) |
+| same verdict, only with `--incremental-bmc --max-k-step 8` | 0 | 8 (7.1%) | 8 (7.1%) |
+| different verdict | 0 | 0 | 0 |
+| unmodelled copy (fails closed at `copy_nonoverlapping is not modelled`) | 8 (7.1%) | 0 | 0 |
+| rejected by the frontend | 32 (28.6%) | 24 (21.4%) | 24 (21.4%) |
+
+Plain runs take at most 1.8 s, the 8 incremental ones (`retain_mut`, `dedup_by`)
+at most 4.3 s; those 8 do not terminate under plain BMC. The passing ones are
+decided by the forward condition, so they hold for these 3 elements.
+
+First stopping construct, 4 crates each:
+
+| Function | Stops at |
+|---|---|
+| `spare_capacity_mut`, `extend_from_within` (fixed here) | `raw pointer aggregate type mismatch` (esbmc#12779) |
+| `insert` | `ptr::copy` in `insert_mut` (claimed by esbmc#12793) |
+| `drain` | call to `Vec::drain` in the crate |
+| `split_off` | call to its `assert_failed` helper (`vec/mod.rs:3093`) |
+| `into_boxed_slice` | `transmute` of a wide pointer in `NonNull::<[T]>::new_unchecked` (`non_null.rs:238`) |
+| `try_from` | call to `<[T; N]>::try_from(Vec<T>)` in the crate |
+| `from_raw_parts` | `unsafe` call to `Vec::from_raw_parts` in the crate |
+
+**Not covered.** `from_nonnull` and `from_nonnull_in` (`from_parts` and
+`from_parts_in` in the pinned toolchain), `into_raw_parts_with_alloc`,
+`push_within_capacity` and the public `split_at_spare_mut` need unstable features
+that are not in `-Zallow-features`; elements with drop glue.
+
+**Limits found.** `extend_from_within(..n)` with a nondeterministic `n` does not
+terminate under plain BMC: the reallocated buffer has a symbolic size, so
+`memcpy` runs its byte loop. `--incremental-bmc` decides it; with `n <= 2` and an
+assertion on both copied bytes Z3 gives no verdict in 120 s (Bitwuzla does), so
+the fixture uses `n <= 1`.
+
+**Found on the way, both on master too and not fixed here.** A read of an
+uninitialised `Vec` element is not reported (esbmc#12850), so no SUCCESSFUL above
+excludes uninitialised reads, which the challenge requires. A valid read from a
+`Vec` of an enum with payloads is a false alarm (esbmc#12851).
+
+**What a submission would need.** As for Challenge 24: contracts on the functions
+in `alloc::vec` passing the ESBMC `--binary` workflow, unbounded and generic in
+`T`. These crates are evidence, not a submission.
+
+Next by the ranking (each blocks 4 crates): `split_off` (its helper has the shape
+of `remove`'s, and its copy the shape of `append_elements`'), then
+`Vec::from_raw_parts` with its allocation contract asserted, then `drain`.
+
+### Native frontend: accesses of `()` through a pointer (esbmc#12758)
+
+Status: done in this PR (`vrs/fix-12758-vec-unit-push`, esbmc#12765). Chosen by
+the rule that a wrong verdict outranks a missing feature: `push`, `pop` and
+indexing are Ch23 (`Vec` part 1) targets and that challenge asks for a generic
+`T`, which includes zero-sized types.
+
+Measured 2026-12-22 on ESBMC master `b28599600` plus this PR (version 8.9.0,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Z3 4.13.3, Bitwuzla 0.9.0 built
+outside CMake from `git clone` of Bitwuzla 0.9.0 and CaDiCaL rel-2.1.2), `esbmc
+main.rs` and `esbmc --z3 main.rs`. Kani 0.68.0 is the reference verdict.
+
+| Program | Kani | Before (both solvers) | After (both solvers) |
+|---|---|---|---|
+| `Vec<()>`: `push`, `pop`, indexing, `v[0] = ()` | SUCCESSFUL | FAILED (`array bounds violated`) | SUCCESSFUL |
+| `Vec` of `((), ())`, `[(); 2]`, `struct W(())`: `push`, `pop` | SUCCESSFUL | FAILED, same claim | SUCCESSFUL |
+| `ptr::null_mut::<()>()`: `write`, `read` | SUCCESSFUL | FAILED (`NULL pointer`) | SUCCESSFUL |
+| `Vec<()>`: index equal to the length | FAILED (index) | FAILED (wrong claim) | FAILED (`index out of bounds`) |
+| `&*p` of a null `*mut ()` | FAILED | FAILED | FAILED |
+| `*r` and `*r = ()` through a null `&()` or `&mut ()` (made by a pointer cast) | FAILED with `-Z valid-value-checks`, SUCCESSFUL without | FAILED | FAILED (`null reference or box`) |
+| write one past the end of `[(u8, ()); 2]` | FAILED | FAILED | FAILED |
+| `vec![(); 4]`; `VecDeque<()>` `push_*` and `pop_front` | SUCCESSFUL | rejected | rejected |
+| `<*mut ()>::as_ref` of null, asserted `Some` | FAILED | rejected | rejected |
+
+Every address is valid for an access of size zero (`core::ptr`, "Safety"), but
+the frontend gives `()` one byte. The driver now reads such a pointee, or a field
+of it, as its zero-sized constant and writes it to a local, when the whole pointee
+has size 0, alignment 1, holds a `()` and is inhabited. A reference or a box is
+never null, so an access through one first asserts that (new `non_null` op;
+without it a null `&()` read SUCCESSFUL). `()` still occupies a byte inside larger
+types (esbmc#12622 stays open).
+
+Ten fixtures: `vec_unit_{pass,len_fail,index_fail,collect_pass,collect_fail}`,
+`unsafe_unit_{ptr_pass,ref_null_fail,field_ptr_end_fail,null_ref_fail,null_mut_ref_fail}`.
+Mutation, both solvers: without the driver change `vec_unit_*`,
+`unsafe_unit_ptr_pass` and `unsafe_unit_null_*` fail; without the size-0 condition
+`unsafe_unit_field_ptr_end_fail` fails; without rustc's null assertion
+`unsafe_unit_ref_null_fail` fails; without `non_null` both `unsafe_unit_null_*`
+fail. The native oracle agrees with six; the two `unsafe_unit_null_*` are
+undefined behaviour with no native symptom, which Kani 0.68.0 reports only with
+`-Z valid-value-checks`. Kani agrees with the verdict of the other six (it words
+three of the failing checks differently). Coverage of the 9 added
+C++ lines: unmeasured. No challenge harness set was re-measured.
+
+Re-run after merging master `446302405` (esbmc#12756, esbmc#12731 and esbmc#12748):
+1136 of 1136 `rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s,
+`CORE` and `THOROUGH`), unit tests 982 of 982. `collect` and `extend` of a
+`Vec<()>` now verify; `vec_unit_collect_{pass,fail}` pin that, fail with master's
+driver under both solvers, and agree with the native oracle and Kani.
+`Vec::<()>::remove` and `swap_remove` are rejected.
+
+Re-run after merging master `d1597d7ef` (esbmc#12806 and esbmc#12807): 1178 of
+1178 `rust-frontend` fixtures pass under Bitwuzla and under `--z3` (120 s, `CORE`;
+`memrchr_rfind_pass` and, under Z3, `chars_count_nondet_fail` timed out while the
+build shared the machine and pass alone in 55 to 64 s), unit tests 984 of 984.
+With master's `src/rust-frontend` 8 of the 10 fixtures fail under both solvers, as
+listed above. The native oracle agrees with 8 of 10; the other two are
+`unsafe_unit_null_*`. `retain` and `dedup` of a `Vec<()>` now verify;
+`spare_capacity_mut` and `extend_from_within` are rejected.
+`Vec::<()>::append` of a non-empty vector is a false alarm (`array bounds
+violated` in `append_elements`, both solvers, on master too; Kani and native
+execution accept it): its `copy_nonoverlapping` copies a byte per `()`
+(esbmc#12914).
+
+**Limits.** Reading `[(); N]` through a pointer builds an `N`-element constant
+(1 s for N = 100,000; N = 10,000,000 runs out of memory). A zero-sized type of
+alignment above 1 that holds a `()` still gives the false alarm. The null check
+of a `Box<()>` has no fixture: the program that forms a null box stops at the
+crash below.
+
+**Found on the way, not fixed (esbmc#12794).** ESBMC crashes on a read of a
+pointer through a one-field struct, on master too: Bitwuzla SIGSEGV in
+`bitwuzla_convt::mk_eq`, `--z3` `Sorts (_ BitVec 64) and struct_type_tag-W are
+incompatible`. Native execution and Kani accept the program; the C equivalent
+verifies.
+
+```rust
+#[repr(transparent)]
+struct W(*mut u8);
+fn main() {
+    let mut x = 5u8;
+    let p: *mut u8 = &raw mut x;
+    let w = unsafe { (&p as *const *mut u8 as *const W).read() };
+    assert!(unsafe { *w.0 } == 5);
+}
+```
+
+Next by priority: the crash esbmc#12794 (esbmc#12805 is open for it), then the
+`append` false alarm esbmc#12914, then `vec![(); n]` and `VecDeque<()>`.

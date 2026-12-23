@@ -1,0 +1,121 @@
+name: SV-COMP Python score
+
+# Manual only: the four Python run sets hold the benchexec runner for hours.
+on:
+  workflow_dispatch:
+    inputs:
+      timeout:
+        description: 'Timeout for each task (in seconds)'
+        required: true
+        default: '30'
+      options:
+        description: 'Command-line flags to pass via ESBMC_OPTS'
+        required: false
+        default: ''
+      svbenchmarks:
+        description: 'Git branch, tag, or commit of SV-Benchmarks to use'
+        required: true
+        default: 'svcomp27-freeze'
+
+concurrency:
+  group: sv-comp-python-score
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/aux-build.yml
+    with:
+      operating-system: ubuntu-24.04
+      build-flags: '-b Release -e OFF -C'
+      testing: false
+
+  run:
+    runs-on: ['self-hosted', 'Linux', 'x64', 'benchexec']
+    needs: build
+    timeout-minutes: 12000
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: esbmc-src
+      - name: Setup SV-Benchmarks
+        env:
+          SVBENCHMARKS: ${{ inputs.svbenchmarks }}
+        run: |
+          cd $HOME/sv-benchmarks
+          git fetch --all --tags --force
+          git checkout "$SVBENCHMARKS"
+          if [ "$SVBENCHMARKS" = "main" ]; then
+            git reset --hard origin/main
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: 'release-ubuntu-24.04--b Release -e OFF -C'
+          path: ./
+      - name: Keep the scorer
+        # scripts/benchexec.sh deletes ./esbmc-src after setup.
+        run: |
+          mkdir -p "$RUNNER_TEMP/score"
+          cp esbmc-src/scripts/competitions/svcomp/python_score.py \
+            esbmc-src/scripts/competitions/svcomp/marginal_timeouts.py \
+            "$RUNNER_TEMP/score/"
+      - name: Run benchexec on the Python run sets
+        env:
+          TIMEOUT: ${{ inputs.timeout }}
+          ESBMC_OPTS: ${{ inputs.options }}
+        run: |
+          ./esbmc-src/scripts/benchexec.sh \
+            -r SV-COMP27_arithmetic -r SV-COMP27_assertion-safety \
+            -r SV-COMP27_data-lookup -r SV-COMP27_dynamic-typing
+      - name: Write stats-python-${{ inputs.timeout }}s.txt
+        env:
+          TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/stats-out"
+          dst="$GITHUB_WORKSPACE/stats-out/stats-python-${TIMEOUT}s.txt"
+          python3 "$RUNNER_TEMP/score/python_score.py" \
+            "$HOME"/esbmc-output/*results*.xml.bz2 > "$dst"
+          printf '\n%s/%s/actions/runs/%s\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$dst"
+          cat "$dst"
+          { echo '```'; cat "$dst"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stats-python
+          path: stats-out/stats-python-*.txt
+          if-no-files-found: error
+      - name: Move output
+        run: mv $HOME/output.zip ./output.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: esbmc-result
+          path: output.zip
+
+  open-pr:
+    runs-on: ubuntu-slim
+    needs: run
+    if: ${{ needs.run.result == 'success' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: stats-python
+          path: scripts/competitions/svcomp/
+      - uses: peter-evans/create-pull-request@v8
+        with:
+          commit-message: '[sv-comp] refresh stats-python-${{ inputs.timeout }}s.txt'
+          title: '[sv-comp] refresh the Python score from a benchexec run'
+          body: |
+            `scripts/competitions/svcomp/stats-python-${{ inputs.timeout }}s.txt` from a benchexec
+            run of the four SV-COMP Python run sets on SV-Benchmarks
+            `${{ inputs.svbenchmarks }}`, timeout ${{ inputs.timeout }} s,
+            options `${{ inputs.options }}`. Review the Score before merging.
+          branch: auto/sv-comp-python-score-${{ inputs.timeout }}s
+          add-paths: scripts/competitions/svcomp/stats-python-*.txt
+          delete-branch: true
+          labels: automation

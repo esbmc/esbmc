@@ -1,0 +1,4 @@
+CORE
+main.c
+--z3 --smt-formula-only --output -
+\A(?![\s\S]*extract 16895)[\s\S]*\(check-sat\)

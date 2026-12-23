@@ -1,0 +1,5 @@
+CORE
+main.c
+
+dereference failure: Object accessed with incompatible base type. Wanted legal dynamic offset but got illegal offset$
+^VERIFICATION FAILED$

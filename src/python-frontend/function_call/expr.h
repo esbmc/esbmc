@@ -611,6 +611,9 @@ private:
    */
   exprt
   handle_min_max(const std::string &func_name, irep_idt comparison_op) const;
+  /// Binds the operands @p exprs of min()/max() once each when one has a
+  /// side effect, since the selection reads each of them twice.
+  void bind_min_max_operands(std::vector<exprt> &exprs) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(
     const std::vector<exprt> &exprs,
@@ -833,7 +836,7 @@ private:
   exprt handle_math_function_dispatch();
   exprt math_log_of(const nlohmann::json &arg);
   exprt handle_math_log();
-  bool calls_overflow_model(const std::string &f) const;
+  bool calls_raising_model(const std::string &f) const;
   bool may_overflow(const std::string &f, const exprt &result) const;
   std::optional<std::string> bounded_math_import() const;
   bool takes_bounded_math(const std::string &function) const;
@@ -1213,6 +1216,14 @@ private:
     const typet &arg_type,
     const code_typet::argumentst &params,
     size_t param_idx) const;
+  void keep_argument(exprt &arg, bool hoist, code_blockt &planted);
+  exprt convert_argument(
+    const nlohmann::json &node,
+    exprt::operandst &args,
+    size_t slot);
+  std::vector<size_t> argument_evaluation_order(
+    const code_typet::argumentst &params,
+    size_t param_offset) const;
   void forward_keyword_arguments(
     code_function_callt &call,
     const code_typet::argumentst &params,

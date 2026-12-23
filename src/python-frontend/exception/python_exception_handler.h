@@ -92,6 +92,11 @@ public:
     const nlohmann::json &type_node,
     codet &block);
 
+  // The symbol a handler binds its exception to, of @p exception_type.
+  symbolt *bind_handler_target(
+    const nlohmann::json &element,
+    const typet &exception_type);
+
   // Class named by a raise's exception expression read at @p use, or "" when
   // unknown.
   std::string

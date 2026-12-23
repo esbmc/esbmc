@@ -49,6 +49,7 @@
 #include <stdexcept>
 
 using namespace json_utils;
+using python_expr::scalar_probe_type;
 using python_frontend::contains_cpp_throw;
 
 namespace
@@ -60,6 +61,11 @@ codet raise_statement(const exprt &raise, const locationt &location)
   code.location() = location;
   code.op0().location() = location;
   return code;
+}
+
+bool has_bool_type(const exprt &e)
+{
+  return is_bool_type(scalar_probe_type(e.type()));
 }
 
 // An unmodelled call yields a nondet of no type; its value is unknown.
@@ -116,7 +122,8 @@ bool is_scalar_retype(
   bool on_spine)
 {
   return is_incompatible_scalar_string_retype(th, lhs, rhs) ||
-         (on_spine && type_utils::is_integer_type(lhs) && rhs.is_floatbv());
+         (on_spine && is_bv_type(scalar_probe_type(lhs)) &&
+          is_floatbv_type(scalar_probe_type(rhs)));
 }
 
 using python_frontend::is_literal_int_node;
@@ -800,20 +807,17 @@ bool is_imported_numpy_module_alias(
 static bool convert_scalar_rhs(const typet &lhs_type, exprt &rhs)
 {
   const typet rhs_type = rhs.type();
-  // is_bool() must be explicit since is_integer_type() excludes bool.
-  const bool rhs_is_real = rhs_type.is_floatbv() ||
-                           type_utils::is_integer_type(rhs_type) ||
-                           rhs_type.is_bool();
-  const bool lhs_is_real = lhs_type.is_floatbv() ||
-                           type_utils::is_integer_type(lhs_type) ||
-                           lhs_type.is_bool();
+  const type2tc rhs_kind = scalar_probe_type(rhs_type);
+  const type2tc lhs_kind = scalar_probe_type(lhs_type);
+  const bool rhs_is_real = type_utils::is_number_type(rhs_kind);
+  const bool lhs_is_real = type_utils::is_number_type(lhs_kind);
 
   if (is_complex_type(lhs_type) && !is_complex_type(rhs_type) && rhs_is_real)
   {
     rhs = promote_to_complex(rhs);
     return true;
   }
-  if (rhs_type.is_bool() && lhs_is_real && !lhs_type.is_bool())
+  if (is_bool_type(rhs_kind) && lhs_is_real && !is_bool_type(lhs_kind))
   {
     rhs = typecast_exprt(rhs, lhs_type);
     return true;
@@ -858,10 +862,11 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
     }
   }
 
+  const type2tc lhs_kind = scalar_probe_type(lhs_type);
+  const type2tc rhs_kind = scalar_probe_type(rhs_type);
+
   // Case 1: Promote RHS integer constant to float if LHS expects a float
-  if (
-    lhs_type.is_floatbv() && rhs.is_constant() &&
-    type_utils::is_integer_type(rhs_type))
+  if (is_floatbv_type(lhs_kind) && rhs.is_constant() && is_bv_type(rhs_kind))
   {
     try
     {
@@ -886,7 +891,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
   }
   // Case 2: For Python assignments, if RHS is float but LHS is integer,
   // promote LHS to float to maintain Python's dynamic typing semantics
-  else if (rhs_type.is_floatbv() && type_utils::is_integer_type(lhs_type))
+  else if (is_floatbv_type(rhs_kind) && is_bv_type(lhs_kind))
   {
     // Update LHS variable type to match RHS float type
     lhs.type() = rhs_type;
@@ -911,15 +916,17 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
       double_type(); // Python default float is double-precision
 
     // Handle constant operands
-    if (lhs_op.is_constant() && type_utils::is_integer_type(lhs_op.type()))
+    const type2tc lhs_op_kind = scalar_probe_type(lhs_op.type());
+    if (lhs_op.is_constant() && is_bv_type(lhs_op_kind))
       math_handler_.promote_int_to_float(lhs_op, float_type);
     // For non-constant operands, create explicit typecast
-    else if (!lhs_op.type().is_floatbv())
+    else if (!is_floatbv_type(lhs_op_kind))
       lhs_op = typecast_exprt(lhs_op, float_type);
 
-    if (rhs_op.is_constant() && type_utils::is_integer_type(rhs_op.type()))
+    const type2tc rhs_op_kind = scalar_probe_type(rhs_op.type());
+    if (rhs_op.is_constant() && is_bv_type(rhs_op_kind))
       math_handler_.promote_int_to_float(rhs_op, float_type);
-    else if (!rhs_op.type().is_floatbv())
+    else if (!is_floatbv_type(rhs_op_kind))
       rhs_op = typecast_exprt(rhs_op, float_type);
 
     // For in-place division (like x /= y), ensure LHS variable is promoted to
@@ -933,7 +940,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
     rhs.id(python_frontend::map_operator("div", float_type));
   }
   // Case 4: Special case for IEEE division results - ensure LHS is float
-  else if (rhs.id() == "ieee_div" && !lhs_type.is_floatbv())
+  else if (rhs.id() == "ieee_div" && !is_floatbv_type(lhs_kind))
   {
     // For any IEEE division result assigned to an integer variable,
     // promote the variable to float to avoid truncation
@@ -944,7 +951,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
       update_symbol(lhs);
 
     // Ensure RHS type is also float
-    if (!rhs_type.is_floatbv())
+    if (!is_floatbv_type(rhs_kind))
       rhs.type() = float_type;
   }
   // Cases 5 and 5b: see convert_scalar_rhs.
@@ -1003,9 +1010,8 @@ static bool names_builtin(
 
 static bool is_scalar_pointee(const typet &ptr)
 {
-  const typet &sub = ptr.subtype();
-  return sub.id() == "signedbv" || sub.id() == "unsignedbv" ||
-         sub.id() == "floatbv" || sub.id() == "fixedbv" || sub.is_bool();
+  const type2tc sub = scalar_probe_type(ptr.subtype());
+  return type_utils::is_number_type(sub) || is_fixedbv_type(sub);
 }
 
 /// The type of a Subscript annotation whose base names it only partly, or an
@@ -1324,9 +1330,10 @@ void python_converter::reject_attribute_scalar_change(
   auto kind = [](const typet &t) -> std::string {
     if (type_utils::is_string_type(t))
       return "str";
-    if (t.is_floatbv())
+    const type2tc probe = scalar_probe_type(t);
+    if (is_floatbv_type(probe))
       return "float";
-    if (t.is_signedbv() || t.is_unsignedbv())
+    if (is_bv_type(probe))
       return "int";
     return "";
   };
@@ -1539,7 +1546,15 @@ void python_converter::handle_assignment_type_adjustments(
   if (
     lhs.id() == "member" && rhs.type().is_pointer() &&
     rhs.type().subtype().id() == "empty" &&
-    (lhs.type().is_signedbv() || lhs.type().is_unsignedbv()))
+    is_bv_type(scalar_probe_type(lhs.type())))
+  {
+    rhs = typecast_exprt(rhs, lhs.type());
+    return;
+  }
+
+  // The converse: a bool is narrower than an any-type member, so storing it
+  // uncast writes one byte of the slot and leaves the others nondeterministic.
+  if (lhs.is_member() && lhs.type() == any_type() && has_bool_type(rhs))
   {
     rhs = typecast_exprt(rhs, lhs.type());
     return;
@@ -1631,7 +1646,7 @@ void python_converter::handle_assignment_type_adjustments(
       }
       else if (!rhs.type().is_pointer() && !rhs.type().is_empty())
       {
-        if (rhs.type().is_floatbv())
+        if (is_floatbv_type(scalar_probe_type(rhs.type())))
         {
           unsigned width =
             static_cast<const bv_typet &>(rhs.type()).get_width();
@@ -2148,10 +2163,10 @@ exprt python_converter::get_rhs_with_dict_resolution(
   // Check if we need special dict subscript handling for typed variables
   // Including list type and dict type
   typet list_type = type_handler_.get_list_type();
+  const type2tc target_kind = scalar_probe_type(target_type);
   if (
-    !target_type.is_signedbv() && !target_type.is_unsignedbv() &&
-    !target_type.is_bool() && target_type != list_type &&
-    !dict_handler_->is_dict_type(target_type))
+    !is_bv_type(target_kind) && !is_bool_type(target_kind) &&
+    target_type != list_type && !dict_handler_->is_dict_type(target_type))
   {
     return get_expr(ast_node["value"]);
   }
@@ -2787,6 +2802,31 @@ exprt python_converter::convert_into_block(
   }
 }
 
+exprt python_converter::probe_rhs_type(
+  const nlohmann::json &value,
+  const std::function<exprt()> &convert)
+{
+  code_blockt dropped;
+  code_blockt *saved_block = current_block;
+  if (contains_named_expr(value))
+    current_block = &dropped;
+  const bool saved_probe = std::exchange(in_rhs_type_probe_, true);
+  exprt probed;
+  try
+  {
+    probed = convert();
+  }
+  catch (...)
+  {
+    current_block = saved_block;
+    in_rhs_type_probe_ = saved_probe;
+    throw;
+  }
+  current_block = saved_block;
+  in_rhs_type_probe_ = saved_probe;
+  return probed;
+}
+
 exprt python_converter::probe_expr(const nlohmann::json &node)
 {
   code_blockt scratch_block;
@@ -3011,7 +3051,9 @@ std::optional<exprt> python_converter::build_numpy_descriptor_materialized_list(
     else if (type_utils::is_numpy_scalar_type(element.type()))
       element = typecast_exprt(
         element,
-        element.type().is_floatbv() ? double_type() : long_long_int_type());
+        is_floatbv_type(scalar_probe_type(element.type()))
+          ? double_type()
+          : long_long_int_type());
 
   nlohmann::json list_node{
     {"_type", "List"}, {"elts", nlohmann::json::array()}};
@@ -3915,13 +3957,11 @@ bool python_converter::is_scalar_read_of_numpy_view_param(
   const exprt &lhs,
   const std::string &storage_id) const
 {
-  const typet &type = lhs.type();
   const bool operand_temporary =
     lhs.identifier().as_string().find("$numpy_view_tmp$") != std::string::npos;
   return (operand_temporary ||
           numpy_view_param_symbols_.count(storage_id) != 0) &&
-         (type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
-          type.is_bool());
+         type_utils::is_number_type(scalar_probe_type(lhs.type()));
 }
 
 void python_converter::record_numpy_view_copy(
@@ -4672,10 +4712,11 @@ bool python_converter::is_numpy_arithmetic_result(
   typet leaf = lhs_type;
   while (leaf.is_array())
     leaf = ns.follow(leaf.subtype());
+  const type2tc leaf_kind = scalar_probe_type(leaf);
   return rhs_node.value("_type", "") == "BinOp" && lhs_type.is_array() &&
          !type_handler_.is_string_type(lhs_type) &&
          !type_utils::is_bytes_array(lhs_type) &&
-         (leaf.is_signedbv() || leaf.is_unsignedbv() || leaf.is_floatbv());
+         (is_bv_type(leaf_kind) || is_floatbv_type(leaf_kind));
 }
 
 bool python_converter::is_array_returning_call_expr(
@@ -5112,8 +5153,8 @@ typet python_converter::resolve_numpy_arithmetic_type(
     return rhs.type();
   // `(a * 2)[1]`: the annotator types an element of it as Any.
   const typet &type = rhs.type();
-  const bool numeric =
-    type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv();
+  const type2tc kind = scalar_probe_type(type);
+  const bool numeric = is_bv_type(kind) || is_floatbv_type(kind);
   if (
     current_type == any_type() && numeric &&
     value.value("_type", "") == "Subscript" &&
@@ -5148,9 +5189,8 @@ typet python_converter::resolve_lambda_call_result_type(
     return current_type;
 
   const typet &ret = callee->return_type();
-  return ret.is_signedbv() || ret.is_unsignedbv() || ret.is_bool()
-           ? ret
-           : current_type;
+  const type2tc ret_kind = scalar_probe_type(ret);
+  return is_bv_type(ret_kind) || is_bool_type(ret_kind) ? ret : current_type;
 }
 
 typet python_converter::resolve_numpy_reducer_call_array_type(
@@ -6092,9 +6132,8 @@ symbolt *python_converter::create_symbol_for_unannotated_assign(
     else
     {
       is_converting_rhs = true;
-      in_rhs_type_probe_ = true;
-      exprt rhs_expr = get_expr(ast_node["value"]);
-      in_rhs_type_probe_ = false;
+      const exprt rhs_expr = probe_rhs_type(
+        ast_node["value"], [&] { return get_expr(ast_node["value"]); });
       is_converting_rhs = false;
       inferred_type = rhs_expr.type();
       if (inferred_type.is_empty())
@@ -6116,9 +6155,9 @@ symbolt *python_converter::create_symbol_for_unannotated_assign(
     // the original, unrewritten Attribute node before the real pass ever
     // runs.
     is_converting_rhs = true;
-    in_rhs_type_probe_ = true;
-    exprt rhs_expr = get_expr(rewrite_assign_rhs_node(ast_node)["value"]);
-    in_rhs_type_probe_ = false;
+    const exprt rhs_expr = probe_rhs_type(ast_node["value"], [&] {
+      return get_expr(rewrite_assign_rhs_node(ast_node)["value"]);
+    });
     is_converting_rhs = false;
 
     inferred_type = rhs_expr.type();
@@ -6354,7 +6393,7 @@ static void copy_list_literal_elem_types(
   // float list is only known to hold floats when every element is one.
   const auto &elts = literal["elts"];
   if (
-    registry.uniform_element_type(src).is_floatbv() &&
+    is_floatbv_type(scalar_probe_type(registry.uniform_element_type(src))) &&
     !std::all_of(elts.begin(), elts.end(), is_float_literal))
     return;
   copy_homogeneous_elem_types(registry, src, dest);
@@ -6482,8 +6521,9 @@ void python_converter::widen_int_target_for_float_call(
   bool is_ctor_call)
 {
   if (
-    is_ctor_call || !lhs.is_symbol() || !rhs.type().is_floatbv() ||
-    !type_utils::is_integer_type(lhs.type()))
+    is_ctor_call || !lhs.is_symbol() ||
+    !is_floatbv_type(scalar_probe_type(rhs.type())) ||
+    !is_bv_type(scalar_probe_type(lhs.type())))
     return;
   lhs.type() = rhs.type();
   update_symbol(lhs);
@@ -6738,7 +6778,7 @@ exprt python_converter::handle_string_literal_rhs(
   const std::string &lhs_type,
   const exprt &rhs)
 {
-  if (lhs_type != "str" || !type_utils::is_integer_type(rhs.type()))
+  if (lhs_type != "str" || !is_bv_type(scalar_probe_type(rhs.type())))
     return rhs;
 
   if (
@@ -6923,6 +6963,7 @@ void python_converter::declare_nonlocal(const nlohmann::json &element)
         "' is only supported when the nested function rebinds it by plain "
         "assignment");
     nonlocal_scopes_[local.to_string()] = outer;
+    nonlocal_targets_.insert(target.to_string());
   }
 }
 
@@ -7401,7 +7442,8 @@ bool python_converter::needs_fresh_retype_slot(
   const exprt &lhs,
   const exprt &rhs,
   const std::string &lhs_id,
-  const symbol_id &sid) const
+  const symbol_id &sid,
+  const nlohmann::json &stmt) const
 {
   const bool tuple_to_nontuple_rebind =
     tuple_handler_->is_tuple_type(lhs.type()) && !rhs.type().is_empty() &&
@@ -7409,7 +7451,7 @@ bool python_converter::needs_fresh_retype_slot(
     !(rhs.type().is_pointer() && rhs.type().subtype().id() == "empty");
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
-         is_local_number_to_list_rebind(lhs, rhs, sid);
+         is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
 }
 
 bool python_converter::needs_fresh_numpy_array_slot(
@@ -7461,23 +7503,46 @@ static bool is_read_in_other_scope(
     nested || (scope && node.value("name", "") != current));
 }
 
-// A number rebound to a list on the function's spine: retyping its one symbol
-// in place would retype the reads before the rebind as the list. The fresh
-// slot is taken only for a name no other scope sees, since a module-level,
-// `global` or `nonlocal` name, or one a nested scope reads, would keep being
-// read through the old symbol. "@" names no def, so every nested scope counts.
+// The block holding \p stmt, reached from \p body through if/else arms only.
+static const nlohmann::json *
+if_arm_holding(const nlohmann::json &body, const nlohmann::json &stmt)
+{
+  for (const auto &s : body)
+  {
+    if (&s == &stmt)
+      return &body;
+    if (s.value("_type", "") == "If")
+      for (const char *arm : {"body", "orelse"})
+        if (const nlohmann::json *block = if_arm_holding(s[arm], stmt))
+          return block;
+  }
+  return nullptr;
+}
+
+// A number rebound to a list on the function's spine, or in an if/else arm
+// that never reaches its end: retyping its one symbol in place would retype
+// the reads before the rebind as the list. An arm's fresh slot ends with the
+// arm, so the list must not reach the join. The fresh slot is taken only for a
+// name no other scope sees, since a module-level, `global` or `nonlocal` name,
+// or one a nested scope reads, would keep being read through the old symbol.
+// "@" names no def, so every nested scope counts.
 bool python_converter::is_local_number_to_list_rebind(
   const exprt &lhs,
   const exprt &rhs,
-  const symbol_id &sid) const
+  const symbol_id &sid,
+  const nlohmann::json &stmt) const
 {
-  return enclosing_function_node_ != nullptr &&
-         block_nesting_ == function_body_depth_ + 1 &&
-         sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
-         type_handler_.is_numeric_scalar_type(lhs.type()) &&
-         rhs.type() == type_handler_.get_list_type() &&
-         !is_read_in_other_scope(
-           (*enclosing_function_node_)["body"], sid.get_object(), "@", false);
+  if (
+    enclosing_function_node_ == nullptr ||
+    sid.get_function() != current_func_name_ || is_global_variable(sid) ||
+    !type_handler_.is_numeric_scalar_type(lhs.type()) ||
+    rhs.type() != type_handler_.get_list_type())
+    return false;
+  const nlohmann::json &body = (*enclosing_function_node_)["body"];
+  const nlohmann::json *block = if_arm_holding(body, stmt);
+  return block &&
+         (block == &body || python_annotation_utils::never_falls_off(*block)) &&
+         !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
 
 // A NumPy array rebound to another shape or dtype where it cannot get its own
@@ -7496,20 +7561,44 @@ void python_converter::reject_numpy_array_retype(
       "branch or loop, or while a function reads it, is not supported");
 }
 
-// A number parameter rebound to a list where it cannot get its own symbol
-// (see is_local_number_to_list_rebind): retyping it in place makes every call
-// that skips the rebind pass the number as a list.
+// A number parameter, or a local in a branch, rebound to a list where it
+// cannot get its own symbol (see is_local_number_to_list_rebind): retyping it
+// in place makes every path that skips the rebind read the number as a list.
 void python_converter::reject_number_to_list_retype(
   const symbolt &symbol,
   const typet &type) const
 {
   if (
-    symbol.is_parameter &&
+    (symbol.is_parameter ||
+     (enclosing_function_node_ != nullptr &&
+      block_nesting_ > function_body_depth_ + 1 &&
+      symbol.location.get_function() == current_func_name_)) &&
     type_handler_.is_numeric_scalar_type(symbol.get_type()) &&
     type == type_handler_.get_list_type())
     throw std::runtime_error(
-      "TypeError: rebinding a number parameter to a list inside a branch or "
-      "loop, or while another scope reads it, is not supported");
+      std::string("TypeError: rebinding a number ") +
+      (symbol.is_parameter ? "parameter" : "variable") +
+      " to a list inside a branch or loop, or while another scope reads it, "
+      "is not supported");
+}
+
+// A bool rebound to an arithmetic result in a branch or loop: retyping it in
+// place makes str() and isinstance() read an int on the paths that skip it.
+void python_converter::reject_bool_to_int_retype(
+  const symbolt *symbol,
+  const typet &type,
+  const nlohmann::json &assignment) const
+{
+  const nlohmann::json &value = assignment["value"];
+  // &, | and ^ on bools give a bool.
+  if (
+    block_nesting_ != function_body_depth_ + 1 && symbol &&
+    symbol->get_type().is_bool() && type.is_signedbv() &&
+    value.value("_type", "") == "BinOp" &&
+    value["op"]["_type"].get<std::string>().rfind("Bit", 0) != 0)
+    throw std::runtime_error(
+      "rebinding the bool '" + symbol->name.as_string() +
+      "' to an int inside a branch or loop is not supported");
 }
 
 // A NumPy array rebound to an array of another shape or dtype: the symbol
@@ -7781,7 +7870,7 @@ bool python_converter::try_tagged_var_assign(
     if (
       (type_handler_.is_numeric_scalar_type(rhs.type()) ||
        type_handler_.is_string_type(rhs.type())) &&
-      !(on_spine && rhs.type().is_floatbv()))
+      !(on_spine && is_floatbv_type(scalar_probe_type(rhs.type()))))
     {
       dynamic_type_handler_.assign(
         rhs, location, name, target_block, ast_node["value"]);
@@ -8271,6 +8360,22 @@ bool python_converter::try_bound_method_store(
   return true;
 }
 
+/// `l[i] = (n := v)`: the value runs once, ahead of the target's own checks,
+/// which may raise or read n (#12909).
+bool python_converter::try_walrus_item_store(
+  const nlohmann::json &ast_node,
+  codet &block)
+{
+  if (
+    !assignment_target_is_subscript(ast_node) ||
+    !has_non_null_value(ast_node) || !contains_named_expr(ast_node["value"]))
+    return false;
+  nlohmann::json store = ast_node;
+  store["value"] = bind_to_fresh_name(ast_node["value"], "ESBMC_item_value_");
+  get_var_assign(store, block);
+  return true;
+}
+
 bool python_converter::try_dedicated_assign(
   const nlohmann::json &ast_node,
   codet &block)
@@ -8279,7 +8384,8 @@ bool python_converter::try_dedicated_assign(
          try_numpy_slice_copy_assign(ast_node) ||
          rewrite_divergent_conditional_assign(ast_node, block) ||
          try_tagged_var_assign(ast_node, block) ||
-         try_bound_method_store(ast_node, block);
+         try_bound_method_store(ast_node, block) ||
+         try_walrus_item_store(ast_node, block);
 }
 
 // NumPy truncates a string stored into a fixed-width string array to the
@@ -8325,9 +8431,9 @@ static void fit_numpy_string_store(const exprt &lhs, exprt &rhs)
 
 // NumPy truncates a float stored into an integer array, raising for NaN and
 // infinity as int() does.
-static bool is_real_number_type(const typet &type)
+static bool is_real_number_type(const type2tc &type)
 {
-  return type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv();
+  return is_bv_type(type) || is_floatbv_type(type);
 }
 
 static exprt fit_numpy_complex_store(const exprt &rhs, const typet &element)
@@ -8363,15 +8469,17 @@ exprt python_converter::fit_numpy_integer_store(
   const typet &element = lhs.type();
   if (is_complex_type(element))
     return fit_numpy_complex_store(rhs, element);
-  const bool integer = is_bv_type(migrate_type(element));
-  if (integer && rhs.type().is_floatbv())
+  const type2tc element_kind = scalar_probe_type(element);
+  const type2tc rhs_kind = scalar_probe_type(rhs.type());
+  const bool integer = is_bv_type(element_kind);
+  if (integer && is_floatbv_type(rhs_kind))
     return typecast_exprt(guard_nonfinite_float_to_int(rhs, value), element);
   const exprt raised = raise_if_weak_store_outside(rhs, element, value);
   if (!raised.is_nil())
     return raised;
   // A wider result is cast once, at the store, to the array's own width.
   if (
-    (integer || element.is_floatbv()) && is_real_number_type(rhs.type()) &&
+    is_real_number_type(element_kind) && is_real_number_type(rhs_kind) &&
     rhs.type() != element)
     return typecast_exprt(rhs, element);
   return rhs;
@@ -8909,9 +9017,10 @@ void python_converter::get_var_assign(
             // Discarded probe: suppress the ZeroDivisionError guard so a
             // division here is not emitted (and its divisor not evaluated) an
             // extra time; the real RHS build below emits it once.
-            in_rhs_type_probe_ = true;
-            rhs = get_rhs_with_dict_resolution(ast_node, current_element_type);
-            in_rhs_type_probe_ = false;
+            rhs = probe_rhs_type(ast_node["value"], [&] {
+              return get_rhs_with_dict_resolution(
+                ast_node, current_element_type);
+            });
           }
         }
       }
@@ -9358,7 +9467,7 @@ void python_converter::get_var_assign(
           lhs.type(),
           rhs.type(),
           block_nesting_ == function_body_depth_ + 1) ||
-        needs_fresh_retype_slot(lhs, rhs, orig_id, sid))
+        needs_fresh_retype_slot(lhs, rhs, orig_id, sid, ast_node))
       {
         symbolt *new_symbol_ptr = mint_retyped_symbol(
           *lhs_symbol, orig_id, rhs.type(), location_begin, sid, target_block);
@@ -9370,6 +9479,8 @@ void python_converter::get_var_assign(
         // into the new, type-matched symbol.
       }
     }
+
+    reject_bool_to_int_retype(lhs_symbol, rhs.type(), ast_node);
 
     // Python dynamic typing: if a variable already has a numeric type (e.g.
     // double from float()) and is being reassigned to a pointer/string type
@@ -9383,8 +9494,7 @@ void python_converter::get_var_assign(
       rhs.type().subtype() ==
         char_type() && // only skip string (char*) reassignment, not None
                        // (void*/bool*)
-      (lhs.type().is_floatbv() || lhs.type().is_signedbv() ||
-       lhs.type().is_unsignedbv() || lhs.type().is_bool()))
+      type_utils::is_number_type(scalar_probe_type(lhs.type())))
     {
       refuse_dropped_attribute_store(lhs);
       // Still emit the RHS as a void call so exceptions/side-effects are
@@ -9889,8 +9999,8 @@ void python_converter::get_compound_assign(
     }
     // Check if variable is annotated as str but implemented as single char
     else if (
-      type_utils::is_integer_type(lhs.type()) &&
-      type_utils::is_integer_type(current_element_type))
+      is_bv_type(scalar_probe_type(lhs.type())) &&
+      is_bv_type(scalar_probe_type(current_element_type)))
     {
       // Check if the variable was declared with str annotation
       nlohmann::json decl_node = get_var_node(var_name, *ast_json);
@@ -9978,8 +10088,7 @@ void python_converter::store_compound_result(
   // check, `z += 1.0` / `z *= 2` produce a struct/scalar type mismatch in IR.
   if (
     is_complex_type(lhs.type()) && !is_complex_type(rhs.type()) &&
-    (rhs.type().is_floatbv() || type_utils::is_integer_type(rhs.type()) ||
-     rhs.type().is_bool()))
+    type_utils::is_number_type(scalar_probe_type(rhs.type())))
   {
     rhs = promote_to_complex(rhs);
   }
@@ -9999,8 +10108,8 @@ codet python_converter::get_compound_store(
   codet store = code_assignt(lhs, rhs);
   if (
     lhs.type().is_array() && rhs.type().is_array() &&
-    type_utils::is_integer_type(lhs.type().subtype()) &&
-    rhs.type().subtype().is_floatbv())
+    is_bv_type(scalar_probe_type(lhs.type().subtype())) &&
+    is_floatbv_type(scalar_probe_type(rhs.type().subtype())))
     store = code_expressiont(
       get_exception_handler().gen_exception_raise(
         "TypeError",
@@ -10031,10 +10140,13 @@ typet resolve_ternary_type(
   if (then_type == else_type)
     return then_type;
 
+  const type2tc then_kind = scalar_probe_type(then_type);
+  const type2tc else_kind = scalar_probe_type(else_type);
+
   // Enhanced numeric promotion: int < float
-  if (type_utils::is_integer_type(then_type) && else_type.is_floatbv())
+  if (is_bv_type(then_kind) && is_floatbv_type(else_kind))
     return else_type;
-  if (type_utils::is_integer_type(else_type) && then_type.is_floatbv())
+  if (is_bv_type(else_kind) && is_floatbv_type(then_kind))
     return then_type;
 
   // String handling: use pointer type for consistency
@@ -10055,9 +10167,9 @@ typet resolve_ternary_type(
     return common_array_type(then_type, else_type);
 
   // Mixed signed/unsigned integers - prefer signed for safety
-  if (then_type.is_signedbv() && else_type.is_unsignedbv())
+  if (is_signedbv_type(then_kind) && is_unsignedbv_type(else_kind))
     return then_type;
-  if (then_type.is_unsignedbv() && else_type.is_signedbv())
+  if (is_unsignedbv_type(then_kind) && is_signedbv_type(else_kind))
     return else_type;
 
   // Incompatible types
@@ -10137,7 +10249,7 @@ exprt python_converter::chosen_branch_truthiness(
   const exprt &value,
   const locationt &location)
 {
-  if (value.id() != "if" || value.type().is_bool())
+  if (value.id() != "if" || has_bool_type(value))
     return nil_exprt();
   // An Optional branch is read before the Any cast, which takes its address.
   const auto branch_truth = [&](const exprt &branch) {
@@ -10151,7 +10263,7 @@ exprt python_converter::chosen_branch_truthiness(
   const exprt then_cond = branch_truth(value.op1());
   const exprt else_cond = branch_truth(value.op2());
   if (
-    !then_cond.type().is_bool() || !else_cond.type().is_bool() ||
+    !has_bool_type(then_cond) || !has_bool_type(else_cond) ||
     (then_cond == value.op1() && else_cond == value.op2()))
     return nil_exprt();
   exprt cond = if_exprt(value.op0(), then_cond, else_cond);
@@ -10170,7 +10282,7 @@ exprt python_converter::bound_value_truthiness(
     return bound;
   const exprt &value = statements.back().op0();
   const exprt cond = apply_string_truthiness(value, location);
-  if (value.type().is_bool() || !cond.type().is_bool())
+  if (has_bool_type(value) || !has_bool_type(cond))
     return bound;
   exprt truth = bound;
   truth.type() = bool_type();
@@ -10186,7 +10298,7 @@ void python_converter::take_str_branch_truth(
   exprt &else_expr,
   const locationt &location)
 {
-  if (!result_type.is_bool())
+  if (!is_bool_type(scalar_probe_type(result_type)))
     return;
   then = apply_string_truthiness(then, location);
   else_expr = apply_string_truthiness(else_expr, location);
@@ -10213,7 +10325,7 @@ exprt python_converter::apply_string_truthiness(
   if (str.id() == "sideeffect" && str.statement() == "statement_expression")
     return bound_value_truthiness(str, location);
 
-  if (str.id() == "if" && !str.type().is_bool())
+  if (str.id() == "if" && !has_bool_type(str))
   {
     exprt cond = chosen_branch_truthiness(str, location);
     if (cond.is_not_nil())
@@ -10322,7 +10434,7 @@ exprt python_converter::instance_bool_call(
   call.location() = location;
   call.arguments().push_back(by_reference ? value : gen_address_of(value));
   // A __len__ result is cast to bool: true when it is not 0.
-  const exprt truth = call.type().is_bool()
+  const exprt truth = has_bool_type(call)
                         ? exprt(call)
                         : exprt(typecast_exprt(call, bool_type()));
   if (!by_reference)
@@ -10341,7 +10453,7 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
   }
 
   // A mixed-type and/or value is an Any; its truth is read per operand.
-  if (cond.id() == "if" && !cond.type().is_bool())
+  if (cond.id() == "if" && !has_bool_type(cond))
   {
     const exprt truth = chosen_branch_truthiness(cond, location);
     if (truth.is_not_nil())
@@ -10750,11 +10862,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   // else \p value unchanged. The size query stays inside the condition so
   // `while heap:` re-evaluates it every iteration.
   auto size_truthiness = [&](const exprt &value, const locationt &location) {
-    typet list_type = type_handler_.get_list_type();
-    const bool is_dict = dict_handler_->is_dict_type(value.type());
-    if (
-      !is_dict && value.type() != list_type &&
-      !(value.type().is_pointer() && value.type().subtype() == list_type))
+    if (is_list_value(value.type()))
+      return list_truthiness(value, location);
+    if (!dict_handler_->is_dict_type(value.type()))
       return value;
 
     const symbolt *size_func =
@@ -10765,16 +10875,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     // The call is built directly in IREP2; it carries no IREP2 location, so
     // the location is re-attached to the back-migrated operand below.
-    expr2tc size_arg2;
-    if (is_dict)
-    {
-      expr2tc dict2;
-      migrate_expr(value, dict2);
-      size_arg2 = member2tc(migrate_type(list_type), dict2, "keys");
-    }
-    else
-      migrate_expr(
-        value.type().is_pointer() ? value : address_of_exprt(value), size_arg2);
+    expr2tc dict2;
+    migrate_expr(value, dict2);
+    const expr2tc size_arg2 =
+      member2tc(migrate_type(type_handler_.get_list_type()), dict2, "keys");
     expr2tc size_call2 = side_effect_function_call2tc(
       migrate_type(size_type()), symbol_expr2tc(*size_func), {size_arg2});
     exprt cond = migrate_expr_back(
@@ -10815,12 +10919,12 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     value_expr =
       apply_string_truthiness(value_expr, get_location_from_decl(value_node));
-    if (value_expr.type().is_bool())
+    if (has_bool_type(value_expr))
       return value_expr;
 
     value_expr =
       size_truthiness(value_expr, get_location_from_decl(value_node));
-    if (value_expr.type().is_bool())
+    if (has_bool_type(value_expr))
       return value_expr;
 
     if (type_handler_.is_tagged_scalar_type(value_expr.type()))
@@ -10972,7 +11076,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   {
     cond.location() = get_location_from_decl(ast_node["test"]);
 
-    if (!cond.type().is_bool())
+    if (!has_bool_type(cond))
     {
       const locationt location = get_location_from_decl(ast_node["test"]);
 
@@ -11227,10 +11331,11 @@ void python_converter::refuse_int_ifexp_arm(
   code_blockt &effects,
   const locationt &location) const
 {
-  const typet &type = value.type();
+  const type2tc kind = scalar_probe_type(value.type());
   if (
-    current_block && is_lambda_result(ifexp) && result_type.is_floatbv() &&
-    (type_utils::is_integer_type(type) || type.is_bool()))
+    current_block && is_lambda_result(ifexp) &&
+    is_floatbv_type(scalar_probe_type(result_type)) &&
+    (is_bv_type(kind) || is_bool_type(kind)))
     refuse_int_lambda_result(false_exprt(), effects, location);
 }
 
@@ -11420,7 +11525,9 @@ exprt python_converter::check_float_fits_int_return(
   const exprt &value,
   codet &target_block)
 {
-  if (!current_func_annotated_int_ || !value.type().is_floatbv())
+  if (
+    !current_func_annotated_int_ ||
+    !is_floatbv_type(scalar_probe_type(value.type())))
     return value;
 
   const locationt location = get_location_from_decl(ast_node);
@@ -11861,8 +11968,7 @@ exprt python_converter::string_literal_address(const exprt &array)
   {
     if (operand.is_constant())
     {
-      BigInt char_val = binary2integer(
-        operand.value().as_string(), operand.type().is_signedbv());
+      BigInt char_val = python_expr::constant_int_value(operand);
       if (char_val == 0)
         break; // Stop at null terminator
       str_content += static_cast<char>(char_val.to_int64());
@@ -12215,7 +12321,7 @@ exprt python_converter::get_block(
       else
       {
         // Direct assertion
-        if (!test.type().is_bool())
+        if (!has_bool_type(test))
           test.make_typecast(current_element_type);
 
         code_assertt assert_code;
