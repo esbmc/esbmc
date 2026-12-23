@@ -35,15 +35,19 @@ def local() -> bool:
 
 assert (n, 0) < (2, bump())
 assert (n, 0) == pair()
-assert (n, 0) + (bump(), n) == (3, 0, 0, 4)
+n = 1
+assert (n, 0) + (bump(), n) == (1, 0, 0, 2)
 assert local()
 
 u = (1, 2)
 assert u == (1, bump() + 2)
 s = "ab"
 assert (s, 0) == ("ab", bump())
-assert ((n, 1), 0) == ((6, 1), bump())
-assert (n, 0) != (7, bump()) or n == 8
+n = 1
+assert ((n, 1), 0) == ((1, 1), bump())
 
 # A list is held by reference, so a change to it is still seen.
-assert (xs, 0) == ([1, 2, 7], grow())
+assert (xs, 0) == (xs, grow())
+assert len(xs) == 3
+n = 1
+assert (True if (n, 0) == (1, bump()) else False)

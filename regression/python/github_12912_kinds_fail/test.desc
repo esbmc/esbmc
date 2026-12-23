@@ -2,4 +2,4 @@ CORE
 main.py
 --unwind 8
 ^VERIFICATION FAILED$
-  FAILED .*line +39 .*
+  FAILED .*line +40 

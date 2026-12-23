@@ -2,3 +2,5 @@ regression/python/github_12912
 regression/python/github_12912_fail
 regression/python/github_12912_kinds
 regression/python/github_12912_kinds_fail
+regression/python/github_12912_operator
+regression/python/github_12912_operator_fail
