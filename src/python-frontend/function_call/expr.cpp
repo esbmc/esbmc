@@ -7188,6 +7188,9 @@ static bool is_value_only_array(const exprt &arg)
 
 exprt array_argument_address(const exprt &arg)
 {
+  // build_address_of drops the tag that tells bytes from a numpy array.
+  if (type_utils::is_bytes_array(arg.type()))
+    return address_of_exprt(arg);
   if (!arg.is_symbol() || !type_utils::is_string_type(arg.type()))
     return build_address_of(arg);
   return build_address_of(build_index(arg, from_integer(0, size_type())));
