@@ -1508,7 +1508,7 @@ private:
   /// __len__, or raising TypeError as CPython does when it defines none.
   /// Returns nil when @p element is not such a call.
   exprt get_len_on_class_instance(const nlohmann::json &element);
-  bool is_reverse_iterator_len(const nlohmann::json &arg);
+  std::string lenless_type(const nlohmann::json &len_call);
   static bool is_pure_read(const nlohmann::json &node);
   exprt
   get_len_on_list_element(const nlohmann::json &arg, const locationt &location);
@@ -3000,11 +3000,13 @@ private:
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id,
-    const symbol_id &sid) const;
+    const symbol_id &sid,
+    const nlohmann::json &stmt) const;
   bool is_local_number_to_list_rebind(
     const exprt &lhs,
     const exprt &rhs,
-    const symbol_id &sid) const;
+    const symbol_id &sid,
+    const nlohmann::json &stmt) const;
   bool is_numpy_array_to_view_rebind(
     const exprt &lhs,
     const exprt &rhs,
