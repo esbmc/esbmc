@@ -1052,8 +1052,8 @@ exprt python_converter::current_storage(const exprt &value, bool hoist)
   if (hoist && variable.get_type().is_pointer())
     return python_expr::build_symbol(variable);
   throw std::runtime_error(
-    "Unsupported: a str or bytes argument read before a later argument's "
-    "walrus binds a value of another length");
+    "Unsupported: a str or bytes value read before a later walrus binds one "
+    "of another length");
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
