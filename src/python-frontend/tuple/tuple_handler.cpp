@@ -101,22 +101,6 @@ exprt tuple_handler::pad_string_element(const exprt &elem) const
   return padded;
 }
 
-/// Whether running \p code may write the variable \p var; \p shared tells
-/// whether a call can.
-static bool may_write(const exprt &code, const exprt &var, bool shared)
-{
-  if (shared && (code.is_function_call() || code.id() == "sideeffect"))
-    return true;
-  if (
-    code.is_code() && code.statement() == "assign" && code.op0().is_symbol() &&
-    code.op0().identifier() == var.identifier())
-    return true;
-  return std::any_of(
-    code.operands().begin(), code.operands().end(), [&](const exprt &op) {
-      return may_write(op, var, shared);
-    });
-}
-
 exprt tuple_handler::hold_value(
   const nlohmann::json &element,
   const exprt &value,
@@ -147,7 +131,7 @@ void tuple_handler::keep_overwritten_elements(
     if (
       std::any_of(
         planted.begin() + planted_from, planted.end(), [&](const exprt &code) {
-          return may_write(code, elem, shared);
+          return python_converter::may_write(code, elem, shared);
         }))
     {
       const exprt held = hold_value(element, elem, kept);
@@ -1089,8 +1073,7 @@ expr2tc tuple_handler::member_equality(
   const exprt &member,
   const nlohmann::json &element)
 {
-  const bool lhs_is_any =
-    lhs.type().is_pointer() && lhs.type().subtype().is_empty();
+  const bool lhs_is_any = python_expr::is_void_pointer(lhs.type());
   const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
   const bool comp_is_string =
     member.type().is_array() || member.type().is_pointer();

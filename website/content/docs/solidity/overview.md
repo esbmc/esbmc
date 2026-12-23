@@ -7,14 +7,14 @@ The Solidity frontend converts smart contract source files into ESBMC's internal
 
 ## What does ESBMC check?
 
-ESBMC explores program executions symbolically — instead of running the contract on concrete inputs, it reasons about *all* inputs at once and asks an SMT solver whether a property can ever fail.
+ESBMC explores program executions symbolically: instead of running the contract on concrete inputs, it reasons about *all* inputs at once and asks an SMT solver whether a property can ever fail.
 
-Two verification modes are relevant for Solidity:
+The [dispatcher harness](#4-harness-generation) runs an unbounded number of transactions, so every run needs one of these modes:
 
-- **Bounded model checking (BMC)** — Unrolls loops up to a fixed bound `N` (`--unwind N`) and checks every reachable state for property violations. If a counterexample exists within `N` iterations, ESBMC reports it. If no counterexample exists, the result is "no bug *up to bound N*" — soundness for bug-finding, but not a proof of full correctness beyond `N`.
-- **k-induction** (`--k-induction`) — Combines a base-case BMC check with an inductive step that tries to prove the property holds for *every* iteration, regardless of bound. When successful, this yields a full proof of correctness.
+- **Bounded model checking (BMC)**, with `--unwind N --no-unwinding-assertions`: checks every sequence of at most `N` transactions (and at most `N` iterations of each loop). A counterexample is a violating sequence of calls in ESBMC's model of the contract ([Limitations](/docs/solidity/limitations) lists known false alarms). `VERIFICATION SUCCESSFUL` means only that no violation exists within the bound. `--incremental-bmc` raises the bound automatically.
+- **k-induction** (`--k-induction`): combines a base-case BMC check with an inductive step. When the inductive step succeeds, the property holds after every sequence of transactions, within the frontend's model of Solidity execution (see [Limitations](/docs/solidity/limitations)). If it finds neither a violation nor a proof up to `--max-k-step` (default 50), the result is `VERIFICATION UNKNOWN`.
 
-You do not need to choose by hand: BMC is the default, and `--k-induction` opts into the inductive proof rule. See [Usage](/docs/solidity/usage) for examples of each.
+Without one of these options ESBMC unwinds the dispatcher loop forever. `--unwind N` without `--no-unwinding-assertions` fails the dispatcher loop's unwinding assertion, so it reports `VERIFICATION FAILED` even for a correct contract. See [Choosing a Bound](/docs/solidity/usage#choosing-a-bound) for examples.
 
 ## Pipeline
 
@@ -44,13 +44,13 @@ ESBMC invokes the [Solidity compiler](https://soliditylang.org) to obtain a JSON
 solc --ast-compact-json contract.sol
 ```
 
-The solc binary is resolved in this order: `--solc-bin <path>`, then the `$SOLC` environment variable, then `solc` on `$PATH`. Solidity ≥ 0.5.0 is supported; ≥ 0.7 is recommended.
+The solc binary is resolved in this order: `--solc-bin <path>`, then the `$SOLC` environment variable, then `solc` on `$PATH`. Solidity ≥ 0.5.0 is supported; ≥ 0.7 is recommended. ESBMC reads the lower bound of the source's `pragma solidity` and rejects the file if it is below 0.5.0, whatever solc version compiles it.
 
 You can also bypass solc entirely by supplying a pre-generated AST as `contract.solast`:
 
 ```bash
 solc --ast-compact-json contract.sol > contract.solast
-esbmc --sol contract.sol contract.solast --contract MyContract
+esbmc --sol contract.sol contract.solast --contract MyContract --unwind 3 --no-unwinding-assertions
 ```
 
 ### 2. AST Normalisation
@@ -59,7 +59,7 @@ The frontend strips JSON-null fields (which different solc versions emit inconsi
 
 ### 3. AST → symbol table
 
-The cleaned AST is traversed and each contract, function, type, and expression is mapped to ESBMC's typed internal representation (`exprt`/`typet` symbols, as the C frontend produces). State variables become module-level symbols; functions become first-class methods; `mapping`, dynamic arrays, and structs lower to operational models in `src/c2goto/library/solidity/`.
+The cleaned AST is traversed and each contract, function, type, and expression is mapped to ESBMC's typed internal representation (`exprt`/`typet` symbols, as the C frontend produces). State variables become module-level symbols and functions become methods. Mappings, dynamic arrays, `bytes`, strings, addresses, ABI encoding and the blockchain context (`msg`, `block`, `tx`) are backed by C operational models in `src/c2goto/library/solidity/`.
 
 ### 4. Harness Generation
 
@@ -74,11 +74,11 @@ while (nondet_bool()) {            // unbounded sequence of calls
         case 1: f2(...); break;
         ...
     }
-    // assertions are checked after every call
+    // each assert is checked when the function containing it runs
 }
 ```
 
-This explores every reachable contract state across every possible sequence of public-function calls. Use `--focus-function <name>` to restrict the dispatcher to a single function while still running the constructor.
+Up to the chosen bound (or, under a successful k-induction proof, without one), this explores every contract state reachable through a sequence of public-function calls. Use `--focus-function <name>` to restrict the dispatcher to a single function while still running the constructor.
 
 ### 5. Backend
 

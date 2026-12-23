@@ -687,6 +687,9 @@ protected:
   /// The `typeName` node of the mapping or array that \p expr denotes, or
   /// empty_json if it is neither a declaration nor an index access.
   const nlohmann::json &get_mapping_type_name(const nlohmann::json &expr);
+  /// Whether \p node declares a function with a mapping parameter or return
+  /// value.
+  static bool passes_mapping(const nlohmann::json &node);
   bool get_mapping_key_value_type(
     const nlohmann::json &type_name,
     typet &key_t,
@@ -1060,6 +1063,8 @@ protected:
   // Track whether we are inside a Solidity "unchecked { ... }" block.
   // When true, arithmetic overflow checks should be suppressed.
   bool in_unchecked_block = false;
+  // Set when the pragma excludes the compilers before 0.8.0, which wrap.
+  bool has_checked_arithmetic = false;
 
   // Auxiliary data structures:
   // Inheritance Order Record <contract_name, Contract_id>
@@ -1106,6 +1111,10 @@ protected:
   std::set<std::string> nonContractNamesList;
   // for mapping hack
   std::set<std::string> newContractSet;
+  // Whether a function takes or returns a mapping. An infinite array cannot be
+  // passed, so every contract then keeps its mappings in a mapping_t, whose
+  // copies share their entries.
+  bool passes_mappings = false;
   // Store the ast_node["id"] of struct/error
   // where entity contains "members": [{}, {}...]
   std::unordered_map<int, std::string> member_entity_scope;
@@ -1135,6 +1144,8 @@ protected:
   // state space.
   bool should_treat_as_new(const std::string &contract_name) const
   {
+    if (passes_mappings)
+      return true;
     if (!newContractSet.count(contract_name))
       return false;
     if (
