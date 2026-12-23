@@ -99,6 +99,27 @@ To answer this question, we need to look at what kind of APIS are provided in th
 - cppreferenc.com: https://en.cppreference.com/w/cpp/header/cstring
 - cplusplus.com: https://cplusplus.com/reference/cstring/ 
 
+## Version gates and the C++ standard
+
+When a change adds or moves a version gate in an OM (`#if __cplusplus >= …`, a
+`constexpr` or `noexcept` qualifier, a conditionally declared member), check
+both the standard and the host C++ library (libc++ with Apple clang, libstdc++
+on the Linux CI runners). The standard gives the rule and the paper to cite;
+the library gives what a program compiled in a given `-std` mode actually
+sees. Where the library offers more than the standard requires (libc++ has
+`<string_view>` in C++11), follow the library, or ESBMC rejects valid input.
+
+Measure the boundary rather than recalling it: run one small probe per
+behaviour through `clang++ -std=<mode> -fsyntax-only` and through
+`esbmc --std <mode>` for every mode the gate spans, and compare which probes
+each accepts. A test that depends on the mode must pin it with `--std`. The
+full procedure is in
+[`docs/agents/cpp-standard.md`](https://github.com/esbmc/esbmc/blob/master/docs/agents/cpp-standard.md).
+
+The OM headers are embedded in the `esbmc` binary at build time, so a change to
+one is visible to `esbmc` only after a rebuild. To try a header change without
+rebuilding, compile against the edited tree with `clang++ -I <tree>`.
+
 ## OM dev tracking:
 
-See wiki page https://github.com/esbmc/esbmc/wiki/OM-Workload-Estimate-and-Tracking
+See [OM Workload Estimate and Tracking](/docs/development/om/om-workload-estimate-and-tracking).

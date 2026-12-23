@@ -1,0 +1,6 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 3 --no-unwinding-assertions --function f --overflow-check --multi-property
+^  FAILED +\[f\.arithmetic-overflow\.1\]
+^  PASSED +\[f\.assertion\.1\] .*assertion b > a$
+^VERIFICATION FAILED$
