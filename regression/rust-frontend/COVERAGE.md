@@ -4529,26 +4529,28 @@ A `&*p` or `&(*p).f` of a raw pointer to a slice, a `str` or such a struct now c
 that the whole pointee is valid and at most `isize::MAX` bytes. Before, `&*p` of a
 `*const [u8]` longer than its object verified.
 
-- Fixtures (new, 36; `unsupported_rc_slice` removed): `{pass,fail}` of
+- Fixtures (new, 38; `unsupported_rc_slice` removed): `{pass,fail}` of
   `struct_slice_tail`, `struct_slice_tail_pattern`, `size_of_val_slice_tail`,
   `slice_newtype_coerce`, `rc_slice`, `arc_mutex_slice`, `box_rc_slice_tail_drop`,
   `unsafe_slice_tail_cast` and `unsafe_str_tail_cast`; `struct_slice_tail_oob_fail`,
   `unsafe_slice_tail_cast_{oob,empty_oob,padding_oob,misaligned,dangling,wrap}_fail`,
-  `unsafe_slice_tail_borrow_{pass,oob_fail}`, `unsafe_slice_borrow_oob_fail`;
+  `unsafe_slice_tail_borrow_{pass,oob_fail}`, `unsafe_slice_borrow_oob_fail`,
+  `unsafe_slice_borrow_unit_{pass,fail}`;
   `unsupported_slice_tail_cast_{reordered,unaligned_head,zst_align}`,
   `unsupported_slice_tail_borrow_repr_align`,
   `unsupported_slice_tail_thin_cast_reordered`, `unsupported_struct_slice_constant`,
   `unsupported_refcell_slice`, `unsupported_rc_from_slice`.
-- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla
-  0.9.0 1293/1293, Z3 4.13.3 1293/1293. The checks of a borrow were completed after a
-  run of 1286; the 65 fixtures that are new or whose `--goto-functions-only` output
-  they change were run again.
-- Unit tests: 985/985.
-- Native oracle: 20/28 agree, with Bitwuzla's and with Z3's counterexamples. The other
+- Rust fixtures after merging master `f20e04660`, `testing_tool.py --timeout 120`,
+  `CORE` and `THOROUGH`: Bitwuzla 0.9.0 1345/1345, Z3 4.13.3 1345/1345. The run found
+  `vec_unit_append_pass` failing, because the check of a borrow read a `()`; after the
+  fix the `--goto-functions-only` output of the other 1342 is unchanged, and that one
+  and the two `_unit_` fixtures were run again.
+- Unit tests: 985/985, before that merge.
+- Native oracle: 22/30 agree, with Bitwuzla's and with Z3's counterexamples. The other
   eight are the `_fail` fixtures whose defect is an invalid reference, which does not
   panic. Miri (same toolchain) reports undefined behaviour at the borrow for 8/8 of
-  them, and none for the ten passing fixtures, run on one input each.
-- Kani 0.68.0: 16/28 agree. Of the other 12, six fail at the same line with another
+  them, and none for the 11 passing fixtures, run on one input each.
+- Kani 0.68.0: 18/30 agree. Of the other 12, six fail at the same line with another
   message (`unsafe_slice_borrow_oob`, and `_dangling`, `_empty_oob`, `_oob`,
   `_misaligned`, `_wrap` of the cast); Kani does not check `&(*p).body`, so
   `unsafe_slice_tail_borrow_oob_fail` verifies there; and it crashes on five:
@@ -4576,6 +4578,8 @@ that the whole pointee is valid and at most `isize::MAX` bytes. Before, `&*p` of
 | rejected by the frontend | 71 (8.8%) | 63 (7.8%) |
 | rejected by rustc | 428 (53.3%) | 428 (53.3%) |
 
+  After merging master `f20e04660`: 295 match (36.7%), 8 differ, 9 resource-limited, 63
+  and 428 rejected; the two further matches, `Enum/trailing_padding`, come from #12946.
   New matches, also under Z3: `Projection/slice_slice_projection` (3),
   `SizeAndAlignOfDst/slice_tail_padding` (2),
   `UnsizedCoercion/assoc_type_tail_coercion` (2) and `Drop/drop_slice`; no other
@@ -4587,8 +4591,7 @@ that the whole pointee is valid and at most `isize::MAX` bytes. Before, `&*p` of
   constants of type `&S<[T]>`, a borrow through a raw pointer to a `repr(align)` one,
   `as_ref` of a raw pointer to such a struct, and casts
   from a slice to a struct whose fields are not integers or integer arrays are rejected.
-  A misaligned `&*p` of an empty `*const [T]` is not reported, and a cast of a pointer to
-  a sized struct whose fields rustc reorders still reads them in declaration order
-  (#12851).
+  A misaligned `&*p` of a `*const [T]` that is empty or has zero-sized elements is not
+  reported.
 - Next run: `Rc::from` and `Arc::from` of a slice (alloc's `copy_from_slice` into a
   `RcInner<[T]>`), with `RefCell<[T]>`.

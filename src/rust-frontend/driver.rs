@@ -2988,6 +2988,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ..Default::default()
         };
         if slice_tail(self.tcx, t).is_none() {
+            let slice = slice_newtype(self.tcx, t).unwrap_or(t);
+            let element = env.as_query_input(slice_element(self.tcx, slice));
+            // Reading a zero-sized element reads no byte, but ESBMC's `()` has one.
+            if self.tcx.layout_of(element).ok()?.is_zst() {
+                return Some(vec![]);
+            }
             let slice = self.slot(id, projection);
             return Some(vec![range(slice, slice)]);
         }
