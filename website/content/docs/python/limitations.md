@@ -53,10 +53,14 @@ weight: 4
 - `any()` and `all()` accept a list, tuple or set (literal or variable), a `range()` and a generator expression. Any other argument, such as a dict or a string, stops conversion with `any() currently only supports list/tuple/set literals or list, set, or tuple variables` (or `all() ...`).
 - `sum()` supports `int` and `float` element types only.
 - `sorted()` supports `int`, `float`, and `str` element types, plus a homogeneous list of tuples (the element types are carried through, so `for u, v in sorted(pairs)` unpacks). `reverse=` is supported. `key=` is applied over a list literal whose elements are symbolic scalars, and over a constant list or dict literal — the latter read through `d.__getitem__` — with a lambda or an undecorated, never-rebound module-level `def` as the key, including when the call is a `for` loop's iterable. A list *of tuples* has only the constant-fold path: with symbolic tuple elements the scan declines it. A dict with a symbolic value, a bound method other than `__getitem__` (`key=d.get`), or any other shape the preprocessor cannot fold is refused with `sorted() with key= is only supported over a constant iterable` rather than sorted in natural order.
-- `input()` is modelled as a nondeterministic string with a maximum length of 256 characters (under-approximation).
+- `input()` is modelled as a nondeterministic string of at most `--nondet-str-length` characters (default 16), an under-approximation: a property that fails only on longer input is reported `VERIFICATION SUCCESSFUL`.
 - `print()` evaluates each argument expression once (so safety checks and call side effects reach the GOTO program) but produces no actual output during verification.
 - `enumerate()` supports the iterable + `start` keyword forms, and a nested target (`for i, (a, b) in enumerate(xs)`) over any iterable, including a typed parameter or a `zip()` result. A nested target with a non-constant `start` is refused.
 - `map()` is lowered only when consumed whole and once; a map read twice is refused. `itertools.chain`/`repeat` are lowered only when drained at once by `list`, `tuple`, `sorted`, `set`, `sum`, `min` or `max`.
+
+## Bytes and `bytearray`
+
+- `bytearray` supports the constructor forms and operations listed under [Supported Features: Bytes and Integers](/docs/python/supported-features#bytes-and-integers). Slicing, the other methods, operators, `bytes()` of a bytearray and comparison with `bytes` stop conversion with a located error, such as `unsupported: slicing a bytearray is not modelled`.
 
 ## Walrus Operator
 
@@ -66,13 +70,15 @@ weight: 4
 
 ## Lambda Expressions
 
-- The return type follows an integral body; otherwise it defaults to `float`.
+- The return type follows a body that returns an `int`, `bool`, `str`, tuple,
+  `Optional` value or function; any other body returns `float`.
 - A parameter's type is recovered from the calls made through the bound name
-  when every call agrees on it: a scalar literal, a name whose every binding in
-  the enclosing scope is a top-level assignment, a list literal for a
-  subscripted parameter, and a class instance read from a list literal
-  (`cars[0]`). Anything less certain — a parameter, a `global` write or a
-  branch-local rebinding as the argument — keeps the `float` default.
+  when every call agrees on it: a scalar or `str` literal, a name whose every
+  binding in the enclosing scope is a top-level assignment, a call to a
+  function with an annotated return type, a list literal for a subscripted
+  parameter, and a class instance read from a list literal (`cars[0]`).
+  Anything less certain (a parameter, a `global` write or a branch-local
+  rebinding as the argument) keeps the `float` default.
 
 ## F-Strings
 
@@ -83,11 +89,12 @@ weight: 4
 
 ## Strings
 
-- Most `str.*()` methods now degrade to a sound nondeterministic over-approximation when the receiver is not a compile-time constant (see [Supported Features — Strings](/docs/python/supported-features#strings)). A growing set have precise runtime operational models: the case transforms `swapcase`, `upper`, `lower`, `capitalize`, `title` (which cap the receiver at ~255 characters, asserting on longer input — `upper` truncates instead); the predicates `isupper`, `islower`, `isalpha`, `isdigit`, `isalnum`, `isspace`; `count`; and `find`/`rfind`. `str.join` likewise has a precise model (bounded to a 511-character result) when its iterable is a variable whose initialiser cannot be folded (e.g. a `List[str]` parameter), but falls back to a nondet `char *` when the iterable is a non-foldable expression such as `sorted(...)`, a comprehension, or a function-call result. Other methods (`casefold`, `isnumeric`, `isidentifier`, `removeprefix`, `removesuffix`, `center`, `ljust`, `rjust`, `zfill`, `expandtabs`, `partition`, `format`, `format_map`, `splitlines`, etc.) return a nondet value of the appropriate shape, so assertions on their specific functional result will report `VERIFICATION FAILED` on symbolic input.
+- Most `str.*()` methods now degrade to a sound nondeterministic over-approximation when the receiver is not a compile-time constant (see [Supported Features — Strings](/docs/python/supported-features#strings)). A growing set have precise runtime operational models: the case transforms `swapcase`, `upper`, `lower`, `capitalize`, `title` (which cap the receiver at ~255 characters, asserting on longer input — `upper` truncates instead); the predicates `isupper`, `islower`, `isalpha`, `isdigit`, `isalnum`, `isspace`; `count`; and `find`/`rfind`. `str.join` likewise has a precise model (bounded to a 511-character result) when its iterable is a variable whose initialiser cannot be folded (e.g. a `List[str]` parameter) or a call to `sorted()`, `reversed()` or `list()`, but falls back to a nondet `char *` when the iterable is another non-foldable expression, such as a comprehension or a call to a user function. Other methods (`casefold`, `isnumeric`, `isidentifier`, `removeprefix`, `removesuffix`, `center`, `ljust`, `rjust`, `zfill`, `expandtabs`, `partition`, `format`, `format_map`, `splitlines`, etc.) return a nondet value of the appropriate shape, so assertions on their specific functional result will report `VERIFICATION FAILED` on symbolic input.
 - With a width that is not a constant, `center()`, `ljust()`, `rjust()` and `zfill()` return the receiver unchanged where the width cannot add padding (at most the length of a constant receiver, or at most 0 for a non-constant one), and otherwise fail a check `Unsupported: <method>() symbolic width may require padding` ([#10730](https://github.com/esbmc/esbmc/pull/10730)).
 - `partition()` on a non-constant receiver returns `("", "", "")` — the same shape Python uses when the separator is not found.
 - `splitlines()` on a non-constant receiver returns an empty list.
-- Strings are stored as UTF-8 bytes. `len()` counts code points for a literal, `chr(n)` and a `str` parameter ([#10933](https://github.com/esbmc/esbmc/pull/10933)), and `ord()` decodes the first code point. When the program has a non-ASCII `str` literal, indexing (`s[i]`) counts code points too ([#11717](https://github.com/esbmc/esbmc/pull/11717)). A string built at run time by repetition or concatenation (`len(chr(n) * 2)`) is still measured in bytes, and slicing works on bytes, so `assert "aéb"[0:2] == "aé"` reports `VERIFICATION FAILED`.
+- Strings are stored as UTF-8 bytes. `len()` counts code points for a literal, `chr(n)` and a `str` parameter ([#10933](https://github.com/esbmc/esbmc/pull/10933)), and `ord()` decodes the first code point. When the program has a non-ASCII `str` literal, indexing (`s[i]`) counts code points too ([#11717](https://github.com/esbmc/esbmc/pull/11717)), and slicing always does ([#12364](https://github.com/esbmc/esbmc/pull/12364)). A string built at run time by repetition or concatenation is still measured in bytes: with `n == 233` known only at run time, `assert len(chr(n) * 2) == 2` reports `VERIFICATION FAILED`.
+- `upper()` and `lower()` map non-ASCII letters only on a constant receiver. On a `str` parameter they do not, so `def f(s: str) -> str: return s.upper()` followed by `assert f("é") == "É"` reports `VERIFICATION FAILED` although CPython passes it.
 
 ## Dynamic Typing
 
@@ -99,7 +106,7 @@ within these bounds:
 - Arithmetic (`+`, `-`, `*`, `/`) is supported against a **literal** operand, and `+`, `-` and `/` between two tagged operands; `+` additionally concatenates strings. A non-numeric operand raises `TypeError`. The compound forms `+=`, `-=`, `/=` desugar to the same dispatch, and unary `-x` is supported; any other compound operator is refused cleanly rather than crashing.
 - A tagged scalar can be **passed as a function argument**: an unannotated parameter is promoted to the tagged type when a call site feeds it a branch-divergent variable, and a concrete numeric or string argument is boxed into one. Indirect calls and list elements, where no parameter type is known, are still refused.
 - A tagged scalar can be **stored in a list** and read back. The push and insert paths use a bounded copy, because a tagged scalar's size can be symbolic after a branch join and the generic `memcpy`-based copy never finishes unwinding over it.
-- Ordered comparisons (`<`, `<=`, `>`, `>=`) work against a literal and between two tagged operands, raising `TypeError` when a `str` meets a number. `bool`, `int` and `float` compare by value, as in CPython (`True == 1`, `2.0 == 2`), and a NaN makes every ordering false ([#10449](https://github.com/esbmc/esbmc/pull/10449)). On a tag holding a `float`, only `/` is modelled ([#11664](https://github.com/esbmc/esbmc/pull/11664)); `+`, `-`, `*`, `%` and `//` fail a check `Unsupported: arithmetic on a dynamically-typed value holding a float`, or stop conversion with an error when the other operand is a float or no check can be emitted.
+- Ordered comparisons (`<`, `<=`, `>`, `>=`) work against a literal and between two tagged operands, raising `TypeError` when a `str` meets a number. `bool`, `int` and `float` compare by value, as in CPython (`True == 1`, `2.0 == 2`), and a NaN makes every ordering false ([#10449](https://github.com/esbmc/esbmc/pull/10449)). On a tag holding a `float`, only `+`, `-` ([#12623](https://github.com/esbmc/esbmc/pull/12623)) and `/` ([#11664](https://github.com/esbmc/esbmc/pull/11664)) are modelled; `*`, `%` and `//` fail a check `Unsupported: arithmetic on a dynamically-typed value holding a float`, or stop conversion with an error when the other operand is a float or no check can be emitted.
 - Divergence is detected across an `if`/`elif`/`else` chain when every branch assigns the name, and across an `if`/`elif` chain with no `else` whose arms assign it different types; an `if`/`else` chain with a branch that leaves it unassigned is not tagged.
 - An element of a list mixing strings and numbers (`[3.0, "+", 2.0]`) is read as a tagged value, so `isinstance` answers per element.
 - Inside a function, `isinstance()` and `type()` on a name bound to an `int` on one path and a `float` on another are refused with `... holds an int or a float depending on the path, is not supported` ([#10790](https://github.com/esbmc/esbmc/pull/10790)).
@@ -114,7 +121,7 @@ within these bounds:
 
 - A union whose members are **all scalars** is resolved to the widest of them (`float > int > bool`) at verification time; true union semantics are not maintained.
 - A union **mixing a scalar with a container** — `int | list[int]`, in the PEP 604, `typing.Union`, chained, keyword and module-qualified spellings — is opaque rather than narrowed to one member. Narrowing it to the scalar folded a comparison against the returned list to false and its negation to true, proving a property that is false ([#7872](https://github.com/esbmc/esbmc/issues/7872)); on a parameter it also made `--strict-types` reject a valid list argument ([#7876](https://github.com/esbmc/esbmc/issues/7876)). An argument whose type the annotation does not name is still rejected. A union containing `None` keeps its existing typing.
-- `Optional[int|float|bool]` and `T | None` use the `Optional<T>` struct; `Optional[str]`, `Optional[List]` and `Optional[Set]` use a pointer with `None` as NULL. `Optional[Tuple]` is a struct holding the tuple: a stored tuple is wrapped, and `len()`, unpacking and subscripting (`v[0]`) read it, raising `TypeError` on `None` ([#11363](https://github.com/esbmc/esbmc/pull/11363)). `Optional[Dict]` remains open: subscripting a returned `Optional[Dict[str, int]]` stops conversion with an error.
+- `Optional[int|float|bool]` and `T | None` use the `Optional<T>` struct; `Optional[str]`, `Optional[List]` and `Optional[Set]` use a pointer with `None` as NULL. `Optional[Tuple]` is a struct holding the tuple: a stored tuple is wrapped, and `len()`, unpacking and subscripting (`v[0]`) read it, raising `TypeError` on `None` ([#11363](https://github.com/esbmc/esbmc/pull/11363)). `Optional[Dict]` is partial: a dict literal can be stored into an `Optional[Dict[K, V]]` variable ([#12422](https://github.com/esbmc/esbmc/pull/12422)), but subscripting a returned `Optional[Dict[str, int]]` stops conversion with an error.
 - Union types containing types beyond basic primitives (`int`, `float`, `bool`) may default to pointer types.
 - Type narrowing based on runtime type checks within Union-typed functions is not tracked.
 - `Any` type inference only supports primitive return types (`int`, `float`, `bool`) and expressions evaluating to those types.
@@ -188,7 +195,7 @@ within these bounds:
 
 ## Methods Without an Operational Model
 
-- A method call whose receiver class cannot be resolved — most commonly a method invoked directly on a **container literal**, e.g. `{1}.isdisjoint({2})` or `[1].foobar()` — evaluates to a **nondeterministic value**, so neither the assertion nor its negation can be discharged and both report `VERIFICATION FAILED`. This is deliberate: the previous fallback returned a null (falsy) value, which *proved* the negation of any such call. Binding the receiver to a name first (`s = {1}` … `s.isdisjoint({2})`) gets the modelled semantics.
+- A method call on a **container literal** whose method has no model, e.g. `[1].foobar()`, evaluates to a null value instead of raising `AttributeError`. A property over its result can therefore be proved: `assert [1].foobar() != 1` reports `VERIFICATION SUCCESSFUL`, although CPython raises `AttributeError`. Binding the receiver to a name first (`xs = [1]` … `xs.foobar()`) raises `AttributeError` as CPython does. The set relations `issubset`, `issuperset` and `isdisjoint` are modelled on a set literal receiver ([#12390](https://github.com/esbmc/esbmc/pull/12390)).
 - An attribute assigned from a method whose return type is not the enclosing class, then used as a receiver (`self.pub = self.make_publisher()` followed by `self.pub.publish(...)`), is not resolved: an assertion on the attribute's state afterwards can be reported as a false `VERIFICATION FAILED`.
 - `self.attr = self.method()` types `attr` by the **enclosing** class and does not perform virtual dispatch, so a subclass override is ignored and a valid polymorphic program can be reported as a false `VERIFICATION FAILED` (pinned by `regression/python/github_6242_override`, which expects that verdict).
 
@@ -242,6 +249,7 @@ within these bounds:
 
 ## Module System
 
+- `typing.get_origin` and `typing.get_args` are modelled only when imported by name (`from typing import get_origin`); the qualified call `typing.get_origin(C)` fails a check `Unsupported function 'get_origin' is reached`.
 - Built-in variable support is limited to `__name__` and `__file__`; `__doc__`, `__package__`, and other built-ins are not yet supported.
 - `dir()`, `globals()`, `locals()` and `vars()` are not modelled; a call stops conversion with `ERROR: <name>() is not supported` ([#11557](https://github.com/esbmc/esbmc/pull/11557)).
 - A module CPython imports but that ESBMC has no AST for — a builtin such as `sys`, or a stdlib file the resolver filters out such as `json` — is skipped rather than aborting the run with a raw temp path. `sys` has a data-only model. A function-scope import of an absent module verifies clean, matching module scope ([#7674](https://github.com/esbmc/esbmc/issues/7674)).

@@ -18,7 +18,7 @@ esbmc example.c --branch-coverage
 # Condition coverage
 esbmc example.c --condition-coverage
 
-# Assertion coverage (use a sound unwinding strategy, e.g. k-induction)
+# Assertion coverage (unwind loops far enough; see the note below)
 esbmc example.c --k-induction --assertion-coverage
 
 # Branch + function-entry coverage
@@ -67,8 +67,8 @@ Reached : 1
 Branch Coverage: 50%
 ```
 
-The **Branch Coverage: 50%** shows incomplete coverage. The output indicates
-that `n <= 0` is needed to cover the else branch.
+The **Branch Coverage: 50%** shows incomplete coverage: covering the `else`
+branch needs a call with `n <= 0`.
 
 **Full coverage example:**
 
@@ -196,7 +196,7 @@ against the short-circuit-aware default.
 Assertion coverage verifies that all assertions in the code are reached. This
 ensures every validation check is exercised by some input.
 
-> **Note.** Use a sound unwinding strategy when running assertion coverage. The
+> **Note.** Unwind loops far enough when running assertion coverage. The
 > examples below pair `--assertion-coverage` with `--k-induction` so that all
 > loop iterations are considered; bounded `--unwind N` works too, provided `N`
 > is large enough for the program. With `--k-induction`, ESBMC prints one
