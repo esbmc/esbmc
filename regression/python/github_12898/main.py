@@ -1,8 +1,9 @@
-from lib import f as g
-
-assert g("ab")
-assert not g("cd")
+from lib import half as h
 
 
-def f(x):
-    return False
+def half(n):
+    return 0
+
+
+assert h(2.5) == 1.25
+assert half(4) == 0

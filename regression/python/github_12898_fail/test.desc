@@ -1,5 +1,5 @@
 CORE
 main.py
 
-^  assertion not g\("ab"\)$
+^  assertion return_value\$_half\$1 != 1\.25$
 ^VERIFICATION FAILED$

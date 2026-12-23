@@ -404,27 +404,52 @@ protected:
     return id;
   }
 
-  /// The name @p caller imports as @p id: `f` after `from m import f as id`,
-  /// or @p id itself.
-  std::string imported_as(const std::string &id, size_t caller) const
+  struct imported_name
+  {
+    std::string module;
+    std::string name;
+  };
+
+  /// What @p id is in @p caller after `from module import name as id`, or none
+  /// when the caller does not import it so or also binds @p id otherwise.
+  std::optional<imported_name>
+  import_of(const std::string &id, size_t caller) const
   {
     const nlohmann::json &ast = *modules_[caller].read;
     for (const auto &stmt : ast["body"])
       if (is_node(stmt, "ImportFrom"))
         for (const auto &alias : stmt["names"])
-          if (alias["asname"] == id)
-            return json_utils::count_name_bindings(ast, id) == 1
-                     ? alias["name"].get<std::string>()
-                     : id;
-    return id;
+          if (
+            (alias["asname"].is_null() ? alias["name"] : alias["asname"]) == id)
+          {
+            if (json_utils::count_name_bindings(ast, id) != 1)
+              return std::nullopt;
+            const nlohmann::json &module = stmt["module"];
+            return imported_name{
+              module.is_null() ? "" : module.get<std::string>(), alias["name"]};
+          }
+    return std::nullopt;
+  }
+
+  /// The module imported as @p name, when it defines @p func itself. The entry
+  /// module's name is empty, as is that of `from . import f`.
+  std::optional<size_t>
+  module_defining(const std::string &name, const std::string &func) const
+  {
+    for (size_t i = 0; i < modules_.size(); ++i)
+      if (!name.empty() && modules_[i].name == name && defines(i, func))
+        return i;
+    return std::nullopt;
   }
 
   /// The name of the function a call to @p func in @p caller reaches, seen
   /// through an import alias (#10454).
   std::string callee_key(const nlohmann::json &func, size_t caller) const
   {
-    return is_node(func, "Name") ? imported_as(func["id"], caller)
-                                 : callee_name(func);
+    if (is_node(func, "Name"))
+      if (const auto import = import_of(func["id"], caller))
+        return import->name;
+    return callee_name(func);
   }
 
   /// The module defining @p func, or none when it is unknown or ambiguous.
@@ -442,22 +467,25 @@ protected:
         return std::nullopt;
       const std::optional<std::string> module =
         module_named_by(func["value"]["id"].get<std::string>(), caller);
-      if (!module)
-        return std::nullopt;
-      for (size_t i = 0; i < modules_.size(); ++i)
-        if (modules_[i].name == *module && defines(i, name))
-          return i;
-      return std::nullopt;
+      return module_defining(module.value_or(""), name);
     }
 
-    if (defines(caller, name))
+    // `from m import f as g` names m's f, whatever the caller or another
+    // module calls f (#12898).
+    const std::optional<imported_name> import = import_of(func["id"], caller);
+    if (import)
+    {
+      if (const auto module = module_defining(import->module, name))
+        return module;
+    }
+    else if (defines(caller, name))
       return caller;
 
-    // `from m import f`: the callee lives in exactly one other module.
+    // m passes on a function that exactly one other module defines.
     std::optional<size_t> found;
     for (size_t i = 0; i < modules_.size(); ++i)
     {
-      if (!defines(i, name))
+      if ((import && i == caller) || !defines(i, name))
         continue;
       if (found)
         return std::nullopt;
@@ -1533,9 +1561,9 @@ private:
 
   /// Whether each call of @p entry can be pointed at its type's copy in
   /// @p names: a call this pass typed, to a copy @p module does not define yet,
-  /// that is a bare name made in @p module or in one that imports @p name by
-  /// name, or `m.name` with `m` a module name, which the resolver has already
-  /// tied to @p module.
+  /// that is a bare name made in @p module or in one that imports its @p name
+  /// by name, or `m.name` with `m` a module name, which the resolver has
+  /// already tied to @p module.
   bool redirectable(
     const binding &entry,
     size_t module,
@@ -1543,12 +1571,14 @@ private:
     const std::map<std::string, std::string> &names) const
   {
     const nlohmann::json &body = modules_[module].read->at("body");
+    const nlohmann::json bare_name{{"_type", "Name"}, {"id", name}};
     return std::all_of(
       entry.sites.begin(), entry.sites.end(), [&](const site &at) {
         const nlohmann::json &func = (*at.call)["func"];
         const bool by_name = is_node(func, "Name") &&
                              (at.caller == module ||
-                              imports_name(*modules_[at.caller].read, name));
+                              (imports_name(*modules_[at.caller].read, name) &&
+                               resolve_callee(bare_name, at.caller) == module));
         const bool by_module =
           is_node(func, "Attribute") && is_node(func["value"], "Name");
         const nlohmann::json &caller = *modules_[at.caller].read;

@@ -1,2 +1,2 @@
-def f(x):
-    return x == "ab"
+def half(n):
+    return n / 2
