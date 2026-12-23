@@ -7423,7 +7423,7 @@ Unit tests 1085/1085. Of 511 `regression/python` and `numpy` tests that reach a 
 under Z3; the other 17 fail or give no verdict in 100 s under Z3 on master too, with identical GOTO output. Not run: the full python and
 numpy labels, SV-COMP, an instrumented coverage build.
 
-## 241. The conditional, truthiness and remaining assignment type tests read the IREP2 type (2026-12-22)
+## 240. The conditional, truthiness and remaining assignment type tests read the IREP2 type (2026-12-22)
 
 The scalar tests entry 238 left in `converter/converter_stmt.cpp` now read the IREP2 kind: the common type of a conditional expression's
 arms (`resolve_ternary_type`), the bool tests of the truthiness helpers and of `if`, `while` and `assert` conditions, the refusal of an
@@ -7446,3 +7446,29 @@ eight: the annotation pointee test, the element of `(a * 2)[1]`, the sorted list
 Unit tests 1085/1085. Of the 284 sampled tests that reach one of the less common probes, all pass under Bitwuzla except `humaneval_117`, a
 FUTURE test, and 280 pass under Z3; the other three (`github_10672_lambda_split_zero_div_fail`, `humaneval_17`, `list_copy_slot_rebind`)
 give no verdict in 100 s under Z3 on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 241. The numpy element-wise type tests read the IREP2 type (2026-12-22)
+
+The scalar tests of the element-wise operators in `converter/converter_binop.cpp`, which entry 239 left legacy, now probe with
+`scalar_probe_type` and test the IREP2 kind: `is_numeric_scalar_type`, `is_char_element`, the float test of `numpy_element_op`, the
+narrow-integer test of `numpy_elementwise`, `cast_weak_float_compare`, the result test of `numpy_array_arithmetic`, `is_numpy_uint64`,
+the two-bool-arrays refusal, the rank of `reject_unsafe_in_place_cast`, and the numeric test of `handle_array_operations`. Same type ids,
+except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. Integer widths come from the probe. No refusal
+changed. A second float test in `numpy_element_op` could not be reached, as a float `%` or `//` has already returned, and is removed.
+`operand_shape` tests for an array first, so an array type is not migrated to learn that it is no scalar. The `%` format, and/or, chained
+comparison, class handle, tuple, string-operand and list-addend tests of the file stay legacy.
+
+Evidence: `--goto-functions-only` output of 993 `regression/numpy` and `regression/python` programs is identical to master's, apart from
+timings, `__file__`, `unpack`, `compvar` and temporary names; 836 of them reach a changed probe. Each of the 12 probes was then made the
+empty type (never matches), one at a time. Eleven change a test's verdict. Existing tests pin nine (for example `array_floordiv_success`,
+`int8_mod_floordiv`, `advanced_dtype_uint64_mix_fail`), the two operands of the float32 comparison only through one assertion of
+`advanced_dtype_complex_success`; `irep2_weak_float_compare_{success,fail}` now test it directly. No test was found for the other two:
+the new `irep2_str_plus_array_unsupported` pins the character test, and `irep2_inplace_*_array_unsupported` the in-place rank, without
+which `uint8_array += int8_array` was accepted and verified. `irep2_inplace_unsigned_array_success` fails when only
+the signed rank is broken. No program tried pins the numeric test of `handle_array_operations`: the four programs that reach it add
+strings, and breaking it leaves the GOTO program of `github_4668_string` unchanged.
+
+Unit tests 1085/1085. Of 233 existing tests that reach a changed probe, all pass under Bitwuzla and 229 under Z3 with a 100 s cap: three
+fail or give no verdict on master too, and `sklearn_logistic_robust_fail` exceeded the cap under load but gives its verdict in 66 s
+(62 s on master). The GOTO output of all four is identical to master's. The seven new tests pass under both. Not run: the full python and
+numpy labels, SV-COMP, an instrumented coverage build.
