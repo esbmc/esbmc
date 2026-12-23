@@ -671,8 +671,11 @@ protected:
     std::string &arr_name,
     std::string &arr_id);
   bool is_mapping_set_lvalue(const nlohmann::json &json);
+  /// The `typeName` node of the mapping or array that \p expr denotes, or
+  /// empty_json if it is neither a declaration nor an index access.
+  const nlohmann::json &get_mapping_type_name(const nlohmann::json &expr);
   bool get_mapping_key_value_type(
-    const nlohmann::json &map_node,
+    const nlohmann::json &type_name,
     typet &key_t,
     typet &value_t,
     SolidityGrammar::SolType &key_sol_type,

@@ -41,24 +41,38 @@ bool solidity_convertert::is_mapping_set_lvalue(const nlohmann::json &target)
   return target["lValueRequested"].get<bool>();
 }
 
+const nlohmann::json &
+solidity_convertert::get_mapping_type_name(const nlohmann::json &expr)
+{
+  if (expr.contains("referencedDeclaration"))
+  {
+    const nlohmann::json &decl =
+      find_decl_ref(expr["referencedDeclaration"].get<int>());
+    return decl.contains("typeName") ? decl["typeName"] : empty_json;
+  }
+  if (expr.value("nodeType", "") != "IndexAccess")
+    return empty_json;
+
+  const nlohmann::json &outer = get_mapping_type_name(expr["baseExpression"]);
+  if (outer.contains("valueType"))
+    return outer["valueType"];
+  return outer.contains("baseType") ? outer["baseType"] : empty_json;
+}
+
 bool solidity_convertert::get_mapping_key_value_type(
-  const nlohmann::json &map_node,
+  const nlohmann::json &type_name,
   typet &key_t,
   typet &value_t,
   SolidityGrammar::SolType &key_sol_type,
   SolidityGrammar::SolType &val_sol_type)
 {
-  assert(map_node.contains("typeName"));
-  if (
-    get_type_description(
-      map_node["typeName"]["keyType"]["typeDescriptions"], key_t))
+  assert(type_name.contains("keyType"));
+  if (get_type_description(type_name["keyType"]["typeDescriptions"], key_t))
   {
     log_error("cannot get mapping key type");
     return true;
   }
-  if (
-    get_type_description(
-      map_node["typeName"]["valueType"]["typeDescriptions"], value_t))
+  if (get_type_description(type_name["valueType"]["typeDescriptions"], value_t))
   {
     log_error("cannot get mapping value type");
     return true;
@@ -269,6 +283,31 @@ bool solidity_convertert::get_new_mapping_index_access(
   const locationt &location,
   exprt &new_expr)
 {
+  const bool is_array_value =
+    val_sol_type == SolidityGrammar::SolType::DYNARRAY;
+  if (is_array_value || val_sol_type == SolidityGrammar::SolType::MAPPING)
+  {
+    // x[1] => *map_mapping_slot(&x, 1) or *map_array_slot(&x, 1)
+    const typet slot_t = gen_pointer_type(
+      is_array_value ? value_t : symbol_typet(lib_prefix + "mapping_t"));
+    const std::string func_name =
+      is_array_value ? "map_array_slot" : "map_mapping_slot";
+    side_effect_expr_function_callt call;
+    get_library_function_call_no_args(
+      func_name,
+      "c:@F@" + func_name,
+      is_array_value ? gen_pointer_type(pointer_typet(empty_typet())) : slot_t,
+      location,
+      call);
+    call.arguments().push_back(address_of_exprt(array));
+    call.arguments().push_back(pos);
+    exprt slot = call;
+    c_implicit_typecast(slot, slot_t, ns);
+    new_expr = dereference_exprt(make_aux_var(slot, location), slot_t);
+    new_expr.location() = location;
+    return false;
+  }
+
   std::string val_flg;
   typet func_type;
   if (

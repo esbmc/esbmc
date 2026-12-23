@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract D --bound --unwind 2 --no-unwinding-assertions
+FAILED +\[test.assertion.1\] .*_get.* == 3
+^VERIFICATION FAILED$

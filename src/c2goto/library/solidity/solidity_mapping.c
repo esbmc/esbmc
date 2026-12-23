@@ -123,6 +123,34 @@ __ESBMC_HIDE:;
   return map_get_raw(m->base, m->addr, k);
 }
 
+/* The mapping stored under k, created empty on first access */
+struct mapping_t *map_mapping_slot(struct mapping_t *m, uint256_t k)
+{
+__ESBMC_HIDE:;
+  struct mapping_t *p = (struct mapping_t *)map_get_raw(m->base, m->addr, k);
+  if (p)
+    return p;
+  p = (struct mapping_t *)malloc(sizeof *p);
+  p->base = (struct _ESBMC_Mapping *)malloc(sizeof *p->base);
+  p->base->next = NULL;
+  p->addr = m->addr;
+  map_set_raw(m->base, m->addr, k, p);
+  return p;
+}
+
+/* Where the dynamic array stored under k is kept, NULL while it is empty */
+void **map_array_slot(struct mapping_t *m, uint256_t k)
+{
+__ESBMC_HIDE:;
+  void **p = (void **)map_get_raw(m->base, m->addr, k);
+  if (p)
+    return p;
+  p = (void **)malloc(sizeof *p);
+  *p = NULL;
+  map_set_raw(m->base, m->addr, k, p);
+  return p;
+}
+
 struct _ESBMC_Mapping_fast
 {
   uint256_t key : 256;
