@@ -1,0 +1,16 @@
+#[repr(C, packed)]
+struct P {
+    a: u32,
+    b: u8,
+}
+fn set(p: &mut P, x: u32) {
+    p.a = x;
+    unsafe { (&raw mut p.a).write_unaligned(p.a ^ 1) };
+}
+fn main() {
+    let x = u32::from(esbmc::any_u8());
+    let mut p = P { b: 2, a: 1 };
+    set(&mut p, x);
+    assert!(unsafe { (&raw const p.a).read_unaligned() } == x ^ 1);
+    assert!(p.b == 2 && p.a == x ^ 1);
+}

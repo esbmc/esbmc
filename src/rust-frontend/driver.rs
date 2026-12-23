@@ -693,6 +693,7 @@ impl<'tcx> Types<'tcx> {
             }
             // A field naming an associated type (`Atomic<T>`'s
             // `UnsafeCell<T::Storage>`) is normalized to its instance's type.
+            ty::Adt(def, _) if def.is_struct() && unsupported_packed(tcx, t, *def) => return None,
             ty::Adt(def, args) if def.is_struct() => {
                 let fields: Vec<(String, Ty<'tcx>)> = def
                     .non_enum_variant()
@@ -841,13 +842,27 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::Adt(def, args) if def.is_union() => union_fields(tcx, t, *def, args).is_some(),
         ty::Adt(def, _) if def.is_enum() => enum_layout(tcx, t, depth).is_some(),
         ty::Adt(def, args) => {
-            def.repr().pack.is_none()
-                && !def.repr().simd()
+            !def.repr().simd()
                 && def.all_fields().all(|f| inner(f.ty(tcx, args)))
                 && (!maybe_unsized(tcx, *def) || declared_order(tcx, t))
         }
         _ => true,
     }
+}
+// Whether the struct `t` is `repr(packed)` and cannot be lowered: IREP2's
+// `packed` means an alignment of 1, not of `packed(N)`, and needs rustc's
+// offsets, which an unsized struct does not carry.
+fn unsupported_packed<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, def: ty::AdtDef<'tcx>) -> bool {
+    let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
+    if !def.repr().packed() {
+        return false;
+    }
+    let Ok(layout) = tcx.layout_of(cx.typing_env.as_query_input(t)) else {
+        return true;
+    };
+    let align = layout.align.abi;
+    let lowered = (0..layout.fields.count()).any(|i| layout.field(&cx, i).align.abi > align);
+    layout.is_unsized() || lowered && align.bytes() > 1 || !rust_layout(tcx, t, 0)
 }
 // Whether the last field of a struct is unsized in some instance. A reference
 // to that instance finds the other fields where declaration order puts them.
@@ -864,10 +879,12 @@ fn declared_order<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let Ok(layout) = tcx.layout_of(cx.typing_env.as_query_input(t)) else {
         return false;
     };
+    let pack = t.ty_adt_def().and_then(|def| def.repr().pack);
     let mut end = rustc_abi::Size::ZERO;
     (0..layout.fields.count()).all(|i| {
         let field = layout.field(&cx, i);
-        let start = end.align_to(field.align.abi);
+        let packed = pack.map_or(field.align.abi, |p| p.min(field.align.abi));
+        let start = end.align_to(packed);
         end = start + field.size;
         layout.fields.offset(i) == start
     })
