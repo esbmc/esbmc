@@ -740,6 +740,9 @@ bool solidity_convertert::get_var_decl(
     if (get_init_expr(init_value, literal_type, t, val))
       return true;
     added_symbol.set_value(migrate_expr(val));
+    if (!is_state_var)
+      copy_struct_across_storage(
+        literal_type, init_value["typeDescriptions"], location_begin, val);
     decl.operands().push_back(val);
   }
 
@@ -750,7 +753,17 @@ bool solidity_convertert::get_var_decl(
   // above (arrays, dynarray, mapping, etc. handle their own initialization).
   if (
     !is_state_var && decl.operands().size() == 1 && !is_contract && !is_mapping)
-    decl.operands().push_back(gen_zero(get_complete_type(t, ns), true));
+  {
+    exprt zero = gen_zero(get_complete_type(t, ns), true);
+    if (
+      ast_node.value("storageLocation", "") == "memory" &&
+      has_static_array_member(t))
+    {
+      zero.type() = t;
+      zero = make_struct_with_own_arrays(zero, false, location_begin);
+    }
+    decl.operands().push_back(zero);
+  }
 
   // store state variable, which will be initialized in the constructor
   // note that for the state variables that do not have initializer

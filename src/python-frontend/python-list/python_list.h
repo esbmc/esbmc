@@ -620,7 +620,8 @@ public:
 
   void handle_subscript_assign_none(
     const exprt &list_expr,
-    const nlohmann::json &slice_node);
+    const nlohmann::json &slice_node,
+    exprt value);
 
   size_t
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;

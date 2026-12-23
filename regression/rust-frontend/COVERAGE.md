@@ -80,7 +80,8 @@ limitations.
 | `Box<dyn Sub>` to `Box<dyn Super>` upcasts (and dropping `+ Send`/`+ Sync`) on crate-local traits | the box's pointer is upcast as a reference is (`dyn_upcast`) | supported (this PR) | `box_dyn_upcast_*` | the tag names the concrete type, so an upcast keeps it; the super trait's dispatchers must cover every type coerced to the sub trait |
 | `&dyn Fn`/`&mut dyn FnMut`/`Box<dyn Fn>`/`Box<dyn FnMut>` (with auto-trait bounds) of crate-local closures, fn items and core fns with exported MIR: unsize coercion and calls | the existing dyn representation (`{data, vtable}` tag) and per-trait dispatcher; a virtual `Fn::call`/`FnMut::call_mut` dispatches to the closure body, or for a fn item (rustc's `FnPtrShim`) to the item, passing the argument tuple's fields; alloc's `Fn`/`FnMut` impls for `Box<F>` are lowered from their MIR | supported | `dyn_fn_*`, `dyn_fnmut_*` | a tag no coercion produced reaches `assert(false)`; `dyn FnOnce` is the next row; a coercion whose concrete type is a pointer or box to a dyn value is rejected, since the dispatcher would call itself through core's forwarding impl without bound (`unsupported_dyn_fn_nested`, `unsupported_dyn_fn_boxed_ref`) |
 | `dyn` of auto traits only (`Box<dyn Send>`, `Box<dyn Trait + Send>` to `Box<dyn Send>`, a `Box<dyn Send>` in another) and of core traits outside `core::fmt` (`dyn Iterator`, `dyn Error`, `dyn Index`, `dyn Hasher`, crate-local traits with such a supertrait; `Iterator`, `DoubleEndedIterator` and `ExactSizeIterator` through `Box`): coercion, dynamic calls, drop | the existing dyn `struct_type2t` `{void *data; u64 vtable}` and dispatcher; for `dyn Send` the tag selects only the drop glue | supported (this PR) | `dyn_auto_*`, `dyn_core_trait_*`, `dyn_error_*`, `dyn_iterator_*` | dispatching every tag to one case fails 10 or more of the 16; no other tag exists (`ASSERT 0`) |
-| `dyn` of `core::fmt` traits (`&dyn Debug`) and of std and alloc traits, `dyn Any` methods (`downcast_ref` reads a `TypeId`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_dyn_any`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
+| `TypeId::of`, `TypeId` `==` and `!=`; `is`, `downcast_ref`, `downcast_mut` of `dyn Any` and `dyn Error`; `downcast` of `Box`, `Rc` and `Arc` of `dyn Any` and of `Box<dyn Error>` | `struct_type2t` of an `array_type2t` of two 64-bit `unsignedbv_type2t`, where core declares two pointers that are always integers; a constant is rustc's 128-bit type hash, read from the constant's memory; `==` is core's transmute of both sides to `u128` (the byte-level `transmute`) and `equality2t`; `Any::type_id` is a dyn call | supported | `type_id_*`, `dyn_any_*`, `box_dyn_any_*`, `rc_dyn_any_*`, `dyn_error_downcast_*` | two types share a `TypeId` only if their hashes collide, as in compiled code; the hash has no meaning to a program beyond equality, so `Ord` and `Hash` of a `TypeId`, which read it, are rejected (`unsupported_type_id_order`, `unsupported_type_id_hash`), and in a crate with `unsafe` code so is any cast of memory that holds a `TypeId` to another type (`unsupported_type_id_{pointer_cast,transmute,dyn_cast}`) |
+| `dyn` of `core::fmt` traits (`&dyn Debug`) and of std and alloc traits, `downcast` of `Box<dyn Error + Send>` (alloc transmutes the box), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_box_dyn_error_send_downcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | `fn` pointer comparisons (`==`, `<`), tuple-struct constructors coerced to `fn` | none | rejected | `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare` | `unsupported Rust fn pointer comparison`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | non-capturing closures coerced to `fn` pointers (`let f: fn(u8) -> u8 = |x| x + 1;`) and called through them | a wrapper function with the pointer's signature that takes a reference to a zero-sized local of the closure type and calls the closure body; `FunctionAddress` of the wrapper | supported (this PR) | `closure_fn_pointer_basic_pass`, `closure_fn_pointer_pass`, `closure_fn_pointer_{arg_order,overflow,select}_fail`, `unsupported_closure_fn_pointer_body` | rustc only permits the coercion without captures, so the environment carries no state |
@@ -192,6 +193,7 @@ limitations.
 | `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
 | `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_rc_slice`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
+| `#[repr(align(N))]`: the address of a local, a static, a constant, a `dangling()` pointer, an empty `Vec`'s buffer or a heap object | rustc's alignment of each type, set as the `alignment` attribute of the object's symbol where it exceeds the natural one; an assumption on the pointer after `malloc` and `realloc`, whose result is aligned only to 16; one empty static per alignment for a dangling pointer built from core's `Alignment` | supported (PR vrs/fix-12964-repr-align) | `repr_align_*`, `vec_empty_align_*`, `dangling_align_shared_fail` | the alignment passed to `dealloc` and `realloc` is not compared with the allocation's (esbmc#13034); a `[u8; 16]` (esbmc#13032) and a `repr(packed)` struct (esbmc#13033) are taken to be more aligned than Rust promises |
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
 | `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
 
@@ -4515,3 +4517,85 @@ claimed by open PRs.
   (`map(Box::new)`) is rejected, as for `Option::map`.
 - Next run: `<[T; N]>::each_ref` and `each_mut`, which stop at the transmute of
   `[*const T; N]` to `[&T; N]`, with `Box::new` as a function value.
+
+## `TypeId` and `dyn Any` increment
+
+`TypeId::of` stopped at its constant and `dyn Any` and `dyn Error` downcasts at the
+transmute in `TypeId`'s `==`. A `TypeId` is now a struct of two 64-bit integers holding
+rustc's type hash, so both reuse the integer constants and the byte-level `transmute`;
+alloc's `Box::downcast` bodies are lowered. No irep2 extension, no C++ change. Taken
+because trait objects lead the priority list, 3 Kani harnesses stopped here, and the
+larger groups are claimed by open PRs (`slice` tails, padded unions) or assert
+tolerances that Rust does not guarantee (`exp`, `ln`, `log*`, 10).
+
+- Fixtures (new, 19; `unsupported_dyn_any` removed): `type_id_{pass,fail}`,
+  `dyn_any_{pass,fail,mut_fail,unsafe_pass}`, `box_dyn_any_{pass,fail,leak_fail}`,
+  `rc_dyn_any_{pass,fail}`, `dyn_error_downcast_{pass,fail}`,
+  `unsupported_type_id_{order,hash,pointer_cast,transmute,dyn_cast}`,
+  `unsupported_box_dyn_error_send_downcast`.
+- GOTO (`type_id_fail`, `TypeId`'s `==`): `_4=*this; _3=(unsigned _ExtInt(128))(0 |
+  ((unsigned _ExtInt(128))((unsigned char)(_4.data[0] >> 0))) << 0 | ...); _0=_3 == _5`,
+  with `_4` a `tag-std::any::TypeId { unsigned long int [2] data; }`.
+- Soundness: rustc derives the hash from the crate's name too, so a program that reads
+  it would verify or fail depending on its file name. Every way found to read it is
+  rejected: field access in core, and in a crate with `unsafe` code transmutes, pointer
+  casts, `expose_provenance` and coercions to `dyn` of memory that holds a `TypeId`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1276/1276, Z3 4.13.3 1276/1276. The `--goto-functions-only` output of the 1257 older
+  fixtures equalled master's before the `unsafe` rejection was added. Unit tests: 985/985.
+- Native oracle: 13/13 agree with Bitwuzla's counterexamples and 13/13 with Z3's. Kani
+  0.69.0: 11/12 agree (it is not given `box_dyn_any_leak_fail`); on `type_id_pass` its
+  compiler panics (`not yet implemented`) at the `static` `Option<TypeId>`, and without
+  that static it reports SUCCESSFUL.
+- Mutation: master rejects every fixture that needs a `TypeId`; one hash for every type
+  changes 10 of the first 15 fixtures; without the field check the `order` and `hash`
+  ones fail; without `box_downcast` the 6 that downcast a box do; without the cast check
+  `unsupported_type_id_{pointer_cast,transmute,dyn_cast}` do.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `64ba348`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB:
+
+| Outcome (per harness) | master `6ce00a736` | this PR |
+|---|---|---|
+| verdict matches Kani | 285 (35.5%) | 288 (35.9%) |
+| verdict differs | 10 (1.2%) | 10 (1.2%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 71 (8.8%) | 68 (8.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+  New matches: `AssociatedTypes/type_of`, `DynTrait/any_cast_int` and
+  `FunctionCall/type_check`; no other harness changes outcome.
+- Limitations: in a crate with `unsafe` code, `*p` of a raw `p` to a `TypeId`, a
+  `static mut` `TypeId` and a `Vec` of them are rejected too (rustc's alignment check
+  and alloc cast the pointer). `downcast` of `Box<dyn Error + Send>` is rejected
+  (alloc transmutes the box), and so is a `Box<dyn Any>` coerced to `dyn Any` again.
+- Next run: `array::from_fn` and `<[T; N]>::map`, which stop at the constant
+  `MaybeUninit::uninit()` in core's `try_from_fn`; of 161 one-line probes of core and std
+  constructs, 119 verify on master and these two are the most basic that do not. By Kani
+  harnesses: thread-locals 2 (`ThreadLocalRef`), `extern` functions 8 (need a model of an
+  unknown body).
+
+## Object alignment increment
+
+`rust_type_infot` carries rustc's alignment. `object_type` in `rust_mir.cpp` sets it
+as the `alignment` attribute of a symbol when it exceeds the natural one,
+`align_allocation` assumes it of what `malloc` and `realloc` return, and the new op
+`dangling` selects an empty static by the runtime `Alignment`. No irep2 and no
+shared-code change.
+
+- Fixtures: 9 new. `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`:
+  Bitwuzla 0.9.0 1336/1336, Z3 4.13.3 1336/1336.
+- GOTO (`--goto-functions-only`): `Box::new` of a type of alignment 64 is followed by
+  `ASSUME 64 <= 16 || ((unsigned long int)b.0.pointer.pointer & 64 - 1) == 0`;
+  `Vec::new` assigns `_2._inner_repr_trick.discriminant == 536870912 ? (unsigned char
+  *)(&rust::dangling::536870912) : ...`, one static for each power of two up to 2^29.
+- Native oracle: 9/9 agree. Kani 0.69.0: 7/9. It reports SUCCESSFUL for
+  `repr_align_object_fail` and `repr_align_heap_fail`, where the native address is not
+  a multiple of twice the alignment. An assertion that is false at the end of each
+  `_pass` fixture still fails, so the assumptions are satisfiable.
+- Mutation, both solvers: with master's frontend the four `_pass` fixtures fail. Each
+  alignment (object, box, allocator, dangling) dropped fails a `_pass` fixture, and
+  doubled for an object, an allocation or a dangling pointer fails a `_fail` one; one
+  static for all dangling pointers fails `dangling_align_shared_fail`.
+  `repr_align_zst_append_fail` pins the length only.
+- Unit tests: 985/985. Coverage: unmeasured.

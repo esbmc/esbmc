@@ -668,6 +668,7 @@ bool solidity_convertert::get_sol_builtin_ref(
               exprt val;
               if (get_expr(func["arguments"][0], expr["argumentTypes"][0], val))
                 return true;
+              val = make_struct_with_own_arrays(val, true, l);
               c_implicit_typecast(val, elem_type, ns);
               assign_elem.copy_to_operands(idx_expr, val);
             }

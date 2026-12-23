@@ -45,6 +45,11 @@ inline bool contains_cpp_throw(const exprt &expr)
   return false;
 }
 
+inline bool has_bool_type(const exprt &e)
+{
+  return is_bool_type(python_expr::scalar_probe_type(e.type()));
+}
+
 // Python AST statement-id (e.g. "If", "Return") -> internal StatementType.
 inline StatementType get_statement_type(const nlohmann::json &element)
 {

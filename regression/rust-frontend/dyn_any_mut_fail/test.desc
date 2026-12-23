@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 17 
+^  assertion failed: signed == x$
+^VERIFICATION FAILED$
