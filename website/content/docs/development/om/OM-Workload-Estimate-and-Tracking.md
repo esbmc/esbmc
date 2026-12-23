@@ -3,7 +3,11 @@ title: Operational Model Workload Estimate and Tracking
 ---
 
 
-We need to adapt our C++ OMs for the new Clang-based C++ frontend. This page tracks the progress of OM fixes - number of issues/PRs for each OM.  
+This page is a historical record. It tracked how the C++ OMs were adapted when
+ESBMC moved to the Clang-based C++ frontend: the number of issues and PRs for
+each OM. The line counts and statuses below are from that migration and are no
+longer maintained; for example, `src/cpp/library/string` now has 3410 lines,
+not 2845. Use the commands below to get current counts.
 
 ## Get LOCs for all OMs in descending order: 
 In src/cpp/library run the following commands: 
