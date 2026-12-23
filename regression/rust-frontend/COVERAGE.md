@@ -127,7 +127,7 @@ limitations.
 | `Vec` from iterators: `collect::<Vec<_>>()` and `extend` of ranges, slice iterators, `from_fn` and their adapters; `collect` of a `vec::IntoIter` (reused allocation, partly consumed) and of its adapters (`map`, `filter`, `enumerate`, `skip`, `take`: in place when the element types have the same alignment, shrinking the buffer when needed); `extract_if` of integer elements | alloc's own MIR for `spec_from_iter`, `in_place_collect` and `extract_if`; their `ptr::copy` and `copy_nonoverlapping` of integers are one `memmove` or `memcpy` as in core (`core_integer_copy`) | supported (this PR) | `vec_collect_*`, `vec_extend_map_*`, `vec_extract_if_*`, `vec_into_iter_collect_pass`, `unsupported_vec_extract_if_struct` | a copy of non-integer elements (`extract_if` or a partly consumed `collect` of structs or `char`) and elements with drop glue are rejected. A loop over a `vec::IntoIter` does not terminate under plain BMC (see the increment note), so those fixtures use `--incremental-bmc`. `Vec<()>` is supported (`vec_unit_collect_*`) |
 | `Vec::spare_capacity_mut`, `Vec::extend_from_within`, `Vec::retain`, `retain_mut`, `dedup`, `dedup_by`, `dedup_by_key` | alloc's own MIR. A slice raw-pointer aggregate accepts a data pointer of any thin pointee, retyped by `typecast2t` (rustc's GVN drops the cast to `*mut MaybeUninit<T>`). The `copy_nonoverlapping` of `spec_extend_from_within`, `retain_mut` and `dedup_by` is the checked copy of `append_elements`: non-overlap asserted, bounds and validity from symex | supported (this PR) | `vec_spare_capacity_*`, `vec_extend_from_within_*`, `vec_retain_*`, `vec_dedup_*` | `retain` and `dedup` loops, and `extend_from_within` of a nondeterministic range, need `--incremental-bmc`. Elements with drop glue are dropped once each since #12806 (`vec_retain_drop_*`) |
 | `Vec::remove`, `Vec::swap_remove` on integer elements | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*`, `unsupported_vec_remove_tuple` | elements that are not integers are rejected at `ptr::copy` |
-| `String::insert`, `insert_str`, `remove`, `remove_matches` | alloc's MIR; the byte copies inside are one `memmove` or `memcpy` (`core_integer_copy`) | in progress (PR `vrs/ch10-string-insert-remove`) | | |
+| `String::insert`, `insert_str`, `remove`, `remove_matches` | alloc's MIR; the byte copies inside are one `memmove` or `memcpy` (`core_integer_copy`), as for `Vec::insert`; the crate may enable `string_remove_matches` | supported (this PR) | `string_insert_*`, `string_remove_*` | `insert_str` and `remove_matches` need `--incremental-bmc`; a string built by `push` of nondeterministic chars gives no verdict in 60 s |
 | `Vec::insert` on integer elements | alloc's MIR; the `ptr::copy` inside `insert_mut` is one memmove (`core_integer_copy`), as for `Vec::remove` | supported (this PR) | `vec_insert_*`, `vec_remove_wide_*`, `unsupported_vec_remove_tuple` | an `insert` after a `remove` with a symbolic index needs `--incremental-bmc` (see the increment note) |
 | `vec![a, b, c]` and `vec![]` of sized elements without drop glue; `vec![x; n]` of integers, `bool` and `char` | `vec![a, b]` is `Box::new_uninit` (`box_new_uninit`'s `*mut u8` becomes the box pointer, `typecast2t`), a write of the array through the pointer to `MaybeUninit<[T; N]>`, `Box::assume_init` (the box pointer retyped), the `Box<[T; N]>` to `Box<[T]>` unsize (`constant_struct2t{&a[0], N}` as for a reference) and `into_vec`. `MaybeUninit<T>` is a `struct_type2t` holding only `value`, so its size is `T`'s; field 1 maps to member 0 and the `uninit` field is rejected. `vec![x; n]` is alloc's `from_elem`: `u8`/`i8` and zero elements use `write_bytes` and zeroed allocation, each a `malloc` and a loop assigning through `dereference2t(add2t(p, i))` (`fill`); other elements use `extend_with` | supported (this PR) | `vec_macro_*`, `box_slice_*`, `unsupported_vec_macro_*` | `Box<[T]>` exists only from an array coercion and its drop frees the slice's data pointer (`box_slice_leak_pass`: freeing the slice struct made Z3 abort). `write_bytes` of a non-integer element and core's `copy_nonoverlapping` are still `unmodelled`: reaching one is a failed assertion. A failing property after `extend_with` (`vec![5u32; 2]`, `Vec::resize`) takes Z3 over 20 s (the same with `assert!(false)`); the passing direction takes 1-11 s |
 | `unsafe` raw pointer dereference in the crate: reads, writes and field projections through thin `*const T` and `*mut T` obtained from `&raw`, casts and references | `dereference2t` as for a reference, behind rustc's `null pointer dereference` and `misaligned pointer dereference` asserts (the crate is compiled with debug assertions) and ESBMC's validity, bounds and alignment checks; when the crate has any `unsafe` code, `StorageLive` is `code_decl2t` and `StorageDead` is `code_dead2t` for every local, so a pointer to a local whose scope ended fails `accessed expired variable pointer` | supported (#12202) | `unsafe_raw_deref_*` | before this, `StorageDead` was dropped, which is sound only while no pointer can outlive its local; `unsafe_raw_deref_dangling_fail` read SUCCESSFUL without it. Native Rust panics only for the null and misaligned cases; Miri (not the panic oracle) confirms the dangling and out-of-bounds fixtures as UB. No null pointer can be formed (`ptr::null` and integer-to-pointer casts are rejected), so the null assert is unreachable here. Pointer arithmetic, `ptr::read`/`write`/`copy`, uninitialised reads, provenance and the other unsafe calls stay rejected |
@@ -4733,3 +4733,29 @@ definition path. Two `extern` declarations of one symbol were two globals, so
 - Limitations: thread-locals of types with drop glue (`RefCell<Vec<_>>`, `String`), and
   `ptr::eq` of pointers to different objects, which still fails the same-object claim.
 - Next run: `Box::new` as a function value (`map(Box::new)`).
+
+## `String::insert` and `remove` increment
+
+Driver-only: `core_integer_copy` also accepts the copies inside alloc's `String::insert`,
+`insert_str`, `remove` and `remove_matches`, and `-Zallow-features` lists
+`string_remove_matches`. No C++ and no irep2 change.
+
+- Fixtures (new, 10): `string_insert_{pass,shift_fail,boundary_fail}`,
+  `string_insert_str_{pass,shift_fail}`, `string_remove_{pass,shift_fail,end_fail}`,
+  `string_remove_matches_{pass,shift_fail}`.
+- GOTO (`string_insert_str_pass`, in `insert_str`): `memmove((void *)dst, (void *)src,
+  count * 1)`, then `ASSERT !(SAME-OBJECT(src, dst)) || ...` for `copy_nonoverlapping`, then
+  `memcpy((void *)dst, (void *)src, count * 1)`.
+- Mutation: with master's driver all 10 are rejected. Dropping the `memmove` fails the 8
+  that read a shifted byte, the `_shift_fail` ones by reading SUCCESSFUL; the two panics,
+  `boundary` and `end`, do not depend on it.
+- Rust fixtures, `testing_tool.py --timeout 120`, 4 jobs: Bitwuzla 0.9.0 1399/1400, Z3
+  4.13.3 1399/1400. `memrchr_rfind_pass` exceeded the cap and reads SUCCESSFUL in 115 s
+  with 2 jobs under each; its GOTO program is the same with master's driver.
+- Native oracle: 10/10 agree with Bitwuzla, the 6 `_fail` ones also with Z3's
+  counterexamples. Kani 0.69.0: 8/10 agree; for `boundary` and `end` it fails the same
+  panic but reports a line in std.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Not run: the Kani suite (`oracle/adapt_kani.py`).
+- Limitations: `drain`, `retain`, `replace_range`, `split_off`, `into_boxed_str` and
+  `from_utf16*` stay rejected.
