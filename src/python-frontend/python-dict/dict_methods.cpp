@@ -143,7 +143,7 @@ exprt python_dict_handler::handle_dict_get(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   // Check if key was found (index != SIZE_MAX)
   exprt key_found = build_key_found(index_var); // V.3
@@ -333,6 +333,8 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   if (is_dict_type(result_type))
     throw std::runtime_error("setdefault(): dict value type is not supported");
+  const typet value_type = result_type;
+  result_type = result_type_with_default(value_type, default_value);
 
   default_value = converter_.wrap_if_optional(default_value, result_type);
 
@@ -380,7 +382,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   // Check if key was found (index != SIZE_MAX)
   exprt key_found = build_key_found(index_var); // V.3
@@ -423,7 +425,7 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // Cast and assign the retrieved value to result_type
   exprt retrieved_value;
-  const type2tc result2 = migrate_type(result_type);
+  const type2tc result2 = migrate_type(value_type);
   if (is_floatbv_type(result2))
   {
     exprt value_as_float_ptr =
@@ -433,8 +435,9 @@ exprt python_dict_handler::handle_dict_setdefault(
   else if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
   {
     exprt value_as_int_ptr =
-      build_typecast(obj_value, pointer_typet(result_type));
-    retrieved_value = build_dereference(value_as_int_ptr, result_type);
+      build_typecast(obj_value, pointer_typet(value_type));
+    retrieved_value = as_result_type(
+      build_dereference(value_as_int_ptr, value_type), result_type);
   }
   else if (is_bool_type(result2))
   {
@@ -787,7 +790,7 @@ exprt python_dict_handler::handle_dict_pop(
   try_find_call.arguments().push_back(key_info.elem_size);
   try_find_call.type() = size_type();
   try_find_call.location() = location;
-  converter_.add_instruction(try_find_call);
+  converter_.add_instruction(key_lookup(try_find_call, key_expr, call_node));
 
   exprt key_found = build_key_found(index_var); // V.3
 

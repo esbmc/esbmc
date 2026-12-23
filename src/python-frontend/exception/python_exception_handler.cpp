@@ -537,6 +537,34 @@ std::string imported_module_of(
   }
   return "";
 }
+
+// str(e) of a builtin exception raised with constant `args`, as a str
+// constant: the repr of the argument tuple when there are several, else
+// the str of a lone int, bool or None. Null when the arguments are not all
+// such constants, or are one str, which is its own message (#12711).
+nlohmann::json constant_exception_message(const nlohmann::json &args)
+{
+  std::string text;
+  for (const auto &arg : args)
+  {
+    const std::string repr = arg.contains("encoded_bytes")
+                               ? std::string()
+                               : string_handler::fstring_repr_of_constant(arg);
+    if (repr.empty())
+      return nullptr;
+    text += (text.empty() ? "" : ", ") + repr;
+  }
+  if (args.size() == 1 && args[0]["value"].is_string())
+    return nullptr;
+
+  nlohmann::json message = {{"_type", "Constant"}};
+  message["value"] = args.size() == 1 ? text : "(" + text + ")";
+  for (const char *key :
+       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+    if (args[0].contains(key))
+      message[key] = args[0][key];
+  return message;
+}
 } // namespace
 
 std::string python_exception_handler::module_class_name(
@@ -584,19 +612,26 @@ exprt python_exception_handler::build_builtin_exception(
   exprt arg;
   if (exc.contains("args") && !exc["args"].empty() && !exc["args"][0].is_null())
   {
-    const auto &json_arg = exc["args"][0];
+    const nlohmann::json folded = constant_exception_message(exc["args"]);
+    const auto &json_arg = folded.is_null() ? exc["args"][0] : folded;
     exprt tmp = converter_.get_expr(json_arg);
     if (tmp.type().is_array())
       arg = build_address_of(string_constantt(
         converter_.get_string_handler().process_format_spec(json_arg),
         tmp.type(),
         string_constantt::k_default));
-    else
+    else if (tmp.type().is_pointer())
       // tmp is already the char* built for a message we can't know up
       // front (e.g. an f-string with a variable in it). string_constantt
       // needs a fixed-size array type, so just reuse tmp instead of
       // rebuilding one with the wrong type.
       arg = tmp;
+    else
+    {
+      // A scalar argument's message is its str() (#12711).
+      string_handler &strings = converter_.get_string_handler();
+      arg = strings.get_array_base_address(strings.convert_to_string(tmp));
+    }
   }
   else
   {

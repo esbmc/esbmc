@@ -1173,6 +1173,32 @@ own_parameters_named(const nlohmann::json &args, const std::string &name)
   return n;
 }
 
+void python_converter::pass_str_literals(
+  const nlohmann::json &args,
+  const code_typet *callee,
+  exprt::operandst &arguments)
+{
+  if (!callee)
+    return;
+  const std::size_t first = arguments.size() - args.size();
+  for (std::size_t i = 0; i < args.size(); ++i)
+  {
+    const nlohmann::json &arg = args[i];
+    exprt &value = arguments[first + i];
+    // A str literal bound to a str parameter is passed as a string constant,
+    // as a direct call passes it, so the callee knows it is not null (#12815).
+    if (
+      first + i < callee->arguments().size() &&
+      callee->arguments()[first + i].type().is_pointer() &&
+      value.type().is_array() && arg.value("_type", "") == "Constant" &&
+      arg["value"].is_string() && !is_bytes_literal(arg))
+      value = string_constantt(
+        arg["value"].get<std::string>(),
+        value.type(),
+        string_constantt::k_default);
+  }
+}
+
 /// The variable a call `name(...)` reads its callee from, `name` being
 /// \p func. A function body is converted before the module binds a global it
 /// calls through (#10635).
@@ -1891,9 +1917,10 @@ static exprt keyword_argument_value(
   size_t i,
   const nlohmann::json &kw)
 {
-  if (i < args.size() && !args[i].id().empty() && !args[i].is_nil())
-    return args[i];
-  return converter.get_expr(kw["value"]);
+  const bool bound =
+    i < args.size() && !args[i].id().empty() && !args[i].is_nil();
+  // A method call converts as a statement, which has no value to pass.
+  return call_as_value(bound ? args[i] : converter.get_expr(kw["value"]));
 }
 
 exprt python_converter::get_function_call(const nlohmann::json &element)
@@ -2384,6 +2411,8 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
             arg_expr = address_of_exprt(arg_expr);
           call.arguments().push_back(arg_expr);
         }
+        pass_str_literals(
+          positional["args"], resolved_func_type, call.arguments());
       }
 
       // Fill omitted trailing parameters that carry a default value (e.g. a
