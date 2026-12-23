@@ -2266,8 +2266,6 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::dangling:
   {
     const expr2tc pointer = place(object.dst).first;
-    if (!is_pointer_type(pointer->type))
-      invalid("dangling non-pointer");
     body.push_back(code_assign2tc(
       pointer,
       dangling(alignment_value(operand(object.lhs).first), pointer->type),
@@ -2694,6 +2692,8 @@ void convertert::align_allocation(
 // the address has no known alignment.
 expr2tc convertert::dangling(const expr2tc &align, const type2tc &pointer)
 {
+  if (!is_pointer_type(pointer))
+    invalid("dangling non-pointer");
   const type2tc empty =
     array_type2tc(get_uint8_type(), gen_zero(size_type2()), false);
   expr2tc result;
