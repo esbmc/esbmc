@@ -117,6 +117,7 @@ limitations.
 | `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail`  | `u128` and `i128` take the same path (`ilog128_pass`) |
 | `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected (`unsupported_print_user_display` pins an assertion inside a `Display` impl); the check covers every `fmt::rt::Argument` the calling body builds, and `_print`'s panic on a failed stdout write is not modelled |
 | `unsafe` blocks in the crate: calls to `NonZero::new_unchecked` and `hint::assert_unchecked`; transmutes of a pointer to `usize`, to `char` and of a type to itself | the crate is no longer compiled with `--forbid=unsafe_code`; core's `assert_unsafe_precondition!` for both calls is the panic that reports a violated condition | supported (#12184) | `unsafe_assert_unchecked_*`, `unsafe_new_unchecked_*` | only these calls lower; any other unsafe call, another transmute and a union read are rejected (`unsupported_unsafe_*`) rather than lowered without their checks; raw pointer dereferences are lowered with their checks (row below); the native oracle accepts the abort of a failed precondition check as a panic |
+| closures written inside an `unsafe` block or an `unsafe fn`; `fn` pointers to an `unsafe fn` | the closure body gets the checks and rejections of the `unsafe` code around it (`user_unsafe` also looks at the enclosing blocks and function); a pointer to a function of the crate is lowered as before, one to a library `unsafe fn` is rejected | supported (this PR) | `unsafe_closure_*`, `unsafe_fn_pointer_*`, `unsupported_unsafe_closure_*`, `unsupported_unsafe_fn_pointer_*` | before this, `unsafe { (\|\| slice::from_raw_parts(p, 3))() }` on two elements read SUCCESSFUL, and so did a call of `Box::from_raw` on a stack address through a `fn` pointer or a `const` one; the checks are made at a call by name, so a call through a pointer would have none |
 | `unsafe` calls to `char::from_u32_unchecked` and `Layout::from_size_align_unchecked` in the crate | core's body, whose `assert_unsafe_precondition!` reports an invalid `char` or an invalid size and alignment | supported (this PR) | `unsafe_char_from_u32_unchecked_*`, `unsafe_layout_unchecked_*` | the crate may call both; a `char` above `0x10FFFF` or a surrogate, an alignment that is not a power of two and a size whose round-up exceeds `isize::MAX` each fail core's precondition (`_fail` fixtures); the `Alignment` field of the `Layout` is a transmute lowered by core's body. The native oracle agrees (the `char` panic is reported inside core, not at the call site); Kani 0.68.0 reports the four `_fail` fixtures SUCCESSFUL because it does not check core's precondition |
 | `Vec<T>` of sized elements without drop glue: `new`, `with_capacity`, `push` (with growth), `pop`, `len`, `is_empty`, indexing, `&Vec` as `&[T]`, drop | alloc's own MIR for `Vec`, `RawVec`, `RawVecInner` and `Global` (struct, pointer, `Option`, `Layout` IREP2 as for other core code). Only the allocator edges are native: `__rust_alloc`/`__rust_realloc`/`__rust_dealloc` become `malloc`, `realloc` and `free` (allocation assumed to succeed, as for `Box::new`), `alloc::raw_vec::handle_error` is the `capacity overflow` panic, `NonNull::dangling` and `Layout::dangling_ptr` point at a static (ESBMC has no integer-to-pointer cast): of the pointee type when it is zero-sized, else an empty array, so any access of a non-zero-sized pointee is out of bounds (#12313), `ctpop` is a sum of bit tests, an `Alignment` is its enum discriminant (`field 0` of the enum), `UsizeNoHighBit` constants are one-field structs | supported (this PR) | `vec_push_pass`, `vec_two_pass`, `vec_nondet_pass`, `vec_grow_pass`, `vec_pop_pass`, `vec_empty_slice_pass`, `vec_index_fail`, `vec_value_fail`, `vec_len_fail`, `vec_pop_empty_fail`, `unsupported_vec_macro` | `write_bytes`, `copy_nonoverlapping` and zeroed allocation fail when reached (no memset/memcpy model is linked); allocation failure is not modelled; the empty `Vec`'s pointer is a distinct static, not a numeric alignment; failing verdicts with two or more pushes took 30 s to over 250 s under Z3 (the fixtures keep their failing cases to one push) |
 | reads and writes through a pointer of `()` and of zero-sized tuples, arrays and structs that hold a `()` (`*p`, `*p = ()`, `(*p).0`, `ptr::read`, `ptr::write`, `Vec<()>::push`, `pop` and indexing) | a write assigns a local instead of `*p`; a read is the zero-sized constant of the type (`0` for `()`); through a reference or a box, first `code_assert2t` that the pointer is not null (`non_null`) | supported (#12758) | `vec_unit_*`, `unsafe_unit_*` | `()` is one byte here and zero bytes in Rust, so the dereference checks failed at addresses where a size-zero access is valid (`core::ptr`, "Safety"): dangling, past the end and, for `read` and `write`, null. Only an inhabited pointee of size 0 and alignment 1 is exempt: `(u8, ())` keeps its checks (`unsafe_unit_field_ptr_end_fail`), and a borrow of a null `*mut ()` still fails (`unsafe_unit_ref_null_fail`), as does an access through a null reference (`unsafe_unit_null_*`). `vec![(); n]`, `vec![(), ()]`, `VecDeque<()>` and `<*mut ()>::as_ref` are still rejected. Copies: next row |
@@ -4637,11 +4638,9 @@ because the `array::from_fn` increment named it next; #12949 holds the larger gr
 | rejected by the frontend | 68 (8.5%) | 68 (8.5%) |
 | rejected by rustc | 428 (53.3%) | 428 (53.3%) |
 
-- Known unsoundness, on master too: `user_unsafe` looks for an `unsafe` block only
-  inside the body itself, so a closure written within an outer `unsafe` block escapes
-  the checks on `unsafe` code. `unsafe { (|| transmute::<u8, NonZeroU8>(0))() }`
-  verifies, where the same transmute outside the closure is rejected.
-- Next run: that check. Then `Box::new` as a function value (`map(Box::new)`) and
+- The unsoundness of closures within an outer `unsafe` block is fixed in the next
+  section.
+- Next run: `Box::new` as a function value (`map(Box::new)`) and
   `thread_local!`, two of the 31 rejections among 99 one-line probes of core and std
   constructs (67 verify on master).
 
@@ -4822,3 +4821,48 @@ that the whole pointee is valid and at most `isize::MAX` bytes. Before, `&*p` of
   `A` of alignment 64) is rejected, with the message `offset of an unsized tail`.
 - Next run: `Rc::from` and `Arc::from` of a slice (alloc's `copy_from_slice` into a
   `RcInner<[T]>`), with `RefCell<[T]>`.
+## Closures in `unsafe` code increment
+
+`user_unsafe` decides which bodies get the checks of `unsafe` calls. It looked only inside
+the body, so a closure within an outer `unsafe` block or an `unsafe fn` had none of them,
+and neither had a library `unsafe fn` called through a `fn` pointer. No irep2 extension, no
+C++ change. Taken because the previous increment left it as a known unsoundness.
+
+- Fixtures (new, 16): `unsafe_closure_box_from_raw_{pass,fail}`,
+  `unsafe_closure_from_raw_parts_{pass,fail}`, `unsafe_closure_nested_cstr_{pass,fail}`,
+  `unsafe_closure_unsafe_fn_fail`, `unsafe_closure_outside_pass`,
+  `unsafe_fn_pointer_local_{pass,fail}`, `unsafe_fn_pointer_trait_impl_pass`,
+  `unsupported_unsafe_closure_{call,transmute}`,
+  `unsupported_unsafe_fn_pointer_{box_from_raw,const,utf8}`. Two older closure rejections
+  now stop at the `unsafe` checks, so their expected diagnostic names those.
+- GOTO (`unsafe_closure_box_from_raw_fail`, `main::{closure#0}`), absent on master:
+  `ASSERT is_dynamic[POINTER_OBJECT(_2)] && VALID_OBJECT(_2) && DYNAMIC_SIZE(_2) == 4 &&
+  POINTER_OFFSET(_2) == 0`, before `FUNCTION_CALL: _0=Box::<u32>::from_raw(_2)`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla
+  0.9.0 1362/1362, Z3 4.13.3 1362/1362. Unit tests: 985/985.
+- Native oracle: 7/11 agree with Bitwuzla's counterexamples and 7/11 with Z3's; Kani
+  0.69.0: 7/11. The other four are the `_fail` fixtures whose undefined behaviour does not
+  panic. Miri reports three of them (`box_from_raw`, `from_raw_parts`, `unsafe_fn`) and
+  accepts their valid counterparts. Kani fails the same three, inside the library.
+  `nested_cstr_fail` breaks the documented contract of `from_bytes_with_nul_unchecked`,
+  which neither Miri nor Kani checks.
+- Mutation: with master's driver 11 of the 18 new or changed fixtures fail; without the
+  enclosing blocks 7 do, without the enclosing function 8, with every closure
+  taken as `unsafe` 1 (`outside_pass`), without the pointer check 3, and with it applied to
+  the crate's functions too 3.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. No harness changes outcome.
+
+| Outcome (per harness) | master `3557f221f` | this PR |
+|---|---|---|
+| verdict matches Kani | 290 (36.1%) | 290 (36.1%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 68 (8.5%) | 68 (8.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: a `fn` pointer to a library `unsafe fn` whose own body checks its condition
+  (`Vec::set_len`) is rejected too, where master verified it; in a constant the diagnostic
+  is `unsupported Rust constant`.
+- Next run: `Box::new` as a function value (`map(Box::new)`) and `thread_local!`.

@@ -4,6 +4,7 @@
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/module/global_scope.h>
 #include <util/config/config.h>
 #include <util/symtab/context.h>
@@ -490,6 +491,59 @@ TEST_CASE(
     const exprt number("symbol", double_type());
     REQUIRE(type_utils::is_float_vs_char(value, number) == c.is_char);
     REQUIRE(type_utils::is_float_vs_char(number, value) == c.is_char);
+  }
+}
+
+TEST_CASE(
+  "is_void_pointer accepts only a pointer to the empty type",
+  "[python-frontend][irep2][void-pointer]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet unsized = array_typet(signedbv_typet(64), nil_exprt());
+  struct_typet holds_unsized;
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  code_typet returns_unsized;
+  returns_unsized.return_type() = unsized;
+
+  using python_expr::is_void_pointer;
+  REQUIRE(is_void_pointer(any_type()));
+  REQUIRE(is_void_pointer(migrate_type(any_type())));
+
+  const std::vector<typet> others = {
+    empty_typet(),
+    bool_typet(),
+    long_long_int_type(),
+    none_type(),
+    array_typet(empty_typet(), from_integer(4, size_type())),
+    pointer_typet(char_type()),
+    pointer_typet(any_type()),
+    pointer_typet(symbol_typet("tag-A")),
+    pointer_typet(array_typet(char_type(), from_integer(4, size_type()))),
+    pointer_typet(code_typet())};
+  for (const typet &t : others)
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(is_void_pointer(t));
+    REQUIRE_FALSE(is_void_pointer(migrate_type(t)));
+  }
+
+  // migrate_type crashes on these or reads them as empty.
+  const std::vector<typet> not_migrated = {
+    typet(),
+    static_cast<const typet &>(get_nil_irep()),
+    typet("pointer"),
+    pointer_typet(static_cast<const typet &>(get_nil_irep())),
+    unsized,
+    pointer_typet(unsized),
+    pointer_typet(pointer_typet(unsized)),
+    pointer_typet(holds_unsized),
+    pointer_typet(returns_unsized)};
+  for (const typet &t : not_migrated)
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(is_void_pointer(t));
   }
 }
 

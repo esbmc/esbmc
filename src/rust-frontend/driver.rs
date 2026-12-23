@@ -1122,7 +1122,14 @@ fn union_fields<'tcx>(
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     (!fields.is_empty() && layout.size.bytes() == size).then_some(fields)
 }
-// Whether the crate wrote an `unsafe` block, or an `unsafe fn`, in a body.
+fn unsafe_block(block: &rustc_hir::Block<'_>) -> bool {
+    matches!(
+        block.rules,
+        rustc_hir::BlockCheckMode::UnsafeBlock(rustc_hir::UnsafeSource::UserProvided)
+    )
+}
+// Whether the crate wrote an `unsafe` block, or an `unsafe fn`, in a body or,
+// for a closure, around it.
 struct UserUnsafe<'tcx> {
     tcx: TyCtxt<'tcx>,
     found: bool,
@@ -1133,10 +1140,7 @@ impl<'tcx> Visitor<'tcx> for UserUnsafe<'tcx> {
         self.tcx
     }
     fn visit_block(&mut self, block: &'tcx rustc_hir::Block<'tcx>) {
-        self.found |= matches!(
-            block.rules,
-            rustc_hir::BlockCheckMode::UnsafeBlock(rustc_hir::UnsafeSource::UserProvided)
-        );
+        self.found |= unsafe_block(block);
         intravisit::walk_block(self, block);
     }
 }
@@ -1144,8 +1148,16 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     let Some(local) = id.as_local() else {
         return false;
     };
-    if matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
-        && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
+    let root = tcx.typeck_root_def_id(id);
+    if matches!(tcx.def_kind(root), DefKind::Fn | DefKind::AssocFn)
+        && tcx.fn_sig(root).skip_binder().safety().is_unsafe()
+    {
+        return true;
+    }
+    if root != id
+        && tcx
+            .hir_parent_iter(tcx.local_def_id_to_hir_id(local))
+            .any(|(_, node)| matches!(node, rustc_hir::Node::Block(b) if unsafe_block(b)))
     {
         return true;
     }
@@ -3720,6 +3732,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 DefKind::Fn | DefKind::AssocFn
             )
         {
+            // The checks of a library's `unsafe fn` are made where it is
+            // called by name; a call through a pointer has none.
+            if self.entry.is_none()
+                && !f.def_id().is_local()
+                && self
+                    .tcx
+                    .fn_sig(f.def_id())
+                    .skip_binder()
+                    .safety()
+                    .is_unsafe()
+            {
+                return self.fail(span, "fn pointer to an unsafe library function");
+            }
             self.function_index(f, span)
         } else {
             self.fail(span, "fn pointer")
@@ -6306,8 +6331,7 @@ fn lower<'tcx>(
                     // core's `drop_in_place` of a sized pointee or a slice with
                     // drop glue (`Rc::drop_slow` dropping its value, `Vec`
                     // dropping its elements) runs the glue on the pointer.
-                    // A closure in the crate's `unsafe` code gets here too, so a
-                    // slice, whose elements are not checked, needs a library
+                    // A slice, whose elements are not checked, needs a library
                     // body.
                     ("core", _, [pointer], Some(target))
                         if tcx.item_name(id).as_str() == "drop_in_place"

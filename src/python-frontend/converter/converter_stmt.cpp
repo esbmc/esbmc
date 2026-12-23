@@ -1540,8 +1540,7 @@ void python_converter::handle_assignment_type_adjustments(
   // is left untouched so it is not silently reinterpreted as an integer, and a
   // float member (which would need a bit-reinterpretation) is left unchanged.
   if (
-    lhs.id() == "member" && rhs.type().is_pointer() &&
-    rhs.type().subtype().id() == "empty" &&
+    lhs.id() == "member" && python_expr::is_void_pointer(rhs.type()) &&
     is_bv_type(scalar_probe_type(lhs.type())))
   {
     rhs = typecast_exprt(rhs, lhs.type());
@@ -1750,8 +1749,7 @@ void python_converter::handle_assignment_type_adjustments(
     else if (
       (!has_annotation || annotation_yields_to_rhs(ast_node, rhs)) &&
       !rhs.type().is_empty() && lhs.type() != rhs.type() &&
-      !rhs.type().is_code() &&
-      !(rhs.type().is_pointer() && rhs.type().subtype().id() == "empty") &&
+      !rhs.type().is_code() && !python_expr::is_void_pointer(rhs.type()) &&
       // Never re-type a tuple-struct symbol to a non-tuple in place — it
       // corrupts already-emitted tuple member reads (see the fresh-alias
       // gate in get_var_assign, which handles such rebinds on the
@@ -7453,7 +7451,7 @@ bool python_converter::needs_fresh_retype_slot(
   const bool tuple_to_nontuple_rebind =
     tuple_handler_->is_tuple_type(lhs.type()) && !rhs.type().is_empty() &&
     !tuple_handler_->is_tuple_type(rhs.type()) && !rhs.type().is_code() &&
-    !(rhs.type().is_pointer() && rhs.type().subtype().id() == "empty");
+    !python_expr::is_void_pointer(rhs.type());
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
          is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
