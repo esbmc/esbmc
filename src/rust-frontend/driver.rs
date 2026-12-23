@@ -5525,6 +5525,7 @@ fn lower<'tcx>(
                             op: Op::RcRaw,
                             line,
                             lhs: pointer,
+                            rhs: FfiOperand::bits(Type::U64, align.into()),
                             overflow: size as usize,
                             variant: offset as usize,
                             ..Default::default()
@@ -5547,6 +5548,7 @@ fn lower<'tcx>(
                                 op: Op::BoxRaw,
                                 line,
                                 lhs: pointer,
+                                rhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
                                 overflow: layout.size.bytes() as usize,
                                 ..Default::default()
                             });
@@ -6487,12 +6489,13 @@ fn lower<'tcx>(
                         call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, size, _], Some(target))
+                    ("alloc", _, [pointer, size, align], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_dealloc" =>
                     {
                         t.op = Op::Free;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
                         call_args.push(ctx.operand(&size.node)?);
+                        call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
                     ("alloc", _, [], Some(target))
