@@ -3433,3 +3433,8 @@ stated there; no challenge is solved.
 
 Next by priority: niche tags (the rest of esbmc#12851), then the `append` false
 alarm esbmc#12914, then initialisation tracking (esbmc#12850), which Ch23 requires.
+
+### Native frontend: the alignment `repr(align)` asks for (esbmc#12964)
+
+Status: in progress (this PR, `vrs/fix-12964-repr-align`). Chosen by the rule that
+a wrong verdict outranks a missing feature: `Vec::append` is a Ch23 target.
