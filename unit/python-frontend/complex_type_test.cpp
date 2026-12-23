@@ -49,6 +49,15 @@ TEST_CASE("complex type helpers", "[python-frontend][complex]")
     REQUIRE(promoted.operands()[0].type() == double_type());
     REQUIRE(promoted.operands()[1].type() == double_type());
 
+    // A bool converts to double through an int.
+    const exprt flag = true_exprt();
+    REQUIRE(
+      promote_to_complex(flag) ==
+      promote_to_complex(typecast_exprt(flag, long_long_int_type())));
+    REQUIRE(
+      promote_to_complex(flag) !=
+      make_complex(flag, from_double(0.0, double_type())));
+
     const exprt already_complex = make_complex(
       from_double(1.0, double_type()), from_double(2.0, double_type()));
     const exprt unchanged = promote_to_complex(already_complex);

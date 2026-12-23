@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x\.log2\(\) >= -1023\.5
+^VERIFICATION FAILED$

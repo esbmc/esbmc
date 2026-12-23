@@ -10,6 +10,7 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
+from preprocessor.binding_sites import parent_map
 from preprocessor.function_value_types import _own_nodes
 
 BOUND = "_esbmc_bm_"
@@ -132,10 +133,7 @@ def _always_returns(block):
 
 def _self_is_contained(fn):
     """`self` is only read, and only as the receiver of an attribute."""
-    parents = {}
-    for node in ast.walk(fn):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(fn)
     for node in ast.walk(fn):
         if isinstance(node, ast.Name) and node.id == "self" and not (
                 isinstance(node.ctx, ast.Load) and isinstance(parents.get(id(node)), ast.Attribute)
@@ -153,10 +151,7 @@ def _method_is_plain(method):
 
 def _receiver_uses_are_attributes(module, name):
     """Every read of `name` is the receiver of an attribute: it is never passed on or stored."""
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(module)
     return all(
         isinstance(parents.get(id(n)), ast.Attribute) and parents[id(n)].value is n
         for n in _module_scope_walk(module, name)
@@ -172,10 +167,7 @@ def _stores_a_method_name(module, names):
 
 def _calls_of(module, receiver, method):
     """The `receiver.method(...)` call nodes, or None when `receiver.method` is read otherwise."""
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(module)
     calls = []
     for node in _module_scope_walk(module, receiver):
         if isinstance(node, ast.Attribute) and node.attr == method and isinstance(

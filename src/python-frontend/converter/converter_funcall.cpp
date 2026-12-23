@@ -1022,21 +1022,43 @@ static exprt call_as_value(const exprt &call)
   return value;
 }
 
-/// The characters a str argument \p arg points to, or \p arg itself.
+/// Whether \p type is the array of a str or bytes. A numpy array is passed as a
+/// reference.
+static bool is_immutable_array(const typet &type)
+{
+  return type.is_array() && (type_utils::is_char_storage(type.subtype()) ||
+                             type_utils::is_bytes_array(type));
+}
+
+/// The elements a str or bytes argument \p arg points to, or \p arg itself.
 static const exprt &argument_value(const exprt &arg)
 {
-  if (!arg.is_address_of() || !arg.op0().is_index())
+  if (!arg.is_address_of())
     return arg;
-  const exprt &storage = arg.op0().op0();
-  return storage.type().is_array() &&
-             type_utils::is_char_storage(storage.type().subtype())
-           ? storage
-           : arg;
+  const exprt &object = arg.op0();
+  const exprt &storage = object.is_index() ? object.op0() : object;
+  return is_immutable_array(storage.type()) ? storage : arg;
+}
+
+/// \p value, or the pointer its variable now is. A walrus that binds a str of
+/// another length retypes the variable after \p value was converted.
+exprt python_converter::current_storage(const exprt &value, bool hoist)
+{
+  if (!value.is_symbol() || !value.type().is_array())
+    return value;
+  const symbolt &variable = *ns.lookup(value.identifier());
+  if (variable.get_type() == value.type())
+    return value;
+  if (hoist && variable.get_type().is_pointer())
+    return python_expr::build_symbol(variable);
+  throw std::runtime_error(
+    "Unsupported: a str or bytes argument read before a later argument's "
+    "walrus binds a value of another length");
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
-/// where \p arg stands, or in \p before_next for a str held as an array.
-/// \p before_next is null when code planted ahead of it may change the str.
+/// where \p arg stands, or in \p before_next for an array argument.
+/// \p before_next is null when code planted ahead of it may change the array.
 void python_converter::keep_argument(
   const nlohmann::json &call,
   exprt &arg,
@@ -1044,19 +1066,19 @@ void python_converter::keep_argument(
   code_blockt &planted,
   code_blockt *before_next)
 {
-  const exprt value = argument_value(arg);
-  const bool is_str = value.type().is_array();
-  // A numpy array is passed as a reference.
+  const exprt value = current_storage(argument_value(arg), hoist);
+  const bool is_array = value.type().is_array();
   if (
-    is_str && (!safe_to_emit_side_effecting_statement() ||
-               !type_utils::is_char_storage(value.type().subtype())))
+    is_array && (!safe_to_emit_side_effecting_statement() ||
+                 !is_immutable_array(value.type())))
     return;
   // Bound where it stands, an array would decay to a pointer, which a number
   // parameter takes unchecked.
   const bool bind_before_next = arg.type().is_array() && !hoist;
   if (bind_before_next && !before_next)
     throw std::runtime_error(
-      "Unsupported: a str argument read before a later argument's call here");
+      "Unsupported: a str or bytes argument read before a later argument's "
+      "call here");
 
   const locationt location = get_location_from_decl(call);
   const exprt tmp = python_expr::build_symbol(
@@ -1068,11 +1090,12 @@ void python_converter::keep_argument(
 
   code_blockt binding;
   code_blockt &in_place = bind_before_next ? *before_next : binding;
-  // The callee reads the str's characters, so they outlive the binding.
-  (hoist || is_str ? planted : binding).copy_to_operands(decl);
+  // The callee reads the array's elements, so they outlive the binding.
+  (hoist || is_array ? planted : binding).copy_to_operands(decl);
   (hoist ? planted : in_place).copy_to_operands(assign);
   arg = with_binding(
-    binding, is_str && arg.is_address_of() ? array_argument_address(tmp) : tmp);
+    binding,
+    is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
 /// Converts \p node, the argument of \p call for \p slot of \p args. Python
@@ -1089,19 +1112,27 @@ exprt python_converter::convert_argument(
   if (!block)
     return get_expr(node);
 
-  const auto runs_code = [](const exprt &e) {
-    return e.is_function_call() || has_side_effect(e);
-  };
   const size_t planted_from = block->operands().size();
   exprt next = get_expr(node);
-  const bool effect = runs_code(next);
+  // No variable is asked about, so this holds only if next makes a call.
+  const bool effect = may_write(next, nil_exprt(), true);
+  // Whether what node planted, a walrus's assignment (#12910) say, may write
+  // what arg reads; calls tells whether a call counts.
+  const auto overwritten = [&](const exprt &arg, bool calls) {
+    return std::any_of(
+      block->operands().begin() + planted_from,
+      block->operands().end(),
+      [&](const exprt &code) {
+        return may_write(code, argument_value(arg), calls);
+      });
+  };
   // Slot order is not evaluation order where node planted statements, or where
   // a keyword fills a slot ahead of an argument evaluated before it.
   const bool ordered =
     std::none_of(
-      block->operands().begin() + planted_from,
-      block->operands().end(),
-      runs_code) &&
+      args.begin(),
+      args.end(),
+      [&](const exprt &arg) { return overwritten(arg, true); }) &&
     std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
       return has_side_effect(arg) ||
              (effect && reads_shared_storage(argument_value(arg)));
@@ -1114,7 +1145,7 @@ exprt python_converter::convert_argument(
   code_blockt before_next;
   for (exprt &arg : args)
     if (
-      reads_shared_storage(argument_value(arg)) ||
+      reads_shared_storage(argument_value(arg)) || overwritten(arg, false) ||
       (hoist && has_side_effect(arg)))
       keep_argument(call, arg, hoist, kept, ordered ? &before_next : nullptr);
   block->operands().insert(
