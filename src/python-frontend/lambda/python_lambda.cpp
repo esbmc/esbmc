@@ -750,21 +750,49 @@ size_t count_scope_bindings(
   return n;
 }
 
-/// The scalar type of a call argument: a literal, or a name every binding of
-/// which, in the scope the lambda resolves names in, is a top-level
-/// assignment agreeing on one scalar type. Any other binding -- a parameter,
-/// a `global` write, an augmented or branch-local assignment -- makes the
-/// binding count exceed the top-level assignments, and answers nothing
-/// (#7745).
+/// The scalar type @p call returns: the int, bool or float annotation of the
+/// def it names, when that def is the name's only binding in @p scope, or in
+/// @p module where @p scope does not bind the name (#12996).
+std::optional<typet> returned_scalar_type(
+  const nlohmann::json &call,
+  const nlohmann::json &scope,
+  const nlohmann::json &module,
+  type_handler &types)
+{
+  const std::string callee = call["func"].value("id", "");
+  const nlohmann::json &home =
+    count_scope_bindings(scope, callee, scope) == 0 ? module : scope;
+  const nlohmann::json def =
+    json_utils::try_find_function(home["body"], callee);
+  if (
+    def.empty() || !def.contains("returns") || !def["returns"].is_object() ||
+    count_scope_bindings(home, callee, home) != 1)
+    return std::nullopt;
+  const std::string returned = def["returns"].value("id", "");
+  if (returned != "int" && returned != "bool" && returned != "float")
+    return std::nullopt;
+  return types.get_typet(returned);
+}
+
+/// The scalar type of a call argument: a literal, a call returning a scalar,
+/// or a name every binding of which, in the scope the lambda resolves names
+/// in, is a top-level assignment agreeing on one scalar type. Any other
+/// binding -- a parameter, a `global` write, an augmented or branch-local
+/// assignment -- makes the binding count exceed the top-level assignments,
+/// and answers nothing (#7745).
 std::optional<typet> scalar_argument_type(
   const nlohmann::json &arg,
   const nlohmann::json &scope,
-  type_handler &types)
+  type_handler &types,
+  const nlohmann::json &module)
 {
-  if (arg.value("_type", "") != "Name")
+  const std::string kind = arg.value("_type", "");
+  if (kind != "Name" && kind != "Call")
     return literal_type(arg, types);
   if (!scope.contains("body") || !scope["body"].is_array())
     return std::nullopt;
+  if (kind == "Call")
+    return returned_scalar_type(arg, scope, module, types);
 
   const std::string name = arg.value("id", "");
   std::optional<typet> agreed;
@@ -893,7 +921,8 @@ std::vector<std::optional<typet>> returned_lambda_argument_types(
     args.insert(args.end(), chained.args.begin(), chained.args.end());
     for (const nlohmann::json *arg : args)
     {
-      const std::optional<typet> one = scalar_argument_type(*arg, ast, types);
+      const std::optional<typet> one =
+        scalar_argument_type(*arg, ast, types, ast);
       known &= one.has_value() && (!agreed || *agreed == *one);
       agreed = one;
     }
@@ -955,7 +984,8 @@ std::vector<std::optional<typet>> python_lambda::call_site_argument_types(
         converter_.get_element_type_registry(),
         converter_.ast());
       if (!from_arg && name_scope != nullptr)
-        from_arg = scalar_argument_type(*arg, *name_scope, type_handler_);
+        from_arg = scalar_argument_type(
+          *arg, *name_scope, type_handler_, converter_.ast());
 
       // Every call has to agree: one disagreeing call means the single frozen
       // signature cannot serve them all, so leave the parameter as it was.
@@ -985,7 +1015,7 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
   {
     const nlohmann::json &passed = call["args"][i];
     std::optional<typet> arg =
-      scalar_argument_type(passed, scope, type_handler_);
+      scalar_argument_type(passed, scope, type_handler_, converter_.ast());
     // A name bound other than once at the top of the scope, such as in a
     // branch, still has the type of its variable.
     if (!arg && passed.value("_type", "") == "Name")
