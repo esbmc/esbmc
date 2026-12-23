@@ -2200,6 +2200,22 @@ PyListObject *__ESBMC_list_reversed(
   return reversed;
 }
 
+// reversed(s) for a str s: its characters, each a one-character str, in
+// reverse order.
+PyListObject *__ESBMC_list_reversed_str(const char *s, size_t str_type_id)
+{
+  __ESBMC_assert(s != NULL, "list_reversed_str: str is null");
+  PyListObject *reversed = __ESBMC_list_create();
+  size_t i = strlen(s);
+  while (i > 0)
+  {
+    i--;
+    const char c[2] = {s[i], '\0'};
+    __ESBMC_list_push(reversed, c, str_type_id, 2, 0, 1);
+  }
+  return reversed;
+}
+
 PyListObject *__ESBMC_list_copy_shallow_sz(
   PyListObject *l,
   size_t list_type_id,
