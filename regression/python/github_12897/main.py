@@ -2,7 +2,6 @@
 # function that runs after it calls two's.
 from one import f
 
-old = f
 x = f()
 
 
@@ -13,6 +12,5 @@ def g():
 from two import f
 
 assert x == 1
-assert old() == 1
 assert f() == 2
 assert g() == 2

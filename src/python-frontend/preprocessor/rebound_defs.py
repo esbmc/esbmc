@@ -14,7 +14,9 @@ import ast
 import builtins
 import copy
 import importlib
+import sys
 from collections import defaultdict
+from types import FunctionType
 
 from preprocessor.binding_sites import binding_sites
 from preprocessor.rejection import attach_location
@@ -239,6 +241,44 @@ class _ReplaceReads(ast.NodeTransformer):
         return ast.fix_missing_locations(value)
 
 
+def _plainly_called(body, reads):
+    """Whether each of `reads` is the callee of a call that is neither called
+    in turn nor a decorator."""
+    nodes = [n for stmt in body for n in ast.walk(stmt)]
+    chained = [n.func for n in nodes if isinstance(n, ast.Call)]
+    chained += [d for n in nodes for d in getattr(n, "decorator_list", [])]
+    chained = set(map(id, chained))
+    callees = {id(n.func) for n in nodes if isinstance(n, ast.Call) and id(n) not in chained}
+    return all(id(read) in callees for read in reads)
+
+
+def _reads_through_module(stmt, name, only_called):
+    """Whether the converter gives a read of the import `stmt` through its
+    module the meaning of `name`. It does so for a module, a number and a
+    called function of the program, but not for a class, a decorator, a
+    function used as a value or a name of a modelled module."""
+    value = _imported_object(stmt, name)
+    if isinstance(stmt, ast.Import):
+        origins = [getattr(value, "__name__", "")]
+    else:
+        origins = [stmt.module or "", getattr(value, "__module__", None) or ""]
+    if any(origin.split(".")[0] in sys.stdlib_module_names for origin in origins):
+        return False
+    return (isinstance(stmt, ast.Import) or isinstance(value, (int, float))
+            or (only_called and isinstance(value, FunctionType)))
+
+
+def _can_shadow(body, name, sites):
+    """Whether what the imports at `sites` but the last bind `name` to keeps its
+    meaning under another name."""
+    before = body[:sites[-1]]
+    reads = [n for stmt in before for part in _split_reads(stmt, name) for n in part]
+    reads += _split_reads(body[sites[-1]], name)[0]
+    only_called = _plainly_called(body[:sites[-1] + 1], reads)
+    imports = [body[i] for i in sites[:-1] if not isinstance(body[i], _FUNCTIONS)]
+    return not reads or all(_reads_through_module(stmt, name, only_called) for stmt in imports)
+
+
 def _rename_rebound(module, name, sites):
     """Rename what binds `name` at each index of `sites` but the last, which is
     that of the import or def that rebinds it. Return the imports this adds
@@ -296,6 +336,8 @@ def rename_rebound_defs(module, module_name):
     added = defaultdict(list)
     for name, indices in list(_rebound_names(module)):
         if any(getattr(module.body[i], "level", 0) for i in indices[:-1]):
+            continue
+        if not _can_shadow(module.body, name, indices):
             continue
         for index, imports in _rename_rebound(module, name, indices).items():
             added[index] += imports
