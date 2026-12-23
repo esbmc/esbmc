@@ -12,6 +12,8 @@ an instance of a class defining `__iter__` and `__next__`, that instance's own
 import ast
 from collections import Counter
 
+from preprocessor.zip_lowering import _plain_call
+
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
@@ -23,11 +25,6 @@ def _scope_nodes(scope):
         yield node
         if not isinstance(node, _SCOPES):
             stack.extend(ast.iter_child_nodes(node))
-
-
-def _is_call(node, name, nargs):
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
-            and len(node.args) == nargs and not node.keywords)
 
 
 def _single_assignment(node):
@@ -117,7 +114,7 @@ class _Lowering:  # pylint: disable=too-few-public-methods
         instances = self._instances(scope)
         for stmt in nodes:
             name, value = _single_assignment(stmt)
-            if not name or not _is_call(value, "iter", 1):
+            if not name or not _plain_call(value, "iter", 1):
                 continue
             nexts, reads = _uses(nodes, name)
             if self.bound[name] != 1 or not nexts or len(reads) != len(nexts):
@@ -132,7 +129,7 @@ def _uses(nodes, name):
     """The `next(name)` calls among `nodes`, and every read of `name`."""
     nexts = [
         n for n in nodes
-        if _is_call(n, "next", 1) and isinstance(n.args[0], ast.Name) and n.args[0].id == name
+        if _plain_call(n, "next", 1) and isinstance(n.args[0], ast.Name) and n.args[0].id == name
     ]
     reads = [
         n for n in nodes
