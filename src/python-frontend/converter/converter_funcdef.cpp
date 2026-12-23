@@ -261,9 +261,8 @@ bool is_cell_type(const typet &type)
   return is_bool_type(probe) || is_signedbv_type(probe) ||
          is_unsignedbv_type(probe) || is_floatbv_type(probe) ||
          is_fixedbv_type(probe) ||
-         (type.is_pointer() &&
-          (type.subtype().is_code() || type.subtype().is_empty())) ||
-         type_utils::is_string_type(type);
+         (type.is_pointer() && type.subtype().is_code()) ||
+         python_expr::is_void_pointer(type) || type_utils::is_string_type(type);
 }
 
 /// Whether @p node, outside any nested scope, holds `return <lambda>`.

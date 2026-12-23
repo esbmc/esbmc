@@ -9,4 +9,4 @@ def g():
 
 
 g()
-assert f() == 1
+assert f() == 2

@@ -1089,8 +1089,7 @@ expr2tc tuple_handler::member_equality(
   const exprt &member,
   const nlohmann::json &element)
 {
-  const bool lhs_is_any =
-    lhs.type().is_pointer() && lhs.type().subtype().is_empty();
+  const bool lhs_is_any = python_expr::is_void_pointer(lhs.type());
   const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
   const bool comp_is_string =
     member.type().is_array() || member.type().is_pointer();
