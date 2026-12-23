@@ -652,8 +652,9 @@ bool solidity_convertert::get_var_decl(
       return true;
     }
   }
-  // special handling for mapping
-  else if (is_mapping && is_new_expr)
+  // special handling for mapping, except for a storage reference, which copies
+  // the mapping_t it is initialized with and so shares its entries
+  else if (is_mapping && is_new_expr && (is_state_var || !set_init))
   {
     // mapping(string => uint) test;
     // 1. the contract that contains this mapping is also used in a new

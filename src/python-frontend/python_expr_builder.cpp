@@ -114,6 +114,11 @@ exprt build_address_of(const exprt &obj)
   return migrate_expr_back(address_of2tc(obj2->type, obj2));
 }
 
+exprt cast_to(const exprt &value, const typet &type)
+{
+  return value.type() == type ? value : exprt(typecast_exprt(value, type));
+}
+
 exprt decay_function_to_pointer(const exprt &value)
 {
   if (!value.type().is_code() || !value.is_symbol())
