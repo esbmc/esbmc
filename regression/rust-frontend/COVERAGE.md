@@ -4886,6 +4886,8 @@ Driver-only: `core_integer_copy` also accepts the copies inside alloc's `String:
 - Rust fixtures, `testing_tool.py --timeout 120`, 4 jobs: Bitwuzla 0.9.0 1399/1400, Z3
   4.13.3 1399/1400. `memrchr_rfind_pass` exceeded the cap and reads SUCCESSFUL in 115 s
   with 2 jobs under each; its GOTO program is the same with master's driver.
+  After merging master `568dc22801`: 1456/1456 under each. Unit tests, before the merge:
+  985/985.
 - Native oracle: 10/10 agree with Bitwuzla, the 6 `_fail` ones also with Z3's
   counterexamples. Kani 0.69.0: 8/10 agree; for `boundary` and `end` it fails the same
   panic but reports a line in std.
