@@ -3057,13 +3057,15 @@ exprt python_converter::get_right_operand_after_left(
   exprt rhs = get_right_operand_expr(element, right, lhs);
   if (!(lhs == left_value))
     return rhs;
-  // A tuple display on the right plants its elements' calls.
+  // A display on the right plants its elements' calls. A copy of a list on the
+  // left would lose its element types.
   if (
     !calls_python_function(rhs) &&
-    (!current_block || std::none_of(
-                         current_block->operands().begin() + right_start,
-                         current_block->operands().end(),
-                         calls_python_function)))
+    (!current_block || lhs.type().is_pointer() ||
+     std::none_of(
+       current_block->operands().begin() + right_start,
+       current_block->operands().end(),
+       calls_python_function)))
     return rhs;
   lhs = snapshot_left_operand(left, lhs, right, true);
   if (!(lhs == left_value))
