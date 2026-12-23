@@ -1,4 +1,4 @@
 CORE
 contract.solast
---sol contract.sol --contract D --bound --unwind 2 --no-unwinding-assertions
+--sol contract.sol --contract D --bound --unwind 3 --no-unwinding-assertions
 ^VERIFICATION FAILED$
