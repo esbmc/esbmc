@@ -51,6 +51,7 @@
 using namespace json_utils;
 using python_expr::scalar_probe_type;
 using python_frontend::contains_cpp_throw;
+using python_frontend::has_bool_type;
 
 namespace
 {
@@ -61,11 +62,6 @@ codet raise_statement(const exprt &raise, const locationt &location)
   code.location() = location;
   code.op0().location() = location;
   return code;
-}
-
-bool has_bool_type(const exprt &e)
-{
-  return is_bool_type(scalar_probe_type(e.type()));
 }
 
 // An unmodelled call yields a nondet of no type; its value is unknown.
@@ -1544,8 +1540,7 @@ void python_converter::handle_assignment_type_adjustments(
   // is left untouched so it is not silently reinterpreted as an integer, and a
   // float member (which would need a bit-reinterpretation) is left unchanged.
   if (
-    lhs.id() == "member" && rhs.type().is_pointer() &&
-    rhs.type().subtype().id() == "empty" &&
+    lhs.id() == "member" && python_expr::is_void_pointer(rhs.type()) &&
     is_bv_type(scalar_probe_type(lhs.type())))
   {
     rhs = typecast_exprt(rhs, lhs.type());
@@ -1754,8 +1749,7 @@ void python_converter::handle_assignment_type_adjustments(
     else if (
       (!has_annotation || annotation_yields_to_rhs(ast_node, rhs)) &&
       !rhs.type().is_empty() && lhs.type() != rhs.type() &&
-      !rhs.type().is_code() &&
-      !(rhs.type().is_pointer() && rhs.type().subtype().id() == "empty") &&
+      !rhs.type().is_code() && !python_expr::is_void_pointer(rhs.type()) &&
       // Never re-type a tuple-struct symbol to a non-tuple in place — it
       // corrupts already-emitted tuple member reads (see the fresh-alias
       // gate in get_var_assign, which handles such rebinds on the
@@ -2160,6 +2154,14 @@ exprt python_converter::get_rhs_with_dict_resolution(
     call_dict_value_type(ast_node["value"]["value"]))
     return get_expr(ast_node["value"]);
 
+  // A type probe keeps only the subscript's type, so what building it plants
+  // -- a list display's elements, calls included -- is discarded rather than
+  // planted ahead of the real build (#12981).
+  const auto value_expr = [&]() {
+    return in_rhs_type_probe_ ? probe_expr(ast_node["value"])
+                              : get_expr(ast_node["value"]);
+  };
+
   // Check if we need special dict subscript handling for typed variables
   // Including list type and dict type
   typet list_type = type_handler_.get_list_type();
@@ -2168,15 +2170,14 @@ exprt python_converter::get_rhs_with_dict_resolution(
     !is_bv_type(target_kind) && !is_bool_type(target_kind) &&
     target_type != list_type && !dict_handler_->is_dict_type(target_type))
   {
-    return get_expr(ast_node["value"]);
+    return value_expr();
   }
 
-  exprt dict_expr = get_expr(ast_node["value"]["value"]);
-  if (
-    !dict_expr.type().is_struct() ||
-    !dict_handler_->is_dict_type(dict_expr.type()))
-    return get_expr(ast_node["value"]);
+  const typet base_type = probe_expr(ast_node["value"]["value"]).type();
+  if (!base_type.is_struct() || !dict_handler_->is_dict_type(base_type))
+    return value_expr();
 
+  exprt dict_expr = get_expr(ast_node["value"]["value"]);
   return dict_handler_->handle_dict_subscript(
     dict_expr,
     ast_node["value"]["slice"],
@@ -6250,16 +6251,14 @@ void python_converter::hoist_raising_arm(
     hoist(else_expr, else_side_effects);
 }
 
-/// The code type of \p arm, a function named by a symbol or a choice
-/// between such functions, which decay_function_choice made a pointer; null
-/// for any other value.
+/// The code type of \p arm, a function named by a symbol or a pointer to one:
+/// a choice between functions, which decay_function_choice made a pointer, or
+/// a call returning a function (#12999); null for any other value.
 static const typet *chosen_function_type(const exprt &arm)
 {
   if (arm.type().is_code() && arm.is_symbol())
     return &arm.type();
-  if (
-    arm.id() == "if" && arm.type().is_pointer() &&
-    arm.type().subtype().is_code())
+  if (arm.type().is_pointer() && arm.type().subtype().is_code())
     return &arm.type().subtype();
   return nullptr;
 }
@@ -6317,12 +6316,16 @@ void python_converter::decay_function_choice(
   const typet *else_code = chosen_function_type(else_expr);
   if (!then_code || !else_code || (!then.is_symbol() && !else_expr.is_symbol()))
     return;
-  if (*then_code != *else_code)
+  if (!same_signature(to_code_type(*then_code), to_code_type(*else_code)))
     throw std::runtime_error(
       "a conditional expression choosing between functions of different "
       "types is not supported");
   then = python_expr::decay_function_to_pointer(then);
   else_expr = python_expr::decay_function_to_pointer(else_expr);
+  // The signature a Callable annotation spells names no parameters, so the
+  // arms agree in signature but not in type.
+  if (else_expr.type() != then.type())
+    else_expr = python_expr::build_typecast(else_expr, then.type());
 }
 
 /// The bare name an AST node denotes: `id` for a Name, `attr` for an Attribute
@@ -7448,7 +7451,7 @@ bool python_converter::needs_fresh_retype_slot(
   const bool tuple_to_nontuple_rebind =
     tuple_handler_->is_tuple_type(lhs.type()) && !rhs.type().is_empty() &&
     !tuple_handler_->is_tuple_type(rhs.type()) && !rhs.type().is_code() &&
-    !(rhs.type().is_pointer() && rhs.type().subtype().id() == "empty");
+    !python_expr::is_void_pointer(rhs.type());
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
          is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
@@ -7593,7 +7596,8 @@ void python_converter::reject_bool_to_int_retype(
   // &, | and ^ on bools give a bool.
   if (
     block_nesting_ != function_body_depth_ + 1 && symbol &&
-    symbol->get_type().is_bool() && type.is_signedbv() &&
+    is_bool_type(scalar_probe_type(symbol->get_type())) &&
+    is_signedbv_type(scalar_probe_type(type)) &&
     value.value("_type", "") == "BinOp" &&
     value["op"]["_type"].get<std::string>().rfind("Bit", 0) != 0)
     throw std::runtime_error(
@@ -8949,7 +8953,7 @@ void python_converter::get_var_assign(
       {
         python_list list_handler(*this, target);
         list_handler.handle_subscript_assign_none(
-          container_expr, target["slice"]);
+          container_expr, target["slice"], rhs);
         return;
       }
     }
@@ -9891,12 +9895,6 @@ python_converter::find_symbol_in_enclosing_scopes(const std::string &name)
   return nullptr;
 }
 
-static bool is_char_sequence(const typet &type)
-{
-  return (type.is_array() || type.is_pointer()) &&
-         type_utils::is_char_storage(type.subtype());
-}
-
 void python_converter::get_compound_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
@@ -9990,7 +9988,9 @@ void python_converter::get_compound_assign(
   if (op == "Add")
   {
     // Array- or pointer-based string concatenation
-    if (is_char_sequence(lhs.type()) || is_char_sequence(current_element_type))
+    if (
+      type_handler_.is_string_type(lhs.type()) ||
+      type_handler_.is_string_type(current_element_type))
     {
       is_string_concat = true;
     }

@@ -753,6 +753,34 @@ protected:
     const exprt &src,
     const typet &dest_type,
     const locationt &location);
+  static std::string get_data_location(const nlohmann::json &type_descrpt);
+  bool has_static_array_member(const typet &t) const;
+  void allocate_member_arrays(
+    const exprt &object,
+    bool is_copy,
+    const locationt &location,
+    code_blockt &block);
+  exprt make_struct_with_own_arrays(
+    const exprt &value,
+    bool is_copy,
+    const locationt &location,
+    const exprt &target = nil_exprt());
+  void keep_member_arrays(
+    const exprt &target,
+    const exprt &copy,
+    const locationt &location,
+    code_blockt &block);
+  exprt copy_static_array(
+    const exprt &src,
+    const typet &dest_type,
+    const locationt &location);
+  exprt make_statement_expr(code_blockt block, const exprt &value);
+  void copy_struct_across_storage(
+    const nlohmann::json &dest_type,
+    const nlohmann::json &src_type,
+    const locationt &location,
+    exprt &value,
+    exprt *target = nullptr);
   bool convert_array_argument(
     const nlohmann::json &param,
     const nlohmann::json &arg_json,
@@ -1032,6 +1060,8 @@ protected:
   // Track whether we are inside a Solidity "unchecked { ... }" block.
   // When true, arithmetic overflow checks should be suppressed.
   bool in_unchecked_block = false;
+  // Set when the pragma excludes the compilers before 0.8.0, which wrap.
+  bool has_checked_arithmetic = false;
 
   // Auxiliary data structures:
   // Inheritance Order Record <contract_name, Contract_id>

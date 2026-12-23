@@ -1185,7 +1185,7 @@ exprt python_list::list_repetition(
   bool is_variable_list = false;
 
   [[maybe_unused]] auto is_integer_type = [](const typet &type) {
-    return type.is_signedbv() || type.is_unsignedbv();
+    return is_bv_type(scalar_probe_type(type));
   };
 
   auto parse_size_from_symbol = [&](symbolt *size_var, BigInt &out) -> bool {

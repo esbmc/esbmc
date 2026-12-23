@@ -19,8 +19,8 @@ The analysis computes, for every variable, an interval `[lo, hi]` that
 over-approximates the set of values the variable can hold at a given location.
 For a single-threaded program the inferred bounds are sound: the real value lies
 within the interval, though the interval may be wider than necessary. The
-analysis does not model other threads, so in a multi-threaded program it can
-miss values they write (see [Limitations](#limitations)).
+analysis does not model other threads, so ESBMC skips it on programs that may
+create one (see [Limitations](#limitations)).
 
 ESBMC then adds the discovered facts to the program as `__ESBMC_assume`
 constraints. Within the limits listed under [Limitations](#limitations), these
@@ -67,15 +67,12 @@ execution](/docs/usage#interval-based-pruning-during-symbolic-execution).
 
 The soundness argument above holds only for what the analysis models:
 
-- **One thread.** The analysis does not account for writes by other threads. On
-  a program that starts a thread, an interval it infers for a shared variable
-  can exclude values another thread writes, and the injected assumption then
-  removes real executions. A program whose thread sets a global `x` to 5 while
-  `main` checks `assert(x != 5)` in a loop gives `VERIFICATION FAILED` without
-  `--interval-analysis` and `VERIFICATION SUCCESSFUL` with it. `--sv-comp`
-  drops `--interval-analysis` for programs that can start a thread
-  (`src/esbmc/parseoptions/goto_program.cpp`); outside `--sv-comp`, do not
-  combine it with concurrent programs.
+- **One thread.** The analysis does not account for writes by other threads: an
+  interval it infers for a shared variable can exclude values another thread
+  writes, and the injected assumption would then remove real executions. ESBMC
+  therefore ignores `--interval-analysis` on a program that may create a thread
+  and prints `--interval-analysis is ignored: the program may create threads`
+  ([#12027](https://github.com/esbmc/esbmc/pull/12027)).
 - **`--interval-analysis-extrapolate-under-approximate`** assumes that integers
   do not overflow when widening. That is an assumption, not a derived fact, so
   the guarantee above does not cover it.

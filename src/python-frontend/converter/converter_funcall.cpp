@@ -1022,21 +1022,27 @@ static exprt call_as_value(const exprt &call)
   return value;
 }
 
-/// The characters a str argument \p arg points to, or \p arg itself.
+/// Whether \p type is the array of a str or bytes. A numpy array is passed as a
+/// reference.
+static bool is_immutable_array(const typet &type)
+{
+  return type.is_array() && (type_utils::is_char_storage(type.subtype()) ||
+                             type_utils::is_bytes_array(type));
+}
+
+/// The elements a str or bytes argument \p arg points to, or \p arg itself.
 static const exprt &argument_value(const exprt &arg)
 {
-  if (!arg.is_address_of() || !arg.op0().is_index())
+  if (!arg.is_address_of())
     return arg;
-  const exprt &storage = arg.op0().op0();
-  return storage.type().is_array() &&
-             type_utils::is_char_storage(storage.type().subtype())
-           ? storage
-           : arg;
+  const exprt &object = arg.op0();
+  const exprt &storage = object.is_index() ? object.op0() : object;
+  return is_immutable_array(storage.type()) ? storage : arg;
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
-/// where \p arg stands, or in \p before_next for a str held as an array.
-/// \p before_next is null when code planted ahead of it may change the str.
+/// where \p arg stands, or in \p before_next for an array argument.
+/// \p before_next is null when code planted ahead of it may change the array.
 void python_converter::keep_argument(
   const nlohmann::json &call,
   exprt &arg,
@@ -1045,18 +1051,18 @@ void python_converter::keep_argument(
   code_blockt *before_next)
 {
   const exprt value = argument_value(arg);
-  const bool is_str = value.type().is_array();
-  // A numpy array is passed as a reference.
+  const bool is_array = value.type().is_array();
   if (
-    is_str && (!safe_to_emit_side_effecting_statement() ||
-               !type_utils::is_char_storage(value.type().subtype())))
+    is_array && (!safe_to_emit_side_effecting_statement() ||
+                 !is_immutable_array(value.type())))
     return;
   // Bound where it stands, an array would decay to a pointer, which a number
   // parameter takes unchecked.
   const bool bind_before_next = arg.type().is_array() && !hoist;
   if (bind_before_next && !before_next)
     throw std::runtime_error(
-      "Unsupported: a str argument read before a later argument's call here");
+      "Unsupported: a str or bytes argument read before a later argument's "
+      "call here");
 
   const locationt location = get_location_from_decl(call);
   const exprt tmp = python_expr::build_symbol(
@@ -1068,11 +1074,12 @@ void python_converter::keep_argument(
 
   code_blockt binding;
   code_blockt &in_place = bind_before_next ? *before_next : binding;
-  // The callee reads the str's characters, so they outlive the binding.
-  (hoist || is_str ? planted : binding).copy_to_operands(decl);
+  // The callee reads the array's elements, so they outlive the binding.
+  (hoist || is_array ? planted : binding).copy_to_operands(decl);
   (hoist ? planted : in_place).copy_to_operands(assign);
   arg = with_binding(
-    binding, is_str && arg.is_address_of() ? array_argument_address(tmp) : tmp);
+    binding,
+    is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
 /// Converts \p node, the argument of \p call for \p slot of \p args. Python

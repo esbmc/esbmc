@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 6
+FAILED .*assertion return_value\$_strcmp\$[0-9]+ == 0
+^VERIFICATION FAILED$

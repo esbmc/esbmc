@@ -14,6 +14,7 @@ parameter that its function only calls or returns. Any other use keeps the modul
 
 import ast
 
+from preprocessor.binding_sites import parent_map
 from preprocessor.function_value_methods import _binding_count, _is_local_to, _module_scope_walk
 from preprocessor.function_value_types import _own_nodes, _reflective
 
@@ -27,11 +28,7 @@ class _Flow:
 
     def __init__(self, module):
         self.module = module
-        self.parents = {
-            id(child): node
-            for node in ast.walk(module)
-            for child in ast.iter_child_nodes(node)
-        }
+        self.parents = parent_map(module)
         self.seen = set()
         self.counts = {}
         self.returns = 0

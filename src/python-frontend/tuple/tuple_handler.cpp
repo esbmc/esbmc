@@ -379,7 +379,7 @@ static bool is_coercible_member(const typet &from, const typet &to)
            type_utils::is_char_storage(to.subtype()) &&
            to_array_type(to).size().is_constant();
   auto is_int = [](const typet &t) {
-    return t.id() == "signedbv" || t.id() == "unsignedbv";
+    return is_bv_type(python_expr::scalar_probe_type(t));
   };
   return is_int(from) && is_int(to);
 }
@@ -1089,8 +1089,7 @@ expr2tc tuple_handler::member_equality(
   const exprt &member,
   const nlohmann::json &element)
 {
-  const bool lhs_is_any =
-    lhs.type().is_pointer() && lhs.type().subtype().is_empty();
+  const bool lhs_is_any = python_expr::is_void_pointer(lhs.type());
   const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
   const bool comp_is_string =
     member.type().is_array() || member.type().is_pointer();
