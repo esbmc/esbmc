@@ -5,6 +5,7 @@
 #include <util/arith/ieee_float.h>
 #include <util/arith/arith_tools.h>
 #include <irep2/irep2_utils.h>
+#include <map>
 
 ir_ieee_convt::ir_ieee_convt(smt_solver_baset *ctx) : ctx(ctx)
 {
@@ -101,9 +102,7 @@ void ir_ieee_convt::assert_representable_magnitude(
   smt_astt sym_ast,
   const floatbv_type2t &fbv_type)
 {
-  smt_astt zero = ctx->get_zero_real();
-  smt_astt abs_sym =
-    ctx->mk_ite(ctx->mk_lt(sym_ast, zero), ctx->mk_sub(zero, sym_ast), sym_ast);
+  smt_astt abs_sym = abs_real(sym_ast);
   // The double sentinel represents infinity for every float width, matching
   // the constant_floatbv encoding in smt_solver.cpp.
   ctx->assert_ast(ctx->mk_or(
@@ -296,12 +295,9 @@ void ir_ieee_convt::assert_absorbed_sum(
   smt_astt zero = ctx->get_zero_real();
   smt_astt scale =
     ctx->mk_smt_real(integer2string(power(2, fbv_type.fraction + 2)));
-  auto abs = [&](smt_astt x) {
-    return ctx->mk_ite(ctx->mk_lt(x, zero), ctx->mk_sub(zero, x), x);
-  };
   auto absorbs = [&](smt_astt big, smt_astt big_value, smt_astt small) {
     smt_astt cond = ctx->mk_and(
-      ctx->mk_lt(ctx->mk_mul(abs(small), scale), abs(big)),
+      ctx->mk_lt(ctx->mk_mul(abs_real(small), scale), abs_real(big)),
       ctx->mk_not(is_inf_real(big, fbv_type)));
     if (smt_astt nan = get_nan_pred(big))
       cond = ctx->mk_and(cond, ctx->mk_not(nan));
@@ -404,6 +400,12 @@ ir_ieee_convt::get_max_normal_real(const floatbv_type2t &fbv_type) const
           fbv_type.fraction == single_spec.f)
            ? ctx->get_single_max_normal()
            : ctx->get_double_max_normal();
+}
+
+smt_astt ir_ieee_convt::abs_real(smt_astt x) const
+{
+  smt_astt zero = ctx->get_zero_real();
+  return ctx->mk_ite(ctx->mk_lt(x, zero), ctx->mk_sub(zero, x), x);
 }
 
 smt_astt
@@ -705,37 +707,44 @@ smt_astt ir_ieee_convt::round_to_format(
   const expr2tc &rounding_mode,
   smt_astt pos_inf,
   smt_astt neg_inf,
-  bool dyadic_sum,
+  bool is_sum,
   bool pow2_scale)
 {
-  smt_astt flushed = ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
+  // A sum is a multiple of the smallest subnormal, so it never underflows.
+  smt_astt flushed =
+    is_sum ? exact : ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
   // Returning the exact value would make every operation exact (#11807):
   // the result is any real in the rounding enclosure of the point interval.
   auto [lo, hi] =
     apply_enclosure(flushed, flushed, flushed, fbv_type, rounding_mode);
   // A concrete mode rounds equal reals to equal results, so x / 2 and
   // x * 0.5 agree; a symbolic mode keeps an independent result per use.
-  const char *mode_name = nullptr;
-  if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
-    mode_name = "rne";
-  else if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
-    mode_name = "rna";
-  else if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
-    mode_name = "rup";
-  else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
-    mode_name = "rdn";
-  else if (smt_fp_rounding_utils::is_round_to_zero(rounding_mode))
-    mode_name = "rtz";
+  // Z3 orders its search by symbol name: renaming these makes it time out on
+  // some nonlinear products.
+  static const std::map<BigInt, std::string> mode_names = {
+    {ieee_floatt::ROUND_TO_EVEN, "rne"},
+    {ieee_floatt::ROUND_TO_AWAY, "rna"},
+    {ieee_floatt::ROUND_TO_PLUS_INF, "rup"},
+    {ieee_floatt::ROUND_TO_MINUS_INF, "rdn"},
+    {ieee_floatt::ROUND_TO_ZERO, "rtz"}};
+  const auto mode =
+    !is_nil_expr(rounding_mode) && is_constant_int2t(rounding_mode)
+      ? mode_names.find(to_constant_int2t(rounding_mode).value)
+      : mode_names.end();
+  const bool concrete_mode = mode != mode_names.end();
+  auto round = [&](smt_astt x) {
+    return ctx->mk_smt_uninterpreted_function(
+      fmt::format(
+        "ra_round::{}::{}::{}",
+        mode->second,
+        fbv_type.exponent,
+        fbv_type.fraction),
+      {x},
+      ctx->mk_real_sort());
+  };
   smt_astt rounded =
-    mode_name ? ctx->mk_smt_uninterpreted_function(
-                  fmt::format(
-                    "ra_round::{}::{}::{}",
-                    mode_name,
-                    fbv_type.exponent,
-                    fbv_type.fraction),
-                  {flushed},
-                  ctx->mk_real_sort())
-              : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
+    concrete_mode ? round(flushed)
+                  : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
   ctx->assert_ast(ctx->mk_le(lo, rounded));
   ctx->assert_ast(ctx->mk_le(rounded, hi));
 
@@ -761,26 +770,42 @@ smt_astt ir_ieee_convt::round_to_format(
           ctx->mk_le(ctx->mk_sub(zero, max_int), flushed),
           ctx->mk_le(flushed, max_int))));
   }
-  constexpr unsigned grid_bits = 10;
-  if (dyadic_sum && fbv_type.fraction + 1 > grid_bits)
+  smt_astt abs_flushed = abs_real(flushed);
+  // The infinity and NaN sentinels are not values of the format, so the rules
+  // below, which start from representable operands, do not hold for them.
+  smt_astt finite_operands = ctx->mk_smt_bool(true);
+  for (smt_astt op : operands)
+    finite_operands =
+      ctx->mk_and(finite_operands, ctx->mk_not(is_inf_real(op, fbv_type)));
+  if (is_sum)
   {
+    constexpr unsigned grid_bits = 10;
     smt_astt scale = ctx->mk_smt_real(integer2string(power(2, grid_bits)));
     smt_astt bound = ctx->mk_smt_real(
       integer2string(power(2, fbv_type.fraction + 1 - grid_bits)));
     smt_astt on_grid = ctx->mk_and(
       ctx->mk_le(ctx->mk_sub(zero, bound), flushed),
       ctx->mk_le(flushed, bound));
+    // A sum is a multiple of the smaller operand's ulp, so one no larger than
+    // either operand fits the significand (Sterbenz), e.g. 1.5 - 1.1.
+    smt_astt cancels = finite_operands;
     for (smt_astt op : operands)
+    {
       on_grid = ctx->mk_and(on_grid, ctx->mk_isint(ctx->mk_mul(op, scale)));
-    representable = ctx->mk_or(representable, on_grid);
+      cancels = ctx->mk_and(cancels, ctx->mk_le(abs_flushed, abs_real(op)));
+      // An operand rounds to itself, also where a later sum is equal to it:
+      // d = a - b; d + b == a. Products gain little and solve slower.
+      if (concrete_mode)
+        ctx->assert_ast(
+          ctx->mk_implies(finite_operands, ctx->mk_eq(round(op), op)));
+    }
+    representable = ctx->mk_or(representable, ctx->mk_or(on_grid, cancels));
   }
   // Scaling by 2^k keeps the significand, so a normal-range result is exact.
-  smt_astt abs_flushed =
-    ctx->mk_ite(ctx->mk_lt(flushed, zero), ctx->mk_sub(zero, flushed), flushed);
   representable = ctx->mk_or(
     representable,
     ctx->mk_and(
-      ctx->mk_smt_bool(pow2_scale),
+      pow2_scale ? finite_operands : ctx->mk_smt_bool(false),
       ctx->mk_and(
         ctx->mk_le(get_min_normal_real(fbv_type), abs_flushed),
         ctx->mk_le(abs_flushed, get_max_normal_real(fbv_type)))));
