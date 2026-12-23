@@ -269,7 +269,20 @@ protected:
     const std::string &f_name,
     const code_typet &f_type,
     bool add_reentry,
+    const code_blockt &copy_out,
+    const code_blockt &copy_in,
     exprt &body_exprt);
+  bool get_storage_param_copies(
+    const nlohmann::json &ast_node,
+    const std::string &c_name,
+    const std::string &f_name,
+    code_blockt &copy_out,
+    code_blockt &copy_in);
+  void add_code_before_returns(exprt &code, const code_blockt &exit_code);
+  void add_exit_code(exprt &body, const code_blockt &exit_code);
+  exprt copy_back_storage_args(
+    const nlohmann::json &func_ref,
+    const side_effect_expr_function_callt &call);
   bool get_struct_getter_value(
     const nlohmann::json &call,
     const exprt &object,
@@ -305,6 +318,10 @@ protected:
   void add_static_contract_instance(const std::string c_name);
   void
   get_static_contract_instance_ref(const std::string &c_name, exprt &new_expr);
+  exprt get_dispatch_guard(
+    const exprt &addr,
+    const std::string &cname,
+    const exprt &static_ins);
   void get_inherit_static_contract_instance_name(
     const std::string bs_c_name,
     const std::string c_name,
@@ -354,6 +371,8 @@ protected:
     nlohmann::json &c_node,
     std::set<std::string> &merged_list);
   void add_inherit_label(nlohmann::json &node, const std::string &cname);
+  static bool
+  is_same_virtual_function(const nlohmann::json &a, const nlohmann::json &b);
 
   // handle constructor
   bool get_constructor(
@@ -549,6 +568,12 @@ protected:
     const nlohmann::json &member_access,
     const nlohmann::json &call_expr,
     exprt &new_expr);
+  static bool
+  is_super_candidate(const nlohmann::json &member, const nlohmann::json &ref);
+  int resolve_super_function(const nlohmann::json &member_access);
+  const nlohmann::json &
+  find_super_function(const nlohmann::json &member_access);
+  bool convert_super_functions();
   std::string find_contract_name_for_id(int func_id);
   bool get_ctor_call(
     const nlohmann::json &decl_ref,
@@ -1012,6 +1037,9 @@ protected:
     structureTypingMap;
   // virtual-override
   std::unordered_map<std::string, std::unordered_map<int, int>> overrideMap;
+  // Functions called through `super`, with the contract whose context they are
+  // to be converted in.
+  std::queue<std::pair<std::string, nlohmann::json>> superCalls;
   // Storage reference aliases: maps a local storage variable's AST id
   // to the AST id of its source (e.g. secondWrapper → wrapper).
   std::unordered_map<int, int> storage_ref_aliases;

@@ -1,0 +1,7 @@
+CORE
+main.c
+--ir-ieee --z3 --overflow-check --no-fp-conversion-check --multi-property
+^  FAILED .*arithmetic overflow on add$
+^  FAILED .*arithmetic overflow on sub$
+^  FAILED .*Cast arithmetic overflow on typecast$
+^VERIFICATION FAILED$

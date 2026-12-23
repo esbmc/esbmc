@@ -2303,7 +2303,7 @@ class LoopMixin:
             ctx=ast.Load(),
         )
         self.ensure_all_locations(current, node)
-        name = self._name_id_or_none(target) or "ESBMC_loop_var"
+        name = self._name_id_or_none(target) or index_var.replace("index", "loop_var")
         ann = ast.Name(id=(element_type if element_type and element_type != "Any" else "Any"),
                        ctx=ast.Load())
         assign = ast.AnnAssign(target=ast.Name(id=name, ctx=ast.Store()),
@@ -2401,7 +2401,7 @@ class LoopMixin:
         body = self._make_target_assign(node, node.target, iter_var_name, index_var, element_type)
         body.append(self._make_index_step(node, index_var, 1))
 
-        name = self._name_id_or_none(node.target) or "ESBMC_loop_var"
+        name = body[0].target.id
         if isinstance(func, ast.Constant) and func.value is None:
             pred = ast.Name(id=name, ctx=ast.Load())
         else:
@@ -2544,7 +2544,7 @@ class LoopMixin:
         iter_var_base = "ESBMC_iter"
 
         # Handle the target variable name
-        target_var_name = self._name_id_or_none(node.target) or "ESBMC_loop_var"
+        target_var_name = self._name_id_or_none(node.target) or f"ESBMC_loop_var_{loop_id}"
 
         # A key'd sorted() has to be lowered here: this loop's iterable
         # assignment is built after the pass that lowers one, so the call would

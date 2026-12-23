@@ -1,0 +1,10 @@
+regression/python/irep2_ifexp_int_float_arms
+regression/python/irep2_ifexp_int_float_arms_fail
+regression/numpy/irep2_ifexp_mixed_sign_arms_success
+regression/numpy/irep2_ifexp_mixed_sign_arms_fail
+regression/python/irep2_char_str_augassign
+regression/python/irep2_char_str_augassign_fail
+regression/python/irep2_lambda_result_type
+regression/python/irep2_lambda_result_type_fail
+regression/numpy/irep2_tolist_float32_success
+regression/numpy/irep2_tolist_float32_fail

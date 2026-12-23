@@ -74,6 +74,11 @@ typet type_handler::python_int_typet()
   return long_long_int_type();
 }
 
+typet type_handler::int_storage_type(const typet &t)
+{
+  return t == python_int_typet() ? long_long_int_type() : t;
+}
+
 type_handler::type_handler(const python_converter &converter)
   : converter_(converter)
 {

@@ -30,7 +30,7 @@ import itertools
 import re
 
 from preprocessor.function_value_lift import lift_nested_defs
-from preprocessor.function_value_methods import lift_bound_methods
+from preprocessor.function_value_methods import _always_returns, lift_bound_methods
 from preprocessor.function_value_imports import copy_imported_functions
 from preprocessor.function_value_modules import DEFINED_NAME, lift_module_functions
 from preprocessor.function_value_params import (specialise_function_parameters,
@@ -639,16 +639,6 @@ def _is_pure_index(index):
 def _is_pure_slice(sl):
     return isinstance(sl, ast.Slice) and all(part is None or _is_pure_index(part)
                                              for part in (sl.lower, sl.upper, sl.step))
-
-
-def _always_returns(block):
-    """Whether every path through `block` ends in a `return` or a `raise`."""
-    if not block:
-        return False
-    last = block[-1]
-    if isinstance(last, (ast.Return, ast.Raise)):
-        return True
-    return isinstance(last, ast.If) and _always_returns(last.body) and _always_returns(last.orelse)
 
 
 def _fixed_arity(fn):

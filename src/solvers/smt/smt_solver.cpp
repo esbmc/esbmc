@@ -378,6 +378,7 @@ void smt_solver_baset::pop_ctx()
   if (layout_needed_at && *layout_needed_at >= ctx_level)
     layout_needed_at.reset();
   pop_entries(ptr_eq_sites, ctx_level, &ptr_eq_sitet::closed_at);
+  pop_pointer_provenance();
 
   pointer_logic.pop_back();
   addr_space_sym_num.pop_back();
@@ -468,6 +469,24 @@ smt_astt smt_solver_baset::convert_concat_int_mode(
   return result;
 }
 
+static bool is_infinite_array_type(const type2tc &type)
+{
+  return is_array_type(type) && to_array_type(type).size_is_infinite;
+}
+
+/* An infinite array of arrays of scalars. */
+static bool is_nested_infinite_array(const type2tc &type)
+{
+  if (!is_infinite_array_type(type))
+    return false;
+  type2tc elem = to_array_type(type).subtype;
+  if (!is_array_type(elem))
+    return false;
+  while (is_array_type(elem))
+    elem = to_array_type(elem).subtype;
+  return is_bool_type(elem) || is_bv_type(elem);
+}
+
 void smt_solver_baset::define(const expr2tc &expr)
 {
   const equality2t &eq = to_equality2t(expr);
@@ -495,6 +514,17 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
     is_symbol2t(eq.side_1) &&
     (is_forall2t(eq.side_2) || is_exists2t(eq.side_2)))
     forall_defs_[to_symbol2t(eq.side_1).thename] = eq.side_2;
+
+  // Bitwuzla cannot decide an equality over constant arrays of arrays, so bind
+  // the symbol to its value instead of asserting that they are equal.
+  if (
+    is_nested_infinite_array(eq.side_1->type) &&
+    smt_cache.find(eq.side_1) == smt_cache.end())
+  {
+    smt_astt value = convert_ast(eq.side_2);
+    smt_cache.insert({eq.side_1, value, ctx_level});
+    return value;
+  }
 
   smt_astt side1 = convert_ast(eq.side_1); // LHS
   smt_astt side2 = convert_ast(eq.side_2); // RHS
@@ -2001,6 +2031,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
 
   a = ir_ieee_api->carry_nan_in_value(expr, a);
+  a = ir_ieee_api->wrap_narrow_int(expr, a);
   smt_cache.insert({expr, a, ctx_level});
   return a;
 }
@@ -3141,6 +3172,17 @@ expr2tc row_stride(const type2tc &row)
   return stride;
 }
 
+// A subscript of a subscript selects another flattened dimension, except
+// through an infinite array or a vector (get_flattened_array_subtype). A row
+// of an infinite array has a term of its own, so its subscripts start afresh.
+static bool selects_flattened_dimension(const index2t &index)
+{
+  const expr2tc &src = index.source_value;
+  return is_index2t(src) && !is_vector_type(src->type) &&
+         !is_infinite_array_type(src->type) &&
+         !is_infinite_array_type(to_index2t(src).source_value->type);
+}
+
 expr2tc
 smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
 {
@@ -3149,7 +3191,7 @@ smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
   // First we need to find the flatten_array_type, to cast symbols/constants
   // with different types during the addition and multiplication. They'll be
   // casted to the flattened array index type
-  while (is_index2t(idx->source_value))
+  while (selects_flattened_dimension(*idx))
     idx = &to_index2t(idx->source_value);
 
   type2tc subtype = make_array_domain_type(
@@ -3163,7 +3205,7 @@ smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
   std::vector<expr2tc> multiplications;
   multiplications.push_back(typecast2tc(subtype, idx->index));
 
-  while (is_index2t(idx->source_value))
+  while (selects_flattened_dimension(*idx))
   {
     idx = &to_index2t(idx->source_value);
     assert(is_array_type(idx->type));
@@ -3460,15 +3502,6 @@ static expr2tc materialize_flattened_row(const expr2tc &row)
   return constant_array2tc(row->type, elements);
 }
 
-// A subscript of a subscript selects another flattened dimension, except
-// through an infinite array or a vector (get_flattened_array_subtype).
-static bool selects_flattened_dimension(const index2t &index)
-{
-  const type2tc &src_type = index.source_value->type;
-  return is_index2t(index.source_value) && !is_vector_type(src_type) &&
-         !(is_array_type(src_type) && to_array_type(src_type).size_is_infinite);
-}
-
 smt_astt smt_solver_baset::convert_array_index(const expr2tc &expr)
 {
   const index2t &index = to_index2t(expr);
@@ -3696,14 +3729,19 @@ bool smt_solver_baset::is_unsat_assumption(smt_astt)
   abort();
 }
 
+void smt_solver_baset::close_int_to_ptr()
+{
+  close_int_to_ptr_objects();
+  close_ptr_eq_sites();
+}
+
 void smt_solver_baset::pre_solve()
 {
   // A new solve produces a fresh model; drop memoised l_get values.
   l_get_cache.clear();
   get_ast_cache.clear();
 
-  close_int_to_ptr_objects();
-  close_ptr_eq_sites();
+  close_int_to_ptr();
 
   // NB: always perform tuple constraint adding first, as it covers tuple
   // arrays too, and might end up generating more ASTs to be encoded in
@@ -4050,29 +4088,11 @@ expr2tc smt_solver_baset::get_by_ast_uncached(const type2tc &type, smt_astt a)
       BigInt numerator, denominator;
       if (get_rational(a, numerator, denominator))
       {
-        double value = convert_rational_to_double(numerator, denominator);
-        unsigned int type_width = type->get_width();
-
-        if (type_width == ieee_float_spect::single_precision().width())
-        {
-          // Single precision (32-bit float)
-          ieee_floatt ieee_val(ieee_float_spect::single_precision());
-          ieee_val.from_float(static_cast<float>(value));
-          return constant_floatbv2tc(ieee_val);
-        }
-        else if (type_width == ieee_float_spect::double_precision().width())
-        {
-          // Double precision (64-bit double)
-          ieee_floatt ieee_val(ieee_float_spect::double_precision());
-          ieee_val.from_double(value);
-          return constant_floatbv2tc(ieee_val);
-        }
-        else
-        {
-          log_error(
-            "Unsupported floatbv width ({}) for rational conversion",
-            type_width);
-        }
+        ieee_floatt ieee_val(ieee_float_spect::double_precision());
+        ieee_val.from_double(
+          convert_rational_to_double(numerator, denominator));
+        ieee_val.change_spec(ieee_float_spect(to_floatbv_type(type)));
+        return constant_floatbv2tc(ieee_val);
       }
       return expr2tc();
     }

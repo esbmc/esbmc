@@ -101,8 +101,7 @@ public:
   }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
-  std::string
-  promote_to_float_operand(const Json &stmt, const std::string &type);
+  std::string arithmetic_result_type(const Json &stmt, const std::string &type);
   bool annotate_from_call_sites(
     Json &root,
     Json &param,
@@ -295,6 +294,7 @@ private:
   std::string imported_call_type(const Json &call);
   std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);
+  bool is_function_arm(const Json &arm);
   InferResult infer_type_from_ifexp(
     const Json &ifexp_node,
     const Json &body,

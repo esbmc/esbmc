@@ -31,7 +31,8 @@ contract Proxy {
     function test() public {
         x = 0;
         y = 0;
-        address(this).delegatecall(
+        Logic logic = new Logic();
+        address(logic).delegatecall(
             abi.encodeWithSignature("run(uint256)", uint256(41))
         );
         assert(y == 41);

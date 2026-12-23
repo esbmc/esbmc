@@ -63,6 +63,11 @@ bool smt_convt::supports_assumptions() const
   return solver_impl->supports_assumptions();
 }
 
+void smt_convt::close_int_to_ptr()
+{
+  solver_impl->close_int_to_ptr();
+}
+
 void smt_convt::pre_solve()
 {
   solver_impl->pre_solve();
