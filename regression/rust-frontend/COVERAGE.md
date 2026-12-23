@@ -195,7 +195,7 @@ limitations.
 | `#[repr(align(N))]`: the address of a local, a static, a constant, a `dangling()` pointer, an empty `Vec`'s buffer or a heap object | rustc's alignment of each type, set as the `alignment` attribute of the object's symbol where it exceeds the natural one; an assumption on the pointer after `malloc` and `realloc`, whose result is aligned only to 16; one empty static per alignment for a dangling pointer built from core's `Alignment` | supported (PR vrs/fix-12964-repr-align) | `repr_align_*`, `vec_empty_align_*`, `dangling_align_shared_fail` | the alignment passed to `dealloc` and `realloc` is not compared with the allocation's (esbmc#13034); a `[u8; 16]` (esbmc#13032) and a `repr(packed)` struct (esbmc#13033) are taken to be more aligned than Rust promises |
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
 | `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
-| `<[T; N]>::each_ref` and `each_mut` | core's own bodies | in progress (this PR) | `array_each_ref_*`, `array_each_mut_*` | |
+| `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
 
 ## Kani suite
 
@@ -4599,3 +4599,44 @@ shared-code change.
   static for all dangling pointers fails `dangling_align_shared_fail`.
   `repr_align_zst_append_fail` pins the length only.
 - Unit tests: 985/985. Coverage: unmeasured.
+
+## Array `each_ref` and `each_mut` increment
+
+`<[T; N]>::each_ref` and `each_mut` stopped at core's transmute of `[*const T; N]` to
+`[&T; N]`. Both types are an `array_type2t` of the same `pointer_type2t`, so the driver
+lowers it as a copy, in library bodies only. No irep2 extension, no C++ change. Taken
+because the `array::from_fn` increment named it next; #12949 holds the larger group
+(slice tails).
+
+- Fixtures (new, 10): `array_each_ref_{pass,fail,drop_pass,drop_fail,elements_pass}`,
+  `array_each_mut_{pass,fail,overflow_fail}`,
+  `unsupported_transmute_pointer_array{,_closure}`.
+- GOTO (`array_each_ref_fail`, `each_ref`): `DECL unsigned char *[2] buf;
+  _6=&(*self)[_7]; ASSERT _9 < 2 // index out of bounds; buf[_9]=_6`, then `_0=buf`.
+- Rust fixtures after merging master `bbd45d933`, `testing_tool.py --timeout 120`, `CORE`
+  and `THOROUGH`: Bitwuzla 0.9.0 1346/1346, Z3 4.13.3 1346/1346. Unit tests: 985/985.
+- Native oracle: 8/8 agree with Bitwuzla's counterexamples and 8/8 with Z3's; three of
+  the four `_pass` fixtures were run on every input, the other on 10007. Kani 0.69.0:
+  8/8 agree.
+- Mutation: master rejects the 8 verdict fixtures; every reference taken to element 0
+  changes 6; the transmute accepted in the crate changes both `unsupported_` ones.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318
+  dropped), Bitwuzla, 30 s, 3 GB, two at a time per driver. No harness changes outcome:
+  none calls these functions.
+
+| Outcome (per harness) | master `ed7b98fee` | this PR |
+|---|---|---|
+| verdict matches Kani | 290 (36.1%) | 290 (36.1%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 68 (8.5%) | 68 (8.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Known unsoundness, on master too: `user_unsafe` looks for an `unsafe` block only
+  inside the body itself, so a closure written within an outer `unsafe` block escapes
+  the checks on `unsafe` code. `unsafe { (|| transmute::<u8, NonZeroU8>(0))() }`
+  verifies, where the same transmute outside the closure is rejected.
+- Next run: that check. Then `Box::new` as a function value (`map(Box::new)`) and
+  `thread_local!`, two of the 31 rejections among 99 one-line probes of core and std
+  constructs (67 verify on master).
