@@ -75,6 +75,36 @@ ESBMC's static link consumes. The aarch64 archive is produced by a
 [reproducible trim script](https://github.com/esbmc/llvm) hosted in the
 `esbmc/llvm` repository.
 
+## Docker
+
+[`scripts/docker/Dockerfile`](https://github.com/esbmc/esbmc/blob/master/scripts/docker/Dockerfile)
+builds an Ubuntu 24.04 image around the release binary. It picks the x86_64 or
+ARM64 asset to match the image, so it runs natively on Apple Silicon, and it
+checks the download against the SHA-256 digest from the release page. From a
+checkout of the repository:
+
+```sh
+docker build -t esbmc scripts/docker
+docker run --rm --user "$(id -u):$(id -g)" -v "${PWD}:/work" \
+  esbmc file.c --incremental-bmc
+```
+
+The image runs `esbmc` with the arguments you give it, in `/work`, where `-v`
+mounts the current directory, so file paths are relative to it; `--user` makes
+any file ESBMC writes there, such as a witness, yours rather than root's. The
+image contains only ESBMC and the C headers ESBMC parses, about 1 GB in all. On
+an ARM64 host the ARM64 limitations above apply. The Dockerfile pins the ESBMC
+binary, `ESBMC_VERSION`, but not the Ubuntu packages. To build another release,
+pass its tag and the digests of both Linux assets:
+
+```sh
+docker build -t esbmc:v8.8 \
+  --build-arg ESBMC_VERSION=v8.8 \
+  --build-arg ESBMC_SHA256_AMD64=<digest of esbmc-linux.zip> \
+  --build-arg ESBMC_SHA256_ARM64=<digest of esbmc-linux-armv8.zip> \
+  scripts/docker
+```
+
 [#5267]: https://github.com/esbmc/esbmc/issues/5267
 [#7230]: https://github.com/esbmc/esbmc/issues/7230
 [#7344]: https://github.com/esbmc/esbmc/issues/7344
