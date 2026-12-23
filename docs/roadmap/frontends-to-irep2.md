@@ -7500,9 +7500,32 @@ fail or give no verdict on master too, and `sklearn_logistic_robust_fail` exceed
 (62 s on master). The GOTO output of all four is identical to master's. The seven new tests pass under both. Not run: the full python and
 numpy labels, SV-COMP, an instrumented coverage build.
 
+## 243. The remaining binary-operation type tests read the IREP2 type (2026-12-23)
+
+The scalar tests entries 239 and 242 left in `converter/converter_binop.cpp` now read the IREP2 kind: the operand tests of `%d`, `%s` and
+`%f` formatting, the float test of `guard_nonfinite_float_to_int`, the bool and float tests of and/or, the integer test of a chained
+comparison, the constant test of `keep_operand_calls`, the object-handle test, the float test of a string ordering, the number tests of
+tuple comparison, and the operand tests of a tuple or list plus a number. No `is_bool`, `is_floatbv`, `is_signedbv` or `is_unsignedbv`
+call on a type remains in that file. `has_bool_type` moves from `converter_stmt.cpp` to `converter_internal.h`, and one
+`has_number_kind` replaces three copies of a lambda. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python
+frontend builds none. No refusal changed. Pointer, array, struct and string tests stay legacy.
+
+Evidence: `--goto-functions-only` output of 1525 `regression/python`, `numpy`, `humaneval` and `python-intensive` programs is identical to
+master's, apart from timings, `__file__`, `unpack`, `compvar` and temporary names; 1217 of them reach a changed test and 496 with a
+matching type. Each of the 20 tests was then made to never match, one at a time. Seventeen change a test's verdict. Existing tests pin
+thirteen (for example `github_8224` for `%s`, `tuple_ordering` for tuple order, `github_4796_object_handle_eq` for the handle). The new
+`irep2_chained_compare_any{,_fail}`, `irep2_tuple_eq_int_float{,_fail}`, `irep2_concat_number_type_error{,_fail}` and
+`irep2_boolop_bool_or_instance_unsupported` pin the other four. The bool test in `emit_guarded_boolop` changes only the GOTO program (a
+redundant cast). No program tried pins the one in `guard_boolop_operands`. No program tried gives the result-type test of a
+value-producing and/or a bool; made to always match, it breaks `boolop_instance_bool`.
+
+Unit tests 1085/1085. Of the 485 CORE and THOROUGH tests that reach a changed test with a matching type, the new ones included, all pass
+under Bitwuzla or the solver and mode their flags name, and 468 under Z3; the other 17 give no verdict in 60 s under Z3 on master either.
+Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
 ## 244. The container and bytes-literal type tests read the IREP2 type (2026-12-23)
 
-(Entry 243 is in #13031.) The scalar tests on a legacy type in the list, dict and tuple handlers now read the IREP2 kind through
+The scalar tests on a legacy type in the list, dict and tuple handlers now read the IREP2 kind through
 `scalar_probe_type`: the int value and float default of `get`/`pop`/`setdefault` (`result_type_with_default`), the element width of a
 slice store, the pointee of an indexed `bytes` parameter, the asserts of `list_repetition`, and the int members of
 `is_coercible_member`. So do the element test of `is_bytes_literal` and the two tests of `reject_bool_to_int_retype`, which postdates

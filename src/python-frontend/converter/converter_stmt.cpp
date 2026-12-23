@@ -51,6 +51,7 @@
 using namespace json_utils;
 using python_expr::scalar_probe_type;
 using python_frontend::contains_cpp_throw;
+using python_frontend::has_bool_type;
 
 namespace
 {
@@ -61,11 +62,6 @@ codet raise_statement(const exprt &raise, const locationt &location)
   code.location() = location;
   code.op0().location() = location;
   return code;
-}
-
-bool has_bool_type(const exprt &e)
-{
-  return is_bool_type(scalar_probe_type(e.type()));
 }
 
 // An unmodelled call yields a nondet of no type; its value is unknown.
