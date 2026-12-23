@@ -183,6 +183,7 @@ enum Op {
     BoxRaw = 106,
     NonNull = 107,
     Dangling = 108,
+    ValidValue = 109,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -243,6 +244,34 @@ enum Projection {
     ConstantIndexFromEnd(u32) = 5,
     Subslice(u32, u32, u32) = 6,
 }
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum ValidityKind {
+    ByType = 0,
+    Any = 1,
+    Range = 2,
+}
+// The values a field may hold beyond what its type says.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Validity {
+    kind: ValidityKind,
+    start: u64,
+    start_high: u64,
+    end: u64,
+    end_high: u64,
+}
+impl Validity {
+    fn new(kind: ValidityKind, start: u128, end: u128) -> Self {
+        Self {
+            kind,
+            start: start as u64,
+            start_high: (start >> 64) as u64,
+            end: end as u64,
+            end_high: (end >> 64) as u64,
+        }
+    }
+}
 #[repr(C)]
 struct FfiType {
     kind: Type,
@@ -257,6 +286,7 @@ struct FfiType {
     untagged: usize,
     niche_values: Slice<u64>,
     niche_path: Slice<usize>,
+    validity: Slice<Validity>,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -329,13 +359,16 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 152 && offset_of!(FfiType, align) == 104);
+    assert!(size_of::<FfiType>() == 168 && offset_of!(FfiType, align) == 104);
     assert!(offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
     assert!(offset_of!(FfiType, discriminants) == 72 && offset_of!(FfiType, offsets) == 88);
     assert!(offset_of!(FfiType, untagged) == 112 && offset_of!(FfiType, niche_values) == 120);
-    assert!(offset_of!(FfiType, niche_path) == 136);
+    assert!(offset_of!(FfiType, niche_path) == 136 && offset_of!(FfiType, validity) == 152);
+    assert!(size_of::<Validity>() == 40 && offset_of!(Validity, start) == 8);
+    assert!(offset_of!(Validity, start_high) == 16 && offset_of!(Validity, end) == 24);
+    assert!(offset_of!(Validity, end_high) == 32);
     assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
@@ -404,6 +437,7 @@ struct TypeInfo {
     untagged: usize,
     niche_values: Vec<u64>,
     niche_path: Vec<usize>,
+    validity: Vec<Validity>,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -717,6 +751,9 @@ impl<'tcx> Types<'tcx> {
             name: t.to_string(),
             ..Default::default()
         };
+        if kind == Type::Struct {
+            info.validity = field_validity(tcx, t, &fields);
+        }
         for (name, ty) in fields {
             info.fields.push(self.entry(tcx, ty)?);
             info.field_names.push(name);
@@ -822,6 +859,50 @@ impl<'tcx> Types<'tcx> {
         }
         Some(info)
     }
+}
+// Whether some bit pattern of a value of type `t`, pointers aside, may be
+// invalid.
+fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    match t.kind() {
+        ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Ref(..) | ty::RawPtr(..) => false,
+        ty::Array(element, _) => restricted(tcx, *element, depth + 1),
+        ty::Tuple(ts) => ts.iter().any(|t| restricted(tcx, t, depth + 1)),
+        ty::Adt(..) if maybe_uninit(tcx, t) => false,
+        ty::Adt(def, args) if def.is_struct() && depth < 32 => def
+            .all_fields()
+            .any(|f| restricted(tcx, f.ty(tcx, args), depth + 1)),
+        _ => true,
+    }
+}
+// What the fields of the struct `t` may hold where their entries do not say it:
+// a pattern type shares the entry of its base type, and a `MaybeUninit` that of
+// a struct of its value. Empty if every field is as valid as its type.
+fn field_validity<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    fields: &[(String, Ty<'tcx>)],
+) -> Vec<Validity> {
+    if maybe_uninit(tcx, t) {
+        return vec![Validity::new(ValidityKind::Any, 0, 0)];
+    }
+    let env = ty::TypingEnv::fully_monomorphized();
+    let range = |t: Ty<'tcx>| match t.kind() {
+        ty::Pat(base, _) if base.is_integral() || base.is_char() => {
+            let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+            let rustc_abi::BackendRepr::Scalar(scalar) = layout.backend_repr else {
+                return None;
+            };
+            let valid = scalar.valid_range(&tcx);
+            Some(Validity::new(ValidityKind::Range, valid.start, valid.end))
+        }
+        _ => None,
+    };
+    let ranges: Vec<_> = fields.iter().map(|(_, t)| range(*t)).collect();
+    if ranges.iter().all(Option::is_none) {
+        return vec![];
+    }
+    let by_type = Validity::new(ValidityKind::ByType, 0, 0);
+    ranges.into_iter().map(|r| r.unwrap_or(by_type)).collect()
 }
 // Whether the frontend gives `t` the size and the field offsets rustc does
 // (esbmc#12851). `()` and the other zero-sized scalars take a byte.
@@ -2412,6 +2493,37 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && base.ty(self.body, self.tcx).ty.is_union()
         })
     }
+    // Reading a value that is invalid for its type is undefined behaviour, and
+    // `unsafe` code can make a pointer or a reference to one. A type that is not
+    // laid out as in rustc is skipped: the crate cannot cast a pointer to it.
+    fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
+        if p.projection.contains(&ProjectionElem::Deref) {
+            let t = p.ty(self.body, self.tcx).ty;
+            self.push_validity(self.local(p)?, t, tag_only)?;
+        }
+        Ok(())
+    }
+    fn push_validity(&self, lhs: FfiOperand, t: Ty<'tcx>, tag_only: bool) -> Result<(), String> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        if self.crate_unsafe
+            && restricted(self.tcx, t, 0)
+            && t.is_sized(self.tcx, env)
+            && !byteless(self.tcx, t)
+            && rust_layout(self.tcx, t, 0)
+        {
+            let index = self
+                .temp(self.tcx.types.usize, 0)
+                .map_or_else(|| self.fail(self.body.span, "read"), Ok)?;
+            self.pending.borrow_mut().push(Statement {
+                op: Op::ValidValue,
+                lhs,
+                rhs: self.slot(index, vec![]),
+                variant: tag_only.into(),
+                ..Default::default()
+            });
+        }
+        Ok(())
+    }
     // The type of `*p`, or of a field of it, when `*p` is zero-sized, of
     // alignment 1, and holds a `()`. An access of size zero is valid at every
     // address (`core::ptr`, "Safety"), but the frontend gives `()` one byte, so
@@ -2567,7 +2679,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 Some(t) => self
                     .materialize(ConstValue::ZeroSized, t)
                     .map_or_else(|| self.fail(self.body.span, "zero-sized read"), Ok),
-                None => self.local(*p),
+                None => {
+                    self.check_validity(*p, false)?;
+                    self.local(*p)
+                }
             },
             // Named constants such as `i8::MIN` arrive unevaluated.
             Operand::Constant(c) => {
@@ -4539,6 +4654,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         s.lhs = FfiOperand::bits(ty, value);
                     }
                     None => {
+                        self.check_validity(*p, true)?;
                         s.op = Op::Discriminant;
                         s.lhs = self.local(*p)?;
                     }
@@ -6242,6 +6358,10 @@ fn lower<'tcx>(
                         let (local, mut projection) = ctx.operand_place(&pointer.node)?;
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
+                        if rest.is_empty() {
+                            let t = destination.ty(&body.local_decls, tcx).ty;
+                            ctx.push_validity(place, t, false)?;
+                        }
                         ctx.flush(&mut stmts, line);
                         stmts.push(match rest {
                             [value] => Statement {
@@ -7250,6 +7370,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                 untagged: t.untagged,
                 niche_values: Slice::from_slice(&t.niche_values),
                 niche_path: Slice::from_slice(&t.niche_path),
+                validity: Slice::from_slice(&t.validity),
             })
             .collect();
         let ffi = FfiMir {

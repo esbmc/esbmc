@@ -193,7 +193,7 @@ limitations.
 | `std::sync::RwLock<T>` of a sized `T` without contention: `new`, `read`, `write`, `try_read`, `try_write`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop, `static` locks, `RwLock<Box<_>>` | std's `RwLock`, `poison::Flag` and futex `RwLock` bodies lowered from MIR; the contended paths panic and the wake is a no-op; weak compare-exchanges inside the lock are strong | supported (this PR) | `rwlock_*` | no threads: `read` on a write-locked lock and `write` on a locked lock are failing "deadlock" properties; no panic unwinds, so the lock is never poisoned; `downgrade` is unstable and rejected; `Condvar`, `Once`, `OnceLock` and threads are rejected |
 | `thread_local!` statics of a type without drop glue, lazy and `const`: `LocalKey::with`, `try_with`, and the `Cell` and `RefCell` methods of `LocalKey` | `Rvalue::ThreadLocalRef` is `address_of2t` of one global `symbol2tc`, assigned its initializer at entry like a mutable static; std's `LocalKey` and storage bodies are lowered from MIR | supported (this PR) | `thread_local_*`, `unsupported_thread_local_drop*` | one global is exact because threads are rejected; std runs the drop glue of other types at thread exit, which is not modelled, so they are `unsupported Rust thread-local of a type with drop glue`; std's own thread-locals are rejected |
 | `fn` pointer constants to non-capturing closures (`const F: fn(u8) -> u8 = \|x\| ..`, also in structs, arrays and statics) | the address of the closure's `ClosureOnceShim`, as for a coerced closure | supported (this PR) | `closure_fn_pointer_const_*` | |
-| validity of a `bool`, `char`, enum, `NonZero` or reference read through a pointer (esbmc#13115) | assertion on the bytes read | in progress (this PR) | | |
+| validity of a `bool`, `char`, enum or integer of restricted range (`NonZero`) read through a pointer or reference, alone or inside arrays, tuples, structs and enum payloads (esbmc#13115) | `rust_opt::valid_value`: a `code_assert2t` before the read, built from the type table: `*(u8 *)&place <= 1` for a `bool` (`dereference2t` of a `typecast2t`), range comparisons for a `char` and a pattern type, tag equalities with the payload's condition for an enum; an array is checked at one unassigned `usize` index, so at every position | supported, except the reads under Notes (this PR) | `github_13115_*`, `validity_*` | emitted for every such read, in the crate and in library bodies, once the crate has `unsafe` code. Not reported: invalid bytes in an object that is itself a `bool` or a `MaybeUninit<bool>` (written through a `*mut u8`, or copied there): IREP2's `bool` keeps one bit, so the write already loses them; null or dangling references; types whose layout is not rustc's (`unsupported_layout_*`), to which the crate cannot cast a pointer. An enum with several payloads, one holding a `bool`, has a first union member `#bytes`: a read from bytes went through the `bool` and turned a 7 into a 1 |
 
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
 | `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
@@ -4920,3 +4920,45 @@ irep2 extension and no shared code.
 - Limitations: monotonicity, inverse identities (`x.exp().ln()`) and any magnitude of `powf`
   are not provable; std's `cmath` functions are rejected.
 - Next run: unions with struct fields (`Uninit/fixme_union_copy_padding`, 7 harnesses).
+
+## Validity of values read increment
+
+Reading a `bool`, `char`, enum or `NonZero` from bytes that are no value of its type is
+undefined behaviour and read SUCCESSFUL (esbmc#13115). Taken before the padded unions the previous
+increment named because it is a false SUCCESSFUL, and those unions would add seven more: their
+harnesses fail only on uninitialised padding, which ESBMC does not track. No irep2 extension and
+no shared code. The FFI type table gains `validity`, the range of each field that is a rustc
+pattern type.
+
+- Fixtures (new, 28): `github_13115_{pass,fail}`, 14 `validity_*_fail` and 12 `validity_*_pass`.
+- GOTO (`validity_payload_fail`, `--goto-functions-only`), absent on master:
+  `ASSERT (unsigned char)_9->discriminant == 0 && *((unsigned char *)(&_9->payload.Flag.0)) <= 1
+  || (unsigned char)_9->discriminant == 1 // read of an invalid value`, before `ASSIGN item=*_9`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1485/1485 (`memrchr_rfind_pass`, which has no `unsafe`, timed out once under load and passed
+  alone), Z3 4.13.3 1485/1485. Unit tests: 985/985. Built with LLVM 18.
+- Miri (pinned toolchain), one input per fixture, for a `_fail` one an invalid value: 28/28 agree.
+- Native oracle: 14/28 agree. The other 14 are the `_fail` fixtures whose undefined behaviour does
+  not panic; the fifteenth, `validity_payload_bits_fail`, is replayed under both solvers.
+- Kani 0.69.0 with `-Z valid-value-checks`: 20/28. It does not support the check for `Option<char>`
+  and enums with several payloads (7), and does not make it for `read_volatile` (1).
+- Mutation: master fails every `_fail` fixture. 7 mutants of the lowering each change the outcome
+  of at least one fixture (no niche tag check, `MaybeUninit` checked as its value, no `#bytes`, no
+  pattern range, no payload condition, nested arrays sharing an index, index bound off by one).
+- Coverage (gcov, Bitwuzla, this increment's fixtures): 129 of 132 added C++ lines; two of the
+  others reject malformed input. The driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome.
+
+| Outcome (per harness) | master `17ca0094a` | this PR |
+|---|---|---|
+| verdict matches Kani | 311 (38.7%) | 311 (38.7%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 47 (5.9%) | 47 (5.9%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitation: a 7 copied through a `MaybeUninit<bool>` and read back as a `u8` is a 1, as on
+  master, so an assertion that it is not 7 verifies.
+- Next run: `bool` stored as a byte in memory, which removes that limitation and the ones in the
+  matrix row; tracking of initialised memory (esbmc#12850) before padded unions.
