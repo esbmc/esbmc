@@ -1822,8 +1822,8 @@ basic_string<CharT, Traits, Alloc> &
 basic_string<CharT, Traits, Alloc>::assign(const char *s, size_t n)
 {
 __ESBMC_HIDE:
-  __ESBMC_assert((n < strlen(s)) && (n >= 0), "basic_string overflow");
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
+  __ESBMC_assert(n <= strlen(s), "basic_string overflow");
   this->_size = (n);
   strncpy(this->str, s, n);
   this->str[n] = '\0';
@@ -2174,12 +2174,10 @@ basic_string<CharT, Traits, Alloc>::insert(size_t pos1, const char *s, size_t n)
 __ESBMC_HIDE:
   int len = this->length(), i, k;
   int lim = n;
-  int sLen = strlen(s);
   if (pos1 > len)
     throw std::out_of_range();
-  __ESBMC_assert(n > 0, "basic_string overflow");
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-  __ESBMC_assert(lim < sLen, "basic_string overflow");
+  __ESBMC_assert(n <= strlen(s), "basic_string overflow");
   int lenOne = pos1 + 1;
   char one[STRING_CAPACITY];
   for (i = 0; i < pos1; i++)

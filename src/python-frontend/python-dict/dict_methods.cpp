@@ -20,8 +20,10 @@ exprt build_key_found(const symbolt &index_var)
 // float holds either of; otherwise the default takes the value type (#12704).
 typet result_type_with_default(const typet &value_type, const exprt &dflt)
 {
-  const bool int_value = value_type.is_signedbv() || value_type.is_unsignedbv();
-  return int_value && dflt.type().is_floatbv() ? dflt.type() : value_type;
+  return is_bv_type(scalar_probe_type(value_type)) &&
+             is_floatbv_type(scalar_probe_type(dflt.type()))
+           ? dflt.type()
+           : value_type;
 }
 
 exprt as_result_type(const exprt &value, const typet &result_type)

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 10 function rust::record\n\s+arithmetic overflow in an unchecked operation$
+^VERIFICATION FAILED$

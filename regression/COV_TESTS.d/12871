@@ -1,0 +1,3 @@
+regression/esbmc-solidity/github_12871
+regression/esbmc-solidity/github_12871_fail
+regression/esbmc-solidity/github_12871_overflow_fail

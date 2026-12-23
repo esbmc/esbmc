@@ -3,7 +3,8 @@
 native Rust frontend, one directory per harness, each with a main.rs.
 
 A harness builds a `Vec<T>` of 3 nondeterministic elements (`T` is `u8` and
-`u32`) or a `Vec<()>` of any length (at most 3 where the function loops), calls
+`u32`) or a `Vec` of `()` or of a zero-sized type of alignment 4, of any length
+(at most 3 where the function loops), calls
 the function under test and states the result in safe Rust. The private
 functions the challenge lists are reached through the public API that calls
 them (`append` for `append_elements`, `extend_from_within` for
@@ -186,6 +187,15 @@ UNIT_CRATES = (
 for unit_name, unit_setup, holds, wrong in UNIT_CRATES:
     add(f"{unit_name}_unit", unit_setup + f"    assert!({holds});\n")
     add(f"{unit_name}_unit_fail", unit_setup + f"    assert!({wrong});\n")
+    # The same for a zero-sized type of alignment 4.
+    for suffix, claim in (("", holds), ("_fail", wrong)):
+        text = unit_setup + f"    assert!({claim});\n"
+        for old, new in (("<()>", "<Z>"), ("(())", "(Z)"), (", ())", ", Z)"), ("[()]", "[Z]"),
+                         ("|_| ()", "|_| Z"), ("== ()", "== Z")):
+            text = text.replace(old, new)
+        add(f"{unit_name}_aligned{suffix}", text)
+        CRATES[f"{unit_name}_aligned{suffix}"] += (
+            "#[repr(align(4))]\n#[derive(Clone, PartialEq)]\nstruct Z;\n")
 
 
 def main():

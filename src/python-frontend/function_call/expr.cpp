@@ -2771,6 +2771,7 @@ exprt function_call_expr::handle_list_insert() const
   }
 
   python_list list(converter_, nlohmann::json());
+  value_to_insert = list.as_object_reference(call_, value_to_insert);
   converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
     value_to_insert.identifier().as_string(),
@@ -2901,6 +2902,7 @@ exprt function_call_expr::handle_list_appendleft() const
   }
 
   python_list list(converter_, nlohmann::json());
+  value_to_insert = list.as_object_reference(call_, value_to_insert);
   converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
     value_to_insert.identifier().as_string(),
@@ -4464,6 +4466,7 @@ exprt function_call_expr::handle_list_append() const
   }
 
   python_list list(converter_, nlohmann::json());
+  value_to_append = list.as_object_reference(call_, value_to_append);
 
   converter_.get_element_type_registry().record(
     list_symbol->id.as_string(),
@@ -7188,6 +7191,9 @@ static bool is_value_only_array(const exprt &arg)
 
 exprt array_argument_address(const exprt &arg)
 {
+  // build_address_of drops the tag that tells bytes from a numpy array.
+  if (type_utils::is_bytes_array(arg.type()))
+    return address_of_exprt(arg);
   if (!arg.is_symbol() || !type_utils::is_string_type(arg.type()))
     return build_address_of(arg);
   return build_address_of(build_index(arg, from_integer(0, size_type())));
@@ -8468,7 +8474,7 @@ size_t function_call_expr::bind_call_receiver(
       // exposes no raw pointers).
       if (
         converter_.current_lhs->type().is_pointer() &&
-        (converter_.current_lhs->type().subtype().id() == "empty" ||
+        (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
          converter_.current_lhs->type().subtype().id().empty() ||
          converter_.current_lhs->type() == none_type()))
       {
