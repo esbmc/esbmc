@@ -40,6 +40,10 @@ static size_t __ESBMC_float_buf_idx = 0;
 // element type map does not see; its == fast path holds only while unset.
 bool __ESBMC_list_retyped = false;
 
+// The type_id of an int, set by the frontend under --ir only. Not 0 when unset:
+// str.split() stores its words with type_id 0.
+size_t __ESBMC_int_type_id = SIZE_MAX;
+
 /* An 8-byte read of an object whose declared type is not known here. A packed
  * struct has alignment 1, so forming this pointer is defined whatever the
  * object's alignment -- a plain `uint64_t *` cast is not (C23 6.3.2.3p7) --
@@ -249,8 +253,10 @@ static inline void *__ESBMC_copy_value(
   }
 
   // Under --ir a byte-typed copy keeps only the low 64 bits of an int payload;
-  // an int64_t-typed cell keeps its unbounded value (#10543).
-  if (ptr_free == 1 && size == 8)
+  // an int64_t-typed cell keeps its unbounded value (#10543). A copied element
+  // comes with ptr_free 0, so an int is told by its type_id; a 7-character str
+  // also has 8 bytes and must stay a byte copy.
+  if (size == 8 && (ptr_free == 1 || type_id == __ESBMC_int_type_id))
   {
     int64_t *cell = __ESBMC_alloca(sizeof(int64_t));
     *cell = *(const int64_t *)value;
@@ -2151,7 +2157,7 @@ PyListObject *__ESBMC_list_copy(const PyListObject *l)
     // Generic per-element copy: float_type_id=0 disables float-aware copy,
     // ptr_free=0 routes through memcpy (we don't track per-element types).
     void *copied_value =
-      __ESBMC_copy_value(elem->value, elem->size, 0, 0, NULL, 0);
+      __ESBMC_copy_value(elem->value, elem->size, elem->type_id, 0, NULL, 0);
 
     // Add to new list
     copied->items[copied->size].value = copied_value;

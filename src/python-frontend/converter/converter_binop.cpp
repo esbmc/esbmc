@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <sstream>
 
+using python_expr::cast_to;
 using python_expr::scalar_probe_type;
 
 namespace
@@ -4546,11 +4547,6 @@ static void reject_unmodelled_complex_operator(
     throw std::runtime_error(
       "TypeError: numpy element-wise '" + op +
       "' over complex numbers is not supported");
-}
-
-static exprt cast_to(const exprt &value, const typet &type)
-{
-  return value.type() == type ? value : exprt(typecast_exprt(value, type));
 }
 
 static bool is_numeric_scalar_type(const typet &type)
