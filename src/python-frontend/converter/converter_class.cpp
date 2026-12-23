@@ -1653,6 +1653,16 @@ typet python_converter::numpy_self_store_type(
   return numpy_call_type(*value);
 }
 
+/// The member type of an attribute typed \p type. A bytes of unknown length,
+/// as `self.v = v` stores from a bytes parameter, is a pointer to its
+/// elements, as the parameter is; an empty array would hold none (#13016).
+static typet attribute_member_type(const typet &type)
+{
+  if (type_utils::is_bytes_array(type) && to_array_type(type).size().is_zero())
+    return gen_pointer_type(type.subtype());
+  return type;
+}
+
 void python_converter::get_attributes_from_self(
   const nlohmann::json &func_node,
   struct_typet &clazz)
@@ -1877,7 +1887,8 @@ void python_converter::get_attributes_from_self(
       }
       else
       {
-        type = named_annotation_type(stmt["annotation"], annotated_type);
+        type = attribute_member_type(
+          named_annotation_type(stmt["annotation"], annotated_type));
         // Python class instances have reference semantics. When the
         // attribute holds an *aliased* class-instance reference — i.e. the
         // RHS is a Name referring to another variable (typically a method
