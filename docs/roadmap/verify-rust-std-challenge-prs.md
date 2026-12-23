@@ -3503,3 +3503,10 @@ alignment than the allocation's is not reported (esbmc#13034).
 Next: esbmc#13033 and esbmc#13034 (both in the frontend), initialisation tracking
 (esbmc#12850), then by the ranking `split_off` (8 crates over the four element
 types), `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: the alignment given to `dealloc` and `realloc` (esbmc#13034)
+
+Status: in progress (this PR), `vrs/fix-13034-dealloc-alignment`. Chosen by the
+rule that a wrong verdict outranks a missing feature: esbmc#13034 is a false
+proof, and `Vec::from_raw_parts` (Ch23) needs the same check for its allocation
+contract.
