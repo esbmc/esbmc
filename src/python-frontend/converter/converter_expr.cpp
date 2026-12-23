@@ -481,22 +481,10 @@ bool python_converter::is_bytes_literal(const nlohmann::json &element)
   // Check if this is an array of uint8 (bytes representation)
   if (current_element_type.id() == "array")
   {
-    const typet &subtype = current_element_type.subtype();
-    if (subtype.id() == "unsignedbv")
-    {
-      // Convert irep_idt width to integer
-      const irep_idt &width_str = subtype.width();
-      try
-      {
-        int width = std::stoi(width_str.as_string());
-        if (width == 8)
-          return true;
-      }
-      catch (const std::exception &)
-      {
-        // If conversion fails, continue with other checks
-      }
-    }
+    const type2tc probe =
+      python_expr::scalar_probe_type(current_element_type.subtype());
+    if (is_unsignedbv_type(probe) && probe->get_width() == 8)
+      return true;
   }
 
   return false;

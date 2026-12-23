@@ -54,6 +54,22 @@ local_id(const std::string &function, size_t local, const std::string &name)
   return function + "::" + std::to_string(local) + "@" + name;
 }
 
+// An alignment as a usize: one already, or core's `Alignment`, a struct around
+// an enum with usize tags.
+expr2tc alignment_value(expr2tc align)
+{
+  while (is_struct_type(align->type))
+  {
+    const struct_type2t &object = to_struct_type(align->type);
+    if (object.members.empty())
+      invalid("alignment");
+    align = member2tc(object.members[0], align, object.member_names[0]);
+  }
+  if (align->type != size_type2())
+    invalid("alignment");
+  return align;
+}
+
 // Natural alignment in bytes of a lowered type, as alignment() in
 // type_byte_size.cpp gives it for the same types.
 BigInt alignment_of(const type2tc &type)
@@ -522,6 +538,7 @@ private:
   expr2tc
   padded_value(const type2tc &type, const std::vector<expr2tc> &fields) const;
   type2tc declare_pointer(size_t pointee);
+  typet object_type(size_t type) const;
   void declare_recursive_types();
   irep_idt type_id(size_t type) const;
   type2tc subtype(size_t type) const;
@@ -611,6 +628,11 @@ private:
     const expr2tc &count,
     const locationt &loc);
   void allocation(const rust_terminatort &object);
+  void align_allocation(
+    const expr2tc &pointer,
+    const expr2tc &align,
+    const locationt &loc);
+  expr2tc dangling(const expr2tc &align, const type2tc &pointer);
   void deallocation(const rust_terminatort &object);
   expr2tc assertion(
     const expr2tc &condition,
@@ -845,6 +867,17 @@ const type2tc &overlap_type(const type2tc &type)
   if (!number)
     invalid("unknown field");
   return to_struct_type(type).members[*number];
+}
+
+// The type of an object, with the alignment that `repr(align)` raises above the
+// natural one of its lowered fields.
+typet convertert::object_type(size_t type) const
+{
+  typet result = migrate_type_back(types[type]);
+  const uint64_t align = mir.types.data[type].align;
+  if (BigInt(align) > alignment_of(types[type]))
+    result.set("alignment", constant_exprt(align, size_type()));
+  return result;
 }
 
 // A tuple, struct or enum with its fields at rustc's offsets, which need not
@@ -2327,6 +2360,15 @@ void convertert::statement(const rust_statementt &object)
     body.push_back(code_expression2tc(referent, location(object.line)));
     return;
   }
+  case rust_opt::dangling:
+  {
+    const expr2tc pointer = place(object.dst).first;
+    body.push_back(code_assign2tc(
+      pointer,
+      dangling(alignment_value(operand(object.lhs).first), pointer->type),
+      location(object.line)));
+    return;
+  }
   case rust_opt::non_null:
   {
     const auto [pointer, pointer_kind] = operand(object.lhs);
@@ -2648,7 +2690,7 @@ void convertert::terminator(const rust_terminatort &object)
   // Box::new aborts when allocation fails, so its pointer is never null.
   case rust_opt::box_new:
   {
-    const expr2tc pointer = place(object.dst).first;
+    const auto [pointer, pointer_type] = place(object.dst);
     const expr2tc value = operand(object.arg).first;
     if (pointee_of(pointer->type) != value->type)
       invalid("box of a mismatched type");
@@ -2663,6 +2705,9 @@ void convertert::terminator(const rust_terminatort &object)
       pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
     body.push_back(code_assume2tc(
       notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+    const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
+    align_allocation(
+      pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
     body.push_back(
       code_assign2tc(dereference2tc(value->type, pointer), value, loc));
     break;
@@ -2717,9 +2762,71 @@ expr2tc convertert::layout_assertion(
     loc);
 }
 
+// The global allocator returns a pointer aligned as its layout asks
+// (`GlobalAlloc::alloc`); `malloc` aligns only to max_alignment(). Each call
+// yields a new object, so the assumption is about no other pointer.
+void convertert::align_allocation(
+  const expr2tc &pointer,
+  const expr2tc &align,
+  const locationt &loc)
+{
+  const BigInt guaranteed(config.ansi_c.max_alignment());
+  if (is_constant_int2t(align) && to_constant_int2t(align).value <= guaranteed)
+    return;
+  const expr2tc mask = sub2tc(size_type2(), align, gen_one(size_type2()));
+  const expr2tc low =
+    bitand2tc(size_type2(), typecast2tc(size_type2(), pointer), mask);
+  body.push_back(code_assume2tc(
+    or2tc(
+      lessthanequal2tc(align, constant_int2tc(size_type2(), guaranteed)),
+      equality2tc(low, gen_zero(size_type2()))),
+    loc));
+}
+
+// The address of an empty static with the alignment `align` holds. There is one
+// static per alignment: a single one would give every pointer the largest
+// alignment any of them asks for. Above rustc's largest `repr(align)`, 2^29,
+// the address has no known alignment.
+expr2tc convertert::dangling(const expr2tc &align, const type2tc &pointer)
+{
+  if (!is_pointer_type(pointer))
+    invalid("dangling non-pointer");
+  const type2tc empty =
+    array_type2tc(get_uint8_type(), gen_zero(size_type2()), false);
+  expr2tc result;
+  for (unsigned log2 = 0; log2 < 30; ++log2)
+  {
+    const BigInt bytes = BigInt::power2(log2);
+    symbolt symbol;
+    symbol.id = "rust::dangling::" + integer2string(bytes);
+    symbol.name = symbol.id;
+    symbol.mode = "C";
+    symbol.module = "rust";
+    symbol.lvalue = true;
+    symbol.static_lifetime = true;
+    typet type = migrate_type_back(empty);
+    type.set("alignment", constant_exprt(bytes, size_type()));
+    symbol.set_type(type);
+    const expr2tc object = symbol2tc(empty, symbol.id);
+    context.move(symbol);
+    const expr2tc address = typecast2tc(pointer, address_of2tc(empty, object));
+    result = is_nil_expr(result)
+               ? address
+               : if2tc(
+                   pointer,
+                   equality2tc(align, constant_int2tc(size_type2(), bytes)),
+                   address,
+                   result);
+  }
+  return result;
+}
+
 // Allocation by the global allocator never fails here, as for a box.
 void convertert::allocation(const rust_terminatort &object)
 {
+  validate_slice(object.args);
+  if (!object.args.size)
+    invalid("allocation without an alignment");
   const expr2tc pointer = place(object.dst).first;
   if (!is_pointer_type(pointer->type))
     invalid("allocation into a non-pointer");
@@ -2731,9 +2838,8 @@ void convertert::allocation(const rust_terminatort &object)
   // behaviour, and a reallocation names the layout of the allocation.
   if (object.op == rust_opt::realloc)
   {
-    validate_slice(object.args);
-    if (object.args.size != 2)
-      invalid("realloc takes a pointer, a size and the old size");
+    if (object.args.size != 3)
+      invalid("realloc takes a pointer, two sizes and an alignment");
     name = "realloc";
     const expr2tc new_size = operand(object.args.data[0]).first;
     body.push_back(assertion(
@@ -2757,12 +2863,15 @@ void convertert::allocation(const rust_terminatort &object)
     code_function_call2tc(pointer, allocation_function(name), arguments, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+  align_allocation(
+    pointer,
+    alignment_value(operand(object.args.data[object.args.size - 1]).first),
+    loc);
   if (object.op != rust_opt::alloc_zeroed)
     return;
-  validate_slice(object.args);
   const type2tc byte = pointee_of(pointer->type);
   if (
-    object.args.size != 1 || !is_unsignedbv_type(byte) ||
+    object.args.size != 2 || !is_unsignedbv_type(byte) ||
     byte->get_width() != 8)
     invalid("zeroed allocation takes a size and an index, and yields bytes");
   fill(
@@ -4078,7 +4187,7 @@ void convertert::function(size_t which)
     symbol.is_parameter = i >= 1 && i <= input.arg_count;
     // Assigned the borrowed constant before each borrow.
     symbol.static_lifetime = local.is_static != 0;
-    symbol.set_type(local_type);
+    symbol.set_type(object_type(type));
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
     if (context.move(symbol) && !global)
