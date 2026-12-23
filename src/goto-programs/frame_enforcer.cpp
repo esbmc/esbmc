@@ -9,6 +9,7 @@
 #include <util/irep/std_expr.h>
 #include <util/lang/c_types.h>
 #include <irep2/irep2_utils.h>
+#include <algorithm>
 
 frame_enforcert::frame_enforcert(contextt &_context)
   : context(_context), snapshot_counter(0)
@@ -530,27 +531,20 @@ void frame_enforcert::enforce_frame_rule(
   // fact which element it had been granted. An off-by-one write verified while
   // the correct body was reported.
   for (auto &[name, indices] : classified.array_elem_targets)
-    for (expr2tc &index : indices)
-      index = in_pre_state(index);
+    std::transform(
+      indices.begin(),
+      indices.end(),
+      indices.begin(),
+      [this](const expr2tc &index) { return in_pre_state(index); });
 
   for (const auto &entry : active_snapshots)
   {
     const expr2tc &var = entry.original_expr;
     const expr2tc snap = frame_baseline(entry, mode);
 
-    // Check if this variable is directly in the assigns set
-    bool is_assigned = false;
-    for (const auto &direct : classified.direct_targets)
-    {
-      if (var == direct)
-      {
-        is_assigned = true;
-        break;
-      }
-    }
-
     // If directly assigned, skip — no constraint needed
-    if (is_assigned)
+    const auto &direct = classified.direct_targets;
+    if (std::find(direct.begin(), direct.end(), var) != direct.end())
       continue;
 
     if (emit_array_elem_frame(dest, loc, mode, classified, var, snap))
