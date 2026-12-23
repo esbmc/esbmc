@@ -769,7 +769,7 @@ private:
     const guard2tc &guard,
     modet mode,
     unsigned long alignment);
-  void construct_vector_ref(
+  void construct_lanes_ref(
     expr2tc &value,
     const expr2tc &offset,
     const type2tc &type,

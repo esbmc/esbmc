@@ -207,6 +207,17 @@ inline bool is_structure_type(const expr2tc &e)
   return is_structure_type(e->type);
 }
 
+/** Whether struct_layout() gives this type a struct's members. */
+inline bool has_struct_layout(const type2tc &t)
+{
+  return is_struct_type(t) || is_complex_type(t);
+}
+
+inline bool has_struct_layout(const expr2tc &e)
+{
+  return has_struct_layout(e->type);
+}
+
 inline bool is_arith_expr(const expr2tc &expr)
 {
   return expr->expr_id == expr2t::neg_id || expr->expr_id == expr2t::abs_id ||

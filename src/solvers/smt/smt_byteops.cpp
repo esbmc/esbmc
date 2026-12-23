@@ -110,7 +110,9 @@ smt_astt smt_solver_baset::convert_byte_extract_int_mode(
     return convert_ast(whole);
 
   // A typecast would take an aggregate's value, which has none (#11014).
-  if (is_structure_type(source) || is_array_type(source))
+  if (
+    is_structure_type(source) || is_complex_type(source) ||
+    is_array_type(source))
     source = bitcast2tc(get_uint_type(src_width), source);
   else if (is_floatbv_type(source))
     source = bitcast2tc(get_uint_type(src_width), source);
@@ -448,7 +450,8 @@ smt_solver_baset::convert_byte_update_int_mode(const byte_update2t &data)
   type2tc target_type = get_uint_type(src_width);
 
   // A typecast would take an aggregate's value, which has none (#11014).
-  const bool aggregate = is_structure_type(source) || is_array_type(source);
+  const bool aggregate = is_structure_type(source) || is_complex_type(source) ||
+                         is_array_type(source);
   if (aggregate)
     source = bitcast2tc(target_type, source);
   else if (!is_number_type(source->type) || !is_bv_type(source->type))
