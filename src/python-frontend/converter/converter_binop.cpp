@@ -4546,8 +4546,8 @@ static exprt cast_to(const exprt &value, const typet &type)
 
 static bool is_numeric_scalar_type(const typet &type)
 {
-  return type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
-         is_complex_type(type);
+  const type2tc kind = scalar_probe_type(type);
+  return is_bv_type(kind) || is_floatbv_type(kind) || is_complex_type(type);
 }
 
 // Characters are 8-bit integers, as in the frontend's string arrays.
@@ -4555,8 +4555,8 @@ static bool is_char_element(const typet &type)
 {
   if (type_utils::is_numpy_numeric_element(type))
     return false;
-  return (type.is_signedbv() && to_signedbv_type(type).get_width() == 8) ||
-         (type.is_unsignedbv() && to_unsignedbv_type(type).get_width() == 8);
+  const type2tc kind = scalar_probe_type(type);
+  return is_bv_type(kind) && kind->get_width() == 8;
 }
 
 // The shape of a NumPy array of numbers with constant extents; nullopt for
@@ -4632,9 +4632,11 @@ static bool is_elementwise_op(const std::string &op)
 // nullopt for anything else.
 static std::optional<std::vector<long long>> operand_shape(const typet &type)
 {
+  if (type.is_array())
+    return numeric_array_shape(type);
   if (is_numeric_scalar_type(type))
     return std::vector<long long>();
-  return numeric_array_shape(type);
+  return std::nullopt;
 }
 
 // NumPy broadcasting: the shapes aligned on their last axes, each axis equal
@@ -4769,9 +4771,10 @@ exprt python_converter::numpy_element_op(
 {
   if (op == "Pow")
     return cast_to(math_handler_.handle_power(x, y), type);
-  if (op == "Mod" && type.is_floatbv())
+  const bool is_float = is_floatbv_type(scalar_probe_type(type));
+  if (op == "Mod" && is_float)
     return numpy_float_remainder(x, y, type);
-  if (op == "FloorDiv" && type.is_floatbv())
+  if (op == "FloorDiv" && is_float)
     return numpy_float_floor_divide(x, y, type);
   exprt raw(python_frontend::map_operator(op, type), type);
   raw.copy_to_operands(x, y);
@@ -4780,8 +4783,6 @@ exprt python_converter::numpy_element_op(
   else if (op == "Mod")
     raw = math_handler_.handle_int_modulo(x, y, raw);
   else
-    return raw;
-  if (type.is_floatbv())
     return raw;
   return if_exprt(
     equality_exprt(y, from_integer(0, type)), from_integer(0, type), raw);
@@ -4894,8 +4895,8 @@ exprt python_converter::numpy_elementwise(
   {
     // Narrow integers are computed at 64 bits and wrapped by the cast back, as
     // the operators would otherwise promote them to `int` under the array.
-    const bool narrow =
-      (type.is_signedbv() || type.is_unsignedbv()) && bv_width(type) < 64;
+    const type2tc kind = scalar_probe_type(type);
+    const bool narrow = is_bv_type(kind) && kind->get_width() < 64;
     if (!narrow)
       return numpy_element_op(op, cast_to(lhs, type), cast_to(rhs, type), type);
     const typet wide = long_long_int_type();
@@ -5070,13 +5071,15 @@ void python_converter::cast_weak_float_compare(
     "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE"};
   if (comparisons.count(op) == 0)
     return;
+  if (!is_float_operand(lhs) || !is_float_operand(rhs))
+    return;
   if (
-    lhs.type().is_floatbv() && type_utils::is_numpy_scalar_type(lhs.type()) &&
-    rhs.type().is_floatbv() && is_weak_numpy_operand(right, rhs.type()))
+    type_utils::is_numpy_scalar_type(lhs.type()) &&
+    is_weak_numpy_operand(right, rhs.type()))
     rhs = cast_to(rhs, lhs.type());
   else if (
-    rhs.type().is_floatbv() && type_utils::is_numpy_scalar_type(rhs.type()) &&
-    lhs.type().is_floatbv() && is_weak_numpy_operand(left, lhs.type()))
+    type_utils::is_numpy_scalar_type(rhs.type()) &&
+    is_weak_numpy_operand(left, lhs.type()))
     lhs = cast_to(lhs, rhs.type());
 }
 
@@ -5123,11 +5126,10 @@ exprt python_converter::numpy_array_arithmetic(
       return raised;
   }
   reject_unmodelled_complex_operator(op, result_leaf);
-  if (op == "Pow" && !result_leaf.is_floatbv())
+  const bool float_result = is_floatbv_type(scalar_probe_type(result_leaf));
+  if (op == "Pow" && !float_result)
     guard_negative_exponents(rhs, location);
-  if (
-    bitwise_ops().count(op) &&
-    (result_leaf.is_floatbv() || is_complex_type(result_leaf)))
+  if (bitwise_ops().count(op) && (float_result || is_complex_type(result_leaf)))
     return raise_in_expression(
       "TypeError",
       "ufunc '" + bitwise_ufunc(op) + "' not supported for the input types",
@@ -5189,8 +5191,9 @@ static void reject_narrow_view_operand(const std::string &op, const typet &type)
 
 static bool is_numpy_uint64(const typet &type)
 {
-  return type.is_unsignedbv() && type_utils::is_numpy_numeric_element(type) &&
-         bv_width(type) == 64;
+  const type2tc kind = scalar_probe_type(type);
+  return is_unsignedbv_type(kind) &&
+         type_utils::is_numpy_numeric_element(type) && kind->get_width() == 64;
 }
 
 static bool is_non_negative_constant(const exprt &value)
@@ -5229,7 +5232,8 @@ static void reject_unmodelled_numeric_operator(
   static const std::set<std::string> no_bool_form = {
     "Sub", "Mult", "Mod", "FloorDiv", "LShift", "RShift", "Pow"};
   if (
-    leaf_of(lhs.type()).is_bool() && leaf_of(rhs.type()).is_bool() &&
+    is_bool_type(scalar_probe_type(leaf_of(lhs.type()))) &&
+    is_bool_type(scalar_probe_type(leaf_of(rhs.type()))) &&
     no_bool_form.count(op) && (lhs.type().is_array() || rhs.type().is_array()))
     throw std::runtime_error(
       "TypeError: numpy element-wise '" + op +
@@ -5246,11 +5250,12 @@ static void reject_unsafe_in_place_cast(
   const auto rank = [](const typet &leaf) {
     if (is_complex_type(leaf))
       return 4;
-    if (leaf.is_floatbv())
+    const type2tc kind = scalar_probe_type(leaf);
+    if (is_floatbv_type(kind))
       return 3;
-    if (leaf.is_signedbv())
+    if (is_signedbv_type(kind))
       return 2;
-    return leaf.is_unsignedbv() ? 1 : 0;
+    return is_unsignedbv_type(kind) ? 1 : 0;
   };
   if (
     element.value("_type", "") == "AugAssign" && lhs.is_array() &&
@@ -5498,7 +5503,8 @@ exprt python_converter::handle_array_operations(
   }
 
   auto is_numeric_type = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv();
+    const type2tc kind = scalar_probe_type(t);
+    return is_bv_type(kind) || is_floatbv_type(kind);
   };
 
   auto is_char_array = [](const typet &t) {
