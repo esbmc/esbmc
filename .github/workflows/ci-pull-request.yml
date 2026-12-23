@@ -45,6 +45,7 @@ jobs:
     outputs:
       code: ${{ steps.paths.outputs.code }}
       rust: ${{ steps.paths.outputs.rust }}
+      scope: ${{ steps.paths.outputs.scope }}
     steps:
     # HEAD is the PR's merge commit: its first parent is the base.
     - uses: actions/checkout@v6
@@ -70,6 +71,7 @@ jobs:
       testing: true
       linux-test-layout: pr-bundle
       check-python-regressions: false
+      test-scope: ${{ needs.changes.outputs.scope || 'all' }}
 
   linux-regression:
     name: Linux / Regression shards
@@ -148,11 +150,12 @@ jobs:
         NEEDS: ${{ toJSON(needs) }}
         PLAN_DIGEST: ${{ needs.linux-build.outputs.plan-digest }}
         SHA256: ${{ needs.linux-build.outputs.bundle-sha256 }}
+        SCOPE: ${{ needs.changes.outputs.scope || 'all' }}
       run: |
         mkdir -p results
         python3 scripts/ci/linux_tests.py summary --needs "$NEEDS" \
           --results-dir results --plan-digest "$PLAN_DIGEST" --bundle-sha256 "$SHA256" \
-          --summary "$GITHUB_STEP_SUMMARY"
+          --scope "$SCOPE" --summary "$GITHUB_STEP_SUMMARY"
 
   # Check project with clang-format. This job no longer auto-commits fixes:
   # it only *checks* that the lines changed in the PR are formatted, and on
