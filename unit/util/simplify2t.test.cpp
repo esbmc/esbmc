@@ -2233,6 +2233,53 @@ TEST_CASE("A read drops the updates its low bits rule out", "[array][with]")
   }
 }
 
+TEST_CASE(
+  "The distance between two integer addresses keeps the added offset",
+  "[arithmetic][sub][address_of]")
+{
+  const type2tc u32 = get_uint_type(32);
+  const type2tc u64 = get_uint_type(64);
+  const type2tc s32 = get_int_type(32);
+  const type2tc arr =
+    array_type2tc(s32, constant_int2tc(u64, BigInt(16)), false);
+  const expr2tc k = symbol2tc(u64, "k");
+  auto num = [&](const BigInt &v) { return constant_int2tc(u64, v); };
+  auto element = [&](const char *name, unsigned i) {
+    return typecast2tc(
+      u64, address_of2tc(s32, index2tc(s32, symbol2tc(arr, name), num(i))));
+  };
+  auto whole = [&](const char *name) {
+    return typecast2tc(u64, address_of2tc(arr, symbol2tc(arr, name)));
+  };
+  auto distance = [&](const expr2tc &a, const expr2tc &b) {
+    return sub2tc(u64, a, b)->simplify();
+  };
+
+  SECTION("one object at the same offset")
+  {
+    REQUIRE(distance(add2tc(u64, element("a", 0), k), whole("a")) == k);
+    REQUIRE(distance(add2tc(u64, k, element("a", 0)), whole("a")) == k);
+  }
+  SECTION("one object at different offsets")
+  {
+    const expr2tc ahead = distance(add2tc(u64, element("a", 2), k), whole("a"));
+    REQUIRE(ahead == add2tc(u64, k, num(8)));
+    const expr2tc behind =
+      distance(add2tc(u64, element("a", 1), k), element("a", 3));
+    REQUIRE(behind == sub2tc(u64, k, num(8)));
+    REQUIRE(distance(element("a", 3), whole("a")) == num(12));
+  }
+  SECTION("two objects have no constant distance")
+  {
+    REQUIRE(is_nil_expr(distance(add2tc(u64, element("a", 0), k), whole("b"))));
+  }
+  SECTION("a cast that drops address bits is not looked through")
+  {
+    const expr2tc low = typecast2tc(u64, typecast2tc(u32, element("a", 1)));
+    REQUIRE(is_nil_expr(distance(add2tc(u64, element("a", 0), k), low)));
+  }
+}
+
 #if 0
 TEST_CASE("Division simplification: 0 / x = 0", "[arithmetic][div]")
 {
