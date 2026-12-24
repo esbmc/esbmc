@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <map>
 #include <goto-programs/contracts/contracts.h>
+#include <util/config/config.h>
 #include <util/expr/type_byte_size.h>
 #include <goto-programs/goto_loops.h>
 #include <goto-programs/remove_no_op.h>
@@ -95,9 +96,7 @@ static bool asserted_unconditionally(const expr2tc &e, const irep_idt &name)
   // as an operand of a comparison, says nothing about whether the clause
   // demands it, so recursing into other node kinds would over-approximate.
   // The frontend may wrap the temp in a cast or compare it against zero.
-  expr2tc leaf = e;
-  while (is_typecast2t(leaf))
-    leaf = to_typecast2t(leaf).from;
+  expr2tc leaf = strip_typecasts(e);
   // The frontend may compare the temp against zero with the constant on
   // either side; both are the same assertion.
   if (is_notequal2t(leaf))
@@ -108,8 +107,7 @@ static bool asserted_unconditionally(const expr2tc &e, const irep_idt &name)
     else if (is_constant_number(ne.side_1))
       leaf = ne.side_2;
   }
-  while (is_typecast2t(leaf))
-    leaf = to_typecast2t(leaf).from;
+  leaf = strip_typecasts(leaf);
 
   return is_symbol2t(leaf) && to_symbol2t(leaf).thename == name;
 }
@@ -1630,9 +1628,7 @@ goto_programt code_contractst::generate_checking_wrapper(
     // Strip typecasts (e.g. (void*)(&hdr_len) → &hdr_len) to recover the
     // true type.  __ESBMC_is_fresh takes void* so the frontend inserts an
     // implicit cast, losing the actual type of the pointed-to pointer.
-    expr2tc stripped = info.ptr_arg;
-    while (is_typecast2t(stripped))
-      stripped = to_typecast2t(stripped).from;
+    expr2tc stripped = strip_typecasts(info.ptr_arg);
 
     // Determine the lvalue to assign the malloc result to.
     //
@@ -1714,9 +1710,7 @@ goto_programt code_contractst::generate_checking_wrapper(
   std::set<irep_idt> is_fresh_allocated_params, is_fresh_separated_params;
   for (const auto &info : is_fresh_calls)
   {
-    expr2tc stripped = info.ptr_arg;
-    while (is_typecast2t(stripped))
-      stripped = to_typecast2t(stripped).from;
+    expr2tc stripped = strip_typecasts(info.ptr_arg);
     if (is_address_of2t(stripped))
       stripped = to_address_of2t(stripped).ptr_obj;
     if (!is_symbol2t(stripped))
@@ -2244,9 +2238,7 @@ expr2tc code_contractst::replace_return_value_in_expr(
       else
       {
         // Peel any intermediate typecasts to find the underlying symbol.
-        expr2tc inner = cast_source;
-        while (is_typecast2t(inner))
-          inner = to_typecast2t(inner).from;
+        expr2tc inner = strip_typecasts(cast_source);
 
         if (is_symbol2t(inner))
         {
@@ -2495,10 +2487,7 @@ static expr2tc named_base_object(const expr2tc &ptr_arg)
   if (!is_address_of2t(ptr))
     return expr2tc();
 
-  expr2tc obj = to_address_of2t(ptr).ptr_obj;
-  while (is_member2t(obj) || is_index2t(obj))
-    obj = is_member2t(obj) ? to_member2t(obj).source_value
-                           : to_index2t(obj).source_value;
+  const expr2tc obj = whole_object(to_address_of2t(ptr).ptr_obj);
 
   if (!is_symbol2t(obj) || is_pointer_type(obj->type))
     return expr2tc();
@@ -2714,8 +2703,7 @@ expr2tc code_contractst::try_replace_ptr_region_old(
   expr2tc base = add.side_1;
   if (is_dereference2t(base))
     base = to_dereference2t(base).value;
-  while (is_typecast2t(base))
-    base = to_typecast2t(base).from;
+  base = strip_typecasts(base);
 
   if (!is_symbol2t(base) || !is_old_temp_symbol(base))
     return expr2tc();
@@ -2753,11 +2741,8 @@ expr2tc code_contractst::replace_old_in_expr(
   if (is_dereference2t(expr))
   {
     const dereference2t &deref = to_dereference2t(expr);
-    expr2tc ptr_expr = deref.value;
-
     // Strip typecasts to find the underlying symbol
-    while (is_typecast2t(ptr_expr))
-      ptr_expr = to_typecast2t(ptr_expr).from;
+    expr2tc ptr_expr = strip_typecasts(deref.value);
 
     if (
       expr2tc region_replacement =
@@ -2842,9 +2827,7 @@ static bool find_ptr_region_use(
   if (inside_quantifier && is_dereference2t(expr))
   {
     const dereference2t &deref = to_dereference2t(expr);
-    expr2tc ptr_expr = deref.value;
-    while (is_typecast2t(ptr_expr))
-      ptr_expr = to_typecast2t(ptr_expr).from;
+    expr2tc ptr_expr = strip_typecasts(deref.value);
 
     if (is_add2t(ptr_expr))
     {
@@ -2856,8 +2839,7 @@ static bool find_ptr_region_use(
       expr2tc base = to_add2t(ptr_expr).side_1;
       if (is_dereference2t(base))
         base = to_dereference2t(base).value;
-      while (is_typecast2t(base))
-        base = to_typecast2t(base).from;
+      base = strip_typecasts(base);
       if (is_symbol2t(base) && to_symbol2t(base).thename == old_temp_thename)
       {
         out_elem_type = deref.type;
@@ -3310,9 +3292,7 @@ void code_contractst::materialize_ptr_deref_array_field(
 /// stripping has to be revisited with it.
 static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
 {
-  expr2tc e = target;
-  while (is_typecast2t(e))
-    e = to_typecast2t(e).from;
+  expr2tc e = strip_typecasts(target);
 
   // `__ESBMC_assigns(*p)`: the whole pointee, hence every field. A bare `p`
   // names the pointer, not what it points at, so it is deliberately not
@@ -3320,9 +3300,7 @@ static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
   // never granted.
   if (is_dereference2t(e))
   {
-    expr2tc whole = to_dereference2t(e).value;
-    while (is_typecast2t(whole))
-      whole = to_typecast2t(whole).from;
+    expr2tc whole = strip_typecasts(to_dereference2t(e).value);
     return is_symbol2t(whole) ? whole : expr2tc();
   }
 
@@ -3335,9 +3313,7 @@ static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
   if (!is_dereference2t(src))
     return expr2tc();
 
-  expr2tc ptr = to_dereference2t(src).value;
-  while (is_typecast2t(ptr))
-    ptr = to_typecast2t(ptr).from;
+  expr2tc ptr = strip_typecasts(to_dereference2t(src).value);
   return is_symbol2t(ptr) ? ptr : expr2tc();
 }
 
@@ -3407,9 +3383,7 @@ code_contractst::materialize_ptr_deref_snapshots(
       // sizeof(*p).
       if (is_typecast2t(t) && is_pointer_type(t->type))
       {
-        expr2tc base = t;
-        while (is_typecast2t(base))
-          base = to_typecast2t(base).from;
+        expr2tc base = strip_typecasts(t);
         if (is_symbol2t(base) && to_symbol2t(base).thename == param_id)
         {
           try
@@ -4759,9 +4733,7 @@ expr2tc code_contractst::remove_incorrect_casts(
   if (is_typecast2t(expr))
   {
     // Peel off typecasts until we reach a non-cast expression.
-    expr2tc inner = expr;
-    while (is_typecast2t(inner))
-      inner = to_typecast2t(inner).from;
+    expr2tc inner = strip_typecasts(expr);
 
     // If the innermost expression is a return_value symbol, discard all casts.
     if (is_symbol2t(inner) && is_return_value_symbol(to_symbol2t(inner)))
@@ -5495,9 +5467,7 @@ bool code_contractst::find_callsite_is_fresh_extent(
     if (!call)
       continue;
 
-    expr2tc ptr = call->operands[0];
-    while (is_typecast2t(ptr))
-      ptr = to_typecast2t(ptr).from;
+    expr2tc ptr = strip_typecasts(call->operands[0]);
 
     if (!is_symbol2t(ptr) || to_symbol2t(ptr).thename != target_name)
       continue;
@@ -5735,9 +5705,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
     // Recover the guarded pointer, stripping the void* cast the frontend
     // inserts, then rebind the callee's formal parameter to the actual
     // argument passed at this call site.
-    expr2tc ptr = call->operands[0];
-    while (is_typecast2t(ptr))
-      ptr = to_typecast2t(ptr).from;
+    expr2tc ptr = strip_typecasts(call->operands[0]);
 
     const size_t fresh_param = fresh_param_index(ptr, params);
 
@@ -6200,6 +6168,9 @@ void code_contractst::generate_replacement_at_call(
     // 2.3. Conservative havoc: No assigns clause, so havoc all globals
     // This is the old behavior - safe but may introduce false positives
     havoc_static_globals(replacement, call_location);
+    // Neither this nor 2.4 covers a write through a void pointer, or one passed
+    // as an integer or in a struct.
+    config.ansi_c.has_hidden_writes = true;
 
     log_debug(
       "contracts",

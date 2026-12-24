@@ -33,6 +33,11 @@ on:
         required: false
         default: auto
         type: string
+      test-scope:
+        description: "pr-bundle: all, or python to drop native tests without a Python file"
+        required: false
+        default: all
+        type: string
       linux-test-layout:
         description: "legacy runs the tests here; pr-bundle runs the non-regression tests and exports the Linux PR regression bundle"
         required: false
@@ -208,6 +213,7 @@ jobs:
       if: ${{ inputs.linux-test-layout == 'pr-bundle' }}
       env:
         NATIVE_TIMING_PROFILE: scripts/ci/native-timing-profile.json
+        SCOPE: ${{ inputs.test-scope }}
       run: |
         cmake --version | head -1
         ctest --version | head -1
@@ -218,7 +224,7 @@ jobs:
           -DESBMC_REGRESS_MEMORY_LIMIT_humaneval=4096 \
           -DESBMC_REGRESS_MEMORY_LIMIT_typeevalpy=4096 build
         mkdir -p ci-bundle ci-results/producer
-        python3 scripts/ci/linux_tests.py plan --build-dir build --out ci-bundle/plan.json
+        python3 scripts/ci/linux_tests.py plan --build-dir build --out ci-bundle/plan.json --scope "$SCOPE"
         python3 scripts/ci/linux_tests.py probe --plan ci-bundle/plan.json --out ci-bundle/probes.json
 
     - name: Package the regression bundle

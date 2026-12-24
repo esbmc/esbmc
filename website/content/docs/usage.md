@@ -675,6 +675,29 @@ checks it, so it is never reported as a property of the program
 ([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
 when one of those variables is an array or a pointer.
 
+A forward condition or an inductive step that fails prints no counterexample,
+since it starts from a state the program may never reach. `--show-cex` prints
+it, which shows why a property is not yet proved. Under `--k-induction` this
+program ends `VERIFICATION UNKNOWN`:
+
+```c
+unsigned int nondet_uint(void);
+int main(void)
+{
+  unsigned int i = 0, n = nondet_uint();
+  while (i < n)
+    i = i + 2;
+  __ESBMC_assert(i != 7, "never 7");
+  return 0;
+}
+```
+
+With `--show-cex`, each forward condition's counterexample picks an `n` for
+which the loop is still running at the bound, and each inductive step's enters
+the loop with `i = 5` and leaves it with `i = 7`: nothing in the step says that
+`i` stays even. `--show-cex` also prints the forward condition's
+counterexamples under `--incremental-bmc`.
+
 ### Extracting a transition system (experimental)
 
 ```sh
@@ -835,6 +858,30 @@ also turns it off under `--k-induction`, `--k-induction-parallel`,
 `--replace-all-contracts`, whose transformations a single shared interval
 state cannot follow. `--interval-symex-assert`, off by default, also skips
 assertions that the tracked intervals prove true.
+
+## Constant propagation
+
+Symbolic execution replaces a variable that holds a constant by that constant,
+so a property that holds for constant values is often decided before the
+solver runs. For this program ESBMC prints `Generated 1 VCC(s), 0 remaining
+after simplification` and calls no solver:
+
+```c
+int inc(int v) { return v + 1; }
+int main(void)
+{
+  int a = 1;
+  int b = inc(a);
+  __ESBMC_assert(b == 2, "two");
+  return 0;
+}
+```
+
+`--no-propagation` turns this off: the assertion reaches the solver as
+`b == 2`, and `--program-only` lists the assignments to `a`, `v`, the return
+value and `b` that it depends on. It is not supported for programs that create
+threads, because the pthread model needs constant thread ids; ESBMC stops with
+`ERROR: __ESBMC_set_thread_internal_data received nonconstant thread id`.
 
 ## Summarising array loops
 
@@ -1387,6 +1434,12 @@ therefore leaves out most of its own implicit alignment claims, while keeping
 the assertions the binary carries
 ([#10902](https://github.com/esbmc/esbmc/pull/10902)).
 
+ESBMC writes a goto-binary of its own with `--output-goto FILE`: it converts the
+program, writes `FILE` and stops without verifying. `esbmc FILE --binary` then
+verifies it without parsing the source again. A check such as
+`--overflow-check` can be given either when the file is written or when it is
+read.
+
 ## Translating the GOTO program back to C
 
 `--goto2c` prints the GOTO program as C and stops without verifying.
@@ -1652,6 +1705,34 @@ int main(void)
 x` and `assertion y == 1`; adding `--conv-assert-to-assume` drops the path that
 skips `x = 1`, and the run reports `VERIFICATION SUCCESSFUL`.
 
+## Checking that a label is unreachable
+
+`--error-label L` turns each statement labelled `L`, in any function, into an
+assertion that fails, so a run that reaches one ends `VERIFICATION FAILED` with
+the property `error label`. The program's other properties are still checked:
+
+```c
+int nondet_int(void);
+int main(void)
+{
+  int x = nondet_int();
+  if (x > 10 && x < 5)
+  {
+  unreachable:;
+  }
+  if (x == 42)
+  {
+  reached:;
+  }
+  return 0;
+}
+```
+
+`--error-label unreachable` verifies this program successfully, and
+`--error-label reached` fails with `x = 42` in the counterexample. ESBMC does
+not check that some label is named `L`, so a misspelt label also verifies
+successfully.
+
 ## Per-property results
 
 Every verification run ends with a `** Results:` block naming each property,
@@ -1902,7 +1983,7 @@ Windows (`Can't memlimit on Windows, sorry`), and macOS refuses every value:
 Couldn't set memory limit: Invalid argument
 ```
 
-After a bad suffix or a refused limit, ESBMC aborts (`SIGABRT`) instead of
+After a bad suffix or a refused limit, ESBMC exits with status 1 instead of
 verifying.
 
 ## Copying a `realloc` of symbolic size

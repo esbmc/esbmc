@@ -3806,7 +3806,7 @@ exprt python_list::handle_range_slice(
 
     // For array types (local string literals), generate inline loop
     auto to_size_expr = [&](const exprt &expr) -> exprt {
-      if (expr.type() == size_type())
+      if (type_utils::scalar_kind(expr.type()) == size_type2())
         return expr;
       return build_typecast(expr, size_type());
     };
@@ -4646,7 +4646,7 @@ void python_list::handle_subscript_assign_none(
   const locationt location = converter_.get_location_from_decl(slice_node);
 
   exprt idx_expr = index_value(converter_.get_expr(slice_node), slice_node);
-  if (idx_expr.type() != size_type())
+  if (type_utils::scalar_kind(idx_expr.type()) != size_type2())
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -6173,9 +6173,10 @@ bool python_list::dispatches_numeric_read(
     array.is_symbol()
       ? converter_.symbol_table().find_symbol(array.identifier())
       : nullptr;
-  return elem_type == long_long_int_type() && list_sym &&
-         list_sym->is_parameter &&
-         unrecorded_base_elem_type() == long_long_int_type();
+  return type_utils::scalar_kind(elem_type) == long_long_int_type2() &&
+         list_sym && list_sym->is_parameter &&
+         type_utils::scalar_kind(unrecorded_base_elem_type()) ==
+           long_long_int_type2();
 }
 
 exprt python_list::int_or_whole_float_element(
@@ -6277,7 +6278,9 @@ exprt python_list::extract_pyobject_value(
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
   }
 
-  if (mixed_numeric && elem_type == long_long_int_type())
+  if (
+    mixed_numeric &&
+    type_utils::scalar_kind(elem_type) == long_long_int_type2())
     return int_or_whole_float_element(pyobject_expr, elem_type);
 
   // A tagged-scalar element (a variable that was itself dynamically typed
@@ -6313,9 +6316,7 @@ exprt python_list::extract_pyobject_value(
   // (rvalue): callers that take its address (membership/find on heaps, queues,
   // sets) need the plain dereference lvalue, so only value-context reads
   // (subscript) opt in.
-  if (
-    string_safe && elem_type.is_pointer() &&
-    elem_type.subtype().id() == "empty")
+  if (string_safe && python_expr::is_void_pointer(elem_type))
   {
     const size_t str_type_id = std::hash<std::string>{}(
       converter_.get_type_handler().type_to_string(pointer_typet(char_type())));
@@ -6353,7 +6354,7 @@ exprt python_list::extract_pyobject_value(
   if (
     elem_type.is_pointer() &&
     (type_utils::is_char_storage(elem_type.subtype()) ||
-     elem_type.subtype() == bool_type()))
+     is_bool_type(type_utils::scalar_kind(elem_type.subtype()))))
   {
     // String and None case: cast void* directly to the pointer type (no
     // dereference needed)

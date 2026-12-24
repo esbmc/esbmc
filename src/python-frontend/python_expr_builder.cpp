@@ -16,6 +16,25 @@ type2tc scalar_probe_type(const typet &t)
   return t.is_nil() ? get_empty_type() : migrate_type(t);
 }
 
+bool is_void_pointer(const type2tc &t)
+{
+  return is_pointer_type(t) && is_empty_type(to_pointer_type(t).subtype);
+}
+
+bool is_void_pointer(const typet &t)
+{
+  if (!t.is_pointer())
+    return false;
+  // migrate_type reads a missing pointee as the empty type, and crashes on an
+  // array without a size.
+  const typet &pointee = t.subtype();
+  if (
+    pointee.id().empty() || pointee.is_nil() || pointee.is_array() ||
+    pointee.is_pointer() || pointee.is_struct() || pointee.is_code())
+    return false;
+  return is_void_pointer(migrate_type(t));
+}
+
 BigInt constant_int_value(const exprt &c)
 {
   return binary2integer(

@@ -520,15 +520,25 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
 
 /// isinstance(obj, list) or isinstance(obj, tuple) when either answer comes
 /// from the list model: a list that tuple(x) built is marked as a tuple
-/// (#8777), and None is neither. Empty for any other check.
+/// (#8777), and None is neither. Empty for any other check, and for a
+/// parameter whose type was lost (`void *`), which may point to a list.
 std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
 {
   const bool list_typed = obj.type() == type_handler_.get_list_type();
+  // symex traces a parameter to the object its caller passed; a value read
+  // out of a list's storage it cannot trace.
+  const symbolt *symbol =
+    obj.is_symbol() ? converter_.find_symbol(obj.identifier().as_string())
+                    : nullptr;
+  const bool untyped_parameter = symbol && symbol->is_parameter &&
+                                 obj.type().is_pointer() &&
+                                 obj.type().subtype().id() == "empty";
   if (!list_typed)
-    return type_name == "list" ? std::optional<exprt>(false_exprt())
-                               : std::nullopt;
+    return type_name == "list" && !untyped_parameter
+             ? std::optional<exprt>(false_exprt())
+             : std::nullopt;
   if (type_name != "list" && type_name != "tuple")
     return std::nullopt;
   const exprt is_tuple =
@@ -775,7 +785,7 @@ void function_call_expr::plant_untyped_isinstance_refusal(
 {
   if (
     binding.is_not_nil() || !operand.is_symbol() ||
-    !operand.type().is_pointer() || operand.type().subtype().id() != "empty" ||
+    !python_expr::is_void_pointer(operand.type()) ||
     !tests_type_of(answer, operand) || !converter_.can_emit_runtime_guard())
     return;
   expr2tc value, untyped;
@@ -2457,11 +2467,11 @@ exprt function_call_expr::handle_complex() const
     {
       if (is_cpp_throw(float_result))
         return float_result;
-      const typet &float_t = float_result.type();
+      const type2tc float_t =
+        python_expr::scalar_probe_type(float_result.type());
       const bool is_python_float =
-        float_t == double_type() ||
-        (is_floatbv_type(python_expr::scalar_probe_type(float_t)) &&
-         to_floatbv_type(float_t).get_width() == 64);
+        float_t == double_type2() ||
+        (is_floatbv_type(float_t) && float_t->get_width() == 64);
       if (!is_python_float)
         return raise_type_error("__float__ returned non-float");
       return make_complex(float_result, zero());
@@ -2479,7 +2489,7 @@ exprt function_call_expr::handle_complex() const
                                  is_bool_type(index_probe);
       if (!is_python_int)
         return raise_type_error("__index__ returned non-int");
-      if (index_result.type() != double_type())
+      if (index_probe != double_type2())
         index_result = build_typecast(index_result, double_type());
       return make_complex(index_result, zero());
     }
@@ -2708,7 +2718,7 @@ exprt function_call_expr::handle_complex() const
     // SMT expression that aborts the encoder, so reject it explicitly.
     auto is_char_subtype = [](const typet &t) {
       const type2tc probe = python_expr::scalar_probe_type(t);
-      return t == char_type() ||
+      return type_utils::is_char_integer(t) ||
              (is_signedbv_type(probe) &&
               to_signedbv_type(t).get_width() == 8) ||
              (is_unsignedbv_type(probe) &&
@@ -2743,7 +2753,7 @@ exprt function_call_expr::handle_complex() const
     if (is_cpp_throw_expr(value))
       return value;
 
-    if (value.type() != double_type())
+    if (type_utils::scalar_kind(value.type()) != double_type2())
     {
       value = build_typecast(value, double_type());
     }
@@ -2819,9 +2829,9 @@ exprt function_call_expr::handle_complex() const
   // complex value directly.
   if (!real_is_complex && !imag_is_complex)
   {
-    if (real_arg.type() != double_type())
+    if (type_utils::scalar_kind(real_arg.type()) != double_type2())
       real_arg = build_typecast(real_arg, double_type());
-    if (imag_arg.type() != double_type())
+    if (type_utils::scalar_kind(imag_arg.type()) != double_type2())
       imag_arg = build_typecast(imag_arg, double_type());
     return make_complex(real_arg, imag_arg);
   }

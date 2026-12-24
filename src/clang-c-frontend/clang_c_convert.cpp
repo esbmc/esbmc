@@ -4073,10 +4073,13 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   // A NULL statement, we ignore it. An example is a lost semicolon on
   // the program
   case clang::Stmt::NullStmtClass:
+    new_expr = code_skipt();
+    break;
 
   // GCC or MS Assembly instruction. We ignore them
   case clang::Stmt::GCCAsmStmtClass:
   case clang::Stmt::MSAsmStmtClass:
+    config.ansi_c.has_hidden_writes = true;
     new_expr = code_skipt();
     break;
 
@@ -4674,9 +4677,9 @@ bool clang_c_convertert::get_cast_expr(
   {
   case clang::CK_LValueToRValue:
   {
-    if (
-      config.options.get_bool_option("volatile-check") &&
-      cast.getSubExpr()->getType().isVolatileQualified())
+    const bool is_volatile = cast.getSubExpr()->getType().isVolatileQualified();
+    config.ansi_c.has_hidden_writes |= is_volatile;
+    if (config.options.get_bool_option("volatile-check") && is_volatile)
     {
       locationt location;
       get_start_location_from_stmt(cast, location);

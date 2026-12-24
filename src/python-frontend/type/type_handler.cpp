@@ -76,7 +76,9 @@ typet type_handler::python_int_typet()
 
 typet type_handler::int_storage_type(const typet &t)
 {
-  return t == python_int_typet() ? long_long_int_type() : t;
+  return type_utils::scalar_kind(t) == migrate_type(python_int_typet())
+           ? long_long_int_type()
+           : t;
 }
 
 type_handler::type_handler(const python_converter &converter)
@@ -231,23 +233,24 @@ bool type_handler::is_constructor_call(const nlohmann::json &json) const
 /// strings
 std::string type_handler::type_to_string(const typet &t) const
 {
-  if (t == double_type())
+  const type2tc kind = type_utils::scalar_kind(t);
+  if (kind == double_type2())
     return "float";
 
   // Both the default int64 lowering and the --ir bignum widening
   // produced by python_int_typet() name the same Python type. Method
   // dispatch (e.g. `(2 ** 64).bit_length()`) keys off this string, so
   // both widths must map to "int". Issue #1964 / #4642.
-  if (t == long_long_int_type() || t == python_int_typet())
+  if (kind == long_long_int_type2() || kind == migrate_type(python_int_typet()))
     return "int";
 
-  if (t == long_long_uint_type())
+  if (kind == long_long_uint_type2())
     return "uint64";
 
-  if (t == bool_type())
+  if (is_bool_type(kind))
     return "bool";
 
-  if (t == uint256_type())
+  if (kind == get_uint_type(256))
     return "uint256";
 
   if (t.is_array())
@@ -259,7 +262,7 @@ std::string type_handler::type_to_string(const typet &t) const
     if (type_utils::is_char_storage(elem_type))
       return "str";
 
-    if (elem_type == int_type())
+    if (type_utils::scalar_kind(elem_type) == int_type2())
       return "bytes";
 
     // Handle nested arrays (e.g., list of strings)

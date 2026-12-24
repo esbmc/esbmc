@@ -35,7 +35,7 @@ void python_dict_handler::refuse_untyped_key(
   const typet &key_type,
   const locationt &location)
 {
-  if (key_type.is_pointer() && key_type.subtype().is_empty())
+  if (python_expr::is_void_pointer(key_type))
     refuse(
       "Unsupported: a dict lookup with a key whose type is not known",
       location);
@@ -649,7 +649,8 @@ exprt python_dict_handler::handle_dict_subscript(
   // item->value points to a buffer holding the T* bytes.
   // Dereference as T** to recover the stored T* value.
   if (
-    resolved_type.is_pointer() && resolved_type.subtype() != char_type() &&
+    resolved_type.is_pointer() &&
+    !type_utils::is_char_integer(resolved_type.subtype()) &&
     !resolved_type.is_nil())
   {
     exprt value_as_ptr_ptr =

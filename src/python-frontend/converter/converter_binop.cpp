@@ -29,6 +29,7 @@
 #include <util/irep/std_code.h>
 
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -37,10 +38,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cfenv>
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 
 using python_expr::cast_to;
+using python_expr::is_void_pointer;
 using python_expr::scalar_probe_type;
 using python_frontend::has_bool_type;
 
@@ -1579,6 +1582,28 @@ bool python_converter::reads_shared_storage(const exprt &e)
            });
 }
 
+/// Whether running \p code may write a variable \p read reads: one it names, or
+/// any of the program's when it runs a call. \p shared tells whether a call in
+/// \p code can.
+bool python_converter::may_write(
+  const exprt &code,
+  const exprt &read,
+  bool shared)
+{
+  if (shared && (code.is_function_call() || code.id() == "sideeffect"))
+    return true;
+  if (
+    code.is_code() && code.statement() == "assign" && code.op0().is_symbol() &&
+    (mentions_symbol(read, {code.op0().identifier()}) ||
+     (has_side_effect(read) &&
+      id2string(code.op0().identifier()).find('$') == std::string::npos)))
+    return true;
+  return std::any_of(
+    code.operands().begin(), code.operands().end(), [&](const exprt &op) {
+      return may_write(op, read, shared);
+    });
+}
+
 /// \p value evaluated after \p binding, where it stands.
 exprt python_converter::with_binding(code_blockt binding, const exprt &value)
 {
@@ -1765,8 +1790,8 @@ type_untyped_nondet_operand(const std::string &op, exprt &lhs, exprt &rhs)
 
 static bool is_erased_operand(const exprt &e, const typet &list_type)
 {
-  return e.type().is_pointer() &&
-         (e.type().subtype().id() == "empty" || e.type() == list_type);
+  return is_void_pointer(e.type()) ||
+         (e.type().is_pointer() && e.type() == list_type);
 }
 
 // Whether two objects at different addresses are equal is \p unknown, but an
@@ -1824,10 +1849,9 @@ static exprt relational_nondet_fallback(
   // rather than the values (GitHub #7254); ordering them as integers would
   // silently truncate a boxed float. Equality is excluded: it compares the
   // handles, which is already correct for boxed values.
-  auto is_erased = [](const exprt &e) {
-    return e.type().is_pointer() && e.type().subtype().id() == "empty";
-  };
-  if (type_utils::is_ordered_comparison(op) && is_erased(lhs) && is_erased(rhs))
+  if (
+    type_utils::is_ordered_comparison(op) && is_void_pointer(lhs.type()) &&
+    is_void_pointer(rhs.type()))
     return nondet_comparison("ordered comparison between type-erased values");
 
   // `xs or 'a'` holds a list or a str as a void*. Compared with a list, only
@@ -1865,7 +1889,7 @@ static void attach_symbol_location(exprt &expr, contextt &symbol_table)
 std::string python_converter::get_python_type_category(const typet &t) const
 {
   // Unannotated any_type (void*) — caller keeps the existing coercion path.
-  if (t.is_pointer() && t.subtype().id() == "empty")
+  if (is_void_pointer(t))
     return "";
 
   // Python has no `char`: single-character results from `chr()` and string
@@ -3460,7 +3484,7 @@ exprt python_converter::checked_erased_int(
   const nlohmann::json &node,
   const nlohmann::json &element)
 {
-  if (operand.type().subtype().id() != "empty" || !current_block)
+  if (!is_void_pointer(operand.type()) || !current_block)
     return operand;
   if (!erased_operand_may_be_non_int(
         *ast_json, node, current_func_name_, !current_class_name_.empty()))
@@ -3751,7 +3775,8 @@ exprt python_converter::get_binary_operator_expr(
     // byte literals and fall through to the existing path.
     constexpr long long kMaxUnrolledEqElems = 4096;
     auto is_value_int_array = [](const typet &t) {
-      return t.is_array() && t.subtype() == long_long_int_type();
+      return t.is_array() &&
+             type_utils::scalar_kind(t.subtype()) == long_long_int_type2();
     };
     if (is_value_int_array(lhs.type()) && is_value_int_array(rhs.type()))
     {
@@ -4066,15 +4091,12 @@ exprt python_converter::get_binary_operator_expr(
   // Hits when one side is an unannotated class attribute holding a string.
   if (op == "Eq" || op == "NotEq")
   {
-    auto is_void_ptr = [](const typet &t) {
-      return t.is_pointer() && t.subtype().id() == "empty";
-    };
     auto is_string_like = [](const typet &t) {
       return (t.is_array() || t.is_pointer()) &&
              type_utils::is_char_storage(t.subtype());
     };
-    const bool lhs_void = is_void_ptr(lhs.type());
-    const bool rhs_void = is_void_ptr(rhs.type());
+    const bool lhs_void = is_void_pointer(lhs.type());
+    const bool rhs_void = is_void_pointer(rhs.type());
     if (
       (lhs_void && is_string_like(rhs.type())) ||
       (rhs_void && is_string_like(lhs.type())))
@@ -4093,7 +4115,7 @@ exprt python_converter::get_binary_operator_expr(
             migrate_expr(string_handler_.get_array_base_address(e), e2);
           else
             migrate_expr(e, e2);
-          if (is_void_ptr(e.type()))
+          if (is_void_pointer(e.type()))
             return typecast2tc(migrate_type(char_ptr), e2);
           return e2;
         };
@@ -4239,6 +4261,76 @@ exprt python_converter::get_binary_operator_expr(
   return build_guarded_binop(op, lhs, rhs, element);
 }
 
+// Whether a double holds every power of the constant int @p base that is in
+// its range: 0, 1, 2 and so on up the powers of two, of either sign.
+static bool has_exact_double_powers(const exprt &base)
+{
+  expr2tc value;
+  migrate_expr(base, value);
+  simplify(value);
+  if (!is_constant_int2t(value))
+    return false;
+  BigInt magnitude = to_constant_int2t(value).value;
+  if (magnitude < 0)
+    magnitude = -magnitude;
+  while (magnitude > 1 && magnitude % 2 == 0)
+    magnitude /= 2;
+  return magnitude <= 1;
+}
+
+// `int ** n` is lowered to a double when n is not constant, as a negative n
+// gives a float. From 2 ** 53 on a double may round the int Python computes,
+// so such a result is refused (#12706).
+exprt python_converter::refuse_rounded_int_power(
+  exprt power,
+  const exprt &base,
+  const exprt &exponent,
+  const nlohmann::json &element)
+{
+  auto is_int = [](const exprt &e) {
+    const type2tc kind = scalar_probe_type(e.type());
+    return is_bv_type(kind) || is_bool_type(kind);
+  };
+  if (
+    !is_float_operand(power) || !is_int(base) || !is_int(exponent) ||
+    in_rhs_type_probe_ || in_contract_clause_)
+    return power;
+
+  // Python computes a float for a negative exponent.
+  expr2tc constant;
+  migrate_expr(exponent, constant);
+  simplify(constant);
+  if (is_constant_int2t(constant) && to_constant_int2t(constant).value < 0)
+    return power;
+
+  const double largest = has_exact_double_powers(base)
+                           ? std::numeric_limits<double>::max()
+                           : std::ldexp(1.0, 53) - 1;
+  // Checked in place: an operand on the left may still rebind n or raise.
+  const bool saved_lazy = in_lazy_operand_;
+  in_lazy_operand_ = true;
+  exprt guarded = guard_operand(
+    std::move(power),
+    element,
+    "int_pow",
+    [this, largest](const expr2tc &value, const locationt &loc) {
+      expr2tc limit;
+      migrate_expr(from_double(largest, double_type()), limit);
+      const exprt exact =
+        migrate_expr_back(lessthanequal2tc(abs2tc(value->type, value), limit));
+      code_assertt check(exact);
+      check.location() = loc;
+      check.location().user_provided(true);
+      check.location().comment(
+        "Unsupported: an int raised to a power that is not a constant, whose "
+        "result is too large to represent exactly");
+      add_instruction(check);
+      add_instruction(code_assumet(exact));
+    });
+  in_lazy_operand_ = saved_lazy;
+  return guarded;
+}
+
 // Python raises ZeroDivisionError for zero to a negative power, for int and
 // float operands alike, and OverflowError when finite operands give an
 // infinite float.
@@ -4265,7 +4357,7 @@ exprt python_converter::build_power(
                    ? math_handler_.handle_power(base, exponent)
                    : build_guarded_binop("Pow", base, exponent, element);
   if (!check_overflow || !is_float_operand(result))
-    return result;
+    return refuse_rounded_int_power(std::move(result), base, exponent, element);
 
   return guard_operand(
     std::move(result),
@@ -6228,12 +6320,9 @@ exprt python_converter::handle_list_operations(
   // List concatenation: also handle Any-typed (void*) right operand, which
   // occurs when iterating an untyped iterable (e.g. `for r in f()` with no
   // return annotation) and then concatenating with a typed list literal.
-  auto is_any_ptr = [](const typet &t) {
-    return t.is_pointer() && t.subtype().id() == "empty";
-  };
   if (
     lhs.type() == list_type && op == "Add" &&
-    (rhs.type() == list_type || is_any_ptr(rhs.type())))
+    (rhs.type() == list_type || is_void_pointer(rhs.type())))
   {
     if (rhs.type() != list_type)
       rhs = typecast_exprt(rhs, list_type);

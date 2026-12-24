@@ -330,7 +330,8 @@ static exprt char_pointer_of(const exprt &expr)
 {
   exprt ptr = expr.type().is_pointer() ? expr : address_of_exprt(expr);
   // An Optional[str] points to a char array; index its chars, not arrays.
-  if (ptr.type().subtype().is_empty() || ptr.type().subtype().is_array())
+  if (
+    python_expr::is_void_pointer(ptr.type()) || ptr.type().subtype().is_array())
     ptr = typecast_exprt(ptr, gen_pointer_type(char_type()));
   return ptr;
 }
@@ -783,11 +784,12 @@ exprt python_converter::handle_none_comparison(
     // exclude pointer to array (strings), as they could be Optional[str]
     // parameters
     if (
-      non_none.is_constant() && (!non_none.type().is_pointer() ||
-                                 (non_none.type().is_pointer() &&
-                                  non_none.type().subtype() != bool_type() &&
-                                  non_none.type().subtype() != empty_typet() &&
-                                  !non_none.type().subtype().is_array())))
+      non_none.is_constant() &&
+      (!non_none.type().is_pointer() ||
+       (non_none.type().is_pointer() &&
+        !is_bool_type(type_utils::scalar_kind(non_none.type().subtype())) &&
+        non_none.type().subtype() != empty_typet() &&
+        !non_none.type().subtype().is_array())))
     {
       // None is never equal to non-None constant values
       // For == or is: return False
@@ -1265,10 +1267,9 @@ exprt python_converter::handle_string_type_mismatch(
   // Bail out on void* vs string;
   // the caller's strcmp path handles it instead of folding to a static False
   // (the void* may hold a string).
-  auto is_void_ptr = [](const typet &t) {
-    return t.is_pointer() && t.subtype().id() == "empty";
-  };
-  if (is_void_ptr(lhs.type()) || is_void_ptr(rhs.type()))
+  if (
+    python_expr::is_void_pointer(lhs.type()) ||
+    python_expr::is_void_pointer(rhs.type()))
     return nil_exprt();
 
   exprt lhs_char_value = python_char_utils::get_char_value_as_int(lhs, false);
@@ -1304,8 +1305,7 @@ exprt python_converter::erased_type_argument(const nlohmann::json &node)
     return nil_exprt();
 
   exprt value = get_expr(node["args"][0]);
-  const bool erased =
-    value.type().is_pointer() && value.type().subtype().id() == "empty";
+  const bool erased = python_expr::is_void_pointer(value.type());
   if (!erased && !type_handler_.is_tagged_scalar_type(value.type()))
     return nil_exprt();
   return value;

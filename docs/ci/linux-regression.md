@@ -34,6 +34,19 @@ Rust, coverage and summary jobs; GitHub counts a skipped required check as
 passed. The Rust job is also skipped when no changed path can alter its
 result. A path the script does not know runs every job.
 
+When only Python code changed (`src/python-frontend/`, `unit/python-frontend/`
+and the Python regression suites), the plan's scope is `python`: native tests
+with no Python file in their directory are left out, and the rest run in
+`native-1` alone. A small C/C++ sample (`PYTHON_SCOPE_SAMPLE`) stays, because the
+Python frontend also runs code during C/C++ verification. The summary derives
+the expected reports from the same scope. Such a run cannot refresh the native
+timing profile.
+
+When only the Rust frontend changed (`src/rust-frontend/` and
+`regression/rust-frontend/`), the Rust job is the only build and test job that
+runs, since no other builds that frontend. The summary then requires the Rust job, `changes` and
+`ci-helpers` instead of the build and its reports.
+
 ## What runs where
 
 The PR baseline is `ctest -LE python-intensive` after `cmake
