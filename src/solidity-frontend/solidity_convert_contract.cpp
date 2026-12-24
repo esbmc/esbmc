@@ -136,6 +136,11 @@ void solidity_convertert::add_static_contract_instance(const std::string c_name)
     }
   }
 
+  // Only a derived contract can run a constructor that takes a mapping: such a
+  // contract is abstract, and there is no mapping to pass here.
+  if (passes_mapping(find_constructor_ref(c_name)))
+    return;
+
   exprt ctor;
   if (get_new_object_ctor_call(c_name, empty_json, true, ctor))
   {

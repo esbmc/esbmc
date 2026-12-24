@@ -1199,8 +1199,8 @@ bool esbmc_parseoptionst::process_goto_program(
 /// attached, which a TS strategy cannot discharge. Only conjuncts its check
 /// proved are kept, so the assumes are facts about every visit to the head.
 void esbmc_parseoptionst::seed_ts_with_llm_invariants(
-  goto_functionst &goto_functions,
-  const optionst &options)
+  [[maybe_unused]] goto_functionst &goto_functions,
+  [[maybe_unused]] const optionst &options)
 {
 #ifdef ENABLE_LLM
   remove_no_op(goto_functions);
