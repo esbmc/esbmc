@@ -3724,3 +3724,9 @@ Next: esbmc#13201 and esbmc#13179 (`ptr::copy` of 0 elements through a misaligne
 Ch2), both false proofs on challenge targets, and initialisation tracking (esbmc#12850), which
 no longer waits for esbmc#13120; then, by the ranking, `split_off`, `Vec::from_raw_parts` and
 `drain`.
+
+### Native frontend: alignment of a copy of 0 elements (esbmc#13179)
+
+Status: in progress (this PR, `vrs/fix-13179-zero-count-alignment`). Chosen by the rule that
+a wrong verdict outranks a missing feature: `ptr::copy` and `ptr::copy_nonoverlapping` are
+targets of Ch2, and master proves programs that pass them a misaligned pointer and a count of 0.
