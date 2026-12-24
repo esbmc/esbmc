@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-23, R162 fixed, WI-4: `std::string` `assign` and `insert` accept a count equal to the length; 2026-12-22, Q6: a difference of bounded values folds the integer-to-pointer cast; Q6: a bound stated against another variable folds the integer-to-pointer cast; Q6: an index equated to a constant, or built with `|` or `^`, folds the integer-to-pointer cast; Q6: a word read of a byte array drops the stores its bytes cannot hit; WI-5: rehash and reserve invalidate unordered_* iterators; Q6: the fold bounds an index divided or shifted right by a constant, or bounded by its unsigned type; WI-6: the slice and interval-guard parity legs over the rest of esbmc/, no divergence; one trace-building memory blow-up found; 2026-12-21, WI-4: a byte access no longer reads a large struct as one bit-vector, and the `irep_idt` driver's assertion is proved; Q6: a bound stated over a cast of the index folds the integer-to-pointer cast; Q6: the fold rounds an address sum by an alignment mask; Q6: the heap and parameter pointer builds no cast chain, its cost is a symbolic-offset heap read; Q6: the fold bounds a copy held through `?:`; 2026-12-20, Q6: a conditional's bounds fold the integer-to-pointer cast; Q6: the integer-to-pointer fold bounds an index shifted left by a constant; WI-6: the slice and interval-guard parity legs over tests 1,801 to 2,400, no divergence; Q6: an ASSUME's bound folds the integer-to-pointer cast; WI-6: the qfbv tactic over the last 1,592 esbmc/ tests, no new failure; 2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-23, R162 fixed, WI-4: `std::string` `assign` and `insert` accept a count equal to the length; 2026-12-22, WI-6: a large array no longer exhausts memory in the trace; Q6: a difference of bounded values folds the integer-to-pointer cast; Q6: a bound stated against another variable folds the integer-to-pointer cast; Q6: an index equated to a constant, or built with `|` or `^`, folds the integer-to-pointer cast; Q6: a word read of a byte array drops the stores its bytes cannot hit; WI-5: rehash and reserve invalidate unordered_* iterators; Q6: the fold bounds an index divided or shifted right by a constant, or bounded by its unsigned type; WI-6: the slice and interval-guard parity legs over the rest of esbmc/, no divergence; 2026-12-21, WI-4: a byte access no longer reads a large struct as one bit-vector, and the `irep_idt` driver's assertion is proved; Q6: a bound stated over a cast of the index folds the integer-to-pointer cast; Q6: the fold rounds an address sum by an alignment mask; Q6: the heap and parameter pointer builds no cast chain, its cost is a symbolic-offset heap read; Q6: the fold bounds a copy held through `?:`; 2026-12-20, Q6: a conditional's bounds fold the integer-to-pointer cast; Q6: the integer-to-pointer fold bounds an index shifted left by a constant; WI-6: the slice and interval-guard parity legs over tests 1,801 to 2,400, no divergence; Q6: an ASSUME's bound folds the integer-to-pointer cast; WI-6: the qfbv tactic over the last 1,592 esbmc/ tests, no new failure; 2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -57,9 +57,9 @@ traced out of this subsystem into `src/pointer-analysis`.
   immer's release path remains the wall (§15 M9, WI-4, 2026-12-12). With the
   small pool and `string_pool.cpp` included, `irep_idt("x") == irep_idt("x")`
   is proved in 20 to 25 s and its mutant fails (§15 M9, WI-4, 2026-12-21).
-- Found 2026-12-22, not fixed: a counterexample over a very large VLA kept by
-  `--no-slice` runs out of memory while the trace is built (§15 M9 (WI-6,
-  sixteenth step)).
+- Found and fixed 2026-12-22: a counterexample over a very large array kept by
+  `--no-slice` ran out of memory while the trace was built (§15 M9 (WI-6,
+  seventeenth step)). A witness for such an array still reads every element.
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -14406,8 +14406,43 @@ wrong one, and is not fixed here.
 
 With this step every eligible CORE test of `regression/esbmc` has been through
 both legs, in slices taken on different masters. Not done: Bitwuzla, SV-COMP,
-the `get_array` fix. Next run: that fix, with `vla_above_ptrdiff_max` under
-`--no-slice` as the test.
+the `get_array` fix (done in the seventeenth step).
+
+### M9 (WI-6, seventeenth step) — 2026-12-22, the trace read every element of a large array from the model
+
+Linux x86-64, Release, Z3 4.13.3 and Bitwuzla 0.9.0, Ubuntu 24.04, LLVM 18, 4
+cores, 15 GB, master `6bd27ebbe`. The sixteenth step's open item.
+
+`smt_solver_baset::get_array` reads 1,024 elements of an array whose size it
+does not know, and every element of one whose size is a constant. It now treats
+a constant size above 2^16 like an unknown one, so the trace shows the first
+1,024 elements. An element the program stores keeps its own step. Probe: `char
+a[n]; a[0] = 1; assert(a[0] == 2)`, constant `n`, `--no-slice`, whole-process
+peak RSS, one run each, master / change:
+
+| n | Z3 | Bitwuzla |
+|---|---|---|
+| 2^14 | 164 / 165 MB | 166 / 161 MB |
+| 2^16 | 332 / 330 MB | 217 / 213 MB |
+| 2^18 | 1,056 / 162 MB | 639 / 162 MB |
+
+`vla_above_ptrdiff_max --no-slice`, 2^63 elements, is `VERIFICATION FAILED` in
+under 1 s and 163 MB with either solver.
+
+`zero_fill_array` (`witnesses.cpp`) asserted that a constant-size array arrives
+whole. It now reads the elements the model value lacks one by one, so
+`--all-witnesses` still shows and blocks on every element, at master's cost.
+
+Tests, under both solvers: `trace_large_array{,_fail}` and
+`trace_large_array_struct_fail` (2^40 elements). Under a 4 GB limit master runs
+out of memory on both `_fail` tests with Z3 and reaches no verdict in 12 s with
+Bitwuzla. `trace_large_array_witness_fail` passes on master and fails without
+the `zero_fill_array` change. Found and not fixed: `--witness-output-graphml
+--no-slice` prints the initialiser of a zero-initialised global in full
+(`get_formated_assignment`), on master too; at 2^30 `int`s it was still running
+after 5 minutes. Not done: SV-COMP, the Mode C proof, a witness for an array too
+large to read in full. Next run: WI-4, the false `basic_string
+overflow` in `assign(const char *, size_t)`, then the `level1t` driver.
 
 ### M9 (R162) — 2026-12-23, `std::string` `assign` and `insert` with a pointer and a count
 

@@ -1757,7 +1757,8 @@ symbol_id function_call_builder::build_function_id() const
       }
       else if (
         var_symbol && converter_.ns.follow(var_symbol->get_type()).is_array() &&
-        converter_.ns.follow(var_symbol->get_type()).subtype() != char_type())
+        !type_utils::is_char_integer(
+          converter_.ns.follow(var_symbol->get_type()).subtype()))
       {
         // A non-char array reaching here unannotated — e.g. a bytes slice
         // (s = b[a:b]), which loses its "bytes" frontend type — must be sized
@@ -2339,7 +2340,9 @@ exprt function_call_builder::build() const
       return len_of_scalar_operand(call_["args"][0], arg_expr);
 
     typet len_arg_type = converter_.ns.follow(arg_expr.type());
-    if (len_arg_type.is_array() && len_arg_type.subtype() != char_type())
+    if (
+      len_arg_type.is_array() &&
+      !type_utils::is_char_integer(len_arg_type.subtype()))
       return to_array_type(len_arg_type).size();
 
     // len() of a tuple-typed expression (e.g. an inline str.partition() result
