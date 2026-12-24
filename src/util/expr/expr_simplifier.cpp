@@ -4711,9 +4711,12 @@ static expr2tc fold_cast_of_address_offset(
 }
 
 /// \p sum as \p addr + \p k, with \p addr the integer of an address and \p k
-/// the other terms of the nested sums around it, 0 for a bare \p addr.
+/// the other terms of the nested sums around it, 0 for a bare \p addr. False
+/// for a sum of pointer type, whose terms count elements and not bytes.
 static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
 {
+  if (!is_bv_type(sum))
+    return false;
   const auto is_address = [](const expr2tc &e) {
     return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
   };
