@@ -46,14 +46,17 @@ exprt python_converter::make_enum_member_struct_expr(
   }
 
   // Create (or reuse) a static char-array symbol for the member name string.
+  // An alias names the member it is, so the two compare equal (#13045).
+  const std::string name =
+    python_frontend::enum_canonical_member(class_name, member_name, *ast_json);
   const std::string str_id =
-    "py:" + current_python_file + "@C@" + class_name + "@_name_" + member_name;
+    "py:" + current_python_file + "@C@" + class_name + "@_name_" + name;
   if (!symbol_table_.find_symbol(str_id))
   {
-    exprt str_val = string_builder_->build_string_literal(member_name);
+    exprt str_val = string_builder_->build_string_literal(name);
     symbolt str_sym;
     str_sym.id = str_id;
-    str_sym.name = "_name_" + member_name;
+    str_sym.name = "_name_" + name;
     str_sym.set_type(migrate_type(str_val.type()));
     str_sym.set_value(migrate_expr(str_val));
     str_sym.static_lifetime = true;
@@ -1559,7 +1562,9 @@ void python_converter::tag_none_flagged_attributes(
   for (auto &component : clazz.components())
   {
     const std::string attr = component.get_name().as_string();
-    if (!none_flagged_attributes_.count(attr) || component.type() != any_type())
+    if (
+      !none_flagged_attributes_.count(attr) ||
+      !python_expr::is_void_pointer(component.type()))
       continue;
     attribute_writest all;
     for (const nlohmann::json *body : reachable_module_bodies())
@@ -1616,7 +1621,8 @@ typet python_converter::unannotated_attribute_type(
   const struct_typet &clazz,
   const typet &fallback) const
 {
-  return fallback == any_type() && is_tagged_value_expr(value, func_node, clazz)
+  return python_expr::is_void_pointer(fallback) &&
+             is_tagged_value_expr(value, func_node, clazz)
            ? type_handler_.get_tagged_object_type()
            : fallback;
 }
@@ -1651,6 +1657,16 @@ typet python_converter::numpy_self_store_type(
     return typet();
   attr = target->value("attr", "");
   return numpy_call_type(*value);
+}
+
+/// The member type of an attribute typed \p type. A bytes of unknown length,
+/// as `self.v = v` stores from a bytes parameter, is a pointer to its
+/// elements, as the parameter is; an empty array would hold none (#13016).
+static typet attribute_member_type(const typet &type)
+{
+  if (type_utils::is_bytes_array(type) && to_array_type(type).size().is_zero())
+    return gen_pointer_type(type.subtype());
+  return type;
 }
 
 void python_converter::get_attributes_from_self(
@@ -1877,7 +1893,8 @@ void python_converter::get_attributes_from_self(
       }
       else
       {
-        type = named_annotation_type(stmt["annotation"], annotated_type);
+        type = attribute_member_type(
+          named_annotation_type(stmt["annotation"], annotated_type));
         // Python class instances have reference semantics. When the
         // attribute holds an *aliased* class-instance reference — i.e. the
         // RHS is a Name referring to another variable (typically a method

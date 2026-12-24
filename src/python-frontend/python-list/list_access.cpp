@@ -228,6 +228,11 @@ exprt python_list::build_list_at_call(
     return list_at_call;
   }
 
+  // The position below reads the index several times, so a call in it runs
+  // once, before the size is read, as CPython evaluates it (#13004).
+  const exprt once =
+    converter_.hoist_side_effecting_operand(index, element, "$list_idx$");
+
   // Get list size
   const symbolt *size_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -249,7 +254,7 @@ exprt python_list::build_list_at_call(
   converter_.add_instruction(size_call);
 
   const exprt size = build_symbol(size_var);
-  const expr2tc position = list_position(index, size, index_may_be_negative);
+  const expr2tc position = list_position(once, size, index_may_be_negative);
   exprt converted_index =
     build_typecast(migrate_expr_back(position), size_type());
 
@@ -3700,16 +3705,13 @@ exprt python_list::handle_range_slice(
   const nlohmann::json &slice_node)
 {
   const namespacet ns(converter_.symbol_table());
-  const typet list_type = converter_.get_type_handler().get_list_type();
   const typet resolved_array_type = ns.follow(array.type());
-  const typet resolved_list_type = ns.follow(list_type);
 
   // Handle regular array/string slicing (not list slicing)
   // String parameters come as pointer-to-char, so handle both arrays and char
   // pointers
   bool is_string_slice =
-    (resolved_array_type != resolved_list_type &&
-     resolved_array_type.is_array()) ||
+    resolved_array_type.is_array() ||
     (resolved_array_type.is_pointer() &&
      type_utils::is_char_storage(resolved_array_type.subtype()));
 
@@ -4507,12 +4509,11 @@ void python_list::handle_slice_assignment(
 
   const namespacet ns(converter_.symbol_table());
   const typet list_type = converter_.get_type_handler().get_list_type();
-  const typet resolved_list_type = ns.follow(list_type);
   const typet rhs_type = ns.follow(rhs.type());
   const bool rhs_is_list =
-    rhs_type == resolved_list_type ||
+    type_handler::is_list_type(rhs_type) ||
     (rhs_type.is_pointer() &&
-     ns.follow(rhs_type.subtype()) == resolved_list_type);
+     type_handler::is_list_type(ns.follow(rhs_type.subtype())));
   if (!rhs_is_list)
     throw std::runtime_error(
       "List slice assignment requires a list right-hand side");
@@ -4757,13 +4758,14 @@ typet python_list::bare_list_param_elem_type(
 
 bool python_list::mixes_list_and_other(const std::string &id) const
 {
-  const typet list_type = converter_.get_type_handler().get_list_type();
   const auto *recorded = elem_types().find(id);
   return recorded &&
          std::any_of(
            recorded->begin(),
            recorded->end(),
-           [&](const auto &e) { return e.second == list_type; }) &&
+           [](const auto &e) {
+             return type_handler::is_list_type(e.second);
+           }) &&
          elem_types().uniform_element_type(id) == typet();
 }
 
@@ -4785,11 +4787,10 @@ void python_list::reject_unresolved_element_read(
   if (!mixes_list_and_other(id))
     return;
 
-  const typet list_type = converter_.get_type_handler().get_list_type();
   const auto &recorded = *elem_types().find(id);
   const bool every_list_resolved =
-    std::none_of(recorded.begin(), recorded.end(), [&](const auto &e) {
-      return e.second == list_type && e.first.empty();
+    std::none_of(recorded.begin(), recorded.end(), [](const auto &e) {
+      return type_handler::is_list_type(e.second) && e.first.empty();
     });
   const bool constant_index = slice_node.value("_type", "") == "Constant" &&
                               slice_node["value"].is_number_unsigned();
@@ -4834,8 +4835,7 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   size_t index,
   typet &elem_type)
 {
-  const typet list_type = converter_.get_type_handler().get_list_type();
-  if (array.type() != list_type)
+  if (!type_handler::is_list_type(array.type()))
     return std::nullopt;
 
   // A list attribute annotated list[list[T]] takes T from its annotation:
@@ -4844,7 +4844,7 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   const typet annotated_inner = nested_attribute_elem_type(array);
   std::string elem_id;
   if (annotated_inner != typet())
-    elem_type = list_type;
+    elem_type = converter_.get_type_handler().get_list_type();
   else
   {
     const auto *recorded = recorded_elem_types(array);
@@ -4867,7 +4867,7 @@ std::optional<exprt> python_list::resolve_nested_list_element(
     elem_type = recorded->at(eff_index).second;
     // For parameter-annotation-only entries (elem_id empty) fall through to
     // the dynamic __ESBMC_list_at path.
-    if (elem_type != list_type || elem_id.empty())
+    if (!type_handler::is_list_type(elem_type) || elem_id.empty())
       return std::nullopt;
   }
 
@@ -4955,8 +4955,7 @@ typet python_list::annotation_elem_type(const nlohmann::json &annotation) const
         decl["annotation"].value("_type", "") == "Subscript"
       ? get_elem_type_from_annotation(decl, converter_.get_type_handler())
       : typet();
-  return elem_type == converter_.get_type_handler().get_list_type() ? typet()
-                                                                    : elem_type;
+  return type_handler::is_list_type(elem_type) ? typet() : elem_type;
 }
 
 typet python_list::nested_attribute_elem_type(const exprt &array) const
@@ -4974,8 +4973,7 @@ typet python_list::nested_attribute_elem_type(const exprt &array) const
     return typet();
   const typet elem_type =
     get_elem_type_from_annotation(inner, converter_.get_type_handler());
-  return elem_type == converter_.get_type_handler().get_list_type() ? typet()
-                                                                    : elem_type;
+  return type_handler::is_list_type(elem_type) ? typet() : elem_type;
 }
 
 const element_type_registry::entries *
@@ -5269,8 +5267,7 @@ void python_list::raise_on_float_index(
     return;
   const namespacet ns(converter_.symbol_table());
   const typet &type = ns.follow(array.type());
-  const bool is_list =
-    type == ns.follow(converter_.get_type_handler().get_list_type());
+  const bool is_list = type_handler::is_list_type(type);
   const bool is_str = (type.is_array() || type.is_pointer()) &&
                       type_utils::is_char_storage(type.subtype());
   if (is_list || is_str)
@@ -5368,7 +5365,7 @@ exprt python_list::handle_index_access(
 
     if (
       recorded && index < recorded->size() &&
-      (*recorded)[index].second == none_type())
+      type_utils::is_none_type((*recorded)[index].second))
     {
       elem_type = none_type();
     }
@@ -6354,7 +6351,7 @@ exprt python_list::extract_pyobject_value(
   if (
     elem_type.is_pointer() &&
     (type_utils::is_char_storage(elem_type.subtype()) ||
-     is_bool_type(type_utils::scalar_kind(elem_type.subtype()))))
+     type_utils::is_none_type(elem_type)))
   {
     // String and None case: cast void* directly to the pointer type (no
     // dereference needed)

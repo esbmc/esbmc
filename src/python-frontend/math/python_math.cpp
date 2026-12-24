@@ -17,7 +17,6 @@
 #include <util/irep/migrate.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_types.h>
-#include <util/lang/python_types.h>
 #include <python-frontend/math/bounded_math.h>
 #include <util/message/message.h>
 
@@ -1020,7 +1019,7 @@ exprt python_math::handle_sqrt(exprt operand, const nlohmann::json &element)
 static bool rejected_by_divmod(const typet &t, const typet &list_type)
 {
   return type_utils::is_string_type(t) || type_utils::is_char_type(t) ||
-         t.is_array() || t == list_type || t == none_type() ||
+         t.is_array() || t == list_type || type_utils::is_none_type(t) ||
          is_complex_type(t);
 }
 

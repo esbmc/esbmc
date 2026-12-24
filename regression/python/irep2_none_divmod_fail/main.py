@@ -1,0 +1,1 @@
+divmod(None, 2)
