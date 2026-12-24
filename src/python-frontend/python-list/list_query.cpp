@@ -85,7 +85,8 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   // type_ids (#8133).
   if (
     lhs_type == rhs_type &&
-    (is_numeric(lhs_type) || lhs_type == bool_type() || lhs_tuple))
+    (is_numeric(lhs_type) || is_bool_type(type_utils::scalar_kind(lhs_type)) ||
+     lhs_tuple))
   {
   }
   else if (
@@ -117,8 +118,9 @@ void python_list::require_stored_types(
   const typet &rhs_type) const
 {
   const type_handler &th = converter_.get_type_handler();
-  const typet list_type = th.get_list_type();
-  if (depth == 0 && lhs_type != list_type && rhs_type != list_type)
+  if (
+    depth == 0 && !type_handler::is_list_type(lhs_type) &&
+    !type_handler::is_list_type(rhs_type))
     return;
 
   auto stored_type_is = [&](const exprt &at, const typet &type) {
@@ -409,7 +411,9 @@ exprt python_list::compare(
     auto is_numeric = [](const typet &t) {
       return is_int_or_float_type(scalar_probe_type(t));
     };
-    auto is_bool = [](const typet &t) { return t == bool_type(); };
+    auto is_bool = [](const typet &t) {
+      return is_bool_type(type_utils::scalar_kind(t));
+    };
     // A tuple is stored inline and compares by content, so it can be read out
     // and compared here like a scalar. Without this the comparison falls to
     // __ESBMC_list_eq, whose worklist loop reads its bound through a
@@ -519,8 +523,8 @@ exprt python_list::compare(
           type_handler::int_storage_type(lhs_elem_sym->get_type());
         const typet rhs_elem_type =
           type_handler::int_storage_type(rhs_elem_sym->get_type());
-        const bool lhs_is_list = lhs_elem_type == list_model_type;
-        const bool rhs_is_list = rhs_elem_type == list_model_type;
+        const bool lhs_is_list = type_handler::is_list_type(lhs_elem_type);
+        const bool rhs_is_list = type_handler::is_list_type(rhs_elem_type);
         const exprt index = from_integer(BigInt(i), size_type());
         const exprt lhs_at = build_list_at_call(lhs_expr, index, list_value_);
         const exprt rhs_at = build_list_at_call(rhs_expr, index, list_value_);
@@ -585,7 +589,9 @@ exprt python_list::compare(
 
     const typet lhs_first_type = elem_types().element_type(lhs_id, 0);
     const typet rhs_first_type = elem_types().element_type(rhs_id, 0);
-    if (lhs_first_type == list_model_type && rhs_first_type == list_model_type)
+    if (
+      type_handler::is_list_type(lhs_first_type) &&
+      type_handler::is_list_type(rhs_first_type))
     {
       expr2tc nested_equal;
       expr2tc sizes_ok = gen_true_expr();
@@ -814,11 +820,10 @@ bool python_list::holds_list_lookalike(
   if (!recorded || depth <= 0)
     return if_unrecorded;
   const type_handler &th = converter_.get_type_handler();
-  const typet list_type = th.get_list_type();
   // None is stored with size 0, which the model already skips.
   const typet none_type = pointer_typet(bool_type());
   return std::any_of(recorded->begin(), recorded->end(), [&](const auto &e) {
-    if (e.second == list_type)
+    if (type_handler::is_list_type(e.second))
       return e.first.empty()
                ? if_unrecorded
                : holds_list_lookalike(e.first, if_unrecorded, depth - 1);
@@ -832,9 +837,7 @@ bool python_list::compares_as_lists(
   const exprt &list) const
 {
   const int depth = get_list_compare_depth();
-  return item_copy.get_type() ==
-           converter_.get_type_handler().get_list_type() &&
-         list.is_symbol() &&
+  return type_handler::is_list_type(item_copy.get_type()) && list.is_symbol() &&
          !holds_list_lookalike(list.identifier().as_string(), true, depth) &&
          !(item.is_symbol() &&
            holds_list_lookalike(item.identifier().as_string(), false, depth));
@@ -896,7 +899,7 @@ exprt python_list::call_number_model(
   assert(func);
 
   // A bool is stored as an int, the width list_push gives it.
-  const bool is_float = item.type() == double_type();
+  const bool is_float = type_utils::scalar_kind(item.type()) == double_type2();
   const typet value_type = is_float ? double_type() : long_long_int_type();
   symbolt &value =
     converter_.create_tmp_symbol(list_value_, "$number$", value_type, exprt());
