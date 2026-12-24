@@ -3891,11 +3891,19 @@ void convertert::copy_loop(
 {
   const type2tc element = pointee_of(target->type);
   const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
+  // An element without bytes is not written: the target may be immutable.
+  const bool empty_element = type_byte_size(element).is_zero();
   const auto copy_element = [&](const expr2tc &i) {
-    body.push_back(code_assign2tc(
-      dereference2tc(element, add2tc(target->type, target, i)),
-      dereference2tc(element, add2tc(source->type, source, i)),
-      loc));
+    const expr2tc to = dereference2tc(element, add2tc(target->type, target, i));
+    const expr2tc from =
+      dereference2tc(element, add2tc(source->type, source, i));
+    if (!empty_element)
+    {
+      body.push_back(code_assign2tc(to, from, loc));
+      return;
+    }
+    body.push_back(code_expression2tc(from, loc));
+    body.push_back(code_expression2tc(to, loc));
   };
   if (overlapping)
     body.push_back(code_ifthenelse2tc(

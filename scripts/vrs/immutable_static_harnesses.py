@@ -50,9 +50,12 @@ fn main() {{
 
 
 def main():
+    """Write every crate below the directory given on the command line."""
     for name, write in WRITES.items():
         for t in TYPES:
-            expected = f"{t}::from_ne_bytes([1; size_of::<{t}>()])" if name == "write_bytes" else "v"
+            expected = "v"
+            if name == "write_bytes":
+                expected = f"{t}::from_ne_bytes([1; size_of::<{t}>()])"
             for suffix, mutability, borrow in (("", "mut ", "mut"), ("_fail", "", "const")):
                 path = os.path.join(sys.argv[1], f"{name}_{t}{suffix}")
                 os.makedirs(path, exist_ok=True)
