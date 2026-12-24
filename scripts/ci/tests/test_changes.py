@@ -12,6 +12,7 @@ class ChangesTest(unittest.TestCase):
     def check(self, paths, code, rust, scope="all"):
         self.assertEqual(ci_changes.affected(paths), {
             "code": code,
+            "build": code and scope != "rust",
             "rust": rust,
             "scope": scope
         }, paths)
@@ -40,10 +41,16 @@ class ChangesTest(unittest.TestCase):
                       *ci_selection.PYTHON_BENCHMARK_LABELS):
             self.check([f"regression/{suite}a/main.py"], True, False, "python")
 
+    def test_only_rust_paths_skip_the_build(self):
+        rust = ["src/rust-frontend/driver.rs", "regression/rust-frontend/a/main.rs"]
+        self.check(rust + ["docs/a.md"], True, True, "rust")
+        for other in ("src/irep2/a.cpp", "src/python-frontend/a.cpp", "regression/CMakeLists.txt",
+                      ".github/workflows/ci-pull-request.yml"):
+            self.check(rust + [other], True, True)
+
     def test_shared_or_unknown_code_runs_rust(self):
-        for path in ("src/goto-symex/a.cpp", "src/rust-frontend/driver.rs",
-                     "regression/rust-frontend/a/main.rs", "regression/testing_tool.py",
-                     "CMakeLists.txt", "scripts/build.sh", ".github/workflows/ci-pull-request.yml",
+        for path in ("src/goto-symex/a.cpp", "regression/testing_tool.py", "CMakeLists.txt",
+                     "scripts/build.sh", ".github/workflows/ci-pull-request.yml",
                      "new-directory/file"):
             self.check([path], True, True)
 

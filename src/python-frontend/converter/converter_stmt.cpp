@@ -1418,8 +1418,8 @@ void python_converter::pass_reference_receiver(
 static exprt char_as_string(const exprt &rhs, const typet &target)
 {
   if (
-    !target.is_array() || target.subtype() != char_type() ||
-    rhs.type() != char_type())
+    !target.is_array() || !type_utils::is_char_integer(target.subtype()) ||
+    !type_utils::is_char_integer(rhs.type()))
     return rhs;
   exprt str = gen_zero(target);
   if (str.operands().size() < 2)
@@ -6616,6 +6616,17 @@ void python_converter::record_annotated_list_elem_type(
     element_type_registry_.record(lhs_id, std::string(), elem_type);
 }
 
+/// Whether \p call is a `deque()` given no iterable, so its model's `list[int]`
+/// annotation describes no element.
+static bool is_empty_deque_call(const code_function_callt &call)
+{
+  const symbol_id callee =
+    symbol_id::from_string(call.function().identifier().as_string());
+  return callee.get_function() == "deque" &&
+         model_path::is_model(callee.get_filename(), "collections.py") &&
+         !call.arguments().empty() && call.arguments()[0].is_zero();
+}
+
 /// The symbol the textually last `return` of \p code that returns one hands
 /// back, at any depth, else nil. A function that returns a list from inside a
 /// loop and None after it ends in `return None`.
@@ -6724,12 +6735,7 @@ void python_converter::handle_function_call_rhs(
   widen_int_target_for_float_call(lhs, rhs, is_ctor_call);
 
   // Set return destination
-  if (rhs.type().is_pointer() && !is_ctor_call)
-  {
-    rhs.op0() = lhs;
-    wrap_call_result_in_optional(ast_node, lhs, rhs, location, target_block);
-  }
-  else if (!rhs.type().is_pointer() && !rhs.type().is_empty() && !is_ctor_call)
+  if (!rhs.type().is_empty() && !is_ctor_call)
   {
     rhs.op0() = lhs;
     wrap_call_result_in_optional(ast_node, lhs, rhs, location, target_block);
@@ -6755,6 +6761,9 @@ void python_converter::handle_function_call_rhs(
     copy_elem_types_from_reordering_builtin(ast_node["value"], rhs, lhs_id);
     if (element_type_registry_.size(lhs_id) == 0)
       record_annotated_list_elem_type(ast_node, lhs_id);
+    if (is_empty_deque_call(to_code_function_call(to_code(rhs))))
+      element_type_registry_.assign_placeholder(
+        lhs_id, type_handler_.get_typet(std::string("int")));
 
     typet l_type = type_handler_.get_list_type();
     symbolt &tmp_var_symbol =
@@ -7567,6 +7576,7 @@ void python_converter::reject_numpy_array_retype(
 // A number parameter, or a local in a branch, rebound to a list where it
 // cannot get its own symbol (see is_local_number_to_list_rebind): retyping it
 // in place makes every path that skips the rebind read the number as a list.
+// A local bound once never held a number: the annotation pass guessed its type.
 void python_converter::reject_number_to_list_retype(
   const symbolt &symbol,
   const typet &type) const
@@ -7575,7 +7585,9 @@ void python_converter::reject_number_to_list_retype(
     (symbol.is_parameter ||
      (enclosing_function_node_ != nullptr &&
       block_nesting_ > function_body_depth_ + 1 &&
-      symbol.location.get_function() == current_func_name_)) &&
+      symbol.location.get_function() == current_func_name_ &&
+      dynamic_type_detail::count_bindings(
+        *enclosing_function_node_, symbol.name.as_string()) > 1)) &&
     type_handler_.is_numeric_scalar_type(symbol.get_type()) &&
     type == type_handler_.get_list_type())
     throw std::runtime_error(
@@ -9492,9 +9504,8 @@ void python_converter::get_var_assign(
     // the new value is not used in a subsequent assertion.
     if (
       lhs_symbol && !lhs.type().is_pointer() && rhs.type().is_pointer() &&
-      rhs.type().subtype() ==
-        char_type() && // only skip string (char*) reassignment, not None
-                       // (void*/bool*)
+      // only skip string (char*) reassignment, not None (void*/bool*)
+      type_utils::is_char_integer(rhs.type().subtype()) &&
       type_utils::is_number_type(scalar_probe_type(lhs.type())))
     {
       refuse_dropped_attribute_store(lhs);
@@ -11312,7 +11323,7 @@ void python_converter::widen_char_ifexp_arm(
   code_blockt &effects)
 {
   if (
-    !current_block || arm.type() != char_type() ||
+    !current_block || !type_utils::is_char_integer(arm.type()) ||
     !type_utils::is_string_type(other.type()))
     return;
   code_blockt *saved_block = current_block;
