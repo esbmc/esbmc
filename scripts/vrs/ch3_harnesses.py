@@ -15,7 +15,9 @@ pointee have no requirement, and a byte offset past a zero-sized allocation is
 not flagged (esbmc#12258).
 
 `offset_from_bytes` moves one pointer by a number of bytes: `offset_from`
-requires a multiple of the element size (esbmc#13178).
+requires a multiple of the element size (esbmc#13178). `offset_from_bounds`
+moves one with `wrapping_add`, whose result may lie outside the array:
+`offset_from` requires both pointers in bounds (esbmc#13201).
 
 usage: ch3_harnesses.py OUT
 """
@@ -107,6 +109,19 @@ def partial(ty, fail):
     return ("" if ty != "composite" else STRUCT) + "fn main() {\n" + body + "}\n"
 
 
+def bounds(ty, fail):
+    t = POINTEE.get(ty, ty)
+    body = f"""    let buf = [{TYPES[ty]}; {N}];
+    let base = &raw const buf as *const {t};
+    let k = esbmc::any_usize();
+    esbmc::assume(k <= {2 * N if fail else N});
+    let p = base.wrapping_add(k);
+    let d = unsafe {{ p.offset_from(base) }};
+    assert!(d == k as isize);
+"""
+    return ("" if ty != "composite" else STRUCT) + "fn main() {\n" + body + "}\n"
+
+
 def main():
     out = sys.argv[1]
     n = 0
@@ -121,6 +136,8 @@ def main():
                 name = ("byte_" if byte else "") + "offset_from"
                 crates[f"{name}_{ty}"] = distance(ty, byte, False)
                 crates[f"{name}_{ty}_fail"] = distance(ty, byte, True)
+            crates[f"offset_from_bounds_{ty}"] = bounds(ty, False)
+            crates[f"offset_from_bounds_{ty}_fail"] = bounds(ty, True)
         if ty not in ("unit", "u8", "i8"):
             crates[f"offset_from_bytes_{ty}"] = partial(ty, False)
             crates[f"offset_from_bytes_{ty}_fail"] = partial(ty, True)
