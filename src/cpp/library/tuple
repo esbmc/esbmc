@@ -182,7 +182,7 @@ constexpr bool operator<(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
 {
   if (std::get<0>(lhs) < std::get<0>(rhs))
     return true;
-  if (std::get<0>(lhs) > std::get<0>(rhs))
+  if (std::get<0>(rhs) < std::get<0>(lhs))
     return false;
   return lhs.tail < rhs.tail;
 }
