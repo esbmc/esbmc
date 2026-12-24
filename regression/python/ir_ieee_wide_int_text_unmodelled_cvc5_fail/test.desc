@@ -1,5 +1,6 @@
 CORE
 main.py
 --ir-ieee --cvc5
+REQUIRES cvc5
 text of this int beyond 64 bits is not modelled
 ^VERIFICATION FAILED$
