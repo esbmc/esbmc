@@ -640,6 +640,16 @@ class CoreVisitorsMixin:
 
         if isinstance(node.value, ast.Call):
             self._track_call_result_bindings(target_id, node)
+        self._alias_defaultdict(target_id, node.value)
+
+    def _alias_defaultdict(self, target_id, value):
+        """`target = d` names the defaultdict `d`, so a read through `target`
+        fills a missing key from the same factory (#13048)."""
+        name = getattr(value, "id", None)
+        if name in self._defaultdict_factory:
+            self._defaultdict_factory[target_id] = self._defaultdict_factory[name]
+            self._defaultdict_initialized_keys[target_id] = (
+                self._defaultdict_initialized_keys.setdefault(name, set()))
 
     def _track_call_result_bindings(self, target_id, node):
         if isinstance(node.value.func, ast.Name):
@@ -703,12 +713,19 @@ class CoreVisitorsMixin:
             tmp_name = f"ESBMC_chain_{self.listcomp_counter}"
             self.listcomp_counter += 1
             tmp_store = ast.Name(id=tmp_name, ctx=ast.Store())
-            assignments = [self._create_individual_assignment(tmp_store, node.value, node)]
+            tmp_assign = self._create_individual_assignment(tmp_store, node.value, node)
+            was_defaultdict_call = self._is_defaultdict_call(node.value)
+            self._update_name_target_assignment_metadata(tmp_name, tmp_assign)
+            assignments = [
+                self._annotated_assign_for_value(tmp_name, tmp_assign, was_defaultdict_call)
+                or tmp_assign
+            ]
             value = self._copy_location_info(node, ast.Name(id=tmp_name, ctx=ast.Load()))
         for target in node.targets:
             assignment = self._create_individual_assignment(target, value, node)
             self._update_variable_types_simple(target, node.value)
             if value is not node.value and isinstance(target, ast.Name):
+                self._alias_defaultdict(target.id, value)
                 assignment = self._annotate_dict_alias(assignment, node.value)
             assignments.append(assignment)
         return assignments
