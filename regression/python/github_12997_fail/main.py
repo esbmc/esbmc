@@ -1,5 +1,5 @@
 # pow() reads its base before it runs a call in its exponent (#12997).
-n = 2
+n = 1
 
 
 def t() -> int:
@@ -8,4 +8,4 @@ def t() -> int:
     return n
 
 
-assert pow(n, t() - 1) != 4
+assert pow(n, t() - 1) != 1

@@ -48,3 +48,4 @@ def local() -> int:
 assert local() == 9
 n = 2
 assert (pow(n, bump()) if n == 2 else 0) == 4
+assert pow(1j, 2) == -1
