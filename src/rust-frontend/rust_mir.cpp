@@ -20,6 +20,7 @@
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -661,6 +662,29 @@ private:
     size_t type);
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
+  expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
+  expr2tc valid_tag(const expr2tc &value, size_t type) const;
+  expr2tc valid_enum(
+    const expr2tc &value,
+    size_t type,
+    const expr2tc &index,
+    unsigned used) const;
+  expr2tc valid_array(
+    const expr2tc &value,
+    size_t type,
+    const expr2tc &index,
+    unsigned used) const;
+  expr2tc valid_fields(
+    const expr2tc &value,
+    size_t type,
+    const expr2tc &index,
+    unsigned used) const;
+  expr2tc valid_value(
+    const expr2tc &value,
+    size_t type,
+    const expr2tc &index,
+    unsigned used) const;
+  void check_validity(const rust_statementt &object);
   void distinct_indices(const rust_statementt &object);
   void nul_terminated(const rust_statementt &object);
   void memrchr(const rust_statementt &object);
@@ -823,8 +847,20 @@ void convertert::declare_recursive_types()
   }
 }
 
+// Whether a value of the type holds a bool, whose other bits are lost.
+bool holds_bool(const type2tc &type)
+{
+  if (is_array_type(type))
+    return holds_bool(to_array_type(type).subtype);
+  return is_bool_type(type) ||
+         (is_structure_type(type) &&
+          std::ranges::any_of(struct_union_members(type), holds_bool));
+}
+
 // The payloads of an enum's variants that hold data overlap: those of several
-// become the members of a union, the enum's last member `payload`.
+// become the members of a union, the enum's last member `payload`. A read of
+// the enum from bytes goes through the union's first member of its size, so
+// bytes come before a bool.
 void overlap_payloads(
   const std::string &tag,
   std::vector<type2tc> &fields,
@@ -846,6 +882,16 @@ void overlap_payloads(
   if (payloads.size() < 2)
     return;
   const uint64_t size = offsets.back();
+  if (std::ranges::any_of(payloads, holds_bool))
+  {
+    payloads.insert(
+      payloads.begin(),
+      array_type2tc(
+        get_uint8_type(),
+        constant_int2tc(size_type2(), BigInt(size - start)),
+        false));
+    payload_names.emplace(payload_names.begin(), "#bytes");
+  }
   offsets.assign(others.size(), 0);
   offsets.insert(offsets.end(), {start, size});
   others.push_back(
@@ -2343,6 +2389,9 @@ void convertert::statement(const rust_statementt &object)
       code_assert2tc(notequal2tc(pointer, gen_zero(pointer->type)), check));
     return;
   }
+  case rust_opt::valid_value:
+    check_validity(object);
+    return;
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
     return;
@@ -3895,6 +3944,197 @@ void convertert::valid_range(const rust_statementt &object)
   if (is_empty_type(element) || type_byte_size(element).is_zero())
     return;
   read_range_ends(data, len, location(object.line));
+}
+
+// The conjunction of two conditions, either of which may be nil for true.
+expr2tc conjoin(const expr2tc &a, const expr2tc &b)
+{
+  return is_nil_expr(a) ? b : is_nil_expr(b) ? a : expr2tc(and2tc(a, b));
+}
+
+// Whether an integer lies in the range of a rustc pattern type.
+expr2tc
+in_range(const expr2tc &value, rust_typet kind, const rust_validityt &valid)
+{
+  const expr2tc bits = bit_pattern(value, kind);
+  const auto bound = [&](uint64_t low, uint64_t high) {
+    return constant_int2tc(
+      bits->type, BigInt(high) * BigInt::power2(64) + BigInt(low));
+  };
+  const expr2tc start = bound(valid.start, valid.start_high);
+  const expr2tc end = bound(valid.end, valid.end_high);
+  const expr2tc above = greaterthanequal2tc(bits, start);
+  const expr2tc below = lessthanequal2tc(bits, end);
+  const bool wraps = std::tie(valid.start_high, valid.start) >
+                     std::tie(valid.end_high, valid.end);
+  return wraps ? expr2tc(or2tc(above, below)) : expr2tc(and2tc(above, below));
+}
+
+// Whether the enum `value` is of variant `variant`.
+expr2tc
+convertert::has_variant(const expr2tc &value, size_t type, size_t variant) const
+{
+  const auto &info = mir.types.data[type];
+  const size_t tag = info.fields.data[0];
+  return equality2tc(
+    discriminant(value, type, types[tag]),
+    constant(
+      kind(tag),
+      info.discriminants.data[2 * variant],
+      info.discriminants.data[2 * variant + 1]));
+}
+
+// Whether the tag of the enum `value` is one of a variant, or nil if it always
+// is. A niche in the tag of an inner enum holds another variant's value or a
+// tag of that enum.
+expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  if (!info.niche_path.size)
+  {
+    std::vector<expr2tc> variants;
+    for (size_t v = 0; v + 1 < info.fields.size; ++v)
+      variants.push_back(has_variant(value, type, v));
+    return disjunction(variants);
+  }
+  size_t at = info.fields.data[info.untagged + 1];
+  expr2tc inner = field(value, type, info.untagged + 1);
+  for (size_t i = 0; i < info.niche_path.size && kind(at) != rust_typet::enum_;
+       ++i)
+  {
+    const size_t number = info.niche_path.data[i];
+    inner = field(inner, at, number);
+    at = mir.types.data[at].fields.data[number];
+  }
+  const expr2tc valid =
+    kind(at) == rust_typet::enum_ ? valid_tag(inner, at) : expr2tc();
+  if (is_nil_expr(valid))
+    return valid;
+  return or2tc(not2tc(has_variant(value, type, info.untagged)), valid);
+}
+
+// An enum holds the tag of a variant and a valid payload of that variant. A
+// niche that holds no other variant's tag belongs to the untagged payload.
+expr2tc convertert::valid_enum(
+  const expr2tc &value,
+  size_t type,
+  const expr2tc &index,
+  unsigned used) const
+{
+  const auto &info = mir.types.data[type];
+  std::vector<expr2tc> variants;
+  for (size_t v = 0; v + 1 < info.fields.size; ++v)
+  {
+    const expr2tc payload = valid_value(
+      field(value, type, v + 1), info.fields.data[v + 1], index, used);
+    if (info.niche_path.size && v == info.untagged && is_nil_expr(payload))
+      return expr2tc();
+    variants.push_back(conjoin(has_variant(value, type, v), payload));
+  }
+  return disjunction(variants);
+}
+
+// An array is valid if its element at a nondeterministic position is. Each
+// nested array takes its position from bits of `index` of its own.
+expr2tc convertert::valid_array(
+  const expr2tc &value,
+  size_t type,
+  const expr2tc &index,
+  unsigned used) const
+{
+  const auto &info = mir.types.data[type];
+  const unsigned bits = std::bit_width(info.length);
+  if (used + bits > index->type->get_width())
+    invalid("array too large to check its elements");
+  const expr2tc position =
+    bit_field(index, used, 0, BigInt::power2(bits) - BigInt(1));
+  const expr2tc valid = valid_value(
+    index2tc(types[info.pointee], value, position),
+    info.pointee,
+    index,
+    used + bits);
+  if (is_nil_expr(valid))
+    return valid;
+  return or2tc(
+    greaterthanequal2tc(
+      position, constant_int2tc(index->type, BigInt(info.length))),
+    valid);
+}
+
+expr2tc convertert::valid_fields(
+  const expr2tc &value,
+  size_t type,
+  const expr2tc &index,
+  unsigned used) const
+{
+  const auto &info = mir.types.data[type];
+  validate_slice(info.validity);
+  if (info.validity.size && info.validity.size != info.fields.size)
+    invalid("field validity count mismatch");
+  expr2tc valid;
+  for (size_t i = 0; i < info.fields.size; ++i)
+  {
+    const auto rule = info.validity.size ? info.validity.data[i].kind
+                                         : rust_validity_kindt::by_type;
+    if (rule == rust_validity_kindt::any)
+      continue;
+    const size_t member_type = info.fields.data[i];
+    const expr2tc member = field(value, type, i);
+    valid = conjoin(valid, valid_value(member, member_type, index, used));
+    if (rule == rust_validity_kindt::range)
+      valid = conjoin(
+        valid, in_range(member, kind(member_type), info.validity.data[i]));
+  }
+  return valid;
+}
+
+// Whether the place `value` holds a valid value of its type, or nil if every
+// bit pattern is one. A pointer is not checked. A bool has no third value in
+// IREP2, so its byte is read. The low `used` bits of `index` are taken.
+expr2tc convertert::valid_value(
+  const expr2tc &value,
+  size_t type,
+  const expr2tc &index,
+  unsigned used) const
+{
+  switch (kind(type))
+  {
+  case rust_typet::boolean:
+  {
+    const type2tc byte = get_uint8_type();
+    return lessthanequal2tc(
+      dereference2tc(
+        byte,
+        typecast2tc(pointer_type2tc(byte), address_of2tc(value->type, value))),
+      gen_one(byte));
+  }
+  case rust_typet::char_:
+    return valid_char(value);
+  case rust_typet::enum_:
+    return valid_enum(value, type, index, used);
+  case rust_typet::array:
+    return valid_array(value, type, index, used);
+  case rust_typet::tuple:
+  case rust_typet::struct_:
+    return valid_fields(value, type, index, used);
+  default:
+    return expr2tc();
+  }
+}
+
+// `index` is never assigned, so it holds an arbitrary value; a nondet would be
+// listed as an input of the program in a generated test case.
+void convertert::check_validity(const rust_statementt &object)
+{
+  const auto [value, type] = place(object.lhs);
+  const expr2tc index = place(object.rhs).first;
+  const expr2tc valid = object.variant ? valid_tag(value, type)
+                                       : valid_value(value, type, index, 0);
+  if (is_nil_expr(valid))
+    return;
+  auto check = location(object.line);
+  check.comment("read of an invalid value");
+  body.push_back(code_assert2tc(valid, check));
 }
 
 // `get_disjoint_unchecked_mut(indices)` in the crate's unsafe code: the
