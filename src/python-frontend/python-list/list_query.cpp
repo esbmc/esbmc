@@ -820,14 +820,14 @@ bool python_list::holds_list_lookalike(
   if (!recorded || depth <= 0)
     return if_unrecorded;
   const type_handler &th = converter_.get_type_handler();
-  // None is stored with size 0, which the model already skips.
-  const typet none_type = pointer_typet(bool_type());
   return std::any_of(recorded->begin(), recorded->end(), [&](const auto &e) {
     if (type_handler::is_list_type(e.second))
       return e.first.empty()
                ? if_unrecorded
                : holds_list_lookalike(e.first, if_unrecorded, depth - 1);
-    return e.second != none_type && th.type_to_string(e.second).empty();
+    // None is stored with size 0, which the model already skips.
+    return !type_utils::is_none_type(e.second) &&
+           th.type_to_string(e.second).empty();
   });
 }
 

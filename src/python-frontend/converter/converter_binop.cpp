@@ -1054,7 +1054,7 @@ exprt python_converter::guard_none_conversion(
 {
   // An Optional[str] keeps its str pointer type and holds None as null.
   const bool may_be_none =
-    operand.type() == none_type() ||
+    type_utils::is_none_type(operand.type()) ||
     (operand.type().is_pointer() && type_utils::is_string_type(operand.type()));
   if (
     !may_be_none || !current_block || !safe_to_emit_side_effecting_statement())
@@ -1622,7 +1622,9 @@ void python_converter::type_none_operands_as_list(exprt &logical_expr) const
   const typet list_type = type_handler_.get_list_type();
   exprt::operandst &operands = logical_expr.operands();
   const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
-  const auto is_none = [](const exprt &e) { return e.type() == none_type(); };
+  const auto is_none = [](const exprt &e) {
+    return type_utils::is_none_type(e.type());
+  };
   if (std::any_of(operands.begin(), operands.end(), is_list))
     std::replace_if(
       operands.begin(), operands.end(), is_none, gen_zero(list_type));
@@ -2292,7 +2294,7 @@ bool python_converter::may_hold_none(const exprt &value) const
 {
   const typet &type = value.type();
   if (type.is_pointer())
-    return type != none_type() && !value.is_address_of();
+    return !type_utils::is_none_type(type) && !value.is_address_of();
   if (type_utils::is_optional_struct(type))
     return true;
   const symbolt *symbol =
@@ -2379,7 +2381,7 @@ void python_converter::guard_none_container(
   const typet dict_type = nullable_dict_pointee(rhs_type);
   const typet &t = rhs.type();
   const bool nullable_name =
-    (t == type_handler_.get_list_type() || t == none_type() ||
+    (t == type_handler_.get_list_type() || type_utils::is_none_type(t) ||
      (t.is_pointer() && type_utils::is_string_type(t))) &&
     container_is_name(element);
   if (dict_type.id().empty() && !nullable_name)
@@ -2407,7 +2409,7 @@ void python_converter::guard_none_typed_container(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  if ((op != "In" && op != "NotIn") || rhs.type() != none_type())
+  if ((op != "In" && op != "NotIn") || !type_utils::is_none_type(rhs.type()))
     return;
   typet rhs_type = rhs.type();
   guard_none_container(rhs, rhs_type, element);
@@ -3636,9 +3638,9 @@ void python_converter::guard_untyped_str_concat(
 static bool
 is_none_arithmetic(const std::string &op, const exprt &lhs, const exprt &rhs)
 {
-  if (rhs.type() == none_type())
+  if (type_utils::is_none_type(rhs.type()))
     return !(op == "Mod" && type_utils::is_string_type(lhs.type()));
-  return lhs.type() == none_type() && op != "In" && op != "NotIn";
+  return type_utils::is_none_type(lhs.type()) && op != "In" && op != "NotIn";
 }
 
 static void reject_opaque_array_operator(
@@ -4650,12 +4652,15 @@ bool python_converter::handle_none_check_setup(
   const exprt &lhs,
   const exprt &rhs)
 {
-  bool is_none_check = (op == "Is" || op == "IsNot") &&
-                       (lhs.type() == none_type() || rhs.type() == none_type());
+  bool is_none_check =
+    (op == "Is" || op == "IsNot") && (type_utils::is_none_type(lhs.type()) ||
+                                      type_utils::is_none_type(rhs.type()));
 
   if (!is_none_check && (op == "Eq" || op == "NotEq"))
   {
-    if (lhs.type() == none_type() || rhs.type() == none_type())
+    if (
+      type_utils::is_none_type(lhs.type()) ||
+      type_utils::is_none_type(rhs.type()))
       is_none_check = true;
   }
 

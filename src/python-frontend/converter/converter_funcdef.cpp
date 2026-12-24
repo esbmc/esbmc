@@ -6479,7 +6479,7 @@ void python_converter::validate_return_paths(
   if (
     type.return_type().is_empty() ||
     type.return_type().id() == typet::t_empty ||
-    type.return_type() == none_type() ||
+    type_utils::is_none_type(type.return_type()) ||
     type.return_type().id() == "constructor" ||
     !function_has_missing_return_paths(function_node))
   {

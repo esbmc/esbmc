@@ -663,7 +663,7 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
-  if (type == none_type())
+  if (type_utils::is_none_type(type))
     return converter_.get_string_builder().build_string_literal("None");
   if (value.is_symbol() && python_expr::is_void_pointer(type))
     return untyped_to_string(value, location, true);
@@ -1773,7 +1773,7 @@ exprt string_handler::constant_to_string(const exprt &expr)
 {
   const typet &t = expr.type();
   // str(None) is repr(None): NoneType inherits object.__str__.
-  if (t == none_type())
+  if (type_utils::is_none_type(t))
     return converter_.get_string_builder().build_string_literal("None");
 
   const type2tc probe = python_expr::scalar_probe_type(t);
