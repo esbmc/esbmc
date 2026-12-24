@@ -3926,4 +3926,58 @@ tracking (esbmc#12850); then, by the ranking, `split_off`, `Vec::from_raw_parts`
 
 ### Native frontend: zero-sized accesses through raw pointers (esbmc#13280)
 
-Status: in progress (this PR, `vrs/fix-13280-zst-access`), with esbmc#13281.
+Status: done in this PR (`vrs/fix-13280-zst-access`, esbmc#13293), with esbmc#13281. Chosen by the
+rule that a wrong verdict outranks a missing feature: `read`, `write` and `swap` are targets of Ch6,
+and master proved programs that break their safety contract ("even if `T` has size `0`, the pointer
+must be properly aligned").
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `bf318e01e` with and without this PR,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla and Z3 4.13.3; core's MIR runs, nothing
+is copied from verify-rust-std. "Expected" is the contract's verdict; CBMC was not run on these
+crates.
+
+`scripts/vrs/ch6_harnesses.py` gains 28 crates, `zst_*`: `NonNull::read`, `write` and `swap` (either
+argument) of `()`, `[u32; 0]`, `[u64; 0]` and a `repr(align(16))` struct, at a nondeterministic byte
+offset of a 32-byte buffer or one past its end. Plain `esbmc main.rs`, 8 s:
+
+| Result, the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| `zst_*` (28 crates): expected verdict | 14 (50%) | 28 (100%) |
+| `zst_*`: wrong verdict (2 FAILED, 12 SUCCESSFUL) | 14 (50%) | 0 |
+| other Ch6 crates (198): expected verdict | 198 (100%) | 198 (100%) |
+
+No verdict changes on the 1251 crates of the Ch2, 3, 17, 18, 23, 24, 25, 26, 27, 29 and niche-element
+generators, 8 s: 1046 (83.6%) as expected under Bitwuzla and 1042 (83.3%) under Z3, 111 (8.9%)
+rejected, 94 and 98 without a verdict, none wrong. No challenge is solved.
+
+### Loop invariants for unbounded loops: first probe
+
+The user asked on 2026-12-24 for the challenges to be attacked with inferred loop invariants, as in
+"LLM Generated Invariants for Bounded Model Checking Without Loop Unrolling" (ASE 2024,
+doi 10.1145/3691620.3695512). It addresses the main reason no challenge is solved: bounded results
+where arbitrary length is required. ESBMC has the method for C: `--llm-invariants` asks a model for
+invariants and `--loop-invariant-check` proves each one, so a wrong answer is dropped.
+
+Probed 2026-12-24 on master `acfbfff2b` plus this PR, `-DENABLE_LLM=On`, Z3 only, with a script
+standing in for the model (invariants written by hand) and a scratch change to the answer parser
+(esbmc#13311), which on master drops every Rust invariant:
+
+| Loop | Result |
+|---|---|
+| two counters, `n < 1000000` | SUCCESSFUL, 0.13 s, no unwinding; false assertion FAILED; wrong invariant dropped |
+| `while i < n` reading `a[i]`, `n <= 100000` | SUCCESSFUL, 0.17 s, no unwinding |
+| `while i < n` writing `p[i]` in a callee, `n <= 1000` | SUCCESSFUL, 0.09 s, no unwinding |
+| `for` over `slice::Iter`, 3 elements, `assert!(c <= 1)` | **SUCCESSFUL, wrong**: esbmc#13310 |
+
+`--synthesise-loop-invariants` finds no invariant for the first loop: MIR computes the guard into a
+temporary at the loop head. The frontend has no way to write an invariant in the source.
+
+Order of work: esbmc#13310 first, since core's `for` loops all have that shape and the result is a
+false proof; then esbmc#13311, with names of generic and trait functions; then an
+`esbmc::loop_invariant` for the crate's own loops; then the Ch17, 18, 20 and 22 crates that have no
+verdict because a loop has a symbolic bound. An invariant covers any length up to the size of the
+harness's object, so arbitrary length also needs an object of symbolic size, and generic `T` stays
+open.
+
+Next: the above; the open false proofs esbmc#13180 (esbmc#13275), esbmc#13276, esbmc#13253 and
+esbmc#12850 keep their priority over missing features.
