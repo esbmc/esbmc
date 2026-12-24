@@ -495,6 +495,68 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "the character tests tell a str's character from an 8-bit number",
+  "[python-frontend][irep2][char-storage]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  struct expectation
+  {
+    typet type;
+    bool is_integer, is_storage, is_fixed_width;
+  };
+  typet char_tag = char_type();
+  type_utils::set_cpp_type(char_tag, "char");
+  typet const_char = char_type();
+  const_char.cmt_constant(true);
+  typet uint64_tag = unsignedbv_typet(64);
+  type_utils::set_cpp_type(uint64_tag, "fixed_width_unsigned");
+  const typet other_sign = char_type().id() == typet::t_signedbv
+                             ? typet(unsignedbv_typet(8))
+                             : typet(signedbv_typet(8));
+  const typet unsized = array_typet(char_type(), nil_exprt());
+  struct_typet holds_unsized;
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  code_typet returns_unsized;
+  returns_unsized.return_type() = unsized;
+  union_typet union_of_unsized;
+  union_of_unsized.components().emplace_back("a", "a", unsized);
+
+  const std::vector<expectation> cases = {
+    {char_type(), true, true, false},
+    {char_tag, true, true, false},
+    {const_char, true, true, false},
+    {type_utils::numpy_integer_type(char_type()), true, false, false},
+    {other_sign, false, false, false},
+    {signedbv_typet(7), false, false, false},
+    {signedbv_typet(9), false, false, false},
+    {bool_typet(), false, false, false},
+    {double_type(), false, false, false},
+    {uint64_tag, false, false, true},
+    {unsignedbv_typet(64), false, false, false},
+    {unsized, false, false, false},
+    {pointer_typet(char_type()), false, false, false},
+    {holds_unsized, false, false, false},
+    {union_of_unsized, false, false, false},
+    {returns_unsized, false, false, false},
+    {empty_typet(), false, false, false},
+    {typet(), false, false, false},
+    {static_cast<const typet &>(get_nil_irep()), false, false, false}};
+
+  for (const expectation &c : cases)
+  {
+    INFO(c.type.pretty());
+    REQUIRE(type_utils::is_char_integer(c.type) == c.is_integer);
+    REQUIRE(type_utils::is_char_storage(c.type) == c.is_storage);
+    REQUIRE(type_utils::is_fixed_width_unsigned(c.type) == c.is_fixed_width);
+  }
+
+  REQUIRE(type_utils::is_string_type(unsized));
+  REQUIRE(type_utils::is_string_type(pointer_typet(unsized)));
+}
+
+TEST_CASE(
   "is_void_pointer accepts only a pointer to the empty type",
   "[python-frontend][irep2][void-pointer]")
 {
@@ -597,4 +659,66 @@ TEST_CASE(
   REQUIRE(th.is_numeric_scalar_type(migrate_type(signedbv_typet(16))));
   REQUIRE_FALSE(th.is_numeric_scalar_type(migrate_type(signedbv_typet(8))));
   REQUIRE_FALSE(th.is_numeric_scalar_type(migrate_type(char_array)));
+}
+
+TEST_CASE(
+  "the scalar type tests name exactly one Python type",
+  "[python-frontend][irep2][scalar-types]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+  const bool int_encoding = GENERATE(false, true);
+  config.options.set_option("int-encoding", int_encoding);
+
+  contextt context;
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"_type", "Module"},
+    {"body", nlohmann::json::array()},
+    {"filename", "test.py"},
+    {"type_ignores", nlohmann::json::array()}};
+  python_converter converter(context, &ast, gs);
+  const type_handler &th = converter.get_type_handler();
+
+  struct scalar_case
+  {
+    typet type;
+    std::string name;
+    bool optional;
+  };
+  // migrate_type crashes on an array of unknown size.
+  const std::vector<scalar_case> cases = {
+    {bool_type(), "bool", true},
+    {long_long_int_type(), "int", true},
+    {signedbv_typet(512), int_encoding ? "int" : "", false},
+    {long_long_uint_type(), "uint64", true},
+    {double_type(), "float", true},
+    {uint256_type(), "uint256", false},
+    {float_type(), "", false},
+    {int_type(), "", false},
+    {char_type(), "", false},
+    {empty_typet(), "", false},
+    {any_type(), "", false},
+    {pointer_typet(double_type()), "", false},
+    {array_typet(int_type(), from_integer(4, size_type())), "bytes", false},
+    {array_typet(long_long_int_type(), from_integer(4, size_type())),
+     "",
+     false},
+    {array_typet(int_type(), nil_exprt()), "bytes", false},
+    {static_cast<const typet &>(get_nil_irep()), "", false},
+    {typet(), "", false}};
+  for (const scalar_case &c : cases)
+  {
+    INFO(c.type.pretty());
+    REQUIRE(th.type_to_string(c.type) == c.name);
+    REQUIRE(type_utils::is_optional_scalar(c.type) == c.optional);
+    REQUIRE(
+      type_utils::is_bytes_value(pointer_typet(c.type)) ==
+      (c.type == long_long_int_type()));
+    REQUIRE(
+      type_handler::int_storage_type(c.type) ==
+      (c.name == "int" ? long_long_int_type() : c.type));
+  }
+
+  config.options.set_option("int-encoding", false);
 }

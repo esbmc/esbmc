@@ -3551,6 +3551,48 @@ Next by priority: initialisation tracking (esbmc#12850, a false proof that Ch23 
 then `Vec::insert`, `remove` and `swap_remove` of elements that are not integers (24
 crates above).
 
+### Native frontend: the alignment given to `dealloc` and `realloc` (esbmc#13034)
+
+Status: done in this PR (`vrs/fix-13034-dealloc-alignment`, esbmc#13079). Chosen by
+the rule that a wrong verdict outranks a missing feature: esbmc#13034 is a false
+proof, and `Vec::from_raw_parts` (Ch23) needs the same check for its allocation
+contract.
+
+Measured 2026-12-23 on ESBMC master `3557f221f` plus this PR (version 8.9.0, Linux
+x86_64, LLVM 22, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3,
+verify-rust-std `04af9455373`; nothing is copied from it). Miri from the same
+toolchain is the reference: Kani 0.69.0 does not compare the alignment and reports
+SUCCESSFUL for every program below but the wrong size.
+
+| Program | Miri | Master (both solvers) | This PR (both solvers) |
+|---|---|---|---|
+| `dealloc` or `realloc` with another alignment | undefined | SUCCESSFUL | FAILED |
+| `dealloc` with another alignment for one of six inputs | undefined | SUCCESSFUL | FAILED |
+| `dealloc` of a `Box<u32>` with alignment 1 | undefined | SUCCESSFUL | FAILED |
+| `Box::<u64>::from_raw` of an allocation of alignment 16 | undefined | SUCCESSFUL | FAILED |
+| drop of a `Box<u64>` whose pointer was overwritten with an allocation of alignment 32, or of size 16 | undefined | SUCCESSFUL | FAILED |
+| `Rc::<u64>::from_raw` into a hand-made allocation of alignment 16 | undefined | SUCCESSFUL | FAILED |
+| matching layouts from `alloc`, `alloc_zeroed`, `realloc`, `Box::new` | no error | SUCCESSFUL | SUCCESSFUL |
+
+Crates of the Ch6, 23, 24, 25, 26, 27, 29 and 31 generators, plain `esbmc main.rs`,
+8 s each, 4 jobs. No crate changes verdict, and the two solvers agree on all:
+
+| Result (774 crates) | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 648 (83.7%) | 648 (83.7%) | 648 (83.7%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend or by rustc | 98 (12.7%) | 98 (12.7%) | 98 (12.7%) |
+| no verdict in 8 s | 28 (3.6%) | 28 (3.6%) | 28 (3.6%) |
+
+Bounded evidence, as stated in the challenges' own sections; no challenge is solved.
+
+**Not covered.** The drop of a box of an unsized type (`Box<[T]>`, `Box<dyn Trait>`),
+or of a type whose size in the frontend is not rustc's, asserts no layout.
+
+Next: esbmc#13033 (`repr(packed)`), initialisation tracking (esbmc#12850), then by the
+ranking `split_off`, `Vec::from_raw_parts` with its allocation contract (the alignment
+half can use `__ESBMC_alloc_align`) and `drain`.
+
 ### Challenge 10 (`String`): harnesses measured (esbmc#13095)
 
 Measured 2026-12-23 on ESBMC 8.9.0, master `66347b7fd` plus this PR (the "Master"
