@@ -158,10 +158,16 @@ void goto_symext::record_property_verdict(
   property_verdictt verdict,
   const std::string &note)
 {
-  // The simplifier's discharge is withheld exactly where the solver's UNSAT
-  // is: it saw the paths this unwinding reached and no others. The claim keeps
-  // its row and stays undecided.
-  if (verdict == property_verdictt::Passed && withholds_proofs(options))
+  // The simplifier saw the paths this unwinding reached and no others, so the
+  // claim keeps its row and stays undecided. A k-step strategy's closing phase
+  // promotes it; one that fails to close proves nothing (#13209). Only the
+  // diagnostic pass, which nothing follows, settles claims one by one.
+  const bool may_not_close =
+    options.get_bool_option("k-step-property-table") &&
+    !options.get_bool_option("diagnose-unknown-properties");
+  if (
+    verdict == property_verdictt::Passed &&
+    (may_not_close || withholds_proofs(options)))
     verdict = property_verdictt::NotChecked;
 
   const goto_programt::instructiont &pc = *cur_state->source.pc;

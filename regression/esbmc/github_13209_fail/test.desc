@@ -1,0 +1,8 @@
+CORE
+main.c
+--incremental-bmc --multi-property --max-k-step 4
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+16\s+i stays off 2$
+^\s+UNKNOWN\s+\[rd\.array-bounds-violated\.1\]\s+line\s+7\s+array bounds violated: array `a' lower bound$
+^\s+UNKNOWN\s+\[rd\.array-bounds-violated\.2\]\s+line\s+7\s+array bounds violated: array `a' upper bound$
+^\*\* 1 of 3 properties failed, 2 unknown$
+^VERIFICATION FAILED$
