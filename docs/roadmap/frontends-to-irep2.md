@@ -7847,3 +7847,24 @@ receiver of `pop` in `is_dict_method_call`, both tests of `numpy.fmod`, and a po
 Unit tests 1093/1093. Of the 607 tests with a true answer, the new ones included, 19 are KNOWNBUG or FUTURE and still fail. The other 588
 pass under Bitwuzla or the solver their flags name, and 580 under Z3; the remaining eight give no verdict in 60 s, on master either. Not
 run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 257. The tagged object test reads the IREP2 type (2026-12-24)
+
+A value whose Python type is only known at run time is held in the list item model, `__ESBMC_PyObj`, with a tag for its type. Entries 249
+to 256 moved the comparisons with the other model types; entry 256 is #13308. `type_handler::is_tagged_scalar_type`, which 88 lines of the
+Python frontend call, still compared a legacy type with `get_tagged_object_type()`. It now reads the symbol name from the IREP2 type. The
+callers are unchanged, and so is every refusal. It no longer looks the model up, so it is static and answers without a loaded model. Still
+legacy: the comparison with the slice model in `converter_compare.cpp`, which follows both types first.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1618 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, chosen by a grep for list, tuple and numpy constructs or by test name; 1592 ask the
+question, 199 get a true answer, and none disagrees. The `--goto-functions-only` output of those 199 is identical to master's, apart from
+timings, temporary paths, `__file__`, `unpack` and `compvar` names.
+
+The predicate was then made to answer false: 153 of the 192 tests with a true answer that are not KNOWNBUG change their result (for example
+`github_10446_branch{,_fail}`). The test of a single caller was not broken on its own. A unit test covers the predicate.
+
+Of the 199 tests with a true answer, seven are KNOWNBUG and still fail. The other 192 pass under Bitwuzla or the solver their flags name,
+and 176 under Z3; the remaining 16 give no verdict in 60 s, on master either. Unit tests 1093/1094: `the scalar type tests name exactly one
+Python type` crashes, on master too since #13133, and #13308 fixes it. Not run: the full python and numpy labels, SV-COMP, an instrumented
+coverage build.

@@ -324,7 +324,9 @@ public:
 
   typet get_tagged_object_type() const;
 
-  bool is_tagged_scalar_type(const typet &t) const;
+  /// Whether @p t is get_tagged_object_type(), the symbol of the list item
+  /// model, which holds a value and its run-time type.
+  static bool is_tagged_scalar_type(const typet &t);
 
   exprt tagged_scalar_type_id(const typet &type) const;
 

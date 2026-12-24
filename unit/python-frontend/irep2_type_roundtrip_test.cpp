@@ -769,6 +769,34 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "is_tagged_scalar_type accepts only the tagged object symbol",
+  "[python-frontend][irep2][tagged-type]")
+{
+  typet tagged = symbol_typet("tag-struct __ESBMC_PyObj");
+  REQUIRE(type_handler::is_tagged_scalar_type(tagged));
+  tagged.cmt_constant(true);
+  REQUIRE(type_handler::is_tagged_scalar_type(tagged));
+
+  struct_typet resolved;
+  resolved.tag("struct __ESBMC_PyObj");
+  for (const typet &t : std::vector<typet>{
+         pointer_typet(tagged),
+         array_typet(tagged, from_integer(4, size_type())),
+         array_typet(tagged, nil_exprt()),
+         symbol_typet("tag-struct __ESBMC_PyListObj"),
+         resolved,
+         any_type(),
+         long_long_int_type(),
+         typet(),
+         typet("symbol"),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(type_handler::is_tagged_scalar_type(t));
+  }
+}
+
+TEST_CASE(
   "is_list_type accepts only a pointer to the list model",
   "[python-frontend][irep2][list-type]")
 {
