@@ -6,7 +6,9 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-24, WI-6: a GraphML witness no longer prints a large constant array to drop it; 2026-12-23, Q6: a lower bound stated against another variable folds the integer-to-pointer cast; Q6: a bound stated by a disjunction folds the integer-to-pointer cast; Q6: a word read through `(uintptr_t)p + 4 * i` drops the stores its bytes cannot hit; R161 fixed: a truncated address counted as the address; Q6: the fold bounds an index taken modulo a variable; R162 fixed, WI-4: `std::string` `assign` and `insert` accept a count equal to the length; 2026-12-22, Q6: a `?:` of constants in an address sum keeps the object (R160); WI-6: a large array no longer exhausts memory in the trace; Q6: a bound stated against another variable folds the integer-to-pointer cast; Q6: an index equated to a constant, or built with `|` or `^`, folds the integer-to-pointer cast; Q6: a word read of a byte array drops the stores its bytes cannot hit; WI-5: rehash and reserve invalidate unordered_* iterators; Q6: the fold bounds an index divided or shifted right by a constant, or bounded by its unsigned type; WI-6: the slice and interval-guard parity legs over the rest of esbmc/, no divergence; 2026-12-21, WI-4: a byte access no longer reads a large struct as one bit-vector, and the `irep_idt` driver's assertion is proved; Q6: a bound stated over a cast of the index folds the integer-to-pointer cast; Q6: the fold rounds an address sum by an alignment mask; Q6: the heap and parameter pointer builds no cast chain, its cost is a symbolic-offset heap read; Q6: the fold bounds a copy held through `?:`; 2026-12-20, Q6: a conditional's bounds fold the integer-to-pointer cast; Q6: the integer-to-pointer fold bounds an index shifted left by a constant; WI-6: the slice and interval-guard parity legs over tests 1,801 to 2,400, no divergence; Q6: an ASSUME's bound folds the integer-to-pointer cast; WI-6: the qfbv tactic over the last 1,592 esbmc/ tests, no new failure; 2026-12-19, WI-6: the slice and interval-guard parity legs over tests 601 to 1,200, no divergence; WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as
+milestones (§10). Record later results only as dated entries in §15 and §16: a
+list of them here made every open PR that added one conflict.
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -59,9 +61,9 @@ traced out of this subsystem into `src/pointer-analysis`.
   is proved in 20 to 25 s and its mutant fails (§15 M9, WI-4, 2026-12-21).
 - Found and fixed 2026-12-22: a counterexample over a very large array kept by
   `--no-slice` ran out of memory while the trace was built (§15 M9 (WI-6,
-  seventeenth step)). `--all-witnesses` still reads every element of such an
-  array. A GraphML witness printed a constant one in full, fixed 2026-12-24
-  (eighteenth step).
+  seventeenth step)). A GraphML witness printed a constant one in full, and
+  `--all-witnesses` read every element of such an array, both fixed 2026-12-24
+  (eighteenth and nineteenth steps).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -962,6 +964,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R160** | **Medium (false FAILED, default configuration)** — found under §16 Q6, §15 M9 (R160); **FIXED**, same entry | **A constant arm of a `?:` counted as a pointer.** The `if` and cast arms of `get_value_set_rec` did not pass `under_deref` on, so in `(uintptr_t)g + (c ? 4 : 0)` the constants became `invalid` and null, both operands of the sum kept objects, and it fell through to `unknown`: the read returned `invalid_object`. R157 is the same mechanism in the bitwise arm. | `get_if_value_set`, `get_cast_value_set`, `src/pointer-analysis/value_set.cpp`; `regression/esbmc/q6_ite_offset{,_nondet_arm}`, `q6_ite_offset{,_past,_wild,_mask}_fail` | — | **Fixed**: both pass it on, and a constant arm read as an offset is `unknown`. |
 | **R161** | **Medium (false SUCCESSFUL, default configuration)** — found under §16 Q6, §15 M9 (R161); **FIXED**, same entry | **A truncated address counted as the address.** `address_root_and_offset` looked through every cast, so `(char *)(uintptr_t)(unsigned)(uintptr_t)&x[1] - x` folded to 1 although `x` may lie above 4 GiB. | `address_root_and_offset`, `src/util/expr/expr_simplifier.cpp`; `regression/esbmc/q6_truncated_address{,_fail}` | — | **Fixed**: a cast to a type narrower than a pointer ends the walk. |
 | **R162** | **High (false SUCCESSFUL, and a false FAILED, default configuration)** — found from WI-4's `assign` claim, §15 M9 (R162); **FIXED**, same entry | **`std::string::insert(pos, s, n)` compared a truncated count.** The model converted `n` to `int` before testing it against `strlen(s)`, so `s.insert(1, "ab", std::string::npos)` became -1, passed, and verified. The test was also `<`, here and in `assign(s, n)`, so a count equal to the length was reported as `basic_string overflow` although it is valid. | `basic_string::insert`, `basic_string::assign`, `src/cpp/library/string`; `regression/esbmc-cpp/string/string_count_range`, `string_{assign,insert}_count{,_past_end}_fail`, `string_insert_count_npos_fail` | — | **Fixed**: both assert `n <= strlen(s)` on the `size_t`, and accept 0. |
+| **R163** | **High (false SUCCESSFUL, and false FAILEDs, default configuration)** — found from R162's remaining calls, §15 M9 (R163); **FIXED**, same entry | **`std::string::insert(pos1, t, pos2, n)` tested a wrapped sum.** The model asserted `pos2 + n < t.size()` where the standard inserts `min(n, t.size() - pos2)` characters, so `n == npos` wrapped, passed, and left a wrong length: `assert(s.length() == 1)` verified where the length is 4. A range that reached the end of `t` was reported as `basic_string overflow`, here and in `assign(t, pos, n)`, as were `insert(pos, n, c)` past the old length and `assign(0, c)`. | `basic_string::insert`, `basic_string::assign`, `src/cpp/library/string`; `regression/esbmc-cpp/string/string_substr_count_range`, `string_{assign,insert}_substr_npos_fail`, `string_assign_substr_nul_fail`, `string_insert_{substr_capacity,fill,fill_capacity}_fail`, `string_assign_empty_fill_fail` | — | **Fixed**: the count is clamped, a position past the end throws `std::out_of_range`, and a fill is bounded by the model's capacity. |
 
 ---
 
@@ -13651,6 +13654,34 @@ then assigned to (`it = a.begin(); a = b; *it` verifies), the rehash an `insert`
 may cause. Not done: SV-COMP, the full corpus. Next run: those, `erase(it)`
 first, else WI-4 or WI-6.
 
+### M9 (WI-5, thirty-second step) — 2026-12-24, `erase` of an invalid `unordered_set` or `unordered_map` iterator was not checked
+
+Linux x86-64, Release, Z3 4.13.3 and Bitwuzla 0.9.0, Ubuntu 24.04, LLVM 18, 4
+cores, master `a86c1254c`. `erase(it)` returned `end()` for an iterator that was
+past the end or already erased, and never looked at the rehash count or at which
+container the iterator came from, so `it = c.find(1); c.rehash(64);
+c.erase(it)`, a second `c.erase(it)`, `c.erase(c.find(absent))` and
+`c.erase(d.find(1))` all verified SUCCESSFUL. Each is undefined
+([unord.req.general] asks for a valid dereferenceable iterator of the
+container). `erase(it)` now asserts that, and `erase(first, last)` asserts that
+both ends belong to the container, are neither erased nor older than a rehash,
+and are in order. An empty range at `end()` stays valid.
+
+`regression/esbmc-cpp/unordered_{set,map}/erase_*`: under both solvers the 18
+new `_fail` tests are SUCCESSFUL on master and FAILED with the change, and
+`erase_iterator_valid` passes both ways. Dropping any one condition of either
+assertion turns at least one test in each container. The 110 other tests that
+include either header give the same verdict on both binaries (default solver),
+209 s before and 195 s after in summed time, one run each. `ctest -R
+'esbmc-cpp/unordered'`: 101 of 101.
+
+Not covered: `++` of an invalidated iterator (`c.erase(it); ++it` verifies), an
+iterator into a container that is then assigned to, the rehash an `insert` may
+cause, and an erased slot that a later `insert` reuses, which makes the old
+iterator valid again. `unordered_multiset` and `unordered_multimap` have no
+`erase(iterator)`, so a call is a PARSING ERROR. Not done: SV-COMP, the full
+corpus. Next run: `++`, else the missing `erase(iterator)` members.
+
 ### M9 (WI-6, fifth step) — 2026-12-18, `gcse` under the equivalence check: the time is the main solve
 
 Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
@@ -14540,6 +14571,56 @@ corpus was not run. Not done: SV-COMP, the Mode C proof, and `--all-witnesses`
 for an array too large to read in full. Next run: that one, or, once #13163
 merges, `std::string::replace`'s count.
 
+### M9 (WI-6, nineteenth step) — 2026-12-24, `--all-witnesses` read every element of a large array
+
+Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4
+cores, 15 GB, master `9894e4603`. The item the two steps above left open.
+
+`zero_fill_array` built one value per element, and `make_blocking_expr` one
+conjunct per element. Above 2^17 elements a witness now holds zero updated with
+the elements that a step on the trace reads (`read_large_array`), each index
+taken from the model, and only those are blocked. A run that agrees on every
+element it reads is the same run, so `UNSAT after N witnesses` still means that
+the set is complete; two inputs that differ only in unread elements are no
+longer counted twice. The read set is matched by array type, so it can list an
+element of another array of that type, which adds witnesses but drops none. The
+value prints as `ARRAY_OF(0) WITH [i:=v]`, and `convert_array_of` no longer
+repeats its element more than 2^17 times. Probe: `char a[n]; assert(a[n - 2] !=
+5 || a[n - 1] != 7)`, `--all-witnesses --max-witnesses 2`, wall time and peak
+RSS, one run each, under an 8 GB address-space limit:
+
+| n | solver | master | change |
+|---|---|---|---|
+| 2^17 | Bitwuzla | 16.2 s, 1,931 MB | 16.7 s, 1,932 MB |
+| 2^17 | Z3 | out of memory after 1 witness, 38 s | the same, 39 s |
+| 2^18 | Bitwuzla | 41.1 s, 3,768 MB | 0.64 s, 189 MB |
+| 2^18 | Z3 | out of memory after 1 witness, 39 s | 0.64 s, 189 MB |
+| 2^40 | both | out of memory, no verdict | 0.8 to 0.9 s, 189 MB |
+
+`--generate-ctest-testcase` crashed on the 2^40 array (`std::bad_alloc`) and no
+longer does. `--generate-testcase` writes the same file as master for a
+150,000-byte `__VERIFIER_nondet_memory` object, compared by hand: no test pins
+it, since a run takes 35 s. Probes with a known number of witnesses, through
+`memcpy`, `memcmp`, a loop, a branch, an indirect index, a cast to a wider or
+narrower type and a copied struct, give that number under both solvers.
+
+`all_witnesses_large_array{,_index,_struct}_fail` and `ctest_large_array_fail`
+fail on master and pass now, under both solvers; `all_witnesses_large_array`
+passes both ways. Of the 478 tests that ask for witnesses, test cases or
+coverage, 24 fail: 22 need the Python frontend (not built), and `github_10913`
+and `github_10913_two_inputs` fail on master too. Under Z3, 243 of them give the
+same nine failures as master. The 986 unit tests pass. `ctest -L '^esbmc/$'` in
+random order, 45 s per test, cut at the 10-minute cap: 2,311 pass, and the 15
+failures are on master too. Not done: SV-COMP, the full corpus, line coverage,
+the Mode C proof.
+
+Found and not fixed, both on master: a struct with padding repeats the same
+witness, because its padding member is blocked but not printed (`struct {char x;
+int y;} a[2]`); and an array whose size is not a constant shows and blocks only
+its first 1,024 elements (`char a[n]` with `n == 5000`, reading `a[4000]`), so
+the witness lacks the element that matters and `UNSAT` could be reported early.
+Next run: the second, for which `read_large_array` can serve, then the first.
+
 ### M9 (R162) — 2026-12-23, `std::string` `assign` and `insert` with a pointer and a count
 
 Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4
@@ -14571,8 +14652,45 @@ over the same VCC and assignment counts.
 Not done: SV-COMP, the full corpus, the `irep_idt` and `level1t` drivers. Still
 rejected although valid, by probe: `assign(t, 1, 2)` and `insert(1, t, 1, 2)`
 for a three-character `t` (the bound is `pos + n < length`), `insert(1, 3, 'c')`
-into a two-character string, and `assign(0, 'c')`. Next run: those four, then
-the `level1t` driver.
+into a two-character string, and `assign(0, 'c')`. Fixed as R163.
+
+### M9 (R163) — 2026-12-24, `std::string` `assign` and `insert` with a substring or a fill
+
+Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4
+cores, master `422d7e9ce`. These are the four calls the R162 entry left. The open
+Q6 PRs edit the same bound functions, so no Q6 step was taken.
+
+[string.assign] and [string.insert] clamp the count of a substring to
+`min(n, size() - pos)` and throw `std::out_of_range` only for a position past the
+end. The model asserted `pos + n < length` and `n > 0` instead. That rejected
+the four calls, and it wrapped for `n == npos`: `insert(1, t, 1, npos)` stored
+length `len - 1`, so `string_insert_substr_npos_fail` is VERIFICATION SUCCESSFUL
+on master under both solvers. Both forms now clamp, as `substr` and `erase`
+already did. `insert(pos, n, c)` and `assign(n, c)` accept any count the model's
+128-byte buffer holds and otherwise report `String capacity exceeded`, as
+`resize` does; so does the substring `insert`. `assign` copies with a loop,
+since `strncpy` stopped at an embedded NUL.
+
+`insert` also read the source after overwriting it when the source is the string
+itself: `t.insert(1, t, 0, 2)` on "abc" gave a wrong string on master. It now
+copies the source characters first.
+
+The eight new tests fail on master and pass with the change, under both solvers.
+`ctest -R 'esbmc-cpp/string/|string_view|stringstream|github_.*string|3387'`:
+347 of 348 pass; the `string_{assign,insert,substr,count}*` tests, 50, also pass
+under Z3. The other C++ suites in random order, 45 s per test, cut at the
+10-minute cap after 1,155 passes, have four failures. `ch8_5`,
+`github_7433_throw_site_fail` and, in the first run,
+`github_8698_string_view_uncaught_fail` expect `class std::out_of_range` or
+`struct my_error` where this LLVM 18 build prints no keyword, on master too.
+`github_7797_flat_map{,_update}` exceed the cap on master too: run uncapped, 86
+and 269 s on master and 77 and 274 s here, over the same VCC counts.
+
+Not done: SV-COMP, the full corpus, the `irep_idt` and `level1t` drivers. Found
+and not fixed: `t.insert(1, t)`, the form with no position, still gives a wrong
+string on "abc", for the same reason. `replace` asserts `pos < length()` and
+`pos + n <= length()` where the standard clamps too (read, not probed). Next run:
+those two, then the `level1t` driver.
 
 ## 16. Scale: the quadratic costs
 
@@ -16939,6 +17057,49 @@ on master; `q6_aligned_mask{,_fail}` give the same verdict on both binaries.
 SV-COMP, the full corpus, the Mode C proof, a `sub` or a signed-mask spelling
 beyond what `-A` modulo 2^w covers, and the heap and parameter pointer.
 
+**The fold, through a nested sum (2026-12-22, Linux x86-64, Release, Bitwuzla
+0.9.0 and Z3 4.13.3, Ubuntu 24.04, bundled LLVM 22, 4 cores, master
+`ec078339d`).** `(uintptr_t)g + 4 * i + 16` built the chain for a bounded `i`:
+the address was looked for among the outer sum's two operands only, and here it
+is one sum further in. `split_address_sum` now follows the nested sums to the
+address and adds up the other terms, and the plain cast uses it as the alignment
+mask did, so `((uintptr_t)g + 4 * i + 7) & ~7` folds too. Regrouping is exact
+modulo 2^64; `non_negative_bound` still has to bound the regrouped offset. Probe:
+C blocks of `s += *(int *)((uintptr_t)g_c + 4 * i + 16)` with `i < 12` assumed,
+each over its own nondet `int g_c[16]`, `s != 123456789 || nondet_int()`
+asserted, `--no-slice --no-pointer-check --no-bounds-check --no-align-check`,
+"Runtime decision procedure", one run each, master / change, C = 4 / 8 / 16: Z3
+0.44 / 0.14 s, 2.45 / 0.34 s, 82.8 / 1.41 s; Bitwuzla 0.40 / 0.08 s, 1.71 / 0.25
+s, 5.06 / 1.22 s; `VERIFICATION FAILED` all twelve. `q6_nested_sum_formula` has
+49 `int_to_ptr` symbols on master and 0 with the change. `q6_nested_sum` fails
+on master, a false alarm described below. With the outer terms dropped from the
+offset, `q6_nested_sum` turns FAILED and `q6_nested_sum_outside_fail`
+SUCCESSFUL. `q6_nested_sum_fail` passes in all three builds.
+
+120 random sums of two to four terms, some under a mask, were run on both
+binaries and compiled natively over every value of the inputs: no `VERIFICATION
+SUCCESSFUL` has an input that violates its assertion. Four verdicts differ, FAILED on master and
+SUCCESSFUL with the change, and none of the four has one. Unit tests: 984 pass.
+`ctest -R
+'q6_|q5_|intptr|uintptr|github_9221|simplif|assume|bitand|mask|pointer_arith|align|cast'`
+less Python, Solidity and Jimple: 664 pass, 8 skipped, and 672 pass, 8 skipped
+after moving onto `c5ba26011` (#12865); the 133 `q5_` and `q6_` tests also pass
+under Z3. `ctest -L 'esbmc/' -j2` with a 45 s cap, cut before the
+10-minute cap after 1,218 passes, fails `02_eureka23` and `gcc_popcount_01`,
+which need Boolector, and `cbrtl_double_range`, which takes 62 s here and 63 s on
+master. Not done: SV-COMP, the full corpus, line coverage, the Mode C proof.
+
+**Found, not fixed: a `?:` of constants in the offset loses the object.** With
+`i < 3`, `*(int *)((uintptr_t)g + 8 * i + (i < 2 ? 4 : 0))` over `int g[8]` reads
+`invalid_object`, a false FAILED on master and with the change. The `if` arm of
+`get_value_set_rec` (`src/pointer-analysis/value_set.cpp`) reads its arms without
+passing `under_deref` on, so a constant arm becomes `invalid`, as in R157. The
+fold hides it only when the cast is first stored in a pointer.
+
+Still building the chain: `(base + 4 * i) - 4`, a choice of addresses with two
+offsets added, `i % n`, `i <= 16 && i != 16`, and an index incremented after its
+test. Next run: the `?:` false alarm, then `i % n`.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
@@ -17155,6 +17316,38 @@ is dropped, and a chain of relations (#13039 has the upper one). Next run: once
 the open Q6 PRs merge, the lower bound through a chain; until then, the four
 valid `std::string` calls of §15 M9 (R162).
 
+**The fold, bounded by `!=` (2026-12-23, Linux x86-64, Release, Bitwuzla 0.9.0
+and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master `eb17802bb`).** `(int
+*)((uintptr_t)g + 4 * i)` under `i >= 0 && i <= 16 && i != 16` still built the
+chain, because `narrow_by_comparison` skips `!=`. `assumed_bound` now collects
+the constants the conditions exclude and, once all bounds are known, moves each
+end of the range past them. Thirteen shapes fold in a branch and in an ASSUME:
+signed, unsigned, `short` and `long` indices, `!(i == 16)`, `!(i > 16 || i ==
+16)`, two excluded values, a cast of `i`, and `i < n` with `n <= 17 && n != 17`
+for an unsigned `n`. `i != 5` inside the range and `i != 16` alone keep the
+chain. Probe: C blocks of `int i; if (i >= 0 && i <= 16 && i != 16) s += *(int
+*)((uintptr_t)g_k + 4 * i)`, each over its own `int g_k[16]`, `s != 123456789 ||
+nondet_int()` asserted, `--no-pointer-check --no-bounds-check --no-align-check
+--no-slice`, "Runtime decision procedure", one run each, master / change, C = 4
+/ 8 / 16: Z3 0.490 / 0.007 s, 4.66 / 0.018 s, 53.8 / 0.065 s; Bitwuzla 0.423 /
+0.001 s, 1.46 / 0.002 s, 10.1 / 0.004 s; `VERIFICATION SUCCESSFUL` all twelve.
+`q6_notequal_bound_formula` fails on master; `q6_notequal_bound{,_fail}` pass
+both ways. `q6_notequal_bound_{inside,gap,low}_fail` each turn `SUCCESSFUL` under
+one mutation: the range cut below the greatest excluded value, cut by one per
+excluded value, or its lower end raised above the least one. 160 random
+programs of such conditions, casts of `i` included, give the same verdict on both
+binaries (67 `SUCCESSFUL`, 93 `FAILED`; 15 newly fold). The 149 `q5_` and `q6_`
+tests pass under both solvers and the 985 unit tests pass. `ctest -R
+'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith|notequal'`
+less the Python, Solidity, Jimple and Rust suites: no failure in 539 (14
+skipped). `ctest -L '^esbmc/$' -j2` over the others in random order with a 45 s
+per-test cap, cut at the 10-minute cap: 1,501 pass and nine fail, all nine on
+master too. Not done: SV-COMP, the full corpus, line coverage, the Mode C proof.
+Still building the chain: a signed `n <= 17 && n != 17` with `i < n`, because
+`upper_bound` reads a possibly negative symbol's comparisons itself, and `i <= n
+&& i != n`. Next run: the lower bound given by a variable (`i >= j`, `j >= 0`),
+or, once #13072 merges, `is_stable_value`.
+
 Bitwuzla builds in this sandbox although its CaDiCaL download is refused:
 unpack `cadical_2.1.3.orig.tar.gz` from archive.ubuntu.com
 (`pool/universe/c/cadical/`) as `subprojects/cadical-rel-2.1.2` of a Bitwuzla
@@ -17275,6 +17468,66 @@ The 150 `q5_` and `q6_` tests pass under Z3 4.8.12, the related `ctest` subset
 Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
 building the chain: two `case` labels sharing a body, and an arm bounded by
 another variable. Next run: the `case` labels.
+
+**The fold, bounded through a chain of variables (2026-12-23, Linux x86-64,
+Release, Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`ed7b98fee`).** `i < j`, `j < n`, `n <= 16`, the chained relation the entry
+above leaves, still built the chain of casts, because `upper_bound` read only
+the constant comparisons of `j`. It now follows the relations of `j` too. Each
+symbol is followed once per query, so `i < n && n < i` still ends, and at most
+eight are, which bounds the scans and the recursion. A ninth is bounded by its
+constant comparisons alone. Probe: C blocks of `int n, j, i; if (n <= 16 && j <
+n && i >= 0 && i < j) s += *(int *)((uintptr_t)g_k + 4 * i)`, each over its own
+`int g_k[16]`, `s != 123456789 || nondet_int()` asserted, `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice`, "Runtime decision procedure",
+one run each, master / change, C = 4 / 8 / 16: Z3 0.631 / 0.008 s, 4.06 / 0.018
+s, 48.5 / 0.075 s; Bitwuzla 0.500 / 0.002 s, 1.81 / 0.002 s, 10.4 / 0.004 s;
+`VERIFICATION SUCCESSFUL` all twelve. The cost where nothing folds: 30 casts
+under a branch on all 435 `x_a <= x_b` of 30 variables with no constant upper
+bound take 0.77 s of symex against 0.25 s, two runs each.
+`q6_relation_chain_formula` has `int_to_ptr` on master and none with the change,
+and fails its regex on master; `q6_relation_chain{,_fail}` pass both ways.
+`q6_relation_chain_outside_fail` turns `SUCCESSFUL` when `<=` is read as `<`, and
+`q6_relation_chain_cycle_fail` gives no verdict when a symbol is followed twice.
+The 148 `q5_` and `q6_` tests pass under both solvers, and the 985 unit tests
+pass. `ctest -R
+'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|shl|pointer_arith|cast'` less
+the Python, Solidity, Jimple and Rust suites: no failure in 623 (8 skipped).
+`ctest -L '^esbmc/$' -j4` in random order with a 45 s per-test cap, cut at the
+10-minute cap: 2,214 passed and 11 failed, all 11 on master too: seven need
+Boolector (not built here), `github_9428`, `github_9429` and
+`github_11014_signed` exceed the cap, and `shufflevector_nonconstant` is the
+exception §15 M9 (R154) records.
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof, a test that
+reaches the limit of eight. Still building the chain: a lower bound given only
+by a variable (`i >= j`, `j >= 0`) for a signed `i`, and a symbol needed twice in
+one query (`i <= n + n`, `n <= q`, `q <= 7`). Next run: the lower bound.
+
+**The fold, bounded through a subtraction (2026-12-22, Linux x86-64, Release, Z3
+4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master `70082760a`).** `(int
+*)((uintptr_t)g + 4 * (i - 1))` under `i >= 1 && i <= 16` and `4 * (15 - i)`
+under `i < 16` built the chain for an `int`, `unsigned` or `uintptr_t` `i`, and
+`i - 1` for a `long` one. `non_negative_bound` now takes `x - y` (`sub_bound`) when the least `x` is
+not below the greatest `y`, so the difference does not wrap; all seven shapes
+probed fold, and `i - 1` with `i` possibly 0 still builds the chain. Probe: C
+blocks of `int i; if (i >= 1 && i <= 16) s += *(int *)((uintptr_t)g_k + 4 * (i -
+1))`, each over its own `int g_k[16]`, `s != 123456789 || nondet_int()`
+asserted, `--z3 --no-pointer-check --no-bounds-check --no-align-check
+--no-slice`, "Runtime decision procedure", one run each, master / change, C = 4
+/ 8 / 16: 0.956 / 0.011 s, 7.17 / 0.029 s and 78.1 / 0.090 s; `VERIFICATION
+SUCCESSFUL` all six. `q6_sub_bound_formula` fails on master;
+`q6_sub_bound{,_fail}` pass both ways.
+`q6_sub_bound_{below,outside,nested}_fail` turn `SUCCESSFUL` when the no-wrap
+condition is dropped (below, nested), the upper bound subtracts the greatest `y`
+(outside) or the lower bound the least (nested). `ctest -R
+'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith'` less
+the Python, Solidity, Jimple and Rust suites: no failure in 637, 2 skipped.
+`ctest -L 'esbmc/' -j4` in random order with a 45 s per-test cap, cut at the
+10-minute cap: 1,583 passed and 15 failed, all 15 on master too, with the same
+SSA in the part compared. Not done: Bitwuzla (its cadical download is refused
+here), SV-COMP, the full corpus, line coverage, the Mode C proof. Still building
+the chain: `i | 8` of a bounded `i`, `i == 3`, and `i < n` with `n <= 16`; `/`
+and `>>` are in #12786. Next run: `i == 3`, then `i | 8`.
 
 #### Q7. Flattened-pointer ties are pairwise again (P2, encoder)
 

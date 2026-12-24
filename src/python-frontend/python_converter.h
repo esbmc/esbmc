@@ -591,6 +591,11 @@ public:
   expr2tc
   tuple_member_equality(exprt li, exprt ri, const nlohmann::json &element);
 
+  expr2tc tuple_equality(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
+
   // Raises OverflowError (infinity) or ValueError (NaN) before a float
   // @p operand is converted to int, and with @p reject_none TypeError for a
   // pointer @p operand that is None; returns the operand to convert.

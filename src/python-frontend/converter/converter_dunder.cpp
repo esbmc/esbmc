@@ -34,6 +34,7 @@ std::string python_converter::op_to_dunder(const std::string &op)
     {"Div", "__truediv__"},
     {"FloorDiv", "__floordiv__"},
     {"Mod", "__mod__"},
+    {"Pow", "__pow__"},
   };
   auto it = dunder_map.find(op);
   return it != dunder_map.end() ? it->second : "";
@@ -56,6 +57,7 @@ std::string python_converter::op_to_rdunder(const std::string &op)
     {"Div", "__rtruediv__"},
     {"FloorDiv", "__rfloordiv__"},
     {"Mod", "__rmod__"},
+    {"Pow", "__rpow__"},
   };
   auto it = rdunder_map.find(op);
   return it != rdunder_map.end() ? it->second : "";
@@ -767,7 +769,8 @@ exprt python_converter::dispatch_dunder_operator(
     {"Mult", "*"},
     {"Div", "/"},
     {"FloorDiv", "//"},
-    {"Mod", "%"}};
+    {"Mod", "%"},
+    {"Pow", "**"}};
   return get_exception_handler().gen_exception_raise(
     "TypeError",
     "unsupported operand type(s) for " + symbols.at(op) + ": '" +

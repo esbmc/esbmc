@@ -364,6 +364,13 @@ private:
   /// (--multi-property-interleavings). Aborts on a non-positive value.
   size_t barren_interleaving_budget() const;
 
+  /// Under --all-runs a later interleaving replaces the solver, so the first
+  /// failing interleaving's solver and equation are kept for its trace.
+  std::unique_ptr<smt_convt> failed_solver;
+  std::shared_ptr<symex_target_equationt> failed_eq;
+  void keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
+  void restore_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
+
   /// Solver time and name accumulated across every interleaving of the run.
   /// Atomic because multi_property_check writes from parallel job threads.
   struct SolverStats

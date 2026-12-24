@@ -254,9 +254,11 @@ void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
      * result in 'expr'. */
     assert(is_dereference2t(expr));
     dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     expr2tc tmp_obj = deref.value;
     expr2tc result = dereference(tmp_obj, deref.type, guard, mode, expr2tc());
     expr = result;
@@ -645,6 +647,9 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     /* The first expression we're called with is index2t or member2t.
      * Thus, expr differs from base. */
     assert(expr != base);
+    dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
+    source_pointer = pointer;
 
     // Check that either the base type that these steps are applied to matches
     // the type of the object we're wrapping in these steps. It's a type error
@@ -662,10 +667,10 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     expr2tc offset_to_scalar = compute_pointer_offset_bits(base, &ns);
     simplify(offset_to_scalar);
 
-    dereference2t &deref = to_dereference2t(expr);
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     return dereference(deref.value, base->type, guard, mode, offset_to_scalar);
   }
 
@@ -725,6 +730,16 @@ expr2tc dereferencet::dereference_expr_nonscalar(
       return expr2tc();
     return dereference_expr_nonscalar(
       u.datatype_members.front(), guard, mode, base);
+  }
+
+  case expr2t::ptr_mem_id:
+  {
+    // Which member this selects, and so its offset, is only known once symex
+    // resolves it: dereference the object in place, not through the chain.
+    ptr_mem2t &ptr_mem = to_ptr_mem2t(expr);
+    dereference_expr(ptr_mem.source_value, guard, mode);
+    dereference_expr(ptr_mem.member_pointer, guard, dereferencet::READ);
+    return expr2tc();
   }
 
   default:
@@ -1573,6 +1588,20 @@ reinterpret_scalar(expr2tc &value, const type2tc &type, const namespacet &ns)
 {
   if (base_type_eq(value->type, type, ns))
     return;
+  // A pointer read as a one-field struct is that field: under a bitcast the
+  // value set would lose what a pointer written through the struct points to.
+  if (
+    is_pointer_type(value->type) && is_struct_type(type) &&
+    to_struct_type(type).members.size() == 1)
+  {
+    const type2tc &member = to_struct_type(type).members.front();
+    if (is_scalar_type(member) || is_struct_type(member))
+    {
+      reinterpret_scalar(value, member, ns);
+      value = constant_struct2tc(type, std::vector<expr2tc>{value});
+      return;
+    }
+  }
   if (is_floatbv_type(value->type))
     value = bitcast2tc(get_uint_type(value->type->get_width()), value);
   value = bitcast2tc(type, value);
@@ -3677,7 +3706,8 @@ void dereferencet::dereference_failure(
     if (options.get_bool_option("conv-assert-to-assume"))
       dereference_callback.dereference_assume(guard);
     else
-      dereference_callback.dereference_failure(error_class, error_name, guard);
+      dereference_callback.dereference_failure(
+        error_class, error_name, guard, source_pointer);
   }
 }
 

@@ -427,14 +427,19 @@ static expr2tc replace_symbols(
       return it->second;
     return typecast2tc(e->type, it->second);
   }
+  // Rewrite each operand once: a second pass to build the copy would make the
+  // walk exponential in the expression's depth (#13243).
+  std::vector<expr2tc> ops;
   bool changed = false;
-  e->foreach_operand([&by, &changed](const expr2tc &op) {
-    changed = changed || (!is_nil_expr(op) && replace_symbols(op, by) != op);
+  e->foreach_operand([&by, &ops, &changed](const expr2tc &op) {
+    ops.push_back(replace_symbols(op, by));
+    changed = changed || ops.back() != op;
   });
   if (!changed)
     return e;
   expr2tc copy = e;
-  copy->Foreach_operand([&by](expr2tc &op) { op = replace_symbols(op, by); });
+  size_t i = 0;
+  copy->Foreach_operand([&ops, &i](expr2tc &op) { op = ops[i++]; });
   return copy;
 }
 

@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^Violated property:$
+^  assertion .*h\.lo\) != \(unsigned long\)p$
+^VERIFICATION FAILED$

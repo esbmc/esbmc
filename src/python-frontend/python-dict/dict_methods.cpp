@@ -85,13 +85,10 @@ exprt python_dict_handler::handle_dict_get(
   // When no explicit default is given, dict.get() returns Optional[T]:
   // either the value (key found) or None (key not found). Use an Optional
   // struct so that `result is None` correctly checks the is_none field.
-  // Exception: for string result types (char array or char*), use a null char*
-  // to represent None instead. Storing a char* inside an Optional struct field
-  // causes the ESBMC SMT encoder's dereference layer to fail (is_struct_type
-  // assertion in dereference.cpp). A null char* is correctly handled by the
-  // isnone evaluator's pointer path: `result is None` => `result == NULL`.
-  // Also normalize the result type to char* (not char[0]) for consistency with
-  // handle_dict_subscript which always returns char* for string values.
+  // Exception: for string result types (char array or char*), use a null
+  // pointer to represent None instead. Storing a char* inside an Optional
+  // struct field causes the ESBMC SMT encoder's dereference layer to fail
+  // (is_struct_type assertion in dereference.cpp).
   const bool no_explicit_default = !has_explicit_default(args);
   const bool is_string_result =
     (result_type.is_array() &&
@@ -99,10 +96,12 @@ exprt python_dict_handler::handle_dict_get(
     (result_type.is_pointer() &&
      type_utils::is_char_integer(result_type.subtype()));
   const bool use_optional = no_explicit_default && !is_string_result;
-  // Normalize string types to char* so the result variable holds a proper
-  // pointer, not a zero-length char array.
+  // A str result is typed as an Optional[str] annotation is: a pointer to its
+  // char array, NULL for None, which `is None` tests (a bare char * may also
+  // be a union that holds an int).
   typet normalized_result_type =
-    is_string_result ? gen_pointer_type(char_type()) : result_type;
+    is_string_result ? gen_pointer_type(type_handler_.get_typet("str", 0))
+                     : result_type;
   typet effective_result_type =
     use_optional ? type_handler_.build_optional_type(normalized_result_type)
                  : normalized_result_type;
@@ -214,8 +213,7 @@ exprt python_dict_handler::handle_dict_get(
   {
     // For string types: cast void* directly to char* (same as
     // handle_dict_subscript). Avoid casting to char[0] which is unusable.
-    exprt value_as_string =
-      build_typecast(obj_value, gen_pointer_type(char_type()));
+    exprt value_as_string = build_typecast(obj_value, normalized_result_type);
     retrieved_value = value_as_string;
   }
   else
@@ -252,9 +250,7 @@ exprt python_dict_handler::handle_dict_get(
   }
   else if (no_explicit_default)
   {
-    // String/pointer type with no explicit default: assign NULL char* to
-    // represent None. The isnone evaluator's pointer path handles
-    // `result is None` by checking pointer == NULL.
+    // String/pointer type with no explicit default: NULL represents None.
     code_assignt default_assign(
       build_symbol(result_var), gen_zero(effective_result_type));
     default_assign.location() = location;
