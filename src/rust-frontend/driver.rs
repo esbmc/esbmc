@@ -2093,9 +2093,9 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => thin_pointee(tcx, t),
     }
 }
-// A copy in a `core`, `VecDeque` or `vec_iterator_item` body between raw
-// pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
-// loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove` and
+// A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
+// shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
+// or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove` and
 // `swap_remove` are modelled for every sized element: a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
@@ -2117,9 +2117,18 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
     ) {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
     }
+    let in_string_shift = || {
+        matches!(
+            tcx.def_path_str(owner).as_str(),
+            "std::string::String::insert"
+                | "std::string::String::insert_str"
+                | "std::string::String::remove"
+                | "std::string::String::remove_matches"
+        )
+    };
     let krate = tcx.crate_name(owner.krate);
     (krate.as_str() == "core"
-        || krate.as_str() == "alloc" && in_vec_deque()
+        || krate.as_str() == "alloc" && (in_vec_deque() || in_string_shift())
         || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
@@ -7186,7 +7195,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];
