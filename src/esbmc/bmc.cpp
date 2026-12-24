@@ -2756,7 +2756,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     if (res)
     {
       if (res == P_SATISFIABLE)
-        ++interleaving_failed;
+        keep_failed_interleaving(eq);
 
       // --dead-code-check has to see every interleaving before it can call a
       // branch dead: each *live* probe comes back SAT, so stopping here would
@@ -2849,7 +2849,29 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     }
   }
 
+  restore_failed_interleaving(eq);
   return interleaving_failed > 0 ? P_SATISFIABLE : res;
+}
+
+void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)
+{
+  ++interleaving_failed;
+  if (
+    interleaving_failed == 1 && options.get_bool_option("all-runs") &&
+    !options.get_bool_option("multi-property"))
+  {
+    failed_solver = std::move(runtime_solver);
+    failed_eq = eq;
+  }
+}
+
+void bmct::restore_failed_interleaving(
+  std::shared_ptr<symex_target_equationt> &eq)
+{
+  if (!failed_solver)
+    return;
+  runtime_solver = std::move(failed_solver);
+  eq = std::move(failed_eq);
 }
 
 void bmct::bidirectional_search(
