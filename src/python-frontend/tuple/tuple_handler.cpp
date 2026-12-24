@@ -1109,6 +1109,15 @@ expr2tc tuple_handler::member_equality(
   const bool member_is_tuple = is_tuple_type(member.type());
   if (lhs_is_tuple && member_is_tuple)
     return converter_.tuple_equality(lhs, member, element);
+  // None is a null pointer: strcmp on it would read through it.
+  if (
+    type_utils::is_none_type(lhs.type()) ||
+    type_utils::is_none_type(member.type()))
+  {
+    expr2tc none_eq;
+    migrate_expr(converter_.handle_none_comparison("Eq", lhs, member), none_eq);
+    return none_eq;
+  }
   const bool lhs_is_any = python_expr::is_void_pointer(lhs.type());
   const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
   const bool comp_is_string =
