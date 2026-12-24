@@ -148,14 +148,26 @@ public:
    *  predicates of the branch it takes. */
   void merge_preds(smt_astt a, smt_astt cond, smt_astt t, smt_astt f);
 
-  /** Forget the wrappers made at context level `level` or above, whose ASTs
-   *  smt_solver_baset::pop_ctx() deletes. */
+  /** Forget the wrappers and roundings made at context level `level` or
+   *  above, whose ASTs smt_solver_baset::pop_ctx() deletes. */
   void pop_nan_payloads(unsigned level);
 
   /** Replace the converted operands `args` of a float comparison `expr`
    *  with their values without NaN carrying: apply_nan_cmp decides a NaN
    *  operand. */
   void uncarry_compared(const expr2tc &expr, std::vector<smt_astt> &args) const;
+
+  /** Bound the rounded results among the operands `args` of a float ordering
+   *  `expr` (<, <=, >, >=). Rounding is monotone in every mode and leaves a
+   *  value of its format unchanged, so for r = round(e) and such a finite c,
+   *  e <= c implies r <= c, and e >= c implies r >= c. */
+  void assert_monotone_rounding(
+    const expr2tc &expr,
+    const std::vector<smt_astt> &args);
+
+  /** Copy the rounding record of `rhs`, if any, to the variable `lhs` it is
+   *  assigned to. */
+  void propagate_rounding(smt_astt lhs, smt_astt rhs);
 
   /** Wrap a comparison result with IEEE NaN semantics.
    *  If either operand has a known NaN predicate, returns
@@ -327,6 +339,34 @@ private:
   /** Each wrapper made by carry_nan_in_value, mapped to the value it wraps
    *  and the context level it was made at. */
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned>> nan_payload;
+
+  /** An operation's exact real value, whether its operands make that value
+   *  meaningful (finite, no zero divisor), the fraction width it is rounded
+   *  to, and the context level. */
+  struct roundingt
+  {
+    smt_astt exact;
+    smt_astt defined;
+    unsigned fraction;
+    unsigned level;
+  };
+
+  /** Each result of a binary operation, and each variable assigned one. */
+  std::unordered_map<smt_astt, roundingt> rounded_from;
+
+  /** Record `result` as the rounding of `exact`, the exact value of an
+   *  operation on `side1` and `side2`. `defined` is false where the operation
+   *  has no real value on finite operands. */
+  void record_rounding(
+    smt_astt result,
+    smt_astt exact,
+    smt_astt defined,
+    smt_astt side1,
+    smt_astt side2,
+    const floatbv_type2t &fbv_type);
+
+  /** True iff x is neither infinite nor NaN. */
+  smt_astt is_finite_real(smt_astt x, const floatbv_type2t &fbv_type) const;
 
   /** 2 * inf sentinel + 1/3: above the infinity sentinel, which single and
    *  double results saturate to, and not dyadic, unlike any float value. */
