@@ -2757,6 +2757,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         self.operand(count)
     }
+    // The alignment of what the raw pointer (or `NonNull`) points to.
+    fn pointee_align(&self, pointer: &Operand<'tcx>) -> Result<usize, String> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        thin_pointee(self.tcx, pointer.ty(&self.body.local_decls, self.tcx))
+            .and_then(|t| self.tcx.layout_of(env.as_query_input(t)).ok())
+            .map(|layout| layout.align.abi.bytes() as usize)
+            .map_or_else(|| self.fail(self.body.span, "layout"), Ok)
+    }
     // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
@@ -6511,6 +6519,7 @@ fn lower<'tcx>(
                             lhs,
                             rhs,
                             operands: Slice::from_slice(&operands),
+                            variant: ctx.pointee_align(&dst.node)?,
                             ..Default::default()
                         });
                         ctx.arena.borrow_mut().operands.push(operands);
@@ -6534,6 +6543,7 @@ fn lower<'tcx>(
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         let count = ctx.copy_count(&this.node, &count.node)?;
+                        let align = ctx.pointee_align(&this.node)?;
                         let operands: Box<[FfiOperand]> =
                             Box::new([count, ctx.slot(index, vec![])]);
                         let (this, other) =
@@ -6554,6 +6564,7 @@ fn lower<'tcx>(
                             lhs,
                             rhs,
                             operands: Slice::from_slice(&operands),
+                            variant: align,
                             ..Default::default()
                         });
                         ctx.arena.borrow_mut().operands.push(operands);

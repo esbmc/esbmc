@@ -3819,7 +3819,8 @@ void convertert::write_bytes(const rust_statementt &object)
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
 // unsafe code: undefined behaviour unless both ranges are valid for `count`
 // elements of `T`; `copy_nonoverlapping` also requires that they do not
-// overlap. The ranges are compared as addresses, and each element is copied
+// overlap, and both need aligned pointers even if `count` is 0 ("Safety").
+// The ranges are compared as addresses, and each element is copied
 // through its own dereferences, which symex checks for null, dangling,
 // out-of-bounds and misaligned pointers. An overlapping `copy` is a memmove:
 // backward when the destination lies above the source in one object.
@@ -3841,6 +3842,17 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     size_type2(),
     count,
     constant_int2tc(size_type2(), type_byte_size(element)));
+  for (const expr2tc &pointer : {source, target})
+    if (object.variant > 1)
+      body.push_back(assertion(
+        equality2tc(
+          bitand2tc(
+            size_type2(),
+            typecast2tc(size_type2(), pointer),
+            constant_int2tc(size_type2(), BigInt(object.variant - 1))),
+          gen_zero(size_type2())),
+        "copy of a misaligned pointer",
+        loc));
   if (!overlapping)
   {
     const expr2tc from =

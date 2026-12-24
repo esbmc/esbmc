@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-dereference failure: Incorrect alignment
+copy of a misaligned pointer
 ^VERIFICATION FAILED$
