@@ -74,6 +74,7 @@ PROPERTY = re.compile(
 
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "string_clone_containers_pass": 4,
     "scalar_loop_pass": 101,
     "scalar_loop_fail": 101,
     "ref_loop_kinduction_pass": 11,

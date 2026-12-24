@@ -7733,3 +7733,30 @@ true: a pointer to a list in a slice store, the five of `handle_comprehension`, 
 Unit tests 1090/1090. Of the 509 tests with a true answer, eight are KNOWNBUG or FUTURE and still fail. Of the other 501, 500 pass under
 Bitwuzla or the solver their flags name, and 494 under Z3. The rest give no verdict in 60 s, on master either. The new tests pass under
 both. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 252. The list type tests of the statement converter read the IREP2 type (2026-12-24)
+
+Entry 251 moved the container handlers to `type_handler::is_list_type`. The 24 comparisons with `get_list_type()` in
+`converter/converter_stmt.cpp` now use it too, and `first_list_arg_id` and `copy_list_literal_elem_types` no longer take the list type as a
+parameter. No refusal changed. Still legacy: the comparisons in the rest of `converter/` (`converter_binop.cpp` holds most of them),
+`function_call/`, `string/`, `numpy/`, `math/` and `lambda/`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1139 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, 600 of them a random sample and the rest chosen by a grep for these constructs or by
+test name; 1107 ask the question, 484 get a true answer, and none disagrees. Their `--goto-functions-only` output is identical to
+master's, apart from timings, temporary paths, `unpack` and `compvar` names.
+
+Each of the 24 calls was then made to answer false, one at a time, in up to 14 of the tests where it answers true. Existing tests change
+verdict for 17 (for example `del_list_element` for `del a[i]`, `dict44_fail` for `assert` of a list, `number_to_list_rebind_branch_refused`
+for the refusal of a number rebound to a list in a branch). The new `irep2_list_name_to_str{,_fail}`, `irep2_list_from_untyped_dict{,_fail}`
+and `irep2_nested_unpack_tuple_param{,_fail}` pin four more: a string stored into a list name, the first of the two target tests in
+`get_rhs_with_dict_resolution`, `record_param_tuple_member` and `hold_param_tuple_member_list`. `irep2_list_name_to_str_fail` fails either
+way.
+
+Three are not pinned. Two answer true without a test changing its verdict: the list target of an untyped value in
+`handle_assignment_type_adjustments`, and the second target test in `get_rhs_with_dict_resolution`. The pointer to a list in an `assert`
+was not seen to answer true.
+
+Unit tests 1092/1092. Of the 490 tests with a true answer, the new ones included, three are KNOWNBUG and still fail. The other 487 pass
+under Bitwuzla or the solver their flags name, and 481 under Z3; the remaining six give no verdict in 60 s, on master either. Not run:
+the full python and numpy labels, SV-COMP, an instrumented coverage build.

@@ -1846,6 +1846,7 @@ goto_programt code_contractst::generate_checking_wrapper(
     // Also when empty, to drop the snapshots of the previous function.
     frame_enforcer.materialize_snapshots(
       globals, wrapper, location, "contract_" + func_name);
+    frame_enforcer.capture_pointee_targets(assigns_targets, wrapper, location);
 
     // 3b-ii. Classify assigns targets (needed for both ptr-field and ptr-deref)
     classified_assigns =
