@@ -604,6 +604,15 @@ public:
     const nlohmann::json &element,
     bool reject_none = false);
 
+  /// Whether the int @p operand may be too large to convert to a float, which
+  /// only the unbounded ints of --ir can be.
+  bool may_overflow_float(const exprt &operand) const;
+  void
+  raise_if_overflows_float(const exprt &operand, const locationt &location);
+  /// Raises OverflowError before float() converts an int @p operand that is
+  /// too large; returns the operand to convert.
+  exprt guard_int_to_float(exprt operand, const nlohmann::json &element);
+
   // Raises TypeError with @p message before a None-typed @p operand of
   // float() is converted, when it holds None.
   exprt guard_none_conversion(

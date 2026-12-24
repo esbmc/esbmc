@@ -1095,6 +1095,64 @@ exprt python_converter::guard_nonfinite_float_to_int(
     });
 }
 
+// float(n) rounds to nearest, so it overflows from halfway between the largest
+// double and 2 ** 1024 on.
+static expr2tc overflows_double(const expr2tc &n)
+{
+  const type2tc wide = signedbv_type2tc(1088);
+  const BigInt limit = BigInt::power2(1024) - BigInt::power2(970);
+  expr2tc raises = greaterthanequal2tc(
+    abs2tc(wide, typecast2tc(wide, n)), constant_int2tc(wide, limit));
+  simplify(raises);
+  return raises;
+}
+
+bool python_converter::may_overflow_float(const exprt &operand) const
+{
+  // Elsewhere an int has at most 64 bits, as a NumPy one always does.
+  if (
+    !config.options.get_bool_option("int-encoding") || in_rhs_type_probe_ ||
+    in_contract_clause_ || !is_bv_type(scalar_probe_type(operand.type())) ||
+    type_utils::is_numpy_numeric_element(operand.type()))
+    return false;
+  expr2tc n;
+  migrate_expr(operand, n);
+  return !is_false(overflows_double(n));
+}
+
+void python_converter::raise_if_overflows_float(
+  const exprt &operand,
+  const locationt &location)
+{
+  if (!may_overflow_float(operand))
+    return;
+  expr2tc n;
+  migrate_expr(operand, n);
+  emit_guarded_raise(
+    migrate_expr_back(overflows_double(n)),
+    "OverflowError",
+    "int too large to convert to float",
+    location);
+}
+
+exprt python_converter::guard_int_to_float(
+  exprt operand,
+  const nlohmann::json &element)
+{
+  if (
+    !may_overflow_float(operand) || !current_block ||
+    !safe_to_emit_side_effecting_statement())
+    return operand;
+
+  return guard_operand(
+    std::move(operand),
+    element,
+    "float_arg",
+    [this](const expr2tc &value, const locationt &loc) {
+      raise_if_overflows_float(migrate_expr_back(value), loc);
+    });
+}
+
 exprt python_converter::guard_none_conversion(
   exprt operand,
   const std::string &message,
@@ -4524,20 +4582,41 @@ exprt python_converter::build_power(
     });
 }
 
+// The int operand an arithmetic @p op converts to a float because the other one
+// is a float, or null.
+static const exprt *
+promoted_int_operand(const std::string &op, const exprt &lhs, const exprt &rhs)
+{
+  if (type_utils::is_relational_op(op) || op == "Pow")
+    return nullptr;
+  const type2tc lhs_kind = scalar_probe_type(lhs.type());
+  const type2tc rhs_kind = scalar_probe_type(rhs.type());
+  if (is_bv_type(lhs_kind) && is_floatbv_type(rhs_kind))
+    return &lhs;
+  if (is_floatbv_type(lhs_kind) && is_bv_type(rhs_kind))
+    return &rhs;
+  return nullptr;
+}
+
 exprt python_converter::build_guarded_binop(
   const std::string &op,
   exprt lhs,
   exprt rhs,
   const nlohmann::json &element)
 {
-  if (!needs_operand_guard(op, rhs))
+  const bool guards_rhs = needs_operand_guard(op, rhs);
+  const exprt *promoted = promoted_int_operand(op, lhs, rhs);
+  const bool guards_int = promoted && may_overflow_float(*promoted);
+  if (!guards_rhs && !guards_int)
     return build_arithmetic_binop(op, lhs, rhs, element);
 
   // An and/or tail, a chained-comparison tail or a while test is evaluated
   // conditionally or repeatedly, so a guard planted ahead of the statement
   // would raise on a path Python never takes. There the hoist and the guard
-  // go into a statement expression that is evaluated with the division.
-  const bool lazy = in_lazy_operand_ || converting_lambda_body_;
+  // go into a statement expression that is evaluated with the division. So does
+  // the check of an int converted to a float: a call on its left, as in
+  // `f() + n * 0.5`, runs first and may rebind n or raise.
+  const bool lazy = in_lazy_operand_ || converting_lambda_body_ || guards_int;
   code_blockt lazy_block;
   code_blockt *const saved_block = current_block;
   if (lazy)
@@ -4552,6 +4631,9 @@ exprt python_converter::build_guarded_binop(
   // before the divisor, so hoist it first.
   lhs = hoist_side_effecting_operand(lhs, element, "$div_lhs$");
   rhs = hoist_side_effecting_operand(rhs, element, "$div_rhs$");
+
+  if (guards_int)
+    raise_if_overflows_float(*promoted, get_location_from_decl(element));
 
   if (is_shift_op(op))
   {
@@ -4580,7 +4662,7 @@ exprt python_converter::build_guarded_binop(
       "zero to a negative power",
       get_location_from_decl(element));
   }
-  else if (!is_nonzero_constant(rhs))
+  else if (guards_rhs && !is_nonzero_constant(rhs))
   {
     exprt is_zero("=", bool_type());
     is_zero.copy_to_operands(rhs, gen_zero(rhs.type()));
