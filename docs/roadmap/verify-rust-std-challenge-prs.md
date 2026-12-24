@@ -1874,6 +1874,7 @@ asserted, and `drain`.
 | PR | Branch | Status |
 |---|---|---|
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | this PR (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
+| esbmc#13161 | `vrs/fix-13054-element-copies` | this PR (fixes esbmc#13054): `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of elements that are not integers; the 24 rejected crates of `niche_element_harnesses.py` give the expected verdict under Bitwuzla and Z3, and 4 of the 6 rejected `aligned` ones of Ch23. 14 fixtures |
 | esbmc#13095 | `vrs/ch10-string-insert-remove` | this PR: `String::insert`, `insert_str`, `remove` and `remove_matches` lowered; Ch10 (`String`) measured with the native frontend (60 crates, bounded; 4 to 12 with the expected verdict under Bitwuzla and Z3, none wrong), `scripts/vrs/ch10_harnesses.py`. 10 fixtures |
 | esbmc#13028 | `vrs/fix-12851-niche-tags` | this PR (part of esbmc#12851): enums with a niche tag laid out as rustc does; `scripts/vrs/niche_element_harnesses.py` (88 crates, bounded): 32 wrong verdicts on master, 0 with it, 24 rejected. 17 fixtures |
 | esbmc#13029 | `vrs/fix-12964-repr-align` | this PR (fixes esbmc#12964): objects, allocations and dangling pointers are aligned as rustc aligns them; 32 crates over a zero-sized type of alignment 4 added to Ch23 (18 with Kani's verdict before, 19 after under both solvers; 2 false alarms before, none after). 9 fixtures |
@@ -3741,3 +3742,32 @@ challenge requires to exclude, are not reported (esbmc#12850).
 Next: initialisation tracking (esbmc#12850) stays first by priority; then, by the
 ranking, `from_utf16*` (16 crates), the `drop_in_place` of `retain` and `replace_range` (8),
 and `split_off` (4 here, 8 in Ch23).
+
+### Native frontend: copies of elements that are not integers (esbmc#13054)
+
+Status: done in this PR (`vrs/fix-13054-element-copies`, esbmc#13161). Initialisation
+tracking (esbmc#12850), a false proof, ranks first but instruments the pointer reads
+that the open esbmc#13120 changes, so it waits for that PR. Of the missing features this
+one blocked the most measured crates of Ch23 and Ch24: 30.
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `422d7e9ce` plus this PR, Linux x86_64, LLVM
+18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; alloc's MIR runs, nothing is
+copied from verify-rust-std (`04af9455373`, unchanged). "Expected" is the native verdict,
+as in the niche-tag entry; CBMC was not run on these crates. **Bounded evidence.**
+
+| Crates that master rejects, the same under Bitwuzla and Z3 | Expected | Wrong | No verdict |
+|---|---|---|---|
+| `insert`, `remove`, `swap_remove` of `niche_element_harnesses.py` (24), plain BMC, 12 s | 24 | 0 | 0 |
+| `swap_remove_aligned{,_fail}` of Ch23 (2), plain BMC, 8 s | 2 | 0 | 0 |
+| `{insert,remove}_aligned{,_fail}` of Ch23 (4), `--incremental-bmc --max-k-step 8` | 2 | 0 | 2 (UNKNOWN) |
+
+The two UNKNOWN crates hold a vector of any length, so the element loop has no bound
+symex can see, as for `append`. The other 52 crates of the Ch6, 7, 23 and 25 generators
+that call `insert`, `remove`, `swap_remove` or `swap` keep master's verdict under both solvers.
+No challenge is solved.
+
+**Found on the way, not fixed.** Bitwuzla aborts on a program that takes the bit patterns
+of a NaN `f32` and a NaN `f64`, also on master and in C (esbmc#13162).
+
+Next: esbmc#12850 once esbmc#13120 is merged; then, by the ranking, `split_off`,
+`Vec::from_raw_parts` with its allocation contract, and `drain`.

@@ -13,7 +13,7 @@ abbrev Ty.Val : Ty → Type
 
 /-- `sdiv` and `srem` apply unless both C operands are unsigned. Operands have
 one width: a printer must cast a shift count as `shift_count` does
-(`smt_solver.cpp`), which saturates a wider count rather than truncating it. -/
+(`irep2_utils.cpp`), which saturates a wider count rather than truncating it. -/
 inductive BinOp where
   | add | sub | mul | udiv | sdiv | urem | srem
   | and | or | xor | shl | lshr | ashr
