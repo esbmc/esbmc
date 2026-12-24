@@ -74,7 +74,8 @@ public:
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
     unsigned loop_number,
-    const irep_idt &instance) override;
+    const irep_idt &instance,
+    const expr2tc &pointer) override;
 
   void renumber(
     const expr2tc &guard,
@@ -182,6 +183,8 @@ public:
     /// `cond` negated under the execution guard only (issue #10642).
     expr2tc cond_neg;
     irep_idt comment;
+    /// The source-level pointer a dereference check is about, else nil.
+    expr2tc pointer;
 
     // OUTPUT-step payload. OUTPUT steps are rare (only printf-family
     // side effects produce them), so the format string and argument
@@ -243,6 +246,7 @@ public:
         cond(o.cond),
         cond_neg(o.cond_neg),
         comment(o.comment),
+        pointer(o.pointer),
         output_data(
           o.output_data ? std::make_unique<output_datat>(*o.output_data)
                         : nullptr),
@@ -315,6 +319,7 @@ public:
         original_lhs(step.original_lhs),
         havoc_entry(step.havoc_entry),
         comment(step.comment),
+        pointer(step.pointer),
         cond(step.cond),
         original_rhs(step.original_rhs),
         ignore(step.ignore),
@@ -328,6 +333,7 @@ public:
     const irep_idt &instance;
     const expr2tc &guard, &lhs, &rhs, &original_lhs, &havoc_entry;
     const irep_idt &comment;
+    const expr2tc &pointer;
     expr2tc cond, original_rhs;
     bool ignore, hidden;
 

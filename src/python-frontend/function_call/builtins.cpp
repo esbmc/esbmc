@@ -526,7 +526,7 @@ std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
 {
-  const bool list_typed = obj.type() == type_handler_.get_list_type();
+  const bool list_typed = type_handler::is_list_type(obj.type());
   // symex traces a parameter to the object its caller passed; a value read
   // out of a list's storage it cannot trace.
   const symbolt *symbol =
@@ -3415,7 +3415,7 @@ exprt function_call_expr::handle_any_all(ReduceOp op, const char *name)
 
   // Sets share the PyListObject* representation, so the list-backed model
   // handles set variables transparently.
-  if (arg_expr.type() == converter_.get_type_handler().get_list_type())
+  if (type_handler::is_list_type(arg_expr.type()))
     return handle_general_function_call();
 
   throw std::runtime_error(
