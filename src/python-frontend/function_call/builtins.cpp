@@ -526,7 +526,7 @@ std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
 {
-  const bool list_typed = obj.type() == type_handler_.get_list_type();
+  const bool list_typed = type_handler::is_list_type(obj.type());
   // symex traces a parameter to the object its caller passed; a value read
   // out of a list's storage it cannot trace.
   const symbolt *symbol =
@@ -2024,13 +2024,20 @@ exprt function_call_expr::handle_pow() const
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", "pow() takes 2 or 3 arguments");
 
+  if (args.size() == 2)
+  {
+    // pow(base, exp) is base ** exp, including the order its operands are read.
+    nlohmann::json power = {
+      {"_type", "BinOp"},
+      {"left", args[0]},
+      {"op", {{"_type", "Pow"}}},
+      {"right", args[1]}};
+    converter_.copy_location_fields_from_decl(call_, power);
+    return converter_.get_expr(power);
+  }
+
   exprt base = converter_.get_expr(args[0]);
   exprt exp = converter_.get_expr(args[1]);
-
-  if (args.size() == 2)
-    // pow(base, exp) shares the exact lowering of the ** operator, so integer,
-    // float, and negative-exponent cases behave identically to base ** exp.
-    return converter_.build_power(base, exp, call_);
 
   // 3-argument form: pow(base, exp, mod) == (base ** exp) % mod. CPython
   // requires all three operands to be integers.
@@ -3415,7 +3422,7 @@ exprt function_call_expr::handle_any_all(ReduceOp op, const char *name)
 
   // Sets share the PyListObject* representation, so the list-backed model
   // handles set variables transparently.
-  if (arg_expr.type() == converter_.get_type_handler().get_list_type())
+  if (type_handler::is_list_type(arg_expr.type()))
     return handle_general_function_call();
 
   throw std::runtime_error(

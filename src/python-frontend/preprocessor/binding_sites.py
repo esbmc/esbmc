@@ -30,6 +30,11 @@ def has_star_import(module):
         for n in ast.walk(module))
 
 
+def classes_by_name(module):
+    """The classes `module` defines at top level, by name."""
+    return {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+
+
 def parent_map(tree):
     """The parent of each node under `tree`, by the node's id."""
     return {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}

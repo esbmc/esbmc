@@ -27,6 +27,7 @@
 #include <util/irep/migrate.h>
 #include <util/lang/python_types.h>
 #include <util/irep/std_code.h>
+#include <util/symtab/replace_symbol.h>
 
 #include <functional>
 #include <limits>
@@ -874,11 +875,49 @@ expr2tc python_converter::exact_int_float_relation(
   return bracketed_relation(*int_lhs ? op : it->second, down, up, f);
 }
 
+// A Python name holds no '$'.
+static void collect_assigned_tmps(const exprt &e, std::vector<exprt> &found)
+{
+  if (
+    e.is_code() && e.statement() == "assign" && e.op0().is_symbol() &&
+    id2string(e.op0().identifier()).find('$') != std::string::npos)
+    found.push_back(e.op0());
+  forall_operands (it, e)
+    collect_assigned_tmps(*it, found);
+}
+
+// Each conversion of a term assigns temporaries of its own in it, such as the
+// arguments convert_argument binds, so match them by position.
+static bool is_same_term(const exprt &a, const exprt &b)
+{
+  if (a == b)
+    return true;
+  if (a.id() != b.id())
+    return false;
+  std::vector<exprt> a_tmps, b_tmps;
+  collect_assigned_tmps(a, a_tmps);
+  collect_assigned_tmps(b, b_tmps);
+  if (a_tmps.empty() || a_tmps.size() != b_tmps.size())
+    return false;
+  replace_symbolt rename;
+  for (size_t i = 0; i < a_tmps.size(); ++i)
+    rename.insert(a_tmps[i].identifier(), b_tmps[i]);
+  // replace() gives an untyped node an empty type, so run it on both.
+  exprt a_renamed = a, b_renamed = b;
+  rename.replace(a_renamed);
+  rename.replace(b_renamed);
+  return a_renamed == b_renamed;
+}
+
+// The last match: the left operand of a comparison may be the same term.
 static exprt *find_subexpr(exprt &e, const exprt &what)
 {
-  if (e == what)
+  if (is_same_term(e, what))
     return &e;
-  Forall_operands (it, e)
+  if (!e.has_operands())
+    return nullptr;
+  exprt::operandst &operands = e.operands();
+  for (auto it = operands.rbegin(); it != operands.rend(); ++it)
     if (exprt *found = find_subexpr(*it, what))
       return found;
   return nullptr;
@@ -2147,6 +2186,15 @@ exprt python_converter::handle_chained_comparisons_logic(
   return migrate_expr_back(acc);
 }
 
+static bool has_call_in_expression(const nlohmann::json &comparator);
+
+[[noreturn]] static void refuse_chained_compare_call()
+{
+  throw std::runtime_error(
+    "TypeError: a call inside a term of a chained comparison where nothing "
+    "can be bound first, such as a loop condition, is not supported");
+}
+
 std::pair<exprt, exprt> python_converter::chained_pair_operands(
   const nlohmann::json &element,
   size_t i,
@@ -2158,8 +2206,12 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
   exprt op1 = reuse;
   if (op1.is_nil())
   {
+    const size_t planted = current_block ? current_block->operands().size() : 0;
     op1 = get_expr(comparators[i]);
     convert_function_call_to_side_effect(op1);
+    const bool runs_again =
+      has_side_effect(op1) ||
+      (current_block && current_block->operands().size() != planted);
     // first_pair already evaluates comparators[0]; bind it there.
     exprt *first = i == 0 ? find_normalised_subexpr(first_pair, op1) : nullptr;
     exprt bound =
@@ -2169,6 +2221,10 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
       *first = bound;
       op1 = reuse;
     }
+    else if (
+      runs_again && !in_rhs_type_probe_ &&
+      has_call_in_expression(comparators[i]) && calls_user_code(comparators[i]))
+      refuse_chained_compare_call();
   }
 
   exprt op2 = get_expr(comparators[i + 1]);
@@ -3380,10 +3436,11 @@ python_converter::try_lowered_compare(const nlohmann::json &element)
 }
 
 // A call inside a larger comparator: the pairs convert the term separately, and
-// only a term that is itself a call is bound for both of them.
+// only a term that is itself a call is bound for both of them, unless a call in
+// its arguments has the ones before it bound first.
 static bool has_call_in_expression(const nlohmann::json &comparator)
 {
-  return comparator.value("_type", "") != "Call" && contains_call(comparator);
+  return std::any_of(comparator.begin(), comparator.end(), contains_call);
 }
 
 // `a < g + bump() < c` as `a < (t := g + bump()) and t < c`: each term runs
@@ -3402,9 +3459,18 @@ python_converter::try_chained_compare_with_call(const nlohmann::json &element)
       has_call_in_expression))
     return std::nullopt;
   if (!can_emit_operand_statement() || conditional_expr_depth_ != 0)
-    throw std::runtime_error(
-      "TypeError: a call inside a term of a chained comparison where nothing "
-      "can be bound first, such as a loop condition, is not supported");
+  {
+    if (
+      std::none_of(
+        element["comparators"].begin(),
+        element["comparators"].end(),
+        [](const nlohmann::json &term) {
+          return term.value("_type", "") != "Call" &&
+                 has_call_in_expression(term);
+        }))
+      return std::nullopt;
+    refuse_chained_compare_call();
+  }
   const nlohmann::json pairs = chained_compare_as_pairs(element);
   lowering_chained_compare_ = true;
   return get_expr(pairs);
@@ -3740,6 +3806,57 @@ void python_converter::coerce_erased_arith_operands(
     rhs = refused_erased_float(rhs, lhs.type(), element);
 }
 
+/// Content equality for value arrays of long_long_int. bytes are modelled as
+/// arrays of long_long_int and are value sequences, so `==`/`!=` compare
+/// element-by-element like CPython, not by identity. Two such array operands
+/// otherwise fall through to the generic binop path, which lowers `a == b` to
+/// `&a[0] == &b[0]` (an address compare) — wrong for distinct-but-equal byte
+/// sequences (e.g. a `bytes([2,3])` stored in two variables, or a bytes slice
+/// vs a literal). This element-wise fold is a strict improvement over the
+/// address compare for any value array of this element type; numpy integer
+/// arrays that are materialised as array *values* share the representation and
+/// are likewise compared by content here (their full elementwise-bool-array
+/// `==` semantics is a separate, unimplemented feature — but content equality
+/// is still more correct than the prior identity compare). numpy arrays held
+/// as pointers are not arrays and are untouched. Only constant-length operands
+/// up to a bound are folded; longer or symbolic-length operands fall through.
+static expr2tc value_int_array_equality(const exprt &lhs, const exprt &rhs)
+{
+  // Cap the unrolled comparison so a pathologically large constant length
+  // cannot build a huge equality chain; such lengths do not arise for real
+  // byte literals and fall through to the existing path.
+  constexpr long long kMaxUnrolledEqElems = 4096;
+  auto is_value_int_array = [](const typet &t) {
+    return t.is_array() &&
+           type_utils::scalar_kind(t.subtype()) == long_long_int_type2();
+  };
+  if (!is_value_int_array(lhs.type()) || !is_value_int_array(rhs.type()))
+    return expr2tc();
+  const exprt &ls = to_array_type(lhs.type()).size();
+  const exprt &rs = to_array_type(rhs.type()).size();
+  if (!ls.is_constant() || !rs.is_constant())
+    return expr2tc();
+  const BigInt ln = binary2integer(to_constant_expr(ls).value().c_str(), false);
+  const BigInt rn = binary2integer(to_constant_expr(rs).value().c_str(), false);
+  if (ln != rn)
+    return gen_false_expr();
+
+  const long long n = ln.to_int64();
+  if (n > kMaxUnrolledEqElems)
+    return expr2tc();
+  expr2tc acc = gen_true_expr();
+  for (long long i = 0; i < n; ++i)
+  {
+    const exprt idx = from_integer(i, index_type());
+    expr2tc li, ri;
+    migrate_expr(index_exprt(lhs, idx, long_long_int_type()), li);
+    migrate_expr(index_exprt(rhs, idx, long_long_int_type()), ri);
+    const expr2tc eq = equality2tc(li, ri);
+    acc = i == 0 ? eq : and2tc(acc, eq);
+  }
+  return acc;
+}
+
 exprt python_converter::get_binary_operator_expr(
   const nlohmann::json &element,
   const nlohmann::json &left,
@@ -3830,64 +3947,15 @@ exprt python_converter::get_binary_operator_expr(
     }
   }
 
-  // Content equality for value arrays of long_long_int. bytes are modelled as
-  // arrays of long_long_int and are value sequences, so `==`/`!=` compare
-  // element-by-element like CPython, not by identity. Two such array operands
-  // otherwise fall through to the generic binop path, which lowers `a == b` to
-  // `&a[0] == &b[0]` (an address compare) — wrong for distinct-but-equal byte
-  // sequences (e.g. a `bytes([2,3])` stored in two variables, or a bytes slice
-  // vs a literal). This element-wise fold is a strict improvement over the
-  // address compare for any value array of this element type; numpy integer
-  // arrays that are materialised as array *values* share the representation and
-  // are likewise compared by content here (their full elementwise-bool-array
-  // `==` semantics is a separate, unimplemented feature — but content equality
-  // is still more correct than the prior identity compare). numpy arrays held
-  // as pointers are not arrays and are untouched. Only constant-length operands
-  // up to a bound are folded; longer or symbolic-length operands fall through.
   if (op == "Eq" || op == "NotEq")
   {
-    // Cap the unrolled comparison so a pathologically large constant length
-    // cannot build a huge equality chain; such lengths do not arise for real
-    // byte literals and fall through to the existing path.
-    constexpr long long kMaxUnrolledEqElems = 4096;
-    auto is_value_int_array = [](const typet &t) {
-      return t.is_array() &&
-             type_utils::scalar_kind(t.subtype()) == long_long_int_type2();
-    };
-    if (is_value_int_array(lhs.type()) && is_value_int_array(rhs.type()))
+    const expr2tc eq = value_int_array_equality(lhs, rhs);
+    if (!is_nil_expr(eq))
     {
-      const exprt &ls = to_array_type(lhs.type()).size();
-      const exprt &rs = to_array_type(rhs.type()).size();
-      if (ls.is_constant() && rs.is_constant())
-      {
-        const BigInt ln =
-          binary2integer(to_constant_expr(ls).value().c_str(), false);
-        const BigInt rn =
-          binary2integer(to_constant_expr(rs).value().c_str(), false);
-        if (ln != rn)
-          return migrate_expr_back(
-            op == "NotEq" ? gen_true_expr() : gen_false_expr());
-
-        const long long n = ln.to_int64();
-        if (n == 0)
-          return migrate_expr_back(
-            op == "Eq" ? gen_true_expr() : gen_false_expr());
-
-        if (n <= kMaxUnrolledEqElems)
-        {
-          expr2tc acc;
-          for (long long i = 0; i < n; ++i)
-          {
-            const exprt idx = from_integer(i, index_type());
-            expr2tc li, ri;
-            migrate_expr(index_exprt(lhs, idx, long_long_int_type()), li);
-            migrate_expr(index_exprt(rhs, idx, long_long_int_type()), ri);
-            expr2tc eq = equality2tc(li, ri);
-            acc = i == 0 ? eq : and2tc(acc, eq);
-          }
-          return migrate_expr_back(op == "Eq" ? acc : not2tc(acc));
-        }
-      }
+      if (is_true(eq) || is_false(eq))
+        return migrate_expr_back(
+          is_true(eq) == (op == "Eq") ? gen_true_expr() : gen_false_expr());
+      return migrate_expr_back(op == "Eq" ? eq : not2tc(eq));
     }
   }
 
@@ -5866,6 +5934,16 @@ bool python_converter::scalar_order(
     migrate_expr(b, b2);
     lt = lessthan2tc(a2, b2);
     eq = equality2tc(a2, b2);
+    if (is_floatbv_type(a2->type))
+    {
+      // CPython takes two members that are the same object as equal, a NaN
+      // included. Whether two variables hold one NaN object is not tracked.
+      const bool same_object = a2 == b2 && (is_symbol2t(a2) || is_member2t(a2));
+      const expr2tc both_nan = and2tc(isnan2tc(a2), isnan2tc(b2));
+      eq = or2tc(
+        eq,
+        same_object ? both_nan : and2tc(both_nan, gen_nondet(get_bool_type())));
+    }
     return true;
   }
   if (
@@ -6098,9 +6176,9 @@ exprt python_converter::compare_tuple_with_list(
   return op == "Eq" ? equal : exprt(not_exprt(equal));
 }
 
-/// Strings, lists and dicts compare by content, numbers by value. A tuple
-/// holds its lists and dicts by reference, which `equality2tc` would compare
-/// (#13149, #13150).
+/// Strings, lists, dicts and tuples compare by content, numbers by value. A
+/// tuple holds its lists and dicts by reference, which `equality2tc` would
+/// compare (#13149, #13150).
 expr2tc python_converter::tuple_member_equality(
   exprt li,
   exprt ri,
@@ -6115,6 +6193,13 @@ expr2tc python_converter::tuple_member_equality(
     scalar_order(li, ri, element, lt2, eq2);
     return eq2;
   }
+  if (
+    tuple_handler_->is_tuple_type(li.type()) &&
+    tuple_handler_->is_tuple_type(ri.type()))
+    return tuple_equality(li, ri, element);
+  eq2 = value_int_array_equality(li, ri);
+  if (!is_nil_expr(eq2))
+    return eq2;
   if (!strings && li.type() != ri.type())
     return expr2tc();
   // A nil equality is one the string comparison left to strcmp.
@@ -6134,6 +6219,32 @@ expr2tc python_converter::tuple_member_equality(
   migrate_expr(li, l2);
   migrate_expr(ri, r2);
   return equality2tc(l2, r2);
+}
+
+/// Equality of two tuples, member by member. Tuples of different arity, or
+/// with a pair of members of unrelated types, are unequal, as in Python.
+expr2tc python_converter::tuple_equality(
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  const struct_typet &lt = to_struct_type(lhs.type());
+  const struct_typet &rt = to_struct_type(rhs.type());
+  if (lt.components().size() != rt.components().size())
+    return gen_false_expr();
+
+  expr2tc result = gen_true_expr();
+  for (size_t i = 0; i < lt.components().size(); i++)
+  {
+    const expr2tc eq = tuple_member_equality(
+      tuple_handler_->get_tuple_element(lhs, lt, i),
+      tuple_handler_->get_tuple_element(rhs, rt, i),
+      element);
+    if (is_nil_expr(eq))
+      return gen_false_expr();
+    result = and2tc(result, eq);
+  }
+  return result;
 }
 
 exprt python_converter::handle_tuple_operations(
@@ -6241,11 +6352,9 @@ exprt python_converter::handle_tuple_operations(
         const bool bi_tuple = tuple_handler_->is_tuple_type(bi.type());
         if (ai_tuple && bi_tuple)
         {
-          expr2tc ai2, bi2, nested_eq;
+          expr2tc nested_eq;
           migrate_expr(lex_lt(ai, bi, SIZE_MAX, nested_eq), lt);
-          migrate_expr(ai, ai2);
-          migrate_expr(bi, bi2);
-          eq = equality2tc(ai2, bi2); // native struct equality, element-wise
+          eq = tuple_equality(ai, bi, element);
         }
         else if (!scalar_order(ai, bi, element, lt, eq))
         {
@@ -6293,34 +6402,9 @@ exprt python_converter::handle_tuple_operations(
     // A call runs once, not once per member read (#13148).
     lhs = hoist_side_effecting_operand(lhs, element, "$tuple_cmp$");
     rhs = hoist_side_effecting_operand(rhs, element, "$tuple_cmp$");
-    const struct_typet &lt = to_struct_type(lhs.type());
-    const struct_typet &rt = to_struct_type(rhs.type());
-    const bool negate = op == "NotEq";
-
-    auto constant_bool = [&](bool holds) -> exprt {
-      exprt result =
-        migrate_expr_back(holds != negate ? gen_true_expr() : gen_false_expr());
-      result.location() = get_location_from_decl(element);
-      return result;
-    };
-
-    if (lt.components().size() != rt.components().size())
-      return constant_bool(false);
-
-    expr2tc result2 = gen_true_expr();
-    for (size_t i = 0; i < lt.components().size(); i++)
-    {
-      const expr2tc eq2 = tuple_member_equality(
-        tuple_handler_->get_tuple_element(lhs, lt, i),
-        tuple_handler_->get_tuple_element(rhs, rt, i),
-        element);
-      if (is_nil_expr(eq2))
-        return constant_bool(false);
-      result2 = and2tc(result2, eq2);
-    }
-
-    if (negate)
-      result2 = not2tc(result2);
+    expr2tc result2 = tuple_equality(lhs, rhs, element);
+    if (op == "NotEq")
+      result2 = is_false(result2) ? gen_true_expr() : not2tc(result2);
     exprt result = migrate_expr_back(result2);
     result.location() = get_location_from_decl(element);
     return result;

@@ -2199,7 +2199,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     // The result is a new list, so mutating it must not reach the argument;
     // the copy of a keys view is a plain list, compared by order (#8689).
     exprt arg_expr = list_argument_expr(list_arg);
-    if (arg_expr.type() == type_handler_.get_list_type())
+    if (type_handler::is_list_type(arg_expr.type()))
       return python_list(*this, element)
         .build_shallow_copy_call(arg_expr, element);
 
@@ -3090,7 +3090,7 @@ std::string python_converter::returned_list_id(const exprt &call)
   const bool is_side_effect =
     call.id() == "sideeffect" && call.statement() == "function_call";
   if (
-    call.type() != type_handler_.get_list_type() ||
+    !type_handler::is_list_type(call.type()) ||
     (!call.is_function_call() && !is_side_effect))
     return {};
   const exprt &function = is_side_effect
@@ -3122,7 +3122,7 @@ exprt python_converter::materialize_list_function_call(
   // inline, e.g. `f()[0:8]`, and a dict when read as `f()[k]`). An instance
   // needs one too: its __getitem__ takes the temporary as self.
   if (
-    call.type() != type_handler_.get_list_type() && !call.type().is_array() &&
+    !type_handler::is_list_type(call.type()) && !call.type().is_array() &&
     !dict_handler_->is_dict_type(ns.follow(call.type())) &&
     !tuple_handler_->is_tuple_type(ns.follow(call.type())) &&
     !is_user_class_pointer(call.type()))
