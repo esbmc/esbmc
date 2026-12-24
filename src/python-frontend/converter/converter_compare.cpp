@@ -784,11 +784,12 @@ exprt python_converter::handle_none_comparison(
     // exclude pointer to array (strings), as they could be Optional[str]
     // parameters
     if (
-      non_none.is_constant() && (!non_none.type().is_pointer() ||
-                                 (non_none.type().is_pointer() &&
-                                  non_none.type().subtype() != bool_type() &&
-                                  non_none.type().subtype() != empty_typet() &&
-                                  !non_none.type().subtype().is_array())))
+      non_none.is_constant() &&
+      (!non_none.type().is_pointer() ||
+       (non_none.type().is_pointer() &&
+        !is_bool_type(type_utils::scalar_kind(non_none.type().subtype())) &&
+        non_none.type().subtype() != empty_typet() &&
+        !non_none.type().subtype().is_array())))
     {
       // None is never equal to non-None constant values
       // For == or is: return False
