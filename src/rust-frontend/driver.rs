@@ -1187,8 +1187,9 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, `()` (one byte there) and arrays of integers are accepted, and
-// only when rustc's layout has that size.
+// integers, floats, `()` (one byte there) and arrays of integers are accepted,
+// and only when rustc's layout has that size. An array of floats is not: the
+// solver has one NaN, so the array would not keep the bits of its elements.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1201,7 +1202,9 @@ fn union_fields<'tcx>(
         return None;
     }
     let bytes = |t: Ty<'tcx>| match t.kind() {
-        ty::Int(_) | ty::Uint(_) => Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes()),
+        ty::Int(_) | ty::Uint(_) | ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => {
+            Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes())
+        }
         ty::Tuple(ts) if ts.is_empty() => Some(1),
         ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
             tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
