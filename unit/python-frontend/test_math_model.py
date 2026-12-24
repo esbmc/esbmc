@@ -16,7 +16,7 @@ import math
 import os
 import re
 
-from hypothesis import assume, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 
 def load_math_model():
@@ -50,6 +50,8 @@ finite_floats = st.floats(allow_nan=False, allow_infinity=False,
 
 powers_of_two = st.builds(math.ldexp, st.sampled_from([1.0, -1.0]), st.integers(-1074, 1023))
 all_floats = st.one_of(st.floats(), powers_of_two)
+tolerances = st.one_of(st.floats(min_value=0.0), st.just(math.nan),
+                       st.floats(min_value=0.0, max_value=1.0))
 
 
 def same_float(a, b):
@@ -136,11 +138,9 @@ class TestFloatHelpers:
         assert _m.isclose(a, b) == math.isclose(a, b)
 
     @given(a=all_floats, b=all_floats,
-           rel=st.floats(min_value=0.0, max_value=1.0),
-           abs_=st.floats(min_value=0.0, max_value=1.0))
+           rel=tolerances, abs_=tolerances)
     @settings(max_examples=300)
     def test_isclose_custom_tolerances(self, a, b, rel, abs_):
-        assume(not math.isnan(rel) and not math.isnan(abs_))
         assert _m.isclose(a, b, rel, abs_) == math.isclose(a, b, rel_tol=rel, abs_tol=abs_)
 
     @given(x=all_floats)

@@ -354,10 +354,7 @@ def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) ->
     max_ab = abs_a
     if abs_b > max_ab:
         max_ab = abs_b
-    limit = rel_tol * max_ab
-    if abs_tol > limit:
-        limit = abs_tol
-    return diff <= limit
+    return diff <= rel_tol * max_ab or diff <= abs_tol
 
 
 def expm1(x: float) -> float:
@@ -599,7 +596,7 @@ def erfc(x: float) -> float:
 def frexp(x: float) -> tuple[float, int]:
     """
     Split x into mantissa and exponent (x = m * 2**e),
-    with m in [0.5, 1.0) (or 0.0 if x == 0)
+    with abs(m) in [0.5, 1.0), or (x, 0) if x is zero, infinite or NaN
     """
     if x == 0.0 or __ESBMC_isinf(x) or __ESBMC_isnan(x):
         return (x, 0)
