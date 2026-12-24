@@ -2438,8 +2438,10 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     if (element.contains("args"))
       for (const auto &arg : element["args"])
       {
-        exprt arg_expr = convert_argument(
-          element, arg, call.arguments(), call.arguments().size());
+        exprt arg_expr = to_value_expr(
+          convert_argument(
+            element, arg, call.arguments(), call.arguments().size()),
+          ns);
         // No parameter types to check against here, so refuse cleanly.
         if (type_handler_.is_tagged_scalar_type(arg_expr.type()))
           dynamic_type_handler_.refuse_tagged_argument();
