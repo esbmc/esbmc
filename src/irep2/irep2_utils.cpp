@@ -98,6 +98,16 @@ bool has_quantifier(const expr2tc &e)
   return found;
 }
 
+bool has_dereference(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  bool found = is_dereference2t(e);
+  e->foreach_operand(
+    [&found](const expr2tc &op) { found = found || has_dereference(op); });
+  return found;
+}
+
 bool layable(const type2tc &t)
 {
   if (!is_array_type(t))
@@ -358,6 +368,14 @@ void get_address_taken(
   }
   expr->foreach_operand(
     [&out](const expr2tc &op) { get_address_taken(op, out); });
+}
+
+expr2tc whole_object(expr2tc e)
+{
+  while (is_index2t(e) || is_member2t(e))
+    e =
+      is_index2t(e) ? to_index2t(e).source_value : to_member2t(e).source_value;
+  return e;
 }
 
 expr2tc root_symbol(const expr2tc &e)
@@ -739,6 +757,19 @@ pad_struct_operands(const struct_type2t &st, std::vector<expr2tc> ops)
     if (i <= ops.size() && is_padding_name(st.member_names[i].as_string()))
       ops.insert(ops.begin() + i, gen_zero(st.members[i]));
   return ops;
+}
+
+expr2tc shift_count(const expr2tc &value, const expr2tc &count)
+{
+  const type2tc &type = value->type;
+  if (count->type->get_width() < type->get_width())
+    return typecast2tc(type, count);
+  const BigInt width(type->get_width());
+  return if2tc(
+    type,
+    greaterthanequal2tc(count, constant_int2tc(count->type, width)),
+    constant_int2tc(type, width),
+    typecast2tc(type, count));
 }
 
 expr2tc strip_typecasts(const expr2tc &e)

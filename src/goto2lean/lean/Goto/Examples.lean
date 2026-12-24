@@ -1,5 +1,4 @@
-import Goto.Soundness
-import Std.Tactic.BVDecide
+import Goto.Decide
 
 /-! `wp` must unfold to goals `bv_decide` can decide. -/
 namespace Goto.Examples
@@ -16,10 +15,7 @@ def midpoint : Program :=
     .halt ]
 
 theorem midpoint_safe : Safe midpoint := by
-  apply safe_of_wp
-  intro σ
-  simp [midpoint, wp, wpFuel, wpInstr, Expr.eval, State.set, BinOp.eval, CmpOp.eval, Ty.Val, u32]
-  bv_decide
+  goto_decide midpoint
 
 /-- `if (a < b) m = b; else m = a; assert(m >= a && m >= b);` -/
 def max : Program :=
@@ -32,11 +28,7 @@ def max : Program :=
     .halt ]
 
 theorem max_safe : Safe max := by
-  apply safe_of_wp
-  intro σ
-  simp [max, wp, wpFuel, wpInstr, Expr.eval, State.set, CmpOp.eval, Ty.Val, u32]
-  intro a b
-  constructor <;> intro _ <;> bv_decide
+  goto_decide max
 
 /-- `(lo + hi) / 2` wraps around. -/
 def midpointWraps : Program :=
