@@ -99,7 +99,8 @@ limitations.
 | `Box<dyn Trait>` on crate-local traits: `Box<T>` to `Box<dyn Trait>` coercion (also in generic code), dynamic calls through the box (`&`/`&mut` receivers, supertrait and default methods, generic impls), `&*b`, boxes as parameters, results, in `match` arms and loops, drop, also by the drop glue of an `Option` or struct holding the box (`box_dyn_nested_*`) | the raw `*const dyn Trait` a box holds is the existing dyn `struct_type2t` `{void *data; u64 vtable}`; the coercion projects both boxes to that pointer and assigns `constant_struct2t`(`typecast2t` of the `*const T`, the tag), as `&dyn` coercions do; calls reuse the dyn dispatcher; a drop runs the concrete type's drop glue (next row), then `code_free2t` of `data` | supported | `box_dyn_*` | a dispatch that ignored the tag fails `box_dyn_dispatch_fail`, a missing free fails `box_dyn_leak_pass` under `--memory-leak-check` |
 | drop of a `dyn` value: `Box<dyn Trait>` of a type with a `Drop` impl or fields that need dropping (boxes, `String`, `Vec`, other `Box<dyn>`), after an upcast, held by structs, `Option`s and arrays, reassigned, passed to `mem::drop`; `Box<dyn Fn*>` of closures that own such values | the drop is a `code_function_call2t` of rustc's `drop_in_place::<Box<dyn Trait>>` shim, which calls `drop_in_place::<dyn Trait>`, then `code_free2t` of `data`. The body of `drop_in_place::<dyn Trait>` is built like a dyn call: a switch on the tag, each case calling the drop glue of its concrete type on `typecast2t` of `data`, or a `code_goto2t` for a type without glue | supported (this PR) | `box_dyn_drop_*`, `box_dyn_fn_once_glue_call_pass`, `unsupported_box_dyn_fn_once_shim_glue` | a tag no coercion produced asserts false; skipping the glue, running another type's glue and skipping the free each fail fixtures (mutation). A closure of kind `Fn` or `FnMut` with drop glue called as `FnOnce` goes through rustc's shim and is rejected (`unsupported Rust dyn call`). The dispatcher covers every type coerced to the trait, also through `&dyn`: a type that is only borrowed as `&dyn Trait` and whose glue is not lowered (`Vec<Box<u8>>`) now rejects a program that drops a `Box<dyn Trait>`, even if that type is never dropped |
 | `From<E>` for `Box<dyn Error>` (`?` into it), `Box<dyn>` of `core::fmt` traits, `Box<[T]>` from anything but an array coercion (`into_boxed_slice`, `Box::from`) | none | rejected | `unsupported_dyn_core_trait`, `unsupported_box_slice` | `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
-| `Vec::sort` and other methods, `vec![x; n]` whose `Clone` is not lowered, drops whose glue reaches std code that is not lowered | none | rejected | | rejected before any drop |
+| slice sorting: `sort`, `sort_by`, `sort_by_key`, `sort_unstable`, `sort_unstable_by`, `sort_unstable_by_key` on arrays, slices and `Vec`, of any lowered sized element, also with drop glue | alloc's and core's own MIR (insertion sort up to 20 elements, then driftsort or ipnsort). The copies in `core::slice::sort` are the checked copy of `ptr::copy` in the crate. `panic_on_ord_violation` (no exported MIR) is `Op::Panic` with its message; `drift::sqrt_approx` (no exported MIR) is its closed form over `bitor2t`, `shl2t`, `lshr2t`, `add2t` and the `ctlz` lowering | supported | `slice_sort_*`, `vec_sort_*`, `unsupported_sort_long_tuple`, `unsupported_sort_by_cached_key` | a stable sort of more than 20 elements that are not scalars fails with `stable sort of more than 20 non-scalar elements is not modelled`: driftsort's scratch space is a byte buffer, where symex rejects a struct access at a symbolic offset. Unsorted input needs `--incremental-bmc` (the insertion loop ends on a pointer comparison symex does not fold). Sorting more than 20 elements that are not one ascending or descending run gives a proof in few cases: on `u8` violations are found but correct programs time out, and on wider scalars there is no verdict. `sort_by_cached_key` is rejected |
+| other `Vec` methods, `vec![x; n]` whose `Clone` is not lowered, drops whose glue reaches std code that is not lowered | none | rejected | | rejected before any drop |
 | drops of values with drop glue: `Option<Box<T>>`, `Box<Box<T>>`, tuples, structs, enums and arrays holding boxes, user `Drop` impls (also through generic code and `mem::drop`), drops on reassignment and of partly moved values | a `Drop` terminator on a type with drop glue is a `code_function_call2t` of rustc's `drop_in_place::<T>` shim (`InstanceKind::DropGlue`, lowered from `instance_mir` like any instance) on a fresh `*mut T` built with `address_of2t`; inside it, `<Box<T> as Drop>::drop` is `code_free2t` of the box's pointer after the shim has dropped the contents, and an array's glue unsizes `*mut [T; N]` to `*mut [T]` (the existing `{data, len}` struct) and loops over it | supported | `drop_glue_leak_*`, `drop_impl_*`, `drop_order_fail` | the shims come from rustc's drop elaboration, so drop order (locals in reverse, fields in declaration order), drop flags and enum variants follow rustc (`drop_order_fail`); every box is freed exactly once (`drop_glue_leak_pass` under `--memory-leak-check`, `drop_glue_leak_fail`); a destructor's assertions are checked (`drop_impl_fail`); a shim is core code, lowered once per crate drop site and reporting that line, while a crate `Drop::drop` reports its own lines |
 | single-threaded atomics: `AtomicBool`, `AtomicU8`-`AtomicU64`, `AtomicI8`-`AtomicI64`, `AtomicUsize`, `AtomicIsize` locals and references to them: `new`, `into_inner`, `get_mut`, `load`, `store`, `swap`, `fetch_add`/`sub`/`and`/`or`/`xor`/`nand`/`max`/`min`, `compare_exchange`, `compare_exchange_weak`, `fence`; `AtomicPtr` `load`/`store`/`swap` | core's MIR down to its `atomic_*` intrinsics, each a `dereference2t` read into the result then a store: `add2t`/`sub2t` (wrapping), `bitand2t`/`bitor2t`/`bitxor2t`, `bitnot2t` of the and, an `if2t` of `>`/`<` for max/min and of `old == expected` for compare-exchange, whose weak form also ands a nondet `bool`; `Atomic::new` writes the innermost field of `UnsafeCell<AlignN<T>>` | supported | `atomic_*` | with threads rejected every ordering behaves as `SeqCst` and fences do nothing; invalid orderings panic as core does (`atomic_load_order_fail`); a weak compare-exchange may fail spuriously, as Rust allows (`atomic_cas_weak_fail`) |
 | `AtomicPtr` compare-exchange and arithmetic, threads | none | rejected | `unsupported_atomic_ptr_cas` | `unsupported Rust atomic operation`: comparing pointers needs their addresses; std calls are rejected elsewhere |
@@ -5227,3 +5228,46 @@ pointers and generic callers share it. No irep2 extension, no C++ change, no sha
   boxed elements stay rejected.
 - Next run: `sort` and `sort_unstable` (the latter stops only at `panic_on_ord_violation`), then
   unions with `f32` and `f64` fields.
+
+## Slice sorting increment
+
+Named next by the previous increment, and what `Vectors/sort_by_key` stopped at. alloc's `sort`,
+`sort_by`, `sort_by_key` and `stable_sort` are admitted, and core's sorts run from their own MIR.
+No irep2 extension, no C++ change, no shared code.
+
+- Fixtures (new, 27): `slice_sort_*` (21), `vec_sort_*` (4), `unsupported_sort_long_tuple`,
+  `unsupported_sort_by_cached_key`.
+- GOTO (`slice_sort_by_key_pass`), in `insert_tail::<(u8, u16), _>`, for each copy:
+  `FUNCTION_CALL: copy_nonoverlapping::precondition_check(_29, _30, 4, 2, 1)`, the `ASSERT` that the
+  ranges do not overlap, then the loop over `ASSIGN dst[i]=src[i]`.
+- GOTO (`slice_sort_runs_fail`), for `sqrt_approx(n)`: `n | 1`, `64 - ctlz`, `>> 1`, `1 << s`,
+  `n >> s`, `+`, `>> 1`, on `unsigned long int` and `unsigned int`. The same formula in Rust equals
+  core's for every `n` below 20000000 and 10^8 random ones. `slice_sort_runs_fail` pins the number
+  of comparisons (4161) for 4097 elements, which depends on it.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1620/1620, Z3 4.13.3 1620/1620. Unit tests:
+  987/987. Built with LLVM 18.
+- Native oracle: 25/25 agree, with Bitwuzla's counterexamples. A panic inside a library function
+  without `#[track_caller]` is now compared by the innermost frame of the backtrace in the fixture,
+  since ESBMC reports the crate's line (`slice_sort_total_order_fail`).
+- Kani 0.69.0: 22/25 agree. `slice_sort_by_nan_fail` and `slice_sort_total_order_fail` fail the same
+  check, but Kani names core's line, and for the second replaces the message;
+  `slice_sort_runs_fail` ran out of time (120 s).
+- Mutation: master fails 26 of the 27 (`unsupported_sort_by_cached_key` is rejected there too).
+  Sorts that do nothing fail 17. Without the `driftsort_main` check `unsupported_sort_long_tuple`
+  fails. A `sqrt_approx` twice too large leaves `slice_sort_runs_fail` without its verdict.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. New match, also under Z3: `Vectors/sort_by_key`. No other harness changes
+  outcome.
+
+| Outcome (per harness) | master `404313c4e` | this PR |
+|---|---|---|
+| verdict matches Kani | 314 (39.1%) | 315 (39.2%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 46 (5.7%) | 45 (5.6%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: those in the matrix row; sorting floats by `total_cmp` can fail on a NaN, whose bits
+  ESBMC leaves open; `Box<T>` elements have no lowered `PartialOrd`, so they sort only by key.
+- Next run: unions with `f32` and `f64` fields, then `PartialOrd` and `Ord` of `Box<T>`.
