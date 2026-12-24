@@ -1,0 +1,3 @@
+regression/termination/github_13235_fail
+regression/termination/github_13235_parallel_solving_fail
+regression/termination/github_13235_result_only_fail
