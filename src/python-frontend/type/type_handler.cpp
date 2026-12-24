@@ -1324,10 +1324,15 @@ const typet type_handler::get_list_type() const
 
 bool type_handler::is_list_type(const typet &t)
 {
-  // Only a pointer to a symbol is migrated: migrate_type crashes on an array
-  // without a size.
-  return t.is_pointer() && t.subtype().is_symbol() &&
-         to_symbol_type(migrate_type(t.subtype())).symbol_name == list_type_id;
+  return t.is_pointer() && is_list_model(t);
+}
+
+bool type_handler::is_list_model(const typet &t)
+{
+  // Only a symbol is migrated: migrate_type crashes on an array without a size.
+  const typet &model = t.is_pointer() ? t.subtype() : t;
+  return model.is_symbol() &&
+         to_symbol_type(migrate_type(model)).symbol_name == list_type_id;
 }
 
 typet type_handler::get_tagged_object_type() const
