@@ -1012,9 +1012,7 @@ bool writes_tracked_variable(
   expr2tc lvalue,
   const std::unordered_set<irep_idt, irep_id_hash> &declared)
 {
-  while (is_index2t(lvalue) || is_member2t(lvalue))
-    lvalue = is_index2t(lvalue) ? to_index2t(lvalue).source_value
-                                : to_member2t(lvalue).source_value;
+  lvalue = whole_object(lvalue);
   return check_var_name(lvalue) ||
          (is_symbol2t(lvalue) && declared.count(to_symbol2t(lvalue).thename));
 }
