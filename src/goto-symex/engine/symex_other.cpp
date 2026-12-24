@@ -188,6 +188,19 @@ void goto_symext::symex_dead(const expr2tc &code)
   if (live && stack_checks_enabled())
     cur_state->top().decrease_stack_frame_size(code2);
 
+  // One 'dead' of a flow graph may end the instances of several loop
+  // iterations, whose exits merge before it. A path has one live instance.
+  if (cur_state->source.pc->location.get_bool("#unscoped"))
+  {
+    auto &locals = cur_state->top().local_variables;
+    std::vector<renaming::level2t::name_record> merged;
+    for (const auto &local : locals)
+      if (local.base_name == identifier)
+        merged.push_back(local);
+    for (const auto &local : merged)
+      locals.erase(local);
+  }
+
   // A Python local outlives its DEAD: readers reach its members through a
   // stored reference (#9169).
   if (config.language.lid == language_idt::PYTHON)

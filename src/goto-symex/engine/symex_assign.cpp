@@ -808,7 +808,8 @@ void goto_symext::symex_assign_structure(
   guard2tc &guard,
   const bool hidden)
 {
-  const struct_type2t &structtype = to_struct_type(lhs->type);
+  const type2tc layout = struct_layout(lhs->type);
+  const struct_type2t &structtype = to_struct_type(layout);
   const constant_struct2t &the_structure = to_constant_struct2t(lhs);
 
   // Explicitly project lhs fields out of structure, assignment will just undo

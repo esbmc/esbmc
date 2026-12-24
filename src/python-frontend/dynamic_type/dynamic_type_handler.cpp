@@ -786,7 +786,7 @@ bool dynamic_type_handler::joins_divergent_kinds(
   bool keeps_value) const
 {
   const bool declared_any =
-    existing && migrate_symbol_type(*existing) == migrate_type(any_type());
+    existing && python_expr::is_void_pointer(migrate_symbol_type(*existing));
   if (
     existing && !declared_any &&
     !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
@@ -934,7 +934,7 @@ void dynamic_type_handler::declare_dynamic_type_names(
       // A name declared Any holds no scalar to copy, and both arms assign it.
       if (
         !copy_existing ||
-        migrate_symbol_type(*existing_symbol) == migrate_type(any_type()))
+        python_expr::is_void_pointer(migrate_symbol_type(*existing_symbol)))
         continue;
       exprt existing_value = build_symbol(*existing_symbol);
       for (const codet &instr : build_tag_field_assigns(
