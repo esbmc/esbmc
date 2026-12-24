@@ -3836,7 +3836,31 @@ no longer waits for esbmc#13120; then, by the ranking, `split_off`, `Vec::from_r
 
 ### Native frontend: writes to immutable statics (esbmc#13180)
 
-Status: in progress (this PR, `vrs/fix-13180-immutable-static-write`). Chosen by the rule
-that a wrong verdict outranks a missing feature: 24 of the 31 challenge texts list "Mutating
-immutable bytes" among the behaviours a proof must exclude, and master proves programs that
-do it.
+Status: done in this PR (`vrs/fix-13180-immutable-static-write`, esbmc#13275). Chosen by
+the rule that a wrong verdict outranks a missing feature: 24 of the 31 files in
+`doc/src/challenges` list "Mutating immutable bytes" among the behaviours a proof must
+exclude, and master proves programs that do it.
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `3e4b997e68` with and without this PR, Linux
+x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; core's MIR runs,
+nothing is copied from verify-rust-std (read at `583ec8f9c776`, for the challenge texts
+only). "Expected" is Miri's result at one input per crate; CBMC was not run.
+
+`scripts/vrs/immutable_static_harnesses.py` writes 168 crates: 12 functions that write
+through a pointer (targets of Ch2, 3 and 6) over 7 integer types, on a nondeterministic
+element of a 4-element static, once `static mut` (valid) and once immutable (undefined).
+Plain `esbmc main.rs`, 60 s:
+
+| Result (168 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
+
+Bounded evidence; no challenge is solved.
+
+**Found on the way, not fixed.** A write through a pointer to an immutable `let` binding
+reads SUCCESSFUL (esbmc#13276).
+
+Next: initialisation tracking (esbmc#12850) and esbmc#13253 (a wrong `offset_from` distance in
+the simplifier), both false proofs on challenge targets; then, by the ranking, `split_off`,
+`Vec::from_raw_parts` and `drain`.

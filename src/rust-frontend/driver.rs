@@ -294,6 +294,7 @@ struct FfiLocal {
     ty: usize,
     name: Slice<u8>,
     is_static: u64,
+    read_only: u64,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -374,8 +375,8 @@ const _: () = {
     assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(offset_of!(FfiOperand, high) == 32);
-    assert!(size_of::<FfiLocal>() == 32 && offset_of!(FfiLocal, name) == 8);
-    assert!(offset_of!(FfiLocal, is_static) == 24);
+    assert!(size_of::<FfiLocal>() == 40 && offset_of!(FfiLocal, name) == 8);
+    assert!(offset_of!(FfiLocal, is_static) == 24 && offset_of!(FfiLocal, read_only) == 32);
     assert!(size_of::<Statement>() == 168 && offset_of!(Statement, line) == 8);
     assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
     assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
@@ -402,6 +403,8 @@ struct Local {
     // 1: holds a borrowed constant, which outlives the function; 2: the
     // static item named `name`, one object shared by every function.
     is_static: u64,
+    // A static whose bytes are immutable: writing them is undefined behaviour.
+    read_only: bool,
 }
 struct Block {
     statements: Vec<Statement>,
@@ -3310,6 +3313,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ty,
             name: format!("const#{temp}"),
             is_static,
+            read_only: false,
         });
         Some(temp)
     }
@@ -3487,13 +3491,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 }
             }
         }
-        let contents = match place {
+        let (contents, read_only) = match place {
             // A zero-sized pointee has no allocation behind its address.
-            _ if layout.is_zst() => ConstValue::ZeroSized,
-            Some((alloc_id, offset)) => ConstValue::Indirect {
-                alloc_id: self.constant_alloc(alloc_id)?,
-                offset,
-            },
+            _ if layout.is_zst() => (ConstValue::ZeroSized, false),
+            Some((alloc_id, offset)) => {
+                let alloc_id = self.constant_alloc(alloc_id)?;
+                let memory = self.tcx.global_alloc(alloc_id).unwrap_memory();
+                let read_only = memory.inner().mutability.is_not();
+                (ConstValue::Indirect { alloc_id, offset }, read_only)
+            }
             None => return None,
         };
         let contents = self.materialize(contents, object)?;
@@ -3525,6 +3531,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Some(name) => self.global_object(name, object, contents)?,
             None => self.build(object, 1, Op::Use, contents)?,
         };
+        self.temps.borrow_mut().last_mut()?.read_only = read_only;
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
         let borrow = self.build(reference, 0, Op::Ref, holder)?;
         if matches!(place, Some((id, _))
@@ -7653,6 +7660,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                         ty: l.ty,
                         name: Slice::from_slice(l.name.as_bytes()),
                         is_static: l.is_static.into(),
+                        read_only: l.read_only.into(),
                     })
                     .collect()
             })
