@@ -4355,23 +4355,33 @@ static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi)
   return true;
 }
 
-/// non_negative_bound of `x << k` for a constant k, as x * 2^k.
+/// Bounds on 2^k for a shift count \p k below \p width.
+static bool
+shift_scale_bound(const expr2tc &k, unsigned width, BigInt &lo, BigInt &hi)
+{
+  if (!non_negative_bound(k, lo, hi) || hi >= width)
+    return false;
+  lo = power(2, lo.to_uint64());
+  hi = power(2, hi.to_uint64());
+  return true;
+}
+
+/// non_negative_bound of `x << k`, as x * 2^k.
 static bool
 shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  if (!is_constant_int2t(shl.side_2) || !non_negative_bound(shl.side_1, lo, hi))
+  BigInt least, greatest;
+  if (
+    !shift_scale_bound(shl.side_2, shl.type->get_width(), least, greatest) ||
+    !non_negative_bound(shl.side_1, lo, hi))
     return false;
-  const BigInt &k = to_constant_int2t(shl.side_2).value;
-  if (k < 0 || k >= shl.type->get_width())
-    return false;
-  const BigInt scale = power(2, k.to_uint64());
-  lo *= scale;
-  hi *= scale;
+  lo *= least;
+  hi *= greatest;
   return hi <= max;
 }
 
-/// non_negative_bound of `x / c` for a constant c > 0, and of `x >> c`, which
-/// is `x / 2^c` once x is known not to be negative.
+/// non_negative_bound of `x / c` for c > 0, and of `x >> c`, which is
+/// `x / 2^c` once x is known not to be negative.
 static bool quotient_bound(
   const expr2tc &x,
   const expr2tc &c,
@@ -4379,19 +4389,15 @@ static bool quotient_bound(
   BigInt &lo,
   BigInt &hi)
 {
-  if (!is_constant_int2t(c) || !non_negative_bound(x, lo, hi))
+  BigInt least, greatest;
+  if (
+    !non_negative_bound(x, lo, hi) ||
+    !(shift ? shift_scale_bound(c, x->type->get_width(), least, greatest)
+            : non_negative_bound(c, least, greatest)) ||
+    least <= 0)
     return false;
-  BigInt divisor = to_constant_int2t(c).value;
-  if (shift)
-  {
-    if (divisor < 0 || divisor >= x->type->get_width())
-      return false;
-    divisor = power(2, divisor.to_uint64());
-  }
-  if (divisor <= 0)
-    return false;
-  lo /= divisor;
-  hi /= divisor;
+  lo /= greatest;
+  hi /= least;
   return true;
 }
 
@@ -4428,15 +4434,17 @@ static bool bitor_bound(
 }
 
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
-/// in them without wrapping: built from non-negative constants, symbols the
-/// simplify_assumptions or an unsigned type bound, `%` and `&` by a constant,
-/// `<<`, `>>` and `/` by a constant, `?:` of two so bounded values (the true
-/// one under its condition), and `+`, `*`, `|`, `^` and casts of operands so
-/// bounded. False when no such bounds are known.
+/// in them without wrapping: built from non-negative constants, booleans,
+/// symbols the simplify_assumptions or an unsigned type bound, `%` and `&` by a
+/// constant, `?:` of two so bounded values (the true one under its condition),
+/// and `+`, `*`, `/`, `<<`, `>>`, `|`, `^` and casts of operands so bounded.
+/// False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
+  lo = 0;
+  hi = 1;
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
-    return false;
+    return is_bool_type(e);
   const unsigned width = e->type->get_width();
   const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
   BigInt alo, ahi, blo, bhi;
