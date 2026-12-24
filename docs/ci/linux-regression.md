@@ -80,7 +80,7 @@ renamed, previously skipped or zero-duration test uses the maximum measured
 duration under its test-name parent, or the global maximum if that parent has
 no positive measurement. Removed tests never enter the current inventory.
 The plan records the source, predicted per-shard sums and fallback counts.
-These sums estimate work; they are not predicted CTest wall times under `-j2`.
+These sums estimate work; they are not predicted CTest wall times of the parallel runs.
 `linux_tests.py plan` asks CTest for each selection and fails unless the
 producer and the shards cover the baseline exactly once; it also fails on a
 test with `DEPENDS`, `FIXTURES_*`, `RESOURCE_LOCK`, `RUN_SERIAL` or `PROCESSORS`,
@@ -144,7 +144,7 @@ their tests and CPython check in the build job unless they opt in.
 
 ## Results and the summary
 
-Each executor runs `ctest ... -j2 --no-tests=error --output-junit` under
+Each executor runs `ctest --no-tests=error --output-junit` (`-j3` in the shards, `-j2` in the producer) under
 `linux_tests.py run`, which samples the job's cgroup memory once a second and
 writes `report.json` into the artifact `linux-result-<executor>-<attempt>`.
 The same artifact retains the resource specification, selected inventory,
