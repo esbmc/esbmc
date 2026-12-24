@@ -99,10 +99,12 @@ exprt python_dict_handler::handle_dict_get(
     (result_type.is_pointer() &&
      type_utils::is_char_integer(result_type.subtype()));
   const bool use_optional = no_explicit_default && !is_string_result;
-  // Normalize string types to char* so the result variable holds a proper
-  // pointer, not a zero-length char array.
+  // A str result is typed as an Optional[str] annotation is: a pointer to its
+  // char array, NULL for None, which `is None` tests (a bare char * may also
+  // be a union that holds an int).
   typet normalized_result_type =
-    is_string_result ? gen_pointer_type(char_type()) : result_type;
+    is_string_result ? gen_pointer_type(type_handler_.get_typet("str", 0))
+                     : result_type;
   typet effective_result_type =
     use_optional ? type_handler_.build_optional_type(normalized_result_type)
                  : normalized_result_type;
@@ -214,8 +216,7 @@ exprt python_dict_handler::handle_dict_get(
   {
     // For string types: cast void* directly to char* (same as
     // handle_dict_subscript). Avoid casting to char[0] which is unusable.
-    exprt value_as_string =
-      build_typecast(obj_value, gen_pointer_type(char_type()));
+    exprt value_as_string = build_typecast(obj_value, normalized_result_type);
     retrieved_value = value_as_string;
   }
   else
