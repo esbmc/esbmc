@@ -10101,9 +10101,21 @@ void python_converter::store_compound_result(
     rhs = promote_to_complex(rhs);
   }
 
+  // A tuple has no in-place +=: the name is bound to the longer tuple and
+  // takes its type, as in `t = t + u`.
+  exprt stored = lhs;
+  if (
+    lhs.is_symbol() && tuple_handler_->is_tuple_type(lhs.type()) &&
+    tuple_handler_->is_tuple_type(rhs.type()) && lhs.type() != rhs.type())
+  {
+    symbol_table_.find_symbol(lhs.identifier())
+      ->set_type(migrate_type(rhs.type()));
+    stored.type() = rhs.type();
+  }
+
   mark_augassign_list_escaped(lhs, rhs);
   set_presence_flag(lhs, target, target_block);
-  target_block.copy_to_operands(get_compound_store(lhs, rhs, loc));
+  target_block.copy_to_operands(get_compound_store(stored, rhs, loc));
 }
 
 // NumPy's in-place ufuncs cast with the same_kind rule: a float result does
