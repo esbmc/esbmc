@@ -466,15 +466,14 @@ protected:
     return std::nullopt;
   }
 
-  /// Whether module @p i imports @p func under its own name.
-  bool passes_on(size_t i, const std::string &func) const
+  static bool imports_name(const nlohmann::json &ast, const std::string &name)
   {
-    const auto it = imports_[i].find(func);
-    return it != imports_[i].end() &&
-           std::any_of(
-             it->second.begin(), it->second.end(), [&](const auto &import) {
-               return import.name == func;
-             });
+    for (const auto &stmt : ast["body"])
+      if (is_node(stmt, "ImportFrom"))
+        for (const auto &alias : stmt["names"])
+          if (alias["name"] == name && alias["asname"].is_null())
+            return true;
+    return false;
   }
 
   /// Whether the module imported as @p name binds @p func itself, if only on
@@ -486,7 +485,7 @@ protected:
         modules_[i].name == name &&
         (find_function(modules_[i].read->at("body"), func) ||
          (json_utils::count_name_bindings(*modules_[i].read, func) &&
-          !passes_on(i, func))))
+          !imports_name(*modules_[i].read, func))))
         return true;
     return false;
   }
@@ -1109,16 +1108,6 @@ private:
     size_t module;
   };
 
-  static bool imports_name(const nlohmann::json &ast, const std::string &name)
-  {
-    for (const auto &stmt : ast["body"])
-      if (is_node(stmt, "ImportFrom"))
-        for (const auto &alias : stmt["names"])
-          if (alias["name"] == name && alias["asname"].is_null())
-            return true;
-    return false;
-  }
-
   /// The `Cls(...)` a method receiver is: the call itself, or a name one module
   /// binds once, at top level, to it that the caller is or imports.
   std::optional<instance>
@@ -1337,12 +1326,9 @@ private:
   /// types no def, as under an `if`: no def of that name elsewhere is called.
   bool reaches_untyped_def(const nlohmann::json &func, size_t caller) const
   {
-    if (!is_node(func, "Name"))
-      return false;
-    const std::optional<imported_name> import = import_of(func["id"], caller);
-    if (!import)
-      return false;
-    for (size_t i = 0; i < modules_.size(); ++i)
+    const std::optional<imported_name> import =
+      is_node(func, "Name") ? import_of(func["id"], caller) : std::nullopt;
+    for (size_t i = 0; import && i < modules_.size(); ++i)
       if (modules_[i].name == import->module)
         return !defines(i, import->name) && !imports_[i].count(import->name) &&
                !has_star_import(modules_[i].read->at("body")) &&

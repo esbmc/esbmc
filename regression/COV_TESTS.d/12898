@@ -14,5 +14,7 @@ regression/python/github_12898_same_name_fail
 regression/python/github_12898_tuple_list
 regression/python/github_12898_tuple_list_fail
 regression/python/github_12898_two_imports_refused
+regression/python/github_12898_two_scopes
+regression/python/github_12898_two_scopes_fail
 regression/python/github_13118
 regression/python/github_13118_fail
