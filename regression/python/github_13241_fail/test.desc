@@ -2,5 +2,5 @@ CORE
 main.py
 --unwind 8 --multi-property
 ^VERIFICATION FAILED$
-^  FAILED +\[global\.assertion\.[0-9]+\] +line +11 +assertion
+^  FAILED +\[global\.assertion\.[0-9]+\] +line +12 +assertion
 ^\*\* 1 of [0-9]+ properties failed

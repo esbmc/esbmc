@@ -1,4 +1,5 @@
 class V:
+
     def __init__(self, a: int) -> None:
         self.a = a
 
@@ -7,5 +8,5 @@ class V:
 
 
 v = V(3)
-assert v ** 4 == 7
-assert v ** 4 == 81
+assert v**4 == 7
+assert v**4 == 81
