@@ -2815,9 +2815,20 @@ exprt python_converter::probe_rhs_type(
 {
   code_blockt dropped;
   code_blockt *saved_block = current_block;
+  // A walrus records the element types of the value it binds.
+  std::optional<element_type_registry> saved_types;
   if (contains_named_expr(value))
+  {
     current_block = &dropped;
+    saved_types = element_type_registry_;
+  }
   const bool saved_probe = std::exchange(in_rhs_type_probe_, true);
+  const auto restore = [&] {
+    current_block = saved_block;
+    in_rhs_type_probe_ = saved_probe;
+    if (saved_types)
+      element_type_registry_ = std::move(*saved_types);
+  };
   exprt probed;
   try
   {
@@ -2825,12 +2836,10 @@ exprt python_converter::probe_rhs_type(
   }
   catch (...)
   {
-    current_block = saved_block;
-    in_rhs_type_probe_ = saved_probe;
+    restore();
     throw;
   }
-  current_block = saved_block;
-  in_rhs_type_probe_ = saved_probe;
+  restore();
   return probed;
 }
 
@@ -9711,9 +9720,15 @@ void python_converter::get_var_assign(
       // nothing meaningful and is removed.
       python_expr::set_symbol_type_if_carried(*lhs_symbol, rhs.type());
 
-      code_declt decl(symbol_expr(*lhs_symbol), rhs);
+      // Stored, not given as the declaration's value: a class attribute has
+      // static lifetime, so that value would be its static initializer, read
+      // before the class body runs.
+      code_declt decl(symbol_expr(*lhs_symbol));
       decl.location() = location_begin;
       target_block.copy_to_operands(decl);
+      code_assignt store(symbol_expr(*lhs_symbol), rhs);
+      store.location() = location_begin;
+      target_block.copy_to_operands(store);
       if (type_assertions_enabled() && can_emit_annotation_check)
         get_typechecker().emit_type_annotation_assertion(
           lhs,

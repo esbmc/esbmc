@@ -367,7 +367,7 @@ typet python_converter::narrow_union_to_member(const std::string &member_name)
     return type_handler_.build_optional_type(base_type);
 
   // List types are already pointers.
-  if (base_type == type_handler_.get_list_type())
+  if (type_handler::is_list_type(base_type))
     return base_type;
 
   return gen_pointer_type(base_type);
@@ -459,7 +459,7 @@ typet python_converter::get_optional_type(const nlohmann::json &slice)
     if (type_utils::is_optional_scalar(base_type))
       return type_handler_.build_optional_type(base_type);
     // A list is already a reference, NULL for None, as in Optional[List[T]].
-    if (base_type == type_handler_.get_list_type())
+    if (type_handler::is_list_type(base_type))
       return base_type;
     return gen_pointer_type(base_type);
   }
@@ -880,7 +880,7 @@ typet python_converter::get_type_from_annotation(
         return type_handler_.build_optional_type(base_type);
       }
 
-      if (base_type == type_handler_.get_list_type())
+      if (type_handler::is_list_type(base_type))
         return base_type;
 
       if (contains_none)
