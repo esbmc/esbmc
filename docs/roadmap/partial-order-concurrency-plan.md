@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-20):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-24):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -42,12 +42,13 @@ and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
-merged, and so is the fix for an `_Atomic` increment through a pointer
-(#12412); the result of `pthread_detach` is in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
+merged, and so are the fix for an `_Atomic` increment through a pointer
+(#12412) and the result of `pthread_detach` (#12604); every task #11730 lists now gets the right answer at unwind 2 and 3.
 A read through `memcpy`, `memmove`, `memcmp` or `memchr` is an event (§4,
 phase 4).
-The removal of #11284's encoding (part of the SV-COMP wrapper's PR) is in
-review. Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
+The SV-COMP wrapper's `--partial-order` flag is merged (#11141), with the
+removal of #11284's encoding; on `unreach-call` it gains 35 tasks and loses 2
+(§4, phase 4). Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
 verdict differs from the default's (§4, phase 4).
 Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
@@ -88,7 +89,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-20.
+**Last updated:** 2026-12-24.
 
 ## 1. Goal
 
@@ -580,6 +581,16 @@ flags and `--smt-symex-assert` turn on (`partial_order_reject_smt_*`). Only
 those flags encode steps during symex, so the
 memory model's constraints now always precede every encoded step, and
 #11284's encoding of the steps spliced in front is removed.
+
+Benchexec on the 789 `unreach-call` concurrency tasks of `svcomp27-freeze`
+(`c9813a5008`, 900 s, 7 GB, one machine), the wrapper with and without its
+`--partial-order` flag: the default command gets 486 right (score 639) and
+the flag 519 (score 695), with no wrong result in either. The flag gains 35
+tasks and loses 2, `pthread/triangular-longest-1` and `-2`. UAutomizer
+confirms 144 of the default's 153 correctness witnesses and 154 of the
+flag's 176, refuting none, and 61 of 333 and 64 of 343 violation witnesses. What remains of this
+phase is the maintainer's: whether a run definition passes the flag, whether
+`no-data-race` is measured with it, and whether `--schedule` is removed.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints
