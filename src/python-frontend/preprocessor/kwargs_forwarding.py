@@ -11,13 +11,9 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import has_star_import
+from preprocessor.binding_sites import classes_by_name, has_star_import
 from preprocessor.check_type_lowering import _bound_names
 from preprocessor.kwargs_gets import kwargs_get_defaults, read_kwargs_gets_as_parameters
-
-
-def _class_defs(module):
-    return {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
 
 
 def _takes_self_and_kwargs(args):
@@ -128,7 +124,7 @@ def _base_of(module, child):
     `module` with no base of its own; else None."""
     if len(child.bases) != 1 or not isinstance(child.bases[0], ast.Name):
         return None
-    base = _class_defs(module).get(child.bases[0].id)
+    base = classes_by_name(module).get(child.bases[0].id)
     return base if base is not None and not base.bases else None
 
 
@@ -207,7 +203,7 @@ def forward_init_kwargs(module):
         return
     bind_counts = Counter(name for node in ast.walk(module) for name in _bound_names(node))
     done = set()
-    for first in list(_class_defs(module).values()):
+    for first in list(classes_by_name(module).values()):
         found = _family(module, first)
         if found is None or found[0].name in done:
             continue
