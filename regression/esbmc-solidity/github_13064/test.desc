@@ -1,0 +1,4 @@
+CORE
+contract.solast
+--sol contract.sol --contract Probe --unwind 2 --no-unwinding-assertions --bound
+^VERIFICATION SUCCESSFUL$

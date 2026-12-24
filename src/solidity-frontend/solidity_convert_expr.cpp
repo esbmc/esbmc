@@ -2577,7 +2577,8 @@ bool solidity_convertert::get_new_object_expr(
       if (opt_name == "value")
       {
         exprt value_expr;
-        nlohmann::json val_type = expr["expression"]["argumentTypes"][0];
+        const nlohmann::json val_type = {
+          {"typeIdentifier", "t_uint256"}, {"typeString", "uint256"}};
         if (get_expr(opt, val_type, value_expr))
           return true;
 
