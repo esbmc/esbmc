@@ -14,7 +14,7 @@ import copy
 
 from preprocessor.binding_sites import binding_sites, parent_map
 from preprocessor.function_value_methods import _binding_count
-from preprocessor.iter_next_lowering import _scope_nodes
+from preprocessor.receiver_classes import _own_nodes
 
 _REFLECTION = {
     "type", "repr", "str", "format", "vars", "dir", "getattr", "setattr", "hasattr", "delattr",
@@ -182,7 +182,7 @@ def _constructor_calls(module, cls):
     """The calls of `cls` and the `isinstance` calls testing against it, when every other read
     of its name is a module-level call of it."""
     parents = parent_map(module)
-    module_nodes = {id(n) for n in _scope_nodes(module)}
+    module_nodes = {id(n) for n in _own_nodes(module.body)}
     calls, tests = [], []
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id == cls.name:

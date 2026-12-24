@@ -40,8 +40,8 @@ enum class rust_typet : uint32_t
   union_ = 24,
   // A struct whose last field is a slice (`PolymorphicIter<[MaybeUninit<T>]>`),
   // a `dyn` value (`RcInner<dyn Trait>`) or another such struct. It and a
-  // reference to it are a struct of one pointer per sized field and the tail
-  // slice; with a `dyn` tail, of the object's address and its metadata.
+  // reference to it are a struct of the object's address and its metadata: the
+  // slice's length, or the `dyn` value's tag and alignment.
   tail_struct = 25
 };
 
@@ -201,8 +201,10 @@ enum class rust_opt : uint32_t
   float_to_int_unchecked = 95,
   // lhs, a usize, as the thin raw pointer type of the destination.
   int_to_ptr = 96,
-  // dst, a float, is the sine (variant 0) or cosine (variant 1) of the float
-  // lhs. libm's result is unspecified: an enclosure, not one value.
+  // dst, a float, is a function of the float lhs: sin (variant 0), cos (1),
+  // powi (2, by the i32 rhs), exp (3), exp2 (4), ln (5), log2 (6), log10 (7)
+  // or powf (8, by the float rhs). libm's result is unspecified: an enclosure,
+  // not one value.
   float_enclosure = 97,
   // dst is the all-zero value of its type. The driver passes only types whose
   // all-zero bit pattern is valid.
@@ -215,8 +217,8 @@ enum class rust_opt : uint32_t
   // the other: each element is wrapped in, or read out of, its `value`.
   maybe_uninit_array = 100,
   // lhs, a reference to a struct ending in an array or in a sized value, as a
-  // reference to the struct ending in the slice of that array, or in the `dyn`
-  // value with the tag rhs (tail_struct).
+  // reference to the struct ending in the slice of that array, whose length is
+  // rhs, or in the `dyn` value with the tag rhs (tail_struct).
   unsize_tail_struct = 101,
   // lhs, a `&[u8]`; rhs, a usize scratch local. Asserted: the slice is
   // nonempty, its last byte is nul and no other byte is.

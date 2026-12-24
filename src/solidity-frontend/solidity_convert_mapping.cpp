@@ -339,6 +339,14 @@ bool solidity_convertert::get_new_mapping_index_access(
   }
   else
   {
+    if (passes_mappings)
+    {
+      // A write to a member of the value would only reach a copy of it.
+      log_error(
+        "Mappings to structs are not supported when a function takes or "
+        "returns a mapping");
+      return true;
+    }
     val_flg = "generic";
     // void *
     func_type = pointer_typet(empty_typet());
