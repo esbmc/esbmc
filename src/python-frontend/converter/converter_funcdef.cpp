@@ -6267,6 +6267,7 @@ size_t python_converter::register_function_argument(
   {
     get_typechecker().cache_annotation_types(
       *stored_param, element["annotation"]);
+    stored_param->is_set = type_utils::is_set_annotation(element["annotation"]);
 
     seed_list_param_element_type(element, id, arg_id, inserted_index);
   }

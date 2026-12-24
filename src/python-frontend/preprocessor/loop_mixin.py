@@ -220,7 +220,7 @@ class LoopMixin:
         node.iter = self._enum_members(node.iter)
         self._update_assignment_call_origins([node.target], None)
         self._forget_literals_changed_in_loop(node)
-        node.iter = self._unwrap_nditer_iter(node.iter)
+        node.iter = self._unwrap_list_of_str(self._unwrap_nditer_iter(node.iter))
         lowered = self._lower_iterator_protocol_for(node)
         if lowered is not None:
             return lowered
