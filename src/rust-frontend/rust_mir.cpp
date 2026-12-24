@@ -125,13 +125,16 @@ std::vector<uint64_t> natural_offsets(const std::vector<type2tc> &fields)
   return offsets;
 }
 
-// The indices of n fields in the order of their offsets.
-std::vector<size_t> memory_order(const std::vector<uint64_t> &offsets, size_t n)
+// The indices of the fields in the order of their offsets; a zero-sized field
+// precedes the one it shares its offset with.
+std::vector<size_t> memory_order(
+  const std::vector<uint64_t> &offsets,
+  const std::vector<type2tc> &fields)
 {
-  std::vector<size_t> order(n);
+  std::vector<size_t> order(fields.size());
   std::iota(order.begin(), order.end(), 0);
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return offsets[a] < offsets[b];
+  std::ranges::stable_sort(order, {}, [&](size_t i) {
+    return std::pair(offsets[i], !type_byte_size(fields[i]).is_zero());
   });
   return order;
 }
@@ -162,10 +165,11 @@ type2tc placed_struct(
     names.emplace_back(std::string(pad_prefix) + std::to_string(names.size()));
     end = offset;
   };
-  for (const size_t i : memory_order(offsets, fields.size()))
+  for (const size_t i : memory_order(offsets, fields))
   {
     const uint64_t size = type_byte_size(fields[i]).to_uint64();
-    if (size)
+    // A zero-sized field of an enum may lie inside another variant's payload.
+    if (size || offsets[i] > end)
       pad_to(offsets[i]);
     members.push_back(fields[i]);
     names.push_back(field_names[i]);
@@ -534,6 +538,10 @@ private:
   size_t block_count = 0;
   // Some statement compares pointers for identity.
   bool identity = false;
+  // Some statement casts a fn pointer to a raw pointer or an address.
+  bool fn_to_pointer = false;
+  // The functions whose address is taken, each with its fn pointer type.
+  std::set<std::pair<size_t, size_t>> addressed;
   // Some union has a float field.
   bool float_union = false;
   std::vector<expr2tc> body;
@@ -634,6 +642,11 @@ private:
     bool overlapping,
     const locationt &loc);
   void unmodelled(const rust_statementt &object, const char *what);
+  void require_in_bounds(
+    const expr2tc &when,
+    const expr2tc &a,
+    const expr2tc &b,
+    const locationt &loc);
   void check_offset_bounds(
     bool in_bounds,
     const expr2tc &start,
@@ -651,7 +664,10 @@ private:
     const expr2tc &pointer,
     const expr2tc &size,
     const locationt &loc);
-  bool compares_identity() const;
+  void scan_statements();
+  expr2tc into_function(const expr2tc &pointer) const;
+  expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
+  void pointer_to_fn(const rust_statementt &object);
   void align_allocation(
     const expr2tc &pointer,
     const expr2tc &align,
@@ -972,7 +988,7 @@ type2tc convertert::struct_type(
     else if (info.kind == rust_typet::enum_)
       overlap_payloads(tag, fields, field_names, offsets);
   }
-  field_order[tag] = memory_order(offsets, fields.size());
+  field_order[tag] = memory_order(offsets, fields);
   // Only `repr(packed)` aligns a struct of rustc's layout less than its fields.
   const bool packed = info.offsets.size && info.align &&
                       std::ranges::any_of(fields, [&](const type2tc &f) {
@@ -2191,6 +2207,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::function_address:
     return {
       function_address(value.variant, destination), rust_typet::fn_pointer};
+  case rust_opt::fn_to_pointer:
+    return {cast(types[destination], lhs), this->kind(destination)};
   case rust_opt::null_pointer:
     return {gen_zero(types[destination]), reference};
   case rust_opt::ref:
@@ -2414,6 +2432,9 @@ void convertert::statement(const rust_statementt &object)
       code_assert2tc(notequal2tc(pointer, gen_zero(pointer->type)), check));
     return;
   }
+  case rust_opt::pointer_to_fn:
+    pointer_to_fn(object);
+    return;
   case rust_opt::valid_value:
     check_validity(object);
     return;
@@ -2528,6 +2549,9 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assert2tc(valid_char(rhs), check));
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
+    [[fallthrough]];
+  case rust_opt::fn_to_pointer:
+    rhs = cast_address(operand(object.lhs).first, rhs);
     break;
   case rust_opt::ctlz_nonzero:
   case rust_opt::cttz_nonzero:
@@ -2856,8 +2880,8 @@ void convertert::record_extent(
     body.push_back(code_assign2tc(extent(pointer), size, loc));
 }
 
-// Whether a statement asks if two pointers are the same.
-bool convertert::compares_identity() const
+// Collects what the lowering of a statement needs to know of all the others.
+void convertert::scan_statements()
 {
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
@@ -2865,14 +2889,70 @@ bool convertert::compares_identity() const
     for (size_t j = 0; j < blocks.size; ++j)
     {
       const auto &statements = blocks.data[j].statements;
-      const auto *end = statements.data + statements.size;
-      if (std::any_of(statements.data, end, [](const rust_statementt &s) {
-            return s.op == rust_opt::offset_from && s.variant == 2;
-          }))
-        return true;
+      std::for_each(
+        statements.data,
+        statements.data + statements.size,
+        [this](const rust_statementt &s) {
+          identity |= s.op == rust_opt::offset_from && s.variant == 2;
+          fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
+          if (s.op == rust_opt::function_address)
+            addressed.emplace(s.variant, index(s.overflow, types.size()));
+        });
     }
   }
-  return false;
+}
+
+// Whether `pointer` points into a function. Only a cast of a fn pointer makes
+// one of any other type.
+expr2tc convertert::into_function(const expr2tc &pointer) const
+{
+  expr2tc result = gen_false_expr();
+  for (const auto &[function, type] : addressed)
+    result =
+      or2tc(result, same_object2tc(pointer, function_address(function, type)));
+  return result;
+}
+
+// `value`, the cast of `from`, unless that is the address of a function, which
+// Rust leaves open: two casts of one function may differ and two functions may
+// share an address. It is not null, and lies in the lower half of the address
+// space on the supported targets.
+expr2tc
+convertert::cast_address(const expr2tc &from, const expr2tc &value) const
+{
+  if (!fn_to_pointer || !is_pointer_type(from) || !is_bv_type(value))
+    return value;
+  const type2tc &t = value->type;
+  const expr2tc one = gen_one(t);
+  const expr2tc nonzero = add2tc(t, one, lshr2tc(t, gen_nondet(t), one));
+  const expr2tc at_start = equality2tc(
+    pointer_offset2tc(signed_size_type2(), from),
+    gen_zero(signed_size_type2()));
+  return if2tc(
+    t, into_function(from), if2tc(t, at_start, nonzero, gen_nondet(t)), value);
+}
+
+// A fn pointer that is not a function's address, or is called with another
+// signature, is undefined behaviour. The types are compared as Rust's.
+void convertert::pointer_to_fn(const rust_statementt &object)
+{
+  const auto [dst, dst_type] = place(object.dst);
+  const auto [pointer, pointer_kind] = operand(object.lhs);
+  if (!is_pointer_type(pointer) || kind(dst_type) != rust_typet::fn_pointer)
+    invalid("malformed fn pointer transmute");
+  expr2tc valid = gen_false_expr();
+  for (const auto &[function, type] : addressed)
+    if (type == dst_type)
+      valid = or2tc(
+        valid,
+        equality2tc(
+          pointer, cast(pointer->type, function_address(function, type))));
+  const auto loc = location(object.line);
+  auto check = loc;
+  check.comment("transmute to a fn pointer of no function of its type");
+  body.push_back(code_assert2tc(valid, check));
+  body.push_back(code_assume2tc(valid, loc));
+  body.push_back(code_assign2tc(dst, cast(dst->type, pointer), loc));
 }
 
 // Records the alignment of the layout `pointer` was allocated with. The global
@@ -3169,25 +3249,19 @@ expr2tc convertert::malloc_function()
   return allocation_function("malloc");
 }
 
-// `intrinsics::offset` (`in_bounds`; `arith_offset` wraps): a nonzero offset
-// needs the start and the result in bounds of one allocation or one past its
-// end. Reading the byte before a pointer, or the byte itself at the start of
-// its object, makes the dereference checks state that. A zero count or a
-// zero-sized pointee has no requirement.
-void convertert::check_offset_bounds(
-  bool in_bounds,
-  const expr2tc &start,
-  const expr2tc &result,
-  const expr2tc &count,
+// If `when` holds, each pointer lies in a live allocation or one past its end.
+// Reading the byte before a pointer, or the byte itself at the start of its
+// object, makes the dereference checks state that.
+void convertert::require_in_bounds(
+  const expr2tc &when,
+  const expr2tc &a,
+  const expr2tc &b,
   const locationt &loc)
 {
-  const type2tc pointee = pointee_of(start->type);
-  if (!in_bounds || is_empty_type(pointee) || type_byte_size(pointee).is_zero())
-    return;
   const type2tc byte = get_uint8_type();
   const type2tc byte_pointer = pointer_type2tc(byte);
   std::vector<expr2tc> reads;
-  for (const expr2tc &pointer : {start, result})
+  for (const expr2tc &pointer : {a, b})
   {
     const expr2tc bytes = typecast2tc(byte_pointer, pointer);
     const expr2tc last = if2tc(
@@ -3199,17 +3273,31 @@ void convertert::check_offset_bounds(
       sub2tc(byte_pointer, bytes, constant_int2tc(size_type2(), 1)));
     reads.push_back(code_expression2tc(dereference2tc(byte, last), loc));
   }
-  body.push_back(code_ifthenelse2tc(
-    notequal2tc(count, gen_zero(count->type)),
-    code_block2tc(reads),
-    expr2tc(),
-    loc));
+  body.push_back(
+    code_ifthenelse2tc(when, code_block2tc(reads), expr2tc(), loc));
 }
 
-// Both pointers lie in one object and, for `offset_from` ("Safety"), their
-// distance in bytes is an exact multiple of the element's size. A comparison
-// (variant 1, or 2 for `==` and `!=`) has no such rule, and with null is
-// defined for any pointer.
+// `intrinsics::offset` (`in_bounds`; `arith_offset` wraps): a nonzero offset
+// needs the start and the result in bounds of one allocation. A zero count or
+// a zero-sized pointee has no requirement.
+void convertert::check_offset_bounds(
+  bool in_bounds,
+  const expr2tc &start,
+  const expr2tc &result,
+  const expr2tc &count,
+  const locationt &loc)
+{
+  const type2tc pointee = pointee_of(start->type);
+  if (!in_bounds || is_empty_type(pointee) || type_byte_size(pointee).is_zero())
+    return;
+  require_in_bounds(
+    notequal2tc(count, gen_zero(count->type)), start, result, loc);
+}
+
+// Both pointers lie in one object and, for `offset_from` ("Safety"), are in
+// bounds of it unless they are equal, at a distance in bytes that is an exact
+// multiple of the element's size. A comparison (variant 1, or 2 for `==` and
+// `!=`) has no such rules, and with null is defined for any pointer.
 void convertert::distance_precondition(const rust_statementt &object)
 {
   const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
@@ -3220,6 +3308,10 @@ void convertert::distance_precondition(const rust_statementt &object)
     body.push_back(code_assert2tc(condition, check));
     body.push_back(code_assume2tc(condition, loc));
   };
+  if (fn_to_pointer)
+    require(
+      not2tc(and2tc(into_function(a), into_function(b))),
+      "distance or comparison of function addresses");
   const bool comparison = object.variant != 0;
   const expr2tc null_operand = and2tc(
     constant_bool2tc(comparison),
@@ -3232,12 +3324,15 @@ void convertert::distance_precondition(const rust_statementt &object)
   require(
     or2tc(or2tc(same_object2tc(a, b), null_operand), distinct),
     "distance or comparison of pointers to different objects");
-  const BigInt size = type_byte_size(pointee_of(a->type));
-  if (comparison || size <= 1)
+  if (comparison)
     return;
   const type2tc bytes = signed_size_type2();
   const expr2tc distance =
     sub2tc(bytes, pointer_offset2tc(bytes, a), pointer_offset2tc(bytes, b));
+  require_in_bounds(notequal2tc(distance, gen_zero(bytes)), a, b, loc);
+  const BigInt size = type_byte_size(pointee_of(a->type));
+  if (size <= 1)
+    return;
   require(
     equality2tc(
       modulus2tc(bytes, distance, constant_int2tc(bytes, size)),
@@ -3861,7 +3956,8 @@ void convertert::write_bytes(const rust_statementt &object)
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
 // unsafe code: undefined behaviour unless both ranges are valid for `count`
 // elements of `T`; `copy_nonoverlapping` also requires that they do not
-// overlap. The ranges are compared as addresses, and each element is copied
+// overlap, and both need aligned pointers even if `count` is 0 ("Safety").
+// The ranges are compared as addresses, and each element is copied
 // through its own dereferences, which symex checks for null, dangling,
 // out-of-bounds and misaligned pointers. An overlapping `copy` is a memmove:
 // backward when the destination lies above the source in one object.
@@ -3883,6 +3979,17 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     size_type2(),
     count,
     constant_int2tc(size_type2(), type_byte_size(element)));
+  for (const expr2tc &pointer : {source, target})
+    if (object.variant > 1)
+      body.push_back(assertion(
+        equality2tc(
+          bitand2tc(
+            size_type2(),
+            typecast2tc(size_type2(), pointer),
+            constant_int2tc(size_type2(), BigInt(object.variant - 1))),
+          gen_zero(size_type2())),
+        "copy of a misaligned pointer",
+        loc));
   if (!overlapping)
   {
     const expr2tc from =
@@ -4897,7 +5004,7 @@ void convertert::convert()
   if (!mir.functions.size || mir.functions.data[0].arg_count)
     invalid("expected an entry point without parameters");
   declare_types();
-  identity = compares_identity();
+  scan_statements();
   const auto is_float = [](const type2tc &t) { return is_floatbv_type(t); };
   float_union = std::ranges::any_of(types, [&](const type2tc &t) {
     return is_union_type(t) &&

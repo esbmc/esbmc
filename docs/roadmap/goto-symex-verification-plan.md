@@ -61,9 +61,9 @@ traced out of this subsystem into `src/pointer-analysis`.
   is proved in 20 to 25 s and its mutant fails (§15 M9, WI-4, 2026-12-21).
 - Found and fixed 2026-12-22: a counterexample over a very large array kept by
   `--no-slice` ran out of memory while the trace was built (§15 M9 (WI-6,
-  seventeenth step)). `--all-witnesses` still reads every element of such an
-  array. A GraphML witness printed a constant one in full, fixed 2026-12-24
-  (eighteenth step).
+  seventeenth step)). A GraphML witness printed a constant one in full, and
+  `--all-witnesses` read every element of such an array, both fixed 2026-12-24
+  (eighteenth and nineteenth steps).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -14571,6 +14571,56 @@ corpus was not run. Not done: SV-COMP, the Mode C proof, and `--all-witnesses`
 for an array too large to read in full. Next run: that one, or, once #13163
 merges, `std::string::replace`'s count.
 
+### M9 (WI-6, nineteenth step) — 2026-12-24, `--all-witnesses` read every element of a large array
+
+Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4
+cores, 15 GB, master `9894e4603`. The item the two steps above left open.
+
+`zero_fill_array` built one value per element, and `make_blocking_expr` one
+conjunct per element. Above 2^17 elements a witness now holds zero updated with
+the elements that a step on the trace reads (`read_large_array`), each index
+taken from the model, and only those are blocked. A run that agrees on every
+element it reads is the same run, so `UNSAT after N witnesses` still means that
+the set is complete; two inputs that differ only in unread elements are no
+longer counted twice. The read set is matched by array type, so it can list an
+element of another array of that type, which adds witnesses but drops none. The
+value prints as `ARRAY_OF(0) WITH [i:=v]`, and `convert_array_of` no longer
+repeats its element more than 2^17 times. Probe: `char a[n]; assert(a[n - 2] !=
+5 || a[n - 1] != 7)`, `--all-witnesses --max-witnesses 2`, wall time and peak
+RSS, one run each, under an 8 GB address-space limit:
+
+| n | solver | master | change |
+|---|---|---|---|
+| 2^17 | Bitwuzla | 16.2 s, 1,931 MB | 16.7 s, 1,932 MB |
+| 2^17 | Z3 | out of memory after 1 witness, 38 s | the same, 39 s |
+| 2^18 | Bitwuzla | 41.1 s, 3,768 MB | 0.64 s, 189 MB |
+| 2^18 | Z3 | out of memory after 1 witness, 39 s | 0.64 s, 189 MB |
+| 2^40 | both | out of memory, no verdict | 0.8 to 0.9 s, 189 MB |
+
+`--generate-ctest-testcase` crashed on the 2^40 array (`std::bad_alloc`) and no
+longer does. `--generate-testcase` writes the same file as master for a
+150,000-byte `__VERIFIER_nondet_memory` object, compared by hand: no test pins
+it, since a run takes 35 s. Probes with a known number of witnesses, through
+`memcpy`, `memcmp`, a loop, a branch, an indirect index, a cast to a wider or
+narrower type and a copied struct, give that number under both solvers.
+
+`all_witnesses_large_array{,_index,_struct}_fail` and `ctest_large_array_fail`
+fail on master and pass now, under both solvers; `all_witnesses_large_array`
+passes both ways. Of the 478 tests that ask for witnesses, test cases or
+coverage, 24 fail: 22 need the Python frontend (not built), and `github_10913`
+and `github_10913_two_inputs` fail on master too. Under Z3, 243 of them give the
+same nine failures as master. The 986 unit tests pass. `ctest -L '^esbmc/$'` in
+random order, 45 s per test, cut at the 10-minute cap: 2,311 pass, and the 15
+failures are on master too. Not done: SV-COMP, the full corpus, line coverage,
+the Mode C proof.
+
+Found and not fixed, both on master: a struct with padding repeats the same
+witness, because its padding member is blocked but not printed (`struct {char x;
+int y;} a[2]`); and an array whose size is not a constant shows and blocks only
+its first 1,024 elements (`char a[n]` with `n == 5000`, reading `a[4000]`), so
+the witness lacks the element that matters and `UNSAT` could be reported early.
+Next run: the second, for which `read_large_array` can serve, then the first.
+
 ### M9 (R162) — 2026-12-23, `std::string` `assign` and `insert` with a pointer and a count
 
 Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4
@@ -17265,6 +17315,38 @@ Still building the chain: `i > j` with `j >= -1`, because a negative lower bound
 is dropped, and a chain of relations (#13039 has the upper one). Next run: once
 the open Q6 PRs merge, the lower bound through a chain; until then, the four
 valid `std::string` calls of §15 M9 (R162).
+
+**The fold, bounded by `!=` (2026-12-23, Linux x86-64, Release, Bitwuzla 0.9.0
+and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master `eb17802bb`).** `(int
+*)((uintptr_t)g + 4 * i)` under `i >= 0 && i <= 16 && i != 16` still built the
+chain, because `narrow_by_comparison` skips `!=`. `assumed_bound` now collects
+the constants the conditions exclude and, once all bounds are known, moves each
+end of the range past them. Thirteen shapes fold in a branch and in an ASSUME:
+signed, unsigned, `short` and `long` indices, `!(i == 16)`, `!(i > 16 || i ==
+16)`, two excluded values, a cast of `i`, and `i < n` with `n <= 17 && n != 17`
+for an unsigned `n`. `i != 5` inside the range and `i != 16` alone keep the
+chain. Probe: C blocks of `int i; if (i >= 0 && i <= 16 && i != 16) s += *(int
+*)((uintptr_t)g_k + 4 * i)`, each over its own `int g_k[16]`, `s != 123456789 ||
+nondet_int()` asserted, `--no-pointer-check --no-bounds-check --no-align-check
+--no-slice`, "Runtime decision procedure", one run each, master / change, C = 4
+/ 8 / 16: Z3 0.490 / 0.007 s, 4.66 / 0.018 s, 53.8 / 0.065 s; Bitwuzla 0.423 /
+0.001 s, 1.46 / 0.002 s, 10.1 / 0.004 s; `VERIFICATION SUCCESSFUL` all twelve.
+`q6_notequal_bound_formula` fails on master; `q6_notequal_bound{,_fail}` pass
+both ways. `q6_notequal_bound_{inside,gap,low}_fail` each turn `SUCCESSFUL` under
+one mutation: the range cut below the greatest excluded value, cut by one per
+excluded value, or its lower end raised above the least one. 160 random
+programs of such conditions, casts of `i` included, give the same verdict on both
+binaries (67 `SUCCESSFUL`, 93 `FAILED`; 15 newly fold). The 149 `q5_` and `q6_`
+tests pass under both solvers and the 985 unit tests pass. `ctest -R
+'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith|notequal'`
+less the Python, Solidity, Jimple and Rust suites: no failure in 539 (14
+skipped). `ctest -L '^esbmc/$' -j2` over the others in random order with a 45 s
+per-test cap, cut at the 10-minute cap: 1,501 pass and nine fail, all nine on
+master too. Not done: SV-COMP, the full corpus, line coverage, the Mode C proof.
+Still building the chain: a signed `n <= 17 && n != 17` with `i < n`, because
+`upper_bound` reads a possibly negative symbol's comparisons itself, and `i <= n
+&& i != n`. Next run: the lower bound given by a variable (`i >= j`, `j >= 0`),
+or, once #13072 merges, `is_stable_value`.
 
 Bitwuzla builds in this sandbox although its CaDiCaL download is refused:
 unpack `cadical_2.1.3.orig.tar.gz` from archive.ubuntu.com

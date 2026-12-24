@@ -2262,19 +2262,6 @@ struct store_scope
   std::string cls;
 };
 
-/// Whether @p annotation names a set type: `set`, `Set`, `frozenset`, or one
-/// of them subscripted.
-static bool is_set_annotation(const nlohmann::json &annotation)
-{
-  if (!annotation.is_object())
-    return false;
-  const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
-                                 ? annotation["value"]
-                                 : annotation;
-  const std::string name = base.value("id", "");
-  return name == "set" || name == "Set" || name == "frozenset";
-}
-
 /// The index of parameter @p name among the parameters of @p function after
 /// `self`, or -1.
 static int
@@ -2346,7 +2333,8 @@ static bool is_set_parameter(
     position < 0 || json_utils::count_name_bindings(*scope.function, name) != 1)
     return false;
   const auto &param = (*scope.function)["args"]["args"][position + 1];
-  if (is_set_annotation(param.value("annotation", nlohmann::json())))
+  if (
+    type_utils::is_set_annotation(param.value("annotation", nlohmann::json())))
     return true;
   size_t calls = 0;
   size_t set_calls = 0;

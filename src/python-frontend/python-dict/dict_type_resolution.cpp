@@ -703,6 +703,21 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
     if (!recorded.is_nil() && !recorded.is_empty())
       return recorded;
 
+    // An alias `p = q` reads the tuples recorded for `q` (#13268).
+    if (
+      var_decl.contains("value") && var_decl["value"].is_object() &&
+      var_decl["value"].value("_type", std::string()) == "Name")
+    {
+      const symbolt *aliased = symbol_table_.find_symbol(
+        converter_.resolve_name_symbol_id(var_decl["value"]["id"]));
+      if (aliased)
+      {
+        recorded = recorded_tuple_value_type(symbol_expr(*aliased));
+        if (!recorded.is_nil() && !recorded.is_empty())
+          return recorded;
+      }
+    }
+
     if (
       var_decl.contains("value") && var_decl["value"].is_object() &&
       var_decl["value"].value("_type", std::string()) == "Dict" &&
