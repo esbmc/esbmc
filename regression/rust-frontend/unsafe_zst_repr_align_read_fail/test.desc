@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+zero-sized access through a misaligned pointer
+^VERIFICATION FAILED$

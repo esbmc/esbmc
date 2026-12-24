@@ -237,7 +237,8 @@ enum class rust_opt : uint32_t
   // lhs, a pointer: asserted to point to the start of a heap object of
   // `overflow` bytes, allocated with alignment rhs (`Box::from_raw`).
   box_raw = 106,
-  // Asserts that the pointer lhs, of a reference or a box, is not null.
+  // Asserts that the pointer lhs, of a reference or a box or, with variant 1,
+  // an argument of ptr::swap, is not null.
   non_null = 107,
   // dst, a thin pointer, is valid for no access, not null and aligned to lhs,
   // core's `Alignment`.
@@ -249,7 +250,10 @@ enum class rust_opt : uint32_t
   // No other live object is in the first `variant` bytes of the object that
   // holds the place lhs. With 0, one may be: a constant that codegen may
   // merge, a zero-sized object, or a local moved out of.
-  extent = 110
+  extent = 110,
+  // Asserts that the raw pointer lhs, accessed for a zero-sized pointee, is a
+  // multiple of `variant`, the pointee's alignment.
+  aligned = 111
 };
 
 template <typename T>
