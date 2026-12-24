@@ -3673,5 +3673,44 @@ Next: esbmc#12850 once esbmc#13120 is merged; then, by the ranking, `split_off`,
 
 ### Native frontend: `offset_from` of a partial element (esbmc#13178)
 
-Status: in progress (this PR, `vrs/fix-13178-offset-from-multiple`). Chosen by the rule
-that a wrong verdict outranks a missing feature: `offset_from` is a target of Ch3 and Ch6.
+Status: done in this PR (`vrs/fix-13178-offset-from-multiple`, esbmc#13197). Chosen by
+the rule that a wrong verdict outranks a missing feature: `offset_from` is a target of
+Ch3 and Ch6, and master proved programs that break its safety contract ("the distance
+between the pointers, in bytes, must be an exact multiple of the size of `T`").
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `d2af5e3e9` with and without this PR, Linux
+x86_64, LLVM 22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; core's and
+alloc's MIR runs, nothing is copied from verify-rust-std (`04af9455373`, unchanged).
+"Expected" is the contract's verdict; CBMC was not run on these crates.
+
+`scripts/vrs/ch3_harnesses.py` gains 22 crates, `offset_from_bytes_*`: one pointer moves by
+a nondeterministic number of bytes within an 8-element array, over the 11 pointees larger than
+a byte. Plain `esbmc main.rs`, 60 s:
+
+| Result (22 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 11 (50%) | 22 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 11 (50%) | 0 |
+
+All 1072 crates of the Ch3, 6, 17, 18, 23, 24 and 25 generators, plain `esbmc main.rs`, 8 s,
+to look for false alarms in core's own uses (slice and `Vec` iterators). Only the 11 crates
+above change:
+
+| Result (1072 crates) | Master, Bitwuzla | This PR, Bitwuzla | Master, Z3 | This PR, Z3 |
+|---|---|---|---|---|
+| expected verdict | 957 (89.3%) | 968 (90.3%) | 956 (89.2%) | 967 (90.2%) |
+| wrong verdict | 11 (1.0%) | 0 | 11 (1.0%) | 0 |
+| rejected | 45 (4.2%) | 45 (4.2%) | 45 (4.2%) | 45 (4.2%) |
+| no verdict in 8 s | 59 (5.5%) | 59 (5.5%) | 60 (5.6%) | 60 (5.6%) |
+
+Bounded evidence, as stated in the challenges' own sections; no challenge is solved.
+
+**Found on the way, not fixed.** `offset_from` of pointers outside their allocation, or made
+from two integers, reads SUCCESSFUL (esbmc#13201). For a struct with a `()` field the
+frontend's size is not rustc's (esbmc#12622), so the check uses the wrong divisor there: a
+false alarm at one element, a wrong quotient at two.
+
+Next: esbmc#13201 and esbmc#13179 (`ptr::copy` of 0 elements through a misaligned pointer,
+Ch2), both false proofs on challenge targets, and initialisation tracking (esbmc#12850), which
+no longer waits for esbmc#13120; then, by the ranking, `split_off`, `Vec::from_raw_parts` and
+`drain`.
