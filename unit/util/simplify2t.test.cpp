@@ -2278,6 +2278,11 @@ TEST_CASE(
     REQUIRE(distance(typecast2tc(u64, back), whole("a")) == num(4));
     const expr2tc elements = sub2tc(get_int64_type(), base, back)->simplify();
     REQUIRE(elements == gen_one(get_int64_type()));
+    const expr2tc start = symbol2tc(ptr, "p");
+    const expr2tc step = num(BigInt::power2(62) + 1);
+    const expr2tc one = gen_one(get_int64_type());
+    REQUIRE(add2tc(ptr, start, step)->simplify() == add2tc(ptr, start, one));
+    REQUIRE(add2tc(ptr, step, start)->simplify() == add2tc(ptr, start, one));
   }
   SECTION("two objects have no constant distance")
   {

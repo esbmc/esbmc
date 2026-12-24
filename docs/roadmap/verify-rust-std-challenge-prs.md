@@ -3931,9 +3931,12 @@ that a wrong verdict outranks a missing feature: `offset_from` is a target of Ch
 other open false proofs are claimed (esbmc#13180, esbmc#13280), depend on esbmc#13275
 (esbmc#13276) or are larger (esbmc#12850).
 
-Cause: the simplifier folds the distance between two addresses into one object from their
-constant byte offsets, and did not reduce an offset modulo 2^64. The code is shared with C,
-where `int *q = p + (size_t)-1` gave `p - q != 1`.
+Cause: the simplifier's folds for the distance between two addresses keep a constant step as
+the distance, also when the step scales past 2^64 bytes. A pointer plus such a step is now
+rewritten to the signed step that moves it by as many bytes. The code is shared with C, where
+`int *q = p + (size_t)-1` gave `p - q != 1`. A step that is not constant is still kept as the
+distance if symex sees `(p + k) - p` as one expression; the frontend's one statement per
+operation does not produce that (36 programs, no wrong verdict).
 
 Measured 2026-12-24 on ESBMC 8.9.0, master `acfbfff2b` with and without this PR, Linux x86_64,
 LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; nothing is copied from
