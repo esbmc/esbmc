@@ -567,26 +567,11 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
   // that get_interval() lookups on the LHS variable find the stored interval
   // for compositional lifting.
   ir_ieee_api->propagate_interval(side1, side2);
+  ir_ieee_api->propagate_rounding(side1, side2);
   ir_ieee_api->propagate_nan_pred(side1, side2);
   ir_ieee_api->propagate_neg_zero_pred(side1, side2);
 
   return side2;
-}
-
-// Brings a shift count to the width of the shifted value, as SMT requires. A
-// wider count is saturated rather than truncated, so x << 2^32 does not become
-// x << 0: shifting by the width already gives the result of any larger count.
-static expr2tc shift_count(const expr2tc &value, const expr2tc &count)
-{
-  const type2tc &type = value->type;
-  if (count->type->get_width() < type->get_width())
-    return typecast2tc(type, count);
-  const BigInt width(type->get_width());
-  return if2tc(
-    type,
-    greaterthanequal2tc(count, constant_int2tc(count->type, width)),
-    constant_int2tc(type, width),
-    typecast2tc(type, count));
 }
 
 // The expr_ids whose operands convert_ast_node() does not convert up front.
@@ -865,6 +850,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
 
   ir_ieee_api->uncarry_compared(expr, args);
+  ir_ieee_api->assert_monotone_rounding(expr, args);
 
   smt_astt a;
   switch (expr->expr_id)
@@ -4611,6 +4597,10 @@ expr2tc smt_solver_baset::get_by_type(const expr2tc &expr)
   }
 }
 
+/* Arrays longer than this are read as if their size were unknown: each element
+ * read costs a few KB, and a VLA can declare 2^63 of them. */
+static constexpr uint64_t max_model_array_elements = 1ULL << 16;
+
 expr2tc smt_solver_baset::get_array(const type2tc &type, smt_astt array)
 {
   // XXX -- printing multidimensional arrays?
@@ -4625,10 +4615,13 @@ expr2tc smt_solver_baset::get_array(const type2tc &type, smt_astt array)
   array_type2t ar = to_array_type(flat_type);
 
   expr2tc arr_size;
-  if (type == flat_type && !ar.size_is_infinite)
+  if (
+    type == flat_type && !ar.size_is_infinite &&
+    !(is_constant_int2t(ar.array_size) &&
+      to_constant_int2t(ar.array_size).value > max_model_array_elements))
     // avoid handelling the flattend multidimensional and malloc arrays(assume
     // size is infinite)
-    arr_size = to_array_type(flat_type).array_size;
+    arr_size = ar.array_size;
   else
     arr_size = constant_int2tc(index_type2(), BigInt(1ULL << w));
 
