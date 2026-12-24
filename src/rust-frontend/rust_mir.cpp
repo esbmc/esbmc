@@ -125,13 +125,16 @@ std::vector<uint64_t> natural_offsets(const std::vector<type2tc> &fields)
   return offsets;
 }
 
-// The indices of n fields in the order of their offsets.
-std::vector<size_t> memory_order(const std::vector<uint64_t> &offsets, size_t n)
+// The indices of the fields in the order of their offsets; a zero-sized field
+// precedes the one it shares its offset with.
+std::vector<size_t> memory_order(
+  const std::vector<uint64_t> &offsets,
+  const std::vector<type2tc> &fields)
 {
-  std::vector<size_t> order(n);
+  std::vector<size_t> order(fields.size());
   std::iota(order.begin(), order.end(), 0);
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return offsets[a] < offsets[b];
+  std::ranges::stable_sort(order, {}, [&](size_t i) {
+    return std::pair(offsets[i], !type_byte_size(fields[i]).is_zero());
   });
   return order;
 }
@@ -162,10 +165,11 @@ type2tc placed_struct(
     names.emplace_back(std::string(pad_prefix) + std::to_string(names.size()));
     end = offset;
   };
-  for (const size_t i : memory_order(offsets, fields.size()))
+  for (const size_t i : memory_order(offsets, fields))
   {
     const uint64_t size = type_byte_size(fields[i]).to_uint64();
-    if (size)
+    // A zero-sized field of an enum may lie inside another variant's payload.
+    if (size || offsets[i] > end)
       pad_to(offsets[i]);
     members.push_back(fields[i]);
     names.push_back(field_names[i]);
@@ -969,7 +973,7 @@ type2tc convertert::struct_type(
     else if (info.kind == rust_typet::enum_)
       overlap_payloads(tag, fields, field_names, offsets);
   }
-  field_order[tag] = memory_order(offsets, fields.size());
+  field_order[tag] = memory_order(offsets, fields);
   // Only `repr(packed)` aligns a struct of rustc's layout less than its fields.
   const bool packed = info.offsets.size && info.align &&
                       std::ranges::any_of(fields, [&](const type2tc &f) {
