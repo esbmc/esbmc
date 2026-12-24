@@ -4499,6 +4499,19 @@ shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
   return hi <= max;
 }
 
+/// non_negative_bound of `x - y`, when no value of x is below one of y.
+static bool sub_bound(const sub2t &sub, BigInt &lo, BigInt &hi)
+{
+  BigInt ylo, yhi;
+  if (
+    !non_negative_bound(sub.side_1, lo, hi) ||
+    !non_negative_bound(sub.side_2, ylo, yhi) || lo < yhi)
+    return false;
+  lo -= yhi;
+  hi -= ylo;
+  return true;
+}
+
 /// non_negative_bound of `x / c` for a constant c > 0, and of `x >> c`, which
 /// is `x / 2^c` once x is known not to be negative.
 static bool quotient_bound(
@@ -4577,8 +4590,8 @@ static bool bitor_bound(
 /// in them without wrapping: built from non-negative constants, symbols the
 /// simplify_assumptions or an unsigned type bound, `&` by a constant, `<<`,
 /// `>>` and `/` by a constant, `?:` of two so bounded values (the true one
-/// under its condition), and `+`, `*`, `%`, `|`, `^` and casts of operands so
-/// bounded. False when no such bounds are known.
+/// under its condition), and `+`, `-`, `*`, `%`, `|`, `^` and casts of operands
+/// so bounded. False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
@@ -4620,6 +4633,8 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
     return selected_bound(to_if2t(e), lo, hi);
   case expr2t::shl_id:
     return shl_bound(to_shl2t(e), max, lo, hi);
+  case expr2t::sub_id:
+    return sub_bound(to_sub2t(e), lo, hi);
   case expr2t::add_id:
     if (
       !non_negative_bound(to_add2t(e).side_1, alo, ahi) ||
@@ -4712,6 +4727,30 @@ static expr2tc fold_cast_of_address_offset(
   }
 }
 
+/// \p sum as \p addr + \p k, with \p addr the integer of an address and \p k
+/// the other terms of the nested sums around it, 0 for a bare \p addr. False
+/// for a sum of pointer type, whose terms count elements and not bytes.
+static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
+{
+  if (!is_bv_type(sum))
+    return false;
+  const auto is_address = [](const expr2tc &e) {
+    return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
+  };
+  addr = sum;
+  k = gen_zero(sum->type);
+  while (is_add2t(addr))
+  {
+    const expr2tc l = to_add2t(addr).side_1, r = to_add2t(addr).side_2;
+    // Follow one operand only: walking both is exponential on a shared sum.
+    const bool k_on_right = is_address(l) || (is_add2t(l) && !is_address(r));
+    k = add2tc(sum->type, k_on_right ? r : l, k);
+    addr = k_on_right ? l : r;
+  }
+  simplify(k);
+  return is_address(addr);
+}
+
 /// (T *)(a + k) or (T *)(a - k) for a pointer-width integer a: folded when a
 /// is the integer of an address, or a choice of such integers, which the
 /// offset is pushed into.
@@ -4724,14 +4763,20 @@ static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
     config.ansi_c.cheri ||
     simp->type->get_width() != config.ansi_c.pointer_width())
     return expr2tc();
-  // Only a sum may carry the address on its right.
-  const bool k_on_right =
-    !add || is_if2t(l) ||
-    (is_typecast2t(l) && is_pointer_type(to_typecast2t(l).from));
+  if (!add && is_typecast2t(l))
+    return fold_cast_of_address_offset(type, to_typecast2t(l), r, false);
+  expr2tc addr, rest;
+  if (add && split_address_sum(simp, addr, rest))
+  {
+    if (
+      expr2tc folded =
+        fold_cast_of_address_offset(type, to_typecast2t(addr), rest, true))
+      return folded;
+  }
+  // Only a sum may carry the choice on its right.
+  const bool k_on_right = !add || is_if2t(l);
   const expr2tc &a = k_on_right ? l : r;
   const expr2tc &k = k_on_right ? r : l;
-  if (is_typecast2t(a))
-    return fold_cast_of_address_offset(type, to_typecast2t(a), k, add);
   if (!is_if2t(a))
     return expr2tc();
   const if2t &ite = to_if2t(a);
@@ -4761,26 +4806,6 @@ split_alignment_mask(const bitand2t &band, expr2tc &sum, BigInt &m)
   const BigInt align = modulus - m;
   return !m.is_zero() && align > 1 && is_power_of_two(align) ? align
                                                              : BigInt(0);
-}
-
-/// `(uintptr_t)p + k` or `k + (uintptr_t)p` as p and k; a bare cast has k = 0.
-static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
-{
-  const auto is_address = [](const expr2tc &e) {
-    return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
-  };
-  if (is_address(sum))
-  {
-    addr = sum;
-    k = gen_zero(sum->type);
-    return true;
-  }
-  if (!is_add2t(sum))
-    return false;
-  const bool k_on_right = is_address(to_add2t(sum).side_1);
-  addr = k_on_right ? to_add2t(sum).side_1 : to_add2t(sum).side_2;
-  k = k_on_right ? to_add2t(sum).side_2 : to_add2t(sum).side_1;
-  return is_address(addr);
 }
 
 /// Whether the address-space model puts the base of \p root on a multiple of

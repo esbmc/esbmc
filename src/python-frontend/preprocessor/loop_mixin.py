@@ -240,17 +240,22 @@ class LoopMixin:
         a str, and the loop ran once for its one character.
 
         A member bound to the same constant as an earlier one is an alias of
-        it, and CPython leaves it out of the iteration.
+        it, and CPython leaves it out of the iteration. So is one bound to the
+        same name, as `A = B = f()` binds both through one temporary.
         """
         cls = self._module_enum_class(iterable)
         if cls is None:
             return iterable
-        members, seen = [], []
+        members, seen, names = [], [], set()
         for name, value in self._enum_member_bindings(cls):
             if isinstance(value, ast.Constant):
                 if value.value in seen:
                     continue
                 seen.append(value.value)
+            elif isinstance(value, ast.Name):
+                if value.id in names:
+                    continue
+                names.add(value.id)
             members.append(
                 ast.Attribute(value=ast.Name(id=cls.name, ctx=ast.Load()),
                               attr=name,
@@ -286,7 +291,8 @@ class LoopMixin:
     @staticmethod
     def _enum_member_bindings(cls):
         """The name and value of each member `cls` binds: a name assigned on
-        its own, unless it is a _sunder_, __dunder__ or private name."""
+        its own, unless it is a _sunder_, __dunder__ or private name, or the
+        temporary a chained assignment binds (#13052)."""
         for stmt in cls.body:
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
                 target, value = stmt.targets[0], stmt.value
@@ -295,7 +301,8 @@ class LoopMixin:
             else:
                 continue
             name = getattr(target, "id", "")
-            private = name.startswith("__") or (name.startswith("_") and name.endswith("_"))
+            private = (name.startswith("__") or (name.startswith("_") and name.endswith("_"))
+                       or name.startswith("ESBMC_chain_"))
             if isinstance(target, ast.Name) and not private:
                 yield name, value
 

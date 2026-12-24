@@ -10,7 +10,7 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import classes_by_name, parent_map
 from preprocessor.function_value_types import _own_nodes
 
 BOUND = "_esbmc_bm_"
@@ -19,10 +19,6 @@ BOUND = "_esbmc_bm_"
 KIND_ATTRIBUTE = "esbmc_kind"
 _DYNAMIC = {"getattr", "setattr", "delattr", "hasattr", "vars", "locals", "globals", "eval", "exec"}
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-
-
-def _module_classes(module):
-    return {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
 
 
 def _is_local_to(fn, name):
@@ -390,7 +386,7 @@ def lift_bound_methods(module):
             isinstance(n, ast.Attribute) and n.attr in ("__dict__", "__class__")
             for n in ast.walk(module)):
         return False
-    classes = _module_classes(module)
+    classes = classes_by_name(module)
     changed = False
     for receiver, (assign, cls) in _instances(module, classes).items():
         table = _method_table(cls, classes)

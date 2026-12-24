@@ -210,6 +210,48 @@ TEST_CASE(
     CHECK(row.description == "same check");
 }
 
+TEST_CASE(
+  "dereference checks sharing a position are told apart by pointer",
+  "[property-report]")
+{
+  auto check = [](const std::string &description, const expr2tc &pointer) {
+    property_resultt r =
+      result(property_verdictt::Passed, "a.c", "main", 5, description);
+    r.loc.pointer = pointer;
+    return r;
+  };
+  const auto render = [](const expr2tc &e) {
+    return std::string(is_true(e) ? "p" : "q");
+  };
+
+  // A check raised for only one of the two pointers names it too; a row that
+  // is about no pointer stays as it is.
+  const std::vector<property_rowt> two = build_property_rows(
+    {{"x", check("bounds", gen_true_expr())},
+     {"y", check("null", gen_false_expr())},
+     {"z", check("other", expr2tc())}},
+    {},
+    render);
+  CHECK(two[0].description == "bounds [p]");
+  CHECK(two[1].description == "null [q]");
+  CHECK(two[2].description == "other");
+
+  const std::vector<property_rowt> one = build_property_rows(
+    {{"x", check("bounds", gen_true_expr())},
+     {"y", check("null", gen_true_expr())}},
+    {},
+    render);
+  CHECK(one[0].description == "bounds");
+  CHECK(one[1].description == "null");
+
+  const std::vector<property_rowt> alike = build_property_rows(
+    {{"x", check("null", gen_true_expr())}, {"y", check("null", expr2tc())}},
+    {},
+    render);
+  CHECK(alike[0].description == "null");
+  CHECK(alike[1].description == "null [p]");
+}
+
 TEST_CASE("surrounding whitespace is trimmed off", "[property-report]")
 {
   const std::map<std::string, property_resultt> verdicts{
