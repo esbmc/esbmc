@@ -1,2 +1,3 @@
 regression/python/list_iadd_alias
 regression/python/list_iadd_alias_fail
+regression/python/list_iadd_alias_param_fail
