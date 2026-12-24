@@ -2290,6 +2290,17 @@ protected:
    *  a call to dereference (in INTERNAL mode) completes. */
   std::list<dereference_callbackt::internal_item> internal_deref_items;
 
+  /** The free values that stand for unresolvable locations read since the last
+   *  step that may have changed memory. Symex runs through every step between
+   *  two reads on any path, so no path writes between a read and its entry's
+   *  reuse (#5369). */
+  std::vector<std::pair<dereference_callbackt::read_locationt, expr2tc>>
+    unresolved_reads;
+
+  /** Drop unresolved_reads if a pointer may reach \p object, which is written
+   *  or whose lifetime changes. */
+  void forget_unresolved_reads(const irep_idt &object);
+
   /** Fail an intrinsic's write to @p object, made when @p cond holds, if the
    *  object is read-only, as valid_check does for a WRITE-mode dereference. */
   void check_read_only_write(const expr2tc &object, const expr2tc &cond);
@@ -2357,6 +2368,8 @@ protected:
   bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
 
   void rename(expr2tc &expr) override;
+
+  expr2tc *unresolved_read(const read_locationt &location) override;
 
   void
   dump_internal_state(const std::list<struct internal_item> &data) override;

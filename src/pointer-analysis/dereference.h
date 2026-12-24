@@ -149,6 +149,31 @@ public:
   {
   }
 
+  /** A scalar read through a pointer, with its operands renamed to their
+   *  current values. */
+  struct read_locationt
+  {
+    expr2tc pointer;
+    expr2tc offset;
+    type2tc type;
+
+    bool operator==(const read_locationt &other) const
+    {
+      return pointer == other.pointer && offset == other.offset &&
+             type == other.type;
+    }
+  };
+
+  /** The value standing for \p location, which resolves to no known object, if
+   *  it was read before and no write since may have changed it. The caller
+   *  fills in a nil one (#5369).
+   *  @return Null if reads of \p location must not share a value. */
+  virtual expr2tc *
+  unresolved_read(const read_locationt &location [[maybe_unused]])
+  {
+    return nullptr;
+  }
+
   struct internal_item
   {
     expr2tc object;
@@ -433,6 +458,15 @@ private:
    *  @return The new, free variable.
    */
   expr2tc make_failed_symbol(const type2tc &out_type);
+
+  /** The free value of an access through \p src that resolves to no known
+   *  object: the one an earlier read of the same location got, if memory has
+   *  not changed since. */
+  expr2tc unresolved_value(
+    const expr2tc &src,
+    const expr2tc &lexical_offset,
+    const type2tc &type,
+    modet mode);
 
   /** Try to build a reference to a data object. When we have a data object that
    *  a pointer (might) point at and need an expression to access it, this
