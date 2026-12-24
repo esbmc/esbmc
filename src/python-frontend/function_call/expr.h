@@ -442,6 +442,8 @@ private:
   exprt tagged_scalar_class(const exprt &tagged) const;
   bool is_str_of_type_call() const;
   bool is_typing_introspection_call() const;
+  // "get_origin" or "get_args" for a call of typing's, else empty.
+  std::string typing_introspection_name() const;
   exprt handle_str_of_type_call() const;
   std::string
   exact_instance_class(const nlohmann::json &arg, const exprt &expr) const;
@@ -645,7 +647,10 @@ private:
   // Set method detection and handling
   bool is_set_method_call() const;
   bool is_unknown_method_on_list_attribute() const;
-  exprt raise_list_has_no_method() const;
+  // The type of a list, tuple, dict or set display the call is on, when that
+  // type lacks the method called; empty otherwise.
+  std::string display_missing_method_type() const;
+  exprt raise_has_no_method(const std::string &type) const;
   exprt handle_set_method() const;
 
   // List method detection and handling

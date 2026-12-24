@@ -747,6 +747,11 @@ std::vector<irep_idt> struct_union_member_names(const type2tc &t);
 irep_idt struct_union_name(const type2tc &t);
 bool struct_union_packed(const type2tc &t);
 
+/** The struct whose layout @p t has: @p t itself for a struct, and
+ *  `struct { T real, imag; }` for a `_Complex T`, which is laid out as T[2]
+ *  (C17 6.2.5p13). Unlike the views above it copies nothing for a struct. */
+type2tc struct_layout(const type2tc &t);
+
 /** Mutating reference to a struct/union's members vector. Unlike the
  *  read-only overload this does NOT synthesise a view for complex_type
  *  (which has no members vector), so it is restricted to struct_id and

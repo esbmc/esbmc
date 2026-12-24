@@ -7,13 +7,7 @@ typecode is not a literal, is refused here rather than reaching the model.
 
 import ast
 
-from preprocessor.rejection import attach_location
-
-
-def _refuse(node, module_name, detail):
-    exc = NotImplementedError(f"unsupported: {detail}")
-    attach_location(exc, node, module_name)
-    raise exc
+from preprocessor.rejection import refuse_unsupported
 
 
 def _array_bindings(module, module_name):
@@ -26,7 +20,8 @@ def _array_bindings(module, module_name):
             for alias in node.names:
                 if alias.name == "array" and alias.asname not in (None, "array"):
                     # A model class called under another name is not resolved.
-                    _refuse(node, module_name, "importing array.array under another name")
+                    refuse_unsupported(node, "importing array.array under another name",
+                                       module_name)
                 imported = imported or alias.name == "array"
     return modules, imported
 
@@ -59,7 +54,8 @@ def _refuse_class_values(module, module_name, modules, imported):
         if (isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called
                 and isinstance(node.ctx, ast.Load)
                 and _is_array_call(ast.Call(func=node), modules, imported)):
-            _refuse(node, module_name, "using array.array as a value alongside a 'd' array")
+            refuse_unsupported(node, "using array.array as a value alongside a 'd' array",
+                               module_name)
 
 
 def route_array_typecodes(module, module_name):
@@ -75,8 +71,8 @@ def route_array_typecodes(module, module_name):
         typecode = node.args[0] if node.args else None
         if (not isinstance(typecode, ast.Constant) or not isinstance(typecode.value, str)
                 or typecode.value in ("f", "u", "w")):
-            _refuse(node, module_name,
-                    "array.array is modelled only for an integer or 'd' typecode")
+            refuse_unsupported(node, "array.array is modelled only for an integer or 'd' typecode",
+                               module_name)
         if typecode.value == "d":
             if isinstance(node.func, ast.Name):
                 node.func.id = _DOUBLE_ARRAY
