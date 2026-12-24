@@ -7794,3 +7794,29 @@ Unit tests 1093/1093. Of the 603 tests with a true answer, 19 are KNOWNBUG or FU
 the solver their flags name, `github_11484` needing more than 60 s, and 572 under Z3; ten of the remaining 12 give no verdict in 60 s, on
 master either, and two take 66 s on both. The new tests pass under both. The Z3 run of the 584 and the GOTO comparison predate the merge
 of entry 252. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 254. The list type tests of the call handlers read the IREP2 type (2026-12-24)
+
+Entry 251 introduced `type_handler::is_list_type`; entry 253 is the operator and subscript code (#13239). The 27 comparisons with
+`get_list_type()` in `function_call/`, `string/`, `math/`, `numpy/` and `lambda/` now use it too. `is_list_typed` is removed: its second
+arm asked for a type that is both a pointer and a symbol, so it never held. No refusal changed. Still legacy: `tuple(x)` in
+`function_call/expr.cpp`, which follows the pointee first, and the comparisons in `converter_funcall.cpp`, `converter_funcdef.cpp` and
+`converter_types.cpp`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2851 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, those a grep for these constructs selects; 1639 ask the question, 603 get a true
+answer, and none disagrees. Their `--goto-functions-only` output is identical to master's, apart from timings, temporary paths,
+`__file__`, `unpack` and `compvar` names.
+
+Each of the 27 calls was then made to answer false, one at a time. Existing tests change verdict for 19 (for example
+`set_literal_receiver_relations_fail` for a set literal receiver, `github_9766_object` for an element of a nested list,
+`github_7328_list_elem` for a lambda argument). The new `irep2_class_list_append_str{,_fail}` pin a list held as a class attribute, and
+`irep2_list_attribute_unknown_method{,_fail}` a call of a method that `list` does not have.
+
+Six are not pinned. Two answer true without a test changing its verdict: the element types recorded for a list argument, and
+`list_model_argument`, where the comparison only skips a cast to the type the value already has. Four were not seen to answer true: the
+receiver of `pop` in `is_dict_method_call`, both tests of `numpy.fmod`, and a pointer to a list as the receiver of `count` or `index`.
+
+Unit tests 1093/1093. Of the 607 tests with a true answer, the new ones included, 19 are KNOWNBUG or FUTURE and still fail. The other 588
+pass under Bitwuzla or the solver their flags name, and 580 under Z3; the remaining eight give no verdict in 60 s, on master either. Not
+run: the full python and numpy labels, SV-COMP, an instrumented coverage build.

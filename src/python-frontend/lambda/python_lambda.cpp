@@ -847,7 +847,6 @@ std::optional<typet> subscript_element_type(
   const nlohmann::json &arg,
   const nlohmann::json &scope,
   const std::string &prefix,
-  const typet &list_type,
   const element_type_registry &elem_types,
   const nlohmann::json &ast)
 {
@@ -876,7 +875,9 @@ std::optional<typet> subscript_element_type(
     return literal_element_class_type(scope, base_name, index, ast);
 
   const typet elem = elem_types.element_type(list_id, index);
-  if (elem == typet() || elem == empty_typet() || elem == list_type)
+  if (
+    elem == typet() || elem == empty_typet() ||
+    type_handler::is_list_type(elem))
     return std::nullopt;
   return elem;
 }
@@ -1004,7 +1005,6 @@ std::vector<std::optional<typet>> python_lambda::call_site_argument_types(
         *arg,
         *scope,
         prefix,
-        type_handler_.get_list_type(),
         converter_.get_element_type_registry(),
         converter_.ast());
       if (!from_arg && name_scope != nullptr)
