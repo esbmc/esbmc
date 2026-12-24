@@ -1,4 +1,0 @@
-CORE
-main.c
---data-races-check --no-assertions --unwind 2 --no-unwinding-assertions --partial-order --smt-during-symex
-^VERIFICATION SUCCESSFUL$

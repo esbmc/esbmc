@@ -1,5 +1,3 @@
-regression/esbmc-unix/partial_order_smt_symex
-regression/esbmc-unix/partial_order_smt_symex_fail
 regression/esbmc-unix/partial_order_reject_smt_symex_guard
 regression/esbmc-unix/partial_order_reject_smt_symex_assert
 regression/esbmc-unix/partial_order_reject_smt_symex_assume

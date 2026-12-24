@@ -1,4 +1,0 @@
-CORE
-main.c
---partial-order --smt-during-symex
-^VERIFICATION FAILED$

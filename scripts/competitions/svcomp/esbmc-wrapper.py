@@ -1463,7 +1463,8 @@ if __name__ == "__main__":
                       choices=["branch", "branch-function", "condition"])
   parser.add_argument("--partial-order", action='store_true',
                       help="verify a threaded unreach-call task with ESBMC's "
-                      "--partial-order, falling back to the default when it reaches no verdict")
+                      "--partial-order, falling back to the default when it reaches no verdict "
+                      "within half of a 900 s time limit")
 
   args = parser.parse_args()
 

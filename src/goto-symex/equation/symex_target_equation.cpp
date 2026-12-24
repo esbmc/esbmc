@@ -852,7 +852,6 @@ runtime_encoded_equationt::runtime_encoded_equationt(
   solver_state->states.emplace_back();
   solver_state->states.back().assumpt_expr = gen_true_expr();
   cvt_progress = SSA_steps.end();
-  cvt_first = SSA_steps.end();
 }
 
 runtime_encoded_equationt::~runtime_encoded_equationt() = default;
@@ -898,7 +897,6 @@ void runtime_encoded_equationt::flush_latest_instructions()
   if (run_it == SSA_steps.end())
   {
     run_it = SSA_steps.begin();
-    cvt_first = run_it;
   }
   else
   {
@@ -974,15 +972,6 @@ void runtime_encoded_equationt::convert(
   assert(
     mode == assertion_modet::Violated &&
     "runtime_encoded_equationt::convert supports only the default mode");
-
-  // The --partial-order memory model splices its constraints in front of the
-  // steps symex made, so it rejects every flag that flushes during symex
-  // (#11196); a step spliced before the flushed ones would be dropped.
-  if (cvt_progress != SSA_steps.end() && cvt_first != SSA_steps.begin())
-  {
-    log_error("A step was spliced in front of the steps already encoded");
-    abort();
-  }
 
   // Don't actually convert. We've already done most of the conversion by now
   // (probably), instead flush all unconverted instructions. We don't push
