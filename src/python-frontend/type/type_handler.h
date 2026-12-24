@@ -317,6 +317,9 @@ public:
 
   const typet get_list_type() const;
 
+  /// Whether @p t is get_list_type(), the pointer to the list model.
+  static bool is_list_type(const typet &t);
+
   typet get_list_element_type() const;
 
   typet get_tagged_object_type() const;
