@@ -7646,3 +7646,31 @@ are KNOWNBUG or FUTURE and still fail. Under Bitwuzla or the solver their flags 
 `cmath_intermediate_advanced`, which gives no verdict in 600 s on master either. Under Z3 469 pass and 23 give no verdict in 100 s; on
 master the same tests time out, except `np_linalg_runtime_argument_once_edge`, which takes 81 s there and 90 s here with an identical
 GOTO program. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 251. The list type tests of the container handlers read the IREP2 type (2026-12-24)
+
+Entries 249 and 250 are the comparisons with `any_type()` (#13168) and `none_type()` (#13176). A list is held as a pointer to the
+model's `__ESBMC_PyListObj`, and the list, dict and set handlers (`python-list/`, `python-dict/`, `set/`) compared a legacy type with
+`get_list_type()`. Their 45 comparisons now share `type_handler::is_list_type`, which reads the symbol name from the IREP2 pointee. One
+more is removed: `handle_range_slice` asked it of an array, which is never a list. No refusal changed. Still legacy: about a hundred
+comparisons in `converter/`, `function_call/`, `string/`, `numpy/` and `lambda/`, some of which follow the pointee first.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1800 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, a random sample of the 7617 a grep for these constructs selects; 1157 ask the question,
+509 get a true answer, and none disagrees. Their `--goto-functions-only` output is identical to master's, apart from timings, temporary
+paths, `__file__`, `unpack` and `compvar` names.
+
+Each of the 45 calls was then made to answer false, one at a time, in up to 14 of the tests where it answers true. Existing tests change
+verdict for 17 (for example `github_8472_shapes_unsupported` for a list that mixes element types, `set_union` for the set operands). The
+new `irep2_list_literal_repetition{,_fail}`, `irep2_list_attribute_depth{,_fail}`, `irep2_list_eq_nested_float{,_fail}`,
+`irep2_dict_list_of_tuples{,_fail}` and `irep2_dictcomp_over_call{,_fail}` pin ten more, and `irep2_list_float_index` with the existing
+`irep2_list_float_index_fail` pins one. A unit test covers the predicate.
+
+Seventeen are not pinned. Six answer true without a test changing its verdict: both operands of `require_stored_types`, `kind_of`,
+`store_replaces_element`, the left operand of `repeat_variable_list`, and the result of `dict.setdefault`. Eleven were not seen to answer
+true: a pointer to a list in a slice store, the five of `handle_comprehension`, the "other operand" tests and the two symbol lookups of
+`list_repetition`, and the call operand of a set operation.
+
+Unit tests 1090/1090. Of the 509 tests with a true answer, eight are KNOWNBUG or FUTURE and still fail. Of the other 501, 500 pass under
+Bitwuzla or the solver their flags name, and 494 under Z3. The rest give no verdict in 60 s, on master either. The new tests pass under
+both. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.

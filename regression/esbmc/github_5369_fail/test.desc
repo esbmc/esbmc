@@ -1,0 +1,9 @@
+CORE
+main.c
+--no-pointer-check --multi-property
+^VERIFICATION FAILED$
+FAILED +\[index_changes\.assertion\.1\]
+FAILED +\[pointer_changes\.assertion\.1\]
+FAILED +\[aliased_object_written\.assertion\.1\]
+FAILED +\[function_without_body\.assertion\.1\]
+FAILED +\[written_on_one_branch\.assertion\.1\]
