@@ -501,7 +501,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle list types
-  if (resolved_type == list_type)
+  if (type_handler::is_list_type(resolved_type))
   {
     exprt value_as_list_ptr_ptr =
       build_typecast(obj_value, pointer_typet(list_type));
@@ -649,7 +649,8 @@ exprt python_dict_handler::handle_dict_subscript(
   // item->value points to a buffer holding the T* bytes.
   // Dereference as T** to recover the stored T* value.
   if (
-    resolved_type.is_pointer() && resolved_type.subtype() != char_type() &&
+    resolved_type.is_pointer() &&
+    !type_utils::is_char_integer(resolved_type.subtype()) &&
     !resolved_type.is_nil())
   {
     exprt value_as_ptr_ptr =
