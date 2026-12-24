@@ -4362,26 +4362,28 @@ static void narrow_by_comparison(
 
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
 
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
 /// The largest value v of \p e when \p upper, which may be negative when e is a
 /// symbol. Otherwise the least one, when that is known not to be negative.
 static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
-  // Two relations could each wait on the other's bound: `i < n && n < i`.
-  const simplify_assumptions constant_only(+[](const expr2tc &cond) {
-    return is_comparison_expr(cond) &&
-           (is_constant_int2t(*cond->get_sub_expr(0)) ||
-            is_constant_int2t(*cond->get_sub_expr(1)));
-  });
-  BigInt lo, hi;
-  bool have_lo = false, have_hi = false;
-  if (non_negative_bound(e, lo, hi))
-    have_lo = have_hi = true;
-  else if (is_symbol2t(e))
+  BigInt lo = 0, hi;
+  bool have_lo, have_hi;
+  if (!is_symbol2t(e))
+    have_lo = have_hi = non_negative_bound(e, lo, hi);
+  else
   {
-    lo = 0;
-    simplify_assumptions::for_each([&](const expr2tc &cond) {
-      narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
-    });
+    have_lo = is_unsignedbv_type(e);
+    have_hi = have_lo || is_signedbv_type(e);
+    if (have_hi)
+      hi = power(2, e->type->get_width() - (have_lo ? 0 : 1)) - 1;
+    narrow_by_assumptions(e, lo, hi, have_lo, have_hi);
   }
   v = upper ? hi : lo;
   return upper ? have_hi : have_lo;
@@ -4444,6 +4446,35 @@ static void narrow_by_relation(
   }
 }
 
+/// Tighten [\p lo, \p hi] by the conditions the simplifier may assume about the
+/// symbol \p e.
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi)
+{
+  // The symbols whose relations the query in progress follows. Each is followed
+  // once, so `i < n && n < i` ends; the limit bounds the scans of the
+  // conditions and the recursion on a long chain.
+  static thread_local std::vector<expr2tc> followed;
+  constexpr size_t max_followed = 8;
+  const bool outermost = followed.empty();
+  const bool follow =
+    followed.size() < max_followed &&
+    std::find(followed.begin(), followed.end(), e) == followed.end();
+  if (follow)
+    followed.push_back(e);
+  simplify_assumptions::for_each([&](const expr2tc &cond) {
+    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+    if (follow)
+      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
+  });
+  if (outermost)
+    followed.clear();
+}
+
 static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
 
 /// Bounds on the symbol \p e from its type, whose largest value is \p max, and
@@ -4459,10 +4490,7 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   simplify_assumptions::canonicalise(key);
   if (is_if2t(key))
     return selected_bound(to_if2t(key), lo, hi);
-  simplify_assumptions::for_each([&](const expr2tc &cond) {
-    narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
-    narrow_by_relation(cond, key, lo, hi, have_lo, have_hi);
-  });
+  narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
   return have_lo && have_hi && lo <= hi && hi <= max;
 }
 
