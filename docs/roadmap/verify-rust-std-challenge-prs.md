@@ -3724,3 +3724,7 @@ Next: esbmc#13201 and esbmc#13179 (`ptr::copy` of 0 elements through a misaligne
 Ch2), both false proofs on challenge targets, and initialisation tracking (esbmc#12850), which
 no longer waits for esbmc#13120; then, by the ranking, `split_off`, `Vec::from_raw_parts` and
 `drain`.
+
+### Native frontend: `offset_from` outside the allocation (esbmc#13201)
+
+Status: in progress (this PR, `vrs/fix-13201-offset-from-bounds`).
