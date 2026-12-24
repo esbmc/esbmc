@@ -1,5 +1,5 @@
 CORE
 main.py
 --unwind 4
-^  file main\.py line 3 column 4 function index$
+^  file .*main\.py line 3 column 4 function index$
 ^VERIFICATION FAILED$

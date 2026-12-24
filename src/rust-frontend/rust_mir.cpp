@@ -13,8 +13,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <numeric>
 #include <set>
 #include <stdexcept>
@@ -631,6 +633,7 @@ private:
     const expr2tc &count,
     const locationt &loc);
   void allocation(const rust_terminatort &object);
+  expr2tc allocated_alignment(const expr2tc &pointer) const;
   void align_allocation(
     const expr2tc &pointer,
     const expr2tc &align,
@@ -641,9 +644,10 @@ private:
     const expr2tc &condition,
     const std::string &message,
     locationt loc);
-  expr2tc layout_assertion(
+  void check_layout(
     const expr2tc &pointer,
     const expr2tc &size,
+    const expr2tc &align,
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
   void compare_bytes(const rust_statementt &object);
@@ -2712,18 +2716,37 @@ expr2tc convertert::assertion(
   return code_assert2tc(condition, loc);
 }
 
-expr2tc convertert::layout_assertion(
-  const expr2tc &pointer,
-  const expr2tc &size,
-  const locationt &loc)
+// The alignment in the layout that allocated the object `pointer` points into.
+// Symex records an object's size but not this.
+expr2tc convertert::allocated_alignment(const expr2tc &pointer) const
 {
-  return assertion(
-    equality2tc(typecast2tc(size_type2(), dynamic_size2tc(pointer)), size),
-    "the layout's size differs from the allocation's",
-    loc);
+  return index2tc(
+    size_type2(),
+    symbol2tc(
+      array_type2tc(size_type2(), expr2tc(), true), "c:@__ESBMC_alloc_align"),
+    pointer_object2tc(pointer_type2(), pointer));
 }
 
-// The global allocator returns a pointer aligned as its layout asks
+// `GlobalAlloc::dealloc` and `realloc`: "layout is the same layout that was
+// used to allocate that block of memory".
+void convertert::check_layout(
+  const expr2tc &pointer,
+  const expr2tc &size,
+  const expr2tc &align,
+  const locationt &loc)
+{
+  body.push_back(assertion(
+    equality2tc(typecast2tc(size_type2(), dynamic_size2tc(pointer)), size),
+    "the layout's size differs from the allocation's",
+    loc));
+  body.push_back(assertion(
+    equality2tc(allocated_alignment(pointer), align),
+    "the layout's alignment differs from the allocation's",
+    loc));
+}
+
+// Records the alignment of the layout `pointer` was allocated with. The global
+// allocator returns a pointer aligned as its layout asks
 // (`GlobalAlloc::alloc`); `malloc` aligns only to max_alignment(). Each call
 // yields a new object, so the assumption is about no other pointer.
 void convertert::align_allocation(
@@ -2731,6 +2754,7 @@ void convertert::align_allocation(
   const expr2tc &align,
   const locationt &loc)
 {
+  body.push_back(code_assign2tc(allocated_alignment(pointer), align, loc));
   const BigInt guaranteed(config.ansi_c.max_alignment());
   if (is_constant_int2t(align) && to_constant_int2t(align).value <= guaranteed)
     return;
@@ -2793,6 +2817,8 @@ void convertert::allocation(const rust_terminatort &object)
     invalid("allocation into a non-pointer");
   const auto loc = location(object.line);
   const expr2tc size = operand(object.arg).first;
+  const expr2tc align =
+    alignment_value(operand(object.args.data[object.args.size - 1]).first);
   std::vector<expr2tc> arguments;
   std::string name = "malloc";
   // The global allocator's contract: a layout of size zero is undefined
@@ -2807,8 +2833,7 @@ void convertert::allocation(const rust_terminatort &object)
       notequal2tc(new_size, gen_zero(new_size->type)),
       "realloc to a zero size",
       loc));
-    body.push_back(
-      layout_assertion(size, operand(object.args.data[1]).first, loc));
+    check_layout(size, operand(object.args.data[1]).first, align, loc);
     arguments.push_back(size);
     arguments.push_back(new_size);
   }
@@ -2824,10 +2849,7 @@ void convertert::allocation(const rust_terminatort &object)
     code_function_call2tc(pointer, allocation_function(name), arguments, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-  align_allocation(
-    pointer,
-    alignment_value(operand(object.args.data[object.args.size - 1]).first),
-    loc);
+  align_allocation(pointer, align, loc);
   if (object.op != rust_opt::alloc_zeroed)
     return;
   const type2tc byte = pointee_of(pointer->type);
@@ -2845,8 +2867,9 @@ void convertert::allocation(const rust_terminatort &object)
 }
 
 // The driver frees only the pointer a box holds; a box of a slice holds the
-// slice struct, whose data pointer addresses the allocation. A size argument
-// is the layout the global allocator's `dealloc` was given.
+// slice struct, whose data pointer addresses the allocation. The arguments are
+// the size and alignment of the layout given to the global allocator's
+// `dealloc`, by the caller or by the drop of a box.
 void convertert::deallocation(const rust_terminatort &object)
 {
   expr2tc pointer = operand(object.arg).first;
@@ -2855,9 +2878,14 @@ void convertert::deallocation(const rust_terminatort &object)
       member2tc(to_struct_type(pointer->type).members[0], pointer, "data");
   const auto loc = location(object.line);
   validate_slice(object.args);
-  if (object.args.size)
-    body.push_back(
-      layout_assertion(pointer, operand(object.args.data[0]).first, loc));
+  if (object.args.size == 2)
+    check_layout(
+      pointer,
+      operand(object.args.data[0]).first,
+      alignment_value(operand(object.args.data[1]).first),
+      loc);
+  else if (object.args.size)
+    invalid("dealloc takes a pointer, a size and an alignment");
   body.push_back(code_free2tc(pointer, loc));
 }
 
@@ -3141,6 +3169,214 @@ void convertert::unaligned_access(const rust_statementt &object)
       loc));
 }
 
+// The values a libm function of x may return: `value` where `special` holds,
+// otherwise any value in [low, high] that is at least `pivot` if `above`
+// holds and at most `pivot` if not.
+struct float_enclosuret
+{
+  expr2tc special, value, low, high, above, pivot;
+};
+
+expr2tc real_constant(const type2tc &t, double value)
+{
+  ieee_floatt number;
+  number.from_double(value);
+  number.change_spec(ieee_float_spect(to_floatbv_type(t)));
+  return constant_floatbv2tc(number);
+}
+
+// The bounds of exp and log are computed as 16.16 fixed-point numbers, which
+// keeps their formulas small: intercept + slope / 1024 * x, x in [0, 1].
+constexpr unsigned fixed_bits = 16;
+
+expr2tc fixed_line(const expr2tc &x, double intercept, int slope)
+{
+  const type2tc &t = x->type;
+  const auto number = [&](int64_t n) { return constant_int2tc(t, BigInt(n)); };
+  return add2tc(
+    t,
+    number(std::llround(std::ldexp(intercept, fixed_bits))),
+    ashr2tc(t, mul2tc(t, x, number(slope)), number(10)));
+}
+
+expr2tc smaller(const expr2tc &a, const expr2tc &b)
+{
+  return if2tc(a->type, lessthan2tc(a, b), a, b);
+}
+
+expr2tc larger(const expr2tc &a, const expr2tc &b)
+{
+  return if2tc(a->type, lessthan2tc(a, b), b, a);
+}
+
+// e^x (log2_base is log2(e)) or 2^x (1). With x * log2_base = i + f, i the
+// floor, the result is 2^i * 2^f, and the convex 2^f lies between three lines
+// below it and two chords above it on [0, 1]. The slack of 1/1024 is far above
+// the error of any libm (a few units in the last place) plus that of the
+// arithmetic here. Outside the normal range of exponents only the nearer end
+// of that range bounds the result.
+float_enclosuret exp_enclosure(const expr2tc &x, double log2_base)
+{
+  const type2tc &t = x->type;
+  const ieee_float_spect spec(to_floatbv_type(t));
+  const type2tc fixed = get_int32_type();
+  const type2tc bits = unsignedbv_type2tc(spec.width());
+  const BigInt bias = spec.bias();
+  const BigInt unit = BigInt::power2(fixed_bits);
+  const auto number = [&](const BigInt &n) {
+    return constant_int2tc(fixed, n);
+  };
+  const expr2tc zero = float_constant(t, BigInt(0));
+  const expr2tc one = float_constant(t, BigInt(1));
+  const expr2tc infinity =
+    constant_floatbv2tc(ieee_floatt::plus_infinity(spec));
+  // 2^i * (1 + f) for n = i + f, i the floor.
+  const auto from_fixed = [&](const expr2tc &n) {
+    return bitcast2tc(
+      t,
+      shl2tc(
+        bits,
+        typecast2tc(bits, add2tc(fixed, n, number(bias * unit))),
+        constant_int2tc(bits, BigInt(spec.f - fixed_bits))));
+  };
+  const expr2tc exponent = ieee_mul2tc(
+    t,
+    x,
+    real_constant(t, std::ldexp(log2_base, fixed_bits)),
+    rounding(ieee_floatt::ROUND_TO_EVEN));
+  const expr2tc overflows =
+    lessthanequal2tc(float_constant(t, (bias + 1) * unit), exponent);
+  const expr2tc underflows =
+    lessthan2tc(exponent, float_constant(t, (BigInt(1) - bias) * unit));
+  // Outside this range the conversion would give an arbitrary integer.
+  const expr2tc n = typecast2tc(
+    fixed,
+    if2tc(t, or2tc(overflows, underflows), zero, exponent),
+    rounding(ieee_floatt::ROUND_TO_ZERO));
+  const expr2tc f = bitand2tc(fixed, n, number(unit - 1));
+  const expr2tc i = sub2tc(fixed, n, f);
+  const expr2tc slack = number(unit / 1024);
+  // Less 1. The float below 2^i has half the spacing of the one above.
+  const expr2tc below = sub2tc(
+    fixed,
+    larger(
+      fixed_line(f, 0, 704),
+      larger(fixed_line(f, -0.0861, 1024), fixed_line(f, -0.2601, 1280))),
+    slack);
+  const expr2tc low = add2tc(
+    fixed,
+    i,
+    if2tc(
+      fixed,
+      lessthan2tc(below, number(0)),
+      add2tc(fixed, below, below),
+      below));
+  const expr2tc high = add2tc(
+    fixed,
+    add2tc(fixed, i, slack),
+    larger(fixed_line(f, 0, 852), fixed_line(f, -0.1716, 1200)));
+  const expr2tc positive = lessthan2tc(zero, x);
+  return {
+    or2tc(or2tc(isnan2tc(x), isinf2tc(x)), equality2tc(x, zero)),
+    if2tc(
+      t,
+      isnan2tc(x),
+      x,
+      if2tc(t, equality2tc(x, zero), one, if2tc(t, positive, infinity, zero))),
+    if2tc(
+      t,
+      underflows,
+      zero,
+      from_fixed(if2tc(fixed, overflows, number(bias * unit), low))),
+    if2tc(
+      t,
+      or2tc(overflows, lessthanequal2tc(number((bias + 1) * unit), high)),
+      infinity,
+      from_fixed(
+        if2tc(fixed, underflows, number((BigInt(2) - bias) * unit), high))),
+    positive,
+    one};
+}
+
+// log2(x) * log_2: ln (log_2 is ln 2), log2 (1) or log10 (log10 2). With
+// x = 2^e * (1 + g), log2(x) is e + log2(1 + g), and the concave log2(1 + g)
+// lies between two chords below it and three lines above it on [0, 1). The
+// slack is that of exp_enclosure. A subnormal x is only bounded by the ends of
+// the subnormal range.
+float_enclosuret log_enclosure(const expr2tc &x, double log_2)
+{
+  const type2tc &t = x->type;
+  const ieee_float_spect spec(to_floatbv_type(t));
+  const type2tc fixed = get_int32_type();
+  const type2tc bits = unsignedbv_type2tc(spec.width());
+  const BigInt bias = spec.bias();
+  const BigInt unit = BigInt::power2(fixed_bits);
+  const auto number = [&](const BigInt &n) {
+    return constant_int2tc(fixed, n);
+  };
+  const expr2tc zero = float_constant(t, BigInt(0));
+  const expr2tc one = float_constant(t, BigInt(1));
+  // The biased exponent and the leading fraction bits: e + bias + g.
+  const expr2tc biased = typecast2tc(
+    fixed,
+    lshr2tc(
+      bits,
+      bitcast2tc(bits, x),
+      constant_int2tc(bits, BigInt(spec.f - fixed_bits))));
+  const expr2tc g = bitand2tc(fixed, biased, number(unit - 1));
+  const expr2tc e =
+    sub2tc(fixed, sub2tc(fixed, biased, g), number(bias * unit));
+  const expr2tc slack = number(unit / 1024);
+  const expr2tc subnormal = lessthan2tc(biased, number(unit));
+  const auto scaled = [&](const expr2tc &bound) {
+    const expr2tc rm = rounding(ieee_floatt::ROUND_TO_EVEN);
+    return ieee_mul2tc(
+      t,
+      typecast2tc(t, bound, rm),
+      real_constant(t, std::ldexp(log_2, -static_cast<int>(fixed_bits))),
+      rm);
+  };
+  const expr2tc below =
+    smaller(fixed_line(g, 0, 1197), fixed_line(g, 0.1708, 848));
+  const expr2tc above = smaller(
+    fixed_line(g, 0.00165, 1408),
+    smaller(fixed_line(g, 0.0861, 1024), fixed_line(g, 0.2512, 768)));
+  const expr2tc at_zero = equality2tc(x, zero);
+  const expr2tc negative = lessthan2tc(x, zero);
+  const expr2tc infinite = isinf2tc(x);
+  return {
+    or2tc(
+      or2tc(isnan2tc(x), or2tc(negative, at_zero)),
+      or2tc(infinite, equality2tc(x, one))),
+    if2tc(
+      t,
+      or2tc(isnan2tc(x), negative),
+      constant_floatbv2tc(ieee_floatt::NaN(spec)),
+      if2tc(
+        t,
+        at_zero,
+        constant_floatbv2tc(ieee_floatt::minus_infinity(spec)),
+        if2tc(t, infinite, x, zero))),
+    scaled(sub2tc(
+      fixed,
+      if2tc(
+        fixed,
+        subnormal,
+        number((BigInt(1) - bias - BigInt(spec.f)) * unit),
+        add2tc(fixed, e, below)),
+      slack)),
+    scaled(add2tc(
+      fixed,
+      if2tc(
+        fixed,
+        subnormal,
+        number((BigInt(1) - bias) * unit),
+        add2tc(fixed, e, above)),
+      slack)),
+    lessthan2tc(one, x),
+    zero};
+}
+
 // `ptr::write_bytes(pointer, byte, count)` of an integer type: each element
 // is the byte repeated across its width.
 // A NaN's bits are not fixed by the SMT float sort, so to_bits of a NaN is a
@@ -3152,12 +3388,18 @@ void convertert::unaligned_access(const rust_statementt &object)
 // its sign, cos is 1), and otherwise any value in [-1, 1].
 // powi(x, n) is 1 for n = 0, NaN for a NaN x, and otherwise any non-NaN value
 // whose sign bit is x's for an odd n and clear for an even n.
+// powf(x, y) is 1 for y = 0 or x = 1 and NaN for a NaN operand, except that a
+// NaN with y = 0 or x = 1 may give either (a signalling NaN gives NaN).
+// If x has a clear sign bit, so has the result, which is at least 1 if x > 1
+// and y > 0 agree and at most 1 if not. Nothing is claimed for an x with its
+// sign bit set. For exp, exp2, ln, log2 and log10 see exp_enclosure and
+// log_enclosure.
 void convertert::float_enclosure(const rust_statementt &object)
 {
   const auto [dst, dst_type] = place(object.dst);
   const auto [x, kind] = operand(object.lhs);
   const auto loc = location(object.line);
-  if (!is_float(kind) || dst->type != x->type || object.variant > 2)
+  if (!is_float(kind) || dst->type != x->type || object.variant > 8)
     invalid("malformed float enclosure");
   const type2tc &t = x->type;
   if (object.variant == 2)
@@ -3199,6 +3441,70 @@ void convertert::float_enclosure(const rust_statementt &object)
   const expr2tc zero = float_constant(t, BigInt(0));
   const expr2tc nan =
     constant_floatbv2tc(ieee_floatt::NaN(ieee_float_spect(to_floatbv_type(t))));
+  const auto one_sided = [&](const expr2tc &above, const expr2tc &pivot) {
+    return if2tc(
+      get_bool_type(),
+      above,
+      lessthanequal2tc(pivot, dst),
+      lessthanequal2tc(dst, pivot));
+  };
+  if (object.variant == 8)
+  {
+    const expr2tc y = operand(object.rhs).first;
+    if (y->type != t)
+      invalid("malformed float enclosure");
+    const expr2tc is_nan = or2tc(isnan2tc(x), isnan2tc(y));
+    const expr2tc is_one = or2tc(equality2tc(y, zero), equality2tc(x, one));
+    body.push_back(code_assign2tc(
+      dst, if2tc(t, and2tc(is_one, not2tc(is_nan)), one, gen_nondet(t)), loc));
+    const expr2tc grows =
+      equality2tc(lessthan2tc(one, x), lessthan2tc(zero, y));
+    body.push_back(code_assume2tc(
+      if2tc(
+        get_bool_type(),
+        is_nan,
+        or2tc(isnan2tc(dst), and2tc(is_one, equality2tc(dst, one))),
+        or2tc(
+          typecast2tc(get_bool_type(), signbit2tc(x)),
+          and2tc(
+            not2tc(typecast2tc(get_bool_type(), signbit2tc(dst))),
+            one_sided(grows, one)))),
+      loc));
+    return;
+  }
+  if (object.variant > 2)
+  {
+    float_enclosuret r;
+    switch (object.variant)
+    {
+    case 3:
+      r = exp_enclosure(x, std::numbers::log2e);
+      break;
+    case 4:
+      r = exp_enclosure(x, 1);
+      break;
+    case 5:
+      r = log_enclosure(x, std::numbers::ln2);
+      break;
+    case 6:
+      r = log_enclosure(x, 1);
+      break;
+    default:
+      r = log_enclosure(x, std::numbers::ln2 / std::numbers::ln10);
+      break;
+    }
+    body.push_back(
+      code_assign2tc(dst, if2tc(t, r.special, r.value, gen_nondet(t)), loc));
+    expr2tc bounded = and2tc(
+      and2tc(lessthanequal2tc(r.low, dst), lessthanequal2tc(dst, r.high)),
+      one_sided(r.above, r.pivot));
+    // The bounds of an exponential admit -0.
+    if (object.variant < 5)
+      bounded =
+        and2tc(bounded, not2tc(typecast2tc(get_bool_type(), signbit2tc(dst))));
+    body.push_back(code_assume2tc(or2tc(r.special, bounded), loc));
+    return;
+  }
   const expr2tc finite = not2tc(or2tc(isnan2tc(x), isinf2tc(x)));
   const expr2tc at_zero = equality2tc(x, zero);
   const expr2tc exact = object.variant == 1 ? one : x;
@@ -3738,10 +4044,10 @@ void convertert::memrchr(const rust_statementt &object)
 
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
 // `Weak::from_raw` take the pointer `into_raw` returned: the address of the
-// value in an `RcInner` allocation of `object.overflow` bytes, `object.variant`
-// bytes in (a `Weak::new` pointer is the address `usize::MAX`). The check
-// refuses any other pointer, which alloc's body would turn into reads and
-// writes of whatever precedes it.
+// value in an `RcInner` allocation of `object.overflow` bytes and alignment
+// `object.rhs`, `object.variant` bytes in (a `Weak::new` pointer is the address
+// `usize::MAX`). The check refuses any other pointer, which alloc's body would
+// turn into reads and writes of whatever precedes it.
 void convertert::rc_raw(const rust_statementt &object)
 {
   const expr2tc pointer = operand(object.lhs).first;
@@ -3754,10 +4060,12 @@ void convertert::rc_raw(const rust_statementt &object)
     equality2tc(
       typecast2tc(size_type2(), dynamic_size2tc(pointer)),
       number(object.overflow)),
-    equality2tc(
-      typecast2tc(
-        size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
-      number(object.variant)));
+    and2tc(
+      equality2tc(allocated_alignment(pointer), operand(object.rhs).first),
+      equality2tc(
+        typecast2tc(
+          size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
+        number(object.variant))));
   const expr2tc dangling =
     equality2tc(typecast2tc(size_type2(), pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
@@ -3768,7 +4076,7 @@ void convertert::rc_raw(const rust_statementt &object)
 
 // `Box::from_raw` takes a pointer from `Box::into_raw` (or an allocation of
 // `T`'s layout from the global allocator): the start of a live heap object of
-// `object.overflow` bytes.
+// `object.overflow` bytes and alignment `object.rhs`.
 void convertert::box_raw(const rust_statementt &object)
 {
   const expr2tc pointer = operand(object.lhs).first;
@@ -3793,6 +4101,10 @@ void convertert::box_raw(const rust_statementt &object)
               size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
             gen_zero(size_type2()))))),
     "the pointer is not the start of a heap allocation of the box's size",
+    location(object.line)));
+  body.push_back(assertion(
+    equality2tc(allocated_alignment(pointer), operand(object.rhs).first),
+    "the layout's alignment differs from the allocation's",
     location(object.line)));
 }
 
@@ -3996,6 +4308,7 @@ std::vector<expr2tc> convertert::add_symex_globals()
        {std::pair{"__ESBMC_alloc", flags},
         {"__ESBMC_is_dynamic", flags},
         {"__ESBMC_alloc_size", sizes},
+        {"__ESBMC_alloc_align", sizes},
         {"__ESBMC_rounding_mode", get_int32_type()}})
   {
     symbolt symbol;

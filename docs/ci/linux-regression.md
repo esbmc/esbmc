@@ -42,6 +42,11 @@ Python frontend also runs code during C/C++ verification. The summary derives
 the expected reports from the same scope. Such a run cannot refresh the native
 timing profile.
 
+When only the Rust frontend changed (`src/rust-frontend/` and
+`regression/rust-frontend/`), the Rust job is the only build and test job that
+runs, since no other builds that frontend. The summary then requires the Rust job, `changes` and
+`ci-helpers` instead of the build and its reports.
+
 ## What runs where
 
 The PR baseline is `ctest -LE python-intensive` after `cmake

@@ -649,7 +649,8 @@ exprt python_dict_handler::handle_dict_subscript(
   // item->value points to a buffer holding the T* bytes.
   // Dereference as T** to recover the stored T* value.
   if (
-    resolved_type.is_pointer() && resolved_type.subtype() != char_type() &&
+    resolved_type.is_pointer() &&
+    !type_utils::is_char_integer(resolved_type.subtype()) &&
     !resolved_type.is_nil())
   {
     exprt value_as_ptr_ptr =

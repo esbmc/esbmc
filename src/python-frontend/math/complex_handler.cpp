@@ -393,7 +393,7 @@ exprt complex_handler::handle_binary_op(
       return "float";
     if (is_signedbv_type(t2) || is_unsignedbv_type(t2))
       return "int";
-    if (t.is_array() && t.subtype() == char_type())
+    if (t.is_array() && type_utils::is_char_integer(t.subtype()))
       return "str";
     if (t.is_array())
       return "bytes";

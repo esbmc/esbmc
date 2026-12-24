@@ -1422,8 +1422,20 @@ fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         tcx.is_lang_item(t, LangItem::Deref) || tcx.is_lang_item(t, LangItem::DerefMut)
     })
 }
+// The size and alignment a box passes to `dealloc` when dropped. None for a
+// pointee that is unsized, zero-sized (never allocated) or whose size in the
+// frontend is not rustc's: that drop is not checked.
+fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let inner = boxed(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
+    let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
+    (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
+        [layout.size.bytes(), layout.align.abi.bytes()]
+            .map(|bytes| FfiOperand::bits(Type::U64, bytes.into()))
+    })
+}
 // `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
-// that the pointer is the start of a heap object of `T`'s size.
+// that the pointer is the start of a heap object of `T`'s size and alignment.
 fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::boxed::Box::<T>::from_raw"
@@ -5533,6 +5545,11 @@ fn lower<'tcx>(
                 if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
                     .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
             {
+                call_args.extend(
+                    box_layout(tcx, place.ty(&body.local_decls, tcx).ty)
+                        .into_iter()
+                        .flatten(),
+                );
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
                 t.op = Op::Free;
@@ -5891,6 +5908,7 @@ fn lower<'tcx>(
                             op: Op::RcRaw,
                             line,
                             lhs: pointer,
+                            rhs: FfiOperand::bits(Type::U64, align.into()),
                             overflow: size as usize,
                             variant: offset as usize,
                             ..Default::default()
@@ -5898,7 +5916,7 @@ fn lower<'tcx>(
                     }
                 }
                 // `Box::from_raw` takes the pointer `into_raw` returned: the
-                // start of a heap object of `T`'s size.
+                // start of a heap object of `T`'s size and alignment.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
                         let env = ty::TypingEnv::fully_monomorphized();
@@ -5913,6 +5931,7 @@ fn lower<'tcx>(
                                 op: Op::BoxRaw,
                                 line,
                                 lhs: pointer,
+                                rhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
                                 overflow: layout.size.bytes() as usize,
                                 ..Default::default()
                             });
@@ -6676,10 +6695,15 @@ fn lower<'tcx>(
                             ),
                             ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
                             ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
-                            ("sinf32" | "sinf64" | "cosf32" | "cosf64", [x]) => {
+                            (
+                                "sinf32" | "sinf64" | "cosf32" | "cosf64" | "expf32" | "expf64"
+                                | "exp2f32" | "exp2f64" | "logf32" | "logf64" | "log2f32"
+                                | "log2f64" | "log10f32" | "log10f64",
+                                [x],
+                            ) => {
                                 (Op::FloatEnclosure, ctx.operand(&x.node)?, unit)
                             }
-                            ("powif32" | "powif64", [x, n]) => {
+                            ("powif32" | "powif64" | "powf32" | "powf64", [x, n]) => {
                                 (Op::FloatEnclosure, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
                             }
                             ("copysignf32" | "copysignf64", [x, y]) => {
@@ -6711,9 +6735,15 @@ fn lower<'tcx>(
                         let variant = match name.as_str() {
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
-                            // FloatEnclosure: 0 is sin, 1 is cos, 2 is powi.
+                            // FloatEnclosure: numbered as in rust_ffi.h.
                             "cosf32" | "cosf64" => 1,
                             "powif32" | "powif64" => 2,
+                            "expf32" | "expf64" => 3,
+                            "exp2f32" | "exp2f64" => 4,
+                            "logf32" | "logf64" => 5,
+                            "log2f32" | "log2f64" => 6,
+                            "log10f32" | "log10f64" => 7,
+                            "powf32" | "powf64" => 8,
                             "floorf32" | "floorf64" => 3,
                             "truncf32" | "truncf64" => 4,
                             _ => 0,
@@ -6752,6 +6782,7 @@ fn lower<'tcx>(
                         if tcx.is_lang_item(tcx.parent(id), LangItem::Drop)
                             && boxed(tcx, receiver).is_some() =>
                     {
+                        call_args.extend(box_layout(tcx, receiver).into_iter().flatten());
                         let (local, mut projection) = ctx.operand_place(&boxed_ref.node)?;
                         projection.push(Projection::Deref);
                         projection.extend(BOX_POINTER);
@@ -6867,12 +6898,13 @@ fn lower<'tcx>(
                         call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, size, _], Some(target))
+                    ("alloc", _, [pointer, size, align], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_dealloc" =>
                     {
                         t.op = Op::Free;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
                         call_args.push(ctx.operand(&size.node)?);
+                        call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
                     ("alloc", _, [], Some(target))

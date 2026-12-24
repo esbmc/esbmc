@@ -6,6 +6,7 @@ import unittest
 
 import yaml
 
+import ci_changes
 import ci_gate
 
 WORKFLOWS = Path(__file__).resolve().parents[3] / ".github/workflows"
@@ -42,15 +43,20 @@ class WorkflowTest(unittest.TestCase):
     def test_shards_do_not_depend_on_cpython(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
         self.assertEqual(jobs["linux-regression"]["needs"], ["linux-build"])
-        self.assertEqual(set(jobs["linux-test-summary"]["needs"]), set(ci_gate.REQUIRED_JOBS))
+        self.assertEqual(set(jobs["linux-test-summary"]["needs"]),
+                         {*ci_gate.REQUIRED_JOBS, *ci_gate.RUST_SCOPE_JOBS})
         self.assertIn("cpython-check", ci_gate.REQUIRED_JOBS)
         self.assertEqual(jobs["linux-test-summary"]["if"],
                          "${{ always() && needs.changes.outputs.code != 'false' }}")
 
     def test_path_filtered_jobs_run_unless_told_not_to(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
-        for job, output in (("linux-build", "code"), ("cpython-check", "code"),
-                            ("coverage", "code"), ("rust-frontend", "rust")):
+        self.assertEqual(
+            jobs["changes"]["outputs"],
+            {name: f"${{{{ steps.paths.outputs.{name} }}}}"
+             for name in ci_changes.affected([])})
+        for job, output in (("linux-build", "build"), ("cpython-check", "build"),
+                            ("coverage", "build"), ("rust-frontend", "rust")):
             self.assertEqual(jobs[job]["needs"], ["changes"], job)
             self.assertEqual(
                 jobs[job]["if"],
