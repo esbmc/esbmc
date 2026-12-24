@@ -1,4 +1,4 @@
-# pick is rebound after a is bound, so the code for a would name the wrong function.
+# pick is rebound after a is bound, so a holds what the def pick returned.
 def f():
     return "a"
 
@@ -17,3 +17,7 @@ c = nondet_bool()
 a = pick(c)
 pick = g
 r = a()
+if c:
+    assert r == "a"
+else:
+    assert r == 1
