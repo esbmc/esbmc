@@ -632,6 +632,7 @@ private:
     const expr2tc &result,
     const expr2tc &count,
     const locationt &loc);
+  void distance_precondition(const rust_statementt &object);
   void allocation(const rust_terminatort &object);
   expr2tc allocated_alignment(const expr2tc &pointer) const;
   void align_allocation(
@@ -2469,20 +2470,8 @@ void convertert::statement(const rust_statementt &object)
     break;
   }
   case rust_opt::offset_from:
-  {
-    const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
-    auto check = loc;
-    check.comment("distance or comparison of pointers to different objects");
-    // A comparison (variant 1) with null is defined for any pointer.
-    const expr2tc null_operand = and2tc(
-      constant_bool2tc(object.variant == 1),
-      or2tc(
-        equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
-    const expr2tc same = or2tc(same_object2tc(a, b), null_operand);
-    body.push_back(code_assert2tc(same, check));
-    body.push_back(code_assume2tc(same, loc));
+    distance_precondition(object);
     break;
-  }
   case rust_opt::offset:
     if (!is_pointer_type(rhs->type) || !is_bv_type(operand(object.rhs).first))
       invalid("offset of a non-pointer or by a non-integer");
@@ -3073,6 +3062,40 @@ void convertert::check_offset_bounds(
     code_block2tc(reads),
     expr2tc(),
     loc));
+}
+
+// Both pointers lie in one object and, for `offset_from` ("Safety"), their
+// distance in bytes is an exact multiple of the element's size. A comparison
+// (variant 1) has no such rule, and with null is defined for any pointer.
+void convertert::distance_precondition(const rust_statementt &object)
+{
+  const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
+  const auto loc = location(object.line);
+  const auto require = [&](const expr2tc &condition, const char *what) {
+    auto check = loc;
+    check.comment(what);
+    body.push_back(code_assert2tc(condition, check));
+    body.push_back(code_assume2tc(condition, loc));
+  };
+  const bool comparison = object.variant == 1;
+  const expr2tc null_operand = and2tc(
+    constant_bool2tc(comparison),
+    or2tc(
+      equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
+  require(
+    or2tc(same_object2tc(a, b), null_operand),
+    "distance or comparison of pointers to different objects");
+  const BigInt size = type_byte_size(pointee_of(a->type));
+  if (comparison || size <= 1)
+    return;
+  const type2tc bytes = signed_size_type2();
+  const expr2tc distance =
+    sub2tc(bytes, pointer_offset2tc(bytes, a), pointer_offset2tc(bytes, b));
+  require(
+    equality2tc(
+      modulus2tc(bytes, distance, constant_int2tc(bytes, size)),
+      gen_zero(bytes)),
+    "offset_from: distance is not a multiple of the element size");
 }
 
 // `copy_nonoverlapping` in core and `write_bytes` of a non-integer type have no
