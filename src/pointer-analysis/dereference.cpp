@@ -1190,6 +1190,20 @@ void dereferencet::check_pointer_alignment(
   check_alignment(access_size_bits, ptr_offset_bits, guard, expr2tc());
 }
 
+/// Whether an object of @p type has room for @p bits; true when its size is
+/// not a constant. A smaller one fails the bounds check instead.
+static bool fits(const type2tc &type, const BigInt &bits, const namespacet &ns)
+{
+  try
+  {
+    return type_byte_size_bits(type, &ns) >= bits;
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return true;
+  }
+}
+
 bool dereferencet::has_weak_target(
   const value_setst::valuest &points_to_set,
   const type2tc &type) const
@@ -1207,8 +1221,10 @@ bool dereferencet::has_weak_target(
              if (!is_object_descriptor2t(target))
                return false;
              const expr2tc &object = to_object_descriptor2t(target).object;
-             return !is_null_object2t(get_base_object(object)) &&
-                    object_base_alignment(object) * 8 < access_bits;
+             const expr2tc &base = get_base_object(object);
+             return !is_null_object2t(base) &&
+                    object_base_alignment(object) * 8 < access_bits &&
+                    fits(base->type, access_bits, ns);
            });
 }
 
