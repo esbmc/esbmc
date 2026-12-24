@@ -958,6 +958,9 @@ address_root_and_offset(const expr2tc &e, expr2tc &root, BigInt &offset)
       to_constant_int2t(step).value *
       type_byte_size(
         to_pointer_type(sum.side_1->type).subtype, migrate_namespace_lookup);
+    // An offset wraps at the address width (esbmc#13253).
+    offset = binary2integer(
+      integer2binary(offset, ptraddr_type2()->get_width()), true);
     return offset >= 0;
   }
   if (!is_address_of2t(addr))
