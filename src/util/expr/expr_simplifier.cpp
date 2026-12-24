@@ -4277,8 +4277,54 @@ static bool bounds_operand(
   return upper && to >= from && v < power(2, to) - power(2, from - 1);
 }
 
+static void narrow_by_comparison(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
+/// narrow_by_comparison of a conjunction, by both its arms, and of a
+/// disjunction, by the range covering both: either arm may be the true one.
+static void narrow_by_connective(
+  const expr2tc &cond,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi)
+{
+  if (!is_and2t(cond) && !is_or2t(cond))
+    return;
+  const expr2tc &side_1 = *cond->get_sub_expr(0);
+  const expr2tc &side_2 = *cond->get_sub_expr(1);
+  if (is_and2t(cond))
+  {
+    narrow_by_comparison(side_1, e, lo, hi, have_lo, have_hi);
+    narrow_by_comparison(side_2, e, lo, hi, have_lo, have_hi);
+    return;
+  }
+  BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
+  bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
+  narrow_by_comparison(side_1, e, alo, ahi, have_alo, have_ahi);
+  narrow_by_comparison(side_2, e, blo, bhi, have_blo, have_bhi);
+  if (have_ahi && have_bhi)
+  {
+    const BigInt v = std::max(ahi, bhi);
+    hi = have_hi ? std::min(hi, v) : v;
+    have_hi = true;
+  }
+  if (have_alo && have_blo)
+  {
+    const BigInt v = std::min(alo, blo);
+    lo = have_lo ? std::max(lo, v) : v;
+    have_lo = true;
+  }
+}
+
 /// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
-/// of it, against a constant.
+/// of it, against a constant, or joins such comparisons.
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4288,7 +4334,7 @@ static void narrow_by_comparison(
   bool &have_hi)
 {
   if (!is_comparison_expr(cmp))
-    return;
+    return narrow_by_connective(cmp, e, lo, hi, have_lo, have_hi);
   const expr2tc &side_1 = *cmp->get_sub_expr(0);
   const expr2tc &side_2 = *cmp->get_sub_expr(1);
   const bool e_left = is_constant_int2t(side_2);
