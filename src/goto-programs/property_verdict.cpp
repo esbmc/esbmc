@@ -176,6 +176,21 @@ bool property_verdict_tablet::all_passed() const
   return true;
 }
 
+bool property_verdict_tablet::is_unproved(const std::string &property) const
+{
+  std::lock_guard lock(mutex);
+  const auto it = results.find(property);
+  return it != results.end() && it->second.verdict > property_verdictt::Passed;
+}
+
+std::size_t property_verdict_tablet::unproved_count() const
+{
+  std::lock_guard lock(mutex);
+  return std::count_if(results.begin(), results.end(), [](const auto &entry) {
+    return entry.second.verdict > property_verdictt::Passed;
+  });
+}
+
 std::size_t property_verdict_tablet::size() const
 {
   std::lock_guard lock(mutex);

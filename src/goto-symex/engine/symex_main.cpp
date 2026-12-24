@@ -29,6 +29,9 @@
 
 bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 {
+  if (!options.get_bool_option("smt-symex-assert"))
+    return false;
+
   // A claim proved here becomes an assumption, so --check-vacuity would see
   // only its instances on dead paths and call it vacuous (#12667).
   if (check_vacuity)
@@ -71,13 +74,22 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   return false;
 }
 
+bool goto_symext::diagnosed_unproved(const std::string &msg) const
+{
+  if (!options.get_bool_option("diagnose-unknown-properties"))
+    return false;
+  const goto_programt::instructiont &pc = *cur_state->source.pc;
+  return verdict_table(classified_location(options, pc, msg))
+    .is_unproved(property_key(pc, msg));
+}
+
 void goto_symext::claim(
   const expr2tc &claim_expr,
   const std::string &msg,
   bool user_assertion)
 {
   // Can happen when evaluating certain special intrinsics. Gulp.
-  if (cur_state->guard.is_false())
+  if (cur_state->guard.is_false() || diagnosed_unproved(msg))
     return;
 
   ++total_claims;
@@ -139,9 +151,7 @@ void goto_symext::claim(
   }
 
   // Perform incremental SMT-based verification if enabled
-  if (
-    options.get_bool_option("smt-symex-assert") &&
-    check_incremental(new_expr, msg))
+  if (check_incremental(new_expr, msg))
     return; // claim fully resolved by incremental solving
 
   symex_witness_assert(new_expr, msg, user_assertion);

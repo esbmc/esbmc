@@ -567,6 +567,10 @@ protected:
   /// Whether the inductive step assumes the claim at the current pc after
   /// asserting it.
   bool claim_strengthens_inductive_step();
+  /// Whether an earlier diagnostic pass of the inductive step failed to prove
+  /// the claim \p msg at the current pc. Later passes neither check nor assume
+  /// it.
+  bool diagnosed_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
 

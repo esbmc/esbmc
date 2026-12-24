@@ -244,3 +244,21 @@ TEST_CASE(
 
   CHECK(collect_library_assertion_files(goto_functions).empty());
 }
+
+TEST_CASE("unproved means recorded Unknown or Failed", "[property-report]")
+{
+  property_verdict_tablet table;
+  const property_locationt loc;
+  table.record("not checked", property_verdictt::NotChecked, loc);
+  table.record("passed", property_verdictt::Passed, loc);
+  CHECK(table.unproved_count() == 0);
+
+  table.record("unknown", property_verdictt::Unknown, loc);
+  table.record("failed", property_verdictt::Failed, loc);
+  CHECK(table.unproved_count() == 2);
+  CHECK(table.is_unproved("unknown"));
+  CHECK(table.is_unproved("failed"));
+  CHECK_FALSE(table.is_unproved("not checked"));
+  CHECK_FALSE(table.is_unproved("passed"));
+  CHECK_FALSE(table.is_unproved("never recorded"));
+}
