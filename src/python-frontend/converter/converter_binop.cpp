@@ -6095,6 +6095,8 @@ exprt python_converter::handle_tuple_operations(
     lhs_is_tuple && rhs_is_tuple &&
     (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE"))
   {
+    lhs = hoist_side_effecting_operand(lhs, element, "$tuple_cmp$");
+    rhs = hoist_side_effecting_operand(rhs, element, "$tuple_cmp$");
     bool ok = true;
 
     // Strict lexicographic less-than over the first `limit` components of two
@@ -6172,6 +6174,9 @@ exprt python_converter::handle_tuple_operations(
   // pair unequal, as in Python; differing arity likewise.
   if (lhs_is_tuple && rhs_is_tuple && (op == "Eq" || op == "NotEq"))
   {
+    // A call runs once, not once per member read (#13148).
+    lhs = hoist_side_effecting_operand(lhs, element, "$tuple_cmp$");
+    rhs = hoist_side_effecting_operand(rhs, element, "$tuple_cmp$");
     const struct_typet &lt = to_struct_type(lhs.type());
     const struct_typet &rt = to_struct_type(rhs.type());
     const bool negate = op == "NotEq";
