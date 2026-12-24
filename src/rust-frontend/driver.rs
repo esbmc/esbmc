@@ -1420,6 +1420,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || vec_macro_helper(tcx, def)
                         || vec_iterator_item(tcx, def)
                         || string_helper(tcx, def)
+                        || slice_sort_item(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
@@ -1587,6 +1588,27 @@ fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
             || tcx
                 .def_path_str(def)
                 .starts_with("std::slice::<impl [T]>::to_vec"))
+}
+// alloc's stable sorts of a slice and their closures: `sort`, `sort_by`,
+// `sort_by_key` and the `stable_sort` they share, which calls core's driftsort.
+fn slice_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let def = tcx.typeck_root_def_id(def);
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && (tcx.def_path(def).to_string_no_crate_verbose() == "::slice::stable_sort"
+            || matches!(
+                tcx.def_path_str(def).as_str(),
+                "std::slice::<impl [T]>::sort"
+                    | "std::slice::<impl [T]>::sort_by"
+                    | "std::slice::<impl [T]>::sort_by_key"
+            ))
+}
+// An item of core's `slice::sort`, the sorts themselves.
+fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx
+            .def_path(def)
+            .to_string_no_crate_verbose()
+            .starts_with("::slice::sort::")
 }
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
 // `rc::Weak::from_raw`, and the same four of `Arc` and `sync::Weak` (`ArcInner`
@@ -2345,8 +2367,8 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 }
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
-// or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove` and
-// `swap_remove` are modelled for every sized element: a loop if it is not an integer.
+// or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
+// `swap_remove` and core's sorts are modelled for every sized element: a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
@@ -2364,7 +2386,8 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::insert_mut"
             | "std::vec::Vec::<T, A>::try_remove"
             | "std::vec::Vec::<T, A>::swap_remove"
-    ) {
+    ) || core_sort_item(tcx, owner)
+    {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
     }
     let in_string_shift = || {
@@ -7490,6 +7513,71 @@ fn lower<'tcx>(
                         ctx.arena.borrow_mut().operands.push(operands);
                         ctx.flush(&mut stmts, line);
                         stmts.push(search);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // Not inline, so rustc exports no MIR for it; core's merges
+                    // call it when the comparison is not a total order.
+                    ("core", _, [], None)
+                        if core_sort_item(tcx, id)
+                            && tcx.item_name(id).as_str() == "panic_on_ord_violation" =>
+                    {
+                        t.op = Op::Panic;
+                        message = "user-provided comparison function does not correctly \
+                                   implement a total order"
+                            .into();
+                    }
+                    // Reached by a stable sort of more than 20 elements. Its
+                    // scratch space is a byte buffer, where symex accesses a
+                    // scalar but not a struct or pointer at a symbolic offset.
+                    ("core", _, [_, _], Some(_))
+                        if core_sort_item(tcx, id)
+                            && tcx.item_name(id).as_str() == "driftsort_main"
+                            && scalar(receiver).is_none() =>
+                    {
+                        t.op = Op::Panic;
+                        message = "stable sort of more than 20 non-scalar elements \
+                                   is not modelled"
+                            .into();
+                    }
+                    // Not inline either; driftsort calls it for more than 4096
+                    // elements. With `bits = 64 - (n | 1).leading_zeros()`, its
+                    // `ilog2(n | 1).div_ceil(2)` is `bits / 2`, and it returns
+                    // `((1 << bits / 2) + (n >> bits / 2)) / 2`.
+                    ("core", _, [n], Some(target))
+                        if core_sort_item(tcx, id)
+                            && tcx.item_name(id).as_str() == "sqrt_approx" =>
+                    {
+                        let n = ctx.operand(&n.node)?;
+                        let one = FfiOperand::bits(Type::U64, 1);
+                        let small = |bits| FfiOperand::bits(Type::U32, bits);
+                        let [u32, usize] = [tcx.types.u32, tcx.types.usize];
+                        let mut steps = Vec::new();
+                        let mut step = |t, op, lhs, rhs| {
+                            let dst = ctx
+                                .temp(t, 0)
+                                .map(|index| ctx.slot(index, vec![]))
+                                .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                            steps.push(Statement { op, line, dst, lhs, rhs, ..Default::default() });
+                            Ok::<_, String>(dst)
+                        };
+                        let odd = step(usize, Op::BitOr, n, one)?;
+                        let zeros = step(u32, Op::CtlzNonzero, odd, FfiOperand::default())?;
+                        let bits = step(u32, Op::Sub, small(64), zeros)?;
+                        let shift = step(u32, Op::Shr, bits, small(1))?;
+                        let power = step(usize, Op::Shl, one, shift)?;
+                        let quotient = step(usize, Op::Shr, n, shift)?;
+                        let sum = step(usize, Op::Add, power, quotient)?;
+                        steps.push(Statement {
+                            op: Op::Shr,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: sum,
+                            rhs: small(1),
+                            ..Default::default()
+                        });
+                        ctx.flush(&mut stmts, line);
+                        stmts.extend(steps);
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }

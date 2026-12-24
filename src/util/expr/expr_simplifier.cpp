@@ -4497,6 +4497,19 @@ shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
   return hi <= max;
 }
 
+/// non_negative_bound of `x - y`, when no value of x is below one of y.
+static bool sub_bound(const sub2t &sub, BigInt &lo, BigInt &hi)
+{
+  BigInt ylo, yhi;
+  if (
+    !non_negative_bound(sub.side_1, lo, hi) ||
+    !non_negative_bound(sub.side_2, ylo, yhi) || lo < yhi)
+    return false;
+  lo -= yhi;
+  hi -= ylo;
+  return true;
+}
+
 /// non_negative_bound of `x / c` for a constant c > 0, and of `x >> c`, which
 /// is `x / 2^c` once x is known not to be negative.
 static bool quotient_bound(
@@ -4575,8 +4588,8 @@ static bool bitor_bound(
 /// in them without wrapping: built from non-negative constants, symbols the
 /// simplify_assumptions or an unsigned type bound, `&` by a constant, `<<`,
 /// `>>` and `/` by a constant, `?:` of two so bounded values (the true one
-/// under its condition), and `+`, `*`, `%`, `|`, `^` and casts of operands so
-/// bounded. False when no such bounds are known.
+/// under its condition), and `+`, `-`, `*`, `%`, `|`, `^` and casts of operands
+/// so bounded. False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
@@ -4618,6 +4631,8 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
     return selected_bound(to_if2t(e), lo, hi);
   case expr2t::shl_id:
     return shl_bound(to_shl2t(e), max, lo, hi);
+  case expr2t::sub_id:
+    return sub_bound(to_sub2t(e), lo, hi);
   case expr2t::add_id:
     if (
       !non_negative_bound(to_add2t(e).side_1, alo, ahi) ||
