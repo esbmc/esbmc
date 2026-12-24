@@ -340,7 +340,7 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // List values are stored by pointer so that
   // `a.setdefault(k, []).append(x)` mutates the stored list.
-  const bool is_list_result = (result_type == list_type);
+  const bool is_list_result = type_handler::is_list_type(result_type);
 
   // Get dict members
   exprt keys_member = build_member(dict_expr, "keys", list_type);

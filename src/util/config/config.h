@@ -130,6 +130,10 @@ public:
     bool char_is_unsigned;
     bool use_fixed_for_float;
     bool reserve_first_page = false;
+    /* Whether the program may change memory in ways its IR does not show: a
+     * volatile read, inline assembly, a GOTO binary, which records neither, or
+     * a call that a GOTO pass replaced without all of its writes. */
+    bool has_hidden_writes = false;
 
     enum cheri_flavor
     {
