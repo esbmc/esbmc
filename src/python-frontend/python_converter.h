@@ -586,6 +586,10 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  // Whether the members @p li and @p ri of two tuples are equal; nil when
+  // their types never compare equal.
+  expr2tc
+  tuple_member_equality(exprt li, exprt ri, const nlohmann::json &element);
 
   // Raises OverflowError (infinity) or ValueError (NaN) before a float
   // @p operand is converted to int, and with @p reject_none TypeError for a
