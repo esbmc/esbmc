@@ -410,7 +410,7 @@ void goto_symext::handle_sideeffect(
     symex_cpp_new(lhs, effect, guard);
     break;
   case sideeffect2t::allockind::realloc:
-    symex_realloc(lhs, effect, guard2tc());
+    symex_realloc(lhs, effect, guard);
     break;
   case sideeffect2t::allockind::malloc:
     symex_malloc(lhs, effect, guard);
