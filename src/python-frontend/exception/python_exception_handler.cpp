@@ -1191,7 +1191,7 @@ void python_exception_handler::handle_function_call_assertion(
   locationt location = converter_.get_location_from_decl(element);
   const typet &return_type = func_call_expr.type();
 
-  if (return_type == none_type() || return_type.id() == "empty")
+  if (type_utils::is_none_type(return_type) || return_type.id() == "empty")
   {
     // Function returns None: execute call and assert False
     exprt func_call_copy = func_call_expr;

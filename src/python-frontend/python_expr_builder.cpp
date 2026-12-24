@@ -18,7 +18,8 @@ type2tc scalar_probe_type(const typet &t)
 
 bool is_void_pointer(const type2tc &t)
 {
-  return is_pointer_type(t) && is_empty_type(to_pointer_type(t).subtype);
+  return !is_nil_type(t) && is_pointer_type(t) &&
+         is_empty_type(to_pointer_type(t).subtype);
 }
 
 bool is_void_pointer(const typet &t)

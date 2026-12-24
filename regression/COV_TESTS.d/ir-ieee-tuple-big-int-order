@@ -1,0 +1,7 @@
+regression/python/ir_ieee_tuple_big_int_order
+regression/python/ir_ieee_tuple_big_int_order_cvc5
+regression/python/ir_ieee_tuple_big_int_order_cvc5_fail
+regression/python/ir_ieee_tuple_big_int_order_fail
+regression/python/ir_tuple_big_int_equal_fail
+regression/python/tuple_uint64_component
+regression/python/tuple_uint64_component_fail
