@@ -260,9 +260,10 @@ public:
    *  `operands` (negated or not), or an integer in the significand range;
    *  past the overflow threshold, ±infinity or ±max_normal.
    *  `exact_is_int` (may be nullptr) implies that `exact` is an integer.
-   *  `dyadic_sum` marks a sum or difference: when both operands are
-   *  multiples of 2^-10 and `exact` is small enough that its multiple of 2^-10
-   *  fits the significand, `exact` is representable, as for 0.5 + 1.
+   *  `is_sum` marks a sum or difference. It is representable when it is no
+   *  larger in magnitude than either operand (Sterbenz), and when both
+   *  operands are multiples of 2^-10 and `exact` is small enough that its
+   *  multiple of 2^-10 fits the significand, as for 0.5 + 1.
    *  `pow2_scale` marks a product or quotient with a constant power of two:
    *  scaling a double by 2^k only moves its exponent, so a result in the
    *  normal range is representable. `x + x` is such a scaling.
@@ -277,7 +278,7 @@ public:
     const expr2tc &rounding_mode,
     smt_astt pos_inf = nullptr,
     smt_astt neg_inf = nullptr,
-    bool dyadic_sum = false,
+    bool is_sum = false,
     bool pow2_scale = false);
 
   /** True iff x > max_normal (positive infinity in the real-arithmetic
@@ -405,6 +406,9 @@ private:
   /** Store combine_nan_preds(get_nan_pred(s1), get_nan_pred(s2)) on result.
    *  No-op if neither operand has a known NaN predicate. */
   void store_combined_nan_pred(smt_astt result, smt_astt s1, smt_astt s2);
+
+  /** |x|. */
+  smt_astt abs_real(smt_astt x) const;
 
   /** Returns the max-normal threshold for the given float precision. */
   smt_astt get_max_normal_real(const floatbv_type2t &fbv_type) const;

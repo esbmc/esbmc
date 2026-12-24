@@ -136,7 +136,7 @@ this release (default mode with Bitwuzla and Z3, the other modes with Z3):
 | `x > 0` assumed; `x + x > 0` | holds | FAILED (wraps) | SUCCESSFUL | SUCCESSFUL |
 | `0.25 <= a <= 0.75`, `1e15 <= b <= 1e16` assumed; `(a + b) - b == a` | can fail | FAILED | SUCCESSFUL | FAILED |
 | `a * 0.0 == 0.0` for any float `a` | can fail (`inf`, NaN) | FAILED | SUCCESSFUL | FAILED |
-| `1.0 <= a, b <= 2.0` assumed; `d = a - b`; `d + b == a` | holds (exact subtraction) | SUCCESSFUL | FAILED | FAILED |
+| `1.0 <= a, b <= 2.0` assumed; `d = a - b`; `d + b == a` | holds (exact subtraction) | SUCCESSFUL | FAILED | SUCCESSFUL |
 | `0.1 <= a <= 0.1`, `0.2 <= b <= 0.2` assumed; `a + b == 0.30000000000000004` | holds | SUCCESSFUL | FAILED | FAILED |
 
 In short:
