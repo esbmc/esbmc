@@ -70,7 +70,7 @@ public:
 
   void swap(tuple &other)
   {
-    Head temp = this->head;
+    typename std::remove_reference<Head>::type temp = this->head;
     this->head = other.head;
     other.head = temp;
     this->tail.swap(other.tail);
