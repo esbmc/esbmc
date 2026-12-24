@@ -5203,9 +5203,8 @@ pointers and generic callers share it. No irep2 extension, no C++ change, no sha
   `unsupported_str_clone_into`. `unsupported_string_clone` is removed: it now verifies.
 - GOTO (`string_clone_fail`), in `<String as Clone>::clone`: `ASSIGN _2=&_1->vec`,
   `FUNCTION_CALL: _0.vec=<Vec<u8> as Clone>::clone(_2)`, `RETURN: _0`.
-- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1582/1582, Z3 4.13.3 1582/1582
-  (`to_owned_clone_into_*` were added after the full run and run on their own). Unit tests:
-  986/986. Built with LLVM 18.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1587/1587, Z3 4.13.3 1587/1587,
+  after merging #13218. Unit tests, before that merge: 986/986. Built with LLVM 18.
 - Native oracle: 21/21 agree, with Bitwuzla's and with Z3's counterexamples.
 - Kani 0.69.0: 19/21 agree. `string_clone_pass` ran out of time (120 s), and
   `string_clone_leak_fail` is not given to Kani, which has no leak check.
