@@ -919,10 +919,31 @@ exprt python_math::handle_int_modulo(
   return result;
 }
 
-void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
-  const
+/// Whether rounding the int `e` to a double may change its value.
+static bool may_round_to_double(const exprt &e)
 {
-  const typet float_type = double_type();
+  const unsigned significand = ieee_float_spect::double_precision().f + 1;
+  if (!e.is_constant())
+    return bv_width(e.type()) > significand;
+  const BigInt value = python_expr::constant_int_value(e);
+  return value < -BigInt::power2(significand) ||
+         value > BigInt::power2(significand);
+}
+
+void python_math::handle_float_division(
+  exprt &lhs,
+  exprt &rhs,
+  exprt &bin_expr,
+  bool round_once) const
+{
+  typet float_type = double_type();
+  // CPython rounds int / int once, so neither int may be rounded first. The
+  // solver encodes a quotient of ints in this format as that one rounding.
+  if (
+    round_once && config.options.get_bool_option("ir-ieee") &&
+    is_int(lhs.type()) && is_int(rhs.type()) &&
+    (may_round_to_double(lhs) || may_round_to_double(rhs)))
+    float_type = ieee_float_spect(1007, 16).to_type();
 
   auto promote_to_float = [&](exprt &e) {
     const typet &t = e.type();
@@ -933,7 +954,9 @@ void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
 
     // Constants beyond 64 bits (--ir) go through the typecast, which the
     // solver rounds to the nearest double.
-    if (e.is_constant() && python_expr::constant_int_value(e).is_int64())
+    if (
+      float_type == double_type() && e.is_constant() &&
+      python_expr::constant_int_value(e).is_int64())
     {
       const BigInt val = python_expr::constant_int_value(e);
       e = from_double(static_cast<double>(val.to_int64()), float_type);

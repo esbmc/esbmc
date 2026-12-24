@@ -813,7 +813,7 @@ smt_astt smt_solver_baset::convert_typecast(const expr2tc &expr)
     int_encoding && is_floatbv_type(cast.from->type) &&
     is_floatbv_type(cast.type))
   {
-    if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(cast))
+    if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(expr))
       return narrowed;
     return convert_ast(cast.from);
   }
