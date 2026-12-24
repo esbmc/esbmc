@@ -2133,8 +2133,11 @@ exprt python_list::build_remove_list_call(
   const nlohmann::json &op,
   const exprt &elem)
 {
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "ValueError", "list.remove(x): x not in list");
+  exprt raise = list.is_set
+                  ? converter_.get_exception_handler().gen_exception_raise(
+                      "KeyError", "set.remove(x): x not in set")
+                  : converter_.get_exception_handler().gen_exception_raise(
+                      "ValueError", "list.remove(x): x not in list");
   codet throw_code("expression");
   throw_code.operands().push_back(raise);
 
