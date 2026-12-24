@@ -3714,18 +3714,32 @@ void convertert::float_bits(const rust_statementt &object)
 // Assigns `value` to `dst`. Rust leaves a NaN's bits open, but the solver may
 // give every NaN the same ones, which a union's other fields would read back.
 // So a NaN written to a place that may be in a union gets any NaN's bits; the
-// solver keeps the bits a float was cast from.
+// solver keeps the bits a float was cast from, but not those of an array's
+// elements, which are stored again one by one.
 void convertert::store(
   const expr2tc &dst,
   const expr2tc &value,
   const locationt &loc)
 {
   const type2tc &type = dst->type;
-  if (!float_union || is_symbol2t(dst) || !is_floatbv_type(type))
-  {
+  const bool open = float_union && !is_symbol2t(dst);
+  if (!open || !is_floatbv_type(type))
     body.push_back(code_assign2tc(dst, value, loc));
+  if (!open)
     return;
+  if (is_array_type(type) && is_floatbv_type(get_base_array_subtype(type)))
+  {
+    const array_type2t &array = to_array_type(type);
+    const BigInt &length = to_constant_int2t(array.array_size).value;
+    for (BigInt i = 0; i < length; ++i)
+    {
+      const expr2tc element =
+        index2tc(array.subtype, dst, constant_int2tc(size_type2(), i));
+      store(element, element, loc);
+    }
   }
+  if (!is_floatbv_type(type))
+    return;
   const type2tc bits = unsignedbv_type2tc(type->get_width());
   const std::string id = function_id + "@nan" + std::to_string(body.size());
   const expr2tc nan = declare_local(id, bits, false);

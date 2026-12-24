@@ -66,7 +66,7 @@ limitations.
 | enums with no variants (`enum Empty {}`, `Infallible`) as locals, fields and payloads (`Result<T, Infallible>`, `?` on it, `Option<Empty>`, `ControlFlow`) | `struct_type2t` holding only the `discriminant` member (rustc's discriminant type, `isize` by default); no variant structs, so no aggregate of it can be built | supported | `empty_enum_*`, `empty_enum_return_*` | no value exists: a match on one is MIR `unreachable` (asserted, then assumed), and a payload of this type in a `Result`/`Option` literal is zero-filled and never read; a function returning one never returns, and its call is a call that never returns |
 | `String` | none | rejected | | `unsupported Rust local type` |
 | `union`s whose fields are integers, `()` or arrays of integers, with no padding (field read and write, construction, reinterpretation between fields) | `union_type2t` with one member per field and `member2t` per access (symex reinterprets the bytes little-endian); a construction is `dst = nondet` followed by an assignment of the written field; a `()` field is read as `()` and written as nothing, since it has no bytes in Rust | supported (this PR) | `union_*`, `unsupported_union_bool`, `unsupported_union_padded` | the bytes a construction does not write are nondet, not zero, so a read of them is not assumed to succeed; unions of other field types, with a size or alignment ESBMC's layout does not reproduce, or with `repr(packed)`/`repr(align)` are rejected |
-| `union`s that also have `f32` or `f64` fields (field read and write, construction, `&mut u.f` and raw pointers to a field, `mem::swap`, `mem::replace`, `ptr::write` and `ptr::copy_nonoverlapping` into one) | the field is a `floatbv_type2t` member of the `union_type2t`. In a program with such a union, a float stored to a field or through a pointer is `bitcast2t(if2t(isnan2t(v), nan, bitcast2t(v)))`, `nan` a fresh integer with `code_assume2t` of the NaN pattern | supported (this PR) | `union_float_*`, `union_double_*`, `union_nan_*`, `union_subnormal_pass`, `unsupported_union_float_array` | Rust leaves a NaN's bits open, while Z3 gives every NaN the same ones, so without the fresh bits two NaNs always compared equal through an integer field (`union_nan_pair_fail`). A NaN read as a float and stored again does not keep its bits, so `B { f: a.f }.w == a.w` can fail for a NaN; copying the union keeps them. Arrays of floats are rejected: their elements are float terms, which do not keep a NaN's bits. A `const` of a union type is rejected |
+| `union`s that also have `f32` or `f64` fields (field read and write, construction, `&mut u.f` and raw pointers to a field, `mem::swap`, `mem::replace`, `ptr::write` and `ptr::copy_nonoverlapping` into one) | the field is a `floatbv_type2t` member of the `union_type2t`. In a program with such a union, a float stored to a field or through a pointer is `bitcast2t(if2t(isnan2t(v), nan, bitcast2t(v)))`, `nan` a fresh integer with `code_assume2t` of the NaN pattern | supported (this PR) | `union_float_*`, `union_double_*`, `union_nan_*`, `union_subnormal_pass`, `unsupported_union_float_*` | Rust leaves a NaN's bits open, while Z3 gives every NaN the same ones, so without the fresh bits two NaNs always compared equal through an integer field (`union_nan_pair_fail`). A NaN read as a float and stored again does not keep its bits, so `B { f: a.f }.w == a.w` can fail for a NaN; copying the union keeps them. Rejected in a crate that defines such a union, because they would skip the fresh bits: float array fields, casts to a pointer to a struct, tuple, enum or union that holds a float (a cast to a float or an array of floats is supported), and `write_unaligned`, `swap_with_slice` and `ptr::swap_nonoverlapping` of floats. A `const` of a union type is rejected |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
 | `transmute::<&str, &[u8]>` written in the crate | the existing `Op::Use` arm (`&str` and `&[u8]` share the slice struct); `&[u8]` to `&str` and `&mut` forms stay rejected in the crate | supported (this PR) | `transmute_str_bytes_*`, `unsupported_transmute_bytes_str` | `&str` to `&[u8]` is always valid; the reverse needs UTF-8 validity, which is not checked |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
@@ -1583,7 +1583,7 @@ changed line were each reported as disagreements.
 - Unions with `bool`, `char`, struct, reference, `MaybeUninit` or float array fields, and padded or packed unions are rejected.
 - Two NaNs read as integers through a raw pointer (`*(&x as *const f32 as *const u32)`) can have
   the same bits in every run, so an assertion that they are equal can verify although the bits
-  differ natively. Unions are not affected.
+  differ natively. The same holds for the bytes of such a float copied into a union as integers.
 - `f16` and `f128` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains
   unsupported. `str` iteration helpers beyond `bytes`, `chars`, `split` and
@@ -5241,24 +5241,30 @@ NaNs one bit pattern, so with the driver change alone `a.wide == b.wide` verifie
 `f32::NAN` and `0.0 / 0.0`, whose bits differ natively on x86. The solver layer keeps the bits a
 float was cast from, so the stored value is a cast of a fresh integer constrained to a NaN pattern.
 
-- Fixtures (new, 16): `union_float_{pass,fail}`, `union_double_{pass,fail}`,
+The elements of a float array written through a pointer (`array::from_mut(&mut u.f)`) are stored
+again one by one, since an array does not keep the bits. What `store` does not see is rejected
+(see the matrix row).
+
+- Fixtures (new, 22): `union_float_{pass,fail}`, `union_double_{pass,fail}`,
   `union_float_ref_{pass,fail}`, `union_float_struct_pass`, `union_nan_{pass,fail}`,
-  `union_nan_{write,ref,pair,pair_ref,swap,copy}_fail`, `unsupported_union_float_array`. Renamed:
-  `unsupported_unsafe_union` is now `union_subnormal_pass`, since it verifies, and
-  `unsupported_union_float` is `unsupported_union_bool`.
+  `union_nan_{write,ref,pair,pair_ref,array_ref,loop,swap,copy}_fail`,
+  `unsupported_union_float_{array,cast,view,unaligned,swap}`. Renamed: `unsupported_unsafe_union`
+  is now `union_subnormal_pass`, since it verifies, and `unsupported_union_float` is
+  `unsupported_union_bool`.
 - GOTO (`union_nan_write_fail`, `b.float = zero / zero`): `DECL unsigned int nan`,
   `ASSUME (nan & 2147483647) > 2139095040`,
   `ASSIGN b.float=(float)(isnan(IEEE_DIV(_6, _7)) ? nan : (unsigned int)(IEEE_DIV(_6, _7)))`.
-- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1609/1609, Z3 4.13.3 1609/1609.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1615/1615, Z3 4.13.3 1615/1615.
   Unit tests: 987/987. Built with LLVM 18.
-- Native oracle: 16/16 agree, with Bitwuzla's and with Z3's counterexamples. The NaN bits ESBMC
+- Native oracle: 18/18 agree, with Bitwuzla's and with Z3's counterexamples. The NaN bits ESBMC
   draws after the inputs are skipped, as the draws of an enclosure are.
-- Kani 0.69.0: 16/16 agree.
-- Mutation: master fails the 16 fixtures with a verdict. Without the fresh bits four fail under
-  Z3, and none under Bitwuzla, which leaves a NaN's bits free. Leaving them out of the
-  construction, the assignment, the copy or the swap alone fails one each under Z3. Without the
+- Kani 0.69.0: 18/18 agree.
+- Mutation: master fails the 18 fixtures with a verdict and four of the five rejections. Without
+  the fresh bits six fail under Z3, and none under Bitwuzla, which leaves a NaN's bits free.
+  Leaving them out of the construction, the assignment, the array elements, the copy or the swap
+  alone fails at least one each under Z3. Without the
   NaN pattern `union_nan_pass` fails under both.
-- Coverage (gcov, Bitwuzla, the `union_*` fixtures): 25 of 25 added C++ lines. The driver's is
+- Coverage (gcov, Bitwuzla, the `union_*` fixtures): 36 of 36 added C++ lines. The driver's is
   unmeasured.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
   Bitwuzla, 30 s, 3 GB. No harness changes outcome: none has a union with a float field.
