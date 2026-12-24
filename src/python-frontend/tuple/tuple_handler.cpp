@@ -1099,6 +1099,10 @@ expr2tc tuple_handler::member_equality(
   const exprt &member,
   const nlohmann::json &element)
 {
+  const bool lhs_is_tuple = is_tuple_type(lhs.type());
+  const bool member_is_tuple = is_tuple_type(member.type());
+  if (lhs_is_tuple && member_is_tuple)
+    return converter_.tuple_equality(lhs, member, element);
   const bool lhs_is_any = python_expr::is_void_pointer(lhs.type());
   const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
   const bool comp_is_string =
@@ -1126,8 +1130,9 @@ expr2tc tuple_handler::member_equality(
   const type2tc member_probe = python_expr::scalar_probe_type(member.type());
   if (lhs_is_any && (is_bv_type(member_probe) || is_bool_type(member_probe)))
     return equality2tc(l2, typecast2tc(l2->type, m2));
-  // Cross-type: a string is never == a non-string in Python.
-  if (lhs_is_string != comp_is_string)
+  // Cross-type: a string is never == a non-string in Python, nor a tuple == a
+  // non-tuple.
+  if (lhs_is_string != comp_is_string || lhs_is_tuple != member_is_tuple)
     return gen_false_expr();
   return equality2tc(l2, m2);
 }
