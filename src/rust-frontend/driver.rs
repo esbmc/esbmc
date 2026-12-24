@@ -1393,6 +1393,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         })
     };
     def.is_local()
+        || string_clone_method(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1445,8 +1446,100 @@ fn instance_body<'tcx>(
 ) -> rustc_middle::mir::Body<'tcx> {
     match def {
         ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
+        ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => string_clone_body(tcx, id),
         _ => tcx.instance_mir(def).clone(),
     }
+}
+// `String::clone` and `String::clone_from`, for which rustc exports no MIR.
+fn string_clone_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.impl_of_assoc(def).is_some_and(|i| {
+        matches!(
+            tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+            ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::String)
+        )
+    }) && tcx
+        .trait_item_of(def)
+        .is_some_and(|m| tcx.is_lang_item(tcx.parent(m), LangItem::Clone))
+}
+// The body alloc gives them: the same method of `vec`, the only field, on each
+// parameter's field and, for `clone`, into the result's.
+fn string_clone_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    use rustc_middle::mir::Local;
+    let span = tcx.def_span(def);
+    let source_info = SourceInfo::outermost(span);
+    let sig = tcx.instantiate_bound_regions_with_erased(
+        tcx.fn_sig(def).instantiate_identity().skip_normalization(),
+    );
+    let vec = components(tcx, sig.inputs()[0].peel_refs())[0];
+    let vec_of =
+        |place: Place<'tcx>| place.project_deeper(&[PlaceElem::Field(0u32.into(), vec)], tcx);
+    let erased = tcx.lifetimes.re_erased;
+    let mut locals = vec![sig.output()];
+    locals.extend(sig.inputs());
+    let mut statements = Vec::new();
+    let mut args = Vec::new();
+    for (i, input) in sig.inputs().iter().enumerate() {
+        let mutability = input.ref_mutability().unwrap_or(Mutability::Not);
+        let kind = match mutability {
+            Mutability::Not => BorrowKind::Shared,
+            Mutability::Mut => BorrowKind::Mut {
+                kind: MutBorrowKind::Default,
+            },
+        };
+        let reference = Place::from(Local::from_usize(locals.len()));
+        locals.push(Ty::new_ref(tcx, erased, vec, mutability));
+        let field = vec_of(tcx.mk_place_deref(Local::from_usize(i + 1).into()));
+        let borrow = Rvalue::Ref(erased, kind, field);
+        statements.push(rustc_middle::mir::Statement::new(
+            source_info,
+            StatementKind::Assign(Box::new((reference, borrow))),
+        ));
+        args.push(rustc_span::Spanned {
+            node: Operand::Move(reference),
+            span,
+        });
+    }
+    let result = Place::from(RETURN_PLACE);
+    let call = TerminatorKind::Call {
+        func: Operand::function_handle(tcx, tcx.trait_item_of(def).unwrap(), [vec.into()], span),
+        args: args.into(),
+        destination: if sig.output().is_unit() {
+            result
+        } else {
+            vec_of(result)
+        },
+        target: Some(BasicBlock::from_usize(1)),
+        unwind: UnwindAction::Continue,
+        call_source: CallSource::Normal,
+        fn_span: span,
+    };
+    let block = |statements, kind| {
+        BasicBlockData::new_stmts(
+            statements,
+            Some(rustc_middle::mir::Terminator { source_info, kind }),
+            false,
+        )
+    };
+    Body::new(
+        MirSource::item(def),
+        [
+            block(statements, call),
+            block(vec![], TerminatorKind::Return),
+        ]
+        .into_iter()
+        .collect(),
+        Default::default(),
+        locals
+            .into_iter()
+            .map(|t| LocalDecl::with_source_info(t, source_info))
+            .collect(),
+        Default::default(),
+        sig.inputs().len(),
+        vec![],
+        span,
+        None,
+        None,
+    )
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
@@ -1462,7 +1555,8 @@ fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
 }
 // The `alloc::slice` and `alloc::str` bodies that build an owned `Vec` or
 // `String` from a slice (`to_vec`, `str::to_owned`, `str::to_string`):
-// `Vec::with_capacity`, one `copy_nonoverlapping`, `set_len`.
+// `Vec::with_capacity`, one `copy_nonoverlapping`, `set_len`. Also the bodies
+// behind `Vec::clone_from` and `ToOwned`, which copy only through other methods.
 fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let str_impl = tcx.impl_of_assoc(def).is_some_and(|i| {
         tcx.type_of(i)
@@ -1473,7 +1567,15 @@ fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
     });
     !def.is_local()
         && (str_impl
-            || tcx.def_path_str(def) == "<T as std::string::ToString>::to_string"
+            || matches!(
+                tcx.def_path_str(def).as_str(),
+                "<T as std::string::ToString>::to_string"
+                    | "<T as std::borrow::ToOwned>::to_owned"
+                    | "<T as std::borrow::ToOwned>::clone_into"
+                    | "<[T] as std::slice::SpecCloneIntoVec<T, A>>::clone_into"
+                    | "std::slice::<impl std::borrow::ToOwned for [T]>::to_owned"
+                    | "std::slice::<impl std::borrow::ToOwned for [T]>::clone_into"
+            )
             || tcx.def_path_str(def).contains("ConvertVec")
             || tcx
                 .def_path_str(def)
