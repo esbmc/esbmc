@@ -323,7 +323,7 @@ function_call_expr::folded_char_array_codepoint(const exprt &e) const
   // ord(b"\xc3") into an error rather than 195.
   if (
     !e.is_constant() || !e.type().is_array() ||
-    e.type().subtype() != char_type() || !e.has_operands())
+    !type_utils::is_char_integer(e.type().subtype()) || !e.has_operands())
     return std::nullopt;
 
   symbolt folded;
