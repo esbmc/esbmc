@@ -499,10 +499,7 @@ writes_callee_local(const expr2tc &target, const local_namest &locals)
     ptr = to_typecast2t(ptr).from;
   if (!is_address_of2t(ptr))
     return false;
-  expr2tc obj = to_address_of2t(ptr).ptr_obj;
-  while (is_member2t(obj) || is_index2t(obj))
-    obj = is_member2t(obj) ? to_member2t(obj).source_value
-                           : to_index2t(obj).source_value;
+  const expr2tc obj = whole_object(to_address_of2t(ptr).ptr_obj);
   return is_symbol2t(obj) && locals.count(to_symbol2t(obj).thename);
 }
 

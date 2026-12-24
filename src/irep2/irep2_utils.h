@@ -549,6 +549,10 @@ void get_address_taken(
   const expr2tc &expr,
   std::unordered_set<irep_idt, irep_id_hash> &out);
 
+/// The array or struct that the element or field @p e is part of, or @p e
+/// itself when it is neither. Stops at a dereference or a cast.
+expr2tc whole_object(expr2tc e);
+
 /// The symbol under the members, indices and casts of @p e, or nil if
 /// something else, e.g. a dereference, is under them.
 expr2tc root_symbol(const expr2tc &e);

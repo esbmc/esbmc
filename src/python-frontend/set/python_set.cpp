@@ -169,7 +169,8 @@ exprt python_set::get_from_iterable(
     length_expr = build_symbol(len_sym);
   }
   else if (
-    iterable.type().is_array() && iterable.type().subtype() == char_type())
+    iterable.type().is_array() &&
+    type_utils::is_char_integer(iterable.type().subtype()))
   {
     const array_typet &arr_type = to_array_type(iterable.type());
     // V.1k keystone (W): build `size - 1` in IREP2. The array dimension is not
@@ -187,7 +188,8 @@ exprt python_set::get_from_iterable(
     length_expr = migrate_expr_back(sub2tc(size2->type, size2, one2));
   }
   else if (
-    iterable.type().is_pointer() && iterable.type().subtype() == char_type())
+    iterable.type().is_pointer() &&
+    type_utils::is_char_integer(iterable.type().subtype()))
   {
     // Use bounded length from runtime to avoid unbounded strlen
     const symbolt *strlen_bounded =
@@ -356,7 +358,8 @@ exprt python_set::get_from_iterable(
       }
     }
     else if (
-      iterable.type().is_array() && iterable.type().subtype() == char_type())
+      iterable.type().is_array() &&
+      type_utils::is_char_integer(iterable.type().subtype()))
     {
       exprt array_index =
         build_index(iterable, build_symbol(idx_sym), char_type());
