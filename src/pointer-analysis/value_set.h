@@ -740,12 +740,21 @@ public:
     bool under_deref = true) const;
 
 private:
+  /** get_value_set_rec for \p ifval: the union of its arms. */
+  void get_if_value_set(
+    const if2t &ifval,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type,
+    bool under_deref) const;
+
   /** get_value_set_rec for a typecast or bitcast \p expr. */
   void get_cast_value_set(
     const expr2tc &expr,
     object_mapt &dest,
     const std::string &suffix,
-    const type2tc &original_type) const;
+    const type2tc &original_type,
+    bool under_deref) const;
 
   /** Record in \p o, whose offset into the struct \p object is known, the
    *  bytes of the array member of type \p array_type it is indexed into. */

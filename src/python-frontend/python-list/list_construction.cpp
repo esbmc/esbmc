@@ -165,29 +165,17 @@ exprt python_list::get()
   const std::string &list_id = list_symbol.id.as_string();
   locationt location = converter_.get_location_from_decl(list_value_);
 
-  auto materialize_list_elem = [&](const exprt &raw_elem) -> exprt {
-    // Must precede the is_symbol() return: a bare function symbol (#6640).
-    const exprt elem = decay_function_to_pointer(raw_elem);
-
+  auto materialize_list_elem = [&](const exprt &elem) -> exprt {
     if (elem.is_symbol())
       return elem;
 
-    // A list element that is itself a function call (e.g. ``[nd(), nd()]``)
-    // comes back from get_expr as a code_function_callt (a code statement).
-    // Assigning that directly to the temp produces a malformed assignment
-    // whose RHS is a call statement; it leaks into the SSA and crashes the
-    // SMT backend on a null operand (issue #4699). Normalise it to a
-    // side-effect call expression so create_tmp_symbol/code_assignt lower it
-    // to a proper function call, exactly as a statement-level ``x = nd()``.
-    const exprt value_elem = to_value_expr(elem, converter_.name_space());
-
     symbolt &tmp = converter_.create_tmp_symbol(
-      list_value_, "$list_elem$", value_elem.type(), value_elem);
+      list_value_, "$list_elem$", elem.type(), elem);
     code_declt decl(build_symbol(tmp));
     decl.location() = location;
     converter_.add_instruction(decl);
 
-    code_assignt assign(build_symbol(tmp), value_elem);
+    code_assignt assign(build_symbol(tmp), elem);
     assign.location() = location;
     converter_.add_instruction(assign);
     return build_symbol(tmp);
@@ -209,8 +197,20 @@ exprt python_list::get()
     // inheriting the outer assignment target as self.
     exprt *saved_lhs = converter_.current_lhs;
     converter_.current_lhs = nullptr;
-    elems.push_back(converter_.get_expr(e));
+    tuple_handler &displays = converter_.get_tuple_handler();
+    const tuple_handler::before_element before = displays.before_converting(e);
+    const exprt elem = decay_function_to_pointer(converter_.get_expr(e));
     converter_.current_lhs = saved_lhs;
+    displays.keep_overwritten_elements(list_value_, elems, before);
+
+    // A list element that is itself a function call (e.g. ``[nd(), nd()]``)
+    // comes back from get_expr as a code_function_callt (a code statement).
+    // Assigning that directly to a temp produces a malformed assignment
+    // whose RHS is a call statement; it leaks into the SSA and crashes the
+    // SMT backend on a null operand (issue #4699). Normalise it to a
+    // side-effect call expression so create_tmp_symbol/code_assignt lower it
+    // to a proper function call, exactly as a statement-level ``x = nd()``.
+    elems.push_back(to_value_expr(elem, converter_.name_space()));
 
     const type2tc t = migrate_type(elems.back().type());
     if (is_floatbv_type(t))

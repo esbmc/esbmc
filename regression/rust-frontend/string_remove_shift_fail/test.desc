@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: b\[1\] == 0xc3
+^VERIFICATION FAILED$
