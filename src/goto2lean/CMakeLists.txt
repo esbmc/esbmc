@@ -1,4 +1,4 @@
-add_library(goto2lean goto2lean.cpp)
+add_library(goto2lean goto2lean.cpp goto2lean_program.cpp)
 
 target_include_directories(goto2lean
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}

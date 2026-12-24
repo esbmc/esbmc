@@ -3831,7 +3831,8 @@ exprt python_converter::get_binary_operator_expr(
     // byte literals and fall through to the existing path.
     constexpr long long kMaxUnrolledEqElems = 4096;
     auto is_value_int_array = [](const typet &t) {
-      return t.is_array() && t.subtype() == long_long_int_type();
+      return t.is_array() &&
+             type_utils::scalar_kind(t.subtype()) == long_long_int_type2();
     };
     if (is_value_int_array(lhs.type()) && is_value_int_array(rhs.type()))
     {
