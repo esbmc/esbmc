@@ -1190,8 +1190,9 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, `()` (one byte there) and arrays of integers are accepted, and
-// only when rustc's layout has that size.
+// integers, floats, `()` (one byte there) and arrays of integers are accepted,
+// and only when rustc's layout has that size. An array of floats is not: the
+// solver has one NaN, so the array would not keep the bits of its elements.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1204,7 +1205,9 @@ fn union_fields<'tcx>(
         return None;
     }
     let bytes = |t: Ty<'tcx>| match t.kind() {
-        ty::Int(_) | ty::Uint(_) => Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes()),
+        ty::Int(_) | ty::Uint(_) | ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => {
+            Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes())
+        }
         ty::Tuple(ts) if ts.is_empty() => Some(1),
         ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
             tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
@@ -1223,6 +1226,86 @@ fn union_fields<'tcx>(
     }
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     (!fields.is_empty() && layout.size.bytes() == size).then_some(fields)
+}
+// Whether the crate defines a union that may have a float field.
+fn float_union(tcx: TyCtxt<'_>) -> bool {
+    tcx.hir_crate_items(()).definitions().any(|id| {
+        tcx.def_kind(id) == rustc_hir::def::DefKind::Union
+            && tcx.adt_def(id).all_fields().any(|f| {
+                let t = tcx.type_of(f.did).instantiate_identity().skip_norm_wip();
+                t.is_floating_point() || ty::TypeVisitableExt::has_param(&t)
+            })
+    })
+}
+// Whether a write to a `t` may store a float other than as a float or an array
+// of floats, the only stores the C++ side gives a NaN its own bits in.
+fn hides_float<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    match t.kind() {
+        ty::Slice(inner) | ty::Array(inner, _) => hides_float(tcx, *inner),
+        ty::Float(_) => false,
+        _ => {
+            let mut level = vec![t];
+            for _ in 0..32 {
+                if level.iter().any(|t| t.is_floating_point()) {
+                    return true;
+                }
+                level = level
+                    .iter()
+                    .filter(|&&t| pointee(t).is_none() || matches!(t.kind(), ty::Slice(_)))
+                    .flat_map(|&t| components(tcx, t))
+                    .collect();
+            }
+            !level.is_empty()
+        }
+    }
+}
+// The first place where the crate makes a pointer that could write a float into
+// a union, or see one outside it as a union, without the NaN handling of the
+// C++ side.
+struct HiddenFloats<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    body: &'a Body<'tcx>,
+    found: Option<rustc_span::Span>,
+}
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for HiddenFloats<'_, 'tcx> {
+    fn visit_rvalue(&mut self, r: &Rvalue<'tcx>, at: rustc_middle::mir::Location) {
+        if let Rvalue::Cast(kind, o, to) = r {
+            let from = o.ty(&self.body.local_decls, self.tcx);
+            // The pointer of a `Box` is transmuted out of it with its pointee.
+            if (pointee(from).is_some() || from.is_integral())
+                && !matches!(kind, CastKind::PointerCoercion(..))
+                && pointee(*to) != pointee(from)
+                && pointee(*to).is_some_and(|t| hides_float(self.tcx, t))
+            {
+                self.found.get_or_insert(self.body.source_info(at).span);
+            }
+        }
+        self.super_rvalue(r, at);
+    }
+    fn visit_const_operand(
+        &mut self,
+        c: &rustc_middle::mir::ConstOperand<'tcx>,
+        _: rustc_middle::mir::Location,
+    ) {
+        let ty::FnDef(id, args) = *c.const_.ty().kind() else {
+            return;
+        };
+        if self.tcx.crate_name(id.krate).as_str() != "core" {
+            return;
+        }
+        let types: Vec<_> = args.types().collect();
+        let hidden = match (self.tcx.item_name(id).as_str(), types.as_slice()) {
+            ("cast", [from, to]) => from != to && hides_float(self.tcx, *to),
+            // Core copies these as bytes.
+            ("write_unaligned" | "swap_with_slice" | "swap_nonoverlapping", [t]) => {
+                t.is_floating_point() || hides_float(self.tcx, *t)
+            }
+            _ => false,
+        };
+        if hidden {
+            self.found.get_or_insert(c.span);
+        }
+    }
 }
 fn unsafe_block(block: &rustc_hir::Block<'_>) -> bool {
     matches!(
@@ -5514,6 +5597,20 @@ fn lower<'tcx>(
         env,
         ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
     );
+    if instance.def_id().is_local() && float_union(tcx) {
+        let mut casts = HiddenFloats {
+            tcx,
+            body,
+            found: None,
+        };
+        rustc_middle::mir::visit::Visitor::visit_body(&mut casts, body);
+        if let Some(span) = casts.found {
+            return Err(format!(
+                "unsupported Rust pointer to floats in a crate with a float union at {}",
+                tcx.sess.source_map().span_to_diagnostic_string(span)
+            ));
+        }
+    }
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
         for s in &bb.statements {

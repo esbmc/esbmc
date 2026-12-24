@@ -4362,26 +4362,28 @@ static void narrow_by_comparison(
 
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
 
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
 /// The largest value v of \p e when \p upper, which may be negative when e is a
 /// symbol. Otherwise the least one, when that is known not to be negative.
 static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
-  // Two relations could each wait on the other's bound: `i < n && n < i`.
-  const simplify_assumptions constant_only(+[](const expr2tc &cond) {
-    return is_comparison_expr(cond) &&
-           (is_constant_int2t(*cond->get_sub_expr(0)) ||
-            is_constant_int2t(*cond->get_sub_expr(1)));
-  });
-  BigInt lo, hi;
-  bool have_lo = false, have_hi = false;
-  if (non_negative_bound(e, lo, hi))
-    have_lo = have_hi = true;
-  else if (is_symbol2t(e))
+  BigInt lo = 0, hi;
+  bool have_lo, have_hi;
+  if (!is_symbol2t(e))
+    have_lo = have_hi = non_negative_bound(e, lo, hi);
+  else
   {
-    lo = 0;
-    simplify_assumptions::for_each([&](const expr2tc &cond) {
-      narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
-    });
+    have_lo = is_unsignedbv_type(e);
+    have_hi = have_lo || is_signedbv_type(e);
+    if (have_hi)
+      hi = power(2, e->type->get_width() - (have_lo ? 0 : 1)) - 1;
+    narrow_by_assumptions(e, lo, hi, have_lo, have_hi);
   }
   v = upper ? hi : lo;
   return upper ? have_hi : have_lo;
@@ -4444,6 +4446,35 @@ static void narrow_by_relation(
   }
 }
 
+/// Tighten [\p lo, \p hi] by the conditions the simplifier may assume about the
+/// symbol \p e.
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi)
+{
+  // The symbols whose relations the query in progress follows. Each is followed
+  // once, so `i < n && n < i` ends; the limit bounds the scans of the
+  // conditions and the recursion on a long chain.
+  static thread_local std::vector<expr2tc> followed;
+  constexpr size_t max_followed = 8;
+  const bool outermost = followed.empty();
+  const bool follow =
+    followed.size() < max_followed &&
+    std::find(followed.begin(), followed.end(), e) == followed.end();
+  if (follow)
+    followed.push_back(e);
+  simplify_assumptions::for_each([&](const expr2tc &cond) {
+    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+    if (follow)
+      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
+  });
+  if (outermost)
+    followed.clear();
+}
+
 static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
 
 /// Bounds on the symbol \p e from its type, whose largest value is \p max, and
@@ -4459,10 +4490,7 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   simplify_assumptions::canonicalise(key);
   if (is_if2t(key))
     return selected_bound(to_if2t(key), lo, hi);
-  simplify_assumptions::for_each([&](const expr2tc &cond) {
-    narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
-    narrow_by_relation(cond, key, lo, hi, have_lo, have_hi);
-  });
+  narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
   return have_lo && have_hi && lo <= hi && hi <= max;
 }
 
@@ -4725,6 +4753,30 @@ static expr2tc fold_cast_of_address_offset(
   }
 }
 
+/// \p sum as \p addr + \p k, with \p addr the integer of an address and \p k
+/// the other terms of the nested sums around it, 0 for a bare \p addr. False
+/// for a sum of pointer type, whose terms count elements and not bytes.
+static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
+{
+  if (!is_bv_type(sum))
+    return false;
+  const auto is_address = [](const expr2tc &e) {
+    return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
+  };
+  addr = sum;
+  k = gen_zero(sum->type);
+  while (is_add2t(addr))
+  {
+    const expr2tc l = to_add2t(addr).side_1, r = to_add2t(addr).side_2;
+    // Follow one operand only: walking both is exponential on a shared sum.
+    const bool k_on_right = is_address(l) || (is_add2t(l) && !is_address(r));
+    k = add2tc(sum->type, k_on_right ? r : l, k);
+    addr = k_on_right ? l : r;
+  }
+  simplify(k);
+  return is_address(addr);
+}
+
 /// (T *)(a + k) or (T *)(a - k) for a pointer-width integer a: folded when a
 /// is the integer of an address, or a choice of such integers, which the
 /// offset is pushed into.
@@ -4737,14 +4789,20 @@ static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
     config.ansi_c.cheri ||
     simp->type->get_width() != config.ansi_c.pointer_width())
     return expr2tc();
-  // Only a sum may carry the address on its right.
-  const bool k_on_right =
-    !add || is_if2t(l) ||
-    (is_typecast2t(l) && is_pointer_type(to_typecast2t(l).from));
+  if (!add && is_typecast2t(l))
+    return fold_cast_of_address_offset(type, to_typecast2t(l), r, false);
+  expr2tc addr, rest;
+  if (add && split_address_sum(simp, addr, rest))
+  {
+    if (
+      expr2tc folded =
+        fold_cast_of_address_offset(type, to_typecast2t(addr), rest, true))
+      return folded;
+  }
+  // Only a sum may carry the choice on its right.
+  const bool k_on_right = !add || is_if2t(l);
   const expr2tc &a = k_on_right ? l : r;
   const expr2tc &k = k_on_right ? r : l;
-  if (is_typecast2t(a))
-    return fold_cast_of_address_offset(type, to_typecast2t(a), k, add);
   if (!is_if2t(a))
     return expr2tc();
   const if2t &ite = to_if2t(a);
@@ -4774,26 +4832,6 @@ split_alignment_mask(const bitand2t &band, expr2tc &sum, BigInt &m)
   const BigInt align = modulus - m;
   return !m.is_zero() && align > 1 && is_power_of_two(align) ? align
                                                              : BigInt(0);
-}
-
-/// `(uintptr_t)p + k` or `k + (uintptr_t)p` as p and k; a bare cast has k = 0.
-static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
-{
-  const auto is_address = [](const expr2tc &e) {
-    return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
-  };
-  if (is_address(sum))
-  {
-    addr = sum;
-    k = gen_zero(sum->type);
-    return true;
-  }
-  if (!is_add2t(sum))
-    return false;
-  const bool k_on_right = is_address(to_add2t(sum).side_1);
-  addr = k_on_right ? to_add2t(sum).side_1 : to_add2t(sum).side_2;
-  k = k_on_right ? to_add2t(sum).side_2 : to_add2t(sum).side_1;
-  return is_address(addr);
 }
 
 /// Whether the address-space model puts the base of \p root on a multiple of
