@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 9 function .*\n\s+assertion failed: v\[0\] == 0 && v\[10\] == 11 && v\[20\] == 20$
+^VERIFICATION FAILED$
