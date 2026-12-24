@@ -149,6 +149,13 @@ bool withholds_proofs(const optionst &options)
           goto_functionst::property_verdicts.is_incomplete());
 }
 
+bool withholds_symex_proofs(const optionst &options)
+{
+  return options.get_bool_option("k-step-property-table") &&
+         (!options.get_bool_option("diagnose-unknown-properties") ||
+          goto_functionst::property_verdicts.is_incomplete());
+}
+
 // True when a discharged claim is a candidate for vacuity probing. Vacuity
 // asks whether a claim held only because its path was dead, which is a
 // question about what the user meant to state -- so the probe is limited to
