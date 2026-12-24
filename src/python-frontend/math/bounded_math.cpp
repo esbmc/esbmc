@@ -2,6 +2,7 @@
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/exception/python_exception_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/ieee_float.h>
@@ -1040,7 +1041,7 @@ exprt bounded_math::read_once(const exprt &x)
     return number(*literal);
   const exprt value =
     x.is_symbol() || x.is_constant() ? x : fresh("$math_arg$", x);
-  if (value.type() == double_type())
+  if (type_utils::scalar_kind(value.type()) == double_type2())
     return value;
   return typecast_exprt(value, double_type());
 }
