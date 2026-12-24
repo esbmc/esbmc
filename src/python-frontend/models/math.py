@@ -336,6 +336,12 @@ def prod(values: list[int], start: int = 1) -> int:
 def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) -> bool:
     if rel_tol < 0.0 or abs_tol < 0.0:
         raise ValueError("tolerances must be non-negative")
+    # The difference of two infinities is NaN, and an infinite limit admits
+    # every difference.
+    if a == b:
+        return True
+    if __ESBMC_isinf(a) or __ESBMC_isinf(b):
+        return False
     diff = a - b
     if diff < 0.0:
         diff = 0.0 - diff
@@ -595,8 +601,8 @@ def frexp(x: float) -> tuple[float, int]:
     Split x into mantissa and exponent (x = m * 2**e),
     with m in [0.5, 1.0) (or 0.0 if x == 0)
     """
-    if x == 0.0:
-        return (0.0, 0)
+    if x == 0.0 or __ESBMC_isinf(x) or __ESBMC_isnan(x):
+        return (x, 0)
 
     e: int = 0
     ax: float = x
@@ -765,10 +771,12 @@ def ulp(x: float) -> float:
     """
     Return the value of the least significant bit of the float x
     """
-    if x == 0.0:
-        return pow(2.0, -1074.0)
-
     ax: float = fabs(x)
+    if __ESBMC_isinf(ax) or __ESBMC_isnan(ax):
+        return ax
+    # Below 2**-1021 the floats are 2**-1074 apart.
+    if ax < 4.450147717014403e-308:
+        return 5e-324
     _, e = frexp(ax)
     return ldexp(1.0, e - 53)
 
@@ -780,11 +788,17 @@ def nextafter(x: float, y: float) -> float:
     if isnan(x) or isnan(y):
         return float('nan')
     if x == y:
-        return x
+        return y
     if x == 0.0:
-        return copysign(pow(2.0, -1074.0), y)
+        return copysign(5e-324, y)
+    if __ESBMC_isinf(x):
+        return copysign(1.7976931348623157e308, x)
 
-    step: float = ulp(x)
+    ax: float = fabs(x)
+    step: float = ulp(ax)
+    # The floats below a normal power of two are half as far apart.
+    if (y < x) == (x > 0.0) and ax == step * 4503599627370496.0 and ax > 2.2250738585072014e-308:
+        step = step / 2.0
     if y < x:
         step = 0.0 - step
-    return x + step
+    return copysign(x + step, x)

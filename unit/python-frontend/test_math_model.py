@@ -4,36 +4,38 @@ models/math.py mostly delegates to ESBMC intrinsics (``__ESBMC_*``) with no Pyth
 binding — the transcendentals (sin, cos, exp, log, sqrt, ...) return None under
 CPython and are out of scope here. This module tests only the functions whose body
 is pure Python: the integer/combinatoric helpers plus floor/ceil/trunc, degrees/
-radians and isclose.
+radians, isclose, frexp, ulp and nextafter.
 
-floor/ceil guard on isinf/isnan, which delegate to ``__ESBMC_isinf``/``__ESBMC_isnan``;
-those two intrinsics are bound to their CPython equivalents (math.isinf/math.isnan) so
-the guards are runnable. No transcendental intrinsic is bound, so this stays a test of
-the pure-Python logic only.
+These use the exact intrinsics isinf, isnan, fabs, copysign and ldexp, which are bound
+to their CPython equivalents. No transcendental intrinsic is bound, so this stays a
+test of the pure-Python logic only.
 """
 
 import importlib.util
 import math
 import os
+import re
 
 from hypothesis import assume, given, settings, strategies as st
 
 
 def load_math_model():
-    """Load models/math.py, binding the isinf/isnan intrinsics to CPython math."""
+    """Load models/math.py, binding its exact intrinsics to CPython math."""
     model_path = os.path.abspath(
         os.path.join(
             os.path.dirname(__file__),
             "..", "..", "src", "python-frontend", "models", "math.py"
         )
     )
+    with open(model_path, encoding="utf-8") as f:
+        source = f.read()
+    # The model declares some intrinsics as stubs, which would replace the bindings.
+    source = re.sub(r"def __ESBMC_\w+\(.*\) -> \w+:\n    \.\.\.\n", "", source)
     spec = importlib.util.spec_from_file_location("math_model", model_path)
     mod = importlib.util.module_from_spec(spec)
-    # Bind the ESBMC intrinsics the model expects; the __ESBMC_ names are
-    # module attributes, not protected members, so silence protected-access.
-    mod.__ESBMC_isinf = math.isinf  # pylint: disable=protected-access
-    mod.__ESBMC_isnan = math.isnan  # pylint: disable=protected-access
-    spec.loader.exec_module(mod)
+    for name in ("isinf", "isnan", "fabs", "copysign", "ldexp"):
+        setattr(mod, "__ESBMC_" + name, getattr(math, name))
+    exec(compile(source, model_path, "exec"), mod.__dict__)  # pylint: disable=exec-used
     return mod
 
 
@@ -44,6 +46,15 @@ small_ints = st.integers(min_value=-10000, max_value=10000)
 nonneg_small = st.integers(min_value=0, max_value=200)
 finite_floats = st.floats(allow_nan=False, allow_infinity=False,
                           min_value=-1e15, max_value=1e15)
+
+
+powers_of_two = st.builds(math.ldexp, st.sampled_from([1.0, -1.0]), st.integers(-1074, 1023))
+all_floats = st.one_of(st.floats(), powers_of_two)
+
+
+def same_float(a, b):
+    """Bit equality, except that all NaNs are equal."""
+    return repr(a) == repr(b)
 
 
 class TestIntegerHelpers:
@@ -119,18 +130,33 @@ class TestFloatHelpers:
     def test_radians(self, x):
         assert _m.radians(x) == math.radians(x)
 
-    @given(a=finite_floats, b=finite_floats)
+    @given(a=all_floats, b=all_floats)
     @settings(max_examples=400)
     def test_isclose_default_tolerances(self, a, b):
         assert _m.isclose(a, b) == math.isclose(a, b)
 
-    @given(a=finite_floats, b=finite_floats,
+    @given(a=all_floats, b=all_floats,
            rel=st.floats(min_value=0.0, max_value=1.0),
            abs_=st.floats(min_value=0.0, max_value=1.0))
     @settings(max_examples=300)
     def test_isclose_custom_tolerances(self, a, b, rel, abs_):
         assume(not math.isnan(rel) and not math.isnan(abs_))
         assert _m.isclose(a, b, rel, abs_) == math.isclose(a, b, rel_tol=rel, abs_tol=abs_)
+
+    @given(x=all_floats)
+    @settings(max_examples=400)
+    def test_frexp(self, x):
+        assert same_float(_m.frexp(x), math.frexp(x))
+
+    @given(x=all_floats)
+    @settings(max_examples=400)
+    def test_ulp(self, x):
+        assert same_float(_m.ulp(x), math.ulp(x))
+
+    @given(x=all_floats, y=all_floats)
+    @settings(max_examples=1000)
+    def test_nextafter(self, x, y):
+        assert same_float(_m.nextafter(x, y), math.nextafter(x, y))
 
     def test_pi_matches_cpython(self):
         assert _m.pi == math.pi
