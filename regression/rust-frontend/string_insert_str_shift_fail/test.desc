@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc --max-k-step 8
+assertion failed: s.as_bytes\(\)\[i \+ 3\] == old
+^VERIFICATION FAILED$

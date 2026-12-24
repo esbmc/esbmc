@@ -102,18 +102,28 @@ void element_type_registry::assign_from(
   const std::string &to,
   type_slot slot)
 {
-  const entries *source = find(from, slot);
-  if (!source)
+  assign_from(*this, from, to, slot);
+}
+
+void element_type_registry::assign_from(
+  const element_type_registry &source,
+  const std::string &from,
+  const std::string &to,
+  type_slot slot)
+{
+  const entries *found = source.find(from, slot);
+  if (!found)
     return;
 
   // @p from may be @p to; copy first so the assignment does not overwrite the
   // sequence being read.
-  entries copied = *source;
+  entries copied = *found;
   map_for(slot)[to] = std::move(copied);
   if (slot != type_slot::elements || from == to)
     return;
   placeholders_.erase(to);
-  if (auto it = placeholders_.find(from); it != placeholders_.end())
+  if (
+    auto it = source.placeholders_.find(from); it != source.placeholders_.end())
   {
     const placeholder held = it->second;
     placeholders_[to] = held;

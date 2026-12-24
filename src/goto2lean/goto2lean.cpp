@@ -1,4 +1,5 @@
 #include <goto2lean/goto2lean.h>
+#include <goto2lean/goto2lean_helpers.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/mp_arith.h>
 
@@ -112,12 +113,6 @@ std::string unique_ident(const std::string &base, std::set<std::string> &pool)
   }
 }
 
-std::string shorthand(const std::string &id)
-{
-  std::string::size_type pos = id.rfind('@');
-  return pos == std::string::npos ? id : id.substr(pos + 1);
-}
-
 std::string negate(const std::string &p)
 {
   return p.rfind("¬", 0) == 0 ? p.substr(std::string("¬").size()) : "¬" + p;
@@ -126,16 +121,6 @@ std::string negate(const std::string &p)
 std::string pad(unsigned ind)
 {
   return std::string(2 * ind, ' ');
-}
-
-bool is_bitvector(const type2tc &t)
-{
-  return is_unsignedbv_type(t) || is_signedbv_type(t);
-}
-
-const expr2tc &operand(const expr2tc &e, unsigned k)
-{
-  return *e->get_sub_expr(k);
 }
 
 // ESBMC wraps C conditions in casts through an integer type, e.g.
@@ -187,20 +172,6 @@ expr2tc quantifier_binder(expr2tc e)
   if (is_address_of2t(e))
     e = to_address_of2t(e).ptr_obj;
   return e;
-}
-
-// `a < b`, `a <= b`, `a > b` or `a >= b`, read as `l < r` or `l ≤ r`.
-struct comparisont
-{
-  const expr2tc &l, &r;
-  bool strict;
-};
-
-comparisont ordered(const expr2tc &e)
-{
-  const expr2tc &a = operand(e, 0), &b = operand(e, 1);
-  bool swap = is_greaterthan2t(e) || is_greaterthanequal2t(e);
-  return {swap ? b : a, swap ? a : b, is_lessthan2t(e) || is_greaterthan2t(e)};
 }
 
 enum class effectt
@@ -360,6 +331,8 @@ void goto2leant::reject_under_ir(const expr2tc &e) const
 
 std::string goto2leant::value(const expr2tc &e)
 {
+  if (!int_mode && mixes_widths(e))
+    unsupported(get_expr_id(e) + " with an operand of another width");
   switch (e->expr_id)
   {
   case expr2t::symbol_id:
@@ -816,8 +789,8 @@ std::string goto2leant::trans(
   case ASSERT:
   {
     std::string g = asserted(scope, I.guard);
-    return p + "-- " + I.location.comment().as_string() + "\n" + p + g +
-           " ∧ (\n" + next() + ")";
+    return p + "-- " + comment_text(I.location) + "\n" + p + g + " ∧ (\n" +
+           next() + ")";
   }
 
   case FUNCTION_CALL:
@@ -884,9 +857,7 @@ std::string goto2leant::trans_assign(
   const code_assign2t &a = to_code_assign2t(I.code);
   if (!is_symbol2t(a.target))
     unsupported("assignment to " + get_expr_id(a.target), I.location);
-  bool nondet = is_sideeffect2t(a.source) &&
-                to_sideeffect2t(a.source).kind == sideeffect_allockind::nondet;
-  if (!nondet)
+  if (!is_nondet(a.source))
   {
     std::string rhs = value_in(scope, a.source);
     std::string x = bind(scope, a.target);
@@ -1140,9 +1111,11 @@ void goto2leant::check_startup_code() const
       it == goto_functions.function_map.end())
       continue;
     for (const auto &i : it->second.body.instructions)
-      if (i.is_assert())
+      // Symbolic execution adds the checks on a dereference.
+      if (i.is_assert() || has_dereference(i.guard) || has_dereference(i.code))
         unsupported(
-          "assertion in start-up code " + source_name(id) +
+          std::string(i.is_assert() ? "assertion" : "dereference") +
+            " in start-up code " + source_name(id) +
             " (static constructor or module code)",
           i.location);
       else if (
@@ -1189,7 +1162,7 @@ std::string goto2leant::proof_script() const
   return out.str();
 }
 
-std::string goto2leant::translate()
+void goto2leant::collect_entry()
 {
   for (const auto &[id, fn] : goto_functions.function_map)
     if (fn.body_available && source_name(id) == entry && entry_id.empty())
@@ -1202,6 +1175,11 @@ std::string goto2leant::translate()
 
   std::set<std::string> on_stack;
   collect(entry_id, on_stack);
+}
+
+std::string goto2leant::translate()
+{
+  collect_entry();
 
   std::string defs;
   for (const std::string &id : order)

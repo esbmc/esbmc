@@ -905,8 +905,7 @@ bool goto_convert_functionst::convert_native_rec(
       copy(assign, ASSIGN, dest);
     }
 
-    targets.destructor_stack.push_back(
-      code_deadt(symbol_exprt(s->id, s->get_type())));
+    end_lifetime_with_scope(symbol_exprt(s->id, s->get_type()), decl.location);
     return true;
   }
 

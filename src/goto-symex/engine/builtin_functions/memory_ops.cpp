@@ -246,11 +246,13 @@ static inline expr2tc gen_byte_expression(
 }
 
 /* Bitwise operations are valid for floats, but there is no implementation of
- * them here yet; and a vector would reach the primitive arm below, which casts
- * one byte to the whole vector (#7907). __memset_impl handles both. */
+ * them here yet; and a vector or complex would reach the primitive arm below,
+ * which casts one byte to the whole value (#7907). __memset_impl handles all.
+ */
 static bool lacks_byte_model(const type2tc &type)
 {
-  return is_floatbv_type(type) || is_fixedbv_type(type) || is_vector_type(type);
+  return is_floatbv_type(type) || is_fixedbv_type(type) ||
+         is_vector_type(type) || is_complex_type(type);
 }
 
 static expr2tc gen_value_by_byte(
