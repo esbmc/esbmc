@@ -3913,10 +3913,7 @@ static bool address_of_is_provably_non_null(const expr2tc &e)
   if (!is_address_of2t(e))
     return false;
 
-  expr2tc obj = to_address_of2t(e).ptr_obj;
-  while (is_member2t(obj) || is_index2t(obj))
-    obj = is_member2t(obj) ? to_member2t(obj).source_value
-                           : to_index2t(obj).source_value;
+  const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
 
   return is_symbol2t(obj) || is_constant_string2t(obj);
 }
@@ -5646,10 +5643,7 @@ static expr2tc named_root_object(const expr2tc &ptr)
   const expr2tc &p = peel_pointer_offsets(ptr);
   if (!is_address_of2t(p))
     return expr2tc();
-  expr2tc obj = to_address_of2t(p).ptr_obj;
-  while (is_member2t(obj) || is_index2t(obj))
-    obj = is_member2t(obj) ? to_member2t(obj).source_value
-                           : to_index2t(obj).source_value;
+  const expr2tc obj = whole_object(to_address_of2t(p).ptr_obj);
   return is_symbol2t(obj) ? obj : expr2tc();
 }
 
