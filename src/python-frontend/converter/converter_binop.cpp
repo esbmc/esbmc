@@ -1101,8 +1101,10 @@ static expr2tc overflows_double(const expr2tc &n)
 {
   const type2tc wide = signedbv_type2tc(1088);
   const BigInt limit = BigInt::power2(1024) - BigInt::power2(970);
-  expr2tc raises = greaterthanequal2tc(
-    abs2tc(wide, typecast2tc(wide, n)), constant_int2tc(wide, limit));
+  const expr2tc value = typecast2tc(wide, n);
+  expr2tc raises = or2tc(
+    greaterthanequal2tc(value, constant_int2tc(wide, limit)),
+    lessthanequal2tc(value, constant_int2tc(wide, -limit)));
   simplify(raises);
   return raises;
 }
