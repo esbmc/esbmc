@@ -50,3 +50,27 @@ assert n == 11
 
 n = 0
 assert in_return() and n == 1
+
+# A term equal to the left operand is still its own call.
+n = 0
+r = t() <= t() <= 1
+assert not r and n == 2
+
+# Nothing is bound ahead of an arm or a test of a conditional expression.
+n = 0
+x = 1 if 0 <= add(n, t()) <= 9 else 2
+assert x == 1 and n == 1
+
+n = 0
+x = 1 if n == 1 else (2 if add(n, t()) <= add(n, t()) <= 3 else 3)
+assert x == 2 and n == 2
+
+
+def first(a: str, b: int) -> str:
+    return a
+
+
+n = 0
+s = "b"
+x = 1 if "a" <= first(s, t()) <= "c" else 2
+assert x == 1 and n == 1

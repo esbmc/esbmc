@@ -11,5 +11,5 @@ def add(a: int, b: int) -> int:
     return a + b
 
 
-r = 5 <= add(n, t()) <= add(n, t())
-assert n != 1
+x = 1 if 0 <= add(n, t()) <= 9 else 2
+assert n == 2
