@@ -2436,7 +2436,10 @@ void convertert::statement(const rust_statementt &object)
   {
     const expr2tc local = place(object.dst).first;
     const irep_idt name = to_symbol2t(local).get_symbol_name();
-    const auto loc = location(object.line);
+    auto loc = location(object.line);
+    // MIR blocks are not nested scopes: a jump between them neither starts nor
+    // ends a lifetime, and one StorageDead may serve several loop exits.
+    loc.set("#unscoped", true);
     body.push_back(
       object.op == rust_opt::live
         ? code_decl2tc(local->type, name, expr2tc(), loc)

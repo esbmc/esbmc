@@ -206,6 +206,7 @@ limitations.
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
 | `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
 | `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
+| the lifetime of a local whose scope starts or ends on several MIR edges, in a crate with `unsafe`: bindings of or-patterns (`E::A(x) \| E::B(x)`), also with guards | `StorageLive` is a `code_decl2t` marked `#unscoped`, for which goto conversion schedules no `code_dead2t` at the end of a block; the `code_dead2t` of a `StorageDead`, marked too, ends every instance of the local in the frame | supported (this PR) | `github_13151_*`, `or_pattern_*`, `storage_loop_*` | before this, a jump between the arms declared the binding again and lost its value: valid assertions failed (esbmc#13151). A pointer to a local of an earlier loop iteration, read after a `break`, was not reported as dangling |
 
 ## Kani suite
 
@@ -5009,6 +5010,47 @@ and no driver-flag change. Integer elements keep their one `memmove` or `memcpy`
   fails the same panic but reports a line in std.
 - Coverage: no C++ line is added; the driver's is unmeasured.
 
+## Or-pattern binding increment
+
+`goto_convertt` ends the lifetime of a declared local at the end of its block, and on a jump
+declares the locals whose declaration the jump skips. A Rust body is one flat list of MIR
+blocks, so in a crate with `unsafe`, where `StorageLive` is a declaration, a jump over the
+block of another arm declared the binding of an or-pattern again and gave it an arbitrary
+value. The declaration is now marked `#unscoped`. No irep2 extension. The change to
+`src/goto-programs` is one helper that both converters call; no other frontend sets the mark.
+Taken because a wrong verdict on valid code outranks a missing feature.
+
+It also fixes a wrong SUCCESSFUL. The `break`s of several iterations reach one `StorageDead`,
+where `symex_dead` ended only the last instance of the local, so a pointer to an earlier one
+stayed valid (`storage_loop_break_dangling_fail` verifies on master). A marked `code_dead2t` now
+ends all of them: a path has at most one live. C is not affected, since its `code_dead2t`
+stands on each jump.
+
+- Fixtures (new, 10): `github_13151_{pass,fail}`, `or_pattern_{guard,ref,array}_pass`,
+  `or_pattern_{dangling,loop_dangling}_fail`, `storage_loop_{dangling,break_dangling}_fail`,
+  `storage_loop_break_pass`. Unit test: `an unscoped declaration has no scope-exit dead` in
+  `native_delegated_code.test.cpp`.
+- GOTO (the issue's `get`): `IF _2 == 0 THEN GOTO 1; IF _2 == 1 THEN GOTO 2; GOTO 4; 1: DECL x;
+  x=NONDET; x=e.payload.A.0; GOTO 3; 2: DECL x; x=NONDET; x=e.payload.B.0; 3: _0=x; DEAD x`.
+  On master a second `DECL x; x=NONDET` stands before `GOTO 3`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1467/1467, Z3 4.13.3 1467/1467; 1477/1477 under both after merging master `f390898b8`. Unit
+  tests: 986/986. `regression/esbmc`, before that merge: 4366/4381; the
+  other 15 ask for Boolector, which was not built. Built with LLVM 18.
+- Native oracle: 6/10 agree with Bitwuzla's and with Z3's counterexamples, the five `_pass`
+  fixtures on every input. The other four read a dangling pointer, which has no defined native
+  symptom; Miri reports it for 4/4. Kani 0.69.0: 6/10 agree, and it fails the other four at the
+  same line with another message.
+- Mutation, both solvers: master fails seven of the ten. Without the mark in
+  `convert_native_rec` four change, without it in `convert_decl` `or_pattern_array_pass`,
+  without `StorageDead` the four dangling ones, without the change to `symex_dead` the two
+  `break` ones, and with every local of the frame ended `or_pattern_ref_pass` and
+  `storage_loop_break_pass`.
+- Coverage: unmeasured. The unit test runs both outcomes of the helper through both converters.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome.
+
+| Outcome (per harness) | master `cf1615b27` | this PR |
 ## Validity of values read increment
 
 Reading a `bool`, `char`, enum or `NonZero` from bytes that are no value of its type is
@@ -5046,6 +5088,14 @@ pattern type.
 | rejected by the frontend | 47 (5.9%) | 47 (5.9%) |
 | rejected by rustc | 428 (53.3%) | 428 (53.3%) |
 
+- Unions with padded structs, named next by the previous increment, were not taken: Kani's 7
+  harnesses expect the read of a padding byte to be reported as uninitialised, which ESBMC does
+  not check, so accepting them would replace a rejection with a wrong SUCCESSFUL.
+- Of 180 one-line probes of core and std constructs, 129 verify on master, two fail wrongly
+  (`!ptr::eq(&a, &b)` and `!Rc::ptr_eq(&a, &b)` of different objects, see Open limitations) and
+  the others are rejected or run out of memory.
+- Next run: `ptr::eq` of pointers to different live objects; then `String::clone`, `sort`, and
+  unions with `f32` and `f64` fields.
 - Limitation: a 7 copied through a `MaybeUninit<bool>` and read back as a `u8` is a 1, as on
   master, so an assertion that it is not 7 verifies.
 - Next run: `bool` stored as a byte in memory, which removes that limitation and the ones in the
