@@ -30,7 +30,8 @@ for FAILED the check ESBMC reported (same line and message).
 A FAILED fixture whose source contains `esbmc-oracle: enclosure draws` may
 have extra values after its inputs in ESBMC's counterexample: the nondet
 results ESBMC draws for enclosures such as `powi`, which natively the library
-computes.
+computes, and for the bits of a NaN stored in a union, which natively the
+hardware picks.
 
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
@@ -435,8 +436,9 @@ class Fixture:
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
         # A fixture marked `esbmc-oracle: enclosure draws` calls library
-        # functions the frontend models as an enclosure; ESBMC draws their
-        # results after the inputs, and natively the library computes them.
+        # functions the frontend models as an enclosure, or stores a float in a
+        # union; ESBMC draws the results, or the bits of a NaN, after the
+        # inputs, and natively the library or the hardware computes them.
         if ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
             values = values[:len(used)]
         if len(used) != len(values) or not all(
