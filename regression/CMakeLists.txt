@@ -831,6 +831,11 @@ set(_slow_regression_tests
     "regression/consensus/compute_shuffled_index"
     # 70-116s on the DebugOpt Linux runner; hit the 120s cap in #10866 CI.
     "regression/cuda/Supported_long_time/056_pass"
+    # 66-111s on the DebugOpt Linux runner at -j2. -j3 (#13219) takes the first
+    # to the 120s cap and the others within 11s of it.
+    "regression/quixbugs/shortest_path_lengths"
+    "regression/python/github_11484"
+    "regression/numpy/np_linalg_runtime_svd_hermitian_success"
 )
 math(EXPR ESBMC_REGRESS_CTEST_TIMEOUT_SLOW
      "${ESBMC_REGRESS_TIMEOUT_SLOW} + 30")
