@@ -638,6 +638,11 @@ private:
     bool overlapping,
     const locationt &loc);
   void unmodelled(const rust_statementt &object, const char *what);
+  void require_in_bounds(
+    const expr2tc &when,
+    const expr2tc &a,
+    const expr2tc &b,
+    const locationt &loc);
   void check_offset_bounds(
     bool in_bounds,
     const expr2tc &start,
@@ -3173,25 +3178,19 @@ expr2tc convertert::malloc_function()
   return allocation_function("malloc");
 }
 
-// `intrinsics::offset` (`in_bounds`; `arith_offset` wraps): a nonzero offset
-// needs the start and the result in bounds of one allocation or one past its
-// end. Reading the byte before a pointer, or the byte itself at the start of
-// its object, makes the dereference checks state that. A zero count or a
-// zero-sized pointee has no requirement.
-void convertert::check_offset_bounds(
-  bool in_bounds,
-  const expr2tc &start,
-  const expr2tc &result,
-  const expr2tc &count,
+// If `when` holds, each pointer lies in a live allocation or one past its end.
+// Reading the byte before a pointer, or the byte itself at the start of its
+// object, makes the dereference checks state that.
+void convertert::require_in_bounds(
+  const expr2tc &when,
+  const expr2tc &a,
+  const expr2tc &b,
   const locationt &loc)
 {
-  const type2tc pointee = pointee_of(start->type);
-  if (!in_bounds || is_empty_type(pointee) || type_byte_size(pointee).is_zero())
-    return;
   const type2tc byte = get_uint8_type();
   const type2tc byte_pointer = pointer_type2tc(byte);
   std::vector<expr2tc> reads;
-  for (const expr2tc &pointer : {start, result})
+  for (const expr2tc &pointer : {a, b})
   {
     const expr2tc bytes = typecast2tc(byte_pointer, pointer);
     const expr2tc last = if2tc(
@@ -3203,17 +3202,31 @@ void convertert::check_offset_bounds(
       sub2tc(byte_pointer, bytes, constant_int2tc(size_type2(), 1)));
     reads.push_back(code_expression2tc(dereference2tc(byte, last), loc));
   }
-  body.push_back(code_ifthenelse2tc(
-    notequal2tc(count, gen_zero(count->type)),
-    code_block2tc(reads),
-    expr2tc(),
-    loc));
+  body.push_back(
+    code_ifthenelse2tc(when, code_block2tc(reads), expr2tc(), loc));
 }
 
-// Both pointers lie in one object and, for `offset_from` ("Safety"), their
-// distance in bytes is an exact multiple of the element's size. A comparison
-// (variant 1, or 2 for `==` and `!=`) has no such rule, and with null is
-// defined for any pointer.
+// `intrinsics::offset` (`in_bounds`; `arith_offset` wraps): a nonzero offset
+// needs the start and the result in bounds of one allocation. A zero count or
+// a zero-sized pointee has no requirement.
+void convertert::check_offset_bounds(
+  bool in_bounds,
+  const expr2tc &start,
+  const expr2tc &result,
+  const expr2tc &count,
+  const locationt &loc)
+{
+  const type2tc pointee = pointee_of(start->type);
+  if (!in_bounds || is_empty_type(pointee) || type_byte_size(pointee).is_zero())
+    return;
+  require_in_bounds(
+    notequal2tc(count, gen_zero(count->type)), start, result, loc);
+}
+
+// Both pointers lie in one object and, for `offset_from` ("Safety"), are in
+// bounds of it unless they are equal, at a distance in bytes that is an exact
+// multiple of the element's size. A comparison (variant 1, or 2 for `==` and
+// `!=`) has no such rules, and with null is defined for any pointer.
 void convertert::distance_precondition(const rust_statementt &object)
 {
   const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
@@ -3236,12 +3249,15 @@ void convertert::distance_precondition(const rust_statementt &object)
   require(
     or2tc(or2tc(same_object2tc(a, b), null_operand), distinct),
     "distance or comparison of pointers to different objects");
-  const BigInt size = type_byte_size(pointee_of(a->type));
-  if (comparison || size <= 1)
+  if (comparison)
     return;
   const type2tc bytes = signed_size_type2();
   const expr2tc distance =
     sub2tc(bytes, pointer_offset2tc(bytes, a), pointer_offset2tc(bytes, b));
+  require_in_bounds(notequal2tc(distance, gen_zero(bytes)), a, b, loc);
+  const BigInt size = type_byte_size(pointee_of(a->type));
+  if (size <= 1)
+    return;
   require(
     equality2tc(
       modulus2tc(bytes, distance, constant_int2tc(bytes, size)),
