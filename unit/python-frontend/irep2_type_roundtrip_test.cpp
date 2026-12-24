@@ -572,6 +572,7 @@ TEST_CASE(
   using python_expr::is_void_pointer;
   REQUIRE(is_void_pointer(any_type()));
   REQUIRE(is_void_pointer(migrate_type(any_type())));
+  REQUIRE_FALSE(is_void_pointer(type2tc()));
 
   const std::vector<typet> others = {
     empty_typet(),

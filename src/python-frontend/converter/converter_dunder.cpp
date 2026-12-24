@@ -400,7 +400,9 @@ dunder_other_arg(const exprt &operand, const code_typet &method_type)
     return typecast_exprt(operand, param_type);
   // An unannotated parameter is `Any`; a plain method call passes an int to it
   // by value too. A float would be truncated, so it is not passed this way.
-  if (param_type == any_type() && is_bv_type(migrate_type(operand.type())))
+  if (
+    python_expr::is_void_pointer(param_type) &&
+    is_bv_type(migrate_type(operand.type())))
     return typecast_exprt(operand, param_type);
   return dunder_ref_arg(operand);
 }
@@ -776,8 +778,8 @@ exprt python_converter::dispatch_dunder_operator(
 static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
 {
   const bool to_number =
-    is_number(param_type) ||
-    (param_type == any_type() && is_bv_type(migrate_type(arg.type())));
+    is_number(param_type) || (python_expr::is_void_pointer(param_type) &&
+                              is_bv_type(migrate_type(arg.type())));
   return is_number(arg.type()) && to_number ? typecast_exprt(arg, param_type)
                                             : arg;
 }

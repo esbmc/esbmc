@@ -1802,7 +1802,7 @@ void python_converter::refine_any_param_to_list(
   const std::string param_name = param_arg.get_base_name().as_string();
   if (param_name == "self" || param_name == "cls" || param_name.empty())
     return;
-  if (param_arg.type() != any_type())
+  if (!python_expr::is_void_pointer(param_arg.type()))
     return;
 
   const std::string param_id = param_arg.cmt_identifier().as_string();
@@ -2215,7 +2215,7 @@ void python_converter::refine_any_param_from_elements(
   size_t param_index)
 {
   if (
-    param_arg.type() != any_type() ||
+    !python_expr::is_void_pointer(param_arg.type()) ||
     !only_called_directly(*ast_json, func_name))
     return;
   std::vector<numpy_param_call_site> call_sites;
@@ -3165,7 +3165,8 @@ void python_converter::reject_if_symbolic_shape_param(
 {
   if (
     numpy_array_param || arg_name == "self" || arg_name == "cls" ||
-    (arg_type != any_type() && arg_type != type_handler_.get_list_type()))
+    (!python_expr::is_void_pointer(arg_type) &&
+     arg_type != type_handler_.get_list_type()))
     return;
 
   if (
@@ -5657,7 +5658,8 @@ python_converter::infer_numpy_view_param_type(
 {
   if (
     numpy_array_param || arg_name == "self" || arg_name == "cls" ||
-    (arg_type != any_type() && arg_type != type_handler_.get_list_type()))
+    (!python_expr::is_void_pointer(arg_type) &&
+     arg_type != type_handler_.get_list_type()))
     return std::nullopt;
   typet elem_type;
   numpy_scalar_pointer_view_infot info;
@@ -6112,7 +6114,8 @@ size_t python_converter::register_function_argument(
   bool numpy_array_param = false;
   if (
     arg_name != "self" && arg_name != "cls" &&
-    (arg_type == any_type() || arg_type == type_handler_.get_list_type()))
+    (python_expr::is_void_pointer(arg_type) ||
+     arg_type == type_handler_.get_list_type()))
   {
     typet inferred_array_type;
     std::set<std::string> visiting;
@@ -6148,7 +6151,7 @@ size_t python_converter::register_function_argument(
   // Same idea, but for a parameter fed a dynamically-typed local variable.
   if (
     !numpy_array_param && arg_name != "self" && arg_name != "cls" &&
-    arg_type == any_type() &&
+    python_expr::is_void_pointer(arg_type) &&
     try_infer_dynamic_param_type(callee, arg_name, type.arguments().size()))
   {
     arg_type = type_handler_.get_tagged_object_type();
@@ -6613,7 +6616,7 @@ void python_converter::upgrade_param_type_from_default(
   code_typet::argumentt &param_arg,
   const exprt &default_expr)
 {
-  if (param_arg.type() != any_type())
+  if (!python_expr::is_void_pointer(param_arg.type()))
     return;
 
   const typet &default_type = default_expr.type();

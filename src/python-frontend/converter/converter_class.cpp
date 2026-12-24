@@ -1559,7 +1559,9 @@ void python_converter::tag_none_flagged_attributes(
   for (auto &component : clazz.components())
   {
     const std::string attr = component.get_name().as_string();
-    if (!none_flagged_attributes_.count(attr) || component.type() != any_type())
+    if (
+      !none_flagged_attributes_.count(attr) ||
+      !python_expr::is_void_pointer(component.type()))
       continue;
     attribute_writest all;
     for (const nlohmann::json *body : reachable_module_bodies())
@@ -1616,7 +1618,8 @@ typet python_converter::unannotated_attribute_type(
   const struct_typet &clazz,
   const typet &fallback) const
 {
-  return fallback == any_type() && is_tagged_value_expr(value, func_node, clazz)
+  return python_expr::is_void_pointer(fallback) &&
+             is_tagged_value_expr(value, func_node, clazz)
            ? type_handler_.get_tagged_object_type()
            : fallback;
 }

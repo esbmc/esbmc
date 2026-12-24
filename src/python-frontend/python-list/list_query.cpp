@@ -1081,7 +1081,7 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
   // width of that slot, so it takes the address too unless the registry below
   // recovers it as a string (#4780).
   const typet &item_type = item_info.elem_symbol->get_type();
-  const bool erased_item = item_type == pointer_typet(empty_typet());
+  const bool erased_item = python_expr::is_void_pointer(item_type);
   bool item_by_value = item_type.is_pointer() && !erased_item &&
                        !converter_.is_user_class_pointer(item_type);
 
