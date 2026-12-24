@@ -1040,6 +1040,22 @@ static const exprt &argument_value(const exprt &arg)
   return is_immutable_array(storage.type()) ? storage : arg;
 }
 
+/// \p value, or the pointer its variable now is. A walrus that binds a str of
+/// another length retypes the variable after \p value was converted.
+exprt python_converter::current_storage(const exprt &value, bool hoist)
+{
+  if (!value.is_symbol() || !value.type().is_array())
+    return value;
+  const symbolt &variable = *ns.lookup(value.identifier());
+  if (variable.get_type() == value.type())
+    return value;
+  if (hoist && variable.get_type().is_pointer())
+    return python_expr::build_symbol(variable);
+  throw std::runtime_error(
+    "Unsupported: a str or bytes argument read before a later argument's "
+    "walrus binds a value of another length");
+}
+
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
 /// where \p arg stands, or in \p before_next for an array argument.
 /// \p before_next is null when code planted ahead of it may change the array.
@@ -1050,7 +1066,7 @@ void python_converter::keep_argument(
   code_blockt &planted,
   code_blockt *before_next)
 {
-  const exprt value = argument_value(arg);
+  const exprt value = current_storage(argument_value(arg), hoist);
   const bool is_array = value.type().is_array();
   if (
     is_array && (!safe_to_emit_side_effecting_statement() ||
@@ -1096,19 +1112,27 @@ exprt python_converter::convert_argument(
   if (!block)
     return get_expr(node);
 
-  const auto runs_code = [](const exprt &e) {
-    return e.is_function_call() || has_side_effect(e);
-  };
   const size_t planted_from = block->operands().size();
   exprt next = get_expr(node);
-  const bool effect = runs_code(next);
+  // No variable is asked about, so this holds only if next makes a call.
+  const bool effect = may_write(next, nil_exprt(), true);
+  // Whether what node planted, a walrus's assignment (#12910) say, may write
+  // what arg reads; calls tells whether a call counts.
+  const auto overwritten = [&](const exprt &arg, bool calls) {
+    return std::any_of(
+      block->operands().begin() + planted_from,
+      block->operands().end(),
+      [&](const exprt &code) {
+        return may_write(code, argument_value(arg), calls);
+      });
+  };
   // Slot order is not evaluation order where node planted statements, or where
   // a keyword fills a slot ahead of an argument evaluated before it.
   const bool ordered =
     std::none_of(
-      block->operands().begin() + planted_from,
-      block->operands().end(),
-      runs_code) &&
+      args.begin(),
+      args.end(),
+      [&](const exprt &arg) { return overwritten(arg, true); }) &&
     std::none_of(args.begin() + slot, args.end(), [&](const exprt &arg) {
       return has_side_effect(arg) ||
              (effect && reads_shared_storage(argument_value(arg)));
@@ -1121,7 +1145,7 @@ exprt python_converter::convert_argument(
   code_blockt before_next;
   for (exprt &arg : args)
     if (
-      reads_shared_storage(argument_value(arg)) ||
+      reads_shared_storage(argument_value(arg)) || overwritten(arg, false) ||
       (hoist && has_side_effect(arg)))
       keep_argument(call, arg, hoist, kept, ordered ? &before_next : nullptr);
   block->operands().insert(

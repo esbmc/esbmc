@@ -1,0 +1,6 @@
+CORE
+main.c
+--memlimit=xm
+^ERROR: Invalid memlimit value 'xm'$
+CHECK_EXIT 1
+REQUIRES posix_host
