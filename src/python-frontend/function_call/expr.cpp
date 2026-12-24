@@ -986,6 +986,10 @@ exprt function_call_expr::handle_bool_call(
   value_expr = converter_.optional_or_instance_truth(
     value_expr, converter_.get_location_from_decl(call_));
   const typet bool_t = type_handler_.get_typet("bool", arg_size);
+  // An element of a parameter whose type was lost has no type to test, so it
+  // may be true or false.
+  if (value_expr.id() == "dereference" && value_expr.type().is_empty())
+    return side_effect_expr_nondett(bool_t);
   // An instance held by reference is true unless it is None.
   if (converter_.is_user_class_pointer(value_expr.type()))
     return typecast_exprt(value_expr, bool_t);
@@ -8885,7 +8889,8 @@ exprt function_call_expr::size_of_aggregate(
   const symbolt *str_len_sym = converter_.find_symbol("c:@F@__python_str_len");
   if (
     function_id_.get_function() == "strlen" && str_len_sym && !arg.is_code() &&
-    arg.type().is_pointer() && arg.type().subtype() == char_type())
+    arg.type().is_pointer() &&
+    type_utils::is_char_integer(arg.type().subtype()))
   {
     code_function_callt str_len_call;
     str_len_call.function() = build_symbol(*str_len_sym);
@@ -9063,7 +9068,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       if (
         param_type.is_pointer() &&
         type_utils::is_char_storage(param_type.subtype()) &&
-        arg.type() == char_type())
+        type_utils::is_char_integer(arg.type()))
       {
         // Create a single-element array to hold the character
         typet char_array_type =
@@ -9451,7 +9456,8 @@ void function_call_expr::reject_list_for_numpy_parameter(
   while (leaf.is_array())
     leaf = leaf.subtype();
   const bool numeric_target =
-    type_utils::is_number_type(scalar_probe_type(leaf)) && leaf != char_type();
+    type_utils::is_number_type(scalar_probe_type(leaf)) &&
+    !type_utils::is_char_integer(leaf);
   if (
     numeric_target && source.is_struct() &&
     to_struct_type(source).tag().as_string().find("__ESBMC_PyListObj") !=
@@ -9482,7 +9488,8 @@ void function_call_expr::reject_numpy_layout_mismatch(
   while (leaf.is_array())
     leaf = leaf.subtype();
   if (
-    !type_utils::is_number_type(scalar_probe_type(leaf)) || leaf == char_type())
+    !type_utils::is_number_type(scalar_probe_type(leaf)) ||
+    type_utils::is_char_integer(leaf))
     return;
   const typet &target = converter_.ns.follow(param_type.subtype());
   const bool matches = target == arg_type || target == arg_type.subtype();
