@@ -634,11 +634,10 @@ const symbolt &string_builder::char_ptr_model_function(
 
 exprt string_builder::list_model_argument(const exprt &list_expr)
 {
-  const typet list_ptr = get_type_handler().get_list_type();
   exprt list_arg =
     list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr);
-  if (list_arg.type() != list_ptr)
-    list_arg = build_typecast(list_arg, list_ptr);
+  if (!type_handler::is_list_type(list_arg.type()))
+    list_arg = build_typecast(list_arg, get_type_handler().get_list_type());
   return list_arg;
 }
 

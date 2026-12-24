@@ -1197,7 +1197,6 @@ private:
 
   typet dict_param_value_type(const symbolt *func, size_t idx) const;
   bool is_size_builtin() const;
-  bool is_list_typed(const typet &type) const;
   exprt build_dict_size_call(const exprt &dict);
   exprt len_of_instance(exprt object, const locationt &location);
   exprt size_of_aggregate(const exprt &arg, const locationt &location);
