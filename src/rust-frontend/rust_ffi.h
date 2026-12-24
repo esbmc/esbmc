@@ -144,7 +144,9 @@ enum class rust_opt : uint32_t
   rotate_left = 71,
   rotate_right = 72,
   // copy_nonoverlapping from the crate's unsafe code: args are the count and a
-  // loop index; lhs is the source pointer and rhs the destination.
+  // loop index; lhs is the source pointer and rhs the destination; variant is
+  // the alignment of the element type, or 0 in core's and alloc's own copies,
+  // which core's precondition checks.
   copy_checked = 73,
   // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
   // overlap.

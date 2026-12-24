@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 70
+erase of an invalid unordered_map iterator
+^VERIFICATION FAILED$

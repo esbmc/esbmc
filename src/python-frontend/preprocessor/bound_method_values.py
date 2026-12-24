@@ -19,7 +19,7 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import classes_by_name, parent_map
 from preprocessor.function_value_types import _Analysis
 
 _KNOWN_RETURNS = {"int", "str", "float", "bool"}
@@ -56,7 +56,7 @@ def constructions_in(body):
 def _receivers(module, fixed_receivers):
     """For each `o` of `fixed_receivers`, the index of the statement that builds
     it and the plain methods of its class that `o.m` may name."""
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     found = {}
     for index, stmt in enumerate(module.body):
         for name, cls in constructions(stmt):

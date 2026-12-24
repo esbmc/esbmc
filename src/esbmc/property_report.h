@@ -23,6 +23,7 @@ struct property_rowt
   unsigned column = 0;
   unsigned instruction = 0;
   expr2tc condition;
+  expr2tc pointer;
   bool library = false;
   /// An assertion --claim removed: it takes part in numbering, not in output.
   bool unselected = false;

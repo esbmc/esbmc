@@ -1016,11 +1016,11 @@ exprt python_math::handle_sqrt(exprt operand, const nlohmann::json &element)
 
 /// The built-in types divmod rejects. A class instance may define __divmod__,
 /// and an unannotated any_type is unknown here, so neither is rejected.
-static bool rejected_by_divmod(const typet &t, const typet &list_type)
+static bool rejected_by_divmod(const typet &t)
 {
   return type_utils::is_string_type(t) || type_utils::is_char_type(t) ||
-         t.is_array() || t == list_type || type_utils::is_none_type(t) ||
-         is_complex_type(t);
+         t.is_array() || type_handler::is_list_type(t) ||
+         type_utils::is_none_type(t) || is_complex_type(t);
 }
 
 /// The TypeError is planted as a statement ahead of the call, and an (int,
@@ -1052,11 +1052,9 @@ exprt python_math::handle_divmod(
   const nlohmann::json &element)
 {
   // A lambda body or the type-probe pass cannot take the planted raise.
-  const typet list_type = type_handler_.get_list_type();
   if (
     converter.safe_to_emit_side_effecting_statement() &&
-    (rejected_by_divmod(dividend.type(), list_type) ||
-     rejected_by_divmod(divisor.type(), list_type)))
+    (rejected_by_divmod(dividend.type()) || rejected_by_divmod(divisor.type())))
     return raise_divmod_type_error(dividend.type(), divisor.type(), element);
 
   // An unannotated parameter no call site types is a void* carrier. Read it

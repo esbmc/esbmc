@@ -42,7 +42,8 @@ bool goto_program_dereferencet::has_failed_symbol(
 void goto_program_dereferencet::dereference_failure(
   const std::string &property,
   const std::string &msg,
-  const guard2tc &guard)
+  const guard2tc &guard,
+  const expr2tc &pointer [[maybe_unused]])
 {
   expr2tc guard_expr = guard.as_expr();
 
@@ -193,7 +194,10 @@ void goto_program_dereferencet::dereference_instruction(
       if (!options.get_bool_option("no-pointer-check"))
       {
         dereference_failure(
-          "function pointer dereference", "invalid pointer", guard);
+          "function pointer dereference",
+          "invalid pointer",
+          guard,
+          deref.value);
       }
     }
   }

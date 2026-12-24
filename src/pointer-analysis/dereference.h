@@ -104,11 +104,14 @@ public:
    *  @param msg Description of the reason for this assertion.
    *  @param guard Guard for this assertion -- evaluates to true whe this
    *         assertion has been violated.
+   *  @param pointer The dereferenced pointer as the program states it, before
+   *         any dereference in it is resolved; nil if there is none.
    */
   virtual void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) = 0;
+    const guard2tc &guard,
+    const expr2tc &pointer) = 0;
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
@@ -338,6 +341,8 @@ private:
   std::list<dereference_callbackt::internal_item> internal_items;
   /** Flag for discarding all assertions encoded. */
   bool block_assertions;
+  /** The pointer being dereferenced, as dereference_failure() reports it. */
+  expr2tc source_pointer;
 
   /** Interpret an expression that modifies the guard. i.e., an 'if' or a
    *  piece of logic that can be short-circuited.

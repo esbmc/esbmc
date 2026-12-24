@@ -8,11 +8,12 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `exp`, `exp2`, `ln`, `log2` and `log10` as intervals around the result; `powi` and `powf` as a sign enclosure), tuples, structs (also `repr(packed)` ones of alignment 1), enums (also recursive ones, such as linked lists and trees), unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `exp`, `exp2`, `ln`, `log2` and `log10` as intervals around the result; `powi` and `powf` as a sign enclosure), tuples, structs (also `repr(packed)` ones of alignment 1), enums (also recursive ones, such as linked lists and trees), unions of integers, `f32`, `f64`, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars, `array::from_fn`, `map`, `each_ref`, `each_mut`, `clone`), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
-core's iterator adaptors), string slices (`&str` literals, `len`, `as_bytes`,
+core's iterator adaptors, `sort`, `sort_by`, `sort_by_key` and their `_unstable`
+forms, the stable ones on at most 20 elements unless they are scalars), string slices (`&str` literals, `len`, `as_bytes`,
 `bytes`, `chars`, range slicing, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address
 (`==` and `!=` also between different live objects, `ptr::eq`, `Rc::ptr_eq`), constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array

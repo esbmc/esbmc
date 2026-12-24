@@ -125,13 +125,16 @@ std::vector<uint64_t> natural_offsets(const std::vector<type2tc> &fields)
   return offsets;
 }
 
-// The indices of n fields in the order of their offsets.
-std::vector<size_t> memory_order(const std::vector<uint64_t> &offsets, size_t n)
+// The indices of the fields in the order of their offsets; a zero-sized field
+// precedes the one it shares its offset with.
+std::vector<size_t> memory_order(
+  const std::vector<uint64_t> &offsets,
+  const std::vector<type2tc> &fields)
 {
-  std::vector<size_t> order(n);
+  std::vector<size_t> order(fields.size());
   std::iota(order.begin(), order.end(), 0);
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return offsets[a] < offsets[b];
+  std::ranges::stable_sort(order, {}, [&](size_t i) {
+    return std::pair(offsets[i], !type_byte_size(fields[i]).is_zero());
   });
   return order;
 }
@@ -162,10 +165,11 @@ type2tc placed_struct(
     names.emplace_back(std::string(pad_prefix) + std::to_string(names.size()));
     end = offset;
   };
-  for (const size_t i : memory_order(offsets, fields.size()))
+  for (const size_t i : memory_order(offsets, fields))
   {
     const uint64_t size = type_byte_size(fields[i]).to_uint64();
-    if (size)
+    // A zero-sized field of an enum may lie inside another variant's payload.
+    if (size || offsets[i] > end)
       pad_to(offsets[i]);
     members.push_back(fields[i]);
     names.push_back(field_names[i]);
@@ -534,6 +538,8 @@ private:
   size_t block_count = 0;
   // Some statement compares pointers for identity.
   bool identity = false;
+  // Some union has a float field.
+  bool float_union = false;
   std::vector<expr2tc> body;
 
   type2tc type(rust_typet kind) const;
@@ -673,6 +679,7 @@ private:
   void write_bytes(const rust_statementt &object);
   void compare_bytes(const rust_statementt &object);
   void float_bits(const rust_statementt &object);
+  void store(const expr2tc &dst, const expr2tc &value, const locationt &loc);
   void float_enclosure(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
@@ -974,7 +981,7 @@ type2tc convertert::struct_type(
     else if (info.kind == rust_typet::enum_)
       overlap_payloads(tag, fields, field_names, offsets);
   }
-  field_order[tag] = memory_order(offsets, fields.size());
+  field_order[tag] = memory_order(offsets, fields);
   // Only `repr(packed)` aligns a struct of rustc's layout less than its fields.
   const bool packed = info.offsets.size && info.align &&
                       std::ranges::any_of(fields, [&](const type2tc &f) {
@@ -2582,7 +2589,7 @@ void convertert::statement(const rust_statementt &object)
   default:
     break;
   }
-  body.push_back(code_assign2tc(dst, rhs, loc));
+  store(dst, rhs, loc);
 }
 
 // StorageLive declares the local anew and StorageDead ends its lifetime, so
@@ -2636,10 +2643,10 @@ void convertert::union_aggregate(
     invalid("aggregate field type mismatch");
   body.push_back(code_assign2tc(dst, gen_nondet(dst->type), loc));
   if (member_kind != rust_typet::unit)
-    body.push_back(code_assign2tc(
+    store(
       member2tc(member->type, dst, text(info.field_names.data[field])),
       member,
-      loc));
+      loc);
 }
 
 void convertert::terminator(const rust_terminatort &object)
@@ -3724,6 +3731,49 @@ void convertert::float_bits(const rust_statementt &object)
     invalid("malformed float bits");
 }
 
+// Assigns `value` to `dst`. Rust leaves a NaN's bits open, but the solver may
+// give every NaN the same ones, which a union's other fields would read back.
+// So a NaN written to a place that may be in a union gets any NaN's bits; the
+// solver keeps the bits a float was cast from, but not those of an array's
+// elements, which are stored again one by one.
+void convertert::store(
+  const expr2tc &dst,
+  const expr2tc &value,
+  const locationt &loc)
+{
+  const type2tc &type = dst->type;
+  const bool open = float_union && !is_symbol2t(dst);
+  if (!open || !is_floatbv_type(type))
+    body.push_back(code_assign2tc(dst, value, loc));
+  if (!open)
+    return;
+  if (is_array_type(type) && is_floatbv_type(get_base_array_subtype(type)))
+  {
+    const array_type2t &array = to_array_type(type);
+    const BigInt &length = to_constant_int2t(array.array_size).value;
+    for (BigInt i = 0; i < length; ++i)
+    {
+      const expr2tc element =
+        index2tc(array.subtype, dst, constant_int2tc(size_type2(), i));
+      store(element, element, loc);
+    }
+  }
+  if (!is_floatbv_type(type))
+    return;
+  const type2tc bits = unsignedbv_type2tc(type->get_width());
+  const std::string id = function_id + "@nan" + std::to_string(body.size());
+  const expr2tc nan = declare_local(id, bits, false);
+  auto unscoped = loc;
+  unscoped.set("#unscoped", true);
+  body.push_back(code_decl2tc(bits, id, expr2tc(), unscoped));
+  body.push_back(code_assume2tc(nan_pattern(nan), loc));
+  body.push_back(code_assign2tc(
+    dst,
+    bitcast2tc(
+      type, if2tc(bits, isnan2tc(value), nan, bitcast2tc(bits, value))),
+    loc));
+}
+
 // `compare_bytes(left, right, count)`: memcmp. The result is the sign of the
 // first differing pair of bytes, compared as unsigned (-1, 0 or 1); each byte
 // is read through its own dereference, which symex checks, and none is when
@@ -3831,7 +3881,8 @@ void convertert::write_bytes(const rust_statementt &object)
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
 // unsafe code: undefined behaviour unless both ranges are valid for `count`
 // elements of `T`; `copy_nonoverlapping` also requires that they do not
-// overlap. The ranges are compared as addresses, and each element is copied
+// overlap, and both need aligned pointers even if `count` is 0 ("Safety").
+// The ranges are compared as addresses, and each element is copied
 // through its own dereferences, which symex checks for null, dangling,
 // out-of-bounds and misaligned pointers. An overlapping `copy` is a memmove:
 // backward when the destination lies above the source in one object.
@@ -3853,6 +3904,17 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     size_type2(),
     count,
     constant_int2tc(size_type2(), type_byte_size(element)));
+  for (const expr2tc &pointer : {source, target})
+    if (object.variant > 1)
+      body.push_back(assertion(
+        equality2tc(
+          bitand2tc(
+            size_type2(),
+            typecast2tc(size_type2(), pointer),
+            constant_int2tc(size_type2(), BigInt(object.variant - 1))),
+          gen_zero(size_type2())),
+        "copy of a misaligned pointer",
+        loc));
   if (!overlapping)
   {
     const expr2tc from =
@@ -3908,10 +3970,10 @@ void convertert::copy_loop(
   const type2tc element = pointee_of(target->type);
   const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
   const auto copy_element = [&](const expr2tc &i) {
-    body.push_back(code_assign2tc(
+    store(
       dereference2tc(element, add2tc(target->type, target, i)),
       dereference2tc(element, add2tc(source->type, source, i)),
-      loc));
+      loc);
   };
   if (overlapping)
     body.push_back(code_ifthenelse2tc(
@@ -3991,9 +4053,8 @@ void convertert::swap_nonoverlapping(
           lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
       check));
   body.push_back(code_assign2tc(scratch, dereference2tc(element, x), loc));
-  body.push_back(code_assign2tc(
-    dereference2tc(element, x), dereference2tc(element, y), loc));
-  body.push_back(code_assign2tc(dereference2tc(element, y), scratch, loc));
+  store(dereference2tc(element, x), dereference2tc(element, y), loc);
+  store(dereference2tc(element, y), scratch, loc);
 }
 
 // The undefined behaviour of the unchecked intrinsics: a zero divisor, a signed
@@ -4869,6 +4930,11 @@ void convertert::convert()
     invalid("expected an entry point without parameters");
   declare_types();
   identity = compares_identity();
+  const auto is_float = [](const type2tc &t) { return is_floatbv_type(t); };
+  float_union = std::ranges::any_of(types, [&](const type2tc &t) {
+    return is_union_type(t) &&
+           std::ranges::any_of(to_union_type(t).members, is_float);
+  });
   for (size_t i = 0; i < mir.functions.size; ++i)
     declare(mir.functions.data[i]);
   for (size_t i = 0; i < mir.functions.size; ++i)
