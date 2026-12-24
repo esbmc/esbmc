@@ -983,10 +983,15 @@ BigInt alignment(const typet &type, const namespacet &ns)
  * pack(n)` both leave members at offsets their own types do not require, and
  * the dereference check honours that (dereferencet::is_aligned_member). The
  * recursion mirrors alignment()'s: ns.follow() resolves symbol types only, so
- * an array of packed structs has to be reached through its subtype. */
+ * an array of packed structs has to be reached through its subtype. A type
+ * marked `#exact_alignment` promises alignment() only: Rust aligns a [u8; 16]
+ * to 1, where a C ABI may align it to its size (#13032). */
 static bool declines_alignment(const typet &type, const namespacet &ns)
 {
   const typet &t = ns.follow(type);
+
+  if (t.get_bool("#exact_alignment"))
+    return true;
 
   if (t.is_array())
     return declines_alignment(t.subtype(), ns);

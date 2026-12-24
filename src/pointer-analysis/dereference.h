@@ -413,13 +413,22 @@ private:
    *         under which the dereference occurs; violations are only triggered
    *         when the guard holds.
    *  @param what The points-to target being dereferenced.
+   *  @param weak_target Whether the pointer may point into an object whose
+   *         base is less aligned than the access; see has_weak_target().
    */
   void check_pointer_alignment(
     modet mode,
     const type2tc &type,
     const expr2tc &deref_expr,
     const guard2tc &guard,
-    const expr2tc &what);
+    const expr2tc &what,
+    bool weak_target);
+
+  /** Whether an object in \p points_to_set has a base less aligned than an
+   *  access of \p type needs, so that an offset alone decides nothing. */
+  bool has_weak_target(
+    const value_setst::valuest &points_to_set,
+    const type2tc &type) const;
 
   /** Construct an expression representing the pointer's offset, in bits, from
    *  the base of the containing object. This is used for alignment checking
@@ -496,6 +505,7 @@ private:
     const type2tc &type,
     const guard2tc &guard,
     const expr2tc &lexical_offset,
+    bool weak_target,
     expr2tc &pointer_guard);
 
   void deref_invalid_ptr(

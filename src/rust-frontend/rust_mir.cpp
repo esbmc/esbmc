@@ -914,10 +914,12 @@ const type2tc &overlap_type(const type2tc &type)
 }
 
 // The type of an object, with the alignment that `repr(align)` raises above the
-// natural one of its lowered fields.
+// natural one of its lowered fields. Rust promises no more than that, whatever
+// the object's size.
 typet convertert::object_type(size_t type) const
 {
   typet result = migrate_type_back(types[type]);
+  result.set("#exact_alignment", true);
   const uint64_t align = mir.types.data[type].align;
   if (BigInt(align) > alignment_of(types[type]))
     result.set("alignment", constant_exprt(align, size_type()));
