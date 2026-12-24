@@ -179,6 +179,13 @@ public:
   void record_guard_definition(const expr2tc &guard_expr, const expr2tc &rhs);
 
   /**
+   *  \p cond with the guard symbols its connectives join replaced by what
+   *  they stand for. Paths merged at a label leave such a disjunction. At most
+   *  \p budget nodes are visited; the rest keep their symbols.
+   */
+  expr2tc expand_guard_symbols(const expr2tc &cond, size_t &budget) const;
+
+  /**
    *  Pass \p visit each branch condition among the latest conjuncts of the
    *  path guard, with guard symbols replaced by what they stand for.
    */
