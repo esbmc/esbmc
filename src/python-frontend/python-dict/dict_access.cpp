@@ -48,12 +48,17 @@ bool python_dict_handler::may_hold_other_number_key(
   const exprt &dict = keys.op0();
   if (!dict.is_symbol())
     return false;
+  const nlohmann::json no_node;
+  python_list list_handler(converter_, no_node);
+  // A parameter's keys come from its caller's dict, recorded under the
+  // caller's symbol.
+  const symbolt *symbol = converter_.find_symbol(dict.identifier().as_string());
+  if (symbol && symbol->is_parameter)
+    return list_handler.may_equal_other_number_type(key, dict);
   const std::string &keys_id =
     get_internal_list_id(dict.identifier().as_string(), true);
   if (!converter_.get_element_type_registry().find(keys_id))
     return false;
-  const nlohmann::json no_node;
-  python_list list_handler(converter_, no_node);
   return list_handler.may_equal_other_number_type(
     key, symbol_exprt(keys_id, keys.type()));
 }
