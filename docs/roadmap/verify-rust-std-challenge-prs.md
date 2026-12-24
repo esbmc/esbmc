@@ -3946,7 +3946,7 @@ Plain `esbmc main.rs`, 60 s:
 | expected verdict | 84 (50%) | 168 (100%) |
 | wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
 
-All 1662 Rust fixtures pass under both solvers after merging master `3359884bb2`. Kani 0.69.0
+All 1700 Rust fixtures pass under both solvers after merging master `7dde347850`. Kani 0.69.0
 has no check for these writes: it reads the 10 new `_fail` fixtures SUCCESSFUL, where Miri
 reports undefined behaviour and the native program ends with SIGSEGV. A Kani or CBMC verdict
 is therefore no reference for this behaviour. Bounded evidence; no challenge is solved.
