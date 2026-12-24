@@ -1,0 +1,4 @@
+regression/ir-ra/ra-nan-sign
+regression/ir-ra/ra-nan-sign-fail
+regression/python/ir_ieee_nan_sign
+regression/python/ir_ieee_nan_sign_fail
