@@ -3833,3 +3833,10 @@ Next: esbmc#13201 and esbmc#13179 (`ptr::copy` of 0 elements through a misaligne
 Ch2), both false proofs on challenge targets, and initialisation tracking (esbmc#12850), which
 no longer waits for esbmc#13120; then, by the ranking, `split_off`, `Vec::from_raw_parts` and
 `drain`.
+
+### Native frontend: writes to immutable statics (esbmc#13180)
+
+Status: in progress (this PR, `vrs/fix-13180-immutable-static-write`). Chosen by the rule
+that a wrong verdict outranks a missing feature: 24 of the 31 challenge texts list "Mutating
+immutable bytes" among the behaviours a proof must exclude, and master proves programs that
+do it.

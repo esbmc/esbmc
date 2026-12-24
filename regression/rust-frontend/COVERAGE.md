@@ -257,6 +257,7 @@ the `any`/`assume` rewrite: 610 harnesses, Bitwuzla, 60 s each. Master
 (user calls and signed arithmetic merged) against this PR:
 
 | Outcome (per harness) | master | this PR |
+| writes through a pointer to an immutable `static` or to a promoted constant (esbmc#13180) | the global is const, so symex's `write access to const object` check applies | in progress (PR vrs/fix-13180-immutable-static-write) | | |
 |---|---|---|
 | verdict matches Kani | 27 (4.4%) | 28 (4.6%) |
 | verdict differs (`Stubbing/stub_harnesses`: needs `#[kani::stub]`) | 2 (0.3%) | 2 (0.3%) |
