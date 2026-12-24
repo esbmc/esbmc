@@ -1835,7 +1835,7 @@ exprt function_call_expr::build_constant_from_arg() const
       const typet &vt = value_expr.type();
       if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
-      if (value_expr.is_symbol() && vt == any_type())
+      if (value_expr.is_symbol() && python_expr::is_void_pointer(vt))
         return converter_.get_string_handler().untyped_to_string(
           value_expr, converter_.get_location_from_decl(call_));
     }
@@ -7820,7 +7820,8 @@ void function_call_expr::refuse_untyped_attribute(
   const std::string &attr,
   const typet &field_type) const
 {
-  if (field_type == any_type() && !mro_may_bind(class_name, attr))
+  if (
+    python_expr::is_void_pointer(field_type) && !mro_may_bind(class_name, attr))
     throw std::runtime_error(
       "calling attribute '" + attr +
       "', whose value is not known, is not supported");
@@ -7831,7 +7832,8 @@ const python_converter::attribute_functions *function_call_expr::held_functions(
   const std::string &attr,
   const typet &field_type) const
 {
-  if (field_type != any_type() || mro_may_bind(class_name, attr))
+  if (
+    !python_expr::is_void_pointer(field_type) || mro_may_bind(class_name, attr))
     return nullptr;
   return converter_.function_attribute(attr);
 }
@@ -10162,7 +10164,7 @@ bool function_call_expr::argument_matches_parameter(
 
   // Only an opaque parameter can hold every member of its annotation; a typed
   // one would reinterpret a member it cannot represent.
-  if (param.type() != any_type())
+  if (!python_expr::is_void_pointer(param.type()))
     return false;
 
   // A C-declared or frontend-built callee, such as len's object-size
