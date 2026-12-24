@@ -1019,6 +1019,9 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 {
   assert(is_code_printf2t(rhs));
 
+  // A %n that symex cannot resolve writes with no assignment to show for it.
+  unresolved_reads.clear();
+
   expr2tc renamed_rhs = rhs;
   cur_state->rename(renamed_rhs);
 

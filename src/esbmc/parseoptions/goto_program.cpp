@@ -501,6 +501,8 @@ bool esbmc_parseoptionst::create_goto_program(
     // If the user is providing the GOTO functions, we don't need to parse
     if (cmdline.isset("binary"))
     {
+      config.ansi_c.has_hidden_writes = true;
+
       if (cmdline.isset("cprover"))
         log_warning(
           "--cprover is deprecated and has no effect; ESBMC additions are now "

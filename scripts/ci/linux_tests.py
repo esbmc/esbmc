@@ -213,6 +213,9 @@ def _publish(path, title, body, problems):
 
 def cmd_summary(args):
     """linux-test-summary: the required check of the Linux PR tests."""
+    if args.scope == "rust":
+        problems = ci_gate.job_problems(json.loads(args.needs), ci_gate.RUST_SCOPE_JOBS)
+        return _publish(args.summary, "Linux tests", "Only the Rust frontend changed.", problems)
     args.required = ",".join(ci_gate.REQUIRED_JOBS)
     reports, problems = _run_problems(args, ci_selection.shard_executors(args.scope))
     return _publish(args.summary, "Linux tests", ci_gate.timing_table(reports), problems)
@@ -254,7 +257,7 @@ def parser():
     summary.add_argument("--plan-digest", default="")
     summary.add_argument("--bundle-sha256", default="")
     summary.add_argument("--summary")
-    summary.add_argument("--scope", choices=ci_selection.SCOPE_SHARDS, default="all")
+    summary.add_argument("--scope", choices=(*ci_selection.SCOPE_SHARDS, "rust"), default="all")
     _add(commands, "preflight", cmd_preflight, "check a restored bundle before a shard runs",
          "build-dir", "plan", "plan-digest", "probes", "executor")
     return top
