@@ -82,6 +82,9 @@ assert get() * 10 + (n := 5) == 15
 n += (n := 2)
 assert n == 7
 
+w = 1
+assert w + (w := 2.5) == 3.5
+
 p = Box(1)
 q = Box(2)
 r = p
