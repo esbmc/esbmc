@@ -17529,6 +17529,51 @@ here), SV-COMP, the full corpus, line coverage, the Mode C proof. Still building
 the chain: `i | 8` of a bounded `i`, `i == 3`, and `i < n` with `n <= 16`; `/`
 and `>>` are in #12786. Next run: `i == 3`, then `i | 8`.
 
+**The fold, through a sum with a term subtracted (2026-12-24, Linux x86-64,
+Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master
+`acfbfff2b`).** `(int *)((uintptr_t)g + 4 * i - 4)`, an address moved back over
+a header, still built the chain: `split_address_sum` stopped at a subtraction.
+It now returns the address, the terms added and the terms subtracted, and
+`position_in_object` bounds the two against each other, with the constant offset
+of `&g[k]` counted in. Folding now: `base + 4 * i - 4` for an `int` or
+`unsigned` `i`, `base + 4 * i + 12 - 4 * j`, `base - 4 * j + 12`,
+`(uintptr_t)&g[2] + 4 * i - 12`, and `(base + 4 * i - 1) & ~3`. The walk stops
+at a difference of two pointers, which counts elements. Probe: C blocks of `s +=
+*(int *)((uintptr_t)g_k + 4 * i - 4)` with `1 <= i <= 16` assumed, each over its
+own nondet `int g_k[16]`, `s != 123456789 || nondet_int()` asserted, `--no-slice
+--no-pointer-check --no-bounds-check --no-align-check`, "Runtime decision
+procedure", one run each, master / change, C = 4 / 8 / 16: Z3 0.116 / 0.027 s,
+0.302 / 0.069 s, 4.29 / 0.264 s; Bitwuzla 0.127 / 0.020 s, 0.386 / 0.040 s, 2.40
+/ 0.132 s; `VERIFICATION FAILED` all twelve.
+
+`q6_sum_minus_formula` has 49 `int_to_ptr` on master and none with the change.
+`q6_sum_minus{,_fail}` give the same verdict on both binaries, and
+`q6_sum_minus` turns `FAILED` if the subtracted terms are dropped.
+`q6_sum_minus_{below,outside}_fail` each turn `SUCCESSFUL` when the check
+against the start of the object is dropped, or the greatest subtracted value is
+used for the end. Walking into a pointer difference fails only the unit test.
+The first version simplified the terms before it knew the sum held an address,
+which doubled the work at each level of a nested sum without one:
+`q6_sum_minus_deep` did not finish in 60 s, and takes under 1 s on master and
+now. 180 random sums, half under each solver, agree with their value computed
+over every input; 111 of them lose the chain.
+
+Of the 1,094 unit tests one fails, a segfault in `type_handler::type_to_string`
+(Python frontend) that master's simplifier has too. The 209 `esbmc/` tests named
+`q5_`, `q6_` or `word_read` pass with `--z3` too. `ctest -R
+'q6_|q5_|word_read|intptr|uintptr|github_9221|simplif|assume|bitand|mask|pointer_arith|align|cast|address'`
+less the Python, Solidity, Jimple, Rust and `ir-ra` suites: no failure in 948, 8
+skipped. `ctest -L '^esbmc/$' -j4` in random order with a 45 s per-test cap, cut
+at the 10-minute cap: 2,607 pass and 13 fail, all 13 on master too: seven need
+Boolector, `github_11014_signed` exceeds the cap, and `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs`, `github_2572{,_2}` and `shufflevector_nonconstant`
+were not investigated.
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
+building the chain: a constant that wraps, `base + 4 * i + (uintptr_t)-4`, which
+the simplifier also makes of `- 8 + 4`; a sum held in a variable, `q = base +
+4 * i`; and a choice of addresses with two offsets added. Next run: the
+variable.
+
 #### Q7. Flattened-pointer ties are pairwise again (P2, encoder)
 
 #10541 tied each flattened pointer to an uninterpreted function of its

@@ -1031,7 +1031,11 @@ fold_address_difference(const expr2tc &a, const expr2tc &b, const type2tc &type)
   }
 }
 
-static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k);
+static bool split_address_sum(
+  const expr2tc &sum,
+  expr2tc &addr,
+  expr2tc &plus,
+  expr2tc &minus);
 
 /// `((uintptr_t)p + k) - (uintptr_t)q` as k plus the constant distance from q
 /// to p, when both point into one object. The offset of a read through
@@ -1042,11 +1046,11 @@ static expr2tc fold_integer_address_difference(
   const expr2tc &b,
   const type2tc &type)
 {
-  expr2tc addr, k;
+  expr2tc addr, plus, minus;
   if (
     config.ansi_c.cheri || !is_bv_type(type) ||
     type->get_width() != config.ansi_c.pointer_width() || !is_typecast2t(b) ||
-    !split_address_sum(a, addr, k))
+    !split_address_sum(a, addr, plus, minus))
     return expr2tc();
 
   try
@@ -1058,7 +1062,10 @@ static expr2tc fold_integer_address_difference(
       !address_root_and_offset(b, root_b, off_b) || root_a != root_b)
       return expr2tc();
 
-    const expr2tc moved = typecast_check_return(type, k);
+    const expr2tc moved = sub2tc(
+      type,
+      typecast_check_return(type, plus),
+      typecast_check_return(type, minus));
     if (off_a < off_b)
       return sub2tc(type, moved, constant_int2tc(type, off_b - off_a));
     return add2tc(type, moved, constant_int2tc(type, off_a - off_b));
@@ -4713,30 +4720,33 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 }
 
 /// The byte position, inside the object \p size bytes long, of the address
-/// \p offset bytes into it moved by \p k: a constant, or nil when the result
-/// may fall outside. A non-constant \p k must be bounded.
+/// \p offset bytes into it moved up by \p plus and down by \p minus: a
+/// constant, or nil when the result may fall outside. Unless both are constant,
+/// both must be bounded.
 static expr2tc position_in_object(
   const BigInt &offset,
-  const expr2tc &k,
-  bool add,
+  const expr2tc &plus,
+  const expr2tc &minus,
   const BigInt &size)
 {
-  if (!is_constant_int2t(k))
+  if (!is_constant_int2t(plus) || !is_constant_int2t(minus))
   {
-    BigInt lo, hi;
+    BigInt plo, phi, mlo, mhi;
     if (
-      !non_negative_bound(k, lo, hi) ||
-      (add ? offset + hi >= size : hi > offset || offset - lo >= size))
+      !non_negative_bound(plus, plo, phi) ||
+      !non_negative_bound(minus, mlo, mhi) || offset + plo < mhi ||
+      offset + phi - mlo >= size)
       return expr2tc();
-    const expr2tc o = constant_int2tc(ptraddr_type2(), offset);
-    const expr2tc moved = typecast2tc(ptraddr_type2(), k);
-    if (add)
-      return add2tc(ptraddr_type2(), o, moved);
-    return sub2tc(ptraddr_type2(), o, moved);
+    const type2tc type = ptraddr_type2();
+    return sub2tc(
+      type,
+      add2tc(type, constant_int2tc(type, offset), typecast2tc(type, plus)),
+      typecast2tc(type, minus));
   }
   const BigInt modulus = power(2, config.ansi_c.pointer_width());
-  const BigInt &kv = to_constant_int2t(k).value;
-  BigInt at = (add ? offset + kv : offset - kv) % modulus;
+  BigInt at =
+    (offset + to_constant_int2t(plus).value - to_constant_int2t(minus).value) %
+    modulus;
   if (at < 0)
     at += modulus;
   if (at >= size)
@@ -4744,17 +4754,17 @@ static expr2tc position_in_object(
   return constant_int2tc(ptraddr_type2(), at);
 }
 
-/// (T *)((uintptr_t)&x + k) and (T *)((uintptr_t)&x - k), for a constant k or
-/// a k bounded by non_negative_bound, as (T *)((char *)&x + o) when the
-/// address lands at byte o inside x, so the object-by-address chain of
-/// convert_typecast_to_ptr is not built (plan §16, Q6). Outside x, one past its
-/// end included, the integer may name another object in some layout, which
-/// only the chain models, so that stays.
+/// (T *)((uintptr_t)&x + plus - minus), for constant terms or terms bounded by
+/// non_negative_bound, as (T *)((char *)&x + o) when the address lands at byte
+/// o inside x, so the object-by-address chain of convert_typecast_to_ptr is not
+/// built (plan §16, Q6). Outside x, one past its end included, the integer may
+/// name another object in some layout, which only the chain models, so that
+/// stays.
 static expr2tc fold_cast_of_address_offset(
   const type2tc &type,
   const typecast2t &addr,
-  const expr2tc &k,
-  bool add)
+  const expr2tc &plus,
+  const expr2tc &minus)
 {
   const unsigned width = config.ansi_c.pointer_width();
   if (!is_pointer_type(addr.from) || addr.type->get_width() != width)
@@ -4769,7 +4779,10 @@ static expr2tc fold_cast_of_address_offset(
       is_code_type(root))
       return expr2tc();
     const expr2tc at = position_in_object(
-      offset, k, add, type_byte_size(root->type, migrate_namespace_lookup));
+      offset,
+      plus,
+      minus,
+      type_byte_size(root->type, migrate_namespace_lookup));
     if (is_nil_expr(at))
       return expr2tc();
     const type2tc bytes = pointer_type2tc(get_uint8_type());
@@ -4783,10 +4796,15 @@ static expr2tc fold_cast_of_address_offset(
   }
 }
 
-/// \p sum as \p addr + \p k, with \p addr the integer of an address and \p k
-/// the other terms of the nested sums around it, 0 for a bare \p addr. False
-/// for a sum of pointer type, whose terms count elements and not bytes.
-static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
+/// \p sum as \p addr + \p plus - \p minus, with \p addr the integer of an
+/// address and the rest the other terms of the nested sums around it, 0 where
+/// there are none. False for a sum of pointer type, whose terms count elements
+/// and not bytes.
+static bool split_address_sum(
+  const expr2tc &sum,
+  expr2tc &addr,
+  expr2tc &plus,
+  expr2tc &minus)
 {
   if (!is_bv_type(sum))
     return false;
@@ -4794,17 +4812,31 @@ static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
     return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
   };
   addr = sum;
-  k = gen_zero(sum->type);
-  while (is_add2t(addr))
+  plus = minus = gen_zero(sum->type);
+  // The difference of two pointers counts elements, so stop at one.
+  while (is_add2t(addr) ||
+         (is_sub2t(addr) && is_bv_type(to_sub2t(addr).side_1)))
   {
+    if (is_sub2t(addr))
+    {
+      minus = add2tc(sum->type, to_sub2t(addr).side_2, minus);
+      addr = expr2tc(to_sub2t(addr).side_1);
+      continue;
+    }
     const expr2tc l = to_add2t(addr).side_1, r = to_add2t(addr).side_2;
     // Follow one operand only: walking both is exponential on a shared sum.
-    const bool k_on_right = is_address(l) || (is_add2t(l) && !is_address(r));
-    k = add2tc(sum->type, k_on_right ? r : l, k);
+    const bool l_is_sum = is_add2t(l) || (is_sub2t(l) && !is_add2t(r));
+    const bool k_on_right = is_address(l) || (l_is_sum && !is_address(r));
+    plus = add2tc(sum->type, k_on_right ? r : l, plus);
     addr = k_on_right ? l : r;
   }
-  simplify(k);
-  return is_address(addr);
+  // Without this, nested sums that hold no address are simplified anew at every
+  // level, which is exponential.
+  if (!is_address(addr))
+    return false;
+  simplify(plus);
+  simplify(minus);
+  return true;
 }
 
 /// (T *)(a + k) or (T *)(a - k) for a pointer-width integer a: folded when a
@@ -4819,14 +4851,12 @@ static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
     config.ansi_c.cheri ||
     simp->type->get_width() != config.ansi_c.pointer_width())
     return expr2tc();
-  if (!add && is_typecast2t(l))
-    return fold_cast_of_address_offset(type, to_typecast2t(l), r, false);
-  expr2tc addr, rest;
-  if (add && split_address_sum(simp, addr, rest))
+  expr2tc addr, plus, minus;
+  if (split_address_sum(simp, addr, plus, minus))
   {
     if (
       expr2tc folded =
-        fold_cast_of_address_offset(type, to_typecast2t(addr), rest, true))
+        fold_cast_of_address_offset(type, to_typecast2t(addr), plus, minus))
       return folded;
   }
   // Only a sum may carry the choice on its right.
@@ -4883,14 +4913,14 @@ static bool base_is_aligned(const expr2tc &root, const BigInt &align)
 static expr2tc
 fold_cast_of_aligned_mask(const type2tc &type, const bitand2t &band)
 {
-  expr2tc sum, addr, k, root;
+  expr2tc sum, addr, plus, minus, root;
   BigInt m, offset;
   if (
     config.ansi_c.cheri || config.options.get_bool_option("int-encoding") ||
     band.type->get_width() != config.ansi_c.pointer_width())
     return expr2tc();
   const BigInt align = split_alignment_mask(band, sum, m);
-  if (align.is_zero() || !split_address_sum(sum, addr, k))
+  if (align.is_zero() || !split_address_sum(sum, addr, plus, minus))
     return expr2tc();
 
   try
@@ -4900,7 +4930,10 @@ fold_cast_of_aligned_mask(const type2tc &type, const bitand2t &band)
       !is_symbol2t(root) || is_code_type(root) || !base_is_aligned(root, align))
       return expr2tc();
     const expr2tc pos = position_in_object(
-      offset, k, true, type_byte_size(root->type, migrate_namespace_lookup));
+      offset,
+      plus,
+      minus,
+      type_byte_size(root->type, migrate_namespace_lookup));
     if (is_nil_expr(pos))
       return expr2tc();
     const expr2tc rounded =
