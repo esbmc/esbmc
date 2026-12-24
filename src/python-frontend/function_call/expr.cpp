@@ -7900,8 +7900,10 @@ exprt function_call_expr::call_field(
 
   for (const auto &arg_node : call_["args"])
   {
-    exprt arg = converter_.convert_argument(
-      call_, arg_node, call.arguments(), call.arguments().size());
+    exprt arg = to_value_expr(
+      converter_.convert_argument(
+        call_, arg_node, call.arguments(), call.arguments().size()),
+      converter_.ns);
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
     call.arguments().push_back(arg);
