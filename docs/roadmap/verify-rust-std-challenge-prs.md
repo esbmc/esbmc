@@ -3926,4 +3926,37 @@ tracking (esbmc#12850); then, by the ranking, `split_off`, `Vec::from_raw_parts`
 
 ### Native frontend: distances after a wrapping offset (esbmc#13253)
 
-Status: in progress (this PR, `vrs/fix-13253-wrapping-distance`).
+Status: done in this PR (`vrs/fix-13253-wrapping-distance`, esbmc#13302). Chosen by the rule
+that a wrong verdict outranks a missing feature: `offset_from` is a target of Ch3 and Ch6. The
+other open false proofs are claimed (esbmc#13180, esbmc#13280), depend on esbmc#13275
+(esbmc#13276) or are larger (esbmc#12850).
+
+Cause: the simplifier folds the distance between two addresses into one object from their
+constant byte offsets, and did not reduce an offset modulo 2^64. The code is shared with C,
+where `int *q = p + (size_t)-1` gave `p - q != 1`.
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `acfbfff2b` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; nothing is copied from
+verify-rust-std (`04af9455373`, unchanged). "Expected" is the contract's verdict; CBMC was not
+run on these crates.
+
+`scripts/vrs/ch3_harnesses.py` gains 22 crates, `offset_from_wrap_*`: one pointer moves by
+2^64 bytes and three elements, over the 11 pointees larger than a byte. Plain `esbmc main.rs`,
+60 s, the same under Bitwuzla and Z3:
+
+| Result | Master, 22 new crates | This PR, 22 new crates | This PR, all 284 crates |
+|---|---|---|---|
+| expected verdict | 0 | 22 (100%) | 281 (98.9%) |
+| SUCCESSFUL, expected FAILED | 11 (50%) | 0 | 0 |
+| FAILED, expected SUCCESSFUL | 11 (50%) | 0 | 0 |
+| rejected (`byte_add`, `byte_sub`, `byte_offset` on `()`) | 0 | 0 | 3 (1.1%) |
+
+All 1691 Rust fixtures pass under both solvers; the four new ones agree with native runs and
+with Kani 0.69.0. Each of them, and the C pair `regression/esbmc/github_13253_*`, gives the
+opposite verdict on master.
+
+Bounded evidence (8-element arrays, one constant count per pointee); no challenge is solved.
+
+Next: esbmc#13276 (a write through a pointer to an immutable binding) once esbmc#13275 is
+merged, and initialisation tracking (esbmc#12850), both false proofs; then esbmc#13242, and by
+the ranking `split_off`, `Vec::from_raw_parts` and `drain`.
