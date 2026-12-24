@@ -1807,13 +1807,19 @@ basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::assign(
   size_t n)
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(
-    (pos >= 0) && (pos < s.length()) && ((pos + n) < s.length()) && (n > 0),
-    "basic_string overflow");
-  __ESBMC_assert(s.str != NULL, "The parameter must be different than NULL");
-  this->_size = (n);
-  strncpy(this->str, s.str + pos, n);
-  this->str[n] = '\0';
+  /* [string.assign]: as substr, out_of_range only if pos > size(), and the
+   * count is min(n, size() - pos). */
+  size_t len = s.length();
+  if (pos > len)
+    throw std::out_of_range();
+  size_t rlen = n < (len - pos) ? n : (len - pos);
+  this->_size = rlen;
+  // Ascending, so that s may be *this; strncpy would stop at an embedded NUL.
+  for (size_t i = 0; i < rlen; i++)
+  {
+    this->str[i] = s.str[pos + i];
+  }
+  this->str[rlen] = '\0';
   return *this;
 }
 
@@ -1845,7 +1851,7 @@ basic_string<CharT, Traits, Alloc> &
 basic_string<CharT, Traits, Alloc>::assign(size_t n, char c)
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(n > 0, "basic_string overflow");
+  __ESBMC_assert(n < STRING_CAPACITY, "String capacity exceeded");
   int i;
   this->_size = n;
   for (i = 0; i < n; i++)
@@ -2128,14 +2134,18 @@ basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::insert(
 {
 __ESBMC_HIDE:
   int len = this->length(), i, k;
-  int sLen = s.length();
-  if (pos1 > len)
+  size_t sLen = s.length();
+  /* [string.insert]: the count is min(n, s.size() - pos2). */
+  if (pos1 > len || pos2 > sLen)
     throw std::out_of_range();
-  __ESBMC_assert(
-    (pos2 >= 0) && (pos2 < s.length()) && ((pos2 + n) < sLen) && (n > 0),
-    "basic_string overflow");
-  __ESBMC_assert(s.str != NULL, "The parameter must be different than NULL");
-  int lim = n + pos2;
+  size_t rlen = n < (sLen - pos2) ? n : (sLen - pos2);
+  __ESBMC_assert(rlen <= this->max_size() - len, "String capacity exceeded");
+  // Copied first: s may be *this.
+  char mid[STRING_CAPACITY];
+  for (i = 0; i < rlen; i++)
+  {
+    mid[i] = s.str[pos2 + i];
+  }
   int lenOne = pos1 + 1;
   char one[STRING_CAPACITY];
   for (i = 0; i < pos1; i++)
@@ -2148,16 +2158,16 @@ __ESBMC_HIDE:
   {
     two[k] = this->str[i];
   }
-  int totalLen = n + len;
+  int totalLen = rlen + len;
   this->_size = totalLen;
 
   for (i = 0; i < lenOne - 1; i++)
   {
     this->str[i] = one[i];
   }
-  for (k = pos2; k < lim; k++, i++)
+  for (k = 0; k < rlen; k++, i++)
   {
-    this->str[i] = s.str[k];
+    this->str[i] = mid[k];
   }
   for (k = 0; k < lenTwo - 1; k++, i++)
   {
@@ -2259,7 +2269,7 @@ __ESBMC_HIDE:
   int sLen = n;
   if (pos1 > len)
     throw std::out_of_range();
-  __ESBMC_assert(((pos1 + n) < len) && (n > 0), "basic_string overflow");
+  __ESBMC_assert(n <= this->max_size() - len, "String capacity exceeded");
   char s[STRING_CAPACITY];
   for (i = 0; i < n; i++)
   {
