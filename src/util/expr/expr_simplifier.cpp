@@ -4362,8 +4362,9 @@ static void narrow_by_comparison(
 
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
 
-/// The largest value \p hi of \p e, which may be negative when it is a symbol.
-static bool upper_bound(const expr2tc &e, BigInt &hi)
+/// The largest value v of \p e when \p upper, which may be negative when e is a
+/// symbol. Otherwise the least one, when that is known not to be negative.
+static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
   // Two relations could each wait on the other's bound: `i < n && n < i`.
   const simplify_assumptions constant_only(+[](const expr2tc &cond) {
@@ -4371,22 +4372,46 @@ static bool upper_bound(const expr2tc &e, BigInt &hi)
            (is_constant_int2t(*cond->get_sub_expr(0)) ||
             is_constant_int2t(*cond->get_sub_expr(1)));
   });
-  BigInt lo;
-  if (non_negative_bound(e, lo, hi))
-    return true;
+  BigInt lo, hi;
   bool have_lo = false, have_hi = false;
-  if (is_symbol2t(e))
+  if (non_negative_bound(e, lo, hi))
+    have_lo = have_hi = true;
+  else if (is_symbol2t(e))
+  {
+    lo = 0;
     simplify_assumptions::for_each([&](const expr2tc &cond) {
       narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
     });
-  return have_hi;
+  }
+  v = upper ? hi : lo;
+  return upper ? have_hi : have_lo;
 }
 
-/// Lower \p hi by \p cmp when it puts \p e, or a cast of it, below a
-/// non-constant that upper_bound bounds.
+/// The bound \p v that `side <= k + strict` gives \p e when \p upper, or that
+/// `side >= k + strict` does. False when bounds_operand rejects it.
+static bool related_bound(
+  const expr2tc &side,
+  const expr2tc &k,
+  const expr2tc &e,
+  bool upper,
+  const BigInt &strict,
+  BigInt &v,
+  bool &non_negative)
+{
+  if (
+    !bounds_operand(side, e, upper, 0, non_negative) ||
+    !operand_bound(k, upper, v))
+    return false;
+  v += strict;
+  return bounds_operand(side, e, upper, v, non_negative);
+}
+
+/// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
+/// of it, against a non-constant that operand_bound bounds.
 static void narrow_by_relation(
   const expr2tc &cmp,
   const expr2tc &e,
+  BigInt &lo,
   BigInt &hi,
   bool &have_lo,
   bool &have_hi)
@@ -4401,15 +4426,21 @@ static void narrow_by_relation(
     BigInt strict, v;
     if (
       is_constant_int2t(k) || side->type != k->type ||
-      !comparison_bound(cmp, e_left, 0, upper, strict) || !upper ||
-      !bounds_operand(side, e, upper, 0, non_negative) || !upper_bound(k, v))
+      !comparison_bound(cmp, e_left, 0, upper, strict))
       continue;
-    v += strict;
-    if (!bounds_operand(side, e, upper, v, non_negative))
-      continue;
-    hi = have_hi && hi < v ? hi : v;
-    have_hi = true;
-    have_lo |= non_negative;
+    if (upper && related_bound(side, k, e, true, strict, v, non_negative))
+    {
+      hi = have_hi && hi < v ? hi : v;
+      have_hi = true;
+      have_lo |= non_negative;
+    }
+    if (
+      (!upper || is_equality2t(cmp)) &&
+      related_bound(side, k, e, false, strict, v, non_negative))
+    {
+      lo = std::max(lo, v);
+      have_lo = true;
+    }
   }
 }
 
@@ -4430,7 +4461,7 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
     return selected_bound(to_if2t(key), lo, hi);
   simplify_assumptions::for_each([&](const expr2tc &cond) {
     narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
-    narrow_by_relation(cond, key, hi, have_lo, have_hi);
+    narrow_by_relation(cond, key, lo, hi, have_lo, have_hi);
   });
   return have_lo && have_hi && lo <= hi && hi <= max;
 }
