@@ -101,6 +101,79 @@ exprt tuple_handler::pad_string_element(const exprt &elem) const
   return padded;
 }
 
+exprt tuple_handler::hold_value(
+  const nlohmann::json &element,
+  const exprt &value,
+  code_blockt &block)
+{
+  const exprt tmp = build_symbol(
+    converter_.create_tmp_symbol(element, "$tuple_elem$", value.type(), value));
+  const locationt loc = converter_.get_location_from_decl(element);
+  code_declt decl(tmp);
+  decl.location() = loc;
+  block.copy_to_operands(decl);
+  code_assignt assign(tmp, value);
+  assign.location() = loc;
+  block.copy_to_operands(assign);
+  return tmp;
+}
+
+tuple_handler::before_element
+tuple_handler::before_converting(const nlohmann::json &element) const
+{
+  before_element before;
+  if (converter_.current_block)
+    before.planted_from = converter_.current_block->operands().size();
+  if (converter_.contains_named_expr(element))
+    before.types = converter_.element_type_registry_;
+  return before;
+}
+
+void tuple_handler::keep_overwritten_elements(
+  const nlohmann::json &element,
+  std::vector<exprt> &elems,
+  const before_element &before)
+{
+  if (!converter_.current_block || converter_.in_type_probe())
+    return;
+
+  exprt::operandst &planted = converter_.current_block->operands();
+  const auto depends_on_calls = [&](const exprt &elem) {
+    return converter_.reads_shared_storage(elem) || has_side_effect(elem);
+  };
+  const auto overwritten = [&](const exprt &elem) {
+    const bool shared = depends_on_calls(elem);
+    return std::any_of(
+      planted.begin() + before.planted_from,
+      planted.end(),
+      [&](const exprt &code) {
+        return python_converter::may_write(code, elem, shared);
+      });
+  };
+  if (std::none_of(elems.begin(), elems.end(), overwritten))
+    return;
+
+  code_blockt kept;
+  element_type_registry &types = converter_.element_type_registry_;
+  for (exprt &elem : elems)
+  {
+    // A held call may write what an element before it reads.
+    if (!depends_on_calls(elem) && !overwritten(elem))
+      continue;
+    const exprt held =
+      hold_value(element, converter_.current_storage(elem, true), kept);
+    types.assign_from(
+      before.types ? *before.types : types,
+      elem.identifier().as_string(),
+      held.identifier().as_string());
+    elem = held;
+  }
+  planted.insert(
+    planted.begin() + before.planted_from,
+    kept.operands().begin(),
+    kept.operands().end());
+}
+
 exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
 {
   assert(element.contains("_type") && element["_type"] == "Tuple");
@@ -113,8 +186,6 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   std::vector<typet> element_types;
   element_exprs.reserve(elts.size());
   element_types.reserve(elts.size());
-
-  locationt elem_loc = converter_.get_location_from_decl(element);
 
   // A tuple element that is itself a function call (e.g. ``(g(a), g(a))``)
   // comes back from get_expr as a code_function_callt (a code statement).
@@ -135,21 +206,16 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
     if (converter_.in_type_probe())
       return value_elem;
 
-    symbolt &tmp = converter_.create_tmp_symbol(
-      element, "$tuple_elem$", value_elem.type(), value_elem);
-    code_declt decl(build_symbol(tmp));
-    decl.location() = elem_loc;
-    converter_.add_instruction(decl);
-
-    code_assignt assign(build_symbol(tmp), value_elem);
-    assign.location() = elem_loc;
-    converter_.add_instruction(assign);
-    return build_symbol(tmp);
+    code_blockt spill;
+    const exprt tmp = hold_value(element, value_elem, spill);
+    converter_.add_instructions(spill);
+    return tmp;
   };
 
   // First pass: get all expressions to determine types
   for (size_t i = 0; i < elts.size(); i++)
   {
+    const before_element before = before_converting(elts[i]);
     // Clear current_lhs so that constructor calls inside tuple elements
     // (e.g. (A(), B())) create their own self temp variable instead of
     // inheriting the outer assignment target as self.
@@ -168,6 +234,7 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
       elem_expr = pad_string_element(elem_expr);
 
     elem_expr = materialize_tuple_elem(elem_expr);
+    keep_overwritten_elements(element, element_exprs, before);
     element_types.push_back(elem_expr.type());
     element_exprs.push_back(elem_expr);
   }
@@ -322,7 +389,7 @@ static bool is_coercible_member(const typet &from, const typet &to)
            type_utils::is_char_storage(to.subtype()) &&
            to_array_type(to).size().is_constant();
   auto is_int = [](const typet &t) {
-    return t.id() == "signedbv" || t.id() == "unsignedbv";
+    return is_bv_type(python_expr::scalar_probe_type(t));
   };
   return is_int(from) && is_int(to);
 }
@@ -1032,8 +1099,7 @@ expr2tc tuple_handler::member_equality(
   const exprt &member,
   const nlohmann::json &element)
 {
-  const bool lhs_is_any =
-    lhs.type().is_pointer() && lhs.type().subtype().is_empty();
+  const bool lhs_is_any = python_expr::is_void_pointer(lhs.type());
   const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
   const bool comp_is_string =
     member.type().is_array() || member.type().is_pointer();

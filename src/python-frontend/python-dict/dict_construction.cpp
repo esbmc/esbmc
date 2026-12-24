@@ -132,7 +132,8 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   if (
     iterable_expr.is_code() &&
     iterable_expr.get("statement") == "function_call" &&
-    to_code_function_call(to_code(iterable_expr)).type() == list_type)
+    type_handler::is_list_type(
+      to_code_function_call(to_code(iterable_expr)).type()))
   {
     const code_function_callt &call =
       to_code_function_call(to_code(iterable_expr));
@@ -247,7 +248,7 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   converter_.add_instruction(index_init);
 
   exprt length_expr;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -302,19 +303,20 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
       element, target, tuple_value, loop_body);
   }
 
-  // Keep current_block redirected to loop_body across the whole pair build:
+  // Keep current_block redirected to pair_block, which runs in the loop where
+  // the filter lets the pair through, across the whole pair build:
   // get_expr, contains(), get_list_element_info() and other helpers used by
   // handle_dict_subscript_assign emit DECL/ASSIGN side effects via
   // add_instruction(), which targets current_block. Restoring too early would
   // hoist the contains check and the key/value temporaries out of the loop,
   // freezing them at their pre-loop values and leaving the dict empty.
   code_blockt *saved_block = converter_.current_block;
-  converter_.current_block = &loop_body;
+  code_blockt pair_block;
+  converter_.current_block = &pair_block;
   exprt key_expr = converter_.get_expr(element["key"]);
   exprt value_expr = converter_.get_expr(element["value"]);
 
   // Reuse the normal dict assignment path for each generated pair
-  code_blockt pair_block;
   store_comprehension_pair(
     build_symbol(dict_sym),
     key_expr,
@@ -700,7 +702,8 @@ exprt python_dict_handler::create_dict_from_literal(
       // A list value: record its uniform element type so a later d[k] list
       // read can type the inner elements (e.g. a list-of-tuples value, which
       // otherwise dereferences to void and aborts the dereference layer).
-      if (value_expr.type() == list_type && value_expr.is_symbol())
+      if (
+        type_handler::is_list_type(value_expr.type()) && value_expr.is_symbol())
       {
         element_type_registry &registry =
           converter_.get_element_type_registry();

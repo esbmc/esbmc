@@ -86,15 +86,6 @@ bool casts_int_to_pointer(const expr2tc &root)
   return casts_int_to_pointer(root, seen);
 }
 
-/// The object at the root of the index/member chain @p obj selects from.
-expr2tc address_base(expr2tc obj)
-{
-  while (is_index2t(obj) || is_member2t(obj))
-    obj = is_index2t(obj) ? to_index2t(obj).source_value
-                          : to_member2t(obj).source_value;
-  return obj;
-}
-
 /// The object @p e takes the address of, when that object has static storage
 /// duration (a literal, a static variable or a function); otherwise nil.
 expr2tc static_address_base(const namespacet &ns, const expr2tc &e)
@@ -102,7 +93,7 @@ expr2tc static_address_base(const namespacet &ns, const expr2tc &e)
   if (!is_address_of2t(e))
     return expr2tc();
   // Unwrap index/member chains (e.g. &""[0]) to reach the literal base.
-  const expr2tc obj = address_base(to_address_of2t(e).ptr_obj);
+  const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
   const symbolt *sym =
     is_symbol2t(obj) ? ns.lookup(to_symbol2t(obj).thename) : nullptr;
   if (
@@ -188,6 +179,34 @@ void pre_register_addresses(
   }
 }
 
+void note_int_to_pointer_casts(
+  equation_conversion_statet &state,
+  symex_target_equationt::SSA_stepst::const_iterator begin,
+  symex_target_equationt::SSA_stepst::const_iterator end)
+{
+  std::unordered_set<const expr2t *> seen;
+  state.has_int_to_pointer_cast =
+    state.has_int_to_pointer_cast ||
+    std::any_of(begin, end, [&](const auto &step) {
+      return !step.ignore && (casts_int_to_pointer(step.guard, seen) ||
+                              casts_int_to_pointer(step.cond, seen) ||
+                              casts_int_to_pointer(step.rhs, seen));
+    });
+}
+
+/// Reports where the pointers the steps assign may come from, ahead of the
+/// comparisons that depend on it.
+void note_pointer_provenance(
+  smt_convt &smt_conv,
+  symex_target_equationt::SSA_stepst::const_iterator begin,
+  symex_target_equationt::SSA_stepst::const_iterator end)
+{
+  smt_conv.track_pointer_provenance();
+  for (auto it = begin; it != end; ++it)
+    if (!it->ignore && it->is_assignment())
+      smt_conv.note_pointer_provenance(it->lhs, it->rhs);
+}
+
 /// An automatic or dynamic object whose address a sliced step takes is still
 /// exposed from that step on, so register it there, in program order, for a
 /// later int-to-ptr cast to reach, as it does under --no-slice (#9272).
@@ -205,7 +224,7 @@ void register_sliced_addresses(
       return;
     if (is_address_of2t(e) && !static_address_base(ns, e))
     {
-      const expr2tc obj = address_base(to_address_of2t(e).ptr_obj);
+      const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
       // Only the base, and only of constant size: anything else would encode
       // SSA symbols the slicer may have left unassigned (#10293).
       if (is_symbol2t(obj) && !has_variable_size(ns, obj->type))
@@ -470,7 +489,8 @@ void symex_target_equationt::assertion(
   std::vector<stack_framet> stack_trace,
   const sourcet &source,
   unsigned loop_number,
-  const irep_idt &instance)
+  const irep_idt &instance,
+  const expr2tc &pointer)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -485,6 +505,7 @@ void symex_target_equationt::assertion(
     SSA_step.stack_trace_payload() = std::move(stack_trace);
   SSA_step.loop_number = loop_number;
   SSA_step.instance = instance;
+  SSA_step.pointer = pointer;
 
   if (debug_print)
     debug_print_step(SSA_step);
@@ -560,22 +581,11 @@ void symex_target_equationt::convert(smt_convt &smt_conv, assertion_modet mode)
     }
   }
 
-  smt_conv.track_pointer_provenance();
-  for (const auto &step : SSA_steps)
-    if (!step.ignore && step.is_assignment())
-      smt_conv.note_pointer_provenance(step.lhs, step.rhs);
+  note_pointer_provenance(smt_conv, SSA_steps.begin(), SSA_steps.end());
 
   equation_conversion_statet state;
   state.assumpt_expr = gen_true_expr();
-  {
-    std::unordered_set<const expr2t *> cast_seen;
-    state.has_int_to_pointer_cast = std::any_of(
-      SSA_steps.begin(), SSA_steps.end(), [&](const SSA_stept &step) {
-        return !step.ignore && (casts_int_to_pointer(step.guard, cast_seen) ||
-                                casts_int_to_pointer(step.cond, cast_seen) ||
-                                casts_int_to_pointer(step.rhs, cast_seen));
-      });
-  }
+  note_int_to_pointer_casts(state, SSA_steps.begin(), SSA_steps.end());
 
   for_each_step(
     [&](SSA_stept &step) {
@@ -913,6 +923,10 @@ void runtime_encoded_equationt::flush_latest_instructions()
   // pre_register_addresses for scope).
   ::pre_register_addresses(ns, conv, run_it, SSA_steps.end());
 
+  note_pointer_provenance(conv, run_it, SSA_steps.end());
+  note_int_to_pointer_casts(
+    solver_state->states.back(), run_it, SSA_steps.end());
+
   // Now iterate from the start insn to convert, to the end of the list.
   for (; run_it != SSA_steps.end(); ++run_it)
     ::convert_internal_step(
@@ -944,8 +958,9 @@ void runtime_encoded_equationt::pop_ctx()
   SSA_stepst::iterator it = scoped_end_points.back();
   cvt_progress = it;
 
-  if (SSA_steps.size() != 0)
-    ++it;
+  // A context pushed before any step was encoded saved end(): drop every step.
+  // Incrementing end() is undefined, though std::list wraps it to begin().
+  it = it == SSA_steps.end() ? SSA_steps.begin() : std::next(it);
 
   SSA_steps.erase(it, SSA_steps.end());
 
@@ -1148,6 +1163,8 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // The proposition also needs to be guarded with the in-program assumptions,
   // which are not necessarily going to be part of the state guard.
   conv.assert_expr(solver_state->states.back().assumpt_expr);
+  // Once for both probes, which would otherwise each encode and solve it anew.
+  conv.close_int_to_ptr();
 
   // Now, how to ask the question? We make an assertion, check it, pop it, then
   // check another.

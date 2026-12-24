@@ -327,14 +327,7 @@ nlohmann::json python_converter::build_dunder_call(
     {"_type", "Attribute"}, {"value", object}, {"attr", dunder_name}};
   call_node["args"] = args;
   call_node["keywords"] = nlohmann::json::array();
-  if (source_node.contains("lineno"))
-    call_node["lineno"] = source_node["lineno"];
-  if (source_node.contains("col_offset"))
-    call_node["col_offset"] = source_node["col_offset"];
-  if (source_node.contains("end_lineno"))
-    call_node["end_lineno"] = source_node["end_lineno"];
-  if (source_node.contains("end_col_offset"))
-    call_node["end_col_offset"] = source_node["end_col_offset"];
+  json_utils::copy_location(source_node, call_node);
   return call_node;
 }
 
@@ -407,7 +400,9 @@ dunder_other_arg(const exprt &operand, const code_typet &method_type)
     return typecast_exprt(operand, param_type);
   // An unannotated parameter is `Any`; a plain method call passes an int to it
   // by value too. A float would be truncated, so it is not passed this way.
-  if (param_type == any_type() && is_bv_type(migrate_type(operand.type())))
+  if (
+    python_expr::is_void_pointer(param_type) &&
+    is_bv_type(migrate_type(operand.type())))
     return typecast_exprt(operand, param_type);
   return dunder_ref_arg(operand);
 }
@@ -614,10 +609,10 @@ void python_converter::retype_placeholder_to_class(
   const typet &existing = sym.get_type();
   const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
-    existing == none_type() ||
-    (existing.is_pointer() && existing.subtype().id() == "empty") ||
-    is_signedbv_type(existing2) || is_unsignedbv_type(existing2) ||
-    is_floatbv_type(existing2) || is_bool_type(existing2);
+    type_utils::is_none_type(existing) ||
+    python_expr::is_void_pointer(existing) || is_signedbv_type(existing2) ||
+    is_unsignedbv_type(existing2) || is_floatbv_type(existing2) ||
+    is_bool_type(existing2);
 
   if (
     is_user_class_pointer(new_type) && existing_is_safe_placeholder &&
@@ -664,8 +659,9 @@ exprt python_converter::refuse_mixed_constructor_arg(
   end_path_as_unsupported(message, loc);
   const typet &number =
     holds_mixed_constructor_arg(lhs) ? rhs.type() : lhs.type();
+  const type2tc probe = python_expr::scalar_probe_type(number);
   return side_effect_expr_nondett(
-    number.is_signedbv() || number.is_floatbv()
+    is_signedbv_type(probe) || is_floatbv_type(probe)
       ? number
       : type_handler::python_int_typet());
 }
@@ -783,8 +779,8 @@ exprt python_converter::dispatch_dunder_operator(
 static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
 {
   const bool to_number =
-    is_number(param_type) ||
-    (param_type == any_type() && is_bv_type(migrate_type(arg.type())));
+    is_number(param_type) || (python_expr::is_void_pointer(param_type) &&
+                              is_bv_type(migrate_type(arg.type())));
   return is_number(arg.type()) && to_number ? typecast_exprt(arg, param_type)
                                             : arg;
 }
@@ -1046,7 +1042,8 @@ exprt python_converter::dispatch_unary_dunder_operator(
     return nil_exprt();
 
   std::string class_name = extract_class_name_from_tag(tag);
-  symbolt *method = find_dunder_method(class_name, it->second);
+  symbolt *method = op == "bool" ? truth_dunder(class_name)
+                                 : find_dunder_method(class_name, it->second);
   if (!method)
     return nil_exprt();
 
@@ -1056,5 +1053,26 @@ exprt python_converter::dispatch_unary_dunder_operator(
   exprt call = build_call_expr(
     *method, method_type.return_type(), {dunder_ref_arg(operand)});
   call.location() = loc;
-  return call;
+  return op == "bool" ? dunder_result_truth(call, loc) : call;
+}
+
+/// The method Python reads an instance's truth from: its class's __bool__,
+/// or else its __len__. Null when the class defines neither.
+symbolt *python_converter::truth_dunder(const std::string &class_name)
+{
+  symbolt *method = find_dunder_method(class_name, "__bool__");
+  return method ? method : find_dunder_method(class_name, "__len__");
+}
+
+/// The truth of @p result, what truth_dunder's method returned: a __bool__
+/// result as it is, a __len__ result when it is not 0.
+exprt python_converter::dunder_result_truth(
+  const exprt &result,
+  const locationt &location)
+{
+  if (is_bool_type(python_expr::scalar_probe_type(result.type())))
+    return result;
+  const exprt size =
+    result.is_symbol() ? result : store_call_result(result, location, "len");
+  return not_exprt(equality_exprt(size, gen_zero(size.type())));
 }

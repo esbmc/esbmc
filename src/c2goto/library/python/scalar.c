@@ -626,26 +626,53 @@ __ESBMC_HIDE:;
     *(const long long *)lhs->value, *(const long long *)rhs->value);
 }
 
-// Both operands tagged, so the result's own type is only known at runtime --
-// it comes back as a tagged object, not a raw scalar. The str buffer's
-// __ESBMC_alloca storage survives past this call, like
-// __python_scalar_tag_copy.
-static inline PyObject __python_scalar_add_nums(
-  const PyObject *lhs,
-  const PyObject *rhs,
+// One payload object of one fixed size whatever the type, so the result's
+// `.value` and `.size` stay concrete when only `.type_id` is symbolic.
+static inline PyObject __python_scalar_num_result(
+  int is_float,
+  long long int_value,
+  double float_value,
   size_t num_type_id,
   size_t float_type_id)
 {
 __ESBMC_HIDE:;
-  __python_scalar_refuse_float_operand(lhs, rhs, float_type_id);
   PyObject result;
   result.float_idx = 0;
-  long long *sum = __ESBMC_alloca(sizeof(long long));
-  *sum = *(const long long *)lhs->value + *(const long long *)rhs->value;
-  result.value = sum;
-  result.type_id = num_type_id;
+  void *payload = __ESBMC_alloca(sizeof(long long));
+  if (is_float)
+    *(double *)payload = float_value;
+  else
+    *(long long *)payload = int_value;
+  result.value = payload;
+  result.type_id = is_float ? float_type_id : num_type_id;
   result.size = sizeof(long long);
   return result;
+}
+
+// Both operands tagged, so the result's own type is only known at runtime --
+// it comes back as a tagged object, not a raw scalar. The str buffer's
+// __ESBMC_alloca storage survives past this call, like
+// __python_scalar_tag_copy. A float operand makes the result a float.
+static inline PyObject __python_scalar_addsub_nums(
+  const PyObject *lhs,
+  const PyObject *rhs,
+  int is_sub,
+  size_t num_type_id,
+  size_t float_type_id)
+{
+__ESBMC_HIDE:;
+  const int is_float =
+    lhs->type_id == float_type_id || rhs->type_id == float_type_id;
+  const double lf = __python_scalar_as_double(lhs, float_type_id);
+  const double rf = __python_scalar_as_double(rhs, float_type_id);
+  const long long li = *(const long long *)lhs->value;
+  const long long ri = *(const long long *)rhs->value;
+  return __python_scalar_num_result(
+    is_float,
+    is_sub ? li - ri : li + ri,
+    is_sub ? lf - rf : lf + rf,
+    num_type_id,
+    float_type_id);
 }
 
 static inline PyObject __python_scalar_add_strs(
@@ -706,6 +733,62 @@ __ESBMC_HIDE:;
   __ESBMC_assert(
     both_num || both_str, "TypeError: unsupported operand type(s) for +");
   if (both_num)
-    return __python_scalar_add_nums(lhs, rhs, num_type_id, float_type_id);
+    return __python_scalar_addsub_nums(lhs, rhs, 0, num_type_id, float_type_id);
   return __python_scalar_add_strs(lhs, rhs, both_str, str_type_id);
+}
+
+PyObject __python_scalar_sub_obj_dyn(
+  const PyObject *lhs,
+  int lhs_is_num,
+  const PyObject *rhs,
+  int rhs_is_num,
+  size_t num_type_id,
+  size_t float_type_id)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    lhs && rhs && lhs_is_num && rhs_is_num,
+    "TypeError: unsupported operand type(s) for -");
+  if (!lhs || !rhs || !lhs_is_num || !rhs_is_num)
+    return __python_scalar_num_result(0, 0, 0.0, num_type_id, float_type_id);
+  return __python_scalar_addsub_nums(lhs, rhs, 1, num_type_id, float_type_id);
+}
+
+// `tagged` +/- a number that is an int (`int_value`) or, when `lit_is_float`,
+// a float (`float_value`). `tagged_is_left` says which side of the operator
+// `tagged` was on.
+PyObject __python_scalar_addsub_num_obj(
+  const PyObject *tagged,
+  int is_number,
+  long long int_value,
+  double float_value,
+  int lit_is_float,
+  int tagged_is_left,
+  int is_sub,
+  size_t num_type_id,
+  size_t float_type_id)
+{
+__ESBMC_HIDE:;
+  if (is_sub)
+    __ESBMC_assert(
+      tagged && is_number, "TypeError: unsupported operand type(s) for -");
+  else
+    __ESBMC_assert(
+      tagged && is_number, "TypeError: unsupported operand type(s) for +");
+  if (!tagged || !is_number)
+    return __python_scalar_num_result(0, 0, 0.0, num_type_id, float_type_id);
+  const int is_float = lit_is_float || tagged->type_id == float_type_id;
+  const double tf = __python_scalar_as_double(tagged, float_type_id);
+  const double lf = lit_is_float ? float_value : (double)int_value;
+  const long long ti = *(const long long *)tagged->value;
+  const double lhs_f = tagged_is_left ? tf : lf;
+  const double rhs_f = tagged_is_left ? lf : tf;
+  const long long lhs_i = tagged_is_left ? ti : int_value;
+  const long long rhs_i = tagged_is_left ? int_value : ti;
+  return __python_scalar_num_result(
+    is_float,
+    is_sub ? lhs_i - rhs_i : lhs_i + rhs_i,
+    is_sub ? lhs_f - rhs_f : lhs_f + rhs_f,
+    num_type_id,
+    float_type_id);
 }

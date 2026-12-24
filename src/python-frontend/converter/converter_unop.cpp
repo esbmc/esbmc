@@ -113,53 +113,8 @@ exprt python_converter::build_emptiness_check(
     return is_empty;
   }
 
-  // A list is empty when __ESBMC_list_size(list) == 0.
-  if (
-    value.type() == list_type ||
-    (value.type().is_pointer() && value.type().subtype() == list_type))
-  {
-    if (!current_block)
-      throw std::runtime_error(
-        "List truthiness check requires a statement context");
-
-    locationt location = get_location_from_decl(element);
-
-    // Find __ESBMC_list_size function
-    const symbolt *size_func =
-      symbol_table_.find_symbol("c:@F@__ESBMC_list_size");
-    if (!size_func)
-      throw std::runtime_error(
-        "__ESBMC_list_size not found for list truthiness check");
-
-    // Create temporary variable to store the size result
-    symbolt &size_result = create_tmp_symbol(
-      element, "$list_size$", size_type(), gen_zero(size_type()));
-    code_declt size_decl(symbol_expr(size_result));
-    size_decl.location() = location;
-    current_block->copy_to_operands(size_decl);
-
-    // Call __ESBMC_list_size(list)
-    code_function_callt size_call;
-    size_call.function() = symbol_expr(*size_func);
-    size_call.lhs() = symbol_expr(size_result);
-    // Pass address if not already a pointer
-    if (value.type().is_pointer())
-      size_call.arguments().push_back(value);
-    else
-      size_call.arguments().push_back(address_of_exprt(value));
-    size_call.type() = size_type();
-    size_call.location() = location;
-    current_block->copy_to_operands(size_call);
-
-    // Return comparison: size == 0 (empty list is falsy, so 'not list' is true
-    // when empty). Phase 4.4: build in IREP2, lower once at the return; the
-    // size_decl/size_call statements above stay legacy (P1).
-    expr2tc is_empty2 = equality2tc(
-      symbol_expr2tc(size_result), gen_zero(migrate_type(size_type())));
-    exprt is_empty = migrate_expr_back(is_empty2);
-    is_empty.location() = location;
-    return is_empty;
-  }
+  if (is_list_value(value.type()))
+    return not_exprt(list_truthiness(value, get_location_from_decl(element)));
 
   return nil_exprt();
 }

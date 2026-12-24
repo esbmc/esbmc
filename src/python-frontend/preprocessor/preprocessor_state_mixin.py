@@ -18,6 +18,7 @@ class PreprocessorStateMixin:
         self.iterator_classes = set()
         self.iterator_params = set()
         self.helper_functions_added = False
+        self.range_getitem_helper_added = False
         self.functionKwonlyParams = {}
         self.static_methods = set()
         self.is_entry_module = False

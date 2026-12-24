@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: addr\(&p\) % 4 == 0
+^VERIFICATION FAILED$

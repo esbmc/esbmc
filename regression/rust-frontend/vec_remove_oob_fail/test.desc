@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  removal index \(is \{\}\) should be < len \(is \{\}\)$
+^VERIFICATION FAILED$

@@ -193,8 +193,18 @@ public:
   simplify_assumptions::sourcet path_conditions() const
   {
     return [this](const simplify_assumptions::visitort &visit) {
-      for_each_path_condition(visit);
+      for_each_path_condition([this, &visit](const expr2tc &cond) {
+        expr2tc canonical = cond;
+        chase_copies(canonical);
+        visit(canonical);
+      });
     };
+  }
+
+  /** What path_conditions() states conditions over: copies resolved. */
+  simplify_assumptions::canonicalt canonicaliser() const
+  {
+    return [this](expr2tc &e) { chase_copies(e); };
   }
 
   /**
@@ -1898,9 +1908,10 @@ protected:
   /** Write through each %n operand `formatter` recorded the number of
    *  characters output before it (C11 7.21.6.1p8). */
   void assign_printf_percent_n(const printf_formattert &formatter);
-  /** Fold each char-array argument with a static initializer to a string
-   *  constant, which printf_formattert can measure. */
-  void fold_printf_char_arrays(std::list<expr2tc> &args);
+  /** The string the renamed `arg` points to, as a constant, when it points
+   *  into a char array whose current elements are constant up to a NUL;
+   *  otherwise `arg` itself. */
+  expr2tc fold_printf_char_array(const expr2tc &arg);
   /** Run `formatter` over an unrenamed printf-family call; false when the
    *  format is not a constant. `constant_args` is set when every argument
    *  is a constant. */
@@ -2109,6 +2120,9 @@ protected:
   bool claim_skips_deferred = false;
   /** Set while claim() handles a user claim --check-vacuity probes. */
   bool claim_probes_vacuity = false;
+  /// The source-level pointer the dereference check being claimed is about;
+  /// nil for any other claim.
+  expr2tc claim_pointer;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -2277,6 +2291,17 @@ protected:
    *  a call to dereference (in INTERNAL mode) completes. */
   std::list<dereference_callbackt::internal_item> internal_deref_items;
 
+  /** The free values that stand for unresolvable locations read since the last
+   *  step that may have changed memory. Symex runs through every step between
+   *  two reads on any path, so no path writes between a read and its entry's
+   *  reuse (#5369). */
+  std::vector<std::pair<dereference_callbackt::read_locationt, expr2tc>>
+    unresolved_reads;
+
+  /** Drop unresolved_reads if a pointer may reach \p object, which is written
+   *  or whose lifetime changes. */
+  void forget_unresolved_reads(const irep_idt &object);
+
   /** Fail an intrinsic's write to @p object, made when @p cond holds, if the
    *  object is read-only, as valid_check does for a WRITE-mode dereference. */
   void check_read_only_write(const expr2tc &object, const expr2tc &cond);
@@ -2324,10 +2349,15 @@ protected:
   goto_symext &goto_symex;
   goto_symext::statet &state;
 
+  /// The pointer that \p expr, a part of the current instruction, dereferences
+  /// and symex evaluates as \p pointer; nil if it dereferences no such pointer.
+  expr2tc source_pointer(const expr2tc &expr, const expr2tc &pointer) const;
+
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 
@@ -2339,6 +2369,8 @@ protected:
   bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
 
   void rename(expr2tc &expr) override;
+
+  expr2tc *unresolved_read(const read_locationt &location) override;
 
   void
   dump_internal_state(const std::list<struct internal_item> &data) override;

@@ -50,7 +50,10 @@ from pathlib import Path
 
 ORACLE_DIR = Path(__file__).resolve().parent
 SUITE_DIR = ORACLE_DIR.parent
-RUSTFLAGS = ["--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on"]
+RUSTFLAGS = [
+    "--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on",
+    "-Cdebuginfo=line-tables-only"
+]
 NEED = re.compile(r"^esbmc-oracle: need (\w+)$", re.M)
 PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.*)")
 # Rust integer literals: decimal, 0x/0o/0b, `_` separators, type suffix.
@@ -74,12 +77,40 @@ PROPERTY = re.compile(
 
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "slice_sort_runs_fail": 4098,
+    "slice_sort_pass": 4,
+    "slice_sort_fail": 4,
+    "slice_sort_unstable_pass": 4,
+    "slice_sort_unstable_fail": 4,
+    "slice_sort_by_key_pass": 4,
+    "slice_sort_by_key_fail": 3,
+    "slice_sort_by_float_pass": 3,
+    "slice_sort_by_nan_fail": 3,
+    "slice_sort_unstable_by_pass": 4,
+    "slice_sort_unstable_by_fail": 3,
+    "slice_sort_unstable_by_key_pass": 4,
+    "slice_sort_unstable_by_key_fail": 3,
+    "slice_sort_short_pass": 4,
+    "vec_sort_by_pass": 3,
+    "vec_sort_by_fail": 3,
+    "vec_sort_boxes_pass": 3,
+    "vec_sort_boxes_fail": 3,
+    "slice_sort_long_pass": 22,
+    "slice_sort_long_fail": 22,
+    "slice_sort_unstable_long_pass": 22,
+    "slice_sort_unstable_long_fail": 22,
+    "slice_sort_merge_fail": 22,
+    "slice_sort_unstable_merge_fail": 22,
+    "slice_sort_total_order_fail": 22,
+    "string_clone_containers_pass": 4,
     "scalar_loop_pass": 101,
     "scalar_loop_fail": 101,
     "ref_loop_kinduction_pass": 11,
     "ref_loop_kinduction_fail": 11,
     "recursion_pass": 12,
     "recursion_fail": 7,
+    "recursive_tree_pass": 4,
+    "recursive_tree_fail": 4,
     "generic_bound_pass": 10,
     "generic_bound_fail": 10,
     "box_recursion_pass": 5,
@@ -88,6 +119,8 @@ KANI_UNWIND = {
     "str_eq_fail": 7,
     "str_eq_symbolic_pass": 7,
     "box_dyn_pass": 4,
+    "dyn_iterator_ref_pass": 5,
+    "dyn_iterator_ref_fail": 5,
     "option_expect_fail": 4,
     "range_slice_pass": 5,
     "range_slice_mut_pass": 4,
@@ -103,6 +136,31 @@ KANI_UNWIND = {
     "enumerate_fail": 6,
     "str_iter_pass": 8,
     "str_iter_fail": 8,
+    "vec_unit_collect_pass": 4,
+    "vec_unit_collect_fail": 4,
+    "vec_drop_cond_pass": 4,
+    "vec_drop_cond_fail": 4,
+    "vec_drop_into_iter_pass": 4,
+    "vec_drop_into_iter_fail": 4,
+    "vec_into_iter_box_pass": 4,
+    "vec_for_ref_pass": 4,
+    "vec_for_ref_last_fail": 4,
+    "vec_for_ref_wide_pass": 4,
+    "vec_for_ref_wide_fail": 4,
+    "vec_for_mut_pass": 4,
+    "vec_for_mut_fail": 4,
+    "vec_for_value_pass": 4,
+    "vec_for_value_fail": 4,
+    "vec_for_value_break_pass": 4,
+    "vec_for_generic_pass": 4,
+    "vec_for_symbolic_len_pass": 4,
+    "vec_for_symbolic_len_fail": 4,
+    "vecdeque_for_ref_pass": 4,
+    "vecdeque_for_ref_fail": 4,
+    "binary_heap_for_ref_pass": 4,
+    "binary_heap_for_ref_fail": 4,
+    "str_string_pattern_pass": 6,
+    "str_string_pattern_fail": 6,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -134,7 +192,11 @@ FLOATS = {
 
 def to_float(ty, text):
     """text rounded to ty, as a double."""
-    return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], float(text)))[0]
+    value = float(text)
+    try:
+        return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
 
 
 def same_input(ty, value, expected):
@@ -225,6 +287,13 @@ def same_kani_property(message, esbmc_message):
     return same_property(message, esbmc_message)
 
 
+EXTERN_BLOCK = re.compile(r'extern\s+"C"\s*\{([^}]*)\}')
+EXTERN_STATIC = re.compile(
+    r"\bstatic\s+(?:mut\s+)?(\w+)\s*:\s*(bool|[iu](?:8|16|32|64|128|size)|f32|f64)\s*;")
+ZERO = {t: ("false" if t == "bool" else "0.0" if t[0] == "f" else "0")
+        for t in "bool f32 f64 u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize".split()}
+
+
 def parse_desc(path):
     lines = path.read_text().splitlines()
     patterns = lines[3:]
@@ -242,8 +311,8 @@ def parse_desc(path):
     return lines[1], shlex.split(lines[2]), verdict
 
 
-def run(binary, inputs, seed=None, timeout=20):
-    env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE="0")
+def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
+    env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE=backtrace)
     env.pop("ESBMC_ORACLE_SEED", None)
     if seed is not None:
         env["ESBMC_ORACLE_SEED"] = str(seed)
@@ -276,6 +345,28 @@ class Fixture:
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.cex = None
 
+    def source_path(self, workdir):
+        """The fixture source; one declaring `extern` statics is copied with a
+        definition for each (assigned the next input at the start of `main`,
+        as ESBMC's nondet global is assigned at entry). Lines are kept."""
+        text = (self.dir / self.source).read_text()
+        names = list(
+            dict.fromkeys(m for block in EXTERN_BLOCK.findall(text)
+                          for m in EXTERN_STATIC.findall(block)))
+        if not names:
+            return self.dir / self.source
+        defs = "".join(
+            f'\n#[allow(non_upper_case_globals)] #[export_name = "{n}"] '
+            f"static mut __oracle_{n}: {t} = {ZERO[t]};" for n, t in names)
+        sets = "".join(f"__oracle_{n} = esbmc::any_{t}(); " for n, t in names)
+        text, count = re.subn(r"fn main\(\) \{", "fn main() { unsafe { " + sets + "} ", text, count=1)
+        if count != 1:
+            raise RuntimeError("no `fn main() {` to initialise the extern statics")
+        out = Path(workdir) / f"{self.name}_src" / self.source
+        out.parent.mkdir(exist_ok=True)
+        out.write_text(text + defs)
+        return out
+
     def compile(self, workdir):
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
@@ -283,7 +374,7 @@ class Fixture:
         proc = subprocess.run([
             self.args.rustc, *RUSTFLAGS, *sanitizer, "--extern", f"esbmc={rlib}", "-o",
             str(binary),
-            str(self.dir / self.source)
+            str(self.source_path(workdir))
         ],
                               capture_output=True,
                               text=True,
@@ -356,6 +447,14 @@ class Fixture:
             return True, f"inputs {values} leak: {LEAK}"
         if segfault:
             return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
+        # A library panic without #[track_caller] names a line of the library;
+        # ESBMC reports the crate's line that called it, the backtrace's
+        # innermost frame in the fixture.
+        if panic["file"].startswith("/rustc/"):
+            _, trace = run(binary, values, backtrace="1")
+            frame = re.search(rf"/{re.escape(self.source)}:(\d+):\d+$", trace, re.M)
+            if frame and int(frame[1]) == line and same_property(panic["msg"], msg):
+                return True, f"inputs {values} panic in a call at line {line}: {msg}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")

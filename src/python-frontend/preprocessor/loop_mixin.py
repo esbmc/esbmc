@@ -217,6 +217,7 @@ class LoopMixin:
         their `while ... orelse=[]` shape uniformly without each having to
         remember to preserve the original `orelse`.
         """
+        node.iter = self._enum_members(node.iter)
         self._update_assignment_call_origins([node.target], None)
         self._forget_literals_changed_in_loop(node)
         node.iter = self._unwrap_nditer_iter(node.iter)
@@ -232,6 +233,71 @@ class LoopMixin:
         if not isinstance(result, list):
             result = [result]
         return for_else_pre + result + for_else_post
+
+    def _enum_members(self, iterable):
+        """The members of the Enum class that `iterable` names, as a tuple, so
+        the loop runs once per member (#13044); the class reads as its name,
+        a str, and the loop ran once for its one character.
+
+        A member bound to the same constant as an earlier one is an alias of
+        it, and CPython leaves it out of the iteration.
+        """
+        cls = self._module_enum_class(iterable)
+        if cls is None:
+            return iterable
+        members, seen = [], []
+        for name, value in self._enum_member_bindings(cls):
+            if isinstance(value, ast.Constant):
+                if value.value in seen:
+                    continue
+                seen.append(value.value)
+            members.append(
+                ast.Attribute(value=ast.Name(id=cls.name, ctx=ast.Load()),
+                              attr=name,
+                              ctx=ast.Load()))
+        return ast.copy_location(ast.Tuple(elts=members, ctx=ast.Load()), iterable)
+
+    def _module_enum_class(self, iterable):
+        """The class `iterable` names when the module defines it, binds the
+        name only there and in no def being visited, and it derives from the
+        Enum of a `from enum import Enum`, as the converter's enums do."""
+        if not isinstance(iterable, ast.Name):
+            return None
+        module, counts = self.scope_binding_counts.get(None, (None, {}))
+        if module is None or counts.get(iterable.id) != 1 or any(
+                self.scope_binding_counts.get(id(scope), (None, {}))[1].get(iterable.id)
+                for scope in self._vararg_scope_stack):
+            return None
+        enum_names = self._enum_import_names(module)
+        return next((stmt for stmt in module.body
+                     if isinstance(stmt, ast.ClassDef) and stmt.name == iterable.id and any(
+                         isinstance(base, ast.Name) and base.id in enum_names
+                         for base in stmt.bases)), None)
+
+    @staticmethod
+    def _enum_import_names(module):
+        """The names that `module` binds Enum to by a `from enum import Enum`."""
+        return {
+            alias.asname or alias.name
+            for stmt in module.body if isinstance(stmt, ast.ImportFrom) and stmt.module == "enum"
+            for alias in stmt.names if alias.name == "Enum"
+        }
+
+    @staticmethod
+    def _enum_member_bindings(cls):
+        """The name and value of each member `cls` binds: a name assigned on
+        its own, unless it is a _sunder_, __dunder__ or private name."""
+        for stmt in cls.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                target, value = stmt.targets[0], stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                target, value = stmt.target, stmt.value
+            else:
+                continue
+            name = getattr(target, "id", "")
+            private = name.startswith("__") or (name.startswith("_") and name.endswith("_"))
+            if isinstance(target, ast.Name) and not private:
+                yield name, value
 
     def _inline_stored_range(self, iterable):
         """The `range(...)` call that `iterable` names when it is a name bound
@@ -2303,7 +2369,7 @@ class LoopMixin:
             ctx=ast.Load(),
         )
         self.ensure_all_locations(current, node)
-        name = self._name_id_or_none(target) or "ESBMC_loop_var"
+        name = self._name_id_or_none(target) or index_var.replace("index", "loop_var")
         ann = ast.Name(id=(element_type if element_type and element_type != "Any" else "Any"),
                        ctx=ast.Load())
         assign = ast.AnnAssign(target=ast.Name(id=name, ctx=ast.Store()),
@@ -2401,7 +2467,7 @@ class LoopMixin:
         body = self._make_target_assign(node, node.target, iter_var_name, index_var, element_type)
         body.append(self._make_index_step(node, index_var, 1))
 
-        name = self._name_id_or_none(node.target) or "ESBMC_loop_var"
+        name = body[0].target.id
         if isinstance(func, ast.Constant) and func.value is None:
             pred = ast.Name(id=name, ctx=ast.Load())
         else:
@@ -2544,7 +2610,7 @@ class LoopMixin:
         iter_var_base = "ESBMC_iter"
 
         # Handle the target variable name
-        target_var_name = self._name_id_or_none(node.target) or "ESBMC_loop_var"
+        target_var_name = self._name_id_or_none(node.target) or f"ESBMC_loop_var_{loop_id}"
 
         # A key'd sorted() has to be lowered here: this loop's iterable
         # assignment is built after the pass that lowers one, so the call would
@@ -3226,6 +3292,15 @@ class LoopMixin:
         if not isinstance(call_node.func, ast.Name):
             return None
         ann = self.function_return_annotations.get(call_node.func.id)
+        if (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name)
+                and ann.value.id == "dict"):
+            return copy.deepcopy(ann)
+        return None
+
+    def _aliased_dict_annotation(self, name_node):
+        """The ``dict[K, V]`` annotation of the dict `name_node` names, else None.
+        Without it `f = t` reads the values of `t` through `f` untyped (#13047)."""
+        ann = self.variable_annotations.get(name_node.id)
         if (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name)
                 and ann.value.id == "dict"):
             return copy.deepcopy(ann)

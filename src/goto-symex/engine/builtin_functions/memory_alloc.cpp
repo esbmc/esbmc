@@ -145,12 +145,12 @@ void goto_symext::copy_memory_content(
   if (!option_value.empty())
     max_symbolic_copy = std::stoull(option_value);
 
+  // A known count is copied whole: capping it too left the elements past
+  // max_symbolic_copy nondet.
   if (is_constant_int2t(copy_count))
   {
-    uint64_t const_copy_count = to_constant_int2t(copy_count).value.to_uint64();
-    uint64_t actual_copy_count = std::min(const_copy_count, max_symbolic_copy);
-
-    for (uint64_t i = 0; i < actual_copy_count; i++)
+    const uint64_t n = to_constant_int2t(copy_count).value.to_uint64();
+    for (uint64_t i = 0; i < n; i++)
     {
       expr2tc idx = constant_int2tc(size_type2(), BigInt(i));
       copy_single_element(
@@ -298,9 +298,29 @@ bool goto_symext::handle_realloc_zero_size(
 
   if (is_true(is_zero_size))
   {
+    // lhs may be the operand itself, so read it before the assignment below.
+    expr2tc is_null = equality2tc(code.operand, gen_zero(code.operand->type));
+    cur_state->rename(is_null);
+    do_simplify(is_null);
+
     symex_free(code_free2tc(code.operand));
     expr2tc null_ptr = gen_zero(lhs->type);
     symex_assign(code_assign2tc(lhs, null_ptr), true, guard);
+
+    // C17 7.22.3.5p3: realloc(NULL, 0) is malloc(0).
+    if (!is_false(is_null))
+    {
+      guard2tc null_guard(guard);
+      null_guard.add(is_null);
+      expr2tc malloc_zero = sideeffect2tc(
+        lhs->type,
+        expr2tc(),
+        realloc_size,
+        std::vector<expr2tc>(),
+        type2tc(),
+        sideeffect2t::allockind::malloc);
+      symex_malloc(lhs, to_sideeffect2t(malloc_zero), null_guard);
+    }
     return true;
   }
   return false;

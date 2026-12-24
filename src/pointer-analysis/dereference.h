@@ -104,11 +104,14 @@ public:
    *  @param msg Description of the reason for this assertion.
    *  @param guard Guard for this assertion -- evaluates to true whe this
    *         assertion has been violated.
+   *  @param pointer The dereferenced pointer as the program states it, before
+   *         any dereference in it is resolved; nil if there is none.
    */
   virtual void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) = 0;
+    const guard2tc &guard,
+    const expr2tc &pointer) = 0;
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
@@ -144,6 +147,31 @@ public:
    */
   virtual void rename(expr2tc &expr [[maybe_unused]])
   {
+  }
+
+  /** A scalar read through a pointer, with its operands renamed to their
+   *  current values. */
+  struct read_locationt
+  {
+    expr2tc pointer;
+    expr2tc offset;
+    type2tc type;
+
+    bool operator==(const read_locationt &other) const
+    {
+      return pointer == other.pointer && offset == other.offset &&
+             type == other.type;
+    }
+  };
+
+  /** The value standing for \p location, which resolves to no known object, if
+   *  it was read before and no write since may have changed it. The caller
+   *  fills in a nil one (#5369).
+   *  @return Null if reads of \p location must not share a value. */
+  virtual expr2tc *
+  unresolved_read(const read_locationt &location [[maybe_unused]])
+  {
+    return nullptr;
   }
 
   struct internal_item
@@ -313,6 +341,8 @@ private:
   std::list<dereference_callbackt::internal_item> internal_items;
   /** Flag for discarding all assertions encoded. */
   bool block_assertions;
+  /** The pointer being dereferenced, as dereference_failure() reports it. */
+  expr2tc source_pointer;
 
   /** Interpret an expression that modifies the guard. i.e., an 'if' or a
    *  piece of logic that can be short-circuited.
@@ -388,13 +418,22 @@ private:
    *         under which the dereference occurs; violations are only triggered
    *         when the guard holds.
    *  @param what The points-to target being dereferenced.
+   *  @param weak_target Whether the pointer may point into an object whose
+   *         base is less aligned than the access; see has_weak_target().
    */
   void check_pointer_alignment(
     modet mode,
     const type2tc &type,
     const expr2tc &deref_expr,
     const guard2tc &guard,
-    const expr2tc &what);
+    const expr2tc &what,
+    bool weak_target);
+
+  /** Whether an object in \p points_to_set has a base less aligned than an
+   *  access of \p type needs, so that an offset alone decides nothing. */
+  bool has_weak_target(
+    const value_setst::valuest &points_to_set,
+    const type2tc &type) const;
 
   /** Construct an expression representing the pointer's offset, in bits, from
    *  the base of the containing object. This is used for alignment checking
@@ -429,6 +468,15 @@ private:
    */
   expr2tc make_failed_symbol(const type2tc &out_type);
 
+  /** The free value of an access through \p src that resolves to no known
+   *  object: the one an earlier read of the same location got, if memory has
+   *  not changed since. */
+  expr2tc unresolved_value(
+    const expr2tc &src,
+    const expr2tc &lexical_offset,
+    const type2tc &type,
+    modet mode);
+
   /** Try to build a reference to a data object. When we have a data object that
    *  a pointer (might) point at and need an expression to access it, this
    *  performs the require juggling. Some very strange approaches may come out
@@ -462,6 +510,7 @@ private:
     const type2tc &type,
     const guard2tc &guard,
     const expr2tc &lexical_offset,
+    bool weak_target,
     expr2tc &pointer_guard);
 
   void deref_invalid_ptr(
@@ -579,6 +628,9 @@ private:
     const type2tc &type,
     const guard2tc &guard,
     modet mode);
+  bool byte_access_reads_struct_bits(
+    const type2tc &struct_type,
+    unsigned int access_sz) const;
   void construct_from_dyn_struct_offset(
     expr2tc &value,
     const expr2tc &offset,
@@ -766,7 +818,7 @@ private:
     const guard2tc &guard,
     modet mode,
     unsigned long alignment);
-  void construct_vector_ref(
+  void construct_lanes_ref(
     expr2tc &value,
     const expr2tc &offset,
     const type2tc &type,

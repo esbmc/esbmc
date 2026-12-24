@@ -73,8 +73,18 @@ public:
     const typet &elem_type,
     type_slot slot = type_slot::elements);
 
+  /// Gives an empty instance one entry of @p elem_type that stands in for
+  /// elements nothing records, such as those a callee appends. The first
+  /// recorded element replaces it, and it returns when the last one goes.
+  void assign_placeholder(const std::string &id, const typet &elem_type);
+
   /// Replaces @p to's entries with @p from's, leaving @p to untouched when
-  /// @p from has nothing recorded.
+  /// @p from has nothing recorded. @p from is read in @p source, if given.
+  void assign_from(
+    const element_type_registry &source,
+    const std::string &from,
+    const std::string &to,
+    type_slot slot = type_slot::elements);
   void assign_from(
     const std::string &from,
     const std::string &to,
@@ -92,6 +102,13 @@ public:
   /// Removes the most recently recorded entry, mirroring a pop from the end.
   /// Erases the instance when its last entry goes, preserving the invariant.
   void pop_last(const std::string &id, type_slot slot = type_slot::elements);
+
+  /// Removes the entry at @p index, mirroring pop(index); a no-op when it is
+  /// out of bounds. Erases the instance when its last entry goes.
+  void erase_at(
+    const std::string &id,
+    size_t index,
+    type_slot slot = type_slot::elements);
 
   /// Mirrors an in-place reversal so later index-based lookups stay correct.
   /// A no-op for an unknown or single-element instance.
@@ -214,6 +231,19 @@ private:
   }
 
   std::array<slot_map, static_cast<size_t>(type_slot::slot_count)> maps_;
+
+  struct placeholder
+  {
+    typet type;
+    /// Whether the instance's only entry is the placeholder.
+    bool active;
+  };
+
+  /// Makes @p id's entries real; returns whether they were its placeholder.
+  bool settle_placeholder(const std::string &id, type_slot slot);
+
+  /// The `elements` instances given a placeholder.
+  std::unordered_map<std::string, placeholder> placeholders_;
 
   /// Keyed by "<list id>:<line>:<column>" — one syntactic pop() site.
   std::unordered_map<std::string, typet> pop_memo_;

@@ -1404,11 +1404,7 @@ static expr2tc pointed_object(expr2tc address)
     address = to_typecast2t(address).from;
   if (!is_address_of2t(address))
     return expr2tc();
-  expr2tc object = to_address_of2t(address).ptr_obj;
-  while (is_index2t(object) || is_member2t(object))
-    object = is_index2t(object) ? to_index2t(object).source_value
-                                : to_member2t(object).source_value;
-  return object;
+  return whole_object(to_address_of2t(address).ptr_obj);
 }
 
 bool interval_domaint::havoc_pointee(const expr2tc &arg, bool any_type)

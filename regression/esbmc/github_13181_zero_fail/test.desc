@@ -1,0 +1,5 @@
+CORE
+main.c
+
+assertion q == NULL$
+^VERIFICATION FAILED$

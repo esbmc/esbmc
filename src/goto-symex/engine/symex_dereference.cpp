@@ -5,16 +5,49 @@
 #include <irep2/irep2.h>
 #include <util/irep/migrate.h>
 
+expr2tc symex_dereference_statet::source_pointer(
+  const expr2tc &expr,
+  const expr2tc &pointer) const
+{
+  if (is_nil_expr(expr))
+    return expr2tc();
+  if (is_dereference2t(expr))
+  {
+    const expr2tc &value = to_dereference2t(expr).value;
+    if (value == pointer || goto_symex.split_rewrite(value) == pointer)
+      return value;
+  }
+  expr2tc found;
+  expr->foreach_operand([&](const expr2tc &op) {
+    if (is_nil_expr(found))
+      found = source_pointer(op, pointer);
+  });
+  return found;
+}
+
 void symex_dereference_statet::dereference_failure(
   const std::string &property [[maybe_unused]],
   const std::string &msg,
-  const guard2tc &guard)
+  const guard2tc &guard,
+  const expr2tc &pointer)
 {
   expr2tc g = goto_symex.split_rewrite(guard.as_expr());
   goto_symex.replace_dynamic_allocation(g);
   goto_symex.simplify_python_builtins(g);
   expr2tc claim = not2tc(g);
+  if (!is_nil_expr(pointer))
+  {
+    // Nil unless the instruction itself dereferences the pointer: sprintf's
+    // model writes each byte through a pointer of its own.
+    expr2tc original = pointer;
+    goto_symex.cur_state->get_original_name(original);
+    const goto_programt::instructiont &pc = *goto_symex.cur_state->source.pc;
+    goto_symex.claim_pointer = source_pointer(pc.code, original);
+    if (is_nil_expr(goto_symex.claim_pointer))
+      goto_symex.claim_pointer = source_pointer(pc.guard, original);
+  }
   goto_symex.claim(claim, "dereference failure: " + msg);
+  goto_symex.claim_pointer = expr2tc();
 
   // A failure on every execution reaching it ends the path, so a loop
   // that keeps reading past the object stops unwinding (#511).
@@ -235,9 +268,39 @@ void symex_dereference_statet::rename(expr2tc &expr)
   goto_symex.cur_state->rename(expr);
 }
 
+expr2tc *
+symex_dereference_statet::unresolved_read(const read_locationt &location)
+{
+  // The inductive step and other threads change memory without a step here.
+  if (
+    config.ansi_c.has_hidden_writes || goto_symex.inductive_step ||
+    goto_symex.art1->get_cur_state().threads_state.size() != 1)
+    return nullptr;
+
+  for (auto &[read, value] : goto_symex.unresolved_reads)
+    if (read == location)
+      return &value;
+  return &goto_symex.unresolved_reads.emplace_back(location, expr2tc()).second;
+}
+
+void goto_symext::forget_unresolved_reads(const irep_idt &object)
+{
+  // The scan for address-taken locals names neither symex's own objects nor the
+  // fields of split ones, and a loop-invariant havoc stands for iterations
+  // whose writes it may not name.
+  const symbolt *symbol = ns.lookup(object);
+  if (
+    !symbol || has_prefix(object.as_string(), "symex") ||
+    art1->split_structs.is_field(object) || art1->is_shared_storage(*symbol) ||
+    in_loop_havoc_call || cur_state->source.pc->loop_invariant_havoc)
+    unresolved_reads.clear();
+}
+
 void symex_dereference_statet::dump_internal_state(
   const std::list<struct internal_item> &data)
 {
+  // The caller may write to the objects, and drops a write that reaches none.
+  goto_symex.unresolved_reads.clear();
   goto_symex.internal_deref_items.insert(
     goto_symex.internal_deref_items.begin(), data.begin(), data.end());
 }
@@ -317,7 +380,8 @@ void goto_symext::dereference(
 
   // The access is made under the path guard (plan §16, Q6).
   const simplify_assumptions::sourcet source = path_conditions();
-  const simplify_assumptions under_path_guard(source);
+  const simplify_assumptions::canonicalt canonical = canonicaliser();
+  const simplify_assumptions under_path_guard(source, canonical);
   dereferencet dereference(ns, new_context, options, symex_dereference_state);
   if (block_assertions)
     dereference.set_block_assertions();

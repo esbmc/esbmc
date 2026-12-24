@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust Box<dyn> of a type with drop glue at .*main\.rs:22:
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

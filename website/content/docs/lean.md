@@ -19,8 +19,9 @@ error rather than translating it approximately.
 
 ## Getting started
 
-You need [Lean 4](https://lean-lang.org/) (tested with 4.35). The generated
-file imports only Lean core, so no Lake project or Mathlib is required.
+You need [Lean 4](https://lean-lang.org/) (tested with 4.35 and 4.37). The
+generated file imports only Lean core, so no Lake project or Mathlib is
+required.
 
 ```c
 #include <assert.h>
@@ -42,15 +43,17 @@ esbmc mid.c --goto2lean --output mid.lean
 lean mid.lean
 ```
 
-Lean reports the same counterexample as ESBMC (`lo + hi` wraps around):
+Lean reports a counterexample to the theorem, as ESBMC reports one to the
+assertion (`lo + hi` wraps around). With Lean 4.37:
 
 ```
 mid.lean:30:12: error: The prover found a counterexample, consider the following assignment:
-hi✝ = 4294967295#32
-lo✝ = 4294967295#32
+hi✝ = 2147483648#32
+lo✝ = 2147483648#32
 ```
 
-(The `✝` marks names that Lean introduced itself.)
+(The `✝` marks names that Lean introduced itself. The values can differ
+between Lean versions.)
 
 With `return lo + (hi - lo) / 2;` instead, `lean mid.lean` prints nothing: the
 theorem is proved.
@@ -94,7 +97,27 @@ theorem or prints a counterexample.
 
 For a program with a loop, the theorem ends in `sorry`: the proof needs a loop
 invariant. Each loop definition comes with a coinduction principle; apply it
-with the invariant and let `bv_decide` discharge the rest:
+with the invariant and let `bv_decide` discharge the rest. For this program:
+
+```c
+#include <assert.h>
+unsigned nondet_uint(void);
+
+int main(void) {
+  unsigned n = nondet_uint();
+  unsigned s = 0, i = 0;
+  while (i < n) {
+    s++;
+    i++;
+  }
+  assert(s == n);
+  return 0;
+}
+```
+
+the translation defines `Prog.main_loop1` over `n`, `s` and `i`. Replacing the
+generated theorem with this one, which uses the invariant `s = i ∧ i ≤ n`,
+makes `lean` accept the file:
 
 ```lean
 theorem main_safe : Prog.main (fun _ => True) := by
@@ -140,10 +163,63 @@ so is division by a variable when `--no-div-by-zero-check` is given.
 
 Rejected with `ERROR: goto2lean: unsupported …`: arrays, pointers, structs,
 floating point, global variables, recursion, `printf`, ESBMC intrinsics,
-unstructured jumps, and assertions in code that runs before the entry function
-(C++ static constructors, Python module-level code). In Python, put the logic
+unstructured jumps, `--stack-limit` and `--total-stack-limit`, operators whose
+operands have another width (as in a shifted `_BitInt`), and assertions or
+dereferences in code that runs before the entry function (C++ static
+constructors, Python module-level code). In Python, put the logic
 in a function, select it with `--function`, and give the function a return
 type other than `None`.
+
+## Soundness proof
+
+`src/goto2lean/lean` holds a GOTO semantics written in Lean, a weakest
+precondition `wp` over it, and two theorems: a program whose `wp` holds fails no
+assertion (`safe_of_wp`), and with forward jumps only, `wp` holds of every such
+program (`safe_iff_wp`). Run `lake build` there to check them.
+
+`not_safeFrom_iff_run` shows that an executable interpreter reaches a failure
+under some choice of nondeterministic values exactly when there is one.
+
+`lake exe conformance` writes the `regression/goto2lean/spec_*` programs, in
+which ESBMC checks specified operator values on edge-case operands. With
+constant operands (`spec_folded`) ESBMC's simplifier folds what it can and
+leaves the rest to the solver; the other programs keep the operands unknown to
+it. Implication and signed division overflow are not checked.
+
+### Proving a program with it
+
+Add `--goto2lean-program` to print the entry function as a `Goto.Program`, the
+data type those theorems are about, instead of as Lean functions:
+
+```bash
+esbmc mid.c --goto2lean --goto2lean-program --output mid.lean
+cd src/goto2lean/lean && lake build && lake env lean /path/to/mid.lean
+```
+
+The generated theorem is `Safe Prog.prog`: no execution under the Lean semantics
+fails an assertion. Its proof applies `safe_of_wp` and leaves the rest to
+`bv_decide`, so the translation from GOTO to a Lean proposition is itself proved.
+What remains trusted is ESBMC's front end and GOTO passes, the inliner, the
+printer (`goto2lean_program.cpp`), the semantics in `Goto/Semantics.lean`, and
+what Lean itself trusts, which for `bv_decide` includes its compiler.
+
+When an assertion can fail, Lean prints a counterexample or "The original goal
+was reduced to False". A `(kernel) deterministic timeout` or `deep recursion
+detected` means the program is too large for this proof, not that it is unsafe.
+
+This form supports less than plain `--goto2lean`:
+
+- Calls are inlined, so a call to a `noexcept` function is rejected.
+- `--ir`, quantifiers and `!=` on `_Bool` operands are rejected.
+- A program with a loop is printed, but its theorem ends in `sorry`: `wp` treats
+  a loop as unprovable.
+- The proof explores each path separately, so its cost grows exponentially with
+  the number of consecutive branches. Eight `if`s in a row took about 10 seconds
+  and ten ran out of time. Of straight-line programs, 40 additions took about 14
+  seconds and 80 ran out of time.
+
+What plain `--goto2lean` prints is still not covered by the proof. Neither form
+says anything about termination.
 
 ## Exit status
 

@@ -3,6 +3,8 @@
 #include <irep2/irep2.h>
 #include <nlohmann/json.hpp>
 #include <python-frontend/type/element_type_registry.h>
+#include <util/arith/arith_tools.h>
+#include <util/lang/c_types.h>
 #include <util/irep/type.h>
 #include <util/irep/expr.h>
 #include <util/irep/std_code.h>
@@ -49,7 +51,8 @@ public:
     const std::string &input,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   static exprt build_split_list(
     python_converter &converter,
@@ -57,7 +60,8 @@ public:
     const exprt &input_expr,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   exprt get();
 
@@ -616,13 +620,22 @@ public:
 
   void handle_subscript_assign_none(
     const exprt &list_expr,
-    const nlohmann::json &slice_node);
+    const nlohmann::json &slice_node,
+    exprt value);
 
   size_t
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;
   exprt compare(const exprt &l1, const exprt &l2, const std::string &op);
 
   exprt contains(const exprt &item, const exprt &list);
+
+  /// `item in list` comparing only elements of the item's own type. A dict
+  /// looks its keys up this way, as its find_index does.
+  exprt contains_same_type(const exprt &item, const exprt &list);
+
+  /// Whether @p list may hold a number of another type than the int, float or
+  /// bool @p item, which can still equal it (1 == 1.0).
+  bool may_equal_other_number_type(const exprt &item, const exprt &list) const;
   bool holds_list_lookalike(
     const std::string &list_id,
     bool if_unrecorded,
@@ -632,6 +645,27 @@ public:
     const symbolt &item_copy,
     const exprt &list) const;
   exprt contains_list(const exprt &item, const exprt &list);
+
+  /// The index in list[start:end] of the first element equal by value to the
+  /// int, bool or float @p item (1 matches 1.0), or SIZE_MAX (is_absent).
+  exprt find_number(
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const exprt &start = from_integer(0, long_long_int_type()),
+    const exprt &end = from_integer(INT64_MAX, long_long_int_type()));
+  /// Calls @p model (find_number's or count_number's) on @p item and @p list,
+  /// with @p bounds appended to the arguments.
+  exprt call_number_model(
+    const std::string &model,
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const std::vector<exprt> &bounds = {});
+  static exprt is_absent(const exprt &index);
+  exprt raise_if_absent(const exprt &index, const locationt &loc);
 
   std::optional<exprt> repeat_variable_list(
     const nlohmann::json &left_node,
@@ -774,14 +808,19 @@ public:
     const exprt &index,
     const nlohmann::json &element);
 
+  /// A constructed class instance arrives as a value struct; the element read
+  /// expects a reference. Box it so the two agree (#7685).
+  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
+
   /**
    * @brief Inside a try body, raises a catchable IndexError ahead of a pop()
    * whose list is empty or whose index is out of range, before
-   * __ESBMC_list_pop asserts it
+   * __ESBMC_list_pop asserts it; returns the index the call is to read
    */
-  void guard_pop_index(
+  exprt guard_pop_index(
     const symbolt &list,
     const exprt &index,
+    const nlohmann::json &element,
     const locationt &location);
 
   /// Whether storing a `new_type` value into an element read as `old_type`
@@ -883,6 +922,14 @@ public:
     const exprt &src_list,
     const nlohmann::json &element,
     const std::string &model = "__ESBMC_list_copy_shallow_sz");
+
+  /// Whether @p seq is a str, or a conditional with a str arm.
+  static bool may_be_str(const exprt &seq);
+
+  /// reversed(@p value) for a str: a new list of its one-character strs, last
+  /// first. An arm of a conditional @p value that is a list is reversed as
+  /// one.
+  exprt build_reversed_str_call(const exprt &value);
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -1214,10 +1261,6 @@ private:
     const exprt &rhs,
     const exprt &converted_lhs,
     const exprt &converted_rhs);
-
-  /// A constructed class instance arrives as a value struct; the element read
-  /// expects a reference. Box it so the two agree (#7685).
-  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
 
   list_elem_info
   get_tagged_element_info(const nlohmann::json &op, const exprt &elem);

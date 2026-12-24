@@ -33,6 +33,7 @@ extern "C"
 #include <clang-c-frontend/clang_c_language.h>
 #include <util/config/config.h>
 #include <util/base/filesystem.h>
+#include <util/base/prefix.h>
 #include <csignal>
 #include <cstdlib>
 #include <limits>
@@ -104,8 +105,8 @@ extern "C"
 #define CLR_RESET "\033[0m"
 
 /// The forked k-induction processes each keep their own property table, and
-/// the one that concludes the run reports its base-case bound as PASSED (D4 of
-/// docs/roadmap/multi-property-strategy-plan.md). The other flags listed turn
+/// the one that concludes the run reports its base-case bound as PASSED
+/// (#7968). The other flags listed turn
 /// --multi-property on. The TS strategies never run under this driver, yet
 /// they drop the loop-entry flags its inductive step needs (#10154).
 /// --statistics would print once per forked process.
@@ -822,6 +823,19 @@ static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
          incompatible_flags(cmdline);
 }
 
+// The Rust frontend assumes each allocation's result is not NULL; taking the
+// failure branch of malloc and realloc only adds dead paths whose loops symex
+// unwinds.
+static void default_rust_allocation(const cmdlinet &cmdline, optionst &options)
+{
+  if (!std::any_of(cmdline.args.begin(), cmdline.args.end(), [](const auto &a) {
+        return has_suffix(a, ".rs");
+      }))
+    return;
+  options.set_option("force-malloc-success", true);
+  options.set_option("force-realloc-success", true);
+}
+
 int esbmc_parseoptionst::doit()
 {
   if (!redirect_output(cmdline))
@@ -950,6 +964,8 @@ int esbmc_parseoptionst::doit()
   optionst options;
   get_command_line_options(options);
   remove_stale_lean_output(cmdline, options);
+
+  default_rust_allocation(cmdline, options);
 
   // for solidity: detect .sol files in positional args or via --sol
   {

@@ -42,6 +42,16 @@ public:
    *  Called from smt_solver_baset::convert_assign. */
   void propagate_interval(smt_astt lhs, smt_astt rhs);
 
+  /** Whether integers of `type` are kept in its range: those narrower than
+   *  32 bits under --ir-ieee. Wider ones are unbounded. */
+  bool has_ranged_values(const type2tc &type) const;
+
+  /** `a`, the value of `expr`, reduced modulo 2^width when has_ranged_values
+   *  and `expr` is an operation that can leave the range. assert_symbol_range
+   *  would otherwise contradict an assignment of the unreduced value, which
+   *  makes the whole formula unsatisfiable. */
+  smt_astt wrap_narrow_int(const expr2tc &expr, smt_astt a);
+
   /** Assert C integer type range for narrow symbols (width < 32 bits).
    *  Called from smt_solver_baset::convert_terminal for symbol_id. */
   void assert_symbol_range(
@@ -82,8 +92,8 @@ public:
   smt_astt encode_ieee_fma(const expr2tc &expr);
 
   /** Integer-encoding path for a floatbv-to-floatbv cast. Rounds a narrowing
-   *  cast (double to float) under --ir-ieee; returns nullptr for any other
-   *  cast, format or rounding mode, which then keeps the exact value. */
+   *  cast under --ir-ieee; returns nullptr for a cast that is exact, which
+   *  then keeps the value. */
   smt_astt encode_fp_narrowing(const typecast2t &cast);
 
   /** Encode ieee_rem2t (IEEE 754 remainder, C's remainder()). Exact, so no
@@ -138,14 +148,26 @@ public:
    *  predicates of the branch it takes. */
   void merge_preds(smt_astt a, smt_astt cond, smt_astt t, smt_astt f);
 
-  /** Forget the wrappers made at context level `level` or above, whose ASTs
-   *  smt_solver_baset::pop_ctx() deletes. */
+  /** Forget the wrappers and roundings made at context level `level` or
+   *  above, whose ASTs smt_solver_baset::pop_ctx() deletes. */
   void pop_nan_payloads(unsigned level);
 
   /** Replace the converted operands `args` of a float comparison `expr`
    *  with their values without NaN carrying: apply_nan_cmp decides a NaN
    *  operand. */
   void uncarry_compared(const expr2tc &expr, std::vector<smt_astt> &args) const;
+
+  /** Bound the rounded results among the operands `args` of a float ordering
+   *  `expr` (<, <=, >, >=). Rounding is monotone in every mode and leaves a
+   *  value of its format unchanged, so for r = round(e) and such a finite c,
+   *  e <= c implies r <= c, and e >= c implies r >= c. */
+  void assert_monotone_rounding(
+    const expr2tc &expr,
+    const std::vector<smt_astt> &args);
+
+  /** Copy the rounding record of `rhs`, if any, to the variable `lhs` it is
+   *  assigned to. */
+  void propagate_rounding(smt_astt lhs, smt_astt rhs);
 
   /** Wrap a comparison result with IEEE NaN semantics.
    *  If either operand has a known NaN predicate, returns
@@ -238,9 +260,10 @@ public:
    *  `operands` (negated or not), or an integer in the significand range;
    *  past the overflow threshold, ±infinity or ±max_normal.
    *  `exact_is_int` (may be nullptr) implies that `exact` is an integer.
-   *  `dyadic_sum` marks a sum or difference: when both operands are
-   *  multiples of 2^-10 and `exact` is small enough that its multiple of 2^-10
-   *  fits the significand, `exact` is representable, as for 0.5 + 1.
+   *  `is_sum` marks a sum or difference. It is representable when it is no
+   *  larger in magnitude than either operand (Sterbenz), and when both
+   *  operands are multiples of 2^-10 and `exact` is small enough that its
+   *  multiple of 2^-10 fits the significand, as for 0.5 + 1.
    *  `pow2_scale` marks a product or quotient with a constant power of two:
    *  scaling a double by 2^k only moves its exponent, so a result in the
    *  normal range is representable. `x + x` is such a scaling.
@@ -255,7 +278,7 @@ public:
     const expr2tc &rounding_mode,
     smt_astt pos_inf = nullptr,
     smt_astt neg_inf = nullptr,
-    bool dyadic_sum = false,
+    bool is_sum = false,
     bool pow2_scale = false);
 
   /** True iff x > max_normal (positive infinity in the real-arithmetic
@@ -267,21 +290,17 @@ public:
   std::pair<smt_astt, smt_astt>
   widen_to_result(smt_astt lo, smt_astt hi, smt_astt result);
 
-  /** Interval-lifted RNE enclosure helper.
+  /** Interval-lifted enclosure helper for the nearest modes (RNE, and RNA,
+   *  which has the same bound).
    *  Input: exact real result and pre-computed interval endpoints [lo_r, hi_r].
+   *  `tag` is inserted into the names of the fresh endpoint variables.
    *  Returns {ra_lo, ra_hi} for storage in the interval map. */
-  std::pair<smt_astt, smt_astt> apply_ieee754_rne_enclosure(
+  std::pair<smt_astt, smt_astt> apply_ieee754_nearest_enclosure(
     smt_astt real_result,
     smt_astt lo_r,
     smt_astt hi_r,
-    const floatbv_type2t &fbv_type);
-
-  /** Interval-lifted RNA enclosure helper (round-to-nearest-away). */
-  std::pair<smt_astt, smt_astt> apply_ieee754_rna_enclosure(
-    smt_astt real_result,
-    smt_astt lo_r,
-    smt_astt hi_r,
-    const floatbv_type2t &fbv_type);
+    const floatbv_type2t &fbv_type,
+    const std::string &tag);
 
   /** Interval-lifted RUP enclosure helper (round-to-plus-infinity). */
   std::pair<smt_astt, smt_astt> apply_ieee754_rup_enclosure(
@@ -322,6 +341,34 @@ private:
    *  and the context level it was made at. */
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned>> nan_payload;
 
+  /** An operation's exact real value, whether its operands make that value
+   *  meaningful (finite, no zero divisor), the fraction width it is rounded
+   *  to, and the context level. */
+  struct roundingt
+  {
+    smt_astt exact;
+    smt_astt defined;
+    unsigned fraction;
+    unsigned level;
+  };
+
+  /** Each result of a binary operation, and each variable assigned one. */
+  std::unordered_map<smt_astt, roundingt> rounded_from;
+
+  /** Record `result` as the rounding of `exact`, the exact value of an
+   *  operation on `side1` and `side2`. `defined` is false where the operation
+   *  has no real value on finite operands. */
+  void record_rounding(
+    smt_astt result,
+    smt_astt exact,
+    smt_astt defined,
+    smt_astt side1,
+    smt_astt side2,
+    const floatbv_type2t &fbv_type);
+
+  /** True iff x is neither infinite nor NaN. */
+  smt_astt is_finite_real(smt_astt x, const floatbv_type2t &fbv_type) const;
+
   /** 2 * inf sentinel + 1/3: above the infinity sentinel, which single and
    *  double results saturate to, and not dyadic, unlike any float value. */
   smt_astt nan_sentinel() const;
@@ -359,6 +406,9 @@ private:
   /** Store combine_nan_preds(get_nan_pred(s1), get_nan_pred(s2)) on result.
    *  No-op if neither operand has a known NaN predicate. */
   void store_combined_nan_pred(smt_astt result, smt_astt s1, smt_astt s2);
+
+  /** |x|. */
+  smt_astt abs_real(smt_astt x) const;
 
   /** Returns the max-normal threshold for the given float precision. */
   smt_astt get_max_normal_real(const floatbv_type2t &fbv_type) const;

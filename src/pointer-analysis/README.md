@@ -462,7 +462,8 @@ Steps:
 Failed symbols are fresh free variables named `symex::invalid_object<N>`
 (`invalid_counter` is `thread_local` to keep names unique under parallel
 symex). They serve as well-typed placeholder rvalues so the formula remains
-valid when the access is guaranteed to fail.
+valid when the access is guaranteed to fail. Scalar reads of one unresolvable
+location share a symbol until memory may change (`unresolved_read`).
 
 #### 3. Reference building — `build_reference_to` / `build_reference_rec`
 
@@ -575,7 +576,8 @@ builders use to prune cases (especially for array element accesses).
 When the dereferencing code cannot produce a sensible reference — unknown
 points-to, bad base type, etc. — it falls back to a fresh free symbol of the
 required type, declared in the context passed to `dereferencet`'s
-constructor. Names are `symex::invalid_object<N>`, where `N` is drawn from a
+constructor, unless symex still holds the symbol an earlier read of the same
+location got. Names are `symex::invalid_object<N>`, where `N` is drawn from a
 `thread_local` counter. The pre-existing `failed_symbol` machinery on
 pointer types (queried via `dereference_callbackt::has_failed_symbol`) is
 flagged as legacy in `dereference.h` and will be removed.

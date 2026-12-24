@@ -141,11 +141,26 @@ void smt_solver_baset::note_pointer_provenance(
   if (p == int_provenancet::none)
     return;
   const irep_idt &name = to_symbol2t(lhs).get_symbol_name();
-  int_provenancet &recorded = (*symbol_provenance)[name];
-  recorded = std::max(recorded, p);
+  auto [recorded, unseen] = symbol_provenance->emplace(name, p);
+  if (unseen)
+    provenance_levels.emplace_back(name, ctx_level);
+  recorded->second = std::max(recorded->second, p);
   auto [definition, first] = provenance_definitions.emplace(name, rhs);
-  if (!first)
+  // --multi-property reports the same assignment again for each claim.
+  if (!first && definition->second != rhs)
     definition->second = expr2tc();
+}
+
+void smt_solver_baset::pop_pointer_provenance()
+{
+  while (!provenance_levels.empty() &&
+         provenance_levels.back().second >= ctx_level)
+  {
+    const irep_idt &name = provenance_levels.back().first;
+    symbol_provenance->erase(name);
+    provenance_definitions.erase(name);
+    provenance_levels.pop_back();
+  }
 }
 
 static bool may_hold_pointer(const type2tc &type)
@@ -859,6 +874,16 @@ smt_astt smt_solver_baset::init_pointer_obj(
       assert_expr(equality2tc(mod, gen_zero(ptr_loc_type)));
     }
   }
+
+  // Rounding an address inside the object up to an alignment must not wrap. An
+  // aligned base ensures it; a base aligned below its size does not (#13032).
+  if (type && type->get_bool("#exact_alignment"))
+    assert_expr(lessthanequal2tc(
+      end_sym,
+      constant_int2tc(
+        ptr_loc_type,
+        BigInt::power2(ptr_loc_type->get_width()) -
+          config.ansi_c.max_alignment())));
 
   // Kani's NonNull::dangling() is a small integer (#8207).
   if (const BigInt floor = first_object_address(); floor > 0)

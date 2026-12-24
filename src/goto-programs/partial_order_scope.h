@@ -47,8 +47,11 @@ std::set<irep_idt> partial_order_constant_globals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
 
-/// Whether user code in \p goto_functions calls pthread_cancel.
-bool partial_order_cancels(const goto_functionst &goto_functions);
+/// Whether user code in \p goto_functions calls \p callee, or a C11 call
+/// whose model calls it.
+bool partial_order_calls(
+  const goto_functionst &goto_functions,
+  const std::string &callee);
 
 /// Whether \p t is a mutex, spinlock or rwlock, whose state the operational
 /// model keeps and LOCK and UNLOCK events order.

@@ -137,20 +137,50 @@ void value_sett::get_cast_value_set(
   const expr2tc &expr,
   object_mapt &dest,
   const std::string &suffix,
-  const type2tc &original_type) const
+  const type2tc &original_type,
+  bool under_deref) const
 {
   // Push straight through casts. A cast pointer may walk the whole object,
   // as a char pointer does, so it no longer stays in an array member.
   const expr2tc &from =
     is_typecast2t(expr) ? to_typecast2t(expr).from : to_bitcast2t(expr).from;
+  // Only a cast between integers can still be the offset of an enclosing sum.
+  if (!is_bv_type(expr) || !is_bv_type(from))
+    under_deref = true;
   object_mapt cast_set;
-  get_value_set_rec_cached(from, cast_set, suffix, original_type);
+  get_value_set_rec_cached(from, cast_set, suffix, original_type, under_deref);
   for (const auto &[n, object] : cast_set)
   {
     objectt o = object;
     o.member_begin = o.member_end = 0;
     insert(dest, n, o);
   }
+}
+
+void value_sett::get_if_value_set(
+  const if2t &ifval,
+  object_mapt &dest,
+  const std::string &suffix,
+  const type2tc &original_type,
+  bool under_deref) const
+{
+  // This expression might evaluate to either side of this if (assuming that
+  // the simplifier couldn't simplify it away. Grab the value set from either
+  // side.
+  object_mapt true_set, false_set;
+  get_value_set_rec_cached(
+    ifval.true_value, true_set, suffix, original_type, under_deref);
+  get_value_set_rec_cached(
+    ifval.false_value, false_set, suffix, original_type, under_deref);
+
+  /* A constant arm is an offset the walk does not follow, so it may take the
+   * address out of the object it is added to: unknown, as a nondet one is.
+   * See docs/design/pointer-integer-provenance.md. */
+  if (!under_deref && (true_set.empty() || false_set.empty()))
+    insert(dest, unknown2tc(original_type), BigInt(0));
+
+  make_union(dest, true_set);
+  make_union(dest, false_set);
 }
 
 void value_sett::record_array_member(
@@ -349,6 +379,41 @@ std::optional<std::pair<size_t, size_t>> match_leading_component(
   if (matches != 1)
     return std::nullopt;
   return std::make_pair(no, len);
+}
+
+/* The object and offset whose bytes [offset, offset + n) @p expr reassembles,
+ * in little-endian order, when it is a concat of byte extracts from one object
+ * at constant offsets. */
+static std::optional<std::pair<expr2tc, BigInt>>
+stitched_bytes(const expr2tc &expr)
+{
+  std::vector<const byte_extract2t *> leaves;
+  std::function<bool(const expr2tc &)> collect = [&](const expr2tc &e) {
+    if (is_concat2t(e))
+      return collect(to_concat2t(e).side_1) && collect(to_concat2t(e).side_2);
+    if (!is_byte_extract2t(e) || e->type->get_width() != 8)
+      return false;
+    leaves.push_back(&to_byte_extract2t(e));
+    return true;
+  };
+  if (!collect(expr))
+    return std::nullopt;
+
+  const byte_extract2t &low = *leaves.back();
+  if (!is_constant_int2t(low.source_offset))
+    return std::nullopt;
+  const BigInt offset = to_constant_int2t(low.source_offset).value;
+  for (size_t i = 0; i < leaves.size(); ++i)
+  {
+    const byte_extract2t &be = *leaves[i];
+    if (
+      be.big_endian || be.source_value != low.source_value ||
+      !is_constant_int2t(be.source_offset) ||
+      to_constant_int2t(be.source_offset).value !=
+        offset + BigInt(leaves.size() - 1 - i))
+      return std::nullopt;
+  }
+  return std::make_pair(low.source_value, offset);
 }
 
 /* The suffixes naming a `target` held at @p offset in `type`, or held anywhere
@@ -863,13 +928,7 @@ void value_sett::get_value_set_rec(
 
   if (is_if2t(expr))
   {
-    // This expression might evaluate to either side of this if (assuming that
-    // the simplifier couldn't simplify it away. Grab the value set from either
-    // side.
-    const if2t &ifval = to_if2t(expr);
-
-    get_value_set_rec_cached(ifval.true_value, dest, suffix, original_type);
-    get_value_set_rec_cached(ifval.false_value, dest, suffix, original_type);
+    get_if_value_set(to_if2t(expr), dest, suffix, original_type, under_deref);
     return;
   }
 
@@ -950,7 +1009,7 @@ void value_sett::get_value_set_rec(
 
   if (is_typecast2t(expr) || is_bitcast2t(expr))
   {
-    get_cast_value_set(expr, dest, suffix, original_type);
+    get_cast_value_set(expr, dest, suffix, original_type, under_deref);
     return;
   }
 
@@ -1327,6 +1386,21 @@ void value_sett::get_byte_stitching_value_set(
     const concat2t &ref = to_concat2t(expr);
     get_byte_stitching_value_set(ref.side_1, dest, suffix, original_type);
     get_byte_stitching_value_set(ref.side_2, dest, suffix, original_type);
+
+    /* A pointer rebuilt from exactly the bytes of a pointer member, as Kani
+     * reads a &str out of a static allocation (#12633), is keyed under that
+     * member's path. */
+    if (
+      suffix.empty() &&
+      expr->type->get_width() == config.ansi_c.pointer_width())
+      if (const auto bytes = stitched_bytes(expr))
+        for (const std::string &path : member_paths_at_offset(
+               bytes->first->type,
+               bytes->second,
+               pointer_type2tc(get_empty_type()),
+               ns,
+               true))
+          get_value_set_rec_cached(bytes->first, dest, path, original_type);
     return;
   }
 

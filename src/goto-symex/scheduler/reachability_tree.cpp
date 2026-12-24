@@ -1010,7 +1010,7 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
       if (tid == 0)
       {
         ex_state.record_heap_initial_writes();
-        ex_state.clear_cancel_request(0);
+        ex_state.clear_thread_flags(0);
       }
       while (ex_state.can_execution_continue())
         ex_state.symex_step(*this);

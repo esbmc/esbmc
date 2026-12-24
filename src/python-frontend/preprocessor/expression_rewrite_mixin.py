@@ -1,6 +1,8 @@
 import ast
 import copy
 from collections import Counter
+
+from preprocessor.binding_sites import parent_map
 # pylint: disable=protected-access,too-many-locals,too-many-boolean-expressions,too-many-statements
 
 
@@ -371,11 +373,7 @@ for {i} in range(0, len({seq})):
         def _other_code_may_run(self, comp):
             """True when the expression may run code outside @p comp other than
             the calls enclosing it, which hoisting @p comp would reorder."""
-            parents = {
-                id(child): parent
-                for parent in ast.walk(self.root)
-                for child in ast.iter_child_nodes(parent)
-            }
+            parents = parent_map(self.root)
             exempt = {id(n) for n in ast.walk(comp)}
             node = comp
             while id(node) in parents:
@@ -685,7 +683,28 @@ for {i} in range(0, len({seq})):
                         ast.fix_missing_locations(folded)
                         return folded
 
-        return node
+        return self._range_getitem(node)
+
+    def _range_getitem(self, node):
+        """`r[i]` of a range `r`, or of a name bound once to one, as a call that
+        computes the element."""
+        rng = self._inline_stored_range(node.value)
+        if (isinstance(node.slice, ast.Slice) or not isinstance(rng, ast.Call)
+                or not isinstance(rng.func, ast.Name) or rng.func.id != "range" or rng.keywords
+                or not 1 <= len(rng.args) <= 3):
+            return node
+        args = rng.args if rng is node.value else copy.deepcopy(rng.args)
+        if len(args) == 1:
+            args = [ast.Constant(value=0), args[0]]
+        if len(args) == 2:
+            args = args + [ast.Constant(value=1)]
+        self.range_getitem_helper_added = True
+        call = ast.Call(func=ast.Name(id="ESBMC_range_getitem_", ctx=ast.Load()),
+                        args=args + [node.slice],
+                        keywords=[])
+        self.ensure_all_locations(call, node)
+        ast.fix_missing_locations(call)
+        return call
 
     def visit_Expr(self, node):
         rewritten = self._maybe_rewrite_list_sort_with_key(node)

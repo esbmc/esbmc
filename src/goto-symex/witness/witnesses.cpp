@@ -110,13 +110,16 @@ void yamlt::generate_yaml(
   YAML::Emitter yaml_emitter;
   /* An absent thread_id means thread 0, so the two racing targets would both
      claim the main thread. Format 2.4 is the first to allow `thread_id: any`
-     on a target (#10747); 2.1 has no thread_id at all. */
+     on a target (#10747), 2.2 the first to allow a number, and 2.1 has no
+     thread_id at all. CPAchecker parses no version above 2.2 (#12413). */
   if (this->witness_type == yamlt::VIOLATION)
     create_violation_yaml_emitter(
       this->verified_file,
       options,
       yaml_emitter,
-      racing_target || thread_ids ? "2.4" : "2.1");
+      racing_target ? "2.4"
+      : thread_ids  ? "2.2"
+                    : "2.1");
   else
     create_correctness_yaml_emitter(this->verified_file, options, yaml_emitter);
 
@@ -1001,8 +1004,9 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step)
   std::string assignment = "";
   if (
     !is_nil_expr(step.value) && is_constant_expr(step.value) &&
-    !is_constant_array2t(step.value) && !is_constant_struct2t(step.value) &&
-    !is_constant_union2t(step.value) && is_valid_witness_step(ns, step))
+    !is_constant_array2t(step.value) && !is_constant_array_of2t(step.value) &&
+    !is_constant_struct2t(step.value) && !is_constant_union2t(step.value) &&
+    is_valid_witness_step(ns, step))
   {
     assignment += from_expr(ns, "", step.lhs, presentationt::WITNESS);
     assignment += " == ";
@@ -1026,17 +1030,6 @@ bool is_valid_witness_step(const namespacet &ns, const goto_trace_stept &step)
     (location.find("built-in") & location.find("library") &
      lhsexpr.find("__ESBMC") & lhsexpr.find("stdin") & lhsexpr.find("stdout") &
      lhsexpr.find("stderr") & lhsexpr.find("sys_")) == std::string::npos);
-}
-
-bool is_valid_witness_expr(
-  const namespacet &ns,
-  const irep_container<expr2t> &exp)
-{
-  languagest languages(ns, configured_language());
-  std::string value;
-  languages.from_expr(migrate_expr_back(exp), value, presentationt::WITNESS);
-  return (value.find("__ESBMC") & value.find("stdin") & value.find("stdout") &
-          value.find("stderr") & value.find("sys_")) == std::string::npos;
 }
 
 BigInt get_line_number(
@@ -1521,19 +1514,11 @@ static expr2tc zero_fill_array(
     if (!effective || !is_constant_array2t(effective))
       return expr2tc();
     elems = to_constant_array2t(effective).datatype_members;
-    // For concrete-size arrays the SMT layer (smt_convt::get_array) and
-    // frontend migrators populate one element per declared index, so
-    // datatype_members.size() must match array_size. A shortfall is an
-    // upstream invariant violation and would silently truncate the
-    // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
-    // arrays) cannot be checked here.
-    if (is_constant_int2t(at.array_size))
-    {
-      [[maybe_unused]] const BigInt &n = to_constant_int2t(at.array_size).value;
-      assert(
-        n == BigInt(elems.size()) &&
-        "constant_array2t element count != array_type2t::array_size");
-    }
+    // smt_convt::get_array cuts a large array short.
+    if (
+      is_constant_int2t(at.array_size) &&
+      to_constant_int2t(at.array_size).value > elems.size())
+      elems = read_flattened_elements(at, effective, root_expr, 1, smt_conv);
   }
 
   for (size_t i = 0; i < elems.size(); ++i)

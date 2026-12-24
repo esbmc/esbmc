@@ -33,6 +33,8 @@ import ast
 import builtins
 import sys
 
+from preprocessor.binding_sites import classes_by_name, parent_map
+
 _HOOKS = {
     "setattr", "delattr", "vars", "dir", "globals", "locals", "eval", "exec", "__dict__",
     "__class__", "__slots__", "__getattr__", "__getattribute__", "__setattr__", "__delattr__"
@@ -218,7 +220,7 @@ def _uses_by_attribute(module):
     """Each attribute name's uses, or None when a use names it dynamically."""
     uses = {}
     stores = set()
-    parents = {id(c): n for n in ast.walk(module) for c in ast.iter_child_nodes(n)}
+    parents = parent_map(module)
     for n in ast.walk(module):
         target = _store_target(n)
         if target is not None:
@@ -416,7 +418,7 @@ def lower_path_dependent_attributes(module):
     if uses is None:
         return
     has_imports = any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in ast.walk(module))
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     scopes = _scopes(module)
     for attr, use in uses.items():
         binding = _binding(module, use, scopes)

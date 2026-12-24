@@ -1,5 +1,7 @@
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 
 #include <set>
 #include <string>
@@ -173,10 +175,7 @@ nlohmann::json python_converter::bind_numpy_view_temporary(
     {"_type", "Name"},
     {"id", prefix + std::to_string(numpy_view_arg_count_++)},
     {"ctx", {{"_type", "Load"}}}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (value.contains(key))
-      name[key] = value[key];
+  json_utils::copy_location(value, name);
   nlohmann::json binding = statement;
   binding.erase("test");
   binding.erase("msg");
@@ -311,7 +310,9 @@ bool python_converter::freeze_numpy_view_operand(
     const symbolt *symbol =
       symbol_table_.find_symbol(resolve_name_symbol_id(id));
     const typet symbol_type = symbol ? ns.follow(symbol->get_type()) : typet();
-    if (!is_number(symbol_type) && !symbol_type.is_bool())
+    if (
+      !is_number(symbol_type) &&
+      !is_bool_type(python_expr::scalar_probe_type(symbol_type)))
       return false;
   }
   rewritten[path] = bind_numpy_view_temporary(

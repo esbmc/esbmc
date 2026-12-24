@@ -14,16 +14,13 @@ refused.
 import ast
 import codecs
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, parent_map
+from preprocessor.literal_eval_inlining import _str_constant
 from preprocessor.rejection import attach_location
 
 _IO_ALIAS = "__esbmc_io"
 _METHODS = {"read", "readline", "write", "close"}
 _ATTRS = _METHODS | {"name", "closed"}
-
-
-def _str_constant(node):
-    return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
 def _text_mode(mode):
@@ -100,10 +97,6 @@ def _routed_args(call):
     if flags is None:
         return None
     return [call.args[0]] + [ast.Constant(flag) for flag in flags]
-
-
-def _parents(module):
-    return {id(child): node for node in ast.walk(module) for child in ast.iter_child_nodes(node)}
 
 
 def _bound_name(parent, node):
@@ -220,7 +213,7 @@ def lower_builtin_open(module, module_name):
     calls = [(n, args) for n in ast.walk(module) if (args := _routed_args(n)) is not None]
     if not calls:
         return
-    parents = _parents(module)
+    parents = parent_map(module)
     calls = [(call, args) for call, args in calls if _is_str(args[0], module, parents, sites)]
     if not calls:
         return

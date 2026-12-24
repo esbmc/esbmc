@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+main\.rs line 20 function rust::
+^  assertion failed: same\(&x, &y\)$

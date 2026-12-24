@@ -18,6 +18,7 @@
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
 #include <fstream>
+#include <regex>
 
 void solidity_convertert::get_symbol_decl_ref(
   const std::string &sym_name,
@@ -51,6 +52,8 @@ bool solidity_convertert::get_var_decl_ref(
   // Function to configure new_expr that has a +ve referenced id, referring to a
   // variable declaration
   assert(decl["nodeType"] == "VariableDeclaration");
+  if (is_unsupported_variable(decl))
+    return true;
   std::string name, id;
   if (get_var_decl_name(decl, name, id))
     return true;
@@ -270,6 +273,29 @@ bool solidity_convertert::get_enum_member_ref(
   return false;
 }
 
+// type_descrpt: "t_enum$_E_$6", or "t_magic_meta_type_t_enum$_E_$6" for type(E)
+bool solidity_convertert::get_enum_member_count(
+  const nlohmann::json &type_descrpt,
+  size_t &count)
+{
+  const std::string id = type_descrpt["typeIdentifier"].get<std::string>();
+  std::smatch match;
+  if (!std::regex_search(id, match, std::regex("t_enum\\$_.*_\\$(\\d+)")))
+  {
+    log_error("cannot find the enum declared by {}", id);
+    return true;
+  }
+  const nlohmann::json &decl =
+    find_node_by_id(src_ast_json, std::stoi(match[1].str()));
+  if (decl.empty() || !decl.contains("members"))
+  {
+    log_error("cannot find enum definition {}", match[1].str());
+    return true;
+  }
+  count = decl["members"].size();
+  return false;
+}
+
 // get the esbmc built-in methods
 bool solidity_convertert::get_esbmc_builtin_ref(
   const nlohmann::json &decl,
@@ -361,6 +387,15 @@ bool solidity_convertert::get_sol_builtin_ref(
       // this means it's not a builtin function
       return true;
 
+    // a declaration in the source shadows the builtin of the same name
+    const nlohmann::json &callee = expr["expression"];
+    if (
+      !check_intrinsic_function(callee) &&
+      callee.contains("referencedDeclaration") &&
+      callee["referencedDeclaration"].is_number_integer() &&
+      callee["referencedDeclaration"].get<int>() >= 0)
+      return true;
+
     std::string name = expr["expression"]["name"].get<std::string>();
     std::string id = "c:@F@" + name;
     if (context.find_symbol(id) == nullptr)
@@ -383,6 +418,17 @@ bool solidity_convertert::get_sol_builtin_ref(
         if (get_expr(expr["expression"], dump))
           return true;
         SolidityGrammar::SolType sol_st = get_sol_type(dump.type());
+        if (sol_st == SolidityGrammar::SolType::ENUM)
+        {
+          size_t count;
+          if (
+            get_enum_member_count(
+              expr["expression"]["typeDescriptions"], count))
+            return true;
+          new_expr = from_integer(name == "max" ? count - 1 : 0, dump.type());
+          new_expr.location() = l;
+          return false;
+        }
         // extract integer width: e.g. UINT8 => "UINT" + "8"
         std::string sol_str = SolidityGrammar::sol_type_to_str(sol_st);
         std::string type = (sol_str[0] == 'U') ? "UINT" : "INT";
@@ -517,11 +563,15 @@ bool solidity_convertert::get_sol_builtin_ref(
               uint_type());
           }
         }
+        else if (is_bytesN_type(base_t))
+          new_expr =
+            from_integer(std::stoul(get_sol_bytesn_size(base_t)), size_type());
+        else if (is_bytes_type(base_t) && !is_byte_type(base.type()))
+          // msg.data, address(x).code, type(C).creationCode: the models only
+          // give an opaque integer, so any length is possible
+          get_nondet_expr(size_type(), new_expr);
         else if (is_byte_type(base_t))
-        {
-          member_exprt len(base, "length", size_type());
-          new_expr = len;
-        }
+          new_expr = member_exprt(base, "length", size_type());
         else
         {
           log_error(
@@ -618,6 +668,7 @@ bool solidity_convertert::get_sol_builtin_ref(
               exprt val;
               if (get_expr(func["arguments"][0], expr["argumentTypes"][0], val))
                 return true;
+              val = make_struct_with_own_arrays(val, true, l);
               c_implicit_typecast(val, elem_type, ns);
               assign_elem.copy_to_operands(idx_expr, val);
             }
@@ -752,9 +803,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           get_library_function_call_no_args(
             fname, "c:@F@" + fname, empty_typet(), l, mem);
 
-          exprt pool_member;
-          if (get_dynamic_pool(expr, pool_member))
-            return true;
+          const exprt pool_member = get_dynamic_pool();
           mem.arguments().push_back(address_of_exprt(base));
           if (name == "push")
           {
@@ -766,10 +815,23 @@ bool solidity_convertert::get_sol_builtin_ref(
             if (func["arguments"].size() == 0)
               // x.push() == x.push(0x00)
               value_expr = gen_zero(uint_type());
-            else if (
-              get_expr(
-                func["arguments"][0], expr["argumentTypes"][0], value_expr))
-              return true;
+            else
+            {
+              const nlohmann::json bytes1 = {
+                {"typeIdentifier", "t_bytes1"}, {"typeString", "bytes1"}};
+              const nlohmann::json &arg_type = expr["argumentTypes"][0];
+              const bool is_string =
+                arg_type["typeIdentifier"].get<std::string>().compare(
+                  0, 16, "t_stringliteral_") == 0;
+              if (
+                get_expr(
+                  func["arguments"][0],
+                  is_string ? bytes1 : arg_type,
+                  value_expr))
+                return true;
+              if (is_bytesN_type(value_expr.type()))
+                convert_type_expr(ns, value_expr, unsigned_char_type(), expr);
+            }
 
             // push value must be byte-sized
             if (value_expr.type() != unsigned_char_type())
@@ -853,9 +915,7 @@ bool solidity_convertert::get_sol_builtin_ref(
         else if (base_name == "bytes")
         {
           // bytes.concat: fold into nested binary bytes_dynamic_concat calls
-          exprt pool_member;
-          if (get_dynamic_pool(expr, pool_member))
-            return true;
+          const exprt pool_member = get_dynamic_pool();
 
           const symbolt *sym = context.find_symbol("c:@F@bytes_dynamic_concat");
           if (!sym)

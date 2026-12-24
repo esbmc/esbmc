@@ -37,7 +37,12 @@ enum class rust_typet : uint32_t
   u128 = 22,
   i128 = 23,
   // A union with fields: its members overlap from offset 0.
-  union_ = 24
+  union_ = 24,
+  // A struct whose last field is a slice (`PolymorphicIter<[MaybeUninit<T>]>`),
+  // a `dyn` value (`RcInner<dyn Trait>`) or another such struct. It and a
+  // reference to it are a struct of the object's address and its metadata: the
+  // slice's length, or the `dyn` value's tag and alignment.
+  tail_struct = 25
 };
 
 enum class rust_opt : uint32_t
@@ -101,7 +106,8 @@ enum class rust_opt : uint32_t
   copysign = 50,
   // Allocates the object the pointer dst points to and moves arg into it.
   box_new = 51,
-  // Frees the object the pointer arg points to.
+  // Frees the object the pointer arg points to; args, if any, are the size and
+  // the alignment of the layout passed to `dealloc`, or of a dropped box.
   free_ = 52,
   // Whether the slices arg and args[0] of scalars are equal; args[1] is a
   // usize local for the loop index.
@@ -118,11 +124,12 @@ enum class rust_opt : uint32_t
   // lhs, a reference to a dyn type, as a reference to a super trait's dyn type.
   dyn_upcast = 60,
   // dst = malloc(arg), and dst = realloc(arg, args[0]); both assume success.
+  // The last of args is the layout's alignment, as for alloc_zeroed.
   alloc = 61,
   realloc = 62,
   // The set bits of lhs, an integer.
   ctpop = 63,
-  // dst = calloc(arg, 1).
+  // dst = calloc(arg, 1); args[0] is the loop index.
   alloc_zeroed = 64,
   // memset of args[0] elements from the pointer lhs to the byte rhs.
   write_bytes = 65,
@@ -195,8 +202,10 @@ enum class rust_opt : uint32_t
   float_to_int_unchecked = 95,
   // lhs, a usize, as the thin raw pointer type of the destination.
   int_to_ptr = 96,
-  // dst, a float, is the sine (variant 0) or cosine (variant 1) of the float
-  // lhs. libm's result is unspecified: an enclosure, not one value.
+  // dst, a float, is a function of the float lhs: sin (variant 0), cos (1),
+  // powi (2, by the i32 rhs), exp (3), exp2 (4), ln (5), log2 (6), log10 (7)
+  // or powf (8, by the float rhs). libm's result is unspecified: an enclosure,
+  // not one value.
   float_enclosure = 97,
   // dst is the all-zero value of its type. The driver passes only types whose
   // all-zero bit pattern is valid.
@@ -204,7 +213,41 @@ enum class rust_opt : uint32_t
   // lhs, an array of usize (variant 0), Range<usize> (1) or
   // RangeInclusive<usize> (2): no two elements are equal or overlap, by the
   // rule of core's GetDisjointMutIndex::is_overlapping. Asserted.
-  distinct_indices = 99
+  distinct_indices = 99,
+  // lhs, an array of T (variant 0) or of MaybeUninit<T> (1), as the array of
+  // the other: each element is wrapped in, or read out of, its `value`.
+  maybe_uninit_array = 100,
+  // lhs, a reference to a struct ending in an array or in a sized value, as a
+  // reference to the struct ending in the slice of that array, whose length is
+  // rhs, or in the `dyn` value with the tag rhs (tail_struct).
+  unsize_tail_struct = 101,
+  // lhs, a `&[u8]`; rhs, a usize scratch local. Asserted: the slice is
+  // nonempty, its last byte is nul and no other byte is.
+  nul_terminated = 102,
+  // dst, an Option<usize>: the last index at which the `&[u8]` rhs holds the
+  // u8 lhs, else None. operands[0] is the usize loop index.
+  memrchr = 103,
+  // dst, a usize: the number of bytes of the `&str` or `&[u8]` lhs that are
+  // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
+  // index.
+  count_chars = 104,
+  rc_raw = 105,
+  // lhs, a pointer: asserted to point to the start of a heap object of
+  // `overflow` bytes, allocated with alignment rhs (`Box::from_raw`).
+  box_raw = 106,
+  // Asserts that the pointer lhs, of a reference or a box, is not null.
+  non_null = 107,
+  // dst, a thin pointer, is valid for no access, not null and aligned to lhs,
+  // core's `Alignment`.
+  dangling = 108,
+  // Asserts that the place lhs, reached through a pointer, holds a valid value
+  // of its type or, with variant 1, that its enum tag is one of a variant.
+  // rhs is a usize local that nothing assigns.
+  valid_value = 109,
+  // No other live object is in the first `variant` bytes of the object that
+  // holds the place lhs. With 0, one may be: a constant that codegen may
+  // merge, a zero-sized object, or a local moved out of.
+  extent = 110
 };
 
 template <typename T>
@@ -216,13 +259,43 @@ struct rust_slicet
 
 using rust_textt = rust_slicet<char>;
 
+enum class rust_validity_kindt : uint32_t
+{
+  // The field is valid if its type says so.
+  by_type = 0,
+  // Every bit pattern is valid.
+  any = 1,
+  // An integer or char is also restricted to a range (a rustc pattern type).
+  range = 2
+};
+
+// The values start to end of the field's unsigned bits, wrapping around if
+// start is greater than end. Each bound is two words, as a discriminant.
+struct rust_validityt
+{
+  rust_validity_kindt kind;
+  uint64_t start;
+  uint64_t start_high;
+  uint64_t end;
+  uint64_t end_high;
+};
+
 // A reference has a pointee; an array has its element type in pointee and a
 // length; a slice has its element type in pointee; a tuple or struct has
 // fields; a fn pointer has its parameter types in fields and its result type
 // in pointee. An enum has its discriminant type as field 0 and the payload
 // struct of variant v as field v + 1, with one discriminant per variant as two
 // words: bits 0 to 63, then bits 64 to 127.
+// offsets, if not empty, are rustc's byte offsets of the fields of a tuple,
+// struct or enum, which is then length bytes long. The payloads of such an enum
+// all start at one offset and span the rest of it, if they have a sized field.
+// niche_path, if not empty, says that such an enum has no tag of its own: the
+// fields it names, from the payload of variant `untagged`, lead to an integer
+// or a pointer that holds niche_values[v] (two words, as a discriminant) for
+// each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
+// align is rustc's alignment in bytes, or 0 for an unsized type.
+// validity, if not empty, restricts each field of a struct.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -232,6 +305,12 @@ struct rust_type_infot
   rust_slicet<rust_textt> field_names;
   uint64_t length;
   rust_slicet<uint64_t> discriminants;
+  rust_slicet<uint64_t> offsets;
+  uint64_t align;
+  size_t untagged;
+  rust_slicet<uint64_t> niche_values;
+  rust_slicet<size_t> niche_path;
+  rust_slicet<rust_validityt> validity;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -344,12 +423,23 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 88 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 168 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
   offsetof(rust_type_infot, length) == 64 &&
-  offsetof(rust_type_infot, discriminants) == 72);
+  offsetof(rust_type_infot, discriminants) == 72 &&
+  offsetof(rust_type_infot, offsets) == 88 &&
+  offsetof(rust_type_infot, align) == 104 &&
+  offsetof(rust_type_infot, untagged) == 112 &&
+  offsetof(rust_type_infot, niche_values) == 120 &&
+  offsetof(rust_type_infot, niche_path) == 136 &&
+  offsetof(rust_type_infot, validity) == 152);
+static_assert(
+  sizeof(rust_validityt) == 40 && offsetof(rust_validityt, start) == 8 &&
+  offsetof(rust_validityt, start_high) == 16 &&
+  offsetof(rust_validityt, end) == 24 &&
+  offsetof(rust_validityt, end_high) == 32);
 static_assert(
   sizeof(rust_projectiont) == 16 && offsetof(rust_projectiont, value) == 4 &&
   offsetof(rust_projectiont, to) == 8 &&

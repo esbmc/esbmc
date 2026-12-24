@@ -5,6 +5,7 @@
 #include <util/arith/ieee_float.h>
 #include <util/arith/arith_tools.h>
 #include <irep2/irep2_utils.h>
+#include <map>
 
 ir_ieee_convt::ir_ieee_convt(smt_solver_baset *ctx) : ctx(ctx)
 {
@@ -17,40 +18,115 @@ void ir_ieee_convt::propagate_interval(smt_astt lhs, smt_astt rhs)
     ir_ra_interval_map[lhs] = it->second;
 }
 
+void ir_ieee_convt::record_rounding(
+  smt_astt result,
+  smt_astt exact,
+  smt_astt defined,
+  smt_astt side1,
+  smt_astt side2,
+  const floatbv_type2t &fbv_type)
+{
+  smt_astt finite = ctx->mk_and(
+    is_finite_real(side1, fbv_type), is_finite_real(side2, fbv_type));
+  rounded_from[result] = {
+    exact, ctx->mk_and(defined, finite), fbv_type.fraction, ctx->ctx_level};
+}
+
+void ir_ieee_convt::propagate_rounding(smt_astt lhs, smt_astt rhs)
+{
+  auto it = rounded_from.find(payload(rhs));
+  if (it == rounded_from.end())
+    return;
+  roundingt rounding = it->second;
+  rounding.level = ctx->ctx_level;
+  rounded_from[lhs] = rounding;
+}
+
+bool ir_ieee_convt::has_ranged_values(const type2tc &type) const
+{
+  return ctx->ir_ieee && ctx->int_encoding && is_bv_type(type) &&
+         type->get_width() < 32;
+}
+
+/// Smallest and largest value of the bit-vector type @p type.
+static std::pair<BigInt, BigInt> type_range(const type2tc &type)
+{
+  const unsigned w = type->get_width();
+  if (is_signedbv_type(type))
+    return {-BigInt::power2(w - 1), BigInt::power2(w - 1) - 1};
+  return {BigInt(0), BigInt::power2(w) - 1};
+}
+
+smt_astt ir_ieee_convt::wrap_narrow_int(const expr2tc &expr, smt_astt a)
+{
+  if (!has_ranged_values(expr->type))
+    return a;
+
+  const auto [lo, hi] = type_range(expr->type);
+  const BigInt modulus = hi - lo + 1;
+  switch (expr->expr_id)
+  {
+  case expr2t::constant_int_id:
+  {
+    const BigInt &value = to_constant_int2t(expr).value;
+    if (lo <= value && value <= hi)
+      return a;
+    break;
+  }
+  case expr2t::typecast_id:
+  {
+    const type2tc &from = to_typecast2t(expr).from->type;
+    if (is_bool_type(from))
+      return a;
+    if (has_ranged_values(from))
+    {
+      const auto [from_lo, from_hi] = type_range(from);
+      if (lo <= from_lo && from_hi <= hi)
+        return a;
+    }
+    break;
+  }
+  case expr2t::add_id:
+  case expr2t::sub_id:
+  case expr2t::mul_id:
+  case expr2t::div_id:
+  case expr2t::neg_id:
+  case expr2t::shl_id:
+  case expr2t::bitnot_id:
+  case expr2t::byte_update_id:
+    break;
+  default:
+    return a;
+  }
+
+  smt_astt lo_i = ctx->mk_smt_int(lo), hi_i = ctx->mk_smt_int(hi);
+  smt_astt modulus_i = ctx->mk_smt_int(modulus);
+  smt_astt wrapped = ctx->mk_mod(a, modulus_i);
+  if (is_signedbv_type(expr->type))
+    wrapped = ctx->mk_ite(
+      ctx->mk_le(wrapped, hi_i), wrapped, ctx->mk_sub(wrapped, modulus_i));
+  return ctx->mk_ite(
+    ctx->mk_and(ctx->mk_le(lo_i, a), ctx->mk_le(a, hi_i)), a, wrapped);
+}
+
 void ir_ieee_convt::assert_symbol_range(
   const std::string &name,
   smt_astt sym_ast,
   const symbol2t &sym)
 {
-  if (
-    !ctx->ir_ieee || !ctx->int_encoding ||
-    (!is_unsignedbv_type(sym.type) && !is_signedbv_type(sym.type)) ||
-    sym.type->get_width() >= 32 || !ir_ieee_ranged_syms.insert(name).second)
+  if (!has_ranged_values(sym.type) || !ir_ieee_ranged_syms.insert(name).second)
     return;
 
-  const unsigned w = sym.type->get_width();
-  if (is_unsignedbv_type(sym.type))
-  {
-    ctx->assert_ast(ctx->mk_le(ctx->mk_smt_int(BigInt(0)), sym_ast));
-    ctx->assert_ast(
-      ctx->mk_le(sym_ast, ctx->mk_smt_int(BigInt::power2(w) - 1)));
-  }
-  else
-  {
-    ctx->assert_ast(
-      ctx->mk_le(ctx->mk_smt_int(-BigInt::power2(w - 1)), sym_ast));
-    ctx->assert_ast(
-      ctx->mk_le(sym_ast, ctx->mk_smt_int(BigInt::power2(w - 1) - 1)));
-  }
+  const auto [lo, hi] = type_range(sym.type);
+  ctx->assert_ast(ctx->mk_le(ctx->mk_smt_int(lo), sym_ast));
+  ctx->assert_ast(ctx->mk_le(sym_ast, ctx->mk_smt_int(hi)));
 }
 
 void ir_ieee_convt::assert_representable_magnitude(
   smt_astt sym_ast,
   const floatbv_type2t &fbv_type)
 {
-  smt_astt zero = ctx->get_zero_real();
-  smt_astt abs_sym =
-    ctx->mk_ite(ctx->mk_lt(sym_ast, zero), ctx->mk_sub(zero, sym_ast), sym_ast);
+  smt_astt abs_sym = abs_real(sym_ast);
   // The double sentinel represents infinity for every float width, matching
   // the constant_floatbv encoding in smt_solver.cpp.
   ctx->assert_ast(ctx->mk_or(
@@ -183,6 +259,8 @@ void ir_ieee_convt::pop_nan_payloads(unsigned level)
 {
   std::erase_if(
     nan_payload, [level](const auto &kv) { return kv.second.second >= level; });
+  std::erase_if(
+    rounded_from, [level](const auto &kv) { return kv.second.level >= level; });
 }
 
 void ir_ieee_convt::uncarry_compared(
@@ -194,6 +272,51 @@ void ir_ieee_convt::uncarry_compared(
     is_floatbv_type(*expr->get_sub_expr(0)))
     for (smt_astt &arg : args)
       arg = payload(arg);
+}
+
+void ir_ieee_convt::assert_monotone_rounding(
+  const expr2tc &expr,
+  const std::vector<smt_astt> &args)
+{
+  // On == and != the bounds rarely decide anything and slow Z3 down.
+  switch (expr->expr_id)
+  {
+  case expr2t::lessthan_id:
+  case expr2t::lessthanequal_id:
+  case expr2t::greaterthan_id:
+  case expr2t::greaterthanequal_id:
+    break;
+  default:
+    return;
+  }
+  const type2tc &type = (*expr->get_sub_expr(0))->type;
+  if (!is_floatbv_type(type) || type != (*expr->get_sub_expr(1))->type)
+    return;
+  const floatbv_type2t &fbv_type = to_floatbv_type(type);
+
+  auto bound = [&](smt_astt result, smt_astt other, const expr2tc &other_expr) {
+    auto it = rounded_from.find(result);
+    // A float widened to double keeps its AST, but a double need not be a
+    // fixed point of rounding to float.
+    if (it == rounded_from.end() || it->second.fraction != fbv_type.fraction)
+      return;
+    const auto &[exact, defined, fraction, level] = it->second;
+    // The infinity sentinel is not a fixed point of rounding: max_normal + 1
+    // rounds to max_normal. Z3 is faster without the test on a constant.
+    const bool finite_constant =
+      is_constant_floatbv2t(other_expr) &&
+      to_constant_floatbv2t(other_expr).value.is_finite();
+    smt_astt guard = finite_constant
+                       ? defined
+                       : ctx->mk_and(defined, is_finite_real(other, fbv_type));
+    ctx->assert_ast(ctx->mk_implies(
+      guard,
+      ctx->mk_and(
+        ctx->mk_implies(ctx->mk_le(exact, other), ctx->mk_le(result, other)),
+        ctx->mk_implies(ctx->mk_ge(exact, other), ctx->mk_ge(result, other)))));
+  };
+  bound(args[0], args[1], *expr->get_sub_expr(1));
+  bound(args[1], args[0], *expr->get_sub_expr(0));
 }
 
 void ir_ieee_convt::store_neg_zero_pred(smt_astt t, smt_astt neg_zero_pred)
@@ -243,12 +366,9 @@ void ir_ieee_convt::assert_absorbed_sum(
   smt_astt zero = ctx->get_zero_real();
   smt_astt scale =
     ctx->mk_smt_real(integer2string(power(2, fbv_type.fraction + 2)));
-  auto abs = [&](smt_astt x) {
-    return ctx->mk_ite(ctx->mk_lt(x, zero), ctx->mk_sub(zero, x), x);
-  };
   auto absorbs = [&](smt_astt big, smt_astt big_value, smt_astt small) {
     smt_astt cond = ctx->mk_and(
-      ctx->mk_lt(ctx->mk_mul(abs(small), scale), abs(big)),
+      ctx->mk_lt(ctx->mk_mul(abs_real(small), scale), abs_real(big)),
       ctx->mk_not(is_inf_real(big, fbv_type)));
     if (smt_astt nan = get_nan_pred(big))
       cond = ctx->mk_and(cond, ctx->mk_not(nan));
@@ -353,6 +473,12 @@ ir_ieee_convt::get_max_normal_real(const floatbv_type2t &fbv_type) const
            : ctx->get_double_max_normal();
 }
 
+smt_astt ir_ieee_convt::abs_real(smt_astt x) const
+{
+  smt_astt zero = ctx->get_zero_real();
+  return ctx->mk_ite(ctx->mk_lt(x, zero), ctx->mk_sub(zero, x), x);
+}
+
 smt_astt
 ir_ieee_convt::is_pos_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const
 {
@@ -373,6 +499,14 @@ ir_ieee_convt::is_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const
 }
 
 smt_astt
+ir_ieee_convt::is_finite_real(smt_astt x, const floatbv_type2t &fbv_type) const
+{
+  smt_astt finite = ctx->mk_not(is_inf_real(x, fbv_type));
+  smt_astt nan = get_nan_pred(x);
+  return nan ? ctx->mk_and(finite, ctx->mk_not(nan)) : finite;
+}
+
+smt_astt
 ir_ieee_convt::apply_nan_cmp(smt_astt cmp, smt_astt a, smt_astt b, bool is_neq)
 {
   smt_astt either_nan = combine_nan_preds(get_nan_pred(a), get_nan_pred(b));
@@ -381,11 +515,12 @@ ir_ieee_convt::apply_nan_cmp(smt_astt cmp, smt_astt a, smt_astt b, bool is_neq)
   return ctx->mk_ite(either_nan, ctx->mk_smt_bool(is_neq), cmp);
 }
 
-std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rne_enclosure(
+std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_nearest_enclosure(
   smt_astt real_result,
   smt_astt lo_r,
   smt_astt hi_r,
-  const floatbv_type2t &fbv_type)
+  const floatbv_type2t &fbv_type,
+  const std::string &tag)
 {
   const auto double_spec = ieee_float_spect::double_precision();
   const auto single_spec = ieee_float_spect::single_precision();
@@ -403,7 +538,7 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rne_enclosure(
   }
   else
   {
-    assert(!"apply_ieee754_rne_enclosure: unsupported FP format");
+    assert(!"apply_ieee754_nearest_enclosure: unsupported FP format");
     abort();
   }
 
@@ -421,63 +556,8 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rne_enclosure(
   smt_astt ra_lo_expr = ctx->mk_sub(lo_r, bound_lo);
   smt_astt ra_hi_expr = ctx->mk_add(hi_r, bound_hi);
 
-  smt_astt ra_lo = ctx->mk_fresh(rs, "ra_lo::", nullptr);
-  smt_astt ra_hi = ctx->mk_fresh(rs, "ra_hi::", nullptr);
-
-  ctx->assert_ast(ctx->mk_le(ra_lo, ra_lo_expr));
-  ctx->assert_ast(ctx->mk_le(ra_lo_expr, ra_lo));
-  ctx->assert_ast(ctx->mk_le(ra_hi, ra_hi_expr));
-  ctx->assert_ast(ctx->mk_le(ra_hi_expr, ra_hi));
-
-  ctx->assert_ast(ctx->mk_le(ra_lo, real_result));
-  ctx->assert_ast(ctx->mk_le(real_result, ra_hi));
-  ctx->assert_ast(ctx->mk_le(ra_lo, ra_hi));
-
-  return {ra_lo, ra_hi};
-}
-
-std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_ieee754_rna_enclosure(
-  smt_astt real_result,
-  smt_astt lo_r,
-  smt_astt hi_r,
-  const floatbv_type2t &fbv_type)
-{
-  const auto double_spec = ieee_float_spect::double_precision();
-  const auto single_spec = ieee_float_spect::single_precision();
-  smt_astt eps_rel = nullptr, eps_abs = nullptr;
-  if (fbv_type.exponent == double_spec.e && fbv_type.fraction == double_spec.f)
-  {
-    eps_rel = ctx->get_double_eps_rel();
-    eps_abs = ctx->get_double_min_subnormal();
-  }
-  else if (
-    fbv_type.exponent == single_spec.e && fbv_type.fraction == single_spec.f)
-  {
-    eps_rel = ctx->get_single_eps_rel();
-    eps_abs = ctx->get_single_min_subnormal();
-  }
-  else
-  {
-    assert(!"apply_ieee754_rna_enclosure: unsupported FP format");
-    abort();
-  }
-
-  smt_sortt rs = ctx->mk_real_sort();
-  smt_astt zero = ctx->mk_smt_real("0.0");
-
-  smt_astt abs_lo =
-    ctx->mk_ite(ctx->mk_lt(lo_r, zero), ctx->mk_sub(zero, lo_r), lo_r);
-  smt_astt bound_lo = ctx->mk_add(ctx->mk_mul(eps_rel, abs_lo), eps_abs);
-
-  smt_astt abs_hi =
-    ctx->mk_ite(ctx->mk_lt(hi_r, zero), ctx->mk_sub(zero, hi_r), hi_r);
-  smt_astt bound_hi = ctx->mk_add(ctx->mk_mul(eps_rel, abs_hi), eps_abs);
-
-  smt_astt ra_lo_expr = ctx->mk_sub(lo_r, bound_lo);
-  smt_astt ra_hi_expr = ctx->mk_add(hi_r, bound_hi);
-
-  smt_astt ra_lo = ctx->mk_fresh(rs, "ra_lo_aw::", nullptr);
-  smt_astt ra_hi = ctx->mk_fresh(rs, "ra_hi_aw::", nullptr);
+  smt_astt ra_lo = ctx->mk_fresh(rs, "ra_lo" + tag + "::", nullptr);
+  smt_astt ra_hi = ctx->mk_fresh(rs, "ra_hi" + tag + "::", nullptr);
 
   ctx->assert_ast(ctx->mk_le(ra_lo, ra_lo_expr));
   ctx->assert_ast(ctx->mk_le(ra_lo_expr, ra_lo));
@@ -681,9 +761,11 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_enclosure(
   const expr2tc &rounding_mode)
 {
   if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
-    return apply_ieee754_rne_enclosure(real_result, lo_r, hi_r, fbv_type);
+    return apply_ieee754_nearest_enclosure(
+      real_result, lo_r, hi_r, fbv_type, "");
   if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
-    return apply_ieee754_rna_enclosure(real_result, lo_r, hi_r, fbv_type);
+    return apply_ieee754_nearest_enclosure(
+      real_result, lo_r, hi_r, fbv_type, "_aw");
   if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
     return apply_ieee754_rup_enclosure(real_result, lo_r, hi_r, fbv_type);
   if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
@@ -704,37 +786,44 @@ smt_astt ir_ieee_convt::round_to_format(
   const expr2tc &rounding_mode,
   smt_astt pos_inf,
   smt_astt neg_inf,
-  bool dyadic_sum,
+  bool is_sum,
   bool pow2_scale)
 {
-  smt_astt flushed = ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
+  // A sum is a multiple of the smallest subnormal, so it never underflows.
+  smt_astt flushed =
+    is_sum ? exact : ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
   // Returning the exact value would make every operation exact (#11807):
   // the result is any real in the rounding enclosure of the point interval.
   auto [lo, hi] =
     apply_enclosure(flushed, flushed, flushed, fbv_type, rounding_mode);
   // A concrete mode rounds equal reals to equal results, so x / 2 and
   // x * 0.5 agree; a symbolic mode keeps an independent result per use.
-  const char *mode_name = nullptr;
-  if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
-    mode_name = "rne";
-  else if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
-    mode_name = "rna";
-  else if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
-    mode_name = "rup";
-  else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
-    mode_name = "rdn";
-  else if (smt_fp_rounding_utils::is_round_to_zero(rounding_mode))
-    mode_name = "rtz";
+  // Z3 orders its search by symbol name: renaming these makes it time out on
+  // some nonlinear products.
+  static const std::map<BigInt, std::string> mode_names = {
+    {ieee_floatt::ROUND_TO_EVEN, "rne"},
+    {ieee_floatt::ROUND_TO_AWAY, "rna"},
+    {ieee_floatt::ROUND_TO_PLUS_INF, "rup"},
+    {ieee_floatt::ROUND_TO_MINUS_INF, "rdn"},
+    {ieee_floatt::ROUND_TO_ZERO, "rtz"}};
+  const auto mode =
+    !is_nil_expr(rounding_mode) && is_constant_int2t(rounding_mode)
+      ? mode_names.find(to_constant_int2t(rounding_mode).value)
+      : mode_names.end();
+  const bool concrete_mode = mode != mode_names.end();
+  auto round = [&](smt_astt x) {
+    return ctx->mk_smt_uninterpreted_function(
+      fmt::format(
+        "ra_round::{}::{}::{}",
+        mode->second,
+        fbv_type.exponent,
+        fbv_type.fraction),
+      {x},
+      ctx->mk_real_sort());
+  };
   smt_astt rounded =
-    mode_name ? ctx->mk_smt_uninterpreted_function(
-                  fmt::format(
-                    "ra_round::{}::{}::{}",
-                    mode_name,
-                    fbv_type.exponent,
-                    fbv_type.fraction),
-                  {flushed},
-                  ctx->mk_real_sort())
-              : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
+    concrete_mode ? round(flushed)
+                  : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
   ctx->assert_ast(ctx->mk_le(lo, rounded));
   ctx->assert_ast(ctx->mk_le(rounded, hi));
 
@@ -760,26 +849,42 @@ smt_astt ir_ieee_convt::round_to_format(
           ctx->mk_le(ctx->mk_sub(zero, max_int), flushed),
           ctx->mk_le(flushed, max_int))));
   }
-  constexpr unsigned grid_bits = 10;
-  if (dyadic_sum && fbv_type.fraction + 1 > grid_bits)
+  smt_astt abs_flushed = abs_real(flushed);
+  // The infinity and NaN sentinels are not values of the format, so the rules
+  // below, which start from representable operands, do not hold for them.
+  smt_astt finite_operands = ctx->mk_smt_bool(true);
+  for (smt_astt op : operands)
+    finite_operands =
+      ctx->mk_and(finite_operands, ctx->mk_not(is_inf_real(op, fbv_type)));
+  if (is_sum)
   {
+    constexpr unsigned grid_bits = 10;
     smt_astt scale = ctx->mk_smt_real(integer2string(power(2, grid_bits)));
     smt_astt bound = ctx->mk_smt_real(
       integer2string(power(2, fbv_type.fraction + 1 - grid_bits)));
     smt_astt on_grid = ctx->mk_and(
       ctx->mk_le(ctx->mk_sub(zero, bound), flushed),
       ctx->mk_le(flushed, bound));
+    // A sum is a multiple of the smaller operand's ulp, so one no larger than
+    // either operand fits the significand (Sterbenz), e.g. 1.5 - 1.1.
+    smt_astt cancels = finite_operands;
     for (smt_astt op : operands)
+    {
       on_grid = ctx->mk_and(on_grid, ctx->mk_isint(ctx->mk_mul(op, scale)));
-    representable = ctx->mk_or(representable, on_grid);
+      cancels = ctx->mk_and(cancels, ctx->mk_le(abs_flushed, abs_real(op)));
+      // An operand rounds to itself, also where a later sum is equal to it:
+      // d = a - b; d + b == a. Products gain little and solve slower.
+      if (concrete_mode)
+        ctx->assert_ast(
+          ctx->mk_implies(finite_operands, ctx->mk_eq(round(op), op)));
+    }
+    representable = ctx->mk_or(representable, ctx->mk_or(on_grid, cancels));
   }
   // Scaling by 2^k keeps the significand, so a normal-range result is exact.
-  smt_astt abs_flushed =
-    ctx->mk_ite(ctx->mk_lt(flushed, zero), ctx->mk_sub(zero, flushed), flushed);
   representable = ctx->mk_or(
     representable,
     ctx->mk_and(
-      ctx->mk_smt_bool(pow2_scale),
+      pow2_scale ? finite_operands : ctx->mk_smt_bool(false),
       ctx->mk_and(
         ctx->mk_le(get_min_normal_real(fbv_type), abs_flushed),
         ctx->mk_le(abs_flushed, get_max_normal_real(fbv_type)))));
@@ -880,12 +985,45 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
   const floatbv_type2t &from = to_floatbv_type(cast.from->type);
   const expr2tc &rm = cast.rounding_mode;
   if (
-    !ctx->ir_ieee || to.fraction >= from.fraction || !is_single_or_double(to) ||
-    !is_single_or_double(from))
+    !ctx->ir_ieee ||
+    (to.fraction >= from.fraction && to.exponent >= from.exponent))
     return nullptr;
 
   smt_astt value = ctx->convert_ast(cast.from);
   smt_astt zero = ctx->get_zero_real();
+  smt_astt max_int =
+    ctx->mk_smt_real(integer2string(power(2, to.fraction + 1)));
+  smt_astt small_int = ctx->mk_and(
+    ctx->mk_isint(value),
+    ctx->mk_and(
+      ctx->mk_le(ctx->mk_sub(zero, max_int), value),
+      ctx->mk_le(value, max_int)));
+
+  // Long double holds finite values past the sentinel, and its arithmetic does
+  // not keep an infinity on the sentinel, so a value there may be either.
+  smt_astt inf = ctx->get_double_inf_sentinel();
+  smt_astt maybe_inf = ctx->mk_fresh(ctx->mk_bool_sort(), "ra_narrow_inf::");
+  smt_astt from_pos_inf = ctx->mk_or(
+    ctx->mk_eq(value, inf),
+    ctx->mk_and(maybe_inf, is_pos_inf_real(value, from)));
+  smt_astt from_neg_inf = ctx->mk_or(
+    ctx->mk_eq(value, ctx->mk_sub(zero, inf)),
+    ctx->mk_and(maybe_inf, is_neg_inf_real(value, from)));
+
+  if (!is_single_or_double(to))
+  {
+    smt_astt rounded = ctx->apply_ieee754_semantics(value, to, nullptr, rm);
+    smt_astt result = ctx->mk_ite(
+      from_pos_inf,
+      inf,
+      ctx->mk_ite(
+        from_neg_inf,
+        ctx->mk_sub(zero, inf),
+        ctx->mk_ite(small_int, value, rounded)));
+    propagate_nan_pred(result, value);
+    store_zero_sign(result, value, false);
+    return result;
+  }
 
   // A finite value: any real in the rounding enclosure, of the same sign, and
   // the value itself when it is zero or an integer within the significand.
@@ -899,27 +1037,14 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
     ctx->mk_implies(ctx->mk_lt(zero, flushed), ctx->mk_lt(zero, rounded)));
   ctx->assert_ast(
     ctx->mk_implies(ctx->mk_lt(flushed, zero), ctx->mk_lt(rounded, zero)));
-  smt_astt max_int =
-    ctx->mk_smt_real(integer2string(power(2, to.fraction + 1)));
-  smt_astt small_int = ctx->mk_and(
-    ctx->mk_isint(value),
-    ctx->mk_and(
-      ctx->mk_le(ctx->mk_sub(zero, max_int), value),
-      ctx->mk_le(value, max_int)));
   ctx->assert_ast(ctx->mk_implies(
     ctx->mk_or(ctx->mk_eq(flushed, zero), small_int),
     ctx->mk_eq(rounded, flushed)));
 
-  smt_astt result = saturate(
-    value,
-    rounded,
-    to,
-    rm,
-    is_pos_inf_real(value, from),
-    is_neg_inf_real(value, from));
+  smt_astt result =
+    saturate(value, rounded, to, rm, from_pos_inf, from_neg_inf);
 
-  if (smt_astt nan_p = get_nan_pred(value))
-    store_nan_pred(result, nan_p);
+  propagate_nan_pred(result, value);
   smt_astt neg_zero =
     combine_nan_preds(get_neg_zero_pred(value), get_neg_zero_pred(flushed));
   if (neg_zero)
@@ -966,6 +1091,7 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
       true,
       to_ieee_add2t(expr).side_1 == to_ieee_add2t(expr).side_2);
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
+    record_rounding(flushed, real_result, valid, side1, side2, fbv_type);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
       store_nan_pred(flushed, nan_p);
@@ -1025,6 +1151,7 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
       ctx->mk_and(valid, ctx->mk_or(neg1, pos2)),
       true);
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
+    record_rounding(flushed, real_result, valid, side1, side2, fbv_type);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
       store_nan_pred(flushed, nan_p);
@@ -1124,6 +1251,8 @@ smt_astt ir_ieee_convt::encode_ieee_mul(const expr2tc &expr)
       is_pow2_constant(to_ieee_mul2t(expr).side_1) ||
         is_pow2_constant(to_ieee_mul2t(expr).side_2));
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
+    record_rounding(
+      flushed, real_result, ctx->mk_smt_bool(true), side1, side2, fbv_type);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
       store_nan_pred(flushed, nan_p);
@@ -1226,9 +1355,11 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
     smt_astt negative = ctx->mk_xor(is_negative(side1), is_negative(side2));
     smt_astt inf_quotient = ctx->mk_and(inf1, ctx->mk_not(inf2));
     smt_astt zero_quotient = ctx->mk_and(inf2, ctx->mk_not(inf1));
+    // An integer quotient within the significand range is representable,
+    // e.g. x / x or 6.0 / 3.0 for a symbolic x.
     smt_astt flushed = round_to_format(
       real_result,
-      nullptr,
+      ctx->mk_isint(real_result),
       {side1, side2},
       fbv_type,
       rounding_mode,
@@ -1238,6 +1369,8 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
       is_pow2_constant(to_ieee_div2t(expr).side_2));
     smt_astt a = ctx->mk_ite(
       div_by_zero, inf_result, ctx->mk_ite(zero_quotient, zero, flushed));
+    record_rounding(
+      a, real_result, ctx->mk_not(div_by_zero), side1, side2, fbv_type);
     // When div_by_zero fires (denominator flushed to zero), the result is
     // ±sentinel (infinity).  Widen to [−sentinel, sentinel] in that branch.
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, a);
@@ -1258,8 +1391,10 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
       a,
       flushed,
       ctx->mk_and(ctx->mk_not(div_by_zero), ctx->mk_not(zero_quotient)));
-    smt_astt signed_zero = ctx->mk_and(
-      ctx->mk_and(ctx->mk_not(div_by_zero), zero_quotient), negative);
+    // IEEE 754-2019 6.3: a quotient is negative iff exactly one operand is.
+    smt_astt exact_zero = ctx->mk_or(zero_quotient, ctx->mk_eq(side1, zero));
+    smt_astt signed_zero =
+      ctx->mk_and(ctx->mk_and(ctx->mk_not(div_by_zero), exact_zero), negative);
     store_neg_zero_pred(
       a, combine_nan_preds(get_neg_zero_pred(a), signed_zero));
     return a;
@@ -1444,5 +1579,7 @@ smt_astt ir_ieee_convt::encode_ieee_rem(const expr2tc &expr)
     combine_nan_preds(get_nan_pred(x), get_nan_pred(y)), invalid);
   if (nan_p)
     store_nan_pred(result, nan_p);
+  // IEEE 754-2019 5.3.1: a zero remainder has the sign of x.
+  store_zero_sign(result, x, false);
   return result;
 }

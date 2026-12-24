@@ -12,7 +12,7 @@ global pointers to a local of any function or thread, also stored
 through a pointer in a callee,
 global pointers and thread arguments that point to a `__thread` global,
 shared locals with pointer fields and glibc's union `pthread_cond_t`,
-heap objects with pointer fields,
+heap objects with pointer fields, variable-length array locals that a pointer reaches,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
@@ -42,8 +42,8 @@ and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
-merged, and the fix for an `_Atomic` increment through a pointer (#12412)
-in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
+merged, and so is the fix for an `_Atomic` increment through a pointer
+(#12412); the result of `pthread_detach` is in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
 A read through `memcpy`, `memmove`, `memcmp` or `memchr` is an event (§4,
 phase 4).
 The removal of #11284's encoding (part of the SV-COMP wrapper's PR) is in
@@ -525,6 +525,18 @@ each, 2026-12-20), `03_wronglock_01` and `04_bzip2smp_01` are now FAILED,
 as expected, in 0.6 and 2.7 s, where they timed out; no other verdict
 changes, and the 482 tests decided before take 319 s against 332 s.
 
+A pointer into a variable-length array local, held in a global or passed as
+a thread argument, stopped symex with an uncaught exception: the access's
+footprint took the element's size, which is not constant. Such an access now
+touches the whole array (`partial_order_{,race_}vla_pointer_element*`,
+`partial_order_thread_arg_vla*`). The same comparison (Z3 4.13.3, 8 s,
+2026-12-20) found this on `mpor_aggregate_ptr_race_vla_element`, which is
+now FAILED, as expected. Of its other 14 disagreements, 7 are the semantic
+and bound differences above, 4 are the `por_local_*_read_fail` tests that
+#12582 addresses, and in 3 (`por_local_mutex`, `github_152_success2`,
+`03_bluetooth_driver_02`) a thread reads main's local after main returns
+without a join, which the default does not report.
+
 `--partial-order` runs under `--incremental-bmc` and `--falsification`: each
 bound is one `--partial-order` run, and the forward condition proves the
 program once no thread's loop passes the bound (`partial_order_incremental_bmc*`,
@@ -735,8 +747,8 @@ The C11 `<threads.h>` calls are accepted where their operational model
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
 `mtx_*` and `cnd_*` calls, and `call_once`, `mtx_recursive` included
 (`partial_order_c11_*`, `partial_order_reject_c11_*`). `thrd_detach` runs
-`pthread_detach`'s model, and its result is rejected as that call's is
-(`partial_order_c11_detach*`, `partial_order_reject_c11_detach_result`). `--deadlock-check`
+`pthread_detach`'s model, and its result follows that call's
+(`partial_order_c11_detach*`). `--deadlock-check`
 accepts them too, since symex turns the model's `pthread_mutex_lock` and
 `pthread_join` into events whatever the frontend renames them to, but
 rejects `mtx_timedlock`, whose model may wait forever where the call would
@@ -807,10 +819,17 @@ returns `EDEADLK` and an unlock by a thread that does not hold it returns
 (`partial_order_errorcheck_*`, `partial_order_deadlock_errorcheck*`).
 
 `pthread_detach` runs its operational model, so detaching a thread twice
-fails, whichever thread detaches first. Its result is rejected: the model
-returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
-that symex renames in its own thread order (`partial_order_detach*`,
-`partial_order_reject_detach_result`).
+fails, whichever thread detaches first. The model returns `ESRCH` for a
+thread that has ended, which it read from bookkeeping that symex renames in
+its own thread order, so its result was rejected. Each thread now writes a
+hidden ended flag at its spawn and at its end, as events, and symex sets the
+model's entry to that flag, read as an event, before the model runs; a
+thread that halts at a bound never ends (`partial_order_detach_result*`,
+`partial_order_c11_detach_result*`). The 7 `esbmc-unix2/01_pthread6{6..9}`
+and `01_pthread7{0,1,2}` tests that the scope check rejected for it enter
+scope (Z3 4.8.12, 60 s): 6 get the expected verdict, as the default does,
+and `01_pthread67`, whose loops are bounded by a shared global, does not
+end its unwinding.
 
 `pthread_key_create`, `pthread_getspecific` and `pthread_setspecific`, and
 C11's `tss_create`, `tss_get` and `tss_set`, run their operational model.
@@ -827,15 +846,14 @@ model. Each thread reads and writes only its own
 slots, so symex's thread order keeps them right, and the old state the call
 stores through its pointer is an event. `pthread_cancel` writes a hidden
 flag of the thread it names as an event, which the spawn clears; at
-`pthread_testcancel`, a join or a condition wait, the thread reads it and,
+`pthread_testcancel`, which the `nanosleep` models call, a join, `sem_wait` or
+a condition wait, the thread reads it and,
 if its state enables it, ends with `PTHREAD_CANCELED`, releasing a wait's
 mutex as the model does (`partial_order_cancel_state*`,
 `partial_order_cancel*`). A cancel on an id that does not rename to a
 constant stops the run, and a key destructor is rejected if the program
 cancels (`partial_order_reject_cancel`,
-`partial_order_reject_key_destructor_cancel`). On `partial_order_cancel_join_fail` the
-default reports no violation, since its join model ends a cancelled thread
-inside its own atomic section; `--partial-order` finds it.
+`partial_order_reject_key_destructor_cancel`).
 
 `pthread_cleanup_push` and `pthread_cleanup_pop` run their operational
 model, whose handler stack has slots only their thread reads. Its flag that a

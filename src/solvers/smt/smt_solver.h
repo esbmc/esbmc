@@ -299,6 +299,10 @@ public:
   }
 
   void pre_solve();
+  /** Closes the pointers made from integers over the objects registered so
+   *  far. pre_solve() does it; doing it once ahead of several solves in nested
+   *  contexts lets them share the constraints. */
+  void close_int_to_ptr();
 
   /** Convert @p expr, laying out the objects it first registers lazily:
    *  their non-overlap constraints wait for assert_overlapping_layouts(). An
@@ -962,6 +966,11 @@ public:
   convert_int_mode_bitcast_to_bv(const expr2tc &from, const type2tc &to_type);
   smt_astt int_mode_fp_bits(const expr2tc &from);
   smt_astt int_mode_fp_from_bits(expr2tc from, const floatbv_type2t &type);
+
+  /** Under --ir-ieee, record the float constant `c` (not -0.0, NaN or
+   *  infinite), converted to `value`, so that bits equal to its bits read as
+   *  `value`. */
+  void int_mode_note_fp_constant(smt_astt value, const ieee_floatt &c);
   smt_astt
   int_mode_fresh_fp_bits(smt_astt fp, smt_astt nan, const floatbv_type2t &type);
   /** The boolean that the unsigned integer `bits` of a float of `type` is the
@@ -1113,6 +1122,11 @@ public:
   std::optional<provenance_tagt>
   struct_provenance_tag(const expr2tc &x, provenance_memot &memo);
   void track_pointer_provenance();
+  /** The symbols symbol_provenance holds, in the order recorded, each with the
+   *  context level it was recorded at. Another interleaving may define the
+   *  same name differently, so a pop forgets them. */
+  std::vector<std::pair<irep_idt, unsigned int>> provenance_levels;
+  void pop_pointer_provenance();
   void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
   struct operand_pair_hash
@@ -1439,6 +1453,18 @@ public:
    *  cast keeps the real, but not the bits. Pruned on pop_ctx like fp_bits. */
   std::map<std::pair<smt_astt, unsigned int>, std::pair<smt_astt, unsigned int>>
     int_mode_fp_bits_of;
+  /** Each finite float constant converted under --ir-ieee: its real, its
+   *  bits, its width and the context level it was made at. Bits equal to a
+   *  constant's are that constant, see int_mode_fp_from_bits. Pruned on
+   *  pop_ctx. */
+  struct int_mode_fp_constant
+  {
+    smt_astt value;
+    smt_astt bits;
+    unsigned int width;
+    unsigned int level;
+  };
+  std::vector<int_mode_fp_constant> int_mode_fp_constants;
   /** The most flattens one rebuilt pointer is defined over; see
    *  decode_pointer_repr(). */
   static constexpr size_t max_rebuild_sources = 32;

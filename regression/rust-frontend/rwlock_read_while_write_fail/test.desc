@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function rust::std::sys::sync::rwlock::futex::RwLock::read\n\s+deadlock: RwLock locked by the current thread
+^VERIFICATION FAILED$

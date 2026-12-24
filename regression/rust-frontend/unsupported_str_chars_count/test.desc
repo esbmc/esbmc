@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust call at .*count\.rs:[0-9]+:[0-9]+: [0-9]+:[0-9]+ in core code called at .*main\.rs:3:
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -435,11 +435,15 @@ private:
    * a class defining __call__).
    */
   exprt handle_callable() const;
+  exprt handle_typing_introspection() const;
   bool is_callable_name(const std::string &name) const;
 
   exprt handle_type_call() const;
   exprt tagged_scalar_class(const exprt &tagged) const;
   bool is_str_of_type_call() const;
+  bool is_typing_introspection_call() const;
+  // "get_origin" or "get_args" for a call of typing's, else empty.
+  std::string typing_introspection_name() const;
   exprt handle_str_of_type_call() const;
   std::string
   exact_instance_class(const nlohmann::json &arg, const exprt &expr) const;
@@ -609,6 +613,9 @@ private:
    */
   exprt
   handle_min_max(const std::string &func_name, irep_idt comparison_op) const;
+  /// Binds the operands @p exprs of min()/max() once each when one has a
+  /// side effect, since the selection reads each of them twice.
+  void bind_min_max_operands(std::vector<exprt> &exprs) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(
     const std::vector<exprt> &exprs,
@@ -640,7 +647,10 @@ private:
   // Set method detection and handling
   bool is_set_method_call() const;
   bool is_unknown_method_on_list_attribute() const;
-  exprt raise_list_has_no_method() const;
+  // The type of a list, tuple, dict or set display the call is on, when that
+  // type lacks the method called; empty otherwise.
+  std::string display_missing_method_type() const;
+  exprt raise_has_no_method(const std::string &type) const;
   exprt handle_set_method() const;
 
   // List method detection and handling
@@ -831,7 +841,7 @@ private:
   exprt handle_math_function_dispatch();
   exprt math_log_of(const nlohmann::json &arg);
   exprt handle_math_log();
-  bool calls_overflow_model(const std::string &f) const;
+  bool calls_raising_model(const std::string &f) const;
   bool may_overflow(const std::string &f, const exprt &result) const;
   std::optional<std::string> bounded_math_import() const;
   bool takes_bounded_math(const std::string &function) const;
@@ -1187,7 +1197,6 @@ private:
 
   typet dict_param_value_type(const symbolt *func, size_t idx) const;
   bool is_size_builtin() const;
-  bool is_list_typed(const typet &type) const;
   exprt build_dict_size_call(const exprt &dict);
   exprt len_of_instance(exprt object, const locationt &location);
   exprt size_of_aggregate(const exprt &arg, const locationt &location);
@@ -1211,6 +1220,9 @@ private:
     const typet &arg_type,
     const code_typet::argumentst &params,
     size_t param_idx) const;
+  std::vector<size_t> argument_evaluation_order(
+    const code_typet::argumentst &params,
+    size_t param_offset) const;
   void forward_keyword_arguments(
     code_function_callt &call,
     const code_typet::argumentst &params,
@@ -1247,6 +1259,9 @@ protected:
 /// Convert a code_function_callt to a side_effect_expr_function_callt so it
 /// can be used as a value expression (e.g., as an operand of if_exprt).
 exprt to_value_expr(const exprt &arg, const namespacet &ns);
+
+/// The address passed for the array \p arg: for a str, its first character.
+exprt array_argument_address(const exprt &arg);
 
 /// True when the expression is a synthesized C++ throw used by the Python
 /// frontend to propagate exceptions through value positions.

@@ -100,8 +100,7 @@ static bool breaks(const nlohmann::json &node)
   return false;
 }
 
-// Whether no path through `block` reaches its end.
-static bool never_falls_off(const nlohmann::json &block)
+bool never_falls_off(const nlohmann::json &block)
 {
   if (!block.is_array() || block.empty())
     return false;
@@ -257,6 +256,17 @@ std::string infer_type_from_default_arg_shape(const nlohmann::json &args_node)
       return t;
   }
   return "Any";
+}
+
+std::string boolop_numeric_type(const std::set<std::string> &types)
+{
+  // `True and 3` is 3: the value is an operand, not a bool (#12760).
+  static const std::set<std::string> numbers = {"bool", "int"};
+  const bool all_numbers =
+    std::all_of(types.begin(), types.end(), [](const std::string &t) {
+      return numbers.count(t) != 0;
+    });
+  return all_numbers && types.count("int") ? "int" : "bool";
 }
 
 } // namespace python_annotation_utils

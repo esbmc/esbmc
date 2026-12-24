@@ -17,6 +17,7 @@ This page is a reference of all Python language constructs, data structures, and
 - **`nonlocal`**: a nested function that is only called may rebind an enclosing function's local by plain assignment, including under recursion. A nested function that is returned, stored, passed or decorated, or that rebinds the name other than by plain assignment, is refused
 - **None handling**: Proper type distinction from `int`, `bool`, `str`, etc.; correctly falsy in boolean contexts (`None and True` → `None`, `None or 1` → `1`)
 - **Global variables**: The `global` keyword for accessing and modifying global scope from within functions
+- **`del` of a name**: reading a local or global name after `del x` raises `NameError` until the name is bound again, and so does reading a module-level class after `del C`; instances made before the `del` keep working ([#12890](https://github.com/esbmc/esbmc/pull/12890), [#12974](https://github.com/esbmc/esbmc/pull/12974))
 - **Context managers**: `with` and `async with` statements via preprocessor desugaring into explicit `__enter__`/`__exit__` calls:
   - `with EXPR as VAR: BODY` — binds the return value of `__enter__()` to `VAR`
   - `with EXPR: BODY` — context manager used without variable binding
@@ -44,10 +45,10 @@ This page is a reference of all Python language constructs, data structures, and
 - **Parameter type recovery**: A bare `list` annotation, or no annotation at all, does not stop the parameter being typed. A body that uses the parameter as a list (`len(x)`, `x[i]`, a list mutator, or an unpack such as `first, *rest = arr`) refines it to the list model — in an imported module as well as the entry file — and the *element* type is recovered from the statically resolvable call sites when they agree on one, so `x[i] + 1` behaves as it does under a `list[T]` annotation instead of reading as `Any`
 - **Default arguments**: A parameter whose default is a `list`, `dict` or `set` literal receives that container when the argument is omitted, rather than `None`. Defaults are also filled in for a call into an imported module and for an imported class's constructor
 - **Callables in containers**: A function name stored in a list decays to a function pointer, so a callable read back out of the list can be invoked
-- **Closures**: a nested `def` may read a scalar of the enclosing function and write through a captured list (`c[0] += 1`), provided nothing rebinds the captured name after the `def`; a nested `c = [9]` binds its own local rather than the enclosing list
+- **Closures**: a nested `def` may read a scalar of the enclosing function and write through a captured list (`c[0] += 1`), provided nothing rebinds the captured name after the `def`; a nested `c = [9]` binds its own local rather than the enclosing list. Each module-level call of a closure factory (bound once, undecorated, returning a lambda or nested `def` that reads one of its names) gets its own copy of the closure, so `add1 = adder(1)` and `add2 = adder(2)` keep separate captured values ([#12275](https://github.com/esbmc/esbmc/pull/12275)). A factory call that runs more than once, such as one in a loop, still shares one capture cell, whose value is then unconstrained
 - **`Callable[[A], R]` annotations** on a return type or a variable carry the spelled signature, so a call through the value returns `R` rather than a nondeterministic value; a bare `Callable` takes its signature from the assigned function
 - **Dunder spellings of operators**: `d.__getitem__(k)`, `xs.__len__()` and `d.__contains__(k)` are rewritten to `d[k]`, `len(xs)` and `k in d`, and dispatch to a user class's own dunder as the operators do
-- **Lambda expressions**: Single-expression lambdas with multiple parameters; converted to regular functions and stored as function pointers; can be assigned to variables and called indirectly. A parameter's type is taken from the calls made through the bound name when they all agree, so a lambda whose body subscripts its parameter (`f = lambda p: p[0]`) is typed as the list it is called with instead of defaulting to `float` and reporting `'float' object is not subscriptable`
+- **Lambda expressions**: Single-expression lambdas with multiple parameters; converted to regular functions and stored as function pointers; can be assigned to variables and called indirectly. A lambda whose body returns an `int`, `bool`, `str`, tuple, `Optional` value or function keeps that return type ([#12953](https://github.com/esbmc/esbmc/pull/12953)); any other body returns `float`. A parameter's type is taken from the calls made through the bound name when they all agree, so a lambda whose body subscripts its parameter (`f = lambda p: p[0]`) is typed as the list it is called with instead of defaulting to `float` and reporting `'float' object is not subscriptable`
 - **`f.__name__`** of a `def` or lambda folds to `"f"` or `"<lambda>"` when that definition is the only binding of `f` in the module, is a top-level statement and comes before the read. Any other `__name__` read on a function is refused with `__name__ of a function not known statically is not supported` ([#10618](https://github.com/esbmc/esbmc/pull/10618))
 
 ## Object-Oriented Programming
@@ -65,7 +66,7 @@ This page is a reference of all Python language constructs, data structures, and
 - **Explicit base-class `__init__`**: unbound parent-constructor calls of the form `Base.__init__(self, ...)` (the pre-`super()` idiom) are dispatched to the base constructor with `self` bound correctly
 - **`@staticmethod` and `@classmethod`**: receiver binding is taken from the method's decorator list rather than guessed from the first parameter's name. A `@staticmethod` receives no implicit receiver (so `M.twice(6)` binds `6` to the first real parameter), and a `@classmethod`'s `cls` parameter is typed against the enclosing class, so `cls.<attr>` resolves and `cls(...)` constructs the class the method runs on, including a subclass that inherits it. The decorator lookup walks the base classes, stopping at the first class that declares the method, so an **inherited** `@staticmethod` called through an instance (`D().add(10, 4)`, where `add` is on `D`'s base) binds its arguments to the right slots and a derived override still wins
 - **`@property` getters**: reading a `@property`-decorated attribute (`obj.area`) invokes the decorated getter method rather than looking up a struct field; inherited properties resolve through the base class
-- **`__bool__` truth-testing**: a class's `__bool__` is called in every truth context — `if obj:`, `while obj:`, ternaries, `bool(obj)`, and also `not obj` and a bare `assert obj`, so `assert falsy_obj` fails exactly as CPython raises
+- **`__bool__` truth-testing**: a class's `__bool__` is called in every truth context — `if obj:`, `while obj:`, ternaries, `bool(obj)`, `and`/`or` operands, and also `not obj` and a bare `assert obj`, so `assert falsy_obj` fails exactly as CPython raises. A class without `__bool__` but with `__len__` is true when `__len__()` is nonzero, as in CPython ([#12603](https://github.com/esbmc/esbmc/pull/12603), [#12641](https://github.com/esbmc/esbmc/pull/12641))
 - **Constructor temporaries**: calling a method directly on a fresh instance (`C().get()`) works without binding the instance to a name first — `__init__` runs on the temporary, its own methods win over same-named ones from other classes, and dunder methods (e.g. `C() == x`, `len(C())`) dispatch on it
 - **Classes as first-class values**: a class name passed as a bare value (`register(Twist)`) — the class object itself, not an instance — is modelled as an opaque placeholder for inert uses (storing/forwarding the class), while normal construction through the name (`Twist()`) is unaffected
 - **Class-method defaults**: `Name` defaults referencing `ESBMC_default_*` helpers are hoisted past the enclosing `ClassDef` so they remain visible at call sites
@@ -116,7 +117,7 @@ This page is a reference of all Python language constructs, data structures, and
 
 `startswith()`/`endswith()` also accept a **tuple of affixes** (`s.startswith(("ab", "x"))` is true if `s` matches any element) and the optional **position arguments** `s.startswith(prefix, start[, end])`, evaluated as `s[start:end].startswith(prefix)` with Python slice clamping over constant receivers.
 
-**Case conversion**: `lower()`, `upper()`, `capitalize()`, `title()`, `swapcase()`, `casefold()`
+**Case conversion**: `lower()`, `upper()`, `capitalize()`, `title()`, `swapcase()`, `casefold()`. On a constant receiver (a literal or a name bound to one), `upper()` and `lower()` also map non-ASCII letters as CPython does (`"é".upper()` is `"É"`, `"ß".upper()` is `"SS"`) ([#12232](https://github.com/esbmc/esbmc/pull/12232)); see [Limitations](/docs/python/limitations#strings) for other receivers
 
 **Search**: `find()`, `rfind()`, `index()`, `rindex()`, `count()` (with optional range arguments). `index()`/`rindex()` are the raising forms of `find()`/`rfind()` — they return the first/last position and raise `ValueError` when the substring is absent (rather than returning `-1`). All four are constant-folded when receiver and argument are both constants, so the answer is exact and independent of `--unwind`; `index`/`rindex` decline the fold on a miss, leaving the model to raise.
 
@@ -128,9 +129,9 @@ This page is a reference of all Python language constructs, data structures, and
 
 **Formatting**: `format()` with `{}`, `{0}`, `{name}` placeholders, including **format specs** on any positional, indexed, or keyword field (`"{:.2f}"`, `"{:>5}"`, `"{:^6}"`, `"{:05d}"`, `"{:+d}"`, `"{:08.2f}"` — fill/alignment, width, zero-pad, sign, and precision, applied to the original constant value); `format_map()` with constant dicts
 
-**Printf-style `%` operator**: bare conversions (`"%s=%d" % ("x", 5)`, `"%x" % 255`), flags/width/precision (`"%.2f" % 3.14159`, `"%05d" % 7`, `"%-5d" % 42`, `"%+d" % 5`, `"%8.2f"`, `"%e"`, sign-aware zero padding `"%07.2f" % -3.1`), integer precision as a minimum digit count (`"%.3d" % 5` → `"005"`), string width/precision truncation (`"%10s"`, `"%.3s"`), and the `%(name)s` mapping form against a right-hand dict (`"%(n)d" % {"n": 5}`, repeated keys, `%%` literal percent). With **non-constant operands**, a literal format using only flag-free `%s`, `%d`, `%i` and `%%`, and `%f` with a precision of up to 15 digits (`"%.2f" % x`), is lowered as the matching f-string (`"id %d" % i`); the operand may be a name, an attribute, a call or a subscript, and calls and subscripts are evaluated once, in order. `%d` accepts only an `int` or `bool` there. A literal `None` under `%s` gives `"None"`; a `None` held in a variable is refused
+**Printf-style `%` operator**: bare conversions (`"%s=%d" % ("x", 5)`, `"%x" % 255`), flags/width/precision (`"%.2f" % 3.14159`, `"%05d" % 7`, `"%-5d" % 42`, `"%+d" % 5`, `"%8.2f"`, `"%e"`, sign-aware zero padding `"%07.2f" % -3.1`), integer precision as a minimum digit count (`"%.3d" % 5` → `"005"`), string width/precision truncation (`"%10s"`, `"%.3s"`), and the `%(name)s` mapping form against a right-hand dict (`"%(n)d" % {"n": 5}`, repeated keys, `%%` literal percent). With **non-constant operands**, a literal format using only flag-free `%s`, `%d`, `%i` and `%%`, and `%f` with a precision of up to 15 digits (`"%.2f" % x`), is lowered as the matching f-string (`"id %d" % i`); the operand may be a name, an attribute, a call or a subscript, and calls and subscripts are evaluated once, in order. `%x`, `%X` and `%o` of a non-constant `int` are lowered too, with an optional width and zero fill (`"%04x" % n`) ([#12287](https://github.com/esbmc/esbmc/pull/12287)). `%d` accepts only an `int` or `bool` there; a `str` operand of a numeric conversion (`%d`, `%x`, `%f`) raises `TypeError`, as in CPython ([#12529](https://github.com/esbmc/esbmc/pull/12529)). A literal `None` under `%s` gives `"None"`; a `None` held in a variable is refused
 
-**Slicing**: `s[start:end]`, omitted bounds (`s[:end]`, `s[start:]`), negative indices (`s[-3:]`), empty slices
+**Slicing**: `s[start:end]`, omitted bounds (`s[:end]`, `s[start:]`), negative indices (`s[-3:]`), steps (`s[::2]`, `s[::-1]`), empty slices. Bounds and steps count code points, so `"aéb"[0:2]` is `"aé"` ([#12364](https://github.com/esbmc/esbmc/pull/12364))
 
 **Operators**: `in` (substring test), `*` (repetition: `"a" * 3`, `3 * "a"`, boolean multipliers)
 
@@ -140,7 +141,7 @@ This page is a reference of all Python language constructs, data structures, and
 
 1. **Constant folding (symex layer).** When the receiver and arguments are compile-time constants — either as literals or after AST-level const-propagation of a single `Assign`/`AnnAssign` in the enclosing function — the result folds to an exact value. Folded methods include `swapcase`, `upper`, `lower`, `casefold`, `capitalize`, `title`, `isalpha`, `isdigit`, `isalnum`, `isspace`, `isupper`, `islower`, `startswith`, `endswith`, `count`, `find`, `rfind`, `index`, `strip`, `lstrip`, and `rstrip`.
 2. **Runtime operational models.** A growing set of `str` methods lower to bounded operational models in `src/c2goto/library/python/string.c` rather than a bare nondet. These include the case transforms `lower()`, `upper()`, `swapcase()`, `capitalize()`, `title()` (`__python_str_lower`/`_upper`/`_swapcase`/`_capitalize`/`_title`), the predicates `isupper()`, `islower()`, `isalpha()`, `isdigit()`, `isalnum()`, `isspace()`, the counter `count(sub)`, and the searches `find()`/`rfind()`. Concrete arguments fold via symex's constant propagation; symbolic receivers get a real symbolic count, predicate, or returned string rather than an unconstrained nondet. The string-returning models cap the receiver at ~255 characters (a 256-byte buffer): an over-length receiver trips an explicit assertion (e.g. `String too long for swapcase() - exceeds 255 characters`), except `upper()`, which truncates at the buffer bound. `str.join(iterable)` also lowers to a runtime model (`__python_str_join`, 511-character result bound) when its iterable is a variable whose initialiser cannot be folded (e.g. a `List[str]` parameter): an empty list yields `""` and a non-empty list is concatenated element-by-element with the separator.
-3. **Nondet fallback.** For all other string methods, a non-constant receiver yields a sound symbolic value (nondet `char *`, `bool`, or `int`) instead of aborting. `partition()` falls back to the 3-tuple `("", "", "")` so `len(t) == 3` holds; `splitlines()` falls back to an empty list. `format()` and `format_map()` follow the same shape when their format string or arguments are non-constant. `join()` falls back to a nondet `char *` when its iterable argument is not a literal list that can be folded at conversion time (e.g. `sorted(...)`, a list comprehension, or a function-call result), so such calls convert instead of aborting. The result is a sound over-approximation: specific functional values are not preserved, but safety checks downstream remain meaningful.
+3. **Nondet fallback.** For all other string methods, a non-constant receiver yields a sound symbolic value (nondet `char *`, `bool`, or `int`) instead of aborting. `partition()` falls back to the 3-tuple `("", "", "")` so `len(t) == 3` holds; `splitlines()` falls back to an empty list. `format()` and `format_map()` follow the same shape when their format string or arguments are non-constant. `join()` falls back to a nondet `char *` when its iterable argument is neither a variable, a foldable literal list, nor a call to `sorted()`, `reversed()` or `list()` (those reach the runtime model, [#12614](https://github.com/esbmc/esbmc/pull/12614)); a list comprehension or a call to another function takes the fallback, so such calls convert instead of aborting. The result is a sound over-approximation: specific functional values are not preserved, but safety checks downstream remain meaningful.
 
 ### Sets
 
@@ -229,7 +230,8 @@ Byte sequences and integer class methods:
 - **`float.as_integer_ratio()` / `int.as_integer_ratio()`** — folds a numeric literal to its exact `(numerator, denominator)` pair in lowest terms (`(2.5).as_integer_ratio()` → `(5, 2)`, `(5).as_integer_ratio()` → `(5, 1)`, `(-2.5)` → `(-5, 2)`), including the exact dyadic ratio of a non-representable decimal (`(0.1).as_integer_ratio()`); the folded tuple unpacks (`n, d = (1.5).as_integer_ratio()`)
 - **`float.hex()`** — folds a literal float receiver to CPython's exact hexadecimal string (`(3.5).hex()` → `"0x1.c000000000000p+1"`), including negative and subnormal magnitudes and the special `-0.0` / `0.0` spellings. A `Name` receiver is not folded
 - **`float.fromhex(s)`** — the exact inverse over a **constant string**, matched against the strict C99 hex-float grammar `[sign]0x<hex>[.<hex>]p[sign]<dec>` that `float.hex()` emits, so the `hex → fromhex` round trip is exact. CPython's lenient spellings (no `0x` prefix, missing `p` exponent, `inf`/`nan`, out-of-range input) are rejected rather than folded
-- **`str.encode()` / `bytes.decode()`** — standalone constant-folded conversions over **ASCII** data (`s.encode()` → byte array of ordinals, `b.decode()` → string of byte values); a non-ASCII / multi-byte character falls through to a clean error, matching CPython's `UnicodeDecodeError`. The round-trip form `s.encode().decode()` is also supported.
+- **`str.encode()` / `bytes.decode()`** — standalone constant-folded conversions over **ASCII** data (`s.encode()` → byte array of ordinals, `b.decode()` → string of byte values); a non-ASCII / multi-byte character falls through to a clean error, matching CPython's `UnicodeDecodeError`. The round-trip form `s.encode().decode()` is also supported. `str(b, encoding)` (or `encoding=`) is read as `b.decode(encoding)` ([#12884](https://github.com/esbmc/esbmc/pull/12884))
+- **`bytearray`**: modelled as a list of ints in which every store raises `ValueError` outside `range(0, 256)`, as CPython does. The constructor forms are `bytearray()`, `bytearray(n)` with an `int` `n`, and a list, tuple or bytes literal. Supported: indexing, item assignment, `len()`, truthiness, `in`, `==`, iteration, `append()`, `extend()` and `pop()`, and `bytearray` in an annotation or `isinstance`. Any other use (slicing, other methods, operators, `bytes()` of a bytearray, comparison with `bytes`) is refused with its location, for example `unsupported: slicing a bytearray is not modelled` ([#12658](https://github.com/esbmc/esbmc/pull/12658))
 
 ## Error Handling
 
@@ -247,16 +249,17 @@ Byte sequences and integer class methods:
 - `BaseException` → `KeyboardInterrupt` (raisable and catchable; like `BaseException` itself, its `__init__` takes a required argument)
 - `OSError` → `FileNotFoundError`, `FileExistsError`, `PermissionError`
 
-Exception instances expose a message attribute and support `__str__()`.
+Exception instances expose a message attribute and support `__str__()`. A builtin exception raised without arguments has an empty message (`str(OSError())` is `""`), and `str(e)` of one raised with constant non-`str` arguments follows CPython: `str(ValueError(5))` is `"5"` and `str(ValueError("a", "b"))` is `"('a', 'b')"` ([#12925](https://github.com/esbmc/esbmc/pull/12925), [#12955](https://github.com/esbmc/esbmc/pull/12955)).
 
 Built-in operations raise the exception CPython raises, which the program can catch:
 
 - `ZeroDivisionError` for `divmod(a, 0)`, a float `% 0.0`, `0 ** n` with a negative int `n`, a `Decimal` divided by zero, and a `False` divisor
-- `ValueError` for a negative shift count, for a zero `range()` step in a `for` loop ([#10471](https://github.com/esbmc/esbmc/pull/10471)), and for `math.log(x, base)` with `x <= 0` or `base <= 0`; `ZeroDivisionError` for a base of 1
-- `IndexError` for an out-of-range tuple index, for an out-of-range index into a `bytes` parameter, and for an out-of-range list index, including one computed by `len()` such as `xs[len(xs)]` ([#10726](https://github.com/esbmc/esbmc/pull/10726))
-- `TypeError` for `-` between two `str` operands, for `+`, `-` and `/` between a `str` and a number, for `@` and the bitwise and shift operators on `str` or `bytes` operands ([#10404](https://github.com/esbmc/esbmc/pull/10404)), for an operator on a class that defines no matching method, for a call with an unexpected keyword argument, and for calling a value that is not callable: a module ([#10435](https://github.com/esbmc/esbmc/pull/10435)), a name whose one module-level binding is a constant, called after that binding ([#10440](https://github.com/esbmc/esbmc/pull/10440)), or a function-or-`None` variable that holds `None` ([#10593](https://github.com/esbmc/esbmc/pull/10593))
-- `AttributeError` for reading an attribute that was set on a different instance of the class
-- `OverflowError` when `math.expm1()` or `math.ldexp()` overflows
+- `ValueError` for a negative shift count, for a zero `range()` step in a `for` loop ([#10471](https://github.com/esbmc/esbmc/pull/10471)), and for `math.log(x, base)` with `x <= 0` or `base <= 0`; `ZeroDivisionError` for a base of 1. Also `ValueError` for `math.fmod(x, y)` and `math.remainder(x, y)` with an infinite `x` or a zero `y`, and for `math.fsum` of values that include both infinities ([#12944](https://github.com/esbmc/esbmc/pull/12944)); and for `float()` of a hex-float or NaN-payload string (`float("0x1p3")`) and `int(s, 0)` of a decimal with a leading zero (`int("010", 0)`) ([#12922](https://github.com/esbmc/esbmc/pull/12922))
+- `IndexError` for an out-of-range tuple index, for an out-of-range index into a `bytes` parameter, and for an out-of-range list index, including one computed by `len()` such as `xs[len(xs)]` ([#10726](https://github.com/esbmc/esbmc/pull/10726)), and for `list.pop(i)` with any out-of-range `i` ([#12924](https://github.com/esbmc/esbmc/pull/12924))
+- `TypeError` for `-` between two `str` operands, for `+`, `-` and `/` between a `str` and a number, for `@` and the bitwise and shift operators on `str` or `bytes` operands ([#10404](https://github.com/esbmc/esbmc/pull/10404)), for an operator on a class that defines no matching method, for a call with an unexpected keyword argument, and for calling a value that is not callable: a module ([#10435](https://github.com/esbmc/esbmc/pull/10435)), a name whose one module-level binding is a constant, called after that binding ([#10440](https://github.com/esbmc/esbmc/pull/10440)), or a function-or-`None` variable that holds `None` ([#10593](https://github.com/esbmc/esbmc/pull/10593)). Also `TypeError` for `None + str`, for a `float` list index or slice bound ([#12403](https://github.com/esbmc/esbmc/pull/12403)), and for `len()` of a generator, of `reversed(...)`, or of a call to a function that returns one of these ([#12930](https://github.com/esbmc/esbmc/pull/12930), [#12740](https://github.com/esbmc/esbmc/pull/12740), [#12963](https://github.com/esbmc/esbmc/pull/12963))
+- `AttributeError` for reading an attribute that was set on a different instance of the class, and for calling a method on an attribute that holds `None` (`h.c.val()`) ([#12753](https://github.com/esbmc/esbmc/pull/12753))
+- `OverflowError` when `math.expm1()` or `math.ldexp()` overflows, and when a float `**` of finite operands overflows (`10.0 ** 400`) ([#12292](https://github.com/esbmc/esbmc/pull/12292))
+- `NameError` for reading a name or class after `del` (see [Basic Constructs](#basic-constructs))
 
 ## Concurrency (`threading` module)
 
@@ -398,7 +401,7 @@ Supported on a tagged variable:
   constant. A `str` against a number raises `TypeError`; an `int` against a
   `float` is compared exactly.
 - **`+`, `-`, `*`, `/` against a literal**, numeric (for a tag holding a `float`,
-  only `/`), plus string concatenation
+  only `+`, `-` and `/`, [#12623](https://github.com/esbmc/esbmc/pull/12623)), plus string concatenation
   for `+`; **`+`, `-` and `/` between two tagged operands**, raising `TypeError`
   when either turns out non-numeric. The result of `+` is itself tagged, since
   whether it added or concatenated is not known until run time — and an
@@ -435,7 +438,7 @@ The `--strict-types` flag enables type compatibility validation for function arg
 
 | Function | Notes |
 |---|---|
-| `abs`, `divmod` | Standard arithmetic. `abs()` of `-2**63`, whose result does not fit the 64-bit `int` model, fails a check marked `Unsupported` rather than wrapping (see [Usage](/docs/python/usage#writing-verification-harnesses) for the range of `nondet_int()`) |
+| `abs`, `divmod` | Standard arithmetic. `abs()` of the smallest 64-bit `int` (`-2**63`), whose result does not fit the 64-bit `int` model, fails a check `Unsupported: abs() of the smallest int, whose result is too large to represent` rather than wrapping (see [Usage](/docs/python/usage#writing-verification-harnesses) for the range of `nondet_int()`) |
 | `round(x[, n])` | A literal is rounded as CPython rounds it (ties to even on the exact binary value), raising `OverflowError` where CPython does. `round(i, n)` of an `int` with a constant `n >= 0` returns `i`. Any other `round(x, n)` of a non-literal fails a check marked `Unsupported`, or stops conversion where no check can be placed |
 | `int`, `float`, `bool`, `chr`, `ord`, `str`, `repr`, `hex`, `oct`, `bin`, `ascii` | Type conversions and representations. `bin`, `hex`, and `oct` accept non-literal integer arguments: a compile-time-foldable expression (e.g. `bin(round(3.0))`) folds to the exact literal, while a genuinely symbolic operand (a function parameter or variable) lowers to a runtime operational model (`__python_int_to_{bin,hex,oct}`) producing the correctly prefixed string (`0b`/`0x`/`0o`, a leading `-` for negatives, lowercase hex digits); a non-integer argument still raises `TypeError`. `bin` is `LLONG_MIN`-safe; `ascii` emits `\xNN`/`\uNNNN`/`\UNNNNNNNN` escapes for non-ASCII codepoints. |
 | `pow(b, e)` | Shares the `**` operator lowering (integer, float, bool operands) |
@@ -453,7 +456,7 @@ The `--strict-types` flag enables type compatibility validation for function arg
 | `all(iterable)` | Same arguments as `any()` |
 | `enumerate(iterable, start=0)` | Tuple unpacking and single-variable forms; optional `start` |
 | `zip(a, b, ...)` | Lowered to an index-based `while` loop in `for` form, mirroring `enumerate` |
-| `reversed(iter)` | Lowered to an index-based `while` loop in `for` form; `reversed(range(...))` is rewritten to an equivalent forward `range(...)` |
+| `reversed(iter)` | Lowered to an index-based `while` loop in `for` form; `reversed(range(...))` is rewritten to an equivalent forward `range(...)`. `reversed(s)` of a `str` gives its characters, last first, as one-character strings ([#13003](https://github.com/esbmc/esbmc/pull/13003)) |
 | `filter(pred, iter)` | Lowered to an index-based `while` loop guarded by `pred` in `for` form |
 | `map(f, iter)` | Lowered when the map is consumed whole and once — by `list()`, by unpacking (`a, b = map(int, xs)`) or by a `for` loop — including a map bound to a name whose only use is the next statement. A map read twice is refused, because a second pass over CPython's exhausted iterator yields nothing |
 | `hash(x)` | An `int` hashes as CPython does (`n mod 2**61 - 1`, with `-1` mapped to `-2`), a `str` through a deterministic model, and an instance whose class defines `__hash__` through that method (`-1` mapped to `-2`) ([#10930](https://github.com/esbmc/esbmc/pull/10930)); equal arguments of these kinds hash equally. An instance of a class that defines `__eq__` but not `__hash__` fails an `Unsupported:` check; any other instance gets an unconstrained value on each call |
@@ -461,7 +464,7 @@ The `--strict-types` flag enables type compatibility validation for function arg
 | `isinstance(obj, type)` | Runtime type checking, including over a [dynamically-typed](#dynamic-typing) variable. `isinstance(x, object)` is `True` unless the program defines its own class named `object` |
 | `float("nan")`, `float("inf")` | Special values (case-insensitive, whitespace-tolerant) |
 | `int(s)` | An invalid literal raises a catchable `ValueError`, as `float()` does |
-| `input()` | Modelled as nondeterministic string, max 256 chars |
+| `input()` | A nondeterministic string of at most `--nondet-str-length` characters (default 16) with no NUL byte |
 | `print(...)` | Arguments evaluated for side effects; no output produced |
 
 `sum`, `min`, `max`, `sorted`, `any` and `all` over a `range()` with run-time
@@ -503,7 +506,7 @@ All functions accept `complex`, `float`, `int`, or `bool` arguments. Real inputs
 
 **Geometry**: `hypot(*coordinates)` (any number of arguments), `dist(p, q)` (expects `list[float]`)
 
-**Utilities**: `fmod(x, y)`, `remainder(x, y)`, `copysign(x, y)`, `degrees(x)`, `radians(x)`, `isclose(a, b)`, `isfinite(x)`, `isnan(x)`, `isinf(x)`
+**Utilities**: `fmod(x, y)`, `remainder(x, y)` (the exact IEEE 754 remainder, [#12117](https://github.com/esbmc/esbmc/pull/12117)), `copysign(x, y)`, `degrees(x)`, `radians(x)`, `isclose(a, b)`, `isfinite(x)`, `isnan(x)`, `isinf(x)`
 
 **Advanced**: `cbrt(x)`, `erf(x)`, `erfc(x)`, `gamma(x)`, `lgamma(x)`, `frexp(x)` → `(mantissa, exponent)`, `ldexp(x, i)`, `nextafter(x, y)`, `ulp(x)`, `sumprod(a, b)` (expects `list[float]`), `fsum(values)` (expects `list[float]`)
 
@@ -611,6 +614,14 @@ unittest.main()
 
 The base class may be spelled either way: `class T(unittest.TestCase)`, or
 `from unittest import TestCase` followed by `class T(TestCase)`.
+
+## Typing Module (`typing`)
+
+`get_origin(cls)` and `get_args(cls)` on a builtin or user class return `None`
+and `()`; any other argument raises `NotImplementedError`
+([#12634](https://github.com/esbmc/esbmc/pull/12634)). They must be imported by
+name (`from typing import get_origin, get_args`): the qualified spelling
+`typing.get_origin(...)` is reported as an unsupported function.
 
 ## Datetime Module (`datetime`)
 
@@ -744,9 +755,47 @@ Partial executable support for list-backed arrays, element-wise arithmetic, sele
 - `np.transpose(a)`: 2D arrays, including runtime array variables (1D is the identity); higher-rank transpose is rejected
 - `np.linalg.det(a)`, `np.linalg.inv(a)`, `np.linalg.solve(a, b)`: constant numeric matrices up to 6x6, and matrices with run-time entries up to 3x3 (complex-valued matrices are rejected)
 - `np.linalg.eigvals(a)`, `np.linalg.eig(a)`: constant real matrices up to 6x6 (diagonal and triangular ones exactly), including complex conjugate pairs, and complex matrices up to 3x3; `eigvals` also takes the repeated eigenvalues of a symmetric matrix. With run-time entries, 2x2 and 3x3 matrices. As in NumPy 2.x, both results are complex (`complex128`, or `complex64` for a `float32` input) even when every eigenvalue is real. Eigenvalues may come in any order, and an eigenvector is determined up to its sign, or its phase for a complex matrix ([#10782](https://github.com/esbmc/esbmc/pull/10782), [#10815](https://github.com/esbmc/esbmc/pull/10815))
-- `np.linalg.svd(a)`: singular values and the `U`, `S`, `Vh` factors of constant square and rectangular matrices up to 6x6, with `full_matrices=` and `compute_uv=`, including rank-deficient matrices and repeated singular values; with run-time entries, the singular values and factors of matrices up to 3x3. Unpacked results keep their shapes. Factors that LAPACK may choose freely are rejected: singular vectors past the rank that span three or more dimensions, and a singular value repeated three or more times. `hermitian=True` raises `TypeError` ([#10782](https://github.com/esbmc/esbmc/pull/10782), [#10815](https://github.com/esbmc/esbmc/pull/10815))
+- `np.linalg.svd(a)`: singular values and the `U`, `S`, `Vh` factors of constant square and rectangular matrices up to 6x6, with `full_matrices=` and `compute_uv=`, including rank-deficient matrices and repeated singular values; with run-time entries, the singular values and factors of matrices up to 3x3. Unpacked results keep their shapes. Factors that LAPACK may choose freely are rejected: singular vectors past the rank that span three or more dimensions, and a singular value repeated three or more times. `hermitian=True` reads the lower triangle of a real square matrix; its factors need a constant matrix, and those of a run-time one raise `TypeError` ([#10782](https://github.com/esbmc/esbmc/pull/10782), [#10815](https://github.com/esbmc/esbmc/pull/10815))
 - `np.linalg.norm(a)`: vector orders 1, 2, `inf` and `-inf`, matrix orders `'fro'`, 1, -1, `inf`, `-inf` and 2 (2x2), with `axis` and `keepdims`
 
 These results are bounded around the extended-precision value, or by the relations LAPACK's backward stability guarantees (residual, trace and determinant, reconstruction), rather than exact, so assert a tolerance rather than equality. A singular matrix raises `np.linalg.LinAlgError`, and so does a 0-d or 1-d operand, and a non-square one except for `svd`; with run-time entries, `inv` and `solve` of a matrix within rounding of singular may raise `LinAlgError` or return an unconstrained result; ragged rows and a `solve` right-hand side of the wrong size raise `ValueError`. The program can catch each of these. Other repeated, close or ill-conditioned spectra, such as a repeated eigenvalue in `eig` of a non-diagonal matrix, are rejected with a diagnostic
 
 **Iteration with `np.nditer`**: the flags `multi_index`, `c_index`, `f_index`, `external_loop`, `buffered`, `grow_inner`, `zerosize_ok` and `refs_ok`; several operands with broadcasting and per-operand `op_flags`; `op_dtypes` with `casting`, `op_axes` and orders C/F/A/K; and the protocol (`next`, `iternext()`, `iter(it)`, `value`, `finished`, `iterindex`, `index`, `multi_index`, `shape`, `ndim`, `itersize`, `nop`, `operands`, `reset`, `close`, `with`). A buffered write-back through a cast becomes visible at exhaustion or close, as in NumPy
+
+## scikit-learn (`sklearn.linear_model`)
+
+An inference-only model of scikit-learn 1.7.2's `LinearRegression` and binary
+`LogisticRegression` ([#12008](https://github.com/esbmc/esbmc/pull/12008)). The
+program sets `coef_`, `intercept_` and, for `LogisticRegression`, `classes_`,
+and then calls `predict` (or, on a `LogisticRegression`, `decision_function`):
+
+```python
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+
+clf = LogisticRegression()
+clf.coef_ = np.array([[1.5, -2.0]])
+clf.intercept_ = np.array([0.25])
+clf.classes_ = np.array([0, 1])
+
+x0: float = nondet_float()
+x1: float = nondet_float()
+__ESBMC_assume(x0 >= 1.0 and x0 <= 2.0)
+__ESBMC_assume(x1 >= 0.0 and x1 <= 0.5)
+assert clf.predict([[x0, x1]])[0] == 1
+```
+
+- A score `X @ coef_ + intercept_` is any double within the rounding-error
+  bound of a dot product summed in any order, so a verdict holds whatever
+  summation order or FMA use the BLAS library chooses. The score is
+  unconstrained when a sum could overflow.
+- An empty `X`, a row with the wrong number of features, and NaN or infinity in
+  `X` raise `ValueError`, as scikit-learn's input validation does.
+- The result of `predict` and `decision_function` supports `len()`, indexing
+  and a `for` loop.
+- The import must have the form `from sklearn.<module> import <estimator>`.
+- Refused, either at conversion or by a failed assertion that no `except`
+  clause catches: `fit`, multiclass models, float `classes_`, an integer
+  `coef_`, a 2-D `coef_` or an array intercept for `LinearRegression`, more
+  than one `LogisticRegression` intercept, `==`, `!=` and the truth value of a
+  `predict` result, and a read of a private name such as `clf._scores`.

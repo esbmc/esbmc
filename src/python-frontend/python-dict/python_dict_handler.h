@@ -82,6 +82,7 @@
 #include <util/irep/expr.h>
 #include <nlohmann/json.hpp>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -244,6 +245,20 @@ public:
   /// Stop a lookup with a key of unknown type, which would never match.
   void refuse_untyped_key(const typet &key_type, const locationt &location);
 
+  /// Whether the dict whose keys member is @p keys may hold @p key's number
+  /// under another type: 1, 1.0 and True are one key. False when no key type
+  /// is recorded, as for a nondet dict or a parameter.
+  bool may_hold_other_number_key(const exprt &key, const exprt &keys) const;
+
+  /// @p find_call, or a search of the same keys for @p key by value.
+  codet key_lookup(
+    const code_function_callt &find_call,
+    const exprt &key,
+    const nlohmann::json &node);
+
+  /// Whether @p key is one of @p keys.
+  exprt contains_key(const exprt &key, const exprt &keys);
+
   /// Stop a read of unknown type that can see a value other than a scalar.
   void refuse_untyped_aggregate_read(
     const exprt &dict_expr,
@@ -253,6 +268,20 @@ public:
 
   /// Report @p message as unsupported where the read runs and end the path.
   void refuse(const std::string &message, const locationt &location);
+
+  /// The classes, by name, of the instances stored in the dict @p dict_id
+  /// under @p key, or under any key when @p key is empty.
+  std::map<std::string, typet>
+  stored_instance_classes(const std::string &dict_id, const std::string &key);
+
+  /// The class of the instances a read of @p dict_expr at @p slice_node can
+  /// see, or @p read_type when it sees none. Refuses a read that can see two
+  /// classes.
+  typet stored_instance_type(
+    const exprt &dict_expr,
+    const nlohmann::json &slice_node,
+    const typet &read_type,
+    const locationt &location);
 
   /**
    * @brief Handles dictionary subscript assignment (e.g., `dict['key'] =
@@ -437,6 +466,10 @@ public:
     const exprt &obj_value,
     const typet &type,
     bool as_reference = false);
+
+  /// The number the PyObject @p obj holds, as a float. A `dict[K, float]` may
+  /// hold an int or a bool, which keeps its own type_id and bytes.
+  exprt read_as_float(const exprt &obj) const;
 
   /// The value type a dict literal not bound to an annotated name takes, such
   /// as one passed straight to an annotated parameter (#8016).

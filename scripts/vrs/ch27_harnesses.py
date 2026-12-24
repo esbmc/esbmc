@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Write the Challenge 27 (`alloc::sync::Arc` and `sync::Weak`) harness crates for
+the native Rust frontend, one directory per harness, each with a main.rs.
+
+Every harness calls the public `Arc`/`Weak` method named in the challenge on a
+nondeterministic payload and states the specification as assertions on the
+payload and on `strong_count`/`weak_count`. A `_fail` crate violates the
+method's precondition or asserts a wrong value and must read FAILED. The
+harnesses use alloc's own bodies; no code is copied. They are not Kani's
+`proof_for_contract` harnesses and carry no contracts.
+
+usage: ch27_harnesses.py <output directory>
+"""
+import sys
+from pathlib import Path
+
+cases = {}
+
+
+def case(name, body, pre="use std::sync::{Arc, Weak};\n"):
+    cases[name] = pre + body
+
+
+for t in ("u8", "u32", "i64"):
+    case(f"new_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let r = Arc::new(x);
+    assert!(*r == x);
+    assert!(Arc::strong_count(&r) == 1 && Arc::weak_count(&r) == 0);
+}}
+''')
+    case(f"new_{t}_fail", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let r = Arc::new(x);
+    assert!(*r != x);
+}}
+''')
+    case(f"clone_drop_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let b = Arc::clone(&a);
+    assert!(Arc::strong_count(&a) == 2 && Arc::ptr_eq(&a, &b) && *b == x);
+    drop(b);
+    assert!(Arc::strong_count(&a) == 1);
+}}
+''')
+    case(f"try_unwrap_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    match Arc::try_unwrap(a) {{
+        Ok(v) => assert!(v == x),
+        Err(_) => panic!(),
+    }}
+    let a = Arc::new(x);
+    let b = a.clone();
+    assert!(Arc::try_unwrap(a).is_err());
+    assert!(Arc::strong_count(&b) == 1);
+}}
+''')
+    case(f"try_unwrap_{t}_fail", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let _b = a.clone();
+    assert!(Arc::try_unwrap(a).is_ok());
+}}
+''')
+    case(f"into_inner_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let b = a.clone();
+    assert!(Arc::into_inner(a).is_none());
+    assert!(Arc::into_inner(b) == Some(x));
+}}
+''')
+    case(f"get_mut_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let y = esbmc::any_{t}();
+    let mut a = Arc::new(x);
+    *Arc::get_mut(&mut a).unwrap() = y;
+    assert!(*a == y);
+    let b = a.clone();
+    assert!(Arc::get_mut(&mut a).is_none());
+    drop(b);
+    assert!(Arc::get_mut(&mut a).is_some());
+}}
+''')
+    case(f"get_mut_{t}_fail", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let mut a = Arc::new(x);
+    let _b = a.clone();
+    assert!(Arc::get_mut(&mut a).is_some());
+}}
+''')
+    case(f"downgrade_upgrade_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let w = Arc::downgrade(&a);
+    assert!(Arc::weak_count(&a) == 1);
+    assert!(*w.upgrade().unwrap() == x);
+    drop(a);
+    assert!(w.upgrade().is_none());
+}}
+''')
+    case(f"as_ptr_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let p = Arc::as_ptr(&a);
+    assert!(unsafe {{ *p }} == x);
+}}
+''')
+    case(f"into_raw_from_raw_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let p = Arc::into_raw(a);
+    let a = unsafe {{ Arc::from_raw(p) }};
+    assert!(*a == x && Arc::strong_count(&a) == 1);
+}}
+''')
+    case(f"increment_strong_count_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let p = Arc::into_raw(a);
+    unsafe {{ Arc::increment_strong_count(p) }};
+    let a = unsafe {{ Arc::from_raw(p) }};
+    assert!(Arc::strong_count(&a) == 2);
+    unsafe {{ Arc::decrement_strong_count(p) }};
+    assert!(Arc::strong_count(&a) == 1 && *a == x);
+}}
+''')
+    case(f"decrement_strong_count_{t}_fail", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let p = Arc::into_raw(a);
+    unsafe {{ Arc::decrement_strong_count(p) }};
+    let a = unsafe {{ Arc::from_raw(p) }};
+    assert!(*a == x);
+}}
+''')
+    case(f"weak_into_raw_from_raw_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let w = Arc::downgrade(&a);
+    let p = Weak::into_raw(w);
+    let w = unsafe {{ Weak::from_raw(p) }};
+    assert!(*w.upgrade().unwrap() == x && Arc::weak_count(&a) == 1);
+}}
+''')
+    case(f"default_{t}", f'''
+fn main() {{
+    let a: Arc<{t}> = Arc::default();
+    assert!(*a == 0 && Arc::strong_count(&a) == 1);
+}}
+''')
+    case(f"new_uninit_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let mut a = Arc::<{t}>::new_uninit();
+    Arc::get_mut(&mut a).unwrap().write(x);
+    let a = unsafe {{ a.assume_init() }};
+    assert!(*a == x);
+}}
+''')
+    case(f"pin_{t}", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let p = Arc::pin(x);
+    assert!(*p == x);
+}}
+''')
+    case(f"ptr_eq_{t}_fail", f'''
+fn main() {{
+    let x = esbmc::any_{t}();
+    let a = Arc::new(x);
+    let b = Arc::new(x);
+    assert!(Arc::ptr_eq(&a, &b));
+}}
+''')
+
+case("from_slice_copy", '''
+fn main() {
+    let x = esbmc::any_u8();
+    let s = [x, 7u8];
+    let r: Arc<[u8]> = Arc::from(&s[..]);
+    assert!(r.len() == 2 && r[0] == x && r[1] == 7);
+}
+''')
+case("from_vec", '''
+fn main() {
+    let x = esbmc::any_u8();
+    let r: Arc<[u8]> = Arc::from(vec![x, 7u8]);
+    assert!(r.len() == 2 && r[0] == x);
+}
+''')
+case("from_box", '''
+fn main() {
+    let x = esbmc::any_u8();
+    let r: Arc<u8> = Arc::from(Box::new(x));
+    assert!(*r == x);
+}
+''')
+case("new_cyclic", '''
+fn main() {
+    let x = esbmc::any_u8();
+    struct S { v: u8, me: Weak<S> }
+    let r = Arc::new_cyclic(|w| S { v: x, me: w.clone() });
+    assert!(r.v == x && Arc::ptr_eq(&r, &r.me.upgrade().unwrap()));
+}
+''')
+case("downcast", '''
+use std::any::Any;
+fn main() {
+    let x = esbmc::any_u8();
+    let r: Arc<dyn Any + Send + Sync> = Arc::new(x);
+    assert!(*r.downcast::<u8>().unwrap() == x);
+}
+''', pre="use std::sync::Arc;\n")
+case("make_mut", '''
+fn main() {
+    let x = esbmc::any_u8();
+    let mut a = Arc::new(x);
+    let b = a.clone();
+    *Arc::make_mut(&mut a) = x.wrapping_add(1);
+    assert!(*b == x && *a == x.wrapping_add(1));
+}
+''')
+case("unwrap_or_clone", '''
+fn main() {
+    let x = esbmc::any_u8();
+    let a = Arc::new(x);
+    let b = a.clone();
+    assert!(Arc::unwrap_or_clone(a) == x);
+    assert!(Arc::unwrap_or_clone(b) == x);
+}
+''')
+
+
+def main():
+    out = Path(sys.argv[1])
+    for name, src in cases.items():
+        d = out / f"arc_{name}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "main.rs").write_text(src.lstrip("\n"))
+    print(len(cases), "crates")
+
+
+main()

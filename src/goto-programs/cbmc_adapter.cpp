@@ -1787,19 +1787,24 @@ bool fix_builtin_call(irept &code)
   // nil (the return value is often discarded). The instruction stays a
   // FUNCTION_CALL, so return false: the caller then keeps CBMC's original
   // FUNCTION_CALL instruction type rather than forcing it to ASSIGN.
-  static const std::unordered_map<std::string, const char *> mem_intrinsics = {
-    {"memcpy", "c:@F@__ESBMC_memcpy"},
-    {"memset", "c:@F@__ESBMC_memset"},
-    {"memmove", "c:@F@__ESBMC_memmove"},
-    {"memcmp", "c:@F@__ESBMC_memcmp"}};
+  //
+  // goto-instrument --dfcc passes the caller's write set as an extra last
+  // argument, which the intrinsic does not check. A call that writes keeps
+  // CBMC's body then, which checks each write against the set before its
+  // ARRAY_* instruction (#12638); memcmp writes nothing, so it drops the set.
+  // The second field is the most arguments a retargeted call may carry.
+  static const std::unordered_map<std::string, std::pair<const char *, size_t>>
+    mem_intrinsics = {
+      {"memcpy", {"c:@F@__ESBMC_memcpy", 3}},
+      {"memset", {"c:@F@__ESBMC_memset", 3}},
+      {"memmove", {"c:@F@__ESBMC_memmove", 3}},
+      {"memcmp", {"c:@F@__ESBMC_memcmp", 4}}};
   auto mem_it = mem_intrinsics.find(callee);
-  if (mem_it != mem_intrinsics.end())
+  const size_t nargs = sub[2].get_sub().size();
+  if (mem_it != mem_intrinsics.end() && nargs <= mem_it->second.second)
   {
-    code.get_sub()[1].set("identifier", mem_it->second);
-    // goto-instrument --dfcc passes the caller's write set as an extra last
-    // argument; the intrinsic takes three and does not check write sets.
-    if (sub[2].get_sub().size() > 3)
-      code.get_sub()[2].get_sub().resize(3);
+    code.get_sub()[1].set("identifier", mem_it->second.first);
+    code.get_sub()[2].get_sub().resize(std::min<size_t>(nargs, 3));
     return false;
   }
 
@@ -2233,10 +2238,10 @@ const char *rewrite_contract_havoc(irept &code)
 // numbering, see map_cbmc_instruction_type), or null when `code` is not one of
 // them. The rest are declined by throwing, which create_goto_program's handler
 // turns into a graceful error exit (roadmap §4.7): migrate would otherwise
-// abort() on them (SIGABRT). These reach the adapter only from an explicit
-// __CPROVER_array_set / _array_equal -- CBMC's own memset lowering is
-// retargeted to __ESBMC_memset in fix_builtin_call before its ARRAY_SET body
-// runs (§4.8).
+// abort() on them (SIGABRT). These reach the adapter from an explicit
+// __CPROVER_array_set / _array_equal, and from CBMC's own memset body only
+// when --dfcc gave the call a write set: fix_builtin_call retargets any other
+// memset to __ESBMC_memset before its ARRAY_SET body runs (§4.8).
 const char *rewrite_whole_object_codet(
   irept &code,
   const std::unordered_map<std::string, irept> &payload_extent)

@@ -153,7 +153,7 @@ inline exprt promote_to_complex(const exprt &value)
   // Bool cannot be directly typecast to float64 in the SMT encoder.
   // Convert bool → int first; make_complex will then typecast int → double.
   exprt real = value;
-  if (real.type().is_bool())
+  if (is_bool_type(migrate_type(real.type())))
     real = typecast_exprt(real, long_long_int_type());
 
   return make_complex(real, from_double(0.0, cached_double_type()));
@@ -279,6 +279,11 @@ public:
    */
   static typet python_int_typet();
 
+  /// The type a container cell of type @p t has. The list model compares sizes
+  /// before values, so python_int_typet() is stored at the size of other ints;
+  /// under --ir the cast keeps the value.
+  static typet int_storage_type(const typet &t);
+
   /// Bit width of python_int_typet() — exposed for callsites that need to
   /// compute representable ranges (e.g. constant-fold exponent caps).
   static unsigned python_int_width();
@@ -311,6 +316,9 @@ public:
   typet get_list_type(const nlohmann::json &list_value) const;
 
   const typet get_list_type() const;
+
+  /// Whether @p t is get_list_type(), the pointer to the list model.
+  static bool is_list_type(const typet &t);
 
   typet get_list_element_type() const;
 

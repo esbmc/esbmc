@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 5
+^ *FAILED +\[global\.assertion\.[0-9]+\] +line +19 +Unsupported: a dict that holds instances of more than one class passed to a function$
+^VERIFICATION FAILED$
