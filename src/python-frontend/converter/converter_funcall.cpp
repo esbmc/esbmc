@@ -1482,7 +1482,13 @@ python_converter::call_returned_function(const nlohmann::json &element)
     for (const auto &arg : element["args"])
       operands.push_back(call_as_value(
         convert_argument(element, arg, operands, operands.size())));
+    // A function-typed callee: a statement made of this call, as a list
+    // append inside a comprehension makes it, is not dereferenced for it
+    // (#13017). A call that may return different types keeps the pointer,
+    // which guard_tagged_callee checks ahead of the call.
     call.function() = operands.front();
+    if (!element.contains("esbmc_tagged_call"))
+      call.function() = dereference_exprt(operands.front(), callee_pointer);
     call.arguments().assign(operands.begin() + 1, operands.end());
   }
   refuse_unbound_parameters(call, *callee_type, is_lambda);
