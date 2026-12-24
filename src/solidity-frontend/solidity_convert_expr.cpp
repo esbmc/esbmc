@@ -1756,11 +1756,8 @@ bool solidity_convertert::get_contract_member_call_expr(
   // kind "typeConversion". In that case, unwrap the cast chain to find the
   // innermost contract variable reference.
   nlohmann::json resolved_caller = caller_expr_json;
-  while (resolved_caller.contains("nodeType") &&
-         resolved_caller["nodeType"] == "FunctionCall" &&
-         resolved_caller.value("kind", "") == "typeConversion" &&
-         resolved_caller.contains("arguments") &&
-         resolved_caller["arguments"].size() == 1)
+  while (SolidityGrammar::get_expression_t(resolved_caller) ==
+         SolidityGrammar::TypeConversionExpression)
   {
     resolved_caller = resolved_caller["arguments"][0];
   }
@@ -1776,11 +1773,6 @@ bool solidity_convertert::get_contract_member_call_expr(
 
   // 0 is no declaration's id
   const int contract_var_id = resolved_caller.value("referencedDeclaration", 0);
-  if (!is_address_cast && contract_var_id == 0)
-  {
-    log_error("cannot resolve contract variable reference in inline type cast");
-    return true;
-  }
 
   side_effect_expr_function_callt call;
   assert(!current_baseContractName.empty());
@@ -1804,6 +1796,11 @@ bool solidity_convertert::get_contract_member_call_expr(
       log_error("Casting an address to the enclosing contract is unsupported");
       return true;
     }
+  }
+  else if (contract_var_id == 0)
+  {
+    log_error("cannot resolve contract variable reference in inline type cast");
+    return true;
   }
   else if (base_expr_json.empty())
   {
