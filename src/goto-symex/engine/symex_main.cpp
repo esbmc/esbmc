@@ -71,6 +71,19 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   return false;
 }
 
+bool goto_symext::is_settled_violation(const std::string &msg) const
+{
+  if (
+    base_case || !options.get_bool_option("k-step-property-table") ||
+    options.get_bool_option("keep-verified-claims"))
+    return false;
+
+  std::lock_guard lock(goto_functionst::reached_claims_mutex);
+  return !goto_functionst::reached_claims.empty() &&
+         goto_functionst::reached_claims.count(
+           property_key(*cur_state->source.pc, msg));
+}
+
 void goto_symext::claim(
   const expr2tc &claim_expr,
   const std::string &msg,
@@ -78,6 +91,9 @@ void goto_symext::claim(
 {
   // Can happen when evaluating certain special intrinsics. Gulp.
   if (cur_state->guard.is_false())
+    return;
+
+  if (is_settled_violation(msg))
     return;
 
   ++total_claims;

@@ -1,6 +1,6 @@
-/* assert(*p == 0) fails at k = 1 and is skipped; the bounds check raised in
-   its guard goes with it, so no later base case solves that check. The
-   forward condition must not promote it: it fails at i == 2. */
+/* assert(*p == 0) fails at k = 1 and asserts nothing at a larger k, but the
+   bounds check raised in its guard is still solved there: it fails at
+   i == 2. */
 #include <assert.h>
 
 int main()

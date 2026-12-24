@@ -43,6 +43,7 @@
 #include <langapi/language_util.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
+#include <pointer-analysis/dereference.h>
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
 #include <util/base/filesystem.h>
@@ -105,9 +106,7 @@ static std::string pytest_output_dir(const optionst &options)
   return dir.empty() ? pytest_generator::default_output_dir : dir;
 }
 
-std::unordered_set<std::string> goto_functionst::reached_claims;
 std::unordered_multiset<std::string> goto_functionst::reached_mul_claims;
-std::mutex goto_functionst::reached_claims_mutex;
 std::mutex goto_functionst::reached_mul_claims_mutex;
 std::mutex goto_functionst::clear_claims_mutex;
 /* Coverage-completeness bookkeeping. File-scope rather than shared state on
@@ -1005,7 +1004,7 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
 /*
   For incremental-bmc and k-induction
   Whenever an error_trace or successful_trace is reported
-  we finish reasoning this claims, thereby converting it to SKIP
+  we finish reasoning this claims, so its instruction asserts nothing anymore
 */
 void bmct::clear_verified_claims_in_ssa(
   symex_target_equationt &local_eq,
@@ -1060,7 +1059,16 @@ void bmct::clear_verified_claims_in_goto(
 
       if (match)
       {
-        instr.make_skip();
+        // A check raised while evaluating the guard, such as a NULL
+        // dereference, may first appear at a larger k: keep evaluating it.
+        const expr2tc guard = instr.guard;
+        if (!is_goto_cov && dereferencet::has_dereference(guard))
+        {
+          instr.make_other();
+          instr.code = code_expression2tc(guard);
+        }
+        else
+          instr.make_skip();
       }
     }
   }
