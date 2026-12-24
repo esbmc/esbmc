@@ -19,7 +19,7 @@ limitations.
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
 | float methods that call libm through std's `cmath` (`tan`, `asin`, `sinh`, `exp_m1`, `ln_1p`, `cbrt`, `hypot`, ...) | none | rejected | `unsupported_float_tan` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
-| `f32::min`, `f32::max`, `f64::min`, `f64::max` | | in progress (this PR) | | |
+| `f32::min`, `f32::max`, `f64::min`, `f64::max` (core's `minimum_number_nsz_f32`, `maximum_number_nsz_f32`, ... intrinsics), called directly or as function values | `rust_opt::float_min`, `float_max`: for min, `if2t(isnan2t(y) \|\| x < y \|\| (x == y && nondet), x, y)`; max tests `y < x` | supported (this PR) | `float_min_*`, `float_max_*` | the other operand if one is NaN, NaN if both are. Rust leaves open which of two equal operands is returned, so the sign of `(-0.0).min(0.0)` is drawn afresh by each call. Rejected before |
 | `f32::sin`, `f64::sin`, `f32::cos`, `f64::cos` (core's `sinf32`, `sinf64`, `cosf32`, `cosf64` intrinsics, reached from std's inherent methods) | `rust_opt::float_enclosure`: `dst = if2t(isnan(x) \|\| isinf(x), NaN, if2t(x == 0, exact, nondet))` followed by `code_assume2t(!(finite && x != 0) \|\| -1 <= dst && dst <= 1)`; `exact` is `x` for sin (keeps the zero's sign) and 1 for cos | supported (this PR) | `float_sin_bound_pass`, `float_sin_zero_pass`, `float_cos_zero_pass`, `float_cos_zero_fail`, `float_sin_inf_fail`, `float_sin_negzero_fail` | Rust leaves the precision of sin and cos to the platform's libm, so the result is an enclosure, not a value: any value in [-1, 1] for a finite nonzero argument (every libm returns a faithfully rounded result, never beyond 1), NaN for a NaN or an infinity, exactly `x` for sin of a zero and exactly 1 for cos of a zero (IEEE 754-2019 9.2, true of glibc, musl and macOS libm). Every call draws an independent value, so `x.sin() == x.sin()` can fail spuriously. Kani's CBMC model is weaker at zero: it proves `cos(0) == 1` but not `sin(0) == 0`, so `float_sin_zero_pass` reads FAILED under Kani (the native run agrees with ESBMC). `float_sin_inf_fail` and `float_sin_negzero_fail` read SUCCESSFUL if an infinity is treated as finite or the sign of a zero is dropped; `float_sin_bound_pass` reads FAILED without the bound; `tan` and the inverse functions stay rejected (`unsupported_float_tan`) |
 | `f32::powi`, `f64::powi` (core's `powif32`, `powif64` intrinsics, reached from the inherent methods) | `rust_opt::float_enclosure` variant 2 (`lhs` the base, `rhs` the `i32` exponent): `dst = if2t(n == 0, 1, if2t(isnan(x), NaN, nondet))` and `code_assume2t(n == 0 \|\| isnan(x) \|\| (!isnan(dst) && ((n & 1) != 0 ? signbit(dst) == signbit(x) : !signbit(dst))))` | supported (this PR) | `float_powi_even_pass`, `float_powi_zero_pass`, `float_powi_odd_sign_pass`, `float_powi_odd_sign_fail`, `float_powi_even_zero_fail`, `float_powi_nan_fail` | Rust leaves the precision of `powi` to the platform, so the result is an enclosure: 1 for the exponent 0 (any base, NaN included), NaN for a NaN base, otherwise any non-NaN value with the base's sign bit for an odd exponent and a clear sign bit for an even one (zeros and infinities included: `(-0.0).powi(3)` is `-0.0` or `-inf`, `(-inf).powi(2)` is `+inf`). No magnitude is claimed, so `x.powi(2) == x * x` and `x.powi(2) >= x` stay unprovable. Each call draws an independent value. `float_powi_odd_sign_fail` reads SUCCESSFUL if the sign rule over-constrains the result, `float_powi_even_pass` and `float_powi_odd_sign_pass` read FAILED without it; `tan` and the inverse functions stay rejected (`unsupported_float_tan`) |
 | `f32` and `f64` `exp`, `exp2`, `ln`, `log2`, `log10` (core's `expf32`, `logf32`, ... intrinsics, reached from std's inherent methods; `log(base)` divides two `ln`) | `rust_opt::float_enclosure` variants 3 to 7: `dst = if2t(special, value, nondet)` and `code_assume2t(special \|\| low <= dst && dst <= high && ...)`. `exp`: with `x * log2(e) = i + f`, the bounds are `2^i` times three lines below and two chords above `2^f`; logarithms: with `x = 2^e * (1 + g)`, `e` plus two chords below and three lines above `log2(1 + g)`, scaled. The lines are 16.16 fixed-point `signedbv_type2t(32)` arithmetic, moved from and to the float's encoding by `bitcast2t` | supported (this PR) | `float_exp_*`, `float_exp2_*`, `float_log_*`, `float_log2_*` | libm's precision is unspecified, so each result is an interval, widened by 2^-10, far above any libm's error. `exp` lies within about 3% of the true value and a logarithm within about 0.05 of the true `log2`. Exact: NaN for a NaN (and for the logarithm of a negative number), `exp(+-0) = 1`, `exp(-inf) = +0`, `ln(+-0) = -inf`, `ln(1) = 0`, infinities. `exp(x) >= 1` exactly for `x >= 0` and `ln(x) >= 0` exactly for `x >= 1`, up to equality. `exp` beyond the exponent range may be infinite (above) or anything from 0 to `2^(2 - bias)` (below); the logarithm of a subnormal is bounded only by the subnormal range. Each call draws an independent value, so monotonicity and `x.exp() == x.exp()` stay unprovable |
@@ -1596,8 +1596,8 @@ changed line were each reported as disagreements.
   unsupported. `str` iteration helpers beyond `bytes`, `chars`, `split` and
   `match_indices` are rejected.
   `Ord::clamp` is supported (see the ordering row). Float
-  methods that call libm through `cmath` (`tan`, `sinh`, ...) and `min`/`max`
-  are rejected.
+  methods that call libm through `cmath` (`tan`, `sinh`, ...) are rejected, and so are the
+  unstable `minimum` and `maximum`.
 - Range loops are checked with `ub_checks()` true; a `for` loop with a
   nondet bound needs `--incremental-bmc` or `--k-induction`, because plain
   BMC unwinds `Range::next` without bound (a `while i < n` loop over `u8`
@@ -5381,3 +5381,42 @@ address (`fn_raw_pointer_distinct_fail`), and Miri gives two casts of one functi
   `!p.wrapping_sub(p as usize).is_null()` reads SUCCESSFUL, though the result is null.
 - Next run: that null check, then the bits of a NaN read through a raw pointer to an integer once
   #13248 is merged.
+
+## Float `min` and `max` increment
+
+Taken ahead of the NaN bits item: `min` and `max` are stable, common, and were rejected although
+`floatbv_type2t` comparisons express them. Existing irep2 only (`if2t`, `isnan2t`, `lessthan2t`,
+`equality2t`, `sideeffect2t` nondet); no shared code.
+
+- Fixtures (new, 10): `float_min_max_{pass,f64_pass,nan_pass,zero_pass}`, `float_min_fold_pass`,
+  `float_{min,max}_fail`, `float_max_nan_fail`, `float_{min,max}_zero_fail`. Removed:
+  `unsupported_float_min`, which now verifies.
+- GOTO (`float_max_fail`, short-circuit temporaries renamed): `t3 = isnan(other)`, else
+  `t2 = other < self`, else `t1 = self == other ? NONDET(_Bool) : 0`; `ASSIGN _0=t3 ? self : other`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 1696/1696, Z3 4.13.3 1696/1696.
+  Unit tests: 988/988. Built with LLVM 22.1.6.
+- Native oracle: 9/10 agree (Bitwuzla), 4/5 `_fail` ones with Z3's counterexamples. Kani 0.69.0:
+  9/10 agree. Both disagreements are the oracle's: for `-0.0` and `0.0`, unoptimised x86 code
+  returns the second operand and Kani's model the first. So the native run confirms
+  `float_min_zero_fail` and Kani confirms `float_max_zero_fail`, which needs the first operand.
+- Mutation: master rejects all 10. min and max swapped, no NaN test, the NaN test on the wrong
+  operand, and always the first or always the second of two equal operands each fail at least one
+  fixture. No fixture pins that two calls draw independently, since no oracle could confirm it.
+- Coverage (gcov, Bitwuzla, this increment's fixtures): 6 of 6 added executable C++ lines. The
+  driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none stops at a float `min` or `max`.
+
+| Outcome (per harness) | master `acfbfff2b` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- The 43 rejections by first diagnostic: calls 11, local types 11 (7 of them unions with padded
+  structs), `extern` functions 8, transmutes in the crate 4, unsafe calls 3, `fn` pointer
+  comparisons 2, expressions 2, constants 1, unsize coercions 1.
+- Next run: the bits of a NaN read through a raw pointer to an integer (a wrong SUCCESSFUL, see
+  Open limitations), then `Vec::split_off` and `append` (alloc's `append_elements`).
