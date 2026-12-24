@@ -95,9 +95,7 @@ static bool asserted_unconditionally(const expr2tc &e, const irep_idt &name)
   // as an operand of a comparison, says nothing about whether the clause
   // demands it, so recursing into other node kinds would over-approximate.
   // The frontend may wrap the temp in a cast or compare it against zero.
-  expr2tc leaf = e;
-  while (is_typecast2t(leaf))
-    leaf = to_typecast2t(leaf).from;
+  expr2tc leaf = strip_typecasts(e);
   // The frontend may compare the temp against zero with the constant on
   // either side; both are the same assertion.
   if (is_notequal2t(leaf))
@@ -108,8 +106,7 @@ static bool asserted_unconditionally(const expr2tc &e, const irep_idt &name)
     else if (is_constant_number(ne.side_1))
       leaf = ne.side_2;
   }
-  while (is_typecast2t(leaf))
-    leaf = to_typecast2t(leaf).from;
+  leaf = strip_typecasts(leaf);
 
   return is_symbol2t(leaf) && to_symbol2t(leaf).thename == name;
 }
@@ -1630,9 +1627,7 @@ goto_programt code_contractst::generate_checking_wrapper(
     // Strip typecasts (e.g. (void*)(&hdr_len) → &hdr_len) to recover the
     // true type.  __ESBMC_is_fresh takes void* so the frontend inserts an
     // implicit cast, losing the actual type of the pointed-to pointer.
-    expr2tc stripped = info.ptr_arg;
-    while (is_typecast2t(stripped))
-      stripped = to_typecast2t(stripped).from;
+    expr2tc stripped = strip_typecasts(info.ptr_arg);
 
     // Determine the lvalue to assign the malloc result to.
     //
@@ -1714,9 +1709,7 @@ goto_programt code_contractst::generate_checking_wrapper(
   std::set<irep_idt> is_fresh_allocated_params, is_fresh_separated_params;
   for (const auto &info : is_fresh_calls)
   {
-    expr2tc stripped = info.ptr_arg;
-    while (is_typecast2t(stripped))
-      stripped = to_typecast2t(stripped).from;
+    expr2tc stripped = strip_typecasts(info.ptr_arg);
     if (is_address_of2t(stripped))
       stripped = to_address_of2t(stripped).ptr_obj;
     if (!is_symbol2t(stripped))
@@ -2242,9 +2235,7 @@ expr2tc code_contractst::replace_return_value_in_expr(
       else
       {
         // Peel any intermediate typecasts to find the underlying symbol.
-        expr2tc inner = cast_source;
-        while (is_typecast2t(inner))
-          inner = to_typecast2t(inner).from;
+        expr2tc inner = strip_typecasts(cast_source);
 
         if (is_symbol2t(inner))
         {
@@ -2712,8 +2703,7 @@ expr2tc code_contractst::try_replace_ptr_region_old(
   expr2tc base = add.side_1;
   if (is_dereference2t(base))
     base = to_dereference2t(base).value;
-  while (is_typecast2t(base))
-    base = to_typecast2t(base).from;
+  base = strip_typecasts(base);
 
   if (!is_symbol2t(base) || !is_old_temp_symbol(base))
     return expr2tc();
@@ -2751,11 +2741,8 @@ expr2tc code_contractst::replace_old_in_expr(
   if (is_dereference2t(expr))
   {
     const dereference2t &deref = to_dereference2t(expr);
-    expr2tc ptr_expr = deref.value;
-
     // Strip typecasts to find the underlying symbol
-    while (is_typecast2t(ptr_expr))
-      ptr_expr = to_typecast2t(ptr_expr).from;
+    expr2tc ptr_expr = strip_typecasts(deref.value);
 
     if (
       expr2tc region_replacement =
@@ -2840,9 +2827,7 @@ static bool find_ptr_region_use(
   if (inside_quantifier && is_dereference2t(expr))
   {
     const dereference2t &deref = to_dereference2t(expr);
-    expr2tc ptr_expr = deref.value;
-    while (is_typecast2t(ptr_expr))
-      ptr_expr = to_typecast2t(ptr_expr).from;
+    expr2tc ptr_expr = strip_typecasts(deref.value);
 
     if (is_add2t(ptr_expr))
     {
@@ -2854,8 +2839,7 @@ static bool find_ptr_region_use(
       expr2tc base = to_add2t(ptr_expr).side_1;
       if (is_dereference2t(base))
         base = to_dereference2t(base).value;
-      while (is_typecast2t(base))
-        base = to_typecast2t(base).from;
+      base = strip_typecasts(base);
       if (is_symbol2t(base) && to_symbol2t(base).thename == old_temp_thename)
       {
         out_elem_type = deref.type;
@@ -3308,9 +3292,7 @@ void code_contractst::materialize_ptr_deref_array_field(
 /// stripping has to be revisited with it.
 static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
 {
-  expr2tc e = target;
-  while (is_typecast2t(e))
-    e = to_typecast2t(e).from;
+  expr2tc e = strip_typecasts(target);
 
   // `__ESBMC_assigns(*p)`: the whole pointee, hence every field. A bare `p`
   // names the pointer, not what it points at, so it is deliberately not
@@ -3318,9 +3300,7 @@ static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
   // never granted.
   if (is_dereference2t(e))
   {
-    expr2tc whole = to_dereference2t(e).value;
-    while (is_typecast2t(whole))
-      whole = to_typecast2t(whole).from;
+    expr2tc whole = strip_typecasts(to_dereference2t(e).value);
     return is_symbol2t(whole) ? whole : expr2tc();
   }
 
@@ -3333,9 +3313,7 @@ static expr2tc assigns_target_base(const expr2tc &target, const irep_idt &field)
   if (!is_dereference2t(src))
     return expr2tc();
 
-  expr2tc ptr = to_dereference2t(src).value;
-  while (is_typecast2t(ptr))
-    ptr = to_typecast2t(ptr).from;
+  expr2tc ptr = strip_typecasts(to_dereference2t(src).value);
   return is_symbol2t(ptr) ? ptr : expr2tc();
 }
 
@@ -3405,9 +3383,7 @@ code_contractst::materialize_ptr_deref_snapshots(
       // sizeof(*p).
       if (is_typecast2t(t) && is_pointer_type(t->type))
       {
-        expr2tc base = t;
-        while (is_typecast2t(base))
-          base = to_typecast2t(base).from;
+        expr2tc base = strip_typecasts(t);
         if (is_symbol2t(base) && to_symbol2t(base).thename == param_id)
         {
           try
@@ -3860,56 +3836,62 @@ expr2tc code_contractst::capture_pre_state(
 
 namespace
 {
-/// True if \p e is `p->f`: field \p field of what parameter \p param points at.
-bool is_param_field(
+/// True if \p e is `p->f1->...->fn`: the first \p n fields of \p path, read
+/// from what parameter \p param points at.
+bool is_param_path(
   const expr2tc &e,
   const irep_idt &param,
-  const irep_idt &field)
+  const std::vector<irep_idt> &path,
+  size_t n)
 {
-  const expr2tc m = strip_typecasts(e);
-  if (!is_member2t(m) || to_member2t(m).member != field)
+  const expr2tc s = strip_typecasts(e);
+  if (n == 0)
+    return is_symbol2t(s) && to_symbol2t(s).thename == param;
+  if (!is_member2t(s) || to_member2t(s).member != path[n - 1])
     return false;
-  const expr2tc src = strip_typecasts(to_member2t(m).source_value);
-  if (!is_dereference2t(src))
-    return false;
-  const expr2tc ptr = strip_typecasts(to_dereference2t(src).value);
-  return is_symbol2t(ptr) && to_symbol2t(ptr).thename == param;
+  const expr2tc src = strip_typecasts(to_member2t(s).source_value);
+  return is_dereference2t(src) &&
+         is_param_path(to_dereference2t(src).value, param, path, n - 1);
 }
 
-bool mentions_param_field(
+bool mentions_param_path(
   const expr2tc &e,
   const irep_idt &param,
-  const irep_idt &field)
+  const std::vector<irep_idt> &path)
 {
   if (!e)
     return false;
-  if (is_param_field(e, param, field))
+  if (is_param_path(e, param, path, path.size()))
     return true;
   for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
-    if (mentions_param_field(*e->get_sub_expr(i), param, field))
+    if (mentions_param_path(*e->get_sub_expr(i), param, path))
       return true;
   return false;
 }
 
 /// True if \p e reaches memory through `p->f`, as `*p->f`, `p->f->x` and
-/// `p->f[i]` do.
-bool derefs_param_field(
+/// `p->f[i]` do, where `p->f` is the pointer at \p path.
+bool derefs_param_path(
   const expr2tc &e,
   const irep_idt &param,
-  const irep_idt &field)
+  const std::vector<irep_idt> &path)
 {
   if (!e)
     return false;
   const expr2tc *through = is_dereference2t(e) ? &to_dereference2t(e).value
                            : is_index2t(e)     ? &to_index2t(e).source_value
                                                : nullptr;
-  if (through && mentions_param_field(*through, param, field))
+  if (through && mentions_param_path(*through, param, path))
     return true;
   for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
-    if (derefs_param_field(*e->get_sub_expr(i), param, field))
+    if (derefs_param_path(*e->get_sub_expr(i), param, path))
       return true;
   return false;
 }
+
+/// The number of pointer fields followed from a parameter, which bounds the
+/// snapshots on a wide graph of struct types.
+const size_t max_field_depth = 3;
 } // namespace
 
 void code_contractst::materialize_param_field_pointee_snapshots(
@@ -3931,6 +3913,7 @@ void code_contractst::materialize_param_field_pointee_snapshots(
       params.push_back(
         symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
 
+  std::vector<field_pointer_t> level;
   for (const expr2tc &p : params)
   {
     // As for *p itself, an unjustified backing cannot be read.
@@ -3940,80 +3923,118 @@ void code_contractst::materialize_param_field_pointee_snapshots(
     type2tc pointee = to_pointer_type(p->type).subtype;
     if (is_symbol_type(pointee))
       pointee = ns.follow(pointee);
-    if (!is_struct_type(pointee))
-      continue;
-    const struct_type2t &st = to_struct_type(pointee);
-    for (size_t f = 0; f < st.members.size(); ++f)
-      snapshot_field_pointee(
-        p,
-        member2tc(
-          st.members[f], dereference2tc(pointee, p), st.member_names[f]),
-        params,
-        assigns_targets,
-        wrapper,
-        location,
-        func_name,
-        result);
+    if (is_struct_type(pointee))
+      level.push_back(
+        {p,
+         {},
+         p,
+         and2tc(notequal2tc(p, gen_zero(p->type)), valid_object2tc(p)),
+         pointee,
+         {pointee}});
   }
+
+  // An object a pointer parameter, or a shorter path, points at is checked
+  // through that pointer, where the assigns clause may allow its writes.
+  std::vector<expr2tc> shallower = params;
+  for (size_t depth = 0; depth < max_field_depth && !level.empty(); ++depth)
+    level = snapshot_field_pointees(
+      level, shallower, assigns_targets, wrapper, location, func_name, result);
 }
 
-void code_contractst::snapshot_field_pointee(
-  const expr2tc &p,
-  const expr2tc &field_expr,
-  const std::vector<expr2tc> &params,
+std::vector<code_contractst::field_pointer_t>
+code_contractst::snapshot_field_pointees(
+  const std::vector<field_pointer_t> &level,
+  std::vector<expr2tc> &shallower,
   const std::vector<expr2tc> &assigns_targets,
   goto_programt &wrapper,
   const locationt &location,
   const std::string &func_name,
   std::vector<global_ptr_snapshot_t> &result)
 {
-  const type2tc &ftype = field_expr->type;
-  const type2tc target =
-    is_pointer_type(ftype) ? snapshot_pointee(ftype, ns) : type2tc();
-  const irep_idt &param = to_symbol2t(p).thename;
-  const irep_idt &field = to_member2t(field_expr).member;
-  if (
-    !target ||
-    std::any_of(
-      assigns_targets.begin(), assigns_targets.end(), [&](const expr2tc &t) {
-        return derefs_param_field(t, param, field);
-      }))
-    return;
-
-  const std::string base =
-    func_name + "_" + std::to_string(ptr_deref_snap_counter++);
   auto capture = [&](const std::string &tag, const expr2tc &rhs) {
     return capture_pre_state(
-      "__ESBMC_frame_fptr_" + tag + "_" + base,
+      "__ESBMC_frame_fptr_" + tag + "_" + func_name + "_" +
+        std::to_string(ptr_deref_snap_counter++),
       rhs,
       wrapper,
       location,
       "frame: capture field pointee pre-state");
   };
 
-  global_ptr_snapshot_t entry;
-  entry.pointee = target;
-  entry.label = "*" + id2string(param) + "->" + id2string(field);
-  const expr2tc p_valid =
-    and2tc(notequal2tc(p, gen_zero(p->type)), valid_object2tc(p));
-  entry.ptr_snap =
-    capture("p", if2tc(ftype, p_valid, field_expr, gen_zero(ftype)));
-  // An object a pointer parameter points at is checked through that
-  // parameter, where the assigns clause may allow its writes.
-  expr2tc valid = and2tc(
-    notequal2tc(entry.ptr_snap, gen_zero(ftype)),
-    valid_object2tc(entry.ptr_snap));
-  for (const expr2tc &q : params)
-    valid = and2tc(valid, not2tc(same_object2tc(entry.ptr_snap, q)));
-  entry.valid_snap = capture("v", valid);
-  entry.val_snap = capture(
-    "x",
-    if2tc(
-      target,
-      entry.valid_snap,
-      dereference2tc(target, entry.ptr_snap),
-      gen_zero(target)));
-  result.push_back(entry);
+  std::vector<field_pointer_t> fields;
+  for (const field_pointer_t &node : level)
+  {
+    const struct_type2t &st = to_struct_type(node.pointee);
+    for (size_t f = 0; f < st.members.size(); ++f)
+    {
+      const type2tc &ftype = st.members[f];
+      const type2tc target =
+        is_pointer_type(ftype) ? snapshot_pointee(ftype, ns) : type2tc();
+      if (!target)
+        continue;
+      field_pointer_t field = node;
+      field.path.push_back(st.member_names[f]);
+      field.ptr = capture(
+        "p",
+        if2tc(
+          ftype,
+          node.reached,
+          member2tc(
+            ftype, dereference2tc(node.pointee, node.ptr), st.member_names[f]),
+          gen_zero(ftype)));
+      field.pointee = target;
+      fields.push_back(field);
+    }
+  }
+
+  std::vector<field_pointer_t> next;
+  for (field_pointer_t &field : fields)
+  {
+    expr2tc valid = and2tc(
+      notequal2tc(field.ptr, gen_zero(field.ptr->type)),
+      valid_object2tc(field.ptr));
+    for (const expr2tc &q : shallower)
+      valid = and2tc(valid, not2tc(same_object2tc(field.ptr, q)));
+    field.reached = capture("v", valid);
+
+    const irep_idt &param = to_symbol2t(field.param).thename;
+    if (std::none_of(
+          assigns_targets.begin(),
+          assigns_targets.end(),
+          [&](const expr2tc &t) {
+            return derefs_param_path(t, param, field.path);
+          }))
+    {
+      global_ptr_snapshot_t entry;
+      entry.pointee = field.pointee;
+      entry.label = "*" + id2string(param);
+      for (const irep_idt &name : field.path)
+        entry.label += "->" + id2string(name);
+      entry.ptr_snap = field.ptr;
+      entry.valid_snap = field.reached;
+      entry.val_snap = capture(
+        "x",
+        if2tc(
+          field.pointee,
+          field.reached,
+          dereference2tc(field.pointee, field.ptr),
+          gen_zero(field.pointee)));
+      result.push_back(entry);
+    }
+
+    // A struct type already on the path, as in a list, ends the walk.
+    if (
+      is_struct_type(field.pointee) &&
+      std::find(field.seen.begin(), field.seen.end(), field.pointee) ==
+        field.seen.end())
+    {
+      field.seen.push_back(field.pointee);
+      next.push_back(field);
+    }
+  }
+  for (const field_pointer_t &field : fields)
+    shallower.push_back(field.ptr);
+  return next;
 }
 
 // ========== Phase 2B: array element assigns compliance ==========
@@ -4712,9 +4733,7 @@ expr2tc code_contractst::remove_incorrect_casts(
   if (is_typecast2t(expr))
   {
     // Peel off typecasts until we reach a non-cast expression.
-    expr2tc inner = expr;
-    while (is_typecast2t(inner))
-      inner = to_typecast2t(inner).from;
+    expr2tc inner = strip_typecasts(expr);
 
     // If the innermost expression is a return_value symbol, discard all casts.
     if (is_symbol2t(inner) && is_return_value_symbol(to_symbol2t(inner)))
@@ -5448,9 +5467,7 @@ bool code_contractst::find_callsite_is_fresh_extent(
     if (!call)
       continue;
 
-    expr2tc ptr = call->operands[0];
-    while (is_typecast2t(ptr))
-      ptr = to_typecast2t(ptr).from;
+    expr2tc ptr = strip_typecasts(call->operands[0]);
 
     if (!is_symbol2t(ptr) || to_symbol2t(ptr).thename != target_name)
       continue;
@@ -5688,9 +5705,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
     // Recover the guarded pointer, stripping the void* cast the frontend
     // inserts, then rebind the callee's formal parameter to the actual
     // argument passed at this call site.
-    expr2tc ptr = call->operands[0];
-    while (is_typecast2t(ptr))
-      ptr = to_typecast2t(ptr).from;
+    expr2tc ptr = strip_typecasts(call->operands[0]);
 
     const size_t fresh_param = fresh_param_index(ptr, params);
 

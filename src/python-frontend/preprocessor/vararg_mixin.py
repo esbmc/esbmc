@@ -3,7 +3,7 @@
 import ast
 import copy
 
-from preprocessor.binding_sites import has_star_import
+from preprocessor.binding_sites import has_star_import, parent_map
 from preprocessor.kwargs_gets import kwargs_get_defaults, read_kwargs_gets_as_parameters
 
 
@@ -910,7 +910,7 @@ _SEQUENCE_READERS = {"len", "sum", "min", "max", "any", "all", "sorted", "list"}
 def _reads_only_as_sequence(func_def, name):
     """Whether `func_def` only reads `name` as a list reads like a tuple: iterated, indexed,
     tested with `in` or passed to a builtin that only reads it, and never rebinds it."""
-    parents = {id(c): n for n in ast.walk(func_def) for c in ast.iter_child_nodes(n)}
+    parents = parent_map(func_def)
     for node in ast.walk(func_def):
         if not (isinstance(node, ast.Name) and node.id == name):
             continue

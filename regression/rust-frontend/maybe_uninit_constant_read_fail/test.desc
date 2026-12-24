@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 8 function rust::main\n\s+assertion failed: unsafe \{ \*empty\.as_ptr\(\) \} == 0$
+^VERIFICATION FAILED$

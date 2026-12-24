@@ -414,9 +414,10 @@ class CoreVisitorsMixin:
         for part in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]):
             self._rename_free_name(part, old, new)
 
-    def _dictcomp_needs_loop(self, gen):
+    def _dictcomp_needs_loop(self, comp):
         """True when the converter's dict-comprehension handler cannot iterate
-        @p gen, the comprehension's first generator, but a for-loop can."""
+        the first generator of @p comp, but a for-loop can."""
+        gen = comp.generators[0]
         outer = gen.iter
         is_items_call = (isinstance(outer, ast.Call) and isinstance(outer.func, ast.Attribute)
                          and outer.func.attr == "items")
@@ -432,7 +433,13 @@ class CoreVisitorsMixin:
         is_tuple_target = isinstance(gen.target, ast.Tuple) and (
             isinstance(outer, ast.Name) or isinstance(outer, ast.Call)
             and isinstance(outer.func, ast.Name) and outer.func.id in ("enumerate", "zip"))
-        return is_items_call or is_dict_iter or is_keys_call or is_tuple_target
+        # The handler's loop variable has no declaration to read its type from,
+        # so an item of it (``r["a"]``) cannot be typed; a for-loop types it.
+        reads_item = isinstance(gen.target, ast.Name) and any(
+            isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+            and n.value.id == gen.target.id for part in [comp.key, comp.value] + gen.ifs
+            for n in ast.walk(part))
+        return is_items_call or is_dict_iter or is_keys_call or is_tuple_target or reads_item
 
     def _maybe_lower_dictcomp_over_items(self, node):
         """Lower a dict comprehension whose iterable is a dict view into ``x = {}``
@@ -457,7 +464,7 @@ class CoreVisitorsMixin:
         if not comp.generators or any(gen.is_async for gen in comp.generators):
             return None
         # The converter's dict-comprehension handler takes one generator only.
-        if len(comp.generators) == 1 and not self._dictcomp_needs_loop(comp.generators[0]):
+        if len(comp.generators) == 1 and not self._dictcomp_needs_loop(comp):
             return None
 
         target_id = node.targets[0].id
@@ -689,31 +696,57 @@ class CoreVisitorsMixin:
         return annotation
 
     def _handle_multi_target_assign(self, node):
-        has_tuple_target = any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
-        if has_tuple_target:
+        """Evaluate the value once, before any target is bound."""
+        if self._keeps_chained_value(node):
+            assignments, value = [], node.value
+        else:
             tmp_name = f"ESBMC_chain_{self.listcomp_counter}"
             self.listcomp_counter += 1
             tmp_store = ast.Name(id=tmp_name, ctx=ast.Store())
-            self._copy_location_info(node, tmp_store)
-            tmp_assign = self._create_individual_assignment(tmp_store, node.value, node)
-            ast.fix_missing_locations(tmp_assign)
-            tmp_load = ast.Name(id=tmp_name, ctx=ast.Load())
-            self._copy_location_info(node, tmp_load)
-            assignments = [tmp_assign]
-            for target in node.targets:
-                sub_assign = self._create_individual_assignment(target, tmp_load, node)
-                ast.fix_missing_locations(sub_assign)
-                if isinstance(target, ast.Name):
-                    self._update_variable_types_simple(target, node.value)
-                assignments.append(sub_assign)
-            return assignments
-
-        assignments = []
+            assignments = [self._create_individual_assignment(tmp_store, node.value, node)]
+            value = self._copy_location_info(node, ast.Name(id=tmp_name, ctx=ast.Load()))
         for target in node.targets:
-            individual_assign = self._create_individual_assignment(target, node.value, node)
+            assignment = self._create_individual_assignment(target, value, node)
             self._update_variable_types_simple(target, node.value)
-            assignments.append(individual_assign)
+            if value is not node.value and isinstance(target, ast.Name):
+                assignment = self._annotate_dict_alias(assignment, node.value)
+            assignments.append(assignment)
         return assignments
+
+    def _keeps_chained_value(self, node):
+        """Whether each target of `node` is assigned the value itself: one built
+        from constants, or one the converter reads wrongly through a second name.
+        That is a dict display (#13047), kept only if evaluating it again has no
+        effect, and a str in a class body (#13050), where only an unpacking is
+        staged."""
+        parts = list(ast.walk(node.value))
+        if isinstance(node.value, ast.Dict):
+            bound = {n.id for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+            effects = (ast.Call, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)
+            return not any(isinstance(n, effects) or getattr(n, "id", None) in bound for n in parts)
+        if self._in_class_body():
+            return not any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
+        constant = (ast.Constant, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop)
+        return all(isinstance(n, constant) for n in parts)
+
+    def _annotate_dict_alias(self, assignment, value):
+        """Annotate `name = alias` with the type of the dict `value` that `alias`
+        holds: a read through `name` cannot see it otherwise (#13047)."""
+        target = assignment.targets[0]
+        annotation = self._create_name_annotation(target.id, value)
+        if not (isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name)
+                and annotation.value.id == "dict"):
+            return assignment
+        annotated = ast.AnnAssign(target=target,
+                                  annotation=annotation,
+                                  value=assignment.value,
+                                  simple=1)
+        self._copy_location_info(assignment, annotated)
+        return ast.fix_missing_locations(annotated)
+
+    def _in_class_body(self):
+        return bool(self._bound_method_scopes) and isinstance(self._bound_method_scopes[-1],
+                                                              ast.ClassDef)
 
     def _track_literal_binding(self, name, value):
         # `axis = [axis]`: replaying the literal would read the new binding.
@@ -758,10 +791,8 @@ class CoreVisitorsMixin:
         captures = self._captures_receiver(target, value)
         # A method does not see the class body's names, so a binding there
         # would reach calls that do not refer to it.
-        in_class_body = bool(self._bound_method_scopes) and isinstance(
-            self._bound_method_scopes[-1], ast.ClassDef)
         if not (resolvable and isinstance(target, ast.Name) and isinstance(value, ast.Attribute)
-                and target.id not in self.unscoped_binding_names and not in_class_body and
+                and target.id not in self.unscoped_binding_names and not self._in_class_body() and
                 (captures or isinstance(value.value, ast.Name)) and self._needs_no_method_value(
                     target, value) and not getattr(value, FUNCTION_VALUE, False)):
             if isinstance(target, ast.Name):

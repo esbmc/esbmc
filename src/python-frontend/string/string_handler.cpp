@@ -2180,7 +2180,8 @@ static expr2tc none_pointer_test(const exprt &operand)
 {
   const typet &t = operand.type();
   if (
-    !t.is_pointer() || (t.subtype().id() != "empty" && !t.subtype().is_array()))
+    !python_expr::is_void_pointer(t) &&
+    !(t.is_pointer() && t.subtype().is_array()))
     return expr2tc();
   expr2tc p;
   migrate_expr(operand, p);
@@ -4517,6 +4518,8 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
   // Edge case: empty list literal
   if (elements.empty())
   {
+    if (type_utils::is_bytes_array(separator.type()))
+      return exprt("array", type_handler_.get_typet("bytes", 0));
     typet empty_string_type = type_handler_.build_array(char_type(), 1);
     exprt empty_str = gen_zero(empty_string_type);
     empty_str.operands().at(0) = from_integer(0, char_type());
@@ -4528,17 +4531,38 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
   if (raise.is_not_nil())
     return raise;
 
+  return join_items(separator, elem_exprs);
+}
+
+exprt string_handler::join_items(
+  const exprt &separator,
+  const std::vector<exprt> &items)
+{
   // Edge case: single element returns the element itself (no separator)
-  if (elem_exprs.size() == 1)
-    return elem_exprs[0];
+  if (items.size() == 1)
+    return items[0];
+
+  // bytes are not NUL-terminated, so they are joined as bytes, not as str.
+  if (type_utils::is_bytes_array(separator.type()))
+  {
+    exprt joined = items[0];
+    for (size_t i = 1; i < items.size() && joined.is_not_nil(); ++i)
+    {
+      joined = converter_.build_bytes_concat(joined, separator);
+      if (joined.is_not_nil())
+        joined = converter_.build_bytes_concat(joined, items[i]);
+    }
+    if (joined.is_not_nil())
+      return joined;
+  }
 
   // Concatenate pairwise: concatenate_strings folds constant operands and
   // falls back to the runtime model for an element whose characters are not
   // known here (a parameter, a call result), which would otherwise be dropped.
-  exprt joined = elem_exprs[0];
-  for (size_t i = 1; i < elem_exprs.size(); ++i)
+  exprt joined = items[0];
+  for (size_t i = 1; i < items.size(); ++i)
     joined = string_builder_->concatenate_strings(
-      string_builder_->concatenate_strings(joined, separator), elem_exprs[i]);
+      string_builder_->concatenate_strings(joined, separator), items[i]);
 
   return joined;
 }

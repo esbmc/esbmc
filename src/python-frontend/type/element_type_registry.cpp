@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <functional>
 #include <stdexcept>
+#include <utility>
 
 namespace
 {
@@ -28,13 +29,14 @@ bool is_float_type(const typet &t)
   return is_floatbv_type(python_expr::scalar_probe_type(t));
 }
 
-// A char comes from indexing a str; it is stored as a one-character str
-// (python_list::get_list_element_info), so it is read back as one.
+// The type python_list::get_list_element_info stores an element as, so the type
+// it is read back as: a char from indexing a str becomes a one-character str,
+// and an int takes its storage type.
 typet stored_element_type(const typet &t)
 {
   if (t == char_type())
     return array_typet(char_type(), from_integer(2, size_type()));
-  return t;
+  return type_handler::int_storage_type(t);
 }
 } // namespace
 
@@ -44,6 +46,8 @@ void element_type_registry::record(
   const typet &elem_type,
   type_slot slot)
 {
+  if (settle_placeholder(id, slot))
+    map_for(slot).erase(id);
   map_for(slot)[id].emplace_back(elem_id, stored_element_type(elem_type));
 }
 
@@ -52,7 +56,27 @@ void element_type_registry::assign(
   const typet &elem_type,
   type_slot slot)
 {
+  if (slot == type_slot::elements)
+    placeholders_.erase(id);
   map_for(slot)[id] = {entry(std::string(), elem_type)};
+}
+
+void element_type_registry::assign_placeholder(
+  const std::string &id,
+  const typet &elem_type)
+{
+  assign(id, elem_type);
+  placeholders_[id] = {elem_type, true};
+}
+
+bool element_type_registry::settle_placeholder(
+  const std::string &id,
+  type_slot slot)
+{
+  if (slot != type_slot::elements)
+    return false;
+  auto it = placeholders_.find(id);
+  return it != placeholders_.end() && std::exchange(it->second.active, false);
 }
 
 void element_type_registry::set_element_type(
@@ -61,6 +85,7 @@ void element_type_registry::set_element_type(
   const typet &elem_type,
   type_slot slot)
 {
+  settle_placeholder(id, slot);
   auto &entries_list = map_for(slot)[id];
   if (index < entries_list.size())
     entries_list[index].second = elem_type;
@@ -84,6 +109,14 @@ void element_type_registry::assign_from(
   // sequence being read.
   entries copied = *source;
   map_for(slot)[to] = std::move(copied);
+  if (slot != type_slot::elements || from == to)
+    return;
+  placeholders_.erase(to);
+  if (auto it = placeholders_.find(from); it != placeholders_.end())
+  {
+    const placeholder held = it->second;
+    placeholders_[to] = held;
+  }
 }
 
 void element_type_registry::append_from(
@@ -100,6 +133,8 @@ void element_type_registry::append_from(
   // invalidate the source iterators and let each repetition read back what the
   // previous one appended, growing the sequence exponentially in @p times.
   const entries copied = *source;
+  if (settle_placeholder(to, slot))
+    map_for(slot).erase(to);
   entries &target = map_for(slot)[to];
   target.reserve(target.size() + copied.size() * times);
   for (size_t i = 0; i < times; ++i)
@@ -123,8 +158,13 @@ void element_type_registry::erase_at(
     return;
 
   it->second.erase(it->second.begin() + index);
-  if (it->second.empty())
-    m.erase(it);
+  if (!it->second.empty())
+    return;
+  m.erase(it);
+  if (slot != type_slot::elements)
+    return;
+  if (auto held = placeholders_.find(id); held != placeholders_.end())
+    assign_placeholder(id, typet(held->second.type));
 }
 
 void element_type_registry::reverse(const std::string &id, type_slot slot)
@@ -143,6 +183,7 @@ void element_type_registry::replace(
   const typet &elem_type,
   type_slot slot)
 {
+  settle_placeholder(id, slot);
   slot_map &m = map_for(slot);
   auto it = m.find(id);
   if (it == m.end())

@@ -1,0 +1,16 @@
+regression/python/github_12900
+regression/python/github_12900_calls
+regression/python/github_12900_early_call_refused
+regression/python/github_12900_fail
+regression/python/github_12900_kinds
+regression/python/github_12900_read_above_fail
+regression/python/github_12900_star_after
+regression/python/github_12900_star_fail
+regression/python/github_12900_try_refused
+regression/python/github_12900_unread_import
+regression/python/github_13060
+regression/python/github_13060_fail
+regression/python/github_13060_hasattr_fail
+regression/python/github_13060_package
+regression/python/github_13060_rebound_module
+regression/python/github_13060_reexport_fail

@@ -3,7 +3,12 @@ title: Usage
 weight: 2
 ---
 
-As an illustrative example to show some of the ESBMC features concerning floating-point numbers, consider the following C code:
+This page shows how to run ESBMC and what its options do. The first three
+sections are worked examples: a floating-point loop proved by k-induction, a
+pointer-safety check and a concurrent program. Each section after them covers
+one feature or group of options.
+
+## Floating-point arithmetic and k-induction
 
 ```c
 #include <assert.h>	
@@ -40,12 +45,10 @@ assert(x > 0);
 }
 ```
 
-Here, ESBMC is invoked as follows: `esbmc file.c --k-induction`, where `file.c`
-is the C program to be checked and `--k-induction` selects the k-induction
-proof rule. `float` and `double` are encoded with the SMT floating-point theory
-(`--floatbv`, the default). You can also select the SMT solver, the properties
-to check and the verification strategy. For this program, the end of the output
-is (Bitwuzla):
+`esbmc file.c --k-induction` checks this program with the k-induction proof
+rule. `float` and `double` are encoded with the SMT floating-point theory
+(`--floatbv`, the default). With the default solver (Bitwuzla), the output ends
+with:
 
 ```
 Checking forward condition, k = 2
@@ -72,7 +75,7 @@ shows that no execution needs more iterations, so the result holds for every
 execution, not only up to a bound. The other three properties are in the
 `expm1` and `frexp` operational models that `pow` reaches.
 
-As an illustrative example to show some of the ESBMC features concerning pointer safety, consider the following C code:
+## Pointer safety
 
 ```c
 #include <stdlib.h>
@@ -98,37 +101,35 @@ int main () {
 }
 ```
 
-Here, ESBMC is invoked as follows:
-
 ```sh
 esbmc file.c --memory-leak-check
 ```
 
-where `file.c` is the C program to be checked and `--memory-leak-check`
-indicates that ESBMC will also check for memory leaks. The program has more than
-one defect, and ESBMC stops at the first violation it finds. With the default
-solver (Bitwuzla), it reports:
+`--memory-leak-check` adds memory-leak checks to the default pointer and
+bounds checks. The program has more than one defect, and ESBMC stops at the
+first violation it finds. With the default solver (Bitwuzla), the
+counterexample is:
 
 ```
 [Counterexample]
 
 
-State 1 file ex2.c line 14 column 3 function main thread 0
+State 1 file file.c line 14 column 3 function main thread 0
 ----------------------------------------------------
   a = (signed int *)(&dynamic_1_array[0])
 
-State 2 file ex2.c line 15 column 3 function main thread 0
+State 2 file file.c line 15 column 3 function main thread 0
 ----------------------------------------------------
   b = (signed int *)(&dynamic_2_array[0])
 
-State 3 file ex2.c line 16 column 4 function main thread 0
+State 3 file file.c line 16 column 4 function main thread 0
 ----------------------------------------------------
   b = &dynamic_2_array[0] + 1
 
-State 1289 file ex2.c line 19 column 19 function main thread 0
+State 1289 file file.c line 19 column 19 function main thread 0
 ----------------------------------------------------
 Violated property:
-  file ex2.c line 19 column 19 function main
+  file file.c line 19 column 19 function main
   Operand of free must have zero pointer offset
   CWE: CWE-590, CWE-761
 ```
@@ -146,7 +147,7 @@ return NULL, and `*b++ = 0` dereferences `b` without checking it.
 `--multi-property` to get a verdict on every property in one run (see
 [Multiple Property Verification](#multiple-property-verification)).
 
-As an illustrative example to show some of the ESBMC features concerning concurrency, consider the following C code:
+## Concurrent programs
 
 ```c
 #include <assert.h>	
@@ -175,13 +176,13 @@ int main (void) {
 }
 ```
 
-Here, we create two threads `id1` and `id2`; both threads will run the same code as implemented in **P**. Note that these two threads communicate via the shared memory `n`, which is protected by a mutex via **pthread_mutex_lock** and **pthread_mutex_unlock**. Note further that the thread `main` contains two joining points via **pthread_join** for `id1` and `id2`.
+Threads `id1` and `id2` both run `P`. They share `n`, which a mutex protects,
+and `main` joins both before the assertion.
 
-ESBMC can be invoked as follows: `esbmc file.c --context-bound 2` where `file.c`
-is the C program to be checked, and `--context-bound nr` limits the number of
-context switches for each thread. ESBMC explores the thread interleavings one
-at a time, printing an `Unwinding loop` line per loop iteration and a
-`Thread interleavings N` line per interleaving, and ends with (Bitwuzla):
+`esbmc file.c --context-bound 2` limits each thread to two context switches.
+ESBMC explores the thread interleavings one at a time, printing an
+`Unwinding loop` line per loop iteration and a `Thread interleavings N` line per
+interleaving, and ends with (Bitwuzla):
 
 ```
 ...
@@ -191,7 +192,7 @@ file.c, function main
 ** 0 of 30 properties failed, 30 passed
 
 VERIFICATION SUCCESSFUL
-Schedule reduction: peak_threads 3, schedules_explored 2144, pruned_by_mpor 1215, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 573026
+Schedule reduction: peak_threads 3, schedules_explored 2144, pruned_by_mpor 1215, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 474226
 ```
 
 The loops have a constant bound of 10 and are fully unwound, but the result
@@ -279,22 +280,26 @@ how to verify Python programs, the supported features, and worked examples.
 
 ## Witness Generation
 
-When ESBMC refutes a property, it produces a counterexample that can be used to debug the program to find the root cause of the problem. For this purpose, ESBMC can produce the counterexample in graphml format to make its evaluation easier (e.g., by building a tool that allows graphical visualization).
-
-As an illustrative example, consider the following fragment of C code, where we declare two bit-vectors of size 10 each: x and y, and then check whether x == y.
+When ESBMC refutes a property, it can also write the counterexample as a
+violation witness in the exchange formats of the software verification
+competitions, so that other tools can validate or display it. In this program
+`x` and `y` are 10-bit integers and the assertion `x == y` can fail:
 
 ```c
 #include <assert.h>
 
+int nondet_int(void);
+
 int main() {
-  _BitInt(10) x = nondet_float();
+  _BitInt(10) x = nondet_int();
   _BitInt(10) y = nondet_int();
   assert(x == y);
   return 0;
 }
 ```
 
-If we call ESBMC as `esbmc main.c --witness-output-graphml main.graphml`, where `main.c` is the C program we want to verify, while `main.graphml` stores the counterexample in graphml format, then ESBMC writes the following `main.graphml` (`programhash` and `creationtime` will differ):
+`--witness-output-graphml main.graphml` writes the witness in GraphML
+(`creationtime` will differ, and another solver may choose other values):
 
 ```sh
 esbmc main.c --witness-output-graphml main.graphml
@@ -344,13 +349,13 @@ esbmc main.c --witness-output-graphml main.graphml
   <key id="createThread" attr.name="createThread" attr.type="string" for="edge"/>
   <key id="witness-type" attr.name="witness-type" attr.type="string" for="graph"/>
   <graph edgedefault="directed">
-    <data key="producer">ESBMC 8.8.0</data>
+    <data key="producer">ESBMC 8.9.0</data>
     <data key="sourcecodelang">C</data>
     <data key="architecture">64bit</data>
     <data key="programfile">main.c</data>
-    <data key="programhash">9189b56d003658ecc20a0ebd748c93a8f3530451dbe9bfd0503695de0dcf85b0</data>
+    <data key="programhash">a9d93c2537b088fa2a5ed9085ab0f9067d1ceb27a965c3fa1e13f04f223cbc56</data>
     <data key="specification">CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>
-    <data key="creationtime">2026-12-13T10:57:31+00:00</data>
+    <data key="creationtime">2026-12-23T12:15:35+00:00</data>
     <data key="witness-type">violation_witness</data>
     <node id="N0">
       <data key="entry">true</data>
@@ -362,33 +367,36 @@ esbmc main.c --witness-output-graphml main.graphml
     </edge>
     <node id="N2"/>
     <edge id="E1" source="N1" target="N2">
-      <data key="startline">4</data>
-      <data key="assumption">x == 1;</data>
+      <data key="startline">6</data>
+      <data key="assumption">x == -2;</data>
       <data key="threadId">0</data>
     </edge>
     <node id="N3"/>
     <edge id="E2" source="N2" target="N3">
-      <data key="startline">5</data>
-      <data key="assumption">y == 0;</data>
+      <data key="startline">7</data>
+      <data key="assumption">y == -1;</data>
       <data key="threadId">0</data>
     </edge>
     <node id="N4">
       <data key="violation">true</data>
     </node>
     <edge id="E3" source="N3" target="N4">
-      <data key="startline">6</data>
+      <data key="startline">8</data>
       <data key="threadId">0</data>
     </edge>
   </graph>
 </graphml>
 ```
     
-We recommend reading [Exchange Format for Violation Witnesses and Correctness Witnesses](https://github.com/sosy-lab/sv-witnesses) to obtain further information about violation and correctness witnesses in graphml format.
+Both witness formats are specified in the
+[exchange format for violation and correctness witnesses](https://github.com/sosy-lab/sv-witnesses).
 
 `--witness-output-yaml PATH` writes the witness in the YAML format instead, and
 `--witness-output NAME` writes both, to `NAME.graphml` and `NAME.yml`. YAML
 witnesses declare `format_version: "2.1"`, except violation witnesses that need
-a `thread_id`, which 2.1 lacks: those declare `"2.2"`, and data-race witnesses
+a `thread_id`, which 2.1 lacks: those declare `"2.2"`, the first version with a
+numeric `thread_id`, which CPAchecker also parses
+([#12788](https://github.com/esbmc/esbmc/pull/12788)). Data-race witnesses
 declare `"2.4"`, the first version with `thread_id: any`. In a violation witness
 for a program that starts threads, each `pthread_create` on the path
 gets a `function_enter` waypoint that registers the new thread, and the
@@ -555,9 +563,10 @@ What a verdict means depends on how loops are bounded:
   holds on every real execution.
 
 Under `--k-induction` the base case and the inductive step run without
-unwinding assertions, so the warning above can also appear after
-`Solution found by the inductive step`. That proof is not limited to the bound;
-the warning refers to the unwinding of the individual steps.
+unwinding assertions. A proof by the inductive step covers the paths past the
+bound, so ESBMC does not print the warning after
+`Solution found by the inductive step`
+([#12012](https://github.com/esbmc/esbmc/pull/12012)).
 
 ### Bounding individual loops
 
@@ -598,6 +607,34 @@ esbmc file.c --unwind 4 --unwindsetname main:1:11
 Separate several entries with commas. `esbmc --help` lists the qualified
 forms of the function name, such as `N@ns@func` for a function in a namespace
 and `S@Class@method` for a method.
+
+## Unrolling bounded loops before symbolic execution
+
+`--goto-unwind` unrolls, in the GOTO program, each loop whose number of
+iterations is a constant, such as `for (int i = 0; i < 10; i++)`, so symbolic
+execution runs straight-line code and prints no `Unwinding loop` lines. It
+unrolls a loop of at most 1000 iterations and leaves a longer one to symbolic
+execution; `--unlimited-goto-unwind` lifts that limit, and does nothing without
+`--goto-unwind`. Both are ignored when `--unwind` is given.
+
+```c
+#include <assert.h>
+
+int main(void)
+{
+  int s = 0;
+  for (int i = 0; i < 2000; i++)
+    s += 2;
+  assert(s == 4000);
+  return 0;
+}
+```
+
+`--goto-functions-only` shows `main` with its loop by default and with
+`--goto-unwind`, and with 2000 copies of the body and no loop under
+`--goto-unwind --unlimited-goto-unwind`, which also removes the 2000
+`Unwinding loop` lines from a verification run. With the bound at 10,
+`--goto-unwind` alone unrolls the loop.
 
 ## Verification Strategies
 
@@ -738,16 +775,48 @@ ESBMC stops with an error when `--ts-check`, `--ts-bmc`, `--ts-pdr` or
 before the transition-system strategy and would never reach it
 ([#10427](https://github.com/esbmc/esbmc/pull/10427)).
 
+## Skipping repeated assertions
+
+Before the solver runs, ESBMC drops an assertion whose condition was already
+asserted on a path that this one extends: the earlier claim implies it. The
+log reports how many were dropped. In this program the claim is the same in
+each of the three iterations:
+
+```c
+#include <assert.h>
+
+int nondet_int(void);
+
+int main(void)
+{
+  int x = nondet_int();
+  __ESBMC_assume(x > 0 && x < 100);
+  for (int i = 0; i < 3; i++)
+    assert(x + 1 > 1);
+  return 0;
+}
+```
+
+```
+Caching time: 0.000s (removed 2 assertions)
+Generated 3 VCC(s), 1 remaining after simplification (5 assignments)
+```
+
+`--no-cache-asserts` keeps every assertion, so all three reach the solver
+(`3 remaining after simplification`) and the `Caching time` line is not
+printed. The cache is also off under `--k-induction`, `--forward-condition` and
+`--ltl`, and under `--multi-property` or `--check-vacuity` it drops only an
+assertion repeated under the same path condition, since those decide each claim
+on its own.
+
 ## Reusing common subexpressions
 
-`--gcse` precomputes a subexpression shared between assignments into an
-intermediate variable, so symbolic execution builds it once rather than at every
-use. Whether a rewrite is safe depends on what the program's pointers can
-address, which comes from an inclusion-based (Andersen) whole-program points-to
-analysis over the GOTO program. The analysis is deliberately imprecise —
-symbolic execution supplies the real precision — and abstains on any expression
-whose targets it cannot determine, in which case the rewrite is not made. The
-flag is off by default.
+`--gcse`, off by default, stores a subexpression shared between assignments in
+an intermediate variable, so symbolic execution builds it once rather than at
+every use. Whether a rewrite is safe depends on what the program's pointers can
+address, which an inclusion-based (Andersen) whole-program points-to analysis
+over the GOTO program decides. The analysis is coarse, and where it cannot
+determine an expression's targets, the rewrite is not made.
 
 The available-expressions analysis is sequential, so `--gcse` is skipped with a
 warning on a program that may create threads: another thread can write a
@@ -941,10 +1010,18 @@ path alive. `--closed-world-fnptr` instead treats such a call as unreachable:
 esbmc file.c --closed-world-fnptr
 ```
 
-Use it when the program under verification is the whole program — no dynamic
-loading, no linker-supplied implementations — so a pointer with no compatible
-target genuinely cannot be called. It is off by default because assuming the
-world is closed can prune real behaviour when it is not.
+Use it only when the program under verification is the whole program, with no
+dynamic loading and no implementations supplied by the linker, so that a
+pointer with no compatible target cannot be called. It is off by default
+because, when the world is not closed, it prunes real behaviour.
+
+A call whose target is in the program but has a type incompatible with the
+pointer's (C11 6.3.2.3p8), such as a two-parameter function called through a
+one-parameter pointer, is a different case: in C it fails with
+`function called through an incompatible type`, a pointer check that
+`--no-pointer-check` turns off
+([#12395](https://github.com/esbmc/esbmc/pull/12395); see
+[Memory Model](/docs/theory/memory-model)).
 
 ## Arguments of `main`
 
@@ -960,7 +1037,7 @@ environment. Two options change the bounds:
 - `--argv-max-strlen N`: maximum length of each backed string, including the
   null terminator (default 256).
 
-Reading an `argv` entry past the bound is reported as an invalid-pointer dereference
+Reading an `argv` entry past the bound is reported as a dereference failure
 even when the real program would read a valid string, so raise
 `--argv-max-args` if the program reads more arguments. Higher values make the
 SMT formula larger.
@@ -974,7 +1051,8 @@ int main(int argc, char **argv)
 }
 ```
 
-`esbmc file.c` reports `dereference failure: invalid pointer` on `argv[5]`;
+`esbmc file.c` reports a dereference failure on `argv[5]`
+(`invalid pointer` with Bitwuzla, `NULL pointer` with Z3);
 `esbmc file.c --argv-max-args 6` reports `VERIFICATION SUCCESSFUL`.
 
 ## Choosing the target machine
@@ -1034,7 +1112,7 @@ whose `mul` function lives in a separate library:
 
 ```c
 #include "lib.h"
-// Running with: esbmc --overflow-check main.c lib.c
+// esbmc main.c --overflow-check -I lib/ lib/lib.c
 int main() {
   int64_t a, b, r;
   if (mul(a, b, &r)) {
@@ -1148,7 +1226,11 @@ esbmc buf.c -D BUF_SIZE=8   # VERIFICATION SUCCESSFUL
 
 `--no-library` leaves out ESBMC's models of the C library, so a call to a
 library function such as `strlen` has no body and returns an unconstrained
-value. ESBMC warns about each symbol left without a definition
+value. Like any call to a function with no body, it writes no memory unless
+`--havoc-undefined-functions` is given, which makes it write a nondeterministic
+value to each non-const object its pointer arguments may point to (see
+[Modeling with Non-determinism](/docs/theory/non-determinism)). ESBMC warns
+about each symbol left without a definition
 (`WARNING: no definition for external symbol __ESBMC_alloc ...`). This check
 passes by default and fails with `--no-library`
 (`FAILED [main.assertion.1] line 7 assertion strlen(s) == 3`):
@@ -1384,13 +1466,14 @@ The translation is meant to be read, not compiled or verified again:
 
 ## Checking `restrict` pointer aliasing
 
-The C `restrict` qualifier is a promise to the compiler that, for the lifetime of
-the pointer, the object it points to is accessed *only* through that pointer.
-Calling a function with two `restrict` parameters that alias the same object —
-when at least one access is a write — is undefined behaviour (C11 6.7.3.1).
-Compilers exploit this promise to optimise, so a violation can silently miscompile.
+The C `restrict` qualifier promises the compiler that, for the lifetime of the
+pointer, the object it points to is accessed *only* through that pointer.
+Calling a function with two `restrict` parameters that alias the same object,
+when at least one access is a write, is undefined behaviour (C11 6.7.3.1).
+Compilers optimise on this promise, so a violation can be miscompiled without
+any warning.
 
-The opt-in `--restrict-check` flag turns that contract into a checkable property.
+The opt-in `--restrict-check` flag turns the promise into a checked property.
 At the entry of every function with two or more `restrict`-qualified pointer
 parameters, ESBMC asserts that their pointed-to element footprints
 (`sizeof(*p)` bytes each) do not overlap within a shared object:
@@ -1428,9 +1511,11 @@ VERIFICATION FAILED
 ```
 
 The footprint is an *under-approximation* of the accessed region, so two pointers
-into the same object whose element ranges are genuinely disjoint are never
-flagged — `f(&arr[0], &arr[2])` verifies successfully. Null parameters designate
-no object and are exempt.
+into the same object whose element ranges are disjoint are never flagged:
+`f(&arr[0], &arr[2])` verifies successfully. For the same reason, an overlap
+past the first element is missed: if `f` writes `a[1]` and `b[0]`,
+`f(&x[0], &x[1])` also verifies successfully, although both writes reach
+`x[1]`. Null parameters designate no object and are exempt.
 
 The check is **off by default**; without `--restrict-check` the program above
 verifies successfully. Its scope and known limitations:
@@ -1635,6 +1720,20 @@ passed:
   PASSED       [main.array-bounds-violated.1]  line 4  array bounds violated: array `a' lower bound
 ```
 
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | `VERIFICATION SUCCESSFUL` or `VERIFICATION UNKNOWN`; also a coverage run, and an option that prints and stops, such as `--show-claims`, `--show-loops` or `--goto2c` ([#12309](https://github.com/esbmc/esbmc/pull/12309)) |
+| 1 | `VERIFICATION FAILED`; also an option combination ESBMC refuses once it has read the program, such as `--proof-cache` without `--multi-property` or a `--k-step` not smaller than `--max-k-step` |
+| 6 | the input could not be opened or parsed (`PARSING ERROR`) |
+| 7 | `--claim N` names no claim |
+| 64 | invalid command line, such as an unknown option |
+| 70 | internal error: an exception escaped ESBMC |
+
+Status 0 does not mean that the program was verified: `VERIFICATION UNKNOWN`
+exits 0 too. A script that needs a proof must read the verdict line.
+
 ## Showing the calls behind a violation
 
 `--show-stacktrace` prints the call stack at the violated property.
@@ -1700,10 +1799,9 @@ operational models, and stops without verifying.
 Slicing drops every assignment that the checked properties do not depend on,
 and the counterexample leaves those out too. `--no-slice-name` keeps one
 variable's assignments while the rest is still sliced. It takes the symbol id
-that `--symbol-table-only` prints after `Symbol......:`:
+that `--symbol-table-only` prints after `Symbol......:`. For `sl.c`:
 
 ```c
-// sl.c
 #include <assert.h>
 
 int main()
@@ -1804,6 +1902,9 @@ Windows (`Can't memlimit on Windows, sorry`), and macOS refuses every value:
 Couldn't set memory limit: Invalid argument
 ```
 
+After a bad suffix or a refused limit, ESBMC exits with status 1 instead of
+verifying.
+
 ## Copying a `realloc` of symbolic size
 
 When the size of a `realloc` is not a constant, ESBMC copies at most 128
@@ -1846,9 +1947,10 @@ to the formula.
 esbmc file.c --multi-property
 ```
 
-ESBMC can verify the satisfiability of all claims of a given bound. In
-multi-property mode, ESBMC does not stop at the first counterexample; it
-continues until all bugs are found. Relevant options:
+By default ESBMC stops at the first violated property. Under
+`--multi-property` it decides every claim within the bound and reports each
+violation, so a run can find several bugs; like any bounded run, it finds
+none that needs more iterations than were unwound. Relevant options:
 
 - `--multi-property` — verify all claims of the current bound (also activates `--no-remove-unreachable`).
 - `--multi-fail-fast N` — stop after the first `N` violations.
@@ -2189,7 +2291,7 @@ verification:
 | `--break-at N` | raise a debugger trap when symbolic execution reaches GOTO instruction `N`, the number `--goto-functions-only` prints; on x86 and x86-64 outside Windows only, elsewhere ESBMC aborts with an error |
 | `--enable-core-dump` | allow a core dump on a crash; ESBMC otherwise sets the core size limit to 0 (not on Windows) |
 | `--memstats` | print `/proc/self/status` at the end of the run (Linux only) |
-| `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names |
+| `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names, and write the formula in SMT-LIB to `log.smt2`, or to the file `--z3-debug-smt-file` names |
 
 ## When an option value swallows another option
 
@@ -2207,6 +2309,23 @@ WARNING: '--witness-output' takes a value, so '--show-loops' was read as that va
 
 A bare `-` (stdout) is not treated as a match.
 
+## Printing the version
+
+`--version` prints the version line and exits:
+
+```
+ESBMC version 8.9.0 64-bit aarch64 macos
+```
+
+`--git-hash` prints the target, then the commit ESBMC was built from, with the
+build time and the user and host that built it, and then the same version line:
+
+```
+Target: 64-bit little-endian aarch64-unknown-macos with esbmclibc
+ESBMC built from  6ce00a736dedddcdb6c2cd4c9714608588de61b3 2026-12-22 21:51:16.775556 by <user>@<host>
+ESBMC version 8.9.0 64-bit aarch64 macos
+```
+
 ## When ESBMC itself crashes
 
 A SIGSEGV or SIGBUS inside ESBMC is an internal error, not a verification
@@ -2220,11 +2339,11 @@ Please report it at https://github.com/esbmc/esbmc/issues
 ```
 
 The report needs no flag and runs on an alternate signal stack, so a crash from
-stack exhaustion is reported too. A handler installed by someone else is left
-alone, so an AddressSanitizer build keeps its own richer report.
-`--segfault-handler` *replaces* this reporter with one that prints a backtrace
-and the process memory map, and covers `SIGABRT` as well — asking for the
-backtrace is explicit intent, so that one does not defer to a foreign handler.
+stack exhaustion is reported too. A handler installed by another component is
+left alone, so an AddressSanitizer build keeps its own report.
+`--segfault-handler` replaces this reporter with one that prints a backtrace
+and the process memory map, also covers `SIGABRT`, and is installed even when
+another handler is present.
 
 ## Supported SMT backends {#smt-backends}
 
@@ -2283,6 +2402,20 @@ the bit-vector lowering and says so:
 The program uses a floating-point format bitwuzla does not support natively; encoding floating-point as bit-vectors
 ```
 
+Structs, including the object-and-offset pair that represents a pointer, are
+encoded as the solver's own datatypes on Z3 and Yices, which `--smt-formula-only`
+shows as `declare-datatypes`; every other backend flattens each struct into
+bit-vectors. Two options pick the flattening on any backend:
+
+- `--tuple-node-flattener` uses the default flattening, so on Z3 the
+  `declare-datatypes` lines disappear.
+- `--tuple-sym-flattener` declares a symbol for each field instead, such as
+  `smt_conv::tuple_create::0.start`; when both options are given, the node
+  flattener is used.
+
+Arrays use the solver's array theory. `--array-flattener` replaces it with
+ESBMC's own array encoding.
+
 An alternative default solver can be set with `--default-solver SOLVER` (the
 name without the `--`), which suits a shell alias or the `ESBMC_OPTS`
 environment variable. The `CMD` for the SMTLIB backend is interpreted by the
@@ -2298,7 +2431,9 @@ shell, so it can include options or chain commands (the tools must be on
 Remember to quote the `CMD` string when invoking ESBMC.
 
 A backend that cannot decide a goal says so rather than ending the run without a
-verdict. Under the integer/real encoding (`--ir`, `--ir-ieee`) Z3's `smt` tactic
+verdict. Z3 solves a goal in pure bit-vector logic with its `qfbv` tactic
+([#12502](https://github.com/esbmc/esbmc/pull/12502)) and any other goal with
+its `smt` tactic. Under the integer/real encoding (`--ir`, `--ir-ieee`) `smt`
 is incomplete for nonlinear real arithmetic, so the tactic chain falls back to
 `qfnra-nlsat` on exactly the goals `smt` abandoned, and declines anything
 outside QF_NRA. Bitwuzla returns a query term unchanged when evaluating it would

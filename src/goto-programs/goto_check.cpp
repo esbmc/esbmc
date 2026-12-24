@@ -162,6 +162,13 @@ protected:
 
   expr2tc build_python_type_operand(const typet &type) const;
 
+  /// Solidity 0.8 checked arithmetic reverts when @p expr does not hold; like
+  /// any other revert, that ends the path.
+  void add_revert_assumption(
+    const expr2tc &expr,
+    const locationt &loc,
+    const guard2tc &guard);
+
   void add_guarded_claim(
     const expr2tc &expr,
     const std::string &comment,
@@ -462,12 +469,14 @@ void goto_checkt::cast_overflow_check(
 }
 
 /* Solidity checks no arithmetic inside an unchecked block, and never checks a
- * shift: its result is truncated (Solidity docs, Types, "Shifts"). */
+ * shift: its result is truncated (Solidity docs, Types, "Shifts"). Nor does a
+ * remainder overflow: type(int).min % -1 is 0. */
 static bool
 solidity_skips_overflow_check(const expr2tc &expr, const locationt &loc)
 {
   return config.language.lid == language_idt::SOLIDITY &&
-         (loc.get("#sol_unchecked") == "1" || is_shl2t(expr));
+         (loc.get("#sol_unchecked") == "1" || is_shl2t(expr) ||
+          is_modulus2t(expr));
 }
 
 /* Atomic read-modify-write on a signed type wraps silently (C11 7.17.7.5p3;
@@ -530,9 +539,10 @@ void goto_checkt::overflow_check(
   const guard2tc &guard,
   const locationt &loc)
 {
-  if (
-    !enable_overflow_check && !enable_unsigned_overflow_check &&
-    !enable_ub_shift_check)
+  const bool reverts = loc.get("#sol_checked") == "1";
+  const bool reports = enable_overflow_check ||
+                       enable_unsigned_overflow_check || enable_ub_shift_check;
+  if (!reports && !reverts)
     return;
 
   // Don't check shift right
@@ -567,12 +577,32 @@ void goto_checkt::overflow_check(
     config.language.cpp_std >= cxx_stdt::cpp20)
     return;
 
-  add_guarded_claim(
-    no_overflow_claim(expr),
-    "arithmetic overflow on " + get_expr_id(expr),
-    "overflow",
-    loc,
-    guard);
+  const expr2tc claim = no_overflow_claim(expr);
+  if (reports)
+    add_guarded_claim(
+      claim,
+      "arithmetic overflow on " + get_expr_id(expr),
+      "overflow",
+      loc,
+      guard);
+  if (reverts)
+    add_revert_assumption(claim, loc, guard);
+}
+
+void goto_checkt::add_revert_assumption(
+  const expr2tc &expr,
+  const locationt &loc,
+  const guard2tc &guard)
+{
+  expr2tc e = expr;
+  base_type(e, ns);
+  simplify(e);
+  if (is_true(e))
+    return;
+
+  goto_programt::targett t = new_code.add_instruction(ASSUME);
+  t->guard = guard.is_true() ? e : implies2tc(guard.as_expr(), e);
+  t->location = loc;
 }
 
 void goto_checkt::input_overflow_check_int(

@@ -59,13 +59,8 @@ nlohmann::json tolist_call(const nlohmann::json &value)
     {"func", func},
     {"args", nlohmann::json::array()},
     {"keywords", nlohmann::json::array()}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (value.contains(key))
-    {
-      call[key] = value[key];
-      call["func"][key] = value[key];
-    }
+  json_utils::copy_location(value, call);
+  json_utils::copy_location(value, call["func"]);
   return call;
 }
 std::string assigned_name(const nlohmann::json &stmt)
@@ -483,10 +478,7 @@ const nlohmann::json &python_converter::adapt_numpy_view_builtin_calls(
   if (is_inlined_numpy_view_lambda(statement))
   {
     rewritten = {{"_type", "Pass"}};
-    for (const char *key :
-         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-      if (statement.contains(key))
-        rewritten[key] = statement[key];
+    json_utils::copy_location(statement, rewritten);
     return rewritten;
   }
   const nlohmann::json *scanned = key_scan_iterable(statement);

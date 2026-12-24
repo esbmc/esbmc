@@ -3,16 +3,18 @@
 native Rust frontend, one directory per harness, each with a main.rs.
 
 A harness builds a `Vec<T>` of 3 nondeterministic elements (`T` is `u8` and
-`u32`), calls the function under test and states the result in safe Rust. The
-private functions the challenge lists are reached through the public API that
-calls them (`append` for `append_elements`, `extend_from_within` for
+`u32`) or a `Vec` of `()` or of a zero-sized type of alignment 4, of any length
+(at most 3 where the function loops), calls
+the function under test and states the result in safe Rust. The private
+functions the challenge lists are reached through the public API that calls
+them (`append` for `append_elements`, `extend_from_within` for
 `spec_extend_from_within` and `split_at_spare_mut_with_len`, `resize` for
 `extend_with`, `extend` for `extend_desugared` and `extend_trusted`), which
 runs alloc's own MIR. Nothing is copied. The challenge requires unbounded
-verification for a generic `T`; every crate here is bounded and monomorphic,
-so no result solves it. The harnesses are not Kani's: "expected" is the verdict
-the documentation gives. A directory name ending in `_fail` states a wrong
-property and must read FAILED.
+verification for a generic `T`; every crate here is monomorphic and those of
+`u8` and `u32` are bounded, so no result solves it. The harnesses are not
+Kani's: "expected" is the verdict the documentation gives. A directory name ending
+in `_fail` states a wrong property and must read FAILED.
 
 Not generated, as they need an unstable feature: `from_nonnull` and
 `from_nonnull_in` (named `from_parts` and `from_parts_in` in the pinned
@@ -145,6 +147,55 @@ for T in ("u8", "u32"):
          FIXED + f"    let r: Result<[{T}; 3], Vec<{T}>> = std::convert::TryFrom::try_from(v);\n",
          "    assert!(r.is_ok_and(|b| b[0] == a[0] && b[2] == a[2]));\n",
          "    assert!(r.is_err());\n")
+
+# `()` as the element type: every length, as no element occupies memory.
+UNIT = ("    let n = esbmc::any_usize();\n    let mut v: Vec<()> = Vec::new();\n"
+        "    unsafe { v.set_len(n) };\n")
+SMALL = UNIT.replace("Vec<()> = Vec::new();\n",
+                     "Vec<()> = Vec::new();\n    esbmc::assume(n <= 3);\n")
+NONZERO = UNIT + "    esbmc::assume(n > 0);\n"
+ROOM = UNIT + "    esbmc::assume(n < usize::MAX);\n"
+UNIT_CRATES = (
+    ("push", ROOM + "    v.push(());\n", "v.len() == n + 1 && v[n] == ()", "v.len() == n"),
+    ("pop", UNIT + "    let x = v.pop();\n",
+     "x.is_some() == (n > 0) && v.len() == n.saturating_sub(1)", "x.is_some()"),
+    ("append", UNIT + "    let m = esbmc::any_usize();\n    esbmc::assume(m <= usize::MAX - n);\n"
+     "    let mut w: Vec<()> = Vec::new();\n    unsafe { w.set_len(m) };\n    v.append(&mut w);\n",
+     "v.len() == n + m && w.is_empty()", "v.len() == n"),
+    ("truncate", UNIT + "    let m = esbmc::any_usize();\n    v.truncate(m);\n",
+     "v.len() == n.min(m)", "v.len() == m"),
+    ("clear", UNIT + "    v.clear();\n", "v.is_empty()", "v.len() == n"),
+    ("insert", ROOM + "    let i = esbmc::any_usize();\n    esbmc::assume(i <= n);\n"
+     "    v.insert(i, ());\n", "v.len() == n + 1", "v.len() == n"),
+    ("remove", NONZERO + "    let i = esbmc::any_usize();\n    esbmc::assume(i < n);\n"
+     "    v.remove(i);\n", "v.len() == n - 1", "v.len() == n"),
+    ("swap_remove", NONZERO + "    let i = esbmc::any_usize();\n    esbmc::assume(i < n);\n"
+     "    v.swap_remove(i);\n", "v.len() == n - 1", "v.len() == n"),
+    ("split_off", UNIT + "    let i = esbmc::any_usize();\n    esbmc::assume(i <= n);\n"
+     "    let w = v.split_off(i);\n", "v.len() == i && w.len() == n - i", "w.len() == i"),
+    ("extend_from_within", SMALL + "    v.extend_from_within(..);\n", "v.len() == 2 * n",
+     "v.len() == n"),
+    ("retain_mut", SMALL + "    v.retain_mut(|_| false);\n", "v.is_empty()", "v.len() == n"),
+    ("dedup_by", SMALL + "    v.dedup_by(|_, _| true);\n", "v.len() == n.min(1)", "v.len() == n"),
+    ("deref", UNIT + "    let s: &[()] = &v;\n", "s.len() == n", "s.is_empty()"),
+    ("leak", UNIT + "    let s = v.leak();\n", "s.len() == n", "s.is_empty()"),
+    ("into_iter", SMALL + "    let mut it = v.into_iter();\n    let x = it.next();\n",
+     "x.is_some() == (n > 0) && it.len() == n.saturating_sub(1)", "it.len() == n"),
+    ("extend_trusted", SMALL + "    v.extend((0..2).map(|_| ()));\n", "v.len() == n + 2",
+     "v.len() == n"),
+)
+for unit_name, unit_setup, holds, wrong in UNIT_CRATES:
+    add(f"{unit_name}_unit", unit_setup + f"    assert!({holds});\n")
+    add(f"{unit_name}_unit_fail", unit_setup + f"    assert!({wrong});\n")
+    # The same for a zero-sized type of alignment 4.
+    for suffix, claim in (("", holds), ("_fail", wrong)):
+        text = unit_setup + f"    assert!({claim});\n"
+        for old, new in (("<()>", "<Z>"), ("(())", "(Z)"), (", ())", ", Z)"), ("[()]", "[Z]"),
+                         ("|_| ()", "|_| Z"), ("== ()", "== Z")):
+            text = text.replace(old, new)
+        add(f"{unit_name}_aligned{suffix}", text)
+        CRATES[f"{unit_name}_aligned{suffix}"] += (
+            "#[repr(align(4))]\n#[derive(Clone, PartialEq)]\nstruct Z;\n")
 
 
 def main():

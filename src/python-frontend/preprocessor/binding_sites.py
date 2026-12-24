@@ -1,4 +1,4 @@
-"""Count the places a module binds each name."""
+"""Queries over a module's AST that the preprocessor passes share."""
 
 import ast
 from collections import Counter
@@ -28,3 +28,8 @@ def has_star_import(module):
     return any(
         isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
         for n in ast.walk(module))
+
+
+def parent_map(tree):
+    """The parent of each node under `tree`, by the node's id."""
+    return {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}

@@ -620,7 +620,8 @@ public:
 
   void handle_subscript_assign_none(
     const exprt &list_expr,
-    const nlohmann::json &slice_node);
+    const nlohmann::json &slice_node,
+    exprt value);
 
   size_t
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;
@@ -807,6 +808,10 @@ public:
     const exprt &index,
     const nlohmann::json &element);
 
+  /// A constructed class instance arrives as a value struct; the element read
+  /// expects a reference. Box it so the two agree (#7685).
+  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
+
   /**
    * @brief Inside a try body, raises a catchable IndexError ahead of a pop()
    * whose list is empty or whose index is out of range, before
@@ -917,6 +922,14 @@ public:
     const exprt &src_list,
     const nlohmann::json &element,
     const std::string &model = "__ESBMC_list_copy_shallow_sz");
+
+  /// Whether @p seq is a str, or a conditional with a str arm.
+  static bool may_be_str(const exprt &seq);
+
+  /// reversed(@p value) for a str: a new list of its one-character strs, last
+  /// first. An arm of a conditional @p value that is a list is reversed as
+  /// one.
+  exprt build_reversed_str_call(const exprt &value);
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -1248,10 +1261,6 @@ private:
     const exprt &rhs,
     const exprt &converted_lhs,
     const exprt &converted_rhs);
-
-  /// A constructed class instance arrives as a value struct; the element read
-  /// expects a reference. Box it so the two agree (#7685).
-  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
 
   list_elem_info
   get_tagged_element_info(const nlohmann::json &op, const exprt &elem);

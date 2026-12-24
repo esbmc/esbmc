@@ -327,14 +327,7 @@ nlohmann::json python_converter::build_dunder_call(
     {"_type", "Attribute"}, {"value", object}, {"attr", dunder_name}};
   call_node["args"] = args;
   call_node["keywords"] = nlohmann::json::array();
-  if (source_node.contains("lineno"))
-    call_node["lineno"] = source_node["lineno"];
-  if (source_node.contains("col_offset"))
-    call_node["col_offset"] = source_node["col_offset"];
-  if (source_node.contains("end_lineno"))
-    call_node["end_lineno"] = source_node["end_lineno"];
-  if (source_node.contains("end_col_offset"))
-    call_node["end_col_offset"] = source_node["end_col_offset"];
+  json_utils::copy_location(source_node, call_node);
   return call_node;
 }
 
@@ -614,8 +607,7 @@ void python_converter::retype_placeholder_to_class(
   const typet &existing = sym.get_type();
   const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
-    existing == none_type() ||
-    (existing.is_pointer() && existing.subtype().id() == "empty") ||
+    existing == none_type() || python_expr::is_void_pointer(existing) ||
     is_signedbv_type(existing2) || is_unsignedbv_type(existing2) ||
     is_floatbv_type(existing2) || is_bool_type(existing2);
 

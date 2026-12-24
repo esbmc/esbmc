@@ -592,63 +592,7 @@ bool solidity_convertert::get_expr(
       // this means it is a using for library
       call.arguments().insert(call.arguments().begin(), base);
 
-    // For library calls, copy modified storage-reference parameters back to
-    // the caller's state variable via the global $out bridge created in
-    // solidity_convert_modifier.cpp. The bridge is needed because the
-    // parameter's SSA version is scoped to the function and not visible
-    // after the call returns.
-    if (
-      func_ref.contains("id") &&
-      (SolidityGrammar::is_sol_library_function(func_ref["id"].get<int>()) ||
-       SolidityGrammar::is_sol_free_function(func_ref["id"].get<int>())) &&
-      func_ref.contains("parameters") &&
-      func_ref["parameters"].contains("parameters"))
-    {
-      const auto &params = func_ref["parameters"]["parameters"];
-      bool has_storage_param = false;
-      for (const auto &p : params)
-      {
-        if (p.contains("storageLocation") && p["storageLocation"] == "storage")
-        {
-          has_storage_param = true;
-          break;
-        }
-      }
-
-      if (has_storage_param)
-      {
-        std::string lib_cname =
-          find_contract_name_for_id(func_ref["id"].get<int>());
-        std::string func_name = func_ref.value("name", std::string());
-
-        for (size_t i = 0; i < params.size() && i < call.arguments().size();
-             ++i)
-        {
-          const auto &p = params[i];
-          if (
-            !p.contains("storageLocation") || p["storageLocation"] != "storage")
-            continue;
-
-          std::string out_id = get_library_param_id(
-                                 lib_cname,
-                                 func_name,
-                                 p["name"].get<std::string>(),
-                                 p["id"].get<int>()) +
-                               "$out";
-          const symbolt *out_sym = context.find_symbol(out_id);
-          if (!out_sym)
-            continue;
-
-          exprt &arg = call.arguments()[i];
-          if (arg.type() != out_sym->get_type())
-            continue;
-
-          move_to_back_block(code_assignt(arg, symbol_expr(*out_sym)));
-        }
-      }
-    }
-
-    new_expr = call;
+    new_expr = copy_back_storage_args(func_ref, call);
     break;
   }
   case SolidityGrammar::ExpressionT::BuiltinMemberCall:
@@ -1671,6 +1615,8 @@ bool solidity_convertert::get_call_expr(
 
     typet t = callee_expr.type();
     exprt inits = gen_zero(t);
+    locationt location;
+    get_location_from_node(expr, location);
 
     int ref_id = callee_expr_json["referencedDeclaration"].get<int>();
     const nlohmann::json &struct_ref = find_decl_ref(ref_id);
@@ -1697,6 +1643,14 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
+      const bool is_storage =
+        get_data_location(args.at(i)["typeDescriptions"]).find("storage") == 0;
+      if (
+        get_sol_type(elem_type) == SolidityGrammar::SolType::ARRAY &&
+        (init.id() == irept::id_array || is_storage))
+        init = copy_static_array(init, elem_type, location);
+      else if (is_storage)
+        init = make_struct_with_own_arrays(init, true, location);
       c_implicit_typecast(init, elem_type, ns);
       inits.operands().at(i) = init;
     }
@@ -1888,64 +1842,71 @@ bool solidity_convertert::get_contract_member_call_expr(
       return true;
     const irep_idt comp_name = comp.name();
 
-    // special checks for mapping
+    // special checks for mapping, whose getter takes one argument per level
     // e.g. _b.map(0)
     // => map[0] or map_uint_get(ins , 0);
     if (get_sol_type(comp.type()) == SolidityGrammar::SolType::MAPPING)
     {
-      assert(func_call_json.contains("arguments"));
-      assert(member_decl_ref.contains("typeName"));
-      assert(member_decl_ref["typeName"].contains("valueType"));
-      exprt pos;
-      if (
-        get_expr(
-          func_call_json["arguments"][0],
-          member_decl_ref["typeName"]["valueType"]["typeDescriptions"],
-          pos))
-        return true;
-
-      bool is_new_expr = should_treat_as_new(base_cname);
-      // get key/value type
-      typet key_t, value_t;
-      SolidityGrammar::SolType key_sol_type, val_sol_type;
-      if (
-        get_mapping_key_value_type(
-          member_decl_ref, key_t, value_t, key_sol_type, val_sol_type))
+      const bool is_new_expr = should_treat_as_new(base_cname);
+      const nlohmann::json *type_name = &member_decl_ref["typeName"];
+      exprt value = comp;
+      if (is_new_expr)
+        value = member_exprt(base, comp.name(), comp.type());
+      typet value_t;
+      for (const auto &arg : func_call_json["arguments"])
       {
-        log_error("cannot get mapping key/value type");
-        return true;
+        exprt pos;
+        if (get_expr(arg, arg["typeDescriptions"], pos))
+          return true;
+
+        if (!type_name->contains("keyType"))
+        {
+          // the index into an array held by the mapping
+          if (!value_t.is_pointer() || !type_name->contains("baseType"))
+          {
+            log_error("Unsupported value type in the getter of a mapping");
+            return true;
+          }
+          value_t = typet(value_t.subtype());
+          value = index_exprt(value, pos, value_t);
+          type_name = &(*type_name)["baseType"];
+          continue;
+        }
+
+        typet key_t;
+        SolidityGrammar::SolType key_sol_type, val_sol_type;
+        if (
+          get_mapping_key_value_type(
+            *type_name, key_t, value_t, key_sol_type, val_sol_type))
+        {
+          log_error("cannot get mapping key/value type");
+          return true;
+        }
+        gen_mapping_key_typecast(pos, location, key_t);
+
+        if (!is_new_expr)
+        {
+          assert(value.type().is_array());
+          xor_fold_key_to_64bit(pos);
+          const typet elem_t = value.type().subtype();
+          value = index_exprt(value, pos, elem_t);
+        }
+        else
+        {
+          const exprt mapping = value;
+          if (
+            get_new_mapping_index_access(
+              value_t, val_sol_type, false, mapping, pos, location, value))
+            return true;
+        }
+        type_name = &(*type_name)["valueType"];
       }
-      gen_mapping_key_typecast(pos, location, key_t);
 
-      if (!is_bound)
-      {
+      if (is_bound)
+        new_expr = value;
+      else
         // x.member(); ==> nondet();
         get_nondet_expr(value_t, new_expr);
-        break;
-      }
-
-      if (!is_new_expr)
-      {
-        assert(comp.type().is_array());
-        xor_fold_key_to_64bit(pos);
-        new_expr = index_exprt(comp, pos, value_t);
-      }
-      else
-      {
-        bool is_mapping_set = false;
-        auto _mem_call = member_exprt(base, comp.name(), comp.type());
-        if (
-          get_new_mapping_index_access(
-            value_t,
-            val_sol_type,
-            is_mapping_set,
-            _mem_call,
-            pos,
-            location,
-            new_expr))
-          return true;
-      }
-
       break;
     }
 
@@ -2073,6 +2034,107 @@ bool solidity_convertert::get_contract_member_call_expr(
   return false;
 }
 
+// A library or free function changes copies of its storage parameters, which it
+// leaves in the $out bridges (see get_storage_param_copies). Turn the call into
+//   ({ T result = call; arg = param$out; ...; result; })
+// so that the rest of the statement already sees the changes.
+exprt solidity_convertert::copy_back_storage_args(
+  const nlohmann::json &func_ref,
+  const side_effect_expr_function_callt &call)
+{
+  const int func_id = func_ref["id"].get<int>();
+  const std::string mutability = func_ref.value("stateMutability", "");
+  if (
+    mutability == "view" || mutability == "pure" ||
+    (!SolidityGrammar::is_sol_library_function(func_id) &&
+     !SolidityGrammar::is_sol_free_function(func_id)))
+    return call;
+
+  const std::string lib_cname = find_contract_name_for_id(func_id);
+  code_blockt alias_checks, tail;
+  exprt::operandst targets;
+  const auto &params = func_ref["parameters"]["parameters"];
+  const size_t count = std::min(params.size(), call.arguments().size());
+  for (size_t i = 0; i < count; ++i)
+  {
+    const auto &p = params[i];
+    if (p.value("storageLocation", "") != "storage")
+      continue;
+
+    const std::string param_id = get_library_param_id(
+      lib_cname,
+      func_ref["name"].get<std::string>(),
+      p["name"].get<std::string>(),
+      p["id"].get<int>());
+    const symbolt *out_sym = context.find_symbol(param_id + "$out");
+    const exprt &arg = call.arguments()[i];
+    if (!out_sym || arg.type() != out_sym->get_type())
+      continue;
+
+    // Separate copies of one object cannot be merged
+    for (const exprt &other : targets)
+    {
+      if (other.type() != arg.type())
+        continue;
+      const exprt same =
+        equality_exprt(address_of_exprt(other), address_of_exprt(arg));
+      code_assertt check{not_exprt(same)};
+      check.location() = call.location();
+      check.location().comment("unsupported: storage arguments alias");
+      alias_checks.copy_to_operands(check);
+    }
+    targets.push_back(arg);
+    tail.copy_to_operands(code_assignt(arg, symbol_expr(*out_sym)));
+  }
+  if (targets.empty())
+    return call;
+
+  // the assignment of a returned tuple needs the call itself
+  if (get_sol_type(call.type()) == SolidityGrammar::SolType::TUPLE_RETURNS)
+  {
+    move_to_front_block(alias_checks);
+    move_to_back_block(tail);
+    return call;
+  }
+
+  code_blockt block;
+  block.copy_to_operands(alias_checks);
+  if (call.type().is_empty())
+  {
+    exprt code = call;
+    convert_expression_to_code(code);
+    block.copy_to_operands(code);
+  }
+  else
+  {
+    symbolt sym;
+    std::string name, id;
+    get_aux_var(name, id);
+    get_default_symbol(
+      sym,
+      get_modulename_from_path(absolute_path),
+      call.type(),
+      name,
+      id,
+      call.location());
+    sym.lvalue = true;
+    sym.file_local = true;
+    exprt result = symbol_expr(*move_symbol_to_context(sym));
+    code_declt decl(result);
+    decl.copy_to_operands(call);
+    block.copy_to_operands(decl);
+    convert_expression_to_code(result);
+    tail.copy_to_operands(result);
+  }
+  for (const exprt &op : tail.operands())
+    block.copy_to_operands(op);
+
+  side_effect_exprt expr("statement_expression", call.type());
+  expr.copy_to_operands(block);
+  expr.location() = call.location();
+  return expr;
+}
+
 // The getter of a struct returns its members, without arrays and mappings
 bool solidity_convertert::get_struct_getter_value(
   const nlohmann::json &call,
@@ -2188,18 +2250,23 @@ bool solidity_convertert::get_index_access_expr(
   {
     bool is_new_expr = should_treat_as_new(current_contractName);
 
-    if (base_json.contains("referencedDeclaration"))
+    if (is_new_expr || base_json.contains("referencedDeclaration"))
     {
-      // Direct mapping access: m[k]
-      const nlohmann::json &map_node =
-        find_decl_ref(base_json["referencedDeclaration"].get<int>());
+      // Direct mapping access: m[k]. A nested one, m[k1][k2], also comes here
+      // when each contract instance keeps its own mappings.
+      const nlohmann::json &type_name = get_mapping_type_name(base_json);
+      if (!type_name.contains("keyType"))
+      {
+        log_error("cannot find the type of the mapping being accessed");
+        return true;
+      }
 
       // get key/value type
       typet key_t, value_t;
       SolidityGrammar::SolType key_sol_type, val_sol_type;
       if (
         get_mapping_key_value_type(
-          map_node, key_t, value_t, key_sol_type, val_sol_type))
+          type_name, key_t, value_t, key_sol_type, val_sol_type))
       {
         log_error("cannot get mapping key/value type");
         return true;
@@ -3261,9 +3328,16 @@ bool solidity_convertert::get_binary_operator_expr(
     }
     else if (lt_sol == SolidityGrammar::SolType::STRING)
     {
+      evaluate_rhs_first(lhs, rhs, l);
       get_string_assignment(lhs, rhs, new_expr);
       return false;
     }
+    copy_struct_across_storage(
+      expr["leftHandSide"]["typeDescriptions"],
+      expr["rightHandSide"]["typeDescriptions"],
+      l,
+      rhs,
+      &lhs);
 
     new_expr = side_effect_exprt("assign", t);
     break;
@@ -3429,6 +3503,7 @@ bool solidity_convertert::get_binary_operator_expr(
   }
   default:
   {
+    evaluate_rhs_first(lhs, rhs, l);
     if (get_compound_assign_expr(expr, lhs, rhs, common_type, new_expr))
     {
       log_error("Unimplemented binary operator");
@@ -3448,8 +3523,25 @@ bool solidity_convertert::get_binary_operator_expr(
       opcode == SolidityGrammar::ExpressionT::BO_Shr,
     expr);
 
+  if (opcode == SolidityGrammar::ExpressionT::BO_Assign)
+    evaluate_rhs_first(lhs, rhs, l);
+
   // 4.2 Copy to operands
   new_expr.copy_to_operands(lhs, rhs);
+
+  switch (opcode)
+  {
+  case SolidityGrammar::ExpressionT::BO_Add:
+  case SolidityGrammar::ExpressionT::BO_Sub:
+  case SolidityGrammar::ExpressionT::BO_Mul:
+  case SolidityGrammar::ExpressionT::BO_Div:
+  case SolidityGrammar::ExpressionT::BO_Rem:
+    // Keeps the C adjuster from promoting the operands to int.
+    new_expr.type().set("#extint", true);
+    break;
+  default:
+    break;
+  }
 
   // Solidity has no integer promotion: the bits shifted out of the left
   // operand's type are lost. They are masked off, as --overflow-check reports
@@ -3606,6 +3698,13 @@ bool solidity_convertert::get_compound_assign_expr(
 
   new_expr.copy_to_operands(lhs, rhs);
   new_expr.location() = location;
+  if (lhs.type() == rhs.type())
+  {
+    // Keeps the C adjuster from promoting the operands to int.
+    typet computation_type = lhs.type();
+    computation_type.set("#extint", true);
+    new_expr.set("computation_type", computation_type);
+  }
   return false;
 }
 

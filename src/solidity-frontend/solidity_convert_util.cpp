@@ -24,6 +24,17 @@
 
 #include <fstream>
 
+// The converter lowers a.pop() to `length = length - 1`, an operator the source
+// does not have.
+static bool is_array_pop(const nlohmann::json &ast_node)
+{
+  const nlohmann::json *call = &ast_node;
+  if (call->value("nodeType", "") == "ExpressionStatement")
+    call = &call->at("expression");
+  return call->value("nodeType", "") == "FunctionCall" &&
+         call->at("expression").value("memberName", "") == "pop";
+}
+
 void solidity_convertert::get_location_from_node(
   const nlohmann::json &ast_node,
   locationt &location)
@@ -32,6 +43,10 @@ void solidity_convertert::get_location_from_node(
   location.set_file(
     absolute_path); // assume absolute_path is the name of the contrace file,
                     // since we ran solc in the same directory
+  if (in_unchecked_block)
+    location.set("#sol_unchecked", "1");
+  else if (has_checked_arithmetic && !is_array_pop(ast_node))
+    location.set("#sol_checked", "1");
 
   // To annotate local declaration within a function
   if (current_functionDecl)
@@ -490,12 +505,230 @@ exprt solidity_convertert::allocate_static_array(
   return to;
 }
 
+// "storage_ptr" for t_struct$_S_$5_storage_ptr, a reference held in a variable
+std::string
+solidity_convertert::get_data_location(const nlohmann::json &type_descrpt)
+{
+  const std::string id = type_descrpt.value("typeIdentifier", "");
+  const auto pos = id.find("_", id.rfind('$') + 1);
+  return pos == std::string::npos ? "" : id.substr(pos + 1);
+}
+
+bool solidity_convertert::has_static_array_member(const typet &t) const
+{
+  const typet type = t.is_symbol() ? ns.follow(t) : t;
+  if (!type.is_struct() || get_sol_type(t) != SolidityGrammar::SolType::STRUCT)
+    return false;
+  const auto &comps = to_struct_type(type).components();
+  return std::any_of(comps.begin(), comps.end(), [this](const auto &comp) {
+    return get_sol_type(comp.type()) == SolidityGrammar::SolType::ARRAY ||
+           has_static_array_member(comp.type());
+  });
+}
+
+// A fixed-size array member is a pointer. Point each of those of @p object to
+// an array of its own, holding zeros or, if @p is_copy, the current elements.
+void solidity_convertert::allocate_member_arrays(
+  const exprt &object,
+  bool is_copy,
+  const locationt &location,
+  code_blockt &block)
+{
+  const typet type =
+    object.type().is_symbol() ? ns.follow(object.type()) : object.type();
+  for (const auto &comp : to_struct_type(type).components())
+  {
+    const member_exprt member(object, comp.name(), comp.type());
+    if (has_static_array_member(comp.type()))
+      allocate_member_arrays(member, is_copy, location, block);
+    if (get_sol_type(comp.type()) != SolidityGrammar::SolType::ARRAY)
+      continue;
+
+    code_blockt body;
+    exprt array;
+    if (is_copy)
+    {
+      std::swap(body, expr_frontBlockDecl);
+      array = allocate_static_array(member, comp.type(), location);
+      std::swap(body, expr_frontBlockDecl);
+    }
+    else
+    {
+      exprt size, size_of;
+      get_size_expr(member, size);
+      get_size_of_expr(comp.type().subtype(), size_of);
+      side_effect_expr_function_callt alloc;
+      get_calloc_function_call(location, alloc);
+      alloc.arguments() = {size, size_of};
+      array = alloc;
+      c_implicit_typecast(array, comp.type(), ns);
+    }
+    code_assignt assign(member, array);
+    assign.location() = location;
+    body.move_to_operands(assign);
+
+    if (has_static_array_member(comp.type().subtype()))
+      for (unsigned long i = 0; i < std::stoul(get_sol_array_size(comp.type()));
+           i++)
+        allocate_member_arrays(
+          index_exprt(
+            member, from_integer(i, size_type()), comp.type().subtype()),
+          is_copy,
+          location,
+          body);
+
+    if (!is_copy)
+    {
+      for (exprt &op : body.operands())
+        block.move_to_operands(op);
+      continue;
+    }
+    // storage starts without arrays
+    code_ifthenelset guard;
+    guard.cond() = not_exprt(equality_exprt(member, gen_zero(comp.type())));
+    guard.then_case() = body;
+    guard.location() = location;
+    block.move_to_operands(guard);
+  }
+}
+
+// Write the arrays of @p copy into those that @p target already has, which
+// other storage references may point to
+void solidity_convertert::keep_member_arrays(
+  const exprt &target,
+  const exprt &copy,
+  const locationt &location,
+  code_blockt &block)
+{
+  const typet type =
+    copy.type().is_symbol() ? ns.follow(copy.type()) : copy.type();
+  for (const auto &comp : to_struct_type(type).components())
+  {
+    const member_exprt member(target, comp.name(), comp.type());
+    const member_exprt from(copy, comp.name(), comp.type());
+    if (has_static_array_member(comp.type()))
+      keep_member_arrays(member, from, location, block);
+    if (get_sol_type(comp.type()) != SolidityGrammar::SolType::ARRAY)
+      continue;
+
+    const exprt to = new_aux_symbol(comp.type(), location);
+    code_declt decl(to);
+    decl.copy_to_operands(member);
+    decl.location() = location;
+    block.move_to_operands(decl);
+
+    code_blockt body;
+    const typet &elem_type = comp.type().subtype();
+    const unsigned long size = std::stoul(get_sol_array_size(comp.type()));
+    for (unsigned long i = 0; i < size; i++)
+    {
+      const exprt index = from_integer(i, size_type());
+      const index_exprt to_elem(to, index, elem_type);
+      const index_exprt from_elem(from, index, elem_type);
+      if (has_static_array_member(elem_type))
+        keep_member_arrays(to_elem, from_elem, location, body);
+      body.copy_to_operands(code_assignt(to_elem, from_elem));
+    }
+    body.copy_to_operands(code_assignt(from, to));
+
+    const exprt null = gen_zero(comp.type());
+    code_ifthenelset guard;
+    guard.cond() = and_exprt(
+      not_exprt(equality_exprt(to, null)),
+      not_exprt(equality_exprt(from, null)));
+    guard.then_case() = body;
+    guard.location() = location;
+    block.move_to_operands(guard);
+  }
+}
+
+// Copy @p value, giving the copy arrays of its own: see allocate_member_arrays.
+// The copy is made where the expression is evaluated, after the operands and
+// arguments before it. @p target is the storage it is assigned to, if any.
+exprt solidity_convertert::make_struct_with_own_arrays(
+  const exprt &value,
+  bool is_copy,
+  const locationt &location,
+  const exprt &target)
+{
+  if (!has_static_array_member(value.type()))
+    return value;
+  const exprt object = new_aux_symbol(value.type(), location);
+  code_declt decl(object);
+  decl.copy_to_operands(value);
+  decl.location() = location;
+  code_blockt block;
+  block.move_to_operands(decl);
+  allocate_member_arrays(object, is_copy, location, block);
+  if (target.is_not_nil())
+    keep_member_arrays(target, object, location, block);
+  return make_statement_expr(block, object);
+}
+
+exprt solidity_convertert::make_statement_expr(
+  code_blockt block,
+  const exprt &value)
+{
+  exprt last = value;
+  convert_expression_to_code(last);
+  block.move_to_operands(last);
+  side_effect_exprt result("statement_expression", value.type());
+  result.move_to_operands(block);
+  return result;
+}
+
+// Structs in memory are references that share their arrays, but a struct copied
+// to or from storage does not. A storage pointer is bound, not copied to.
+void solidity_convertert::copy_struct_across_storage(
+  const nlohmann::json &dest_type,
+  const nlohmann::json &src_type,
+  const locationt &location,
+  exprt &value,
+  exprt *target)
+{
+  const std::string dest = get_data_location(dest_type);
+  const std::string src = get_data_location(src_type);
+  if (
+    !has_static_array_member(value.type()) ||
+    (dest != "storage" &&
+     (dest != "memory_ptr" || !src.starts_with("storage"))))
+    return;
+  if (dest != "storage" || !target)
+  {
+    value = make_struct_with_own_arrays(value, true, location);
+    return;
+  }
+  // the target is read more than once, e.g. list[i++] = s
+  for (exprt *e = target; e->has_operands(); e = &e->op0())
+    if (e->is_index() && has_side_effect(e->op1()))
+      e->op1() = make_aux_var(e->op1(), location);
+  value = make_struct_with_own_arrays(value, true, location, *target);
+}
+
+// allocate_static_array, run where the expression is evaluated
+exprt solidity_convertert::copy_static_array(
+  const exprt &src,
+  const typet &dest_type,
+  const locationt &location)
+{
+  code_blockt block;
+  std::swap(block, expr_frontBlockDecl);
+  const exprt copy = allocate_static_array(src, dest_type, location);
+  std::swap(block, expr_frontBlockDecl);
+  return make_statement_expr(block, copy);
+}
+
 bool solidity_convertert::convert_array_argument(
   const nlohmann::json &param,
   const nlohmann::json &arg_json,
   bool is_external,
   exprt &arg)
 {
+  locationt location;
+  get_location_from_node(arg_json, location);
+  copy_struct_across_storage(
+    param["typeDescriptions"], arg_json["typeDescriptions"], location, arg);
+
   typet t;
   if (get_type_description(param["typeDescriptions"], t))
     return true;
@@ -515,8 +748,6 @@ bool solidity_convertert::convert_array_argument(
                     arg_id.find("_storage") != std::string::npos))
   {
     // an external call and a move from storage to memory copy the array
-    locationt location;
-    get_location_from_node(arg_json, location);
     exprt size, size_of;
     get_size_expr(arg, size);
     get_size_of_expr(t.subtype(), size_of);
@@ -937,6 +1168,15 @@ exprt solidity_convertert::make_aux_var(
   move_to_front_block(decl);
 
   return symbol_expr(added_sym);
+}
+
+void solidity_convertert::evaluate_rhs_first(
+  const exprt &lhs,
+  exprt &rhs,
+  const locationt &location)
+{
+  if (has_side_effect(lhs) && has_side_effect(rhs))
+    rhs = make_aux_var(rhs, location);
 }
 
 // Find the last parent json node
