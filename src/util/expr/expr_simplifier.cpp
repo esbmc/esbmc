@@ -4369,12 +4369,13 @@ static void narrow_by_relation(
 
 static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
 
-/// Bounds on the symbol \p e from its type, when unsigned, and the conditions
-/// the simplifier may assume, or, when it copies a `?:`, those of the `?:`.
+/// Bounds on the symbol \p e from its type, whose largest value is \p max, and
+/// the conditions the simplifier may assume, or, when it copies a `?:`, those
+/// of the `?:`.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  bool have_lo = is_unsignedbv_type(e), have_hi = have_lo;
+  bool have_lo = is_unsignedbv_type(e), have_hi = true;
   lo = 0;
   hi = max;
   expr2tc key = e;
@@ -4444,6 +4445,23 @@ static bool quotient_bound(
   return true;
 }
 
+/// non_negative_bound of `x % y`, below y and at most x. A zero y gives
+/// neither: the remainder is then x in a bit-vector and arbitrary in an integer
+/// encoding.
+static bool remainder_bound(const modulus2t &mod, BigInt &lo, BigInt &hi)
+{
+  BigInt ylo, yhi;
+  if (!non_negative_bound(mod.side_2, ylo, yhi) || ylo.is_zero())
+    return false;
+  const bool have_x = non_negative_bound(mod.side_1, lo, hi);
+  // A signed dividend may be negative, and so may its remainder.
+  if (!have_x && !is_unsignedbv_type(mod.type))
+    return false;
+  hi = have_x ? std::min(hi, yhi - 1) : yhi - 1;
+  lo = 0;
+  return true;
+}
+
 /// non_negative_bound of `a & b`: the smaller of the operands' upper bounds.
 static bool bitand_bound(const bitand2t &band, BigInt &lo, BigInt &hi)
 {
@@ -4478,9 +4496,9 @@ static bool bitor_bound(
 
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
 /// in them without wrapping: built from non-negative constants, symbols the
-/// simplify_assumptions or an unsigned type bound, `%` and `&` by a constant,
-/// `<<`, `>>` and `/` by a constant, `?:` of two so bounded values (the true
-/// one under its condition), and `+`, `*`, `|`, `^` and casts of operands so
+/// simplify_assumptions or an unsigned type bound, `&` by a constant, `<<`,
+/// `>>` and `/` by a constant, `?:` of two so bounded values (the true one
+/// under its condition), and `+`, `*`, `%`, `|`, `^` and casts of operands so
 /// bounded. False when no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
@@ -4499,17 +4517,7 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
   case expr2t::typecast_id:
     return non_negative_bound(to_typecast2t(e).from, lo, hi) && hi <= max;
   case expr2t::modulus_id:
-  {
-    const modulus2t &mod = to_modulus2t(e);
-    if (
-      !is_constant_int2t(mod.side_2) ||
-      to_constant_int2t(mod.side_2).value <= 0)
-      return false;
-    lo = 0;
-    hi = to_constant_int2t(mod.side_2).value - 1;
-    // A signed dividend may be negative, and so may its remainder.
-    return is_unsignedbv_type(e) || non_negative_bound(mod.side_1, alo, ahi);
-  }
+    return remainder_bound(to_modulus2t(e), lo, hi);
   case expr2t::bitand_id:
     return bitand_bound(to_bitand2t(e), lo, hi);
   case expr2t::div_id:
