@@ -1263,7 +1263,7 @@ exprt function_call_expr::repr_of_object(exprt &value) const
   const bool one_arg =
     call_["args"].size() == 1 &&
     (!call_.contains("keywords") || call_["keywords"].empty());
-  if (one_arg && value.is_symbol() && value.type() == none_type())
+  if (one_arg && value.is_symbol() && type_utils::is_none_type(value.type()))
     return none_or(
       value,
       converter_.get_string_handler().build_nondet_string_fallback(location));
@@ -8480,7 +8480,7 @@ size_t function_call_expr::bind_call_receiver(
         converter_.current_lhs->type().is_pointer() &&
         (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
          converter_.current_lhs->type().subtype().id().empty() ||
-         converter_.current_lhs->type() == none_type()))
+         type_utils::is_none_type(converter_.current_lhs->type())))
       {
         const typet class_ptr = gen_pointer_type(call.type());
         converter_.current_lhs->type() = class_ptr;

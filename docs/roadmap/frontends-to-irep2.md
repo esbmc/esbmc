@@ -7646,3 +7646,34 @@ are KNOWNBUG or FUTURE and still fail. Under Bitwuzla or the solver their flags 
 `cmath_intermediate_advanced`, which gives no verdict in 600 s on master either. Under Z3 469 pass and 23 give no verdict in 100 s; on
 master the same tests time out, except `np_linalg_runtime_argument_once_edge`, which takes 81 s there and 90 s here with an identical
 GOTO program. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 250. The comparisons with `none_type()` read the IREP2 type (2026-12-24)
+
+Entry 249 is the comparisons with `any_type()` (#13168). `None` is held as a `bool *`, and 54 places in the Python frontend compared a
+legacy type with `none_type()`, two of them through a variable. 52 now share `type_utils::is_none_type`, which reads the IREP2 kind of the
+pointee; two tests that spelled out the same question use it too. The other two are removed, as an earlier branch had already taken every
+pointer that reaches them: `build_none_check` and the `None` read of `dict.setdefault`. No refusal changed. Still legacy: the comparisons
+with the list type, and `returns_no_value` in `util/lang/python_types.cpp`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2400 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, a sample of those a grep for these constructs selects; none disagrees. Their
+`--goto-functions-only` output is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`, `compvar` and
+temporary names.
+
+Each of the 54 calls was then made to answer false, one at a time, in up to 12 of the tests where it answers true. Existing tests change
+verdict for 25 (for example `list_none_slot_ctor` for a constructor stored into a `None` slot, `github_8764_type_none` for `type(None)`).
+The new `irep2_none_divmod{,_fail}`, `irep2_none_container{,_fail}`, `irep2_none_beside_nested_list{,_fail}`,
+`irep2_none_slice_bound{,_fail}`, `irep2_none_implicit_return{,_fail}`, `irep2_none_element_rebound{,_fail}` and
+`irep2_none_from_call{,_fail}` pin nine more, and a unit test covers the predicate.
+
+Twenty are not pinned. Fourteen answer true without a test changing its verdict: `compute_element_truthiness`, `may_hold_none`, the
+left operand in both tests of `handle_none_check_setup`, `retype_placeholder_to_class`, the message of `not_callable_function`,
+`convert_scalar_rhs`, a `None` element read and the payload cast in `list_access.cpp`, `build_type_assertion`, the `None` value of
+`dict.get`, both tests of `dict.setdefault`, and the default of `dict.pop`. Six were not seen to answer true: the constant test of
+`handle_none_comparison`, both operands of the explicit default of `dict.get`, a `None` in a `Literal`, a bare `return`, and the receiver
+test of `bind_call_receiver`.
+
+Unit tests 1090/1090. Of the 676 tests that reach a comparison other than the missing-return one with a matching type, the new ones
+included, nine are KNOWNBUG and still fail. Of the other 667, 662 pass under Bitwuzla or the solver their flags name, and 659 under Z3.
+The rest give no verdict in time or, for four `--ir-ieee --z3` tests, fail under Z3 4.8.12; each does the same on master. Not run: the
+full python and numpy labels, SV-COMP, an instrumented coverage build.

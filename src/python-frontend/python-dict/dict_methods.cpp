@@ -73,7 +73,7 @@ exprt python_dict_handler::handle_dict_get(
   // If we can't infer from dict annotation, use sensible defaults
   if (result_type.is_nil() || result_type.is_empty())
   {
-    if (default_value.type() != none_type())
+    if (!type_utils::is_none_type(default_value.type()))
       result_type = default_value.type(); // Use explicit default's type
     else
       result_type =
@@ -204,7 +204,7 @@ exprt python_dict_handler::handle_dict_get(
       build_typecast(obj_value, pointer_typet(bool_type()));
     retrieved_value = build_dereference(value_as_bool_ptr, bool_type());
   }
-  else if (result_type == none_type())
+  else if (type_utils::is_none_type(result_type))
   {
     // For none_type, just cast the void* directly
     exprt value_as_none = build_typecast(obj_value, result_type);
@@ -260,7 +260,9 @@ exprt python_dict_handler::handle_dict_get(
     default_assign.location() = location;
     else_block.copy_to_operands(default_assign);
   }
-  else if (default_value.type() == none_type() && result_type != none_type())
+  else if (
+    type_utils::is_none_type(default_value.type()) &&
+    !type_utils::is_none_type(result_type))
   {
     // Explicit None default: cast to result_type (represents None as zero)
     exprt casted_default = build_typecast(default_value, result_type);
@@ -315,7 +317,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   // If we can't infer from dict annotation, use sensible defaults
   if (result_type.is_nil() || result_type.is_empty())
   {
-    if (has_explicit_default && default_value.type() != none_type())
+    if (has_explicit_default && !type_utils::is_none_type(default_value.type()))
       result_type = default_value.type();
     else
       result_type = long_int_type();
@@ -456,11 +458,6 @@ exprt python_dict_handler::handle_dict_setdefault(
       build_typecast(obj_value, pointer_typet(result_type));
     retrieved_value = build_dereference(value_as_ptr_ptr, result_type);
   }
-  else if (result_type == none_type())
-  {
-    exprt value_as_none = build_typecast(obj_value, result_type);
-    retrieved_value = value_as_none;
-  }
   else
   {
     // Casting the void* payload directly to a struct type builds an
@@ -482,7 +479,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   // zero of the result type so that both the stored value and the returned
   // value are identical.
   exprt effective_default =
-    (has_explicit_default && default_value.type() != none_type())
+    (has_explicit_default && !type_utils::is_none_type(default_value.type()))
       ? default_value
       : gen_zero(result_type);
 
@@ -725,7 +722,7 @@ exprt python_dict_handler::handle_dict_pop(
   typet result_type = resolve_expected_type_for_dict_subscript(dict_expr);
   if (result_type.is_nil() || result_type.is_empty())
   {
-    if (has_default && default_value.type() != none_type())
+    if (has_default && !type_utils::is_none_type(default_value.type()))
       result_type = default_value.type();
     else
       result_type = long_int_type();
