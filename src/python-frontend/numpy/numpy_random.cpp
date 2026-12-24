@@ -1031,7 +1031,7 @@ long long numpy_random::sample_count() const
 void numpy_random::validate_choice()
 {
   const typet &element = population_.type().subtype();
-  if (element.is_array() && element.subtype() != char_type())
+  if (element.is_array() && !type_utils::is_char_integer(element.subtype()))
     return raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
   const long long samples = sample_count();
   if (population_size() == 0 && samples != 0)
