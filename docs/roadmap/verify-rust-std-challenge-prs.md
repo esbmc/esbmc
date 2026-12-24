@@ -3923,3 +3923,7 @@ element is valid Rust but fails as `incompatible base type` (esbmc#13242): the t
 No challenge is solved. Next: esbmc#13201 (`offset_from` outside the allocation, Ch3 and Ch6)
 and esbmc#13180 (a write to an immutable static), both false proofs, and initialisation
 tracking (esbmc#12850); then, by the ranking, `split_off`, `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: distances after a wrapping offset (esbmc#13253)
+
+Status: in progress (this PR, `vrs/fix-13253-wrapping-distance`).
