@@ -89,6 +89,8 @@ BigInt alignment_of(const type2tc &type)
   case type2t::struct_id:
   {
     const struct_type2t &object = to_struct_type(type);
+    if (object.packed)
+      return result;
     for (size_t i = 0; i < object.members.size(); ++i)
       if (!is_padding_name(object.member_names[i].as_string()))
         result = std::max(result, alignment_of(object.members[i]));
@@ -142,7 +144,8 @@ type2tc placed_struct(
   const std::vector<uint64_t> &offsets,
   const std::vector<type2tc> &fields,
   const std::vector<irep_idt> &field_names,
-  const std::string &tag)
+  const std::string &tag,
+  bool packed = false)
 {
   std::vector<type2tc> members;
   std::vector<irep_idt> names;
@@ -169,7 +172,7 @@ type2tc placed_struct(
     end += size;
   }
   pad_to(offsets.back());
-  return struct_type2tc(members, names, names, tag);
+  return struct_type2tc(members, names, names, tag, packed);
 }
 
 type2tc padded_struct(
@@ -953,7 +956,12 @@ type2tc convertert::struct_type(
       overlap_payloads(tag, fields, field_names, offsets);
   }
   field_order[tag] = memory_order(offsets, fields.size());
-  return placed_struct(offsets, fields, field_names, tag);
+  // Only `repr(packed)` aligns a struct of rustc's layout less than its fields.
+  const bool packed = info.offsets.size && info.align &&
+                      std::ranges::any_of(fields, [&](const type2tc &f) {
+                        return alignment_of(f) > info.align;
+                      });
+  return placed_struct(offsets, fields, field_names, tag, packed);
 }
 
 // A field of an aggregate; the payload of a variant may be in the enum's union.

@@ -202,7 +202,8 @@ limitations.
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
 | `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
 | structs whose last field is a slice or `str`, nested ones and those that end in a newtype of a slice: references and raw pointers to them, the unsize coercion of `&S<[T; N]>`, `Box`, `Rc` and `Arc` (`Rc<[T]>`, `Arc<Mutex<[T]>>`), drop glue, `size_of_val`, `align_of_val`; `*const [u8]` cast to such a struct of integers | `rust_typet::tail_struct` with a slice tail: a `struct_type2t` of the object's address and the length, as for `dyn`. A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail is the slice at `add2t` of its constant offset. `size_of_val` is length times element size, plus the offset, rounded up at each level | supported (this PR) | `struct_slice_tail_*`, `size_of_val_slice_tail_*`, `slice_newtype_coerce_*`, `rc_slice_*`, `arc_mutex_slice_*`, `box_rc_slice_tail_drop_*`, `unsafe_slice_tail_cast_*`, `unsafe_str_tail_cast_*` | a borrow through a raw pointer checks every sized field and all `size_of_val` bytes, trailing padding included, of at most `isize::MAX`; a cast from a slice is accepted only if rustc places the fields in declaration order at the offsets ESBMC uses and a sized field has the struct's alignment |
-| `#[repr(align(N))]`: the address of a local, a static, a constant, a `dangling()` pointer, an empty `Vec`'s buffer or a heap object | rustc's alignment of each type, set as the `alignment` attribute of the object's symbol where it exceeds the natural one; an assumption on the pointer after `malloc` and `realloc`, whose result is aligned only to 16; one empty static per alignment for a dangling pointer built from core's `Alignment` | supported (PR vrs/fix-12964-repr-align) | `repr_align_*`, `vec_empty_align_*`, `dangling_align_shared_fail` | a `[u8; 16]` (esbmc#13032) and a `repr(packed)` struct (esbmc#13033) are taken to be more aligned than Rust promises |
+| `#[repr(align(N))]`: the address of a local, a static, a constant, a `dangling()` pointer, an empty `Vec`'s buffer or a heap object | rustc's alignment of each type, set as the `alignment` attribute of the object's symbol where it exceeds the natural one; an assumption on the pointer after `malloc` and `realloc`, whose result is aligned only to 16; one empty static per alignment for a dangling pointer built from core's `Alignment` | supported (PR vrs/fix-12964-repr-align) | `repr_align_*`, `vec_empty_align_*`, `dangling_align_shared_fail` | a `[u8; 16]` (esbmc#13032) is taken to be more aligned than Rust promises |
+| `#[repr(packed)]` structs of alignment 1: size, field offsets, address, field reads and writes, arrays, `Vec`, boxes, fields of other types (esbmc#13033) | `struct_type2t` with `packed` set and the members at rustc's offsets; the driver already sent offsets, size and alignment, and an alignment below a field's identifies a packed struct | supported (this PR) | `github_13033_*`, `packed_*`, `unsupported_packed_*` | the address is unconstrained and a pointer to a field is checked for the field's alignment. IREP2's `packed` cannot express an alignment of N, so `repr(packed(N))` that lowers a field's alignment to N > 1 is `unsupported Rust local type`, as are packed structs holding a `()` or another type not laid out as in Rust, and unsized ones (`&S<dyn T>`) |
 | recursive types: `struct Node { next: Option<Box<Node>> }`, `enum List`, mutual recursion, `&'a Node<'a>`, `*const Node`, `&[Node]`, `Rc`/`Weak` of the type itself, a tuple or array as the recursive pointee, `fn(&S)` in `S` | `pointer_type2t` to a `symbol_type2t` naming a type symbol, as the C frontend lowers `struct node *`; places read through the pointer keep the full `struct_type2t` | supported | `recursive_*`, `pointer_chain_pass`, `unsupported_recursive_growing`, `unsupported_recursive_member` | drop glue recurses over the data; a `for` loop over a slice of a recursive type needs `--incremental-bmc` or `--k-induction`; a type whose instances grow without end is rejected |
 | `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
 | `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
@@ -5010,6 +5011,35 @@ and no driver-flag change. Integer elements keep their one `memmove` or `memcpy`
   fails the same panic but reports a line in std.
 - Coverage: no C++ line is added; the driver's is unmeasured.
 
+## `repr(packed)` increment
+
+A packed struct was lowered with C padding and natural alignment, so an assertion that its
+address is a multiple of 4 verified (esbmc#13033), and a `Vec` of three elements reported a
+false `array bounds violated`. Taken because a wrong verdict outranks a missing feature. No
+irep2 extension and no shared-code change.
+
+- Fixtures (new, 11): `github_13033_{pass,fail}`, `packed_layout_{pass,fail}`,
+  `packed_field_pointer_{pass,fail}`, `packed_vec_{pass,fail}`, `packed_size_fail`,
+  `unsupported_packed_{two,unit}`. `unsupported_size_of_val_packed_dyn` is now rejected at
+  the packed `dyn` type instead of at `size_of_val`.
+- GOTO (`packed_layout_fail`): `DECL tag-P p`, with `P` `{ unsigned char a; unsigned int b;
+  }`; master has `unsigned char [3] anon_pad#1` between them.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE` and `THOROUGH`: Bitwuzla 0.9.0
+  1468/1468, Z3 4.8.12 1467/1468. The other, `float_log_pass`, passed the 120 s limit under
+  load; alone it verifies in 97 s, and in 103 s on master. Unit tests: 985/985. LLVM 18.
+- Native oracle: 8/9 agree with Bitwuzla's and with Z3's counterexamples; `packed_size_fail`
+  reads out of bounds, which does not panic. Miri (`-Zmiri-symbolic-alignment-check`): 9/9.
+- Kani 0.69.0: 6/9. It reports SUCCESSFUL for `github_13033_fail` and
+  `packed_field_pointer_fail`, where the native address is misaligned, and `pointer outside
+  object bounds` for `packed_size_fail`.
+- Mutation: master fails 10 of the 11. Without the `packed` flag
+  `github_13033_fail`, `packed_field_pointer_fail` and `packed_vec_{pass,fail}` fail; without
+  the rejection the three `unsupported_` ones do.
+- Coverage: unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome.
+
+| Outcome (per harness) | master `db912cec8` | this PR |
 ## Or-pattern binding increment
 
 `goto_convertt` ends the lifetime of a declared local at the end of its block, and on a jump
@@ -5088,6 +5118,17 @@ pattern type.
 | rejected by the frontend | 47 (5.9%) | 47 (5.9%) |
 | rejected by rustc | 428 (53.3%) | 428 (53.3%) |
 
+- Limitations: `packed(N)` that lowers an alignment to N > 1, unsized packed structs and
+  those with a `()` are rejected. A type of alignment 1 whose fields need no more, packed or
+  not (`[u8; 16]`), is still taken to be aligned up to 16 by its size, and so is a heap object
+  (esbmc#13032).
+- esbmc#13032 needs shared code. Giving the symbol of a byte array rustc's alignment alone
+  loses the alignment claim of a wider read at a constant offset (`unsafe_copy_align_fail`
+  verifies), because `dereferencet::construct_from_array` makes none on a base less aligned
+  than the access; `check_pointer_alignment` still claims the offset alone for a pointer with
+  an unknown target (`unsafe_align_to_pass` fails); and `p as usize + o` may then overflow at
+  the end of the address space (`unsafe_align_offset_u8_pass`).
+- Next run: esbmc#13032 with those three changes, or `bool` stored as a byte.
 - Unions with padded structs, named next by the previous increment, were not taken: Kani's 7
   harnesses expect the read of a padding byte to be reported as uninitialised, which ESBMC does
   not check, so accepting them would replace a rejection with a wrong SUCCESSFUL.
