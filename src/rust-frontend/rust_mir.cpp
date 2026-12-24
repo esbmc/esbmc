@@ -668,7 +668,7 @@ private:
     const locationt &loc);
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
-  expr2tc split_address(const expr2tc &pointer) const;
+  expr2tc address(const expr2tc &pointer) const;
   expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
   void pointer_to_fn(const rust_statementt &object);
   void align_allocation(
@@ -2917,13 +2917,14 @@ expr2tc convertert::into_function(const expr2tc &pointer) const
   return result;
 }
 
-// The address of `pointer` as that of its object plus its offset. The solver
-// layer asserts that a pointer into an object has a nonzero address, so a cast
-// of the whole pointer makes a path on which a wrapping offset reached address
-// 0 infeasible.
-expr2tc convertert::split_address(const expr2tc &pointer) const
+// The address of `pointer`. The solver layer asserts that a cast of a pointer
+// into an object is not 0, which makes a path on which a wrapping offset
+// reached address 0 infeasible, so then only the start of the object is cast.
+expr2tc convertert::address(const expr2tc &pointer) const
 {
   const type2tc size = size_type2();
+  if (!wrapping_offset)
+    return typecast2tc(size, pointer);
   const type2tc byte_pointer = pointer_type2tc(get_uint8_type());
   const expr2tc offset = pointer_offset2tc(signed_size_type2(), pointer);
   const expr2tc start =
@@ -2940,7 +2941,7 @@ convertert::cast_address(const expr2tc &from, const expr2tc &value) const
 {
   if (!is_pointer_type(from) || !is_bv_type(value))
     return value;
-  const expr2tc plain = wrapping_offset ? split_address(from) : value;
+  const expr2tc plain = wrapping_offset ? address(from) : value;
   if (!fn_to_pointer)
     return plain;
   const type2tc &t = value->type;
@@ -2990,8 +2991,7 @@ void convertert::align_allocation(
   if (is_constant_int2t(align) && to_constant_int2t(align).value <= guaranteed)
     return;
   const expr2tc mask = sub2tc(size_type2(), align, gen_one(size_type2()));
-  const expr2tc low =
-    bitand2tc(size_type2(), typecast2tc(size_type2(), pointer), mask);
+  const expr2tc low = bitand2tc(size_type2(), address(pointer), mask);
   body.push_back(code_assume2tc(
     or2tc(
       lessthanequal2tc(align, constant_int2tc(size_type2(), guaranteed)),
@@ -4006,7 +4006,7 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
         equality2tc(
           bitand2tc(
             size_type2(),
-            typecast2tc(size_type2(), pointer),
+            address(pointer),
             constant_int2tc(size_type2(), BigInt(object.variant - 1))),
           gen_zero(size_type2())),
         "copy of a misaligned pointer",
@@ -4597,8 +4597,7 @@ void convertert::rc_raw(const rust_statementt &object)
         typecast2tc(
           size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
         number(object.variant))));
-  const expr2tc dangling =
-    equality2tc(typecast2tc(size_type2(), pointer), gen_ulong(UINT64_MAX));
+  const expr2tc dangling = equality2tc(address(pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
     or2tc(in_allocation, dangling),
     "the pointer is not the data pointer of an Rc or Arc allocation",
