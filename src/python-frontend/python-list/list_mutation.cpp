@@ -1014,6 +1014,21 @@ void python_list::emit_list_copy(
   converter_.add_instruction(loop);
 }
 
+exprt python_list::build_add_list_call(
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  const symbolt *target =
+    element.value("_type", "") == "AugAssign" && lhs.is_symbol()
+      ? converter_.symbol_table().find_symbol(lhs.identifier())
+      : nullptr;
+  if (!target)
+    return build_concat_list_call(lhs, rhs, element);
+  converter_.add_instruction(build_extend_list_call(*target, element, rhs));
+  return lhs;
+}
+
 exprt python_list::build_concat_list_call(
   const exprt &lhs,
   const exprt &rhs,

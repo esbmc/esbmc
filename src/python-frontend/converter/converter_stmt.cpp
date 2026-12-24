@@ -2815,9 +2815,20 @@ exprt python_converter::probe_rhs_type(
 {
   code_blockt dropped;
   code_blockt *saved_block = current_block;
+  // A walrus records the element types of the value it binds.
+  std::optional<element_type_registry> saved_types;
   if (contains_named_expr(value))
+  {
     current_block = &dropped;
+    saved_types = element_type_registry_;
+  }
   const bool saved_probe = std::exchange(in_rhs_type_probe_, true);
+  const auto restore = [&] {
+    current_block = saved_block;
+    in_rhs_type_probe_ = saved_probe;
+    if (saved_types)
+      element_type_registry_ = std::move(*saved_types);
+  };
   exprt probed;
   try
   {
@@ -2825,12 +2836,10 @@ exprt python_converter::probe_rhs_type(
   }
   catch (...)
   {
-    current_block = saved_block;
-    in_rhs_type_probe_ = saved_probe;
+    restore();
     throw;
   }
-  current_block = saved_block;
-  in_rhs_type_probe_ = saved_probe;
+  restore();
   return probed;
 }
 
@@ -9786,6 +9795,7 @@ void python_converter::get_var_assign(
       return;
     }
 
+    python_list(*this, target).record_item_type(lhs, rhs, target_block);
     code_assignt code_assign(lhs, rhs);
     code_assign.location() = location_begin;
     target_block.copy_to_operands(code_assign);

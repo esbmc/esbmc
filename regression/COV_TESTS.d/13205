@@ -1,0 +1,4 @@
+regression/cuda/benchmarks/github_13205
+regression/cuda/benchmarks/github_13205_fail
+regression/cuda/benchmarks/github_13205_fractional
+regression/cuda/benchmarks/github_13205_fractional_fail

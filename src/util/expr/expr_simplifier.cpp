@@ -4,6 +4,7 @@
 #include <optional>
 #include <limits>
 #include <optional>
+#include <set>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -4362,26 +4363,28 @@ static void narrow_by_comparison(
 
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
 
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
 /// The largest value v of \p e when \p upper, which may be negative when e is a
 /// symbol. Otherwise the least one, when that is known not to be negative.
 static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
-  // Two relations could each wait on the other's bound: `i < n && n < i`.
-  const simplify_assumptions constant_only(+[](const expr2tc &cond) {
-    return is_comparison_expr(cond) &&
-           (is_constant_int2t(*cond->get_sub_expr(0)) ||
-            is_constant_int2t(*cond->get_sub_expr(1)));
-  });
-  BigInt lo, hi;
-  bool have_lo = false, have_hi = false;
-  if (non_negative_bound(e, lo, hi))
-    have_lo = have_hi = true;
-  else if (is_symbol2t(e))
+  BigInt lo = 0, hi;
+  bool have_lo, have_hi;
+  if (!is_symbol2t(e))
+    have_lo = have_hi = non_negative_bound(e, lo, hi);
+  else
   {
-    lo = 0;
-    simplify_assumptions::for_each([&](const expr2tc &cond) {
-      narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
-    });
+    have_lo = is_unsignedbv_type(e);
+    have_hi = have_lo || is_signedbv_type(e);
+    if (have_hi)
+      hi = power(2, e->type->get_width() - (have_lo ? 0 : 1)) - 1;
+    narrow_by_assumptions(e, lo, hi, have_lo, have_hi);
   }
   v = upper ? hi : lo;
   return upper ? have_hi : have_lo;
@@ -4444,6 +4447,57 @@ static void narrow_by_relation(
   }
 }
 
+/// Tighten [\p lo, \p hi] by the conditions the simplifier may assume about the
+/// symbol \p e.
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi)
+{
+  // The symbols whose relations the query in progress follows. Each is followed
+  // once, so `i < n && n < i` ends; the limit bounds the scans of the
+  // conditions and the recursion on a long chain.
+  static thread_local std::vector<expr2tc> followed;
+  constexpr size_t max_followed = 8;
+  const bool outermost = followed.empty();
+  const bool follow =
+    followed.size() < max_followed &&
+    std::find(followed.begin(), followed.end(), e) == followed.end();
+  if (follow)
+    followed.push_back(e);
+  simplify_assumptions::for_each([&](const expr2tc &cond) {
+    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+    if (follow)
+      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
+  });
+  if (outermost)
+    followed.clear();
+}
+
+/// Add to \p excluded the constant that \p cmp says \p e, or an integer cast of
+/// it, differs from. No width check: a constant of the cast's type that \p e
+/// equals converts to itself.
+static void collect_excluded(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  std::set<BigInt> &excluded)
+{
+  if (!is_notequal2t(cmp))
+    return;
+  const notequal2t &ne = to_notequal2t(cmp);
+  const bool e_left = is_constant_int2t(ne.side_2);
+  const expr2tc &k = e_left ? ne.side_2 : ne.side_1;
+  const expr2tc &side = e_left ? ne.side_1 : ne.side_2;
+  if (!is_constant_int2t(k))
+    return;
+  if (
+    side == e ||
+    (is_bv_type(side) && is_typecast2t(side) && to_typecast2t(side).from == e))
+    excluded.insert(to_constant_int2t(k).value);
+}
+
 /// Bounds on the symbol \p e from its type, whose largest value is \p max, the
 /// value it copies and the conditions the simplifier may assume.
 static bool
@@ -4461,10 +4515,14 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
     hi = vhi;
     have_lo = have_hi = true;
   }
-  simplify_assumptions::for_each([&](const expr2tc &cond) {
-    narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
-    narrow_by_relation(cond, key, lo, hi, have_lo, have_hi);
-  });
+  narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
+  std::set<BigInt> excluded;
+  simplify_assumptions::for_each(
+    [&](const expr2tc &cond) { collect_excluded(cond, key, excluded); });
+  while (lo <= hi && excluded.count(hi))
+    --hi;
+  while (lo <= hi && excluded.count(lo))
+    ++lo;
   return have_lo && have_hi && lo <= hi && hi <= max;
 }
 

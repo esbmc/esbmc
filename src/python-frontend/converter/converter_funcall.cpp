@@ -1040,20 +1040,30 @@ static const exprt &argument_value(const exprt &arg)
   return is_immutable_array(storage.type()) ? storage : arg;
 }
 
-/// \p value, or the pointer its variable now is. A walrus that binds a str of
-/// another length retypes the variable after \p value was converted.
+/// \p value, or the pointer its variable now is. A walrus that binds a value of
+/// another type or length retypes the variable after \p value was converted, so
+/// what \p value reads is no longer what was stored.
 exprt python_converter::current_storage(const exprt &value, bool hoist)
 {
-  if (!value.is_symbol() || !value.type().is_array())
+  const symbolt *variable =
+    value.is_symbol() ? ns.lookup(value.identifier()) : nullptr;
+  if (!variable)
+  {
+    for (const exprt &operand : value.operands())
+      current_storage(operand, false);
     return value;
-  const symbolt &variable = *ns.lookup(value.identifier());
-  if (variable.get_type() == value.type())
+  }
+  const typet &type = variable->get_type();
+  if (
+    ns.follow(type) == ns.follow(value.type()) ||
+    (is_floatbv_type(python_expr::scalar_probe_type(type)) &&
+     is_bv_type(python_expr::scalar_probe_type(value.type()))))
     return value;
-  if (hoist && variable.get_type().is_pointer())
-    return python_expr::build_symbol(variable);
+  if (hoist && value.type().is_array() && type.is_pointer())
+    return python_expr::build_symbol(*variable);
   throw std::runtime_error(
-    "Unsupported: a str or bytes value read before a later walrus binds one "
-    "of another length");
+    "Unsupported: a value read before a later walrus binds one of another "
+    "type or length");
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else

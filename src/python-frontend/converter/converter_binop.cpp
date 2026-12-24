@@ -3164,7 +3164,8 @@ exprt python_converter::get_right_operand_expr(
 /// Converts \p right. An operator method of it is user code with no Call in
 /// the AST (`i < a + 0`), so it shows only once the operand is converted; the
 /// left operand \p lhs, not yet copied from \p left_value, is then copied ahead
-/// of what that conversion planted.
+/// of what that conversion planted. So is an operand that a walrus in \p right
+/// assigns (#12982).
 exprt python_converter::get_right_operand_after_left(
   const nlohmann::json &element,
   const nlohmann::json &left,
@@ -3172,18 +3173,27 @@ exprt python_converter::get_right_operand_after_left(
   const nlohmann::json &right,
   exprt &lhs)
 {
-  const std::size_t right_start =
-    current_block ? current_block->operands().size() : 0;
+  const tuple_handler::before_element before =
+    tuple_handler_->before_converting(right);
   exprt rhs = get_right_operand_expr(element, right, lhs);
-  if (!(lhs == left_value))
+  std::vector<exprt> operands = {lhs};
+  if (before.types)
+  {
+    operands.front() = to_value_expr(lhs, ns);
+    tuple_handler_->keep_overwritten_elements(right, operands, before);
+  }
+  if (!(operands.front() == left_value))
+  {
+    lhs = operands.front();
     return rhs;
+  }
   // A display on the right plants its elements' calls. A copy of a list on the
   // left would lose its element types.
   if (
     !calls_python_function(rhs) &&
     (!current_block || lhs.type().is_pointer() ||
      std::none_of(
-       current_block->operands().begin() + right_start,
+       current_block->operands().begin() + before.planted_from,
        current_block->operands().end(),
        calls_python_function)))
     return rhs;
@@ -3191,7 +3201,8 @@ exprt python_converter::get_right_operand_after_left(
   if (!(lhs == left_value))
   {
     exprt::operandst &stmts = current_block->operands();
-    std::rotate(stmts.begin() + right_start, stmts.end() - 2, stmts.end());
+    std::rotate(
+      stmts.begin() + before.planted_from, stmts.end() - 2, stmts.end());
   }
   return rhs;
 }
@@ -6502,7 +6513,7 @@ exprt python_converter::handle_list_operations(
     if (!type_handler::is_list_type(rhs.type()))
       rhs = typecast_exprt(rhs, list_type);
     python_list list(*this, element);
-    return list.build_concat_list_call(lhs, rhs, element);
+    return list.build_add_list_call(lhs, rhs, element);
   }
 
   // list + <definitely-non-list> is a Python TypeError ("can only concatenate
