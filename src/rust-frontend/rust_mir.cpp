@@ -538,6 +538,10 @@ private:
   size_t block_count = 0;
   // Some statement compares pointers for identity.
   bool identity = false;
+  // Some statement casts a fn pointer to a raw pointer or an address.
+  bool fn_to_pointer = false;
+  // The functions whose address is taken, each with its fn pointer type.
+  std::set<std::pair<size_t, size_t>> addressed;
   // Some union has a float field.
   bool float_union = false;
   std::vector<expr2tc> body;
@@ -660,7 +664,10 @@ private:
     const expr2tc &pointer,
     const expr2tc &size,
     const locationt &loc);
-  bool compares_identity() const;
+  void scan_statements();
+  expr2tc into_function(const expr2tc &pointer) const;
+  expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
+  void pointer_to_fn(const rust_statementt &object);
   void align_allocation(
     const expr2tc &pointer,
     const expr2tc &align,
@@ -2200,6 +2207,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::function_address:
     return {
       function_address(value.variant, destination), rust_typet::fn_pointer};
+  case rust_opt::fn_to_pointer:
+    return {cast(types[destination], lhs), this->kind(destination)};
   case rust_opt::null_pointer:
     return {gen_zero(types[destination]), reference};
   case rust_opt::ref:
@@ -2423,6 +2432,9 @@ void convertert::statement(const rust_statementt &object)
       code_assert2tc(notequal2tc(pointer, gen_zero(pointer->type)), check));
     return;
   }
+  case rust_opt::pointer_to_fn:
+    pointer_to_fn(object);
+    return;
   case rust_opt::valid_value:
     check_validity(object);
     return;
@@ -2537,6 +2549,9 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assert2tc(valid_char(rhs), check));
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
+    [[fallthrough]];
+  case rust_opt::fn_to_pointer:
+    rhs = cast_address(operand(object.lhs).first, rhs);
     break;
   case rust_opt::ctlz_nonzero:
   case rust_opt::cttz_nonzero:
@@ -2865,8 +2880,8 @@ void convertert::record_extent(
     body.push_back(code_assign2tc(extent(pointer), size, loc));
 }
 
-// Whether a statement asks if two pointers are the same.
-bool convertert::compares_identity() const
+// Collects what the lowering of a statement needs to know of all the others.
+void convertert::scan_statements()
 {
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
@@ -2874,14 +2889,70 @@ bool convertert::compares_identity() const
     for (size_t j = 0; j < blocks.size; ++j)
     {
       const auto &statements = blocks.data[j].statements;
-      const auto *end = statements.data + statements.size;
-      if (std::any_of(statements.data, end, [](const rust_statementt &s) {
-            return s.op == rust_opt::offset_from && s.variant == 2;
-          }))
-        return true;
+      std::for_each(
+        statements.data,
+        statements.data + statements.size,
+        [this](const rust_statementt &s) {
+          identity |= s.op == rust_opt::offset_from && s.variant == 2;
+          fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
+          if (s.op == rust_opt::function_address)
+            addressed.emplace(s.variant, index(s.overflow, types.size()));
+        });
     }
   }
-  return false;
+}
+
+// Whether `pointer` points into a function. Only a cast of a fn pointer makes
+// one of any other type.
+expr2tc convertert::into_function(const expr2tc &pointer) const
+{
+  expr2tc result = gen_false_expr();
+  for (const auto &[function, type] : addressed)
+    result =
+      or2tc(result, same_object2tc(pointer, function_address(function, type)));
+  return result;
+}
+
+// `value`, the cast of `from`, unless that is the address of a function, which
+// Rust leaves open: two casts of one function may differ and two functions may
+// share an address. It is not null, and lies in the lower half of the address
+// space on the supported targets.
+expr2tc
+convertert::cast_address(const expr2tc &from, const expr2tc &value) const
+{
+  if (!fn_to_pointer || !is_pointer_type(from) || !is_bv_type(value))
+    return value;
+  const type2tc &t = value->type;
+  const expr2tc one = gen_one(t);
+  const expr2tc nonzero = add2tc(t, one, lshr2tc(t, gen_nondet(t), one));
+  const expr2tc at_start = equality2tc(
+    pointer_offset2tc(signed_size_type2(), from),
+    gen_zero(signed_size_type2()));
+  return if2tc(
+    t, into_function(from), if2tc(t, at_start, nonzero, gen_nondet(t)), value);
+}
+
+// A fn pointer that is not a function's address, or is called with another
+// signature, is undefined behaviour. The types are compared as Rust's.
+void convertert::pointer_to_fn(const rust_statementt &object)
+{
+  const auto [dst, dst_type] = place(object.dst);
+  const auto [pointer, pointer_kind] = operand(object.lhs);
+  if (!is_pointer_type(pointer) || kind(dst_type) != rust_typet::fn_pointer)
+    invalid("malformed fn pointer transmute");
+  expr2tc valid = gen_false_expr();
+  for (const auto &[function, type] : addressed)
+    if (type == dst_type)
+      valid = or2tc(
+        valid,
+        equality2tc(
+          pointer, cast(pointer->type, function_address(function, type))));
+  const auto loc = location(object.line);
+  auto check = loc;
+  check.comment("transmute to a fn pointer of no function of its type");
+  body.push_back(code_assert2tc(valid, check));
+  body.push_back(code_assume2tc(valid, loc));
+  body.push_back(code_assign2tc(dst, cast(dst->type, pointer), loc));
 }
 
 // Records the alignment of the layout `pointer` was allocated with. The global
@@ -3237,6 +3308,10 @@ void convertert::distance_precondition(const rust_statementt &object)
     body.push_back(code_assert2tc(condition, check));
     body.push_back(code_assume2tc(condition, loc));
   };
+  if (fn_to_pointer)
+    require(
+      not2tc(and2tc(into_function(a), into_function(b))),
+      "distance or comparison of function addresses");
   const bool comparison = object.variant != 0;
   const expr2tc null_operand = and2tc(
     constant_bool2tc(comparison),
@@ -4929,7 +5004,7 @@ void convertert::convert()
   if (!mir.functions.size || mir.functions.data[0].arg_count)
     invalid("expected an entry point without parameters");
   declare_types();
-  identity = compares_identity();
+  scan_statements();
   const auto is_float = [](const type2tc &t) { return is_floatbv_type(t); };
   float_union = std::ranges::any_of(types, [&](const type2tc &t) {
     return is_union_type(t) &&

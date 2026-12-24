@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 7 function rust::main$
+^\s+dereference failure: Program code accessed with non-code type$
+^VERIFICATION FAILED$
