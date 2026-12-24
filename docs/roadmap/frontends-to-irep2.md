@@ -7593,3 +7593,28 @@ verify that is a false alarm on master. No caller enables the branch in `char_ut
 Unit tests 1086/1086. Of the 235 tests with a true answer, seven are KNOWNBUG and unchanged; the other 228 pass under Bitwuzla or the
 solver their flags name, and 225 under Z3. The other three give no verdict in 150 s under Z3 on master either. The five new tests pass
 under both. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 248. The comparisons with a scalar type read the IREP2 type (2026-12-23)
+
+The Python frontend compared a legacy type with `bool_type()`, `double_type()`, `long_long_int_type()`, `int_type()`, `size_type()` and
+their like in 44 places. They now compare `scalar_kind` with the `*_type2()` of the same type: `type_to_string`, `int_storage_type`,
+`is_optional_scalar`, `is_bytes_value`, a nested `Literal`, the tagged-scalar payload, the element tests of the list handlers, and the
+tests that skip a cast to a type the value already has. A comparison ignores `#cpp_type` on both sides, as before. No refusal changed.
+Still legacy: the comparisons through a local variable (such as `int_type` in `converter_expr.cpp`), and those with `none_type()`,
+`any_type()` and the list type. Entry 247 is the character type tests (#13122).
+
+Evidence: an instrumented build compared the old and new answer at each call over 1521 `regression/python`, `numpy`, `humaneval` and
+`python-intensive` programs, a sample of those a grep for these constructs selects; none disagrees. Their `--goto-functions-only` output
+is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`, `compvar` and temporary names. Each call was then
+made to answer false, one at a time. Existing tests change verdict for fourteen (for example `github_10970` for an int element,
+`github_2978_9` for `Literal`, `github_12713` for `bytes`). The new `irep2_float_param_in_list{,_fail}` pin the float test of a number
+lookup, and a unit test pins thirteen, ten of them nothing else does. Eighteen are not pinned. Twelve only choose whether to cast. Five
+choose a shorter path to the same answer: the float test of `__float__`, the int and float payload copies, and the two bool tests of
+list equality. The sample never reaches the bool pointee test of a constant compared with `None`. The new
+`irep2_bytes_param_isspace{,_fail}` pin `bytes.isspace()` on a parameter.
+
+Unit tests 1088/1088. Of 502 tests that reach one of the less common comparisons with a matching type, the four new ones included, ten
+are KNOWNBUG or FUTURE and still fail. Under Bitwuzla or the solver their flags name the other 492 pass except
+`cmath_intermediate_advanced`, which gives no verdict in 600 s on master either. Under Z3 469 pass and 23 give no verdict in 100 s; on
+master the same tests time out, except `np_linalg_runtime_argument_once_edge`, which takes 81 s there and 90 s here with an identical
+GOTO program. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.

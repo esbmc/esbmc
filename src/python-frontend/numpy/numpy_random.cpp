@@ -5,6 +5,7 @@
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
+#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/expr_util.h>
@@ -852,7 +853,7 @@ exprt numpy_random::evaluate_once(
     throw std::runtime_error(
       "TypeError: numpy.random." + function_ + "() argument '" + param +
       "' must be a real number");
-  else if (type != double_type())
+  else if (type2 != double_type2())
     value = typecast_exprt(value, double_type());
 
   if (value.is_constant())
@@ -879,7 +880,7 @@ exprt numpy_random::value(const std::string &param) const
   {
     if (
       is_integer_param(name_, param) &&
-      it->second.type() != long_long_int_type())
+      type_utils::scalar_kind(it->second.type()) != long_long_int_type2())
       return typecast_exprt(it->second, long_long_int_type());
     return it->second;
   }

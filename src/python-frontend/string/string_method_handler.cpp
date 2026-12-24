@@ -1964,7 +1964,7 @@ exprt string_handler::handle_char_isspace(
 
   // Convert char to int for isspace
   exprt char_as_int = char_expr;
-  if (char_expr.type() != int_type())
+  if (type_utils::scalar_kind(char_expr.type()) != int_type2())
   {
     char_as_int = build_typecast(char_expr, int_type());
   }
@@ -2610,7 +2610,7 @@ exprt string_handler::handle_string_find(
 // selects the same slice.
 static exprt search_bound(const exprt &bound)
 {
-  if (bound.type() == int_type())
+  if (type_utils::scalar_kind(bound.type()) == int_type2())
     return bound;
   const typet wide = long_long_int_type();
   const exprt n = typecast_exprt(bound, wide);

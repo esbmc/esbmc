@@ -85,7 +85,8 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   // type_ids (#8133).
   if (
     lhs_type == rhs_type &&
-    (is_numeric(lhs_type) || lhs_type == bool_type() || lhs_tuple))
+    (is_numeric(lhs_type) || is_bool_type(type_utils::scalar_kind(lhs_type)) ||
+     lhs_tuple))
   {
   }
   else if (
@@ -409,7 +410,9 @@ exprt python_list::compare(
     auto is_numeric = [](const typet &t) {
       return is_int_or_float_type(scalar_probe_type(t));
     };
-    auto is_bool = [](const typet &t) { return t == bool_type(); };
+    auto is_bool = [](const typet &t) {
+      return is_bool_type(type_utils::scalar_kind(t));
+    };
     // A tuple is stored inline and compares by content, so it can be read out
     // and compared here like a scalar. Without this the comparison falls to
     // __ESBMC_list_eq, whose worklist loop reads its bound through a
@@ -896,7 +899,7 @@ exprt python_list::call_number_model(
   assert(func);
 
   // A bool is stored as an int, the width list_push gives it.
-  const bool is_float = item.type() == double_type();
+  const bool is_float = type_utils::scalar_kind(item.type()) == double_type2();
   const typet value_type = is_float ? double_type() : long_long_int_type();
   symbolt &value =
     converter_.create_tmp_symbol(list_value_, "$number$", value_type, exprt());
