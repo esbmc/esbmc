@@ -15,15 +15,12 @@ import ast
 import codecs
 
 from preprocessor.binding_sites import binding_sites, parent_map
+from preprocessor.literal_eval_inlining import _str_constant
 from preprocessor.rejection import attach_location
 
 _IO_ALIAS = "__esbmc_io"
 _METHODS = {"read", "readline", "write", "close"}
 _ATTRS = _METHODS | {"name", "closed"}
-
-
-def _str_constant(node):
-    return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
 def _text_mode(mode):

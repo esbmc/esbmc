@@ -1263,7 +1263,7 @@ exprt function_call_expr::repr_of_object(exprt &value) const
   const bool one_arg =
     call_["args"].size() == 1 &&
     (!call_.contains("keywords") || call_["keywords"].empty());
-  if (one_arg && value.is_symbol() && value.type() == none_type())
+  if (one_arg && value.is_symbol() && type_utils::is_none_type(value.type()))
     return none_or(
       value,
       converter_.get_string_handler().build_nondet_string_fallback(location));
@@ -1526,20 +1526,8 @@ exprt function_call_expr::build_constant_from_arg() const
       return converter_.get_string_builder().build_string_literal(
         format_complex_string(real_val, imag_val));
     }
-
-    // Fall back: check if the expression has complex type.
-    bool is_simple_literal =
-      arg.contains("value") &&
-      (arg["value"].is_number_integer() || arg["value"].is_number_float() ||
-       arg["value"].is_string());
-    if (!is_simple_literal)
-    {
-      exprt value_expr = converter_.get_expr(arg);
-      if (
-        !value_expr.is_nil() && value_expr.statement() != "cpp-throw" &&
-        is_complex_type(value_expr.type()))
-        return handle_complex_to_str();
-    }
+    // A value typed complex is found by the str branch's own conversion, so
+    // the argument, a walrus say, is converted and run once (#12985).
   }
 
   // Handle str(): convert int to str
@@ -1825,6 +1813,8 @@ exprt function_call_expr::build_constant_from_arg() const
     converter_.convert_function_call_to_side_effect(value_expr);
     if (!value_expr.is_nil() && value_expr.statement() != "cpp-throw")
     {
+      if (is_complex_type(value_expr.type()))
+        return handle_complex_to_str();
       exprt dunder_result = str_of_object(value_expr, arg);
       if (!dunder_result.is_nil())
         return dunder_result;
@@ -1835,7 +1825,7 @@ exprt function_call_expr::build_constant_from_arg() const
       const typet &vt = value_expr.type();
       if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
-      if (value_expr.is_symbol() && vt == any_type())
+      if (value_expr.is_symbol() && python_expr::is_void_pointer(vt))
         return converter_.get_string_handler().untyped_to_string(
           value_expr, converter_.get_location_from_decl(call_));
     }
@@ -4682,12 +4672,20 @@ bool function_call_expr::is_builtin_name_call(const std::string &name) const
          function_id_.get_prefix() == "py:" && call_["func"]["_type"] == "Name";
 }
 
+std::string function_call_expr::typing_introspection_name() const
+{
+  // Through the module's imports, so `typing.get_origin` after `import
+  // typing` is found as well as a `from typing import` of the name (#13063).
+  const std::string callee = json_utils::resolve_import(
+    converter_.ast(), json_utils::dotted_name(call_["func"]));
+  if (callee == "typing.get_origin" || callee == "typing.get_args")
+    return callee.substr(sizeof("typing.") - 1);
+  return "";
+}
+
 bool function_call_expr::is_typing_introspection_call() const
 {
-  const std::string &f = function_id_.get_function();
-  return (f == "get_origin" || f == "get_args") &&
-         call_["func"]["_type"] == "Name" &&
-         json_utils::is_imported_from(converter_.ast(), "typing", f);
+  return !typing_introspection_name().empty();
 }
 
 bool function_call_expr::is_iter_on_builtin_call() const
@@ -7820,7 +7818,8 @@ void function_call_expr::refuse_untyped_attribute(
   const std::string &attr,
   const typet &field_type) const
 {
-  if (field_type == any_type() && !mro_may_bind(class_name, attr))
+  if (
+    python_expr::is_void_pointer(field_type) && !mro_may_bind(class_name, attr))
     throw std::runtime_error(
       "calling attribute '" + attr +
       "', whose value is not known, is not supported");
@@ -7831,7 +7830,8 @@ const python_converter::attribute_functions *function_call_expr::held_functions(
   const std::string &attr,
   const typet &field_type) const
 {
-  if (field_type != any_type() || mro_may_bind(class_name, attr))
+  if (
+    !python_expr::is_void_pointer(field_type) || mro_may_bind(class_name, attr))
     return nullptr;
   return converter_.function_attribute(attr);
 }
@@ -7900,8 +7900,10 @@ exprt function_call_expr::call_field(
 
   for (const auto &arg_node : call_["args"])
   {
-    exprt arg = converter_.convert_argument(
-      call_, arg_node, call.arguments(), call.arguments().size());
+    exprt arg = to_value_expr(
+      converter_.convert_argument(
+        call_, arg_node, call.arguments(), call.arguments().size()),
+      converter_.ns);
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
     call.arguments().push_back(arg);
@@ -8480,7 +8482,7 @@ size_t function_call_expr::bind_call_receiver(
         converter_.current_lhs->type().is_pointer() &&
         (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
          converter_.current_lhs->type().subtype().id().empty() ||
-         converter_.current_lhs->type() == none_type()))
+         type_utils::is_none_type(converter_.current_lhs->type())))
       {
         const typet class_ptr = gen_pointer_type(call.type());
         converter_.current_lhs->type() = class_ptr;
@@ -10162,7 +10164,7 @@ bool function_call_expr::argument_matches_parameter(
 
   // Only an opaque parameter can hold every member of its annotation; a typed
   // one would reinterpret a member it cannot represent.
-  if (param.type() != any_type())
+  if (!python_expr::is_void_pointer(param.type()))
     return false;
 
   // A C-declared or frontend-built callee, such as len's object-size

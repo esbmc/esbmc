@@ -507,6 +507,10 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Translate the GOTO program reachable from the entry function to Lean 4 "
      "(prototype; scalar fragment)"},
+    {"goto2lean-program",
+     NULL,
+     "With --goto2lean, print the entry function as data for the Lean "
+     "soundness proof in src/goto2lean/lean, with calls inlined"},
     {"generate-testcase",
      NULL,
      "If a solution is found, generates a testcase in XML"},

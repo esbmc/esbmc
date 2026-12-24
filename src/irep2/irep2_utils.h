@@ -207,6 +207,17 @@ inline bool is_structure_type(const expr2tc &e)
   return is_structure_type(e->type);
 }
 
+/** Whether struct_layout() gives this type a struct's members. */
+inline bool has_struct_layout(const type2tc &t)
+{
+  return is_struct_type(t) || is_complex_type(t);
+}
+
+inline bool has_struct_layout(const expr2tc &e)
+{
+  return has_struct_layout(e->type);
+}
+
 inline bool is_arith_expr(const expr2tc &expr)
 {
   return expr->expr_id == expr2t::neg_id || expr->expr_id == expr2t::abs_id ||
@@ -376,6 +387,9 @@ bool contains_sideeffect(const expr2tc &e);
 
 /// Whether @p e contains a forall2t or exists2t.
 bool has_quantifier(const expr2tc &e);
+
+/// Whether @p e contains a dereference2t.
+bool has_dereference(const expr2tc &e);
 
 /** Build the canonical zero value of @p type. Handles bool, BV
  *  (signed/unsigned, any width), fixedbv, floatbv, vector, array,
@@ -559,6 +573,12 @@ expr2tc root_symbol(const expr2tc &e);
 
 /// @p e without the typecasts around it.
 expr2tc strip_typecasts(const expr2tc &e);
+
+/** Brings a shift count to the width of the shifted value, as SMT requires. A
+ *  wider count is saturated rather than truncated, so x << 2^32 does not become
+ *  x << 0: shifting by the width already gives the result of any larger
+ *  count. */
+expr2tc shift_count(const expr2tc &value, const expr2tc &count);
 
 /// Add to @p out the name of every symbol in @p e.
 template <class Set>

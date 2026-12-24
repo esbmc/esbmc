@@ -531,7 +531,8 @@ static exprt *constructor_target(
   exprt &lhs,
   bool is_ctor_call)
 {
-  const bool into_none_slot = is_ctor_call && lhs.type() == none_type() &&
+  const bool into_none_slot = is_ctor_call &&
+                              type_utils::is_none_type(lhs.type()) &&
                               assignment_target_is_subscript(ast_node);
   return into_none_slot ? nullptr : &lhs;
 }
@@ -821,7 +822,7 @@ static bool convert_scalar_rhs(const typet &lhs_type, exprt &rhs)
 
   // Lower None to nondet to prevent invalid typecasts to primitive types
   // (#8132).
-  if (rhs_type == none_type() && lhs_is_real)
+  if (type_utils::is_none_type(rhs_type) && lhs_is_real)
   {
     auto loc = rhs.location();
     rhs = side_effect_expr_nondett(lhs_type);
@@ -1132,7 +1133,9 @@ void python_converter::box_into_tagged_slot(
   const exprt &lhs,
   codet &target_block)
 {
-  if (rhs.type() == none_type() && none_flag_of_attribute(lhs).is_not_nil())
+  if (
+    type_utils::is_none_type(rhs.type()) &&
+    none_flag_of_attribute(lhs).is_not_nil())
     return;
   dynamic_type_handler_.assign_to_lvalue(rhs, location, lhs, target_block);
 }
@@ -1472,13 +1475,13 @@ static const typet &stored_type(const exprt &rhs)
 static void reject_optional_pointer_store(
   const exprt &lhs,
   const exprt &rhs,
-  const typet &none,
   const namespacet &ns)
 {
   const typet &type = stored_type(rhs);
   const bool returned_pointer = rhs.is_code() && type.is_pointer();
   if (
-    !type_utils::is_optional_struct(lhs.type()) || type == none ||
+    !type_utils::is_optional_struct(lhs.type()) ||
+    type_utils::is_none_type(type) ||
     !(returned_pointer || type_utils::is_string_type(type)))
     return;
   const typet &value = to_struct_type(lhs.type()).get_component("value").type();
@@ -1514,7 +1517,7 @@ void python_converter::handle_assignment_type_adjustments(
   reject_attribute_class_change(lhs, rhs, ast_node, is_ctor_call);
   reject_list_slot_class_change(lhs, ast_node, is_ctor_call);
   reject_attribute_scalar_change(lhs, rhs);
-  reject_optional_pointer_store(lhs, rhs, none_type(), ns);
+  reject_optional_pointer_store(lhs, rhs, ns);
   // get_var_assign boxes the value into a tagged slot's fields.
   if (
     lhs.is_member() && type_handler_.is_tagged_scalar_type(lhs.type()) &&
@@ -1549,7 +1552,9 @@ void python_converter::handle_assignment_type_adjustments(
 
   // The converse: a bool is narrower than an any-type member, so storing it
   // uncast writes one byte of the slot and leaves the others nondeterministic.
-  if (lhs.is_member() && lhs.type() == any_type() && has_bool_type(rhs))
+  if (
+    lhs.is_member() && python_expr::is_void_pointer(lhs.type()) &&
+    has_bool_type(rhs))
   {
     rhs = typecast_exprt(rhs, lhs.type());
     return;
@@ -1706,7 +1711,7 @@ void python_converter::handle_assignment_type_adjustments(
         // cast the RHS instead.
         if (
           lhs.type() == type_handler_.get_list_type() &&
-          rhs.type() == any_type())
+          python_expr::is_void_pointer(rhs.type()))
         {
           rhs = typecast_exprt(rhs, lhs.type());
         }
@@ -1736,7 +1741,7 @@ void python_converter::handle_assignment_type_adjustments(
         }
       }
     }
-    else if (rhs.type() == none_type())
+    else if (type_utils::is_none_type(rhs.type()))
       adopt_none_rhs(*lhs_symbol, lhs, rhs);
     // No annotation or an inferred Any: propagate rhs type to lhs. An "Any"
     // annotation counts as inferred when flagged by the annotation pass,
@@ -4986,7 +4991,8 @@ typet python_converter::resolve_any_subscript_array_type(
   const typet &current_type)
 {
   if (
-    current_type != any_type() || ast_node["value"].is_null() ||
+    !python_expr::is_void_pointer(current_type) ||
+    ast_node["value"].is_null() ||
     ast_node["value"].value("_type", std::string()) != "Subscript")
     return current_type;
 
@@ -5157,7 +5163,7 @@ typet python_converter::resolve_numpy_arithmetic_type(
   const type2tc kind = scalar_probe_type(type);
   const bool numeric = is_bv_type(kind) || is_floatbv_type(kind);
   if (
-    current_type == any_type() && numeric &&
+    python_expr::is_void_pointer(current_type) && numeric &&
     value.value("_type", "") == "Subscript" &&
     value["value"].value("_type", "") == "BinOp")
     return type;
@@ -5249,7 +5255,7 @@ typet python_converter::resolve_numpy_reducer_call_array_type(
     return current_type;
 
   const typet probed_type = ns.follow(call_probe.type());
-  if (probed_type.is_empty() || probed_type == any_type())
+  if (probed_type.is_empty() || python_expr::is_void_pointer(probed_type))
     return current_type;
 
   any_subscript_array_needs_copy_ = !call_probe.is_symbol();
@@ -6198,8 +6204,9 @@ exprt python_converter::not_callable_function(
     get_exception_handler().gen_exception_raise(
       "TypeError",
       "'" +
-        (value == none_type() ? "NoneType"
-                              : type_handler_.type_to_string(value)) +
+        (type_utils::is_none_type(value)
+           ? "NoneType"
+           : type_handler_.type_to_string(value)) +
         "' object is not callable")));
   symbol.set_value(body);
   return symbol_expr(*symbol_table_.move_symbol_to_context(symbol));
@@ -6215,7 +6222,7 @@ void python_converter::coerce_not_callable_return(
   const typet &returned = current_func_return_type_;
   if (
     !returned.is_pointer() || !returned.subtype().is_code() ||
-    may_be_callable(value.type()) || value.type() == none_type())
+    may_be_callable(value.type()) || type_utils::is_none_type(value.type()))
     return;
   if (value.id() == "sideeffect")
     target_block.copy_to_operands(code_expressiont(value));
@@ -6546,7 +6553,7 @@ void python_converter::wrap_call_result_in_optional(
     return;
   const typet &value_type =
     to_struct_type(lhs.type()).get_component("value").type();
-  if (rhs.type() != none_type())
+  if (!type_utils::is_none_type(rhs.type()))
   {
     // A pointer result may encode None as NULL, so it is stored unwrapped.
     if (rhs.type().is_pointer())
@@ -7820,7 +7827,7 @@ void python_converter::declare_tag_for_binop_result(
     dynamic_type_handler_.bound_symbol_id(name).to_string());
   if (
     !on_spine && existing &&
-    migrate_symbol_type(*existing) != migrate_type(any_type()) &&
+    !python_expr::is_void_pointer(migrate_symbol_type(*existing)) &&
     !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
     !type_handler_.is_string_type(migrate_symbol_type(*existing)))
     throw std::runtime_error(
@@ -8354,7 +8361,7 @@ bool python_converter::try_bound_method_store(
   const locationt location = get_location_from_decl(ast_node);
   current_element_type = any_type();
   const exprt lhs = create_lhs_expression(target, nullptr, location);
-  if (lhs.type() != any_type())
+  if (!python_expr::is_void_pointer(lhs.type()))
     throw std::runtime_error(
       "storing a bound method in typed attribute '" +
       target["attr"].get<std::string>() + "' is not supported");
@@ -8961,7 +8968,7 @@ void python_converter::get_var_assign(
       exprt rhs = get_expr(ast_node["value"]);
       is_converting_rhs = false;
 
-      if (rhs.type() == none_type())
+      if (type_utils::is_none_type(rhs.type()))
       {
         python_list list_handler(*this, target);
         list_handler.handle_subscript_assign_none(
@@ -9050,7 +9057,8 @@ void python_converter::get_var_assign(
     // `rhs` is default-constructed (empty type) outside function scope, where
     // is_pointer() is false, so no extra nil guard is needed.
     if (
-      current_element_type == any_type() && rhs.type().is_pointer() &&
+      python_expr::is_void_pointer(current_element_type) &&
+      rhs.type().is_pointer() &&
       type_utils::is_char_storage(rhs.type().subtype()))
     {
       current_element_type = rhs.type();
@@ -9059,7 +9067,7 @@ void python_converter::get_var_assign(
     // An inferred annotation is just a guess; adopt the tagged type if the
     // RHS turns out tagged, same as an Any-annotated target below.
     if (
-      (current_element_type == any_type() ||
+      (python_expr::is_void_pointer(current_element_type) ||
        ast_node.value("_inferred_annotation", false)) &&
       type_handler_.is_tagged_scalar_type(rhs.type()))
     {
@@ -10101,9 +10109,21 @@ void python_converter::store_compound_result(
     rhs = promote_to_complex(rhs);
   }
 
+  // A tuple has no in-place +=: the name is bound to the longer tuple and
+  // takes its type, as in `t = t + u`.
+  exprt stored = lhs;
+  if (
+    lhs.is_symbol() && tuple_handler_->is_tuple_type(lhs.type()) &&
+    tuple_handler_->is_tuple_type(rhs.type()) && lhs.type() != rhs.type())
+  {
+    symbol_table_.find_symbol(lhs.identifier())
+      ->set_type(migrate_type(rhs.type()));
+    stored.type() = rhs.type();
+  }
+
   mark_augassign_list_escaped(lhs, rhs);
   set_presence_flag(lhs, target, target_block);
-  target_block.copy_to_operands(get_compound_store(lhs, rhs, loc));
+  target_block.copy_to_operands(get_compound_store(stored, rhs, loc));
 }
 
 // NumPy's in-place ufuncs cast with the same_kind rule: a float result does
@@ -10693,7 +10713,7 @@ static exprt coerce_ternary_branch(
   if (
     branch.type().is_array() && result_type.is_pointer() &&
     (result_type.subtype() == branch.type().subtype() ||
-     result_type == any_type()))
+     python_expr::is_void_pointer(result_type)))
   {
     const exprt address = strings.get_array_base_address(branch);
     if (address.type() == result_type)
@@ -11200,8 +11220,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     widen_char_ifexp_arm(then, else_expr, then_side_effects);
     widen_char_ifexp_arm(else_expr, then, else_side_effects);
 
-    bool then_is_none = (then.type() == none_type());
-    bool else_is_none = (else_expr.type() == none_type());
+    bool then_is_none = type_utils::is_none_type(then.type());
+    bool else_is_none = type_utils::is_none_type(else_expr.type());
 
     typet result_type;
     if (then_is_none != else_is_none)
@@ -11737,7 +11757,7 @@ void python_converter::get_return_statements(
     // will promote to none_type() (issue #5914) — give the RETURN an explicit
     // None value so it matches the declared none_type() slot at the call site.
     else if (
-      current_func_return_type_ == none_type() ||
+      type_utils::is_none_type(current_func_return_type_) ||
       current_func_return_type_.is_empty())
       return_code.return_value() = gen_zero(none_type());
 
