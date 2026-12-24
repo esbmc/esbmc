@@ -377,6 +377,9 @@ bool contains_sideeffect(const expr2tc &e);
 /// Whether @p e contains a forall2t or exists2t.
 bool has_quantifier(const expr2tc &e);
 
+/// Whether @p e contains a dereference2t.
+bool has_dereference(const expr2tc &e);
+
 /** Build the canonical zero value of @p type. Handles bool, BV
  *  (signed/unsigned, any width), fixedbv, floatbv, vector, array,
  *  pointer (NULL), struct (zero-of-each-member) and union (zero-of-
@@ -559,6 +562,12 @@ expr2tc root_symbol(const expr2tc &e);
 
 /// @p e without the typecasts around it.
 expr2tc strip_typecasts(const expr2tc &e);
+
+/** Brings a shift count to the width of the shifted value, as SMT requires. A
+ *  wider count is saturated rather than truncated, so x << 2^32 does not become
+ *  x << 0: shifting by the width already gives the result of any larger
+ *  count. */
+expr2tc shift_count(const expr2tc &value, const expr2tc &count);
 
 /// Add to @p out the name of every symbol in @p e.
 template <class Set>

@@ -619,13 +619,7 @@ frame_enforcert::collect_global_variables(const contextt &context)
 
     // Build symbol expression
     type2tc global_type = migrate_symbol_type(s);
-    expr2tc sym_expr = symbol2tc(global_type, s.id);
-
-    // Skip pointer types (consistent with loop frame rule behavior)
-    if (is_pointer_type(sym_expr))
-      return;
-
-    globals.push_back(sym_expr);
+    globals.push_back(symbol2tc(global_type, s.id));
   });
 
   return globals;

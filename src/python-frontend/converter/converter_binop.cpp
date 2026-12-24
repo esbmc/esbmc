@@ -1354,7 +1354,7 @@ static bool boolop_operand_may_be_empty(const exprt &e, const typet &list_type)
 {
   const typet &t = e.type();
   if (
-    t == any_type() || t == list_type ||
+    is_void_pointer(t) || t == list_type ||
     (t.is_pointer() && t.subtype() == list_type))
     return true;
   if (!type_utils::is_string_type(t))
@@ -1385,12 +1385,12 @@ void python_converter::refuse_lossy_any_boolop_operand(
   const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
   // The call has the one type inferred for the function, and is compared as it.
   if (
-    returned && result_type == any_type() &&
+    returned && is_void_pointer(result_type) &&
     std::any_of(operands.begin(), operands.end(), is_list))
     throw std::runtime_error(
       "returning an and/or whose value is a list or another type is not "
       "supported");
-  if (result_type != any_type() || !stored)
+  if (!is_void_pointer(result_type) || !stored)
     return;
   for (std::size_t i = 0; i < operands.size(); ++i)
   {
@@ -2273,7 +2273,7 @@ exprt python_converter::nullable_item_in_list(
   const typet &type = item.type();
   if (
     type.is_pointer() &&
-    (type_utils::is_string_type(type) || type == any_type()))
+    (type_utils::is_string_type(type) || is_void_pointer(type)))
   {
     const exprt nul = store(gen_zero(char_type()), "$nul$");
     item = if_exprt(is_none, typecast_exprt(address_of_exprt(nul), type), item);
@@ -3055,7 +3055,17 @@ exprt python_converter::get_right_operand_after_left(
   const std::size_t right_start =
     current_block ? current_block->operands().size() : 0;
   exprt rhs = get_right_operand_expr(element, right, lhs);
-  if (!(lhs == left_value) || !calls_python_function(rhs))
+  if (!(lhs == left_value))
+    return rhs;
+  // A display on the right plants its elements' calls. A copy of a list on the
+  // left would lose its element types.
+  if (
+    !calls_python_function(rhs) &&
+    (!current_block || lhs.type().is_pointer() ||
+     std::none_of(
+       current_block->operands().begin() + right_start,
+       current_block->operands().end(),
+       calls_python_function)))
     return rhs;
   lhs = snapshot_left_operand(left, lhs, right, true);
   if (!(lhs == left_value))
@@ -3385,12 +3395,13 @@ exprt python_converter::snapshot_left_operand(
 {
   const typet &type = lhs.type();
   // An arm of a conditional expression runs on one path only, so only a read
-  // that cannot fail is taken out of it.
-  const bool safe = lhs.is_symbol() || is_in_bounds_constant_index(lhs) ||
+  // that cannot fail is taken out of it. A tuple display holds variables.
+  const bool safe = lhs.is_symbol() || lhs.id() == "struct" ||
+                    is_in_bounds_constant_index(lhs) ||
                     conditional_expr_depth_ == 0;
   if (
-    !can_emit_operand_statement() || !is_read_ahead_type(type) || !safe ||
-    lhs.is_constant() ||
+    !can_emit_operand_statement() || !safe || lhs.is_constant() ||
+    !(is_read_ahead_type(type) || tuple_handler_->is_tuple_type(type)) ||
     !may_rebind_left(left, lhs, right, right_runs_user_code))
     return lhs;
   exprt value = lhs;
@@ -3546,9 +3557,9 @@ void python_converter::guard_untyped_str_concat(
   const exprt &rhs,
   const nlohmann::json &element)
 {
-  const bool lhs_untyped = lhs.type() == any_type();
+  const bool lhs_untyped = is_void_pointer(lhs.type());
   if (
-    op != "Add" || !current_block || lhs_untyped == (rhs.type() == any_type()))
+    op != "Add" || !current_block || lhs_untyped == is_void_pointer(rhs.type()))
     return;
   const exprt &value = lhs_untyped ? lhs : rhs;
   const exprt &other = lhs_untyped ? rhs : lhs;
