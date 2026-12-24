@@ -79,7 +79,12 @@ public:
   void assign_placeholder(const std::string &id, const typet &elem_type);
 
   /// Replaces @p to's entries with @p from's, leaving @p to untouched when
-  /// @p from has nothing recorded.
+  /// @p from has nothing recorded. @p from is read in @p source, if given.
+  void assign_from(
+    const element_type_registry &source,
+    const std::string &from,
+    const std::string &to,
+    type_slot slot = type_slot::elements);
   void assign_from(
     const std::string &from,
     const std::string &to,

@@ -1830,17 +1830,22 @@ goto_programt code_contractst::generate_checking_wrapper(
 
     // 3b-i. Snapshot global variables
     auto globals = frame_enforcert::collect_global_variables(context);
-    if (!globals.empty())
-    {
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: snapshotting {} globals for assigns "
-        "compliance of {}",
-        globals.size(),
-        func_name);
-      frame_enforcer.materialize_snapshots(
-        globals, wrapper, location, "contract_" + func_name);
-    }
+    // The enforcer reads a bare pointer target as naming its pointee, so a
+    // pointer global the clause names is left out here.
+    std::erase_if(globals, [&assigns_targets](const expr2tc &g) {
+      return is_pointer_type(g) &&
+             std::find(assigns_targets.begin(), assigns_targets.end(), g) !=
+               assigns_targets.end();
+    });
+    log_debug(
+      "contracts",
+      "generate_checking_wrapper: snapshotting {} globals for assigns "
+      "compliance of {}",
+      globals.size(),
+      func_name);
+    // Also when empty, to drop the snapshots of the previous function.
+    frame_enforcer.materialize_snapshots(
+      globals, wrapper, location, "contract_" + func_name);
 
     // 3b-ii. Classify assigns targets (needed for both ptr-field and ptr-deref)
     classified_assigns =
@@ -4137,10 +4142,9 @@ code_contractst::materialize_arr_elem_snapshots(
     //
     // That path maps the index through `in_pre_state`, which resolves a symbol
     // against `active_snapshots` -- the globals snapshotted at 3b-i. Not enough
-    // here: `collect_global_variables` skips pointer types, so an index reached
-    // through one (`__ESBMC_assigns(buf[*p], *p)`, the same idiom with the
-    // cursor passed in rather than global) resolves to nothing and is read back
-    // live. Capturing each index outright covers both.
+    // here: an index reached through a pointer (`__ESBMC_assigns(buf[*p], *p)`,
+    // the same idiom with the cursor passed in rather than global) is still
+    // read back live. Capturing each index outright covers both.
     std::vector<expr2tc> declared_indices;
     for (const expr2tc &idx : group.indices)
     {
