@@ -3670,3 +3670,8 @@ of a NaN `f32` and a NaN `f64`, also on master and in C (esbmc#13162).
 
 Next: esbmc#12850 once esbmc#13120 is merged; then, by the ranking, `split_off`,
 `Vec::from_raw_parts` with its allocation contract, and `drain`.
+
+### Native frontend: `offset_from` of a partial element (esbmc#13178)
+
+Status: in progress (this PR, `vrs/fix-13178-offset-from-multiple`). Chosen by the rule
+that a wrong verdict outranks a missing feature: `offset_from` is a target of Ch3 and Ch6.
