@@ -722,3 +722,58 @@ TEST_CASE(
 
   config.options.set_option("int-encoding", false);
 }
+
+TEST_CASE(
+  "is_list_type accepts only a pointer to the list model",
+  "[python-frontend][irep2][list-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  symbolt list_model;
+  list_model.id = "tag-struct __ESBMC_PyListObj";
+  list_model.name = "struct __ESBMC_PyListObj";
+  list_model.is_type = true;
+  REQUIRE_FALSE(context.add(list_model));
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"_type", "Module"},
+    {"body", nlohmann::json::array()},
+    {"filename", "test.py"},
+    {"type_ignores", nlohmann::json::array()}};
+  python_converter converter(context, &ast, gs);
+  const typet list_type = converter.get_type_handler().get_list_type();
+
+  REQUIRE(type_handler::is_list_type(list_type));
+  typet tagged = list_type;
+  tagged.cmt_constant(true);
+  tagged.subtype().cmt_constant(true);
+  REQUIRE(tagged == list_type);
+  REQUIRE(type_handler::is_list_type(tagged));
+
+  // migrate_type crashes on an array without a size.
+  const typet unsized = array_typet(list_type, nil_exprt());
+  const std::vector<typet> others = {
+    list_type.subtype(),
+    pointer_typet(list_type),
+    array_typet(list_type, from_integer(4, size_type())),
+    pointer_typet(symbol_typet("tag-struct __ESBMC_PyObj")),
+    pointer_typet(struct_typet()),
+    pointer_typet(code_typet()),
+    any_type(),
+    none_type(),
+    long_long_int_type(),
+    typet(),
+    static_cast<const typet &>(get_nil_irep()),
+    typet("pointer"),
+    pointer_typet(static_cast<const typet &>(get_nil_irep())),
+    unsized,
+    pointer_typet(unsized)};
+  for (const typet &t : others)
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(type_handler::is_list_type(t));
+    REQUIRE(t != list_type);
+  }
+}
