@@ -80,3 +80,17 @@ __ESBMC_HIDE:;
   unsigned int rand = nondet_uint() % len;
   return c_array[rand];
 }
+
+/* Read a property (balance, codehash, code) of an address no contract of the
+ * run has. *value is the arbitrary value last read, for the address *last. */
+unsigned int
+_ESBMC_read_property(unsigned int *value, address_t *last, address_t addr)
+{
+__ESBMC_HIDE:;
+  if (*last != addr)
+  {
+    *last = addr;
+    *value = nondet_uint();
+  }
+  return *value;
+}

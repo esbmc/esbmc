@@ -480,8 +480,7 @@ bool solidity_convertert::get_expr(
     {
       // property i.e balance/codehash
       if (!is_bound)
-        // make it as a NODET_UINT
-        new_expr = nondet_uint_expr;
+        new_expr = get_unknown_property_expr(mem_name, base, location);
       else
         get_builtin_property_expr(
           current_contractName, mem_name, base, location, new_expr);
