@@ -1873,7 +1873,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | this PR (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
+| esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | merged 2026-12-24 (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
 | esbmc#13161 | `vrs/fix-13054-element-copies` | this PR (fixes esbmc#13054): `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of elements that are not integers; the 24 rejected crates of `niche_element_harnesses.py` give the expected verdict under Bitwuzla and Z3, and 4 of the 6 rejected `aligned` ones of Ch23. 14 fixtures |
 | esbmc#13095 | `vrs/ch10-string-insert-remove` | this PR: `String::insert`, `insert_str`, `remove` and `remove_matches` lowered; Ch10 (`String`) measured with the native frontend (60 crates, bounded; 4 to 12 with the expected verdict under Bitwuzla and Z3, none wrong), `scripts/vrs/ch10_harnesses.py`. 10 fixtures |
 | esbmc#13028 | `vrs/fix-12851-niche-tags` | this PR (part of esbmc#12851): enums with a niche tag laid out as rustc does; `scripts/vrs/niche_element_harnesses.py` (88 crates, bounded): 32 wrong verdicts on master, 0 with it, 24 rejected. 17 fixtures |
@@ -3537,6 +3537,14 @@ Kani fails the same line with another message.
 Next by priority: the false proof esbmc#12813, then niche tags (esbmc#13028) and
 initialisation tracking (esbmc#12850), which Ch23 requires, and copies of elements
 that are not integers (esbmc#13054: `slice::swap`, `Vec::insert`, `remove`).
+
+Merged 2026-12-24 as esbmc#12805. Re-run that day on its branch with master `9f6942ad1`
+merged in, LLVM 22.1.6, Bitwuzla 0.9.0 and Z3 4.13.3: `rust-frontend` 1598 of 1598 under
+each solver (120 s), unit tests 987 of 987, the 9 new and 2 changed C fixtures under both.
+With master's three source files all but `race_fail` fail under both solvers, as above.
+Bitwuzla only: `esbmc-unix` 1497 of 1497; `esbmc` was stopped at 10 minutes after 2459 of
+4456 tests, with 7 failures for want of Boolector and `github_11014_signed` over 100 s.
+CI failed only `goto2lean/program_midpoint`, which fails on Linux with master's sources too.
 
 ### Native frontend: the alignment of objects and pointers (esbmc#12964)
 
