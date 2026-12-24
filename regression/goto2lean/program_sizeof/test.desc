@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program
+^    \.assign \(t := \(\.bv 64\)\) 2 \(\.lit 4#64\), -- 5$

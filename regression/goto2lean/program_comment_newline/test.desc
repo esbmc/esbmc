@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program
+-- 0: one two$
