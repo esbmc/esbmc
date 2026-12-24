@@ -277,7 +277,74 @@ void solidity_convertert::get_builtin_symbol(
     move_builtin_to_contract(c_name, symbol_expr(added_sym), false);
 }
 
-// create a function: get_{property_name}(addr)
+// The value of a property of an address that no known contract has. A view
+// function runs under STATICCALL, so nothing changes the property while it
+// runs: one call reads one arbitrary value through one address expression.
+exprt solidity_convertert::get_unknown_property_expr(
+  const std::string &name,
+  const exprt &addr,
+  const locationt &loc)
+{
+  if (
+    !current_function_body ||
+    current_function_body->function != current_functionDecl ||
+    current_functionDecl->value("stateMutability", "") != "view")
+    return nondet_uint_expr;
+
+  std::string key;
+  if (addr.is_symbol())
+    key = addr.identifier().as_string();
+  else if (addr.is_constant())
+    key = addr.value().as_string();
+  else if (addr.is_member() && addr.op0().name() == "this")
+    key = "this." + addr.component_name().as_string();
+  else
+    return nondet_uint_expr;
+
+  std::string fname, fid;
+  get_function_definition_name(*current_functionDecl, fname, fid);
+  const auto get_local = [&](const std::string &suffix, const typet &t) {
+    const std::string id = fid + "@$" + name + suffix + "@" + key;
+    if (const symbolt *known = context.find_symbol(id))
+      return symbol_expr(*known);
+
+    symbolt sym;
+    get_default_symbol(
+      sym,
+      get_modulename_from_path(absolute_path),
+      t,
+      "$" + name + suffix,
+      id,
+      loc);
+    sym.lvalue = true;
+    sym.file_local = true;
+    const exprt local = symbol_expr(*move_symbol_to_context(sym));
+    code_declt decl(local);
+    decl.location() = loc;
+    current_function_body->property_decls.copy_to_operands(decl);
+    return local;
+  };
+
+  const exprt value = get_local("", nondet_uint_expr.type());
+  // A view function cannot assign a state variable, but it can assign a local.
+  if (!addr.is_symbol())
+    return value;
+
+  side_effect_expr_function_callt read;
+  get_library_function_call_no_args(
+    "_ESBMC_read_property",
+    "c:@F@_ESBMC_read_property",
+    nondet_uint_expr.type(),
+    loc,
+    read);
+  read.arguments() = {
+    address_of_exprt(value),
+    address_of_exprt(get_local("_addr", unsignedbv_typet(160))),
+    addr};
+  return read;
+}
+
+// create a function: get_{property_name}(addr, value of an unknown address)
 // this function is universal for every contract
 void solidity_convertert::get_aux_property_function(
   const std::string &cname,
@@ -303,6 +370,7 @@ void solidity_convertert::get_aux_property_function(
   }
 
   assert(base.is_constant() || base.is_member() || base.is_symbol());
+  const exprt unknown = get_unknown_property_expr(property_name, base, loc);
 
   if (context.find_symbol(fid) != nullptr)
   {
@@ -310,6 +378,7 @@ void solidity_convertert::get_aux_property_function(
     get_library_function_call_no_args(fname, fid, return_t, loc, _call);
     _call.arguments().push_back(cur_this_expr);
     _call.arguments().push_back(base);
+    _call.arguments().push_back(unknown);
     new_expr = _call;
     return;
   }
@@ -325,27 +394,29 @@ void solidity_convertert::get_aux_property_function(
 
   get_function_this_pointer_param(cname, fid, debug_modulename, loc, type);
 
-  // param: arg
-  std::string aname = "_addr";
-  std::string aid = "sol:@F@" + fname + "@" + aname + "#";
-  addr_t.cmt_constant(true);
-  symbolt addr_s;
-  get_default_symbol(addr_s, debug_modulename, addr_t, aname, aid, loc);
-  move_symbol_to_context(addr_s);
+  const auto add_param = [&](const std::string &aname, const typet &t) {
+    const std::string aid = "sol:@F@" + fname + "@" + aname + "#";
+    symbolt param_s;
+    get_default_symbol(param_s, debug_modulename, t, aname, aid, loc);
+    move_symbol_to_context(param_s);
 
-  auto param = code_typet::argumentt();
-  param.type() = addr_t;
-  param.cmt_base_name(aname);
-  param.cmt_identifier(aid);
-  param.location() = loc;
-  type.arguments().push_back(param);
+    code_typet::argumentt param;
+    param.type() = t;
+    param.cmt_base_name(aname);
+    param.cmt_identifier(aid);
+    param.location() = loc;
+    type.arguments().push_back(param);
+    return symbol_expr(*context.find_symbol(aid));
+  };
+  addr_t.cmt_constant(true);
+  const exprt addr_expr = add_param("_addr", addr_t);
+  const exprt unknown_expr = add_param("_unknown", return_t);
 
   // populate param
   added_symbol.set_type(type);
   // move to struct symbol
   move_builtin_to_contract(cname, symbol_expr(added_symbol), true);
 
-  exprt addr_expr = symbol_expr(*context.find_symbol(aid));
   /* body:
       address(_addr).code
     =>
@@ -353,7 +424,7 @@ void solidity_convertert::get_aux_property_function(
         return  (A *)get_object(_addr, "A")->code;
       if(get_object(_addr, "B") != NULL)
         return  (B *)get_object(_addr, "B")->code;
-      return nondet_uint();
+      return _unknown;
   */
 
   code_blockt _block;
@@ -416,10 +487,9 @@ void solidity_convertert::get_aux_property_function(
     _block.move_to_operands(if_expr);
   }
 
-  // return nondet_uint
-  code_returnt ret_uint;
-  ret_uint.return_value() = nondet_uint_expr;
-  _block.move_to_operands(ret_uint);
+  code_returnt ret_unknown;
+  ret_unknown.return_value() = unknown_expr;
+  _block.move_to_operands(ret_unknown);
 
   // populate body
   added_symbol.set_value(_block);
@@ -430,6 +500,7 @@ void solidity_convertert::get_aux_property_function(
   _call.location() = loc;
   _call.arguments().push_back(cur_this_expr);
   _call.arguments().push_back(base);
+  _call.arguments().push_back(unknown);
   new_expr = _call;
 }
 

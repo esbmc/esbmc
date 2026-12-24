@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - "src/goto2lean/lean/**"
+      - "regression/goto2lean/spec_*/**"
       - ".github/workflows/ci-lean.yml"
   push:
     branches: [master]
     paths:
       - "src/goto2lean/lean/**"
+      - "regression/goto2lean/spec_*/**"
       - ".github/workflows/ci-lean.yml"
 
 concurrency:
@@ -30,3 +32,8 @@ jobs:
         lake-package-directory: src/goto2lean/lean
         build-args: --wfail
         use-mathlib-cache: false
+    - name: Check the generated conformance programs are current
+      working-directory: src/goto2lean/lean
+      run: |
+        lake exe conformance
+        test -z "$(git status --porcelain -- ../../../regression/goto2lean | tee /dev/stderr)"
