@@ -734,14 +734,9 @@ class CoreVisitorsMixin:
 
     def _keeps_chained_value(self, node):
         """Whether each target of `node` is assigned the value itself: one built
-        from constants, or one the converter reads wrongly through a second name.
-        That is a str in a class body (#13050), where only an unpacking is
-        staged."""
-        parts = list(ast.walk(node.value))
-        if self._in_class_body():
-            return not any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
+        from constants, which evaluates the same each time (#13052)."""
         constant = (ast.Constant, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop)
-        return all(isinstance(n, constant) for n in parts)
+        return all(isinstance(n, constant) for n in ast.walk(node.value))
 
     def _annotate_dict_alias(self, assignment, value):
         """Annotate `name = alias` with the type of the dict `value` that `alias`
