@@ -1,5 +1,6 @@
 
 #include "irep2/irep2_utils.h"
+#include <util/config/config.h>
 #include <util/irep/migrate.h>
 #include <ac_config.h>
 
@@ -1937,6 +1938,9 @@ void goto_convertt::do_function_call_symbol(
     has_prefix(id2string(base_name), "nondet_") ||
     has_prefix(id2string(base_name), "__VERIFIER_nondet_"))
   {
+    // The call goes, with whatever it writes through an argument.
+    config.ansi_c.has_hidden_writes |= !arguments.empty();
+
     // make it a side effect if there is an LHS
     if (lhs.is_nil())
       return;
