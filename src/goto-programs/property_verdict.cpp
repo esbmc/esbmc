@@ -22,7 +22,7 @@ property_location(const locationt &location, const std::string &description)
   return loc;
 }
 
-// clear_verified_claims_in_goto turns a checked ASSERT into a SKIP in place,
+// clear_verified_claims_in_goto turns a violated ASSERT into a SKIP in place,
 // keeping its location and number, so a later instance of the claim must key
 // the same way off the SKIP.
 static bool

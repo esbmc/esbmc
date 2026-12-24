@@ -2036,7 +2036,7 @@ none that needs more iterations than were unwound. Relevant options:
 - `--multi-property` — verify all claims of the current bound (also activates `--no-remove-unreachable`).
 - `--multi-fail-fast N` — stop after the first `N` violations.
 - `--multi-property-interleavings N` — for concurrent programs, keep exploring thread interleavings after a violation until `N` consecutive ones reach a verdict on no new property (default 100, must be positive).
-- `--keep-verified-claims` — do not skip verified claims (assertions inside a loop body are then re-verified during unwinding).
+- `--keep-verified-claims` — do not skip claims already found violated (assertions inside a loop body are then re-verified during unwinding).
 - `--all-witnesses` — after a property is violated, enumerate further inputs that also violate it (implies `--multi-property`; see below).
 - `--max-witnesses N` — cap witnesses per property (default 16; 0 = unlimited).
 - `--full-traces` — print every trace state per witness instead of the 50 nearest the failure (only meaningful with `--all-witnesses`).

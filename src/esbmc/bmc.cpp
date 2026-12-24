@@ -1004,7 +1004,7 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
 
 /*
   For incremental-bmc and k-induction
-  Whenever an error_trace or successful_trace is reported
+  Whenever a claim is found violated
   we finish reasoning this claims, thereby converting it to SKIP
 */
 void bmct::clear_verified_claims_in_ssa(
@@ -3712,8 +3712,6 @@ smt_resultt bmct::multi_property_check(
   bool fc = options.get_bool_option("forward-condition");
   bool is = options.get_bool_option("inductive-step");
   const bool withhold_proofs = withholds_proofs(options);
-  const bool clears_proved_claims =
-    !is_keep_verified && !bs && !withhold_proofs;
 
   // For multi-fail-fast
   const std::string fail_fast = options.get_option("multi-fail-fast");
@@ -3784,7 +3782,6 @@ smt_resultt bmct::multi_property_check(
                        &fc,
                        &is,
                        &withhold_proofs,
-                       &clears_proved_claims,
                        &runtime_solver](const size_t &i) {
     //"multi-fail-fast n": stop after first n SATs found. A coverage run has
     // to identify the claim first: only instrumented probes count towards the
@@ -3886,16 +3883,6 @@ smt_resultt bmct::multi_property_check(
                                cached_proof))
     {
       record_discharge(withhold_proofs, claim.claim_key, claim_ploc);
-
-      // A reused proof has to leave the run in the state a fresh one would,
-      // or a warm k-induction / --incremental-bmc run keeps re-symexing the
-      // claims a cold one had already dropped -- the opposite of the point
-      // (esbmc/esbmc#7143). Same guard as the P_UNSATISFIABLE arm below.
-      if (clears_proved_claims)
-      {
-        clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        clear_verified_claims_in_goto(claim, is_goto_cov);
-      }
       return;
     }
 
@@ -4311,24 +4298,16 @@ smt_resultt bmct::multi_property_check(
       // Update fail-fast-counter
       fail_fast_cnt++;
 
-      // for kind && incr: remove verified claims
-      // whenever we find a property violation, we remove the claim
+      // for kind && incr: remove a claim once a violation of it is found
       if (!is_keep_verified && (bs || fc || is))
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
         clear_verified_claims_in_goto(claim, is_goto_cov);
       }
     }
-    else if (solver_result == P_UNSATISFIABLE)
-      // for kind && incr: remove verified claims
-      // when we find a property proven correct in
-      // either forward condition or inductive step; a claim whose proof is
-      // withheld stays for the next base case to solve.
-      if (clears_proved_claims)
-      {
-        clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        clear_verified_claims_in_goto(claim, is_goto_cov);
-      }
+    // An UNSAT claim stays: it covers one instance of the assertion, and in
+    // the inductive step it may rest on a hypothesis the step cannot prove, so
+    // a later base case can still violate it (#13211).
   };
 
   // report_coverage runs after this loop, so an exception escaping a job

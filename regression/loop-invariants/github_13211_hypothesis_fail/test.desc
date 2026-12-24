@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --loop-invariant --max-k-step 14
+^VERIFICATION FAILED$
+^ +FAILED +\[main\.assertion\.1\].*x below 10$
+^ +FAILED +\[main\.assertion\.2\].*y stays 0$

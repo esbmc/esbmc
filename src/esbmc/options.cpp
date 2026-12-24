@@ -153,7 +153,8 @@ const struct group_opt_templ all_cmd_options[] = {
     {"all-claims", NULL, "Keep all claims"},
     {"keep-verified-claims",
      NULL,
-     "Do not skip verified claims in multi-property verification"},
+     "Do not skip claims already found violated in multi-property "
+     "verification"},
     {"show-loops", NULL, "Show the loops in the program"},
     {"show-claims", NULL, "Only show claims"},
     {"show-vcc", NULL, "Show the verification conditions"},
