@@ -858,6 +858,10 @@ protected:
     const locationt &loc,
     const std::string &property_name,
     exprt &new_expr);
+  exprt get_unknown_property_expr(
+    const std::string &name,
+    const exprt &addr,
+    const locationt &loc);
   void get_new_object(const typet &t, exprt &this_object);
   bool get_high_level_member_access(
     const nlohmann::json &expr,
@@ -1041,6 +1045,14 @@ protected:
 
   const nlohmann::json *current_functionDecl;
   const nlohmann::json *current_forStmt;
+  // The function whose body is being converted, and the declarations that
+  // get_unknown_property_expr needs at its start.
+  struct function_bodyt
+  {
+    const nlohmann::json *function;
+    code_blockt property_decls;
+  };
+  function_bodyt *current_function_body = nullptr;
   // inside a modifier: what `return;` returns, nil in a void function
   const exprt *current_modifier_return = nullptr;
   // store multiple exprt and flatten the block

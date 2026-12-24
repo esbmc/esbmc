@@ -25,3 +25,10 @@ def refuse(node: ast.AST, what: str, module_name: str) -> NoReturn:
     exc = NotImplementedError(f"{what} is not supported")
     attach_location(exc, node, module_name)
     raise exc
+
+
+def refuse_unsupported(node: ast.AST, detail: str, module_name: str) -> NoReturn:
+    """Reject the program at ``node``; ``detail`` is the reason, a full clause."""
+    exc = NotImplementedError(f"unsupported: {detail}")
+    attach_location(exc, node, module_name)
+    raise exc

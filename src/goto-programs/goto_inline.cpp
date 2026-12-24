@@ -2,6 +2,7 @@
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/remove_no_op.h>
 #include <langapi/language_util.h>
+#include <util/config/config.h>
 #include <util/expr/base_type.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/prefix.h>
@@ -204,6 +205,7 @@ void goto_inlinet::expand_function_call(
 
     // it's really recursive. Give up.
     log_warning("Recursion is ignored when inlining");
+    config.ansi_c.has_hidden_writes = true;
     target->make_skip();
     ++target;
     return;
@@ -300,6 +302,7 @@ void goto_inlinet::expand_function_call(
   {
     if (no_body_set.insert(identifier).second)
       log_warning("no body for function `{}'", id2string(identifier));
+    config.ansi_c.has_hidden_writes = true;
 
     goto_programt tmp;
 
