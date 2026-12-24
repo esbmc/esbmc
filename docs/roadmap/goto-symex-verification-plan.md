@@ -14474,11 +14474,13 @@ creation time. The text, JSON, HTML, SARIF and YAML outputs do not have the cost
 `trace_large_array_graphml_fail` (2^38 `int`s and 2^40 `char`s) gives no verdict
 in 40 s on master, at 2.2 GB and growing, under either solver, and takes 0.6 s
 now. `trace_large_array_graphml` pins the `SUCCESSFUL` side and passes both ways,
-since no violation witness is written for it. The 138 tests that ask for a
-witness file, with the `trace_`, `graphml` and `array_of` ones: 184 of 185 pass;
-`github_4435`, a FUTURE test that may time out, was stopped after 12 minutes. The
-136 of the 138 outside the Python suite pass under Z3 too, and the 985 unit tests
-pass. The function's only caller is the GraphML violation writer, so the full
+since no violation witness is written for it. Of the 138 tests that ask for a
+witness file, ctest ran 135 here, with the `trace_`, `graphml` and `array_of`
+ones: 184 of 185 pass, and `github_4435`, a FUTURE test that may time out, was
+stopped after 12 minutes. Not run: a disabled test and two Python ones (that
+frontend was not built). 136 of the 138 pass under Z3 too, one of them pinned to
+Bitwuzla, and the 985 unit tests pass.
+The function's only caller is the GraphML violation writer, so the full
 corpus was not run. Not done: SV-COMP, the Mode C proof, and `--all-witnesses`
 for an array too large to read in full. Next run: that one, or, once #13163
 merges, `std::string::replace`'s count.
