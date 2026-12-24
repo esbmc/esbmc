@@ -7,7 +7,7 @@ main.c
 ^    \.assume \(\.cmp \.ule x0 x2\), -- 8$
 ^    \.assign \(t := \(\.bv 32\)\) 6 x0, -- 13$
 ^    \.assign \(t := \(\.bv 32\)\) 5 \(\.bin \.udiv \(\.bin \.add x6 x7\) \(\.lit 2#32\)\), -- 16$
-^    \.assert \(\.not \(\.cmp \.ne \(\.ofBool \(w := 64\) \(\.not \(\.and \(\.cmp \.ule x0 x4\) \(\.cmp \.ule x4 x2\)\)\)\) \(\.lit 0#64\)\)\), -- 19: assertion
+^    \.assert \(\.and \(\.cmp \.ule x0 x4\) \(\.cmp \.ule x4 x2\)\), -- 19: m in range$
 ^    \.halt \] -- 21$
 ^theorem prog_safe : Safe Prog\.prog := by$
 ^  goto_decide Prog\.prog$

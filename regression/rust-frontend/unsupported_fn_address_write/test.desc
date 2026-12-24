@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust read of memory that may hold the address of a function at .*main\.rs:9:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -518,14 +518,17 @@ void goto_convertt::do_realloc(
   realloc_expr.cmt_size(arguments[1]);
   realloc_expr.location() = function.location();
 
-  // Use conditional expression: (ptr == NULL) ? malloc(size) : realloc(ptr,
-  // size)
-  if_exprt conditional_expr(is_null, malloc_expr, realloc_expr);
-  simplify_via_irep2(conditional_expr);
+  // realloc(NULL, size) is malloc(size). Symex runs both arms of a conditional,
+  // so keep the malloc only for a literal NULL: symex_realloc already gives a
+  // pointer that holds NULL one fresh object, and a malloc'd one would leak.
+  exprt allocation = if_exprt(is_null, malloc_expr, realloc_expr);
+  simplify_via_irep2(allocation);
+  if (allocation.id() == "if")
+    allocation = realloc_expr;
 
   goto_programt::targett t_n = dest.add_instruction(ASSIGN);
 
-  exprt new_assign = code_assignt(lhs, conditional_expr);
+  exprt new_assign = code_assignt(lhs, allocation);
   expr2tc new_assign_expr;
   migrate_expr(new_assign, new_assign_expr);
   t_n->code = new_assign_expr;

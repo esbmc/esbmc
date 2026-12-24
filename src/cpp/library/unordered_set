@@ -75,6 +75,11 @@ public:
         return pos_ < size_ && !((*dead_ >> pos_) & 1) && made_at_ == *rehashes_;
     }
 
+    // Valid, or past the end: what either end of a range may be.
+    bool is_valid_bound() const {
+        return is_valid() || (pos_ >= size_ && made_at_ == *rehashes_);
+    }
+
     // Dereference operators
     reference operator*() const {
         __ESBMC_assert(is_valid(),
@@ -355,15 +360,10 @@ public:
     
     // Erase by iterator
     iterator erase(const_iterator position) {
-        if (position == end()) {
-            return end();
-        }
-        
+        // [unord.req.general]: position is a dereferenceable iterator of *this.
+        __ESBMC_assert(position.data_ == data_ && position.is_valid(),
+                       "erase of an invalid unordered_set iterator");
         size_type idx = position.pos_;
-        if (idx >= size_ || !is_live(idx)) {
-            return end();
-        }
-        
         dead_ |= 1ULL << idx;
         ++erased_;
         return make_iterator(first_live(idx + 1));
@@ -371,6 +371,10 @@ public:
     
     // Erase range
     iterator erase(const_iterator first, const_iterator last) {
+        __ESBMC_assert(first.data_ == data_ && last.data_ == data_ &&
+                           first.is_valid_bound() && last.is_valid_bound() &&
+                           first.pos_ <= last.pos_,
+                       "erase of an invalid unordered_set range");
         size_type end_idx = last.pos_ < size_ ? last.pos_ : size_;
         for (size_type i = first.pos_; i < end_idx; ++i) {
             if (is_live(i)) {

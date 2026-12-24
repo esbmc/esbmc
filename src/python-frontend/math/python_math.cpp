@@ -919,10 +919,31 @@ exprt python_math::handle_int_modulo(
   return result;
 }
 
-void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
-  const
+/// Whether rounding the int `e` to a double may change its value.
+static bool may_round_to_double(const exprt &e)
 {
-  const typet float_type = double_type();
+  const unsigned significand = ieee_float_spect::double_precision().f + 1;
+  if (!e.is_constant())
+    return bv_width(e.type()) > significand;
+  const BigInt value = python_expr::constant_int_value(e);
+  return value < -BigInt::power2(significand) ||
+         value > BigInt::power2(significand);
+}
+
+void python_math::handle_float_division(
+  exprt &lhs,
+  exprt &rhs,
+  exprt &bin_expr,
+  bool round_once) const
+{
+  typet float_type = double_type();
+  // CPython rounds int / int once, so neither int may be rounded first. The
+  // solver encodes a quotient of ints in this format as that one rounding.
+  if (
+    round_once && config.options.get_bool_option("ir-ieee") &&
+    is_int(lhs.type()) && is_int(rhs.type()) &&
+    (may_round_to_double(lhs) || may_round_to_double(rhs)))
+    float_type = ieee_float_spect(1007, 16).to_type();
 
   auto promote_to_float = [&](exprt &e) {
     const typet &t = e.type();
@@ -933,7 +954,9 @@ void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
 
     // Constants beyond 64 bits (--ir) go through the typecast, which the
     // solver rounds to the nearest double.
-    if (e.is_constant() && python_expr::constant_int_value(e).is_int64())
+    if (
+      float_type == double_type() && e.is_constant() &&
+      python_expr::constant_int_value(e).is_int64())
     {
       const BigInt val = python_expr::constant_int_value(e);
       e = from_double(static_cast<double>(val.to_int64()), float_type);
@@ -1016,11 +1039,11 @@ exprt python_math::handle_sqrt(exprt operand, const nlohmann::json &element)
 
 /// The built-in types divmod rejects. A class instance may define __divmod__,
 /// and an unannotated any_type is unknown here, so neither is rejected.
-static bool rejected_by_divmod(const typet &t, const typet &list_type)
+static bool rejected_by_divmod(const typet &t)
 {
   return type_utils::is_string_type(t) || type_utils::is_char_type(t) ||
-         t.is_array() || t == list_type || type_utils::is_none_type(t) ||
-         is_complex_type(t);
+         t.is_array() || type_handler::is_list_type(t) ||
+         type_utils::is_none_type(t) || is_complex_type(t);
 }
 
 /// The TypeError is planted as a statement ahead of the call, and an (int,
@@ -1052,11 +1075,9 @@ exprt python_math::handle_divmod(
   const nlohmann::json &element)
 {
   // A lambda body or the type-probe pass cannot take the planted raise.
-  const typet list_type = type_handler_.get_list_type();
   if (
     converter.safe_to_emit_side_effecting_statement() &&
-    (rejected_by_divmod(dividend.type(), list_type) ||
-     rejected_by_divmod(divisor.type(), list_type)))
+    (rejected_by_divmod(dividend.type()) || rejected_by_divmod(divisor.type())))
     return raise_divmod_type_error(dividend.type(), divisor.type(), element);
 
   // An unannotated parameter no call site types is a void* carrier. Read it
