@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+dereference failure: invalidated dynamic object
+^VERIFICATION FAILED$
