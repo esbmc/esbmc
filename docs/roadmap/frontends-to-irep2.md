@@ -7847,3 +7847,36 @@ receiver of `pop` in `is_dict_method_call`, both tests of `numpy.fmod`, and a po
 Unit tests 1093/1093. Of the 607 tests with a true answer, the new ones included, 19 are KNOWNBUG or FUTURE and still fail. The other 588
 pass under Bitwuzla or the solver their flags name, and 580 under Z3; the remaining eight give no verdict in 60 s, on master either. Not
 run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 256. The remaining list and return-value type tests read the IREP2 type (2026-12-24)
+
+Entries 254 and 255 left `tuple(x)` and `is_python_list_model_type`, which followed the pointee and compared the list struct itself, and
+entry 250 left `returns_no_value`. Those now read the IREP2 type, with ten more places that asked the same question by another route: a
+slice store, which compared followed types, and the tests in `get_var_assign`, `function_call/expr.cpp` and `function_call/builder.cpp`
+that searched the struct tag for `__ESBMC_PyListObj`. They share `type_handler::is_list_type` and the new `is_list_model`, which also takes
+the struct by name. `returns_no_value` moves from `util/lang` to `type_utils`, as only the Python frontend uses it.
+
+One answer changes. The tag search also matched a user class whose name contains `__ESBMC_PyListObj`, so calling a method of one held in
+an attribute was refused. It is now called as for any other class (`irep2_class_named_like_list_model{,_fail}`).
+
+Evidence: an instrumented build compared the old and new answer at each of the 18 calls over 1121 `regression/python`, `numpy`,
+`humaneval`, `python-intensive` and `python-contracts` programs, all of the last suite and a sample of the others; none of 5979 calls
+disagrees. The `--goto-functions-only` output of 630 of them is identical to master's, apart from timings, temporary paths and `unpack`
+names.
+
+Each call was then made to answer false, one at a time. Existing tests change for eleven (for example `github_3623_1` for a dict rebound
+to a list, `len_in_clause_pass` for `len` in a clause). The new `irep2_list_call_result_pop{,_fail}` pin the receiver of `f().pop()`, and
+`irep2_return_value_none_unsupported` pins `__ESBMC_return_value` in a function returning `None`, which was reported as successful when its
+test answered false. Unit tests cover both predicates.
+
+A nineteenth, `type_handler::type_to_string`, came in with #13133 after those measurements and is converted too (pinned by
+`isinstance_list_element`). It dereferenced null when the list model was not loaded, as in the unit test of the scalar type names.
+
+Five are not pinned. The test of a name passed to `len` answers true without a verdict changing, as `len` asks again after converting its
+argument. `.shape`, `.ndim` and `.size` of a tracked array held as a list, and a dict-typed argument of `len` that is a list, were not seen
+to answer true.
+
+Unit tests and the 339 tests that reach these comparisons, the new ones included, all pass under Bitwuzla or the solver their flags name.
+Under Z3 4.8.12, before the merge of #13133, 331 of 337 passed, two of them given more than 60 s on a loaded machine; five give no verdict
+in 60 s on master either, and `github_12978` failed until #13291. After it, only 18 of them were run again under Z3, and pass. Not run: the
+full python and numpy labels, SV-COMP, an instrumented coverage build.

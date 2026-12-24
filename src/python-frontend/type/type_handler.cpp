@@ -273,7 +273,7 @@ std::string type_handler::type_to_string(const typet &t) const
   if (t.is_pointer() && type_utils::is_char_storage(t.subtype()))
     return "str";
 
-  if (t == get_list_type())
+  if (is_list_type(t))
     return "list";
 
   return "";
