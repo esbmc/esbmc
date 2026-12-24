@@ -732,6 +732,16 @@ expr2tc dereferencet::dereference_expr_nonscalar(
       u.datatype_members.front(), guard, mode, base);
   }
 
+  case expr2t::ptr_mem_id:
+  {
+    // Which member this selects, and so its offset, is only known once symex
+    // resolves it: dereference the object in place, not through the chain.
+    ptr_mem2t &ptr_mem = to_ptr_mem2t(expr);
+    dereference_expr(ptr_mem.source_value, guard, mode);
+    dereference_expr(ptr_mem.member_pointer, guard, dereferencet::READ);
+    return expr2tc();
+  }
+
   default:
     break;
   }

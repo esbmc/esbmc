@@ -185,7 +185,9 @@ enum Op {
     Dangling = 108,
     ValidValue = 109,
     Extent = 110,
-    Aligned = 111,
+    FnToPointer = 111,
+    PointerToFn = 112,
+    Aligned = 113,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -469,6 +471,11 @@ struct Types<'tcx> {
     allocs: std::collections::HashMap<interpret::AllocId, Ty<'tcx>>,
     // The entries whose pointee is DEFERRED, and that pointee.
     deferred: Vec<(usize, Ty<'tcx>)>,
+    // Whether the crate takes the address of a function, and the rejection of
+    // the first statement through which it could then be read as an integer, or
+    // as a fn pointer of another type.
+    fn_address: bool,
+    fn_address_read: Option<String>,
 }
 
 impl<'tcx> Types<'tcx> {
@@ -2506,6 +2513,10 @@ fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
 }
+// A cast or transmute of a function pointer to a raw pointer or to its address.
+fn fn_to_pointer<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    from.is_fn_ptr() && (thin_pointer(tcx, to) || to == tcx.types.usize)
+}
 fn static_symbol<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> &'tcx str {
     tcx.symbol_name(ty::Instance::mono(tcx, def)).name
 }
@@ -2742,6 +2753,50 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             what,
             self.tcx.sess.source_map().span_to_diagnostic_string(span)
         ))
+    }
+    // Rejects a cast in the crate from the raw pointer type `from` to `to`
+    // through which memory would be read in another layout than Rust's, or an
+    // address of a function without the checks of its casts.
+    fn check_retyping(
+        &self,
+        from: Ty<'tcx>,
+        to: Ty<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<(), String> {
+        let pointees = retyped(self.tcx, from, to);
+        let holds = |wanted: fn(Ty<'tcx>) -> bool| {
+            pointees.is_some_and(|ts| {
+                ts.into_iter()
+                    .any(|t| wanted(t) || reaches(self.tcx, t, wanted) != Some(false))
+            })
+        };
+        if foreign_layout_cast(self.tcx, from, to) {
+            return self.fail(
+                span,
+                "raw pointer cast of a type whose layout differs from Rust's",
+            );
+        }
+        if holds(|t| t.is_fn_ptr()) {
+            return self.fail(span, "raw pointer cast of a type that holds a fn pointer");
+        }
+        let concrete = matches!(from.kind(), ty::RawPtr(t, _) if t.is_trait())
+            && matches!(to.kind(), ty::RawPtr(t, _) if thin_pointer(self.tcx, to) && !t.is_unit());
+        if concrete || holds(|t| t.is_raw_ptr()) {
+            self.fn_address_read(span);
+        }
+        Ok(())
+    }
+    // Records a statement that is rejected if the crate takes the address of a
+    // function anywhere.
+    fn fn_address_read(&self, span: rustc_span::Span) {
+        let rejection = self.fail::<()>(
+            self.entry.unwrap_or(span),
+            "read of memory that may hold the address of a function",
+        );
+        self.types
+            .borrow_mut()
+            .fn_address_read
+            .get_or_insert(rejection.unwrap_err());
     }
     // The operator of an `AssertKind` constant.
     fn assert_kind(&self, c: &ConstOperand<'tcx>) -> Option<&'static str> {
@@ -3179,7 +3234,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             };
             let index = self.instance_address(instance, rustc_span::DUMMY_SP).ok()?;
             let address = self.build(t, 0, Op::FunctionAddress, FfiOperand::default())?;
-            self.pending.borrow_mut().last_mut().unwrap().variant = index;
+            let ty = self.type_index(t, rustc_span::DUMMY_SP).ok()?;
+            let mut pending = self.pending.borrow_mut();
+            let statement = pending.last_mut().unwrap();
+            (statement.variant, statement.overflow) = (index, ty);
             return Some(address);
         }
         // rustc cannot destructure a primitive such as a u128, a fn pointer
@@ -4172,6 +4230,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             None => self.fail(span, "fn pointer"),
         }
     }
+    fn type_index(&self, t: Ty<'tcx>, span: rustc_span::Span) -> Result<usize, String> {
+        let index = self.types.borrow_mut().index(self.tcx, t);
+        index.map_or_else(|| self.fail(span, "type"), Ok)
+    }
     // The wrapper of a closure coerced to a fn pointer: rustc's
     // `ClosureOnceShim` instance, which `closure_pointer_shim` lowers.
     fn closure_address(&self, op: &Operand<'tcx>, span: rustc_span::Span) -> Result<usize, String> {
@@ -4186,6 +4248,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         f: ty::Instance<'tcx>,
         span: rustc_span::Span,
     ) -> Result<usize, String> {
+        self.types.borrow_mut().fn_address |= self.body.source.def_id().is_local();
         if matches!(f.def, ty::InstanceKind::ClosureOnceShim { .. }) {
             let closure = f.args.type_at(0);
             return match *closure.kind() {
@@ -4313,8 +4376,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         // A transmute is lowered by representation, which core's callers keep
         // valid; in the crate only a char (checked), a pointer's address, plain
-        // integer data, an array into its `MaybeUninit` elements and the
-        // identity are.
+        // integer data, an array into its `MaybeUninit` elements, a function
+        // pointer's address and back (checked) and the identity are.
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
                 && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
@@ -4327,6 +4390,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         .is_some())
                 && !(*to == self.tcx.types.usize
                     && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
+                && !fn_to_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                && !(thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                    && to.is_fn_ptr())
                 && o.ty(&self.body.local_decls, self.tcx) != *to)
         {
             return self.fail(span, "transmute in the crate");
@@ -4343,12 +4409,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             if self.body.source.def_id().is_local()
                 && matches!(from.kind(), ty::RawPtr(..))
                 && matches!(to.kind(), ty::RawPtr(..))
-                && foreign_layout_cast(self.tcx, from, *to)
             {
-                return self.fail(
-                    span,
-                    "raw pointer cast of a type whose layout differs from Rust's",
-                );
+                self.check_retyping(from, *to, span)?;
             }
         }
         match rv {
@@ -4679,12 +4741,30 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            Rvalue::Cast(
+                CastKind::FnPtrToPtr | CastKind::PointerExposeProvenance | CastKind::Transmute,
+                o,
+                to,
+            ) if fn_to_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) => {
+                s.op = Op::FnToPointer;
+                s.lhs = self.operand(o)?;
+            }
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                    && to.is_fn_ptr() =>
+            {
+                s.op = Op::PointerToFn;
+                s.lhs = self.operand(o)?;
+            }
             // `usize as *const T`: the address is the integer, and an address
             // that is no live object's fails the dereference's validity check.
             Rvalue::Cast(CastKind::PointerWithExposedProvenance, o, to)
                 if thin_pointer(self.tcx, *to)
                     && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
             {
+                if !matches!(to.kind(), ty::RawPtr(t, _) if t.is_unit()) {
+                    self.fn_address_read(span);
+                }
                 s.op = Op::IntToPtr;
                 s.lhs = self.operand(o)?;
             }
@@ -4801,18 +4881,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::ReifyFnPointer(_), _),
                 o,
-                _,
+                to,
             ) => {
                 s.op = Op::FunctionAddress;
                 s.variant = self.function_address(o, span)?;
+                s.overflow = self.type_index(*to, span)?;
             }
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::ClosureFnPointer(_), _),
                 o,
-                _,
+                to,
             ) => {
                 s.op = Op::FunctionAddress;
                 s.variant = self.closure_address(o, span)?;
+                s.overflow = self.type_index(*to, span)?;
             }
             // Rust does not specify whether two fn pointers to the same
             // function compare equal, nor whether distinct ones differ.
@@ -5133,6 +5215,9 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
                 });
             }
         }
+    }
+    if let Some(rejection) = types.fn_address_read.filter(|_| types.fn_address) {
+        return Err(rejection);
     }
     let mut functions: Vec<Function> = functions.into_iter().map(Option::unwrap).collect();
     // def_path_str omits the disambiguator of same-named nested fns.
@@ -6160,13 +6245,11 @@ fn lower<'tcx>(
                 if body.source.def_id().is_local()
                     && tcx.crate_name(id.krate).as_str() == "core"
                     && tcx.item_name(id).as_str() == "cast"
-                    && matches!(fn_args.types().collect::<Vec<_>>()[..], [from, to]
-                        if foreign_layout_cast(tcx, from, to))
                 {
-                    return ctx.fail(
-                        term.source_info.span,
-                        "raw pointer cast of a type whose layout differs from Rust's",
-                    );
+                    if let [from, to] = fn_args.types().collect::<Vec<_>>()[..] {
+                        let pointer = |t| Ty::new_ptr(tcx, t, ty::Mutability::Not);
+                        ctx.check_retyping(pointer(from), pointer(to), term.source_info.span)?;
+                    }
                 }
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,

@@ -251,9 +251,14 @@ enum class rust_opt : uint32_t
   // holds the place lhs. With 0, one may be: a constant that codegen may
   // merge, a zero-sized object, or a local moved out of.
   extent = 110,
+  // dst, a thin raw pointer or a usize, is the fn pointer lhs.
+  fn_to_pointer = 111,
+  // dst, a fn pointer, is the thin raw pointer lhs. Asserted: lhs is the
+  // address of a function taken as a fn pointer of dst's type.
+  pointer_to_fn = 112,
   // Asserts that the raw pointer lhs, accessed for a zero-sized pointee, is a
   // multiple of `variant`, the pointee's alignment.
-  aligned = 111
+  aligned = 113
 };
 
 template <typename T>
@@ -370,6 +375,8 @@ struct rust_statementt
   rust_opt op;
   size_t line;
   rust_operandt dst;
+  // The local that receives a checked operation's flag, or the type index of
+  // a function_address.
   size_t overflow;
   rust_operandt lhs;
   rust_operandt rhs;
