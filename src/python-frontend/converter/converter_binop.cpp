@@ -6418,18 +6418,7 @@ exprt python_converter::handle_list_operations(
     if (!type_handler::is_list_type(rhs.type()))
       rhs = typecast_exprt(rhs, list_type);
     python_list list(*this, element);
-    // `xs += ys` extends xs in place, so an alias of xs sees the new items.
-    const symbolt *target =
-      element.value("_type", "") == "AugAssign" && lhs.is_symbol()
-        ? find_symbol(lhs.identifier().as_string())
-        : nullptr;
-    if (target)
-    {
-      current_block->copy_to_operands(
-        list.build_extend_list_call(*target, element, rhs));
-      return lhs;
-    }
-    return list.build_concat_list_call(lhs, rhs, element);
+    return list.build_add_list_call(lhs, rhs, element);
   }
 
   // list + <definitely-non-list> is a Python TypeError ("can only concatenate

@@ -745,6 +745,13 @@ public:
     const nlohmann::json &op,
     const exprt &other_list);
 
+  /// `xs += ys` extends xs in place, so an alias of xs sees the new items;
+  /// `xs + ys` builds a new list.
+  exprt build_add_list_call(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
+
   // Build: result = lhs + rhs   (concatenation)
   exprt build_concat_list_call(
     const exprt &lhs,
