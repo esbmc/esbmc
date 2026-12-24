@@ -1776,7 +1776,9 @@ A claim that no path reaches within the bound is left out of the table by
 default. `--report-unreached-claims` lists each one as passed, marks it
 `(never reached)` and counts it in the summary, so an assertion that is dead
 under the bound is not mistaken for a proved one
-([#8875](https://github.com/esbmc/esbmc/pull/8875)):
+([#8875](https://github.com/esbmc/esbmc/pull/8875)). Under `--incremental-bmc`
+or `--k-induction` a larger k may still reach the claim, so it is listed as
+passed only once the run proves the program:
 
 ```
   PASSED       [main.assertion.1]  line 6  assertion 0 (never reached)

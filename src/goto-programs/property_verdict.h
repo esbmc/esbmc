@@ -76,6 +76,8 @@ struct property_resultt
   property_verdictt verdict;
   std::string note;
   property_locationt loc;
+  /// Seeded by record_unreached(), and no record() has replaced it.
+  bool unreached = false;
 };
 
 /// One verdict per property for a whole verification run.
@@ -101,6 +103,15 @@ public:
     property_verdictt verdict,
     const property_locationt &loc,
     const std::string &note = "");
+
+  /// Records \p verdict for a property no path has reached. It never displaces
+  /// a row, and the first record() of the property replaces it whatever the
+  /// verdicts, since that phase did reach it.
+  void record_unreached(
+    const std::string &property,
+    property_verdictt verdict,
+    const property_locationt &loc,
+    const std::string &note);
 
   /// Raises every NotChecked entry recorded since the last begin_round() or
   /// clear() to Passed. Call only once the run has established that *all*
