@@ -114,6 +114,8 @@ enum class rust_opt : uint32_t
   slice_eq = 53,
   // A statement assigning lhs if operands[0] holds, otherwise rhs.
   select = 54,
+  // Variant 1 is in-bounds arithmetic; 0 is not, and may reach address 0; 2 is
+  // core's sorts stepping out of the slice by one element.
   offset = 55,
   slice_index_fail = 56,
   offset_from = 57,
