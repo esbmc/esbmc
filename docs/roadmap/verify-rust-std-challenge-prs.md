@@ -3703,6 +3703,16 @@ above change:
 | rejected | 45 (4.2%) | 45 (4.2%) | 45 (4.2%) | 45 (4.2%) |
 | no verdict in 8 s | 59 (5.5%) | 59 (5.5%) | 60 (5.6%) | 60 (5.6%) |
 
+**After merging master `723a16229`** (2026-12-24, LLVM 18.1.3, same solvers, plain
+`esbmc main.rs`, 60 s). Master now gives `==` and `!=` their own rule for pointers to two
+live objects (esbmc#13199); like the ordered comparisons, they are exempt from the
+whole-element check, and `unsafe_offset_from_whole_pass` pins that. Of the 236 Ch3 crates
+233 (98.7%) give the expected verdict under each solver, none a wrong one; `byte_add`,
+`byte_sub` and `byte_offset` on `()` are rejected (`unsupported Rust unsafe call`). The 1072
+crates above were not run again. All 1567 Rust fixtures pass under both solvers;
+`memrchr_rfind_pass` (both) and `chars_count_nondet_fail` (Z3) exceeded 120 s while a build
+ran beside them and pass alone in 42 to 60 s, the same time as without the check.
+
 Bounded evidence, as stated in the challenges' own sections; no challenge is solved.
 
 **Found on the way, not fixed.** `offset_from` of pointers outside their allocation, or made

@@ -1811,6 +1811,54 @@ static exprt compare_by_identity(
   return op == "Eq" ? equal : not_exprt(equal);
 }
 
+// `x == b"ab"` with x a bytes parameter, which decays to a pointer to its
+// elements: equal when the object x points into holds as many elements as the
+// literal and each is equal (#13015). Nil for any other pair of operands.
+static exprt compare_bytes_pointer_with_array(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const contextt &symbols)
+{
+  const exprt &ptr = lhs.type().is_pointer() ? lhs : rhs;
+  const exprt &arr = lhs.type().is_pointer() ? rhs : lhs;
+  const symbolt *size_fn = symbols.find_symbol("c:@F@__ESBMC_get_object_size");
+  if (
+    (op != "Eq" && op != "NotEq") || !size_fn ||
+    !type_utils::is_bytes_value(ptr.type()) ||
+    !type_utils::is_bytes_array(arr.type()) ||
+    !to_array_type(arr.type()).size().is_constant())
+    return nil_exprt();
+  const exprt &size = to_array_type(arr.type()).size();
+  const long long count =
+    binary2integer(to_constant_expr(size).value().c_str(), false).to_int64();
+  // The bound of the element-wise comparison of two bytes arrays.
+  if (count > 4096)
+    return nil_exprt();
+
+  side_effect_expr_function_callt length;
+  length.function() = symbol_expr(*size_fn);
+  length.arguments().push_back(
+    typecast_exprt(ptr, pointer_typet(empty_typet())));
+  length.type() = size_type();
+  exprt elements = true_exprt();
+  for (long long i = 0; i < count; ++i)
+  {
+    const exprt idx = from_integer(i, index_type());
+    elements = and_exprt(
+      elements,
+      equality_exprt(
+        index_exprt(ptr, idx, long_long_int_type()),
+        index_exprt(arr, idx, long_long_int_type())));
+  }
+  // The element reads run only once the lengths agree.
+  const exprt equal = if_exprt(
+    equality_exprt(length, typecast_exprt(size, size_type())),
+    elements,
+    false_exprt());
+  return op == "Eq" ? equal : not_exprt(equal);
+}
+
 // Sound over-approximation for a relational comparison that cannot be lowered
 // to a typed binop. Returns nil when the comparison lowers normally.
 static exprt relational_nondet_fallback(
@@ -1818,7 +1866,8 @@ static exprt relational_nondet_fallback(
   const exprt &lhs,
   const exprt &rhs,
   const typet &list_type,
-  const locationt &loc)
+  const locationt &loc,
+  const contextt &symbols)
 {
   auto nondet_comparison = [&loc](const char *reason) {
     log_debug(
@@ -1866,10 +1915,17 @@ static exprt relational_nondet_fallback(
       nondet_comparison("comparison of a type-erased value with a list"));
 
   // One side is a pointer-backed value (e.g. a list/dict variable reassigned
-  // across incompatible types in the same scope) and the other is not.
+  // across incompatible types in the same scope) and the other is not. A
+  // bytes parameter and a bytes literal compare by their elements.
   if (lhs.type().is_pointer() != rhs.type().is_pointer())
-    return nondet_comparison(
-      "unsupported comparison between pointer-backed and non-pointer values");
+  {
+    const exprt bytes = compare_bytes_pointer_with_array(op, lhs, rhs, symbols);
+    return bytes.is_nil() ? nondet_comparison(
+                              "unsupported comparison between "
+                              "pointer-backed and non-pointer "
+                              "values")
+                          : bytes;
+  }
 
   return nil_exprt();
 }
@@ -4264,7 +4320,8 @@ exprt python_converter::get_binary_operator_expr(
     // returning nondet bool lets symbolic execution explore both outcomes
     // and keeps safety verification sound (we cannot conclude SAFE when
     // the real comparison would fail). See #4807.
-    exprt fallback = relational_nondet_fallback(op, lhs, rhs, list_type, loc);
+    exprt fallback =
+      relational_nondet_fallback(op, lhs, rhs, list_type, loc, symbol_table_);
     if (fallback.is_not_nil())
       return fallback;
   }

@@ -8,6 +8,7 @@ fn main() {
     let r = unsafe { p.byte_add(j) };
     assert!(unsafe { q.byte_offset_from(r) } == i as isize - j as isize);
     assert!((q > r) == (i > j));
+    assert!((q == r) == (i == j));
     if (i + 12 - j) % 3 == 0 {
         assert!(unsafe { q.offset_from(r) } * 3 == i as isize - j as isize);
         if i >= j {

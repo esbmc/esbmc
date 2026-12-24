@@ -184,6 +184,7 @@ enum Op {
     NonNull = 107,
     Dangling = 108,
     ValidValue = 109,
+    Extent = 110,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1266,6 +1267,48 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     visitor.visit_body(body);
     visitor.found
 }
+// The size of a local, static or box of type t, or 0 if a pointer into it may
+// lie at another offset than in Rust: it is zero-sized or holds a `()`.
+fn extent<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> usize {
+    if !rust_layout(tcx, t, 0) {
+        return 0;
+    }
+    let env = ty::TypingEnv::fully_monomorphized();
+    tcx.layout_of(env.as_query_input(t))
+        .map_or(0, |layout| layout.size.bytes_usize())
+}
+// Records that no other live object is in the first `size` bytes of `object`.
+fn extent_of(object: FfiOperand, size: usize) -> Statement {
+    Statement {
+        op: Op::Extent,
+        lhs: object,
+        variant: size,
+        ..Default::default()
+    }
+}
+// The locals whose address a body takes.
+fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
+    let mut borrowed = vec![false; body.local_decls.len()];
+    for s in body.basic_blocks.iter().flat_map(|bb| &bb.statements) {
+        if let StatementKind::Assign(pair) = &s.kind {
+            if let Rvalue::Ref(_, _, p) | Rvalue::RawPtr(_, p) = &pair.1 {
+                borrowed[p.local.as_usize()] |= !p.is_indirect();
+            }
+        }
+    }
+    borrowed
+}
+// The borrowed locals a statement or call moves a value out of.
+struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MovedOut<'_> {
+    fn visit_operand(&mut self, operand: &Operand<'tcx>, _: Location) {
+        if let Operand::Move(p) = operand {
+            if !p.is_indirect() && self.0[p.local.as_usize()] {
+                self.1.push(p.local);
+            }
+        }
+    }
+}
 struct Lower<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
@@ -1281,12 +1324,12 @@ struct Lower<'a, 'tcx> {
     entry: Option<rustc_span::Span>,
     // The crate wrote `unsafe` in this body, so its operations are restricted.
     user_unsafe: bool,
-    // The crate has `unsafe` code, which may dereference a raw pointer to a
-    // local after its scope ends: storage statements are lowered.
+    // A body of the crate, whose storage statements are lowered.
     track_storage: bool,
     // The crate has `unsafe` code: a reference taken through a raw pointer,
     // in the crate or in core, is checked.
     crate_unsafe: bool,
+    borrowed: Vec<bool>,
     // The function instances found so far, and the one being lowered.
     ids: std::cell::RefCell<&'a mut Instances<'tcx>>,
     index: usize,
@@ -3183,6 +3226,44 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => None,
         }
     }
+    // rustc does not say whether a local keeps its storage once its value is
+    // moved out, so the extent of each one moved at `at` becomes unknown.
+    fn withdraw_extents(
+        &self,
+        at: Location,
+        stmts: &mut Vec<Statement>,
+        line: usize,
+    ) -> Result<(), String> {
+        let mut moved = MovedOut(&self.borrowed, Vec::new());
+        rustc_middle::mir::visit::Visitor::visit_location(&mut moved, self.body, at);
+        for local in moved.1 {
+            if self.locals[local.as_usize()].0 != METADATA {
+                let object = self.local(Place::from(local))?;
+                stmts.push(Statement {
+                    line,
+                    ..extent_of(object, 0)
+                });
+            }
+        }
+        Ok(())
+    }
+    // Whether a comparison in this body asks if two pointers are the same: in
+    // the crate, `ptr::eq`, `ptr::addr_eq`, `Rc::ptr_eq` and its like, or
+    // `NonNull`'s `==` and `!=` called by the crate. Core's own compare the
+    // ends of one object.
+    fn identity(&self) -> bool {
+        let ids = self.ids.borrow();
+        let named = |i: usize, names: &[&str]| {
+            names.contains(&self.tcx.item_name(ids[i].0.def_id()).as_str())
+        };
+        let mut caller = self.index;
+        while ids[caller].2.is_some() && named(caller, &["eq", "ne"]) {
+            caller = ids[caller].1;
+        }
+        ids[caller].2.is_none()
+            || named(self.index, &["ptr_eq", "addr_eq"])
+            || self.tcx.def_path_str(self.body.source.def_id()) == "std::ptr::eq"
+    }
     // A static is one object, whose address every borrow shares: a global
     // assigned its immutable initializer before each borrow.
     fn global_object(&self, name: String, t: Ty<'tcx>, contents: FfiOperand) -> Option<FfiOperand> {
@@ -3268,6 +3349,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object)
                     };
                     let borrow = self.build(reference, 0, Op::Ref, holder)?;
+                    if !self.tcx.is_foreign_item(def_id) {
+                        self.pending
+                            .borrow_mut()
+                            .push(extent_of(holder, extent(self.tcx, object)));
+                    }
                     return if object == pointee || t.is_raw_ptr() {
                         Some(borrow)
                     } else {
@@ -3316,6 +3402,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         };
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
         let borrow = self.build(reference, 0, Op::Ref, holder)?;
+        if matches!(place, Some((id, _))
+            if matches!(self.tcx.global_alloc(id), interpret::GlobalAlloc::Static(_)))
+        {
+            self.pending
+                .borrow_mut()
+                .push(extent_of(holder, extent(self.tcx, object)));
+        }
         if object == pointee {
             return Some(borrow);
         }
@@ -4574,9 +4667,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
                 // ESBMC's layout never puts one object right after another,
-                // and merges no constants, so pointers into different
-                // objects compare only after a same-object assertion (the
-                // one `offset_from` makes), which fails for them.
+                // and merges no constants, so pointers compare only after an
+                // assertion that they are into one object or, for `==` and
+                // `!=` in the crate, that their addresses differ in any
+                // layout.
                 if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() {
                     let usize = self.tcx.types.usize;
                     let (Some(_), Some(lhs), Some(rhs)) = (
@@ -4589,7 +4683,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     let mut pending = self.pending.borrow_mut();
                     let distance = pending.iter_mut().rev().nth(2).unwrap();
                     distance.rhs = s.rhs;
-                    distance.variant = 1;
+                    distance.variant =
+                        1 + usize::from(matches!(op, BinOp::Eq | BinOp::Ne) && self.identity());
                     (s.lhs, s.rhs) = (lhs, rhs);
                 }
             }
@@ -5357,7 +5452,8 @@ fn lower<'tcx>(
         pending: Default::default(),
         entry,
         user_unsafe: entry.is_none() && user_unsafe(tcx, body.source.def_id()),
-        track_storage: entry.is_none() && crate_unsafe,
+        track_storage: entry.is_none(),
+        borrowed: borrowed_locals(body),
         crate_unsafe,
         ids: std::cell::RefCell::new(ids),
         index,
@@ -5392,8 +5488,13 @@ fn lower<'tcx>(
             continue;
         }
         let mut stmts = Vec::new();
-        for s in &bb.statements {
+        for (statement_index, s) in bb.statements.iter().enumerate() {
             let line = ctx.line(s.source_info.span);
+            let at = Location {
+                block: id,
+                statement_index,
+            };
+            ctx.withdraw_extents(at, &mut stmts, line)?;
             match &s.kind {
                 // A raw pointer to a local is dangling once its scope ends.
                 StatementKind::StorageLive(l) | StatementKind::StorageDead(l)
@@ -5411,6 +5512,7 @@ fn lower<'tcx>(
                         op,
                         line,
                         dst,
+                        variant: ctx.crate_unsafe.into(),
                         ..Default::default()
                     });
                 }
@@ -5660,6 +5762,16 @@ fn lower<'tcx>(
                             }
                         }
                         stmts.push(statement);
+                        if let Rvalue::Ref(_, _, q) | Rvalue::RawPtr(_, q) = rv {
+                            if entry.is_none() && !q.is_indirect() {
+                                let object = ctx.local(Place::from(q.local))?;
+                                let size = extent(tcx, body.local_decls[q.local].ty);
+                                stmts.push(Statement {
+                                    line,
+                                    ..extent_of(object, size)
+                                });
+                            }
+                        }
                     }
                 }
                 _ => return ctx.fail(s.source_info.span, "statement"),
@@ -6916,6 +7028,7 @@ fn lower<'tcx>(
                         let (dst, mut projection) = ctx.place(*destination)?;
                         projection.extend(BOX_POINTER);
                         t.op = Op::BoxNew;
+                        t.otherwise = extent(tcx, fn_args.type_at(0));
                         t.dst = ctx.slot(dst, projection);
                         t.arg = ctx.operand(&value.node)?;
                         t.target = target.as_usize();
@@ -7281,6 +7394,7 @@ fn lower<'tcx>(
             _ => return ctx.fail(term.source_info.span, "terminator"),
         }
         ctx.flush(&mut stmts, line);
+        ctx.withdraw_extents(body.terminator_loc(id), &mut stmts, line)?;
         blocks.push(Block {
             statements: stmts,
             terminator: t,
