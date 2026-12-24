@@ -1033,12 +1033,12 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
         "volatile-check",
         "unknown-method-args-check",
         "generate-testcase",
-        "generate-json-report"})
+        "generate-json-report",
+        // violated_claim, read below, is only set where one trace is built.
+        "multi-property",
+        "parallel-solving",
+        "result-only"})
     run.set_option(unwanted, false);
-  // violated_claim, read below, is only set where one trace is built.
-  for (const char *without_trace :
-       {"multi-property", "parallel-solving", "result-only"})
-    run.set_option(without_trace, false);
   for (const char *output :
        {"witness-output-yaml",
         "witness-output-graphml",
