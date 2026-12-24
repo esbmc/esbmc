@@ -532,6 +532,8 @@ private:
   std::map<std::string, std::vector<size_t>> field_order;
   std::vector<localt> locals;
   size_t block_count = 0;
+  // Some statement compares pointers for identity.
+  bool identity = false;
   std::vector<expr2tc> body;
 
   type2tc type(rust_typet kind) const;
@@ -636,8 +638,18 @@ private:
     const expr2tc &result,
     const expr2tc &count,
     const locationt &loc);
+  void distance_precondition(const rust_statementt &object);
+  void storage(const rust_statementt &object);
   void allocation(const rust_terminatort &object);
+  expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
+  expr2tc extent(const expr2tc &pointer) const;
+  expr2tc within_extent(const expr2tc &pointer) const;
+  void record_extent(
+    const expr2tc &pointer,
+    const expr2tc &size,
+    const locationt &loc);
+  bool compares_identity() const;
   void align_allocation(
     const expr2tc &pointer,
     const expr2tc &align,
@@ -914,10 +926,12 @@ const type2tc &overlap_type(const type2tc &type)
 }
 
 // The type of an object, with the alignment that `repr(align)` raises above the
-// natural one of its lowered fields.
+// natural one of its lowered fields. Rust promises no more than that, whatever
+// the object's size.
 typet convertert::object_type(size_t type) const
 {
   typet result = migrate_type_back(types[type]);
+  result.set("#exact_alignment", true);
   const uint64_t align = mir.types.data[type].align;
   if (BigInt(align) > alignment_of(types[type]))
     result.set("alignment", constant_exprt(align, size_type()));
@@ -2433,27 +2447,22 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::rc_raw:
     rc_raw(object);
     return;
+  case rust_opt::extent:
+  {
+    const expr2tc object_place = place(object.lhs).first;
+    record_extent(
+      address_of2tc(object_place->type, object_place),
+      constant_int2tc(size_type2(), BigInt(object.variant)),
+      location(object.line));
+    return;
+  }
   case rust_opt::box_raw:
     box_raw(object);
     return;
-  // StorageLive declares the local anew and StorageDead ends its lifetime, so
-  // a pointer to it fails the dereference check afterwards. The driver sends
-  // them only for plain locals.
   case rust_opt::live:
   case rust_opt::dead:
-  {
-    const expr2tc local = place(object.dst).first;
-    const irep_idt name = to_symbol2t(local).get_symbol_name();
-    auto loc = location(object.line);
-    // MIR blocks are not nested scopes: a jump between them neither starts nor
-    // ends a lifetime, and one StorageDead may serve several loop exits.
-    loc.set("#unscoped", true);
-    body.push_back(
-      object.op == rust_opt::live
-        ? code_decl2tc(local->type, name, expr2tc(), loc)
-        : code_dead2tc(local->type, name, loc));
+    storage(object);
     return;
-  }
   default:
     break;
   }
@@ -2529,20 +2538,8 @@ void convertert::statement(const rust_statementt &object)
     break;
   }
   case rust_opt::offset_from:
-  {
-    const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
-    auto check = loc;
-    check.comment("distance or comparison of pointers to different objects");
-    // A comparison (variant 1) with null is defined for any pointer.
-    const expr2tc null_operand = and2tc(
-      constant_bool2tc(object.variant == 1),
-      or2tc(
-        equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
-    const expr2tc same = or2tc(same_object2tc(a, b), null_operand);
-    body.push_back(code_assert2tc(same, check));
-    body.push_back(code_assume2tc(same, loc));
+    distance_precondition(object);
     break;
-  }
   case rust_opt::offset:
     if (!is_pointer_type(rhs->type) || !is_bv_type(operand(object.rhs).first))
       invalid("offset of a non-pointer or by a non-integer");
@@ -2581,6 +2578,26 @@ void convertert::statement(const rust_statementt &object)
     break;
   }
   body.push_back(code_assign2tc(dst, rhs, loc));
+}
+
+// StorageLive declares the local anew and StorageDead ends its lifetime, so
+// a pointer to it fails the dereference check afterwards. The driver sends
+// them only for plain locals. Without `unsafe` (variant 0) only a comparison of
+// pointers can observe that a lifetime ended.
+void convertert::storage(const rust_statementt &object)
+{
+  if (!object.variant && !identity)
+    return;
+  const expr2tc local = place(object.dst).first;
+  const irep_idt name = to_symbol2t(local).get_symbol_name();
+  auto loc = location(object.line);
+  // MIR blocks are not nested scopes: a jump between them neither starts nor
+  // ends a lifetime, and one StorageDead may serve several loop exits.
+  loc.set("#unscoped", true);
+  body.push_back(
+    object.op == rust_opt::live
+      ? code_decl2tc(local->type, name, expr2tc(), loc)
+      : code_dead2tc(local->type, name, loc));
 }
 
 // A union value holds the bytes of the one field written; the others are
@@ -2733,6 +2750,8 @@ void convertert::terminator(const rust_terminatort &object)
     const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
     align_allocation(
       pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
+    record_extent(
+      pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
     body.push_back(
       code_assign2tc(dereference2tc(value->type, pointer), value, loc));
     break;
@@ -2776,15 +2795,21 @@ expr2tc convertert::assertion(
   return code_assert2tc(condition, loc);
 }
 
+// The entry of the object `pointer` points into in the global array `id`.
+expr2tc
+convertert::object_entry(const std::string &id, const expr2tc &pointer) const
+{
+  return index2tc(
+    size_type2(),
+    symbol2tc(array_type2tc(size_type2(), expr2tc(), true), id),
+    pointer_object2tc(pointer_type2(), pointer));
+}
+
 // The alignment in the layout that allocated the object `pointer` points into.
 // Symex records an object's size but not this.
 expr2tc convertert::allocated_alignment(const expr2tc &pointer) const
 {
-  return index2tc(
-    size_type2(),
-    symbol2tc(
-      array_type2tc(size_type2(), expr2tc(), true), "c:@__ESBMC_alloc_align"),
-    pointer_object2tc(pointer_type2(), pointer));
+  return object_entry("c:@__ESBMC_alloc_align", pointer);
 }
 
 // `GlobalAlloc::dealloc` and `realloc`: "layout is the same layout that was
@@ -2803,6 +2828,48 @@ void convertert::check_layout(
     equality2tc(allocated_alignment(pointer), align),
     "the layout's alignment differs from the allocation's",
     loc));
+}
+
+// The bytes from the start of the object `pointer` points into that no other
+// live object shares; 0 if unknown.
+expr2tc convertert::extent(const expr2tc &pointer) const
+{
+  return object_entry("c:@__ESBMC_rust_extent", pointer);
+}
+
+expr2tc convertert::within_extent(const expr2tc &pointer) const
+{
+  const expr2tc offset =
+    typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), pointer));
+  return and2tc(valid_object2tc(pointer), lessthan2tc(offset, extent(pointer)));
+}
+
+void convertert::record_extent(
+  const expr2tc &pointer,
+  const expr2tc &size,
+  const locationt &loc)
+{
+  if (identity)
+    body.push_back(code_assign2tc(extent(pointer), size, loc));
+}
+
+// Whether a statement asks if two pointers are the same.
+bool convertert::compares_identity() const
+{
+  for (size_t i = 0; i < mir.functions.size; ++i)
+  {
+    const auto &blocks = mir.functions.data[i].blocks;
+    for (size_t j = 0; j < blocks.size; ++j)
+    {
+      const auto &statements = blocks.data[j].statements;
+      const auto *end = statements.data + statements.size;
+      if (std::any_of(statements.data, end, [](const rust_statementt &s) {
+            return s.op == rust_opt::offset_from && s.variant == 2;
+          }))
+        return true;
+    }
+  }
+  return false;
 }
 
 // Records the alignment of the layout `pointer` was allocated with. The global
@@ -2910,6 +2977,7 @@ void convertert::allocation(const rust_terminatort &object)
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
   align_allocation(pointer, align, loc);
+  record_extent(pointer, arguments.back(), loc);
   if (object.op != rust_opt::alloc_zeroed)
     return;
   const type2tc byte = pointee_of(pointer->type);
@@ -3133,6 +3201,45 @@ void convertert::check_offset_bounds(
     code_block2tc(reads),
     expr2tc(),
     loc));
+}
+
+// Both pointers lie in one object and, for `offset_from` ("Safety"), their
+// distance in bytes is an exact multiple of the element's size. A comparison
+// (variant 1, or 2 for `==` and `!=`) has no such rule, and with null is
+// defined for any pointer.
+void convertert::distance_precondition(const rust_statementt &object)
+{
+  const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
+  const auto loc = location(object.line);
+  const auto require = [&](const expr2tc &condition, const char *what) {
+    auto check = loc;
+    check.comment(what);
+    body.push_back(code_assert2tc(condition, check));
+    body.push_back(code_assume2tc(condition, loc));
+  };
+  const bool comparison = object.variant != 0;
+  const expr2tc null_operand = and2tc(
+    constant_bool2tc(comparison),
+    or2tc(
+      equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
+  // `==` and `!=`: bytes of two live objects have different addresses.
+  const expr2tc distinct = and2tc(
+    constant_bool2tc(object.variant == 2),
+    and2tc(within_extent(a), within_extent(b)));
+  require(
+    or2tc(or2tc(same_object2tc(a, b), null_operand), distinct),
+    "distance or comparison of pointers to different objects");
+  const BigInt size = type_byte_size(pointee_of(a->type));
+  if (comparison || size <= 1)
+    return;
+  const type2tc bytes = signed_size_type2();
+  const expr2tc distance =
+    sub2tc(bytes, pointer_offset2tc(bytes, a), pointer_offset2tc(bytes, b));
+  require(
+    equality2tc(
+      modulus2tc(bytes, distance, constant_int2tc(bytes, size)),
+      gen_zero(bytes)),
+    "offset_from: distance is not a multiple of the element size");
 }
 
 // `copy_nonoverlapping` in core and `write_bytes` of a non-integer type have no
@@ -4560,6 +4667,7 @@ std::vector<expr2tc> convertert::add_symex_globals()
         {"__ESBMC_is_dynamic", flags},
         {"__ESBMC_alloc_size", sizes},
         {"__ESBMC_alloc_align", sizes},
+        {"__ESBMC_rust_extent", sizes},
         {"__ESBMC_rounding_mode", get_int32_type()}})
   {
     symbolt symbol;
@@ -4744,6 +4852,7 @@ void convertert::convert()
   if (!mir.functions.size || mir.functions.data[0].arg_count)
     invalid("expected an entry point without parameters");
   declare_types();
+  identity = compares_identity();
   for (size_t i = 0; i < mir.functions.size; ++i)
     declare(mir.functions.data[i]);
   for (size_t i = 0; i < mir.functions.size; ++i)

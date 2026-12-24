@@ -1,0 +1,5 @@
+CORE
+main.c
+
+  assertion __imag__ z\[1\] == 0
+^VERIFICATION FAILED$

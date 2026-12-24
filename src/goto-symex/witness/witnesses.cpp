@@ -1004,8 +1004,9 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step)
   std::string assignment = "";
   if (
     !is_nil_expr(step.value) && is_constant_expr(step.value) &&
-    !is_constant_array2t(step.value) && !is_constant_struct2t(step.value) &&
-    !is_constant_union2t(step.value) && is_valid_witness_step(ns, step))
+    !is_constant_array2t(step.value) && !is_constant_array_of2t(step.value) &&
+    !is_constant_struct2t(step.value) && !is_constant_union2t(step.value) &&
+    is_valid_witness_step(ns, step))
   {
     assignment += from_expr(ns, "", step.lhs, presentationt::WITNESS);
     assignment += " == ";

@@ -1,6 +1,7 @@
 #include <goto-programs/goto_functions.h>
 #include <goto-programs/property_verdict.h>
 #include <util/config/options.h>
+#include <util/base/prefix.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -28,8 +29,13 @@ property_location(const locationt &location, const std::string &description)
 static bool
 is_own_assertion(const goto_programt::instructiont &pc, const std::string &desc)
 {
-  return (pc.is_assert() || pc.is_skip()) &&
-         desc == id2string(pc.location.comment());
+  if (!pc.is_assert() && !pc.is_skip())
+    return false;
+  const std::string comment = id2string(pc.location.comment());
+  // The SKIP has lost the guard an uncommented assertion is described by, so
+  // match the prefix. No other claim symex raises starts with it.
+  return desc == comment ||
+         (comment.empty() && has_prefix(desc, uncommented_assertion_prefix));
 }
 
 property_locationt property_location(

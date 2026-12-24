@@ -243,7 +243,11 @@ enum class rust_opt : uint32_t
   // Asserts that the place lhs, reached through a pointer, holds a valid value
   // of its type or, with variant 1, that its enum tag is one of a variant.
   // rhs is a usize local that nothing assigns.
-  valid_value = 109
+  valid_value = 109,
+  // No other live object is in the first `variant` bytes of the object that
+  // holds the place lhs. With 0, one may be: a constant that codegen may
+  // merge, a zero-sized object, or a local moved out of.
+  extent = 110
 };
 
 template <typename T>

@@ -156,9 +156,10 @@ static expr2tc flatten_to_bitvector(const expr2tc &new_expr)
 
   // If it is a struct, concat all members into a big bitvector
   // TODO: this is similar to concat array elements, should we merge them?
-  if (is_struct_type(new_expr))
+  if (has_struct_layout(new_expr))
   {
-    const struct_type2t &structtype = to_struct_type(new_expr->type);
+    const type2tc layout = struct_layout(new_expr->type);
+    const struct_type2t &structtype = to_struct_type(layout);
 
     // Zero-width members (e.g. empty C++ class fields) contribute no bits
     // and must be excluded: SMT backends reject width-0 bit-vector sorts
@@ -622,7 +623,9 @@ smt_astt smt_solver_baset::convert_pointer_bitcast(
     pointer_repr_applies(to_type, from->type))
     return decode_pointer_repr(from, to_type);
 
-  if (is_pointer_type(to_type) && (is_struct_type(from) || is_array_type(from)))
+  if (
+    is_pointer_type(to_type) &&
+    (has_struct_layout(from) || is_array_type(from)))
     return convert_ast(bitcast2tc(to_type, flatten_to_bitvector(from)));
 
   return nullptr;
@@ -638,7 +641,7 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
 
   // Converting from struct/array to fp, we simply convert it to bv and use
   // the bv to fp method to do the job for us
-  if (is_struct_type(new_from) || is_array_type(new_from))
+  if (has_struct_layout(new_from) || is_array_type(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   // A pointer's bits read as a double, e.g. a list cell holding an object
@@ -694,13 +697,14 @@ smt_astt smt_solver_baset::convert_bitcast_to_struct(
 
   // Converting from an array or another struct, we convert it to bv and use
   // the bv to struct method to do the job for us
-  if (is_array_type(new_from) || is_struct_type(new_from))
+  if (is_array_type(new_from) || has_struct_layout(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   if (!is_bv_type(new_from) && !is_union_type(new_from))
     return nullptr;
 
-  const struct_type2t &structtype = to_struct_type(to_type);
+  const type2tc layout = struct_layout(to_type);
+  const struct_type2t &structtype = to_struct_type(layout);
 
   // We have to reconstruct the struct from the bitvector, so do it
   // by extracting the offsets+size of each member from the bitvector.
@@ -1038,13 +1042,13 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
     if (is_fixedbv_type(from))
       return convert_ast(from);
 
-    if (is_struct_type(from) || is_array_type(from))
+    if (has_struct_layout(from) || is_array_type(from))
       return convert_ast(flatten_to_bitvector(from));
 
     if (is_union_type(from))
       return convert_ast(from);
   }
-  else if (is_struct_type(to_type))
+  else if (has_struct_layout(to_type))
   {
     if (smt_astt structure = convert_bitcast_to_struct(from, to_type))
       return structure;
@@ -1064,7 +1068,7 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
 
     // Converting from struct to array, we convert it to bv and use the bv to
     // struct method to do the job for us
-    if (is_struct_type(new_from))
+    if (has_struct_layout(new_from))
       new_from = flatten_to_bitvector(new_from);
 
     if (is_bv_type(new_from) || is_union_type(new_from))

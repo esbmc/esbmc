@@ -285,6 +285,9 @@ unpacked_name_element_type(const std::string &type, size_t index)
   return index < elems.size() ? elems[index] : "Any";
 }
 
+inline std::string
+subscript_result_type(const std::string &container, bool is_slice);
+
 template <class Json>
 std::string python_annotation<Json>::resolve_subscript_type(
   const Json &subscript_node,
@@ -388,9 +391,12 @@ std::string python_annotation<Json>::resolve_subscript_type(
     return is_multi_result ? "list" : "Any";
   }
 
-  // String subscript: str[index] returns str
-  if (base_type == "str")
-    return "str";
+  // A str subscript is a str, and an element of bytes an int (#13013).
+  const std::string by_container = subscript_result_type(
+    base_type,
+    subscript_node.value("slice", Json()).value("_type", "") == "Slice");
+  if (!by_container.empty())
+    return by_container;
 
   // tuple[A, B, ...] at a constant index yields that member's type (#8928).
   // This pass returns the inner subscript's type for a whole chain, so a
@@ -841,6 +847,9 @@ subscript_result_type(const std::string &container, bool is_slice)
   // Indexing or slicing a str yields a str.
   if (container == "str")
     return "str";
+  // An element of bytes is an int; a slice is bytes (#13013).
+  if (container == "bytes")
+    return is_slice ? "bytes" : "int";
   // The trailing ']' is redundant against every current producer, and is
   // kept only to hold the invariant the substr calls rely on.
   if (container.size() < 6 || container.back() != ']')
