@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:2:0: unsupported: bytearray\.extend is modelled only for a list\[int\], or a list, tuple or bytes literal$

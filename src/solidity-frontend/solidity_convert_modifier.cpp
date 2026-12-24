@@ -373,8 +373,14 @@ bool solidity_convertert::get_function_body(
   }
 
   exprt block;
-  if (get_block(ast_node["body"], block))
-    return true;
+  function_bodyt function_body{&ast_node, code_blockt()};
+  {
+    ScopeGuard<function_bodyt *> guard(current_function_body, &function_body);
+    if (get_block(ast_node["body"], block))
+      return true;
+  }
+  const auto &decls = function_body.property_decls.operands();
+  block.operands().insert(block.operands().begin(), decls.begin(), decls.end());
   if (add_reentry)
   {
     std::string c_name;

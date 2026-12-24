@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <map>
 #include <goto-programs/contracts/contracts.h>
+#include <util/config/config.h>
 #include <util/expr/type_byte_size.h>
 #include <goto-programs/goto_loops.h>
 #include <goto-programs/remove_no_op.h>
@@ -2484,10 +2485,7 @@ static expr2tc named_base_object(const expr2tc &ptr_arg)
   if (!is_address_of2t(ptr))
     return expr2tc();
 
-  expr2tc obj = to_address_of2t(ptr).ptr_obj;
-  while (is_member2t(obj) || is_index2t(obj))
-    obj = is_member2t(obj) ? to_member2t(obj).source_value
-                           : to_index2t(obj).source_value;
+  const expr2tc obj = whole_object(to_address_of2t(ptr).ptr_obj);
 
   if (!is_symbol2t(obj) || is_pointer_type(obj->type))
     return expr2tc();
@@ -6168,6 +6166,9 @@ void code_contractst::generate_replacement_at_call(
     // 2.3. Conservative havoc: No assigns clause, so havoc all globals
     // This is the old behavior - safe but may introduce false positives
     havoc_static_globals(replacement, call_location);
+    // Neither this nor 2.4 covers a write through a void pointer, or one passed
+    // as an integer or in a struct.
+    config.ansi_c.has_hidden_writes = true;
 
     log_debug(
       "contracts",
