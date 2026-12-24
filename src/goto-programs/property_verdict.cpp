@@ -40,9 +40,11 @@ is_own_assertion(const goto_programt::instructiont &pc, const std::string &desc)
 
 property_locationt property_location(
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
   property_locationt loc = property_location(pc.location, description);
+  loc.pointer = pointer;
   if (is_own_assertion(pc, description))
   {
     loc.instruction = pc.location_number;
@@ -54,9 +56,12 @@ property_locationt property_location(
 
 std::string property_key(
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
   const std::string key = description + " at " + pc.location.as_string();
+  if (!is_nil_expr(pointer))
+    return key + "\t*" + std::to_string(pointer->crc());
   // The node's address, not its location_number: --bidirectional inserts an
   // ASSERT mid-run and renumbers the program, but no instruction moves.
   const auto *own = pc.restates ? pc.restates : &pc;
@@ -129,9 +134,10 @@ reported_property_class(const optionst &options, const locationt &location)
 property_locationt classified_location(
   const optionst &options,
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
-  property_locationt loc = property_location(pc, description);
+  property_locationt loc = property_location(pc, description, pointer);
   loc.property_class = reported_property_class(options, pc.location);
   return loc;
 }

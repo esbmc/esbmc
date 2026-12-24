@@ -254,9 +254,11 @@ void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
      * result in 'expr'. */
     assert(is_dereference2t(expr));
     dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     expr2tc tmp_obj = deref.value;
     expr2tc result = dereference(tmp_obj, deref.type, guard, mode, expr2tc());
     expr = result;
@@ -645,6 +647,9 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     /* The first expression we're called with is index2t or member2t.
      * Thus, expr differs from base. */
     assert(expr != base);
+    dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
+    source_pointer = pointer;
 
     // Check that either the base type that these steps are applied to matches
     // the type of the object we're wrapping in these steps. It's a type error
@@ -662,10 +667,10 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     expr2tc offset_to_scalar = compute_pointer_offset_bits(base, &ns);
     simplify(offset_to_scalar);
 
-    dereference2t &deref = to_dereference2t(expr);
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     return dereference(deref.value, base->type, guard, mode, offset_to_scalar);
   }
 
@@ -3691,7 +3696,8 @@ void dereferencet::dereference_failure(
     if (options.get_bool_option("conv-assert-to-assume"))
       dereference_callback.dereference_assume(guard);
     else
-      dereference_callback.dereference_failure(error_class, error_name, guard);
+      dereference_callback.dereference_failure(
+        error_class, error_name, guard, source_pointer);
   }
 }
 
