@@ -88,6 +88,7 @@ void goto_symext::symex_decl(const expr2tc &code)
   const code_decl2t &decl_code = to_code_decl2t(code2);
 
   const irep_idt &identifier = decl_code.value;
+  forget_unresolved_reads(identifier);
 
   // Generate dummy symbol as a vehicle for renaming.
   expr2tc l1_sym = symbol2tc(get_empty_type(), identifier);
@@ -171,6 +172,7 @@ void goto_symext::symex_dead(const expr2tc &code)
   // drop the variable's L1 identity from value-set tracking and the
   // live-locals map
   const irep_idt &identifier = dead_code.value;
+  forget_unresolved_reads(identifier);
 
   // Generate dummy symbol as a vehicle for renaming.
   expr2tc l1_sym = symbol2tc(dead_code.type, identifier);

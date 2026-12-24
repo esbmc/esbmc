@@ -1,0 +1,5 @@
+CORE
+main.c
+--no-div-by-zero-check
+assertion a % b == 0$
+^VERIFICATION FAILED$
