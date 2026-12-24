@@ -2711,12 +2711,108 @@ static void collect_self_stores(
     collect_self_stores(child, at_top && !block, top, nested);
 }
 
+// Whether @p node reads `self.<attr>`: loads it, or is an augmented assignment
+// to it, which reads it before the store.
+static bool
+reads_self_attribute(const nlohmann::json &node, const std::string &attr)
+{
+  if (!node.is_structured())
+    return false;
+  const auto is_self_attr = [&attr](const nlohmann::json &e) {
+    return e.is_object() && e.value("_type", "") == "Attribute" &&
+           e.value("attr", "") == attr && e["value"].value("id", "") == "self";
+  };
+  if (
+    node.is_object() &&
+    ((node.value("_type", "") == "AugAssign" && is_self_attr(node["target"])) ||
+     (is_self_attr(node) &&
+      node.value("ctx", nlohmann::json()).value("_type", "") == "Load")))
+    return true;
+  for (const auto &child : node)
+    if (reads_self_attribute(child, attr))
+      return true;
+  return false;
+}
+
+// The int, float and bool class attributes the body of @p class_node binds
+// before its `__init__`, each with its annotation, that the `__init__` reads
+// through `self` before a statement at the top of its body stores them. Such a
+// read finds the class attribute, as the instance has none of its own yet
+// (#13049).
+static std::vector<std::pair<std::string, std::string>>
+class_attrs_read_in_init(const nlohmann::json &class_node)
+{
+  std::vector<std::pair<std::string, std::string>> attrs;
+  const nlohmann::json &body = class_node["body"];
+  const auto init =
+    std::find_if(body.begin(), body.end(), [](const nlohmann::json &stmt) {
+      return stmt.value("_type", "") == "FunctionDef" &&
+             stmt.value("name", "") == "__init__";
+    });
+  if (init == body.end())
+    return attrs;
+  for (auto stmt = body.begin(); stmt != init; ++stmt)
+  {
+    if (stmt->value("_type", "") != "AnnAssign")
+      continue;
+    const std::string attr = (*stmt)["target"].value("id", "");
+    const std::string type = (*stmt)["annotation"].value("id", "");
+    if (type != "int" && type != "float" && type != "bool")
+      continue;
+    for (const auto &init_stmt : (*init)["body"])
+    {
+      if (reads_self_attribute(init_stmt, attr))
+      {
+        attrs.emplace_back(attr, type);
+        break;
+      }
+      std::set<std::string> top, nested;
+      collect_self_stores(init_stmt, true, top, nested);
+      if (top.count(attr))
+        break;
+    }
+  }
+  return attrs;
+}
+
+// Adds to @p clazz, the class @p class_name, the presence flag `<attr>$set`.
+static void add_presence_flag(
+  struct_typet &clazz,
+  const std::string &class_name,
+  const std::string &attr)
+{
+  const std::string flag = attr + "$set";
+  if (!clazz.has_component(flag))
+    clazz.components().push_back(
+      python_frontend::build_component(class_name, flag, bool_type()));
+}
+
+// Gives each class attribute that `__init__` of @p class_node reads before it
+// stores it a presence flag, so that the read finds the class attribute, and
+// the field the flag guards where only an augmented assignment stores it
+// (#13049).
+void python_converter::flag_class_attrs_read_in_init(
+  const nlohmann::json &class_node,
+  struct_typet &clazz)
+{
+  const std::string class_name = class_node.value("name", "");
+  for (const auto &[attr, type] : class_attrs_read_in_init(class_node))
+  {
+    if (!clazz.has_component(attr))
+      clazz.components().push_back(
+        python_frontend::build_component(
+          class_name, attr, type_handler_.get_typet(type)));
+    add_presence_flag(clazz, class_name, attr);
+  }
+}
+
 // Adds to @p clazz a presence flag `<attr>$set` for each attribute that
 // `__init__` of @p class_node stores on `self` only inside a block and that
 // nothing else binds: no other method and no base. An instance whose
 // constructor took no such path lacks the attribute, and a read of it raises
 // AttributeError (#10587), or reads the class attribute it would have
-// shadowed (#10588).
+// shadowed (#10588). A class attribute `__init__` reads through `self` before
+// storing it gets one too (#13049).
 void python_converter::add_presence_flags(
   const nlohmann::json &class_node,
   struct_typet &clazz)
@@ -2734,11 +2830,9 @@ void python_converter::add_presence_flags(
   }
   const std::string class_name = class_node.value("name", "");
   auto add_flag = [&](const std::string &attr) {
-    const std::string flag = attr + "$set";
-    if (!clazz.has_component(flag))
-      clazz.components().push_back(
-        python_frontend::build_component(class_name, flag, bool_type()));
+    add_presence_flag(clazz, class_name, attr);
   };
+  flag_class_attrs_read_in_init(class_node, clazz);
   // A subclass that skips this class's __init__ lacks these (#11152).
   for (const std::string &attr :
        class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))

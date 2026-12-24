@@ -3616,6 +3616,9 @@ private:
   std::string user_class_of(const typet &type);
   void
   add_presence_flags(const nlohmann::json &class_node, struct_typet &clazz);
+  void flag_class_attrs_read_in_init(
+    const nlohmann::json &class_node,
+    struct_typet &clazz);
   std::vector<std::string>
   outside_stored_class_attrs(const nlohmann::json &class_node) const;
   exprt presence_flag_of(const exprt &member) const;
