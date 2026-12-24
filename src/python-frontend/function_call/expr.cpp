@@ -1437,7 +1437,7 @@ static bool is_stringifiable_type(const type_handler &th, const typet &t)
 {
   return type_utils::is_number_type(scalar_probe_type(t)) ||
          type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
-         t == th.get_list_type();
+         type_handler::is_list_type(t);
 }
 
 exprt function_call_expr::build_constant_from_arg() const
@@ -2483,7 +2483,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     // Lists are reference-typed (PyListObject *), so a method called through
     // a temp holding the element mutates the element itself.
     auto hold_in_temp = [&](const exprt &element) -> const symbolt * {
-      if (element.type() != list_type)
+      if (!type_handler::is_list_type(element.type()))
         return nullptr;
       symbolt &tmp =
         converter_.create_tmp_symbol(call_, "$dict_list$", list_type, element);
@@ -2516,7 +2516,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     // a list, since the registry keys list-of-list types.  For non-list bases
     // (e.g. dicts whose value is a list) we fall through to the get_expr
     // dispatch below, which can also resolve dict-subscript receivers.
-    if (base_sym->get_type() == list_type)
+    if (type_handler::is_list_type(base_sym->get_type()))
     {
       // The inner list is read at runtime: the symbol the registry recorded
       // for the element may since have been rebound, as the one created in a
@@ -2527,7 +2527,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
       {
         const symbolt *sym =
           converter_.find_symbol(subscript_expr.identifier().as_string());
-        if (sym && sym->get_type() == list_type)
+        if (sym && type_handler::is_list_type(sym->get_type()))
         {
           std::string idx_str = "(expr)";
           if (slice_node.contains("id"))
@@ -2584,7 +2584,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     {
       const symbolt *sym =
         converter_.find_symbol(attr_expr.identifier().as_string());
-      if (sym && sym->get_type() == list_type)
+      if (sym && type_handler::is_list_type(sym->get_type()))
         return sym;
     }
 
@@ -2596,7 +2596,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     // The temp symbol stores attr_expr as its value so that
     // materialize_list_symbol() can emit the declaration lazily — only in
     // handler methods, never inside discriminators (is_list_method_call, etc.).
-    if (attr_expr.type() == list_type)
+    if (type_handler::is_list_type(attr_expr.type()))
     {
       symbolt &tmp = converter_.create_tmp_symbol(
         call_, "$attr_list$", list_type, attr_expr);
@@ -2617,7 +2617,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
   {
     const exprt call_expr = converter_.get_expr(func_value);
     const typet list_type = converter_.get_type_handler().get_list_type();
-    if (call_expr.type() == list_type)
+    if (type_handler::is_list_type(call_expr.type()))
     {
       symbolt &tmp = converter_.create_tmp_symbol(
         call_,
@@ -3023,8 +3023,7 @@ bool function_call_expr::is_dict_method_call() const
   {
     std::string dummy;
     const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym == nullptr || sym->get_type() != list_type;
+    return sym == nullptr || !type_handler::is_list_type(sym->get_type());
   }
 
   return true;
@@ -3566,8 +3565,7 @@ bool function_call_expr::is_unknown_method_on_list_attribute() const
   // an attribute of a module or an unknown object.
   return attribute_only_stores(
            converter_.ast(), func["value"].value("attr", ""), stores_list) &&
-         converter_.get_expr(func["value"]).type() ==
-           type_handler_.get_list_type();
+         type_handler::is_list_type(converter_.get_expr(func["value"]).type());
 }
 
 exprt function_call_expr::raise_has_no_method(const std::string &type) const
@@ -3703,7 +3701,7 @@ exprt function_call_expr::handle_set_method() const
     {
       exprt iterable =
         converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
-      if (iterable.type() == type_handler_.get_list_type())
+      if (type_handler::is_list_type(iterable.type()))
       {
         exprt other = converter_.get_expr(args[0]);
         python_set set_helper(converter_, call_);
@@ -3794,7 +3792,7 @@ bool function_call_expr::receiver_is_binop_or_list_symbol() const
 
   std::string dummy;
   const symbolt *sym = get_object_list_symbol(dummy);
-  return sym != nullptr && sym->get_type() == type_handler_.get_list_type();
+  return sym != nullptr && type_handler::is_list_type(sym->get_type());
 }
 
 const symbolt *
@@ -3964,8 +3962,7 @@ bool function_call_expr::is_list_method_call() const
 
     std::string dummy;
     const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym != nullptr && sym->get_type() == list_type;
+    return sym != nullptr && type_handler::is_list_type(sym->get_type());
   }
 
   // "pop"/"copy"/"clear" are each shared between list and dict; a BinOp
@@ -8892,13 +8889,6 @@ bool function_call_expr::is_size_builtin() const
          function_id_.get_function() == "strlen";
 }
 
-bool function_call_expr::is_list_typed(const typet &type) const
-{
-  const typet &list_type = type_handler_.get_list_type();
-  return type == list_type ||
-         (type.is_pointer() && type.subtype() == list_type && type.is_symbol());
-}
-
 exprt function_call_expr::build_dict_size_call(const exprt &dict)
 {
   const exprt bound = converter_.materialize_list_function_call(
@@ -9274,7 +9264,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     arg = fold_from_bytes_byteorder(
       arg, arg_node, *func_symbol, params, param_idx, converter_.ast());
 
-    if (is_size_builtin() && is_list_typed(arg.type()))
+    if (is_size_builtin() && type_handler::is_list_type(arg.type()))
     {
       symbolt *list_symbol = nullptr;
 
@@ -9398,7 +9388,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       arg = func_call;
     }
 
-    if (arg.type() == type_handler_.get_list_type())
+    if (type_handler::is_list_type(arg.type()))
     {
       // Update list element type mapping for function parameters
       const code_typet &type =
