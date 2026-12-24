@@ -473,8 +473,6 @@ public:
   scratch_solver_factoryt scratch_solver;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
-  /// First step flushed so far; steps spliced in front of it were not encoded.
-  SSA_stepst::iterator cvt_first;
 };
 
 extern inline bool operator<(
