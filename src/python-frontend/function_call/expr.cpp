@@ -7778,7 +7778,8 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
 
       for (const auto &arg_node : positional["args"])
       {
-        exprt arg = converter_.get_expr(arg_node);
+        exprt arg = converter_.convert_argument(
+          call_, arg_node, call.arguments(), call.arguments().size());
         if (type_handler_.is_tagged_scalar_type(arg.type()))
           converter_.dynamic_type_handler_.refuse_tagged_argument();
         if (arg.type().is_code() && arg.is_symbol())
@@ -8270,7 +8271,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
 
         for (const auto &arg_node : call_["args"])
         {
-          exprt arg = converter_.get_expr(arg_node);
+          exprt arg = converter_.convert_argument(
+            call_, arg_node, call.arguments(), call.arguments().size());
           if (type_handler_.is_tagged_scalar_type(arg.type()))
             converter_.dynamic_type_handler_.refuse_tagged_argument();
           if (arg.type().is_array())
@@ -8359,7 +8361,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // Process arguments normally
         for (const auto &arg_node : call_["args"])
         {
-          exprt arg = converter_.get_expr(arg_node);
+          exprt arg = converter_.convert_argument(
+            call_, arg_node, call.arguments(), call.arguments().size());
           if (type_handler_.is_tagged_scalar_type(arg.type()))
             converter_.dynamic_type_handler_.refuse_tagged_argument();
           if (arg.type().is_array())
