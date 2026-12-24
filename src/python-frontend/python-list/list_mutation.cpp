@@ -787,7 +787,7 @@ store_kind kind_of(const typet &type, python_converter &converter)
     return store_kind::tuple;
   if (type.is_code() || (type.is_pointer() && type.subtype().is_code()))
     return store_kind::function;
-  if (type == converter.get_type_handler().get_list_type())
+  if (type_handler::is_list_type(type))
     return store_kind::list;
   return store_kind::other;
 }
@@ -824,7 +824,7 @@ bool python_list::store_replaces_element(
   // A list or instance reference may sit in a cell a shallow copy of the list
   // shares, so a store of one replaces the cell rather than writing into it.
   const auto is_shared_reference = [this](const typet &type) {
-    return type == converter_.get_type_handler().get_list_type() ||
+    return type_handler::is_list_type(type) ||
            converter_.is_user_class_pointer(type);
   };
   const bool old_is_reference = is_shared_reference(old_type);
@@ -1105,9 +1105,8 @@ std::optional<exprt> python_list::repeat_variable_list(
   const exprt &lhs,
   const exprt &rhs)
 {
-  const typet list_type = converter_.get_type_handler().get_list_type();
-  const bool count_on_left = lhs.type() != list_type;
-  if (count_on_left == (rhs.type() != list_type))
+  const bool count_on_left = !type_handler::is_list_type(lhs.type());
+  if (count_on_left != type_handler::is_list_type(rhs.type()))
     return std::nullopt;
   const exprt &source = count_on_left ? rhs : lhs;
   const exprt &count = count_on_left ? lhs : rhs;
@@ -1173,8 +1172,6 @@ exprt python_list::list_repetition(
   const exprt &lhs,
   const exprt &rhs)
 {
-  typet list_type = converter_.get_type_handler().get_list_type();
-
   BigInt list_size;
   exprt list_elem;
   symbolt *list_symbol = nullptr;
@@ -1224,13 +1221,17 @@ exprt python_list::list_repetition(
     const auto runtime = repeat_variable_list(left_node, right_node, lhs, rhs))
     return *runtime;
 
-  if (lhs.type() == list_type && rhs.type() != list_type)
+  if (
+    type_handler::is_list_type(lhs.type()) &&
+    !type_handler::is_list_type(rhs.type()))
   {
     source_list = lhs;
     repeat_expr = rhs;
     source_node = &left_node;
   }
-  else if (rhs.type() == list_type && lhs.type() != list_type)
+  else if (
+    type_handler::is_list_type(rhs.type()) &&
+    !type_handler::is_list_type(lhs.type()))
   {
     source_list = rhs;
     repeat_expr = lhs;
@@ -1350,7 +1351,7 @@ exprt python_list::list_repetition(
   };
 
   // Count on the lhs (e.g.: 3 * [1] or n * lst). The list operand is the rhs.
-  if (lhs.type() != list_type)
+  if (!type_handler::is_list_type(lhs.type()))
   {
     // For literal `elts`, defer the elts[0] extraction to the constant-count
     // branch the VLA path re-extracts every element via collect_vla_elems.
@@ -1378,7 +1379,7 @@ exprt python_list::list_repetition(
   }
 
   // Count on the rhs (e.g.: [1] * 3 or lst * n). The list operand is the lhs.
-  if (rhs.type() != list_type)
+  if (!type_handler::is_list_type(rhs.type()))
   {
     const bool from_elts = left_node.contains("elts");
     if (!from_elts)
@@ -1412,9 +1413,9 @@ exprt python_list::list_repetition(
   }
   else if (!list_symbol)
   {
-    if (lhs.type() == list_type && lhs.is_symbol())
+    if (type_handler::is_list_type(lhs.type()) && lhs.is_symbol())
       list_symbol = converter_.find_symbol(lhs.identifier().as_string());
-    else if (rhs.type() == list_type && rhs.is_symbol())
+    else if (type_handler::is_list_type(rhs.type()) && rhs.is_symbol())
       list_symbol = converter_.find_symbol(rhs.identifier().as_string());
   }
   assert(list_symbol);
@@ -1443,7 +1444,7 @@ exprt python_list::list_repetition(
   // to preserve every element value (symbol && literal).
   if (is_variable_list)
   {
-    const exprt &src = (lhs.type() == list_type) ? lhs : rhs;
+    const exprt &src = type_handler::is_list_type(lhs.type()) ? lhs : rhs;
     const int64_t repeat_count = list_size.to_int64();
 
     for (int64_t i = 0; i < repeat_count; ++i)
