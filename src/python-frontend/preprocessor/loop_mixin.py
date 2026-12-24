@@ -3231,6 +3231,15 @@ class LoopMixin:
             return copy.deepcopy(ann)
         return None
 
+    def _aliased_dict_annotation(self, name_node):
+        """The ``dict[K, V]`` annotation of the dict `name_node` names, else None.
+        Without it `f = t` reads the values of `t` through `f` untyped (#13047)."""
+        ann = self.variable_annotations.get(name_node.id)
+        if (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name)
+                and ann.value.id == "dict"):
+            return copy.deepcopy(ann)
+        return None
+
     def _copied_dict_name(self, call_node):
         """The receiver of `d.copy()` when `d` is known to be a dict, else None.
 
