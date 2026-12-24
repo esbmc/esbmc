@@ -3190,16 +3190,13 @@ private:
     const typet &array_type_for_dict,
     bool array_is_dict_pointer,
     const nlohmann::json &element);
-  bool subscript_targets_list_model(
-    const typet &array_type,
-    const typet &list_type) const;
+  bool subscript_targets_list_model(const typet &array_type) const;
   std::optional<exprt> try_dispatch_multidim_tuple_index(
     const exprt &array,
     const typet &array_type,
     const nlohmann::json &slice,
     const nlohmann::json &element,
-    bool tuple_index_targets_list_model,
-    const typet &list_type);
+    bool tuple_index_targets_list_model);
   std::optional<exprt> try_dispatch_multidim_tuple_axes(
     const exprt &array,
     const nlohmann::json &element,
@@ -3207,8 +3204,7 @@ private:
   std::optional<exprt> try_dispatch_chained_axis_index(
     const exprt &array,
     const nlohmann::json &element,
-    const std::vector<nlohmann::json> &idx_nodes,
-    const typet &list_type);
+    const std::vector<nlohmann::json> &idx_nodes);
   std::optional<exprt> try_dispatch_fancy_list_index(
     const exprt &array,
     const nlohmann::json &slice,
