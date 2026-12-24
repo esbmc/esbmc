@@ -2286,7 +2286,7 @@ __ESBMC_HIDE:
   if (pos1 > this->length())
     throw std::out_of_range();
   // Copied first, here and below: the source may be part of *this.
-  basic_string<CharT, Traits, Alloc> tmp(s.str, s.length());
+  basic_string<CharT, Traits, Alloc> tmp(s);
   this->erase(pos1, n1);
   return this->insert(pos1, tmp);
 }
@@ -2300,11 +2300,10 @@ basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::replace(
   size_t n2)
 {
 __ESBMC_HIDE:
-  size_t sLen = s.length();
-  if (pos1 > this->length() || pos2 > sLen)
+  if (pos1 > this->length() || pos2 > s.length())
     throw std::out_of_range();
-  size_t rlen = n2 < (sLen - pos2) ? n2 : (sLen - pos2);
-  basic_string<CharT, Traits, Alloc> tmp(s.str + pos2, rlen);
+  basic_string<CharT, Traits, Alloc> tmp;
+  tmp.insert(0, s, pos2, n2);
   this->erase(pos1, n1);
   return this->insert(pos1, tmp);
 }
@@ -2320,7 +2319,10 @@ __ESBMC_HIDE:
   if (pos1 > this->length())
     throw std::out_of_range();
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-  basic_string<CharT, Traits, Alloc> tmp(s, n2);
+  __ESBMC_assert(n2 < STRING_CAPACITY, "String capacity exceeded");
+  basic_string<CharT, Traits, Alloc> tmp;
+  __esbmc_string_copy(tmp.str, s, n2);
+  tmp._size = n2;
   this->erase(pos1, n1);
   return this->insert(pos1, tmp);
 }
@@ -2335,7 +2337,8 @@ __ESBMC_HIDE:
   if (pos1 > this->length())
     throw std::out_of_range();
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
-  basic_string<CharT, Traits, Alloc> tmp(s, strlen(s));
+  basic_string<CharT, Traits, Alloc> tmp;
+  tmp.insert(0, s);
   this->erase(pos1, n1);
   return this->insert(pos1, tmp);
 }
