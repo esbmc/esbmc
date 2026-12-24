@@ -74,3 +74,19 @@ n = 0
 s = "b"
 x = 1 if "a" <= first(s, t()) <= "c" else 2
 assert x == 1 and n == 1
+
+
+def bump() -> int:
+    global s
+    s = "z"
+    return 1
+
+
+def is_b(a: str, b: int) -> bool:
+    return a == "b"
+
+
+checks = {"is_b": is_b}
+makers = {"bump": bump}
+assert 0 <= n <= checks["is_b"](s, makers["bump"]() + 0)
+assert s == "z"
