@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust raw pointer cast of a type that holds a fn pointer at .*main\.rs:6:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

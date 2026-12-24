@@ -44,6 +44,18 @@ bool __ESBMC_list_retyped = false;
 // str.split() stores its words with type_id 0.
 size_t __ESBMC_int_type_id = SIZE_MAX;
 
+// The type_id of a pointer that is neither a str nor a list (a class instance,
+// a dict), set by the frontend. The shallow copies share it like a nested list.
+size_t __ESBMC_ptr_type_id = SIZE_MAX;
+
+static inline bool
+__ESBMC_list_elem_is_shared(const PyObject *o, size_t list_type_id)
+{
+  return o->size == 0 ||
+         (list_type_id != 0 &&
+          (o->type_id == list_type_id || o->type_id == __ESBMC_ptr_type_id));
+}
+
 /* An 8-byte read of an object whose declared type is not known here. A packed
  * struct has alignment 1, so forming this pointer is defined whatever the
  * object's alignment -- a plain `uint64_t *` cast is not (C23 6.3.2.3p7) --
@@ -456,7 +468,7 @@ static bool __ESBMC_list_push_shallow_sz(
 {
   assert(l != NULL);
   assert(o != NULL);
-  if (o->size == 0 || (list_type_id != 0 && o->type_id == list_type_id))
+  if (__ESBMC_list_elem_is_shared(o, list_type_id))
   {
     l->items[l->size] = *o;
     l->size++;
@@ -509,7 +521,7 @@ bool __ESBMC_list_push_shallow_tagged(
 {
   assert(l != NULL);
   assert(o != NULL);
-  if (o->size == 0 || (list_type_id != 0 && o->type_id == list_type_id))
+  if (__ESBMC_list_elem_is_shared(o, list_type_id))
   {
     l->items[l->size] = *o;
     l->size++;
@@ -2269,7 +2281,7 @@ static void __ESBMC_list_store_elem(
   size_t list_type_id,
   size_t elem_size)
 {
-  if (o->size == 0 || (list_type_id != 0 && o->type_id == list_type_id))
+  if (__ESBMC_list_elem_is_shared(o, list_type_id))
   {
     *slot = *o;
     return;

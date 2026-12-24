@@ -10,6 +10,7 @@ answer is known for each class reads a tag the bindings store instead (#9330).
 import ast
 import itertools
 
+from preprocessor.binding_sites import classes_by_name
 from preprocessor.rejection import attach_location
 from preprocessor.unbound_locals import _located
 
@@ -719,7 +720,7 @@ def _check_inline_constructions(module, classes, returns, module_name):
 def _module_classes(module):
     """The classes of `module` by name, and the class each of its functions
     is annotated to return."""
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     returns = {
         s.name: s.returns.id
         for s in module.body if isinstance(s, ast.FunctionDef) and isinstance(s.returns, ast.Name)

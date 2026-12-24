@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 4 function .*\n\s+assertion failed: v\[0\] <= v\[1\]$
+^VERIFICATION FAILED$
