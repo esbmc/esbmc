@@ -2115,9 +2115,10 @@ claims `FAILED`.
 Two assertions at the same position with the same description, such as the two
 bound checks of `a[i] + a[j]`, get one row each, and rows that would otherwise
 read the same end with their condition, e.g. `[(signed long int)j < 4]`
-([#7923](https://github.com/esbmc/esbmc/pull/7923)). Two claims that symbolic
-execution raises at one instruction still share a row
-([#7900](https://github.com/esbmc/esbmc/discussions/7900)).
+([#7923](https://github.com/esbmc/esbmc/pull/7923)). The dereference checks of
+two pointers, such as those of `*p + *q`, end with the pointer, e.g. `[p]`. Two
+other claims of one kind that symbolic execution raises at one instruction still
+share a row ([#7900](https://github.com/esbmc/esbmc/discussions/7900)).
 
 ### Enumerating all violating inputs
 
@@ -2182,7 +2183,10 @@ is blocked element by element, and a multi-dimensional array is printed by rows,
 e.g. `[0] = { { 0, 1, 2 }, { 10, 11, 12 } }`. Where the solver cannot return
 the whole value, ESBMC warns that the model value is incomplete and shows the
 rest as zero; witnesses that differ only there may repeat
-([#11267](https://github.com/esbmc/esbmc/pull/11267)).
+([#11267](https://github.com/esbmc/esbmc/pull/11267)). For an array of more than
+2^17 elements only the elements the program reads are shown, e.g. `[0] =
+ARRAY_OF(0) WITH [549755813888:=5]`, and inputs that differ only in the others
+count as one.
 
 **Implementation notes.** Blocking clauses are scoped to a single SMT context
 frame (`push_ctx`/`pop_ctx`) per claim, so the feature is safe under

@@ -670,7 +670,7 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const type2tc probe = python_expr::scalar_probe_type(type);
   if (
     is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
-    type == type_handler_.get_list_type())
+    type_handler::is_list_type(type))
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
     return nil_exprt();
@@ -1848,7 +1848,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
-  if (expr.type() == type_handler_.get_list_type())
+  if (type_handler::is_list_type(expr.type()))
     return converter_.get_string_builder().build_runtime_list_repr_call(expr);
   if (expr.type().subtype().id() == typet::t_symbol)
     return build_nondet_string_fallback(expr.location());
@@ -3683,11 +3683,11 @@ exprt string_handler::handle_string_attribute_call(
   if (method_name == "count" || method_name == "index")
   {
     exprt recv = get_receiver_expr();
-    const typet list_type = converter_.get_type_handler().get_list_type();
     if (
       converter_.get_tuple_handler().is_tuple_type(recv.type()) ||
-      recv.type() == list_type ||
-      (recv.type().is_pointer() && recv.type().subtype() == list_type))
+      type_handler::is_list_type(recv.type()) ||
+      (recv.type().is_pointer() &&
+       type_handler::is_list_type(recv.type().subtype())))
       return nil_exprt();
   }
 
@@ -4317,7 +4317,7 @@ exprt string_handler::join_unfoldable_iterable(
   exprt list_expr = is_runtime_list_iterable(list_arg)
                       ? converter_.get_expr(list_arg)
                       : nil_exprt();
-  if (list_expr.type() == type_handler_.get_list_type())
+  if (type_handler::is_list_type(list_expr.type()))
   {
     // get_expr gives a call such as reversed(xs) as a statement; its result
     // must be bound before the join model can read it.

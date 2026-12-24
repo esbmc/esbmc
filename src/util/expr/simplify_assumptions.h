@@ -49,20 +49,6 @@ public:
     current = &extended;
   }
 
-  /// Only the live conditions that \p keep accepts.
-  explicit simplify_assumptions(bool (*keep)(const expr2tc &))
-    : previous(current), previous_canonical(current_canonical)
-  {
-    extended = [keep, outer = current](const visitort &visit) {
-      if (outer)
-        (*outer)([&](const expr2tc &cond) {
-          if (keep(cond))
-            visit(cond);
-        });
-    };
-    current = &extended;
-  }
-
   simplify_assumptions(const simplify_assumptions &) = delete;
   simplify_assumptions &operator=(const simplify_assumptions &) = delete;
 

@@ -1040,20 +1040,30 @@ static const exprt &argument_value(const exprt &arg)
   return is_immutable_array(storage.type()) ? storage : arg;
 }
 
-/// \p value, or the pointer its variable now is. A walrus that binds a str of
-/// another length retypes the variable after \p value was converted.
+/// \p value, or the pointer its variable now is. A walrus that binds a value of
+/// another type or length retypes the variable after \p value was converted, so
+/// what \p value reads is no longer what was stored.
 exprt python_converter::current_storage(const exprt &value, bool hoist)
 {
-  if (!value.is_symbol() || !value.type().is_array())
+  const symbolt *variable =
+    value.is_symbol() ? ns.lookup(value.identifier()) : nullptr;
+  if (!variable)
+  {
+    for (const exprt &operand : value.operands())
+      current_storage(operand, false);
     return value;
-  const symbolt &variable = *ns.lookup(value.identifier());
-  if (variable.get_type() == value.type())
+  }
+  const typet &type = variable->get_type();
+  if (
+    ns.follow(type) == ns.follow(value.type()) ||
+    (is_floatbv_type(python_expr::scalar_probe_type(type)) &&
+     is_bv_type(python_expr::scalar_probe_type(value.type()))))
     return value;
-  if (hoist && variable.get_type().is_pointer())
-    return python_expr::build_symbol(variable);
+  if (hoist && value.type().is_array() && type.is_pointer())
+    return python_expr::build_symbol(*variable);
   throw std::runtime_error(
-    "Unsupported: a str or bytes value read before a later walrus binds one "
-    "of another length");
+    "Unsupported: a value read before a later walrus binds one of another "
+    "type or length");
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
@@ -2199,7 +2209,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     // The result is a new list, so mutating it must not reach the argument;
     // the copy of a keys view is a plain list, compared by order (#8689).
     exprt arg_expr = list_argument_expr(list_arg);
-    if (arg_expr.type() == type_handler_.get_list_type())
+    if (type_handler::is_list_type(arg_expr.type()))
       return python_list(*this, element)
         .build_shallow_copy_call(arg_expr, element);
 
@@ -3090,7 +3100,7 @@ std::string python_converter::returned_list_id(const exprt &call)
   const bool is_side_effect =
     call.id() == "sideeffect" && call.statement() == "function_call";
   if (
-    call.type() != type_handler_.get_list_type() ||
+    !type_handler::is_list_type(call.type()) ||
     (!call.is_function_call() && !is_side_effect))
     return {};
   const exprt &function = is_side_effect
@@ -3122,7 +3132,7 @@ exprt python_converter::materialize_list_function_call(
   // inline, e.g. `f()[0:8]`, and a dict when read as `f()[k]`). An instance
   // needs one too: its __getitem__ takes the temporary as self.
   if (
-    call.type() != type_handler_.get_list_type() && !call.type().is_array() &&
+    !type_handler::is_list_type(call.type()) && !call.type().is_array() &&
     !dict_handler_->is_dict_type(ns.follow(call.type())) &&
     !tuple_handler_->is_tuple_type(ns.follow(call.type())) &&
     !is_user_class_pointer(call.type()))

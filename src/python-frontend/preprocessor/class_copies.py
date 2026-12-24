@@ -12,7 +12,7 @@ call, and any reflection anywhere in the module, keeps the module unchanged.
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites, parent_map
+from preprocessor.binding_sites import binding_sites, classes_by_name, parent_map
 from preprocessor.function_value_methods import _binding_count
 from preprocessor.receiver_classes import _own_nodes
 
@@ -84,7 +84,7 @@ def _abc_names(module):
 def _plain_init(cls, module):
     """The `__init__` of `cls` when its body holds only undecorated methods and it derives only
     from `object`, `abc.ABC` and module classes."""
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     if not _plain_bases(cls, classes, _abc_names(module)):
         return None
     init = None
