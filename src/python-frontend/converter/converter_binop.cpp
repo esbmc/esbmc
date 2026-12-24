@@ -2192,6 +2192,15 @@ exprt python_converter::handle_chained_comparisons_logic(
   return migrate_expr_back(acc);
 }
 
+static bool has_call_in_expression(const nlohmann::json &comparator);
+
+[[noreturn]] static void refuse_chained_compare_call()
+{
+  throw std::runtime_error(
+    "TypeError: a call inside a term of a chained comparison where nothing "
+    "can be bound first, such as a loop condition, is not supported");
+}
+
 std::pair<exprt, exprt> python_converter::chained_pair_operands(
   const nlohmann::json &element,
   size_t i,
@@ -2203,8 +2212,12 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
   exprt op1 = reuse;
   if (op1.is_nil())
   {
+    const size_t planted = current_block ? current_block->operands().size() : 0;
     op1 = get_expr(comparators[i]);
     convert_function_call_to_side_effect(op1);
+    const bool runs_again =
+      has_side_effect(op1) ||
+      (current_block && current_block->operands().size() != planted);
     // first_pair already evaluates comparators[0]; bind it there.
     exprt *first = i == 0 ? find_normalised_subexpr(first_pair, op1) : nullptr;
     exprt bound =
@@ -2214,6 +2227,10 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
       *first = bound;
       op1 = reuse;
     }
+    else if (
+      runs_again && !in_rhs_type_probe_ &&
+      has_call_in_expression(comparators[i]) && calls_user_code(comparators[i]))
+      refuse_chained_compare_call();
   }
 
   exprt op2 = get_expr(comparators[i + 1]);
@@ -3460,9 +3477,7 @@ python_converter::try_chained_compare_with_call(const nlohmann::json &element)
                  has_call_in_expression(term);
         }))
       return std::nullopt;
-    throw std::runtime_error(
-      "TypeError: a call inside a term of a chained comparison where nothing "
-      "can be bound first, such as a loop condition, is not supported");
+    refuse_chained_compare_call();
   }
   const nlohmann::json pairs = chained_compare_as_pairs(element);
   lowering_chained_compare_ = true;

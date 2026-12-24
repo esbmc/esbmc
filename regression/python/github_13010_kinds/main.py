@@ -44,6 +44,10 @@ r = 0 <= add(a=n, b=t()) <= 9
 assert r and n == 1
 
 n = 0
+r = 0 <= max(t(), t()) <= 9
+assert r and n == 2
+
+n = 0
 if 0 <= add(n, t()) <= 9:
     n += 10
 assert n == 11
