@@ -197,7 +197,8 @@ limitations.
 | `std::sync::RwLock<T>` of a sized `T` without contention: `new`, `read`, `write`, `try_read`, `try_write`, `get_mut`, `into_inner`, `is_poisoned`, guard `Deref`/`DerefMut`/drop, `static` locks, `RwLock<Box<_>>` | std's `RwLock`, `poison::Flag` and futex `RwLock` bodies lowered from MIR; the contended paths panic and the wake is a no-op; weak compare-exchanges inside the lock are strong | supported (this PR) | `rwlock_*` | no threads: `read` on a write-locked lock and `write` on a locked lock are failing "deadlock" properties; no panic unwinds, so the lock is never poisoned; `downgrade` is unstable and rejected; `Condvar`, `Once`, `OnceLock` and threads are rejected |
 | `thread_local!` statics of a type without drop glue, lazy and `const`: `LocalKey::with`, `try_with`, and the `Cell` and `RefCell` methods of `LocalKey` | `Rvalue::ThreadLocalRef` is `address_of2t` of one global `symbol2tc`, assigned its initializer at entry like a mutable static; std's `LocalKey` and storage bodies are lowered from MIR | supported (this PR) | `thread_local_*`, `unsupported_thread_local_drop*` | one global is exact because threads are rejected; std runs the drop glue of other types at thread exit, which is not modelled, so they are `unsupported Rust thread-local of a type with drop glue`; std's own thread-locals are rejected |
 | `fn` pointer constants to non-capturing closures (`const F: fn(u8) -> u8 = \|x\| ..`, also in structs, arrays and statics) | the address of the closure's `ClosureOnceShim`, as for a coerced closure | supported (this PR) | `closure_fn_pointer_const_*` | |
-| functions as raw pointers and addresses (`f as *const ()`, `f as usize`, `transmute::<*const (), fn() -> R>(p)`) | | in progress (this PR) | | |
+| functions as raw pointers and addresses (`f as *const ()`, `f as usize`, from fn items, `fn` pointers and non-capturing closures, also as a `transmute`), and `transmute::<*const T, fn(A) -> R>(p)` | the pointer is a `typecast2t` of the `fn` pointer. Its address, wherever a `usize` is made of it, is `1 + (nondet >> 1)`, or any value if `pointer_offset2t` is not 0. The transmute to a `fn` pointer is a `typecast2t` after a `code_assert2t` that `p` equals the `address_of2t` of a function taken as that very Rust type | supported (this PR) | `fn_raw_pointer_*`, `transmute_fn_pointer_*`, `unsupported_fn_raw_pointer_const`, `unsupported_transmute_fn_pointer_*` | Rust leaves function addresses open: two casts of one function may differ and two functions may share one, so every cast draws a new address below 2^63 (user space on the supported targets, not a promise of Rust), `==` of two function pointers fails `distance or comparison of function addresses`, and a counterexample may rest on addresses no run has (`p as usize == p as usize` fails). The transmute compares Rust types, since `()` and `u8` have one representation here; a pointer that went through a `usize`, and one to a function taken only as another type (`extern`, `unsafe`), fails it. `transmute` between `fn` types and from `usize`, a cast to an integer other than `usize` and a raw pointer constant to a function are rejected |
+| raw pointer casts (`as`, `.cast()`) in the crate where either pointee holds or points to a `fn` pointer and the pointees differ (`&f as *const fn() as *const usize`). If the crate takes the address of any function, also: such casts of pointees that hold a raw pointer, casts of `*const dyn Trait` to a thin pointer, and `usize as *const T` for a `T` other than `()` | none | rejected (this PR) | `unsupported_fn_pointer_retyped*`, `unsupported_fn_address_*` | each could read a function's address as a plain integer, or call a function with another signature; master read SUCCESSFUL for five of the seven fixtures. This also rejects harmless programs that take a function's address and use such a cast elsewhere |
 | validity of a `bool`, `char`, enum or integer of restricted range (`NonZero`) read through a pointer or reference, alone or inside arrays, tuples, structs and enum payloads (esbmc#13115) | `rust_opt::valid_value`: a `code_assert2t` before the read, built from the type table: `*(u8 *)&place <= 1` for a `bool` (`dereference2t` of a `typecast2t`), range comparisons for a `char` and a pattern type, tag equalities with the payload's condition for an enum; an array is checked at one unassigned `usize` index, so at every position | supported, except the reads under Notes (this PR) | `github_13115_*`, `validity_*` | emitted for every such read, in the crate and in library bodies, once the crate has `unsafe` code. Not reported: invalid bytes in an object that is itself a `bool` or a `MaybeUninit<bool>` (written through a `*mut u8`, or copied there): IREP2's `bool` keeps one bit, so the write already loses them; null or dangling references; types whose layout is not rustc's (`unsupported_layout_*`), to which the crate cannot cast a pointer. An enum with several payloads, one holding a `bool`, has a first union member `#bytes`: a read from bytes went through the `bool` and turned a 7 into a 1 |
 
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
@@ -5227,3 +5228,51 @@ pointers and generic callers share it. No irep2 extension, no C++ change, no sha
   boxed elements stay rejected.
 - Next run: `sort` and `sort_unstable` (the latter stops only at `panic_on_ord_violation`), then
   unions with `f32` and `f64` fields.
+
+## Functions as raw pointers increment
+
+What `CodegenMisc/main` and `Intrinsics/Transmute/ptr_to_fn_ptr` stopped at, and named next by the
+open union PR (#13248) after an item that depends on that PR. No irep2 extension and no shared
+code. The FFI gains `fn_to_pointer` and `pointer_to_fn`, and `function_address` its type index.
+
+The casts themselves are typecasts. Most of the change keeps ESBMC's own function addresses, which
+are fixed and distinct, out of verdicts. rustc `-O` does give two functions with one body one
+address (`fn_raw_pointer_distinct_fail`), and Miri gives two casts of one function different ones.
+
+- Fixtures (new, 23): `fn_raw_pointer_*` (7), `transmute_fn_pointer_*` (6),
+  `unsupported_fn_raw_pointer_const`, `unsupported_transmute_fn_pointer_{usize,signature}`,
+  `unsupported_fn_pointer_retyped{,_cast,_pointer}`, `unsupported_fn_address_{read,write,exposed,dyn}`.
+- GOTO (`fn_raw_pointer_distinct_fail`): `ASSIGN _3=(void (*)())(&rust::a)`,
+  `ASSIGN _2=(unsigned char *)_3`, `ASSIGN tmp$1=1 + (NONDET(unsigned long int) >> 1)`.
+  (`transmute_fn_pointer_null_fail`): `ASSERT 0 || _6 == (unsigned char *)((void (*)())(&rust::a))
+  // transmute to a fn pointer of no function of its type`, then `ASSIGN f=(void (*)())_6`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1616/1616, Z3 4.13.3 1616/1616. Unit
+  tests: 987/987. Built with LLVM 18.
+- Native oracle: 6/13 agree, with Bitwuzla's and with Z3's counterexamples. The other seven are
+  `_fail` fixtures of undefined or open behaviour that a debug build runs through. Miri (pinned
+  toolchain) fails six: `same` and `compare` (the fixture's assertion), `read`, `null`, `data` and
+  `signature` (undefined behaviour). The seventh, `distinct`, panics natively with `-O`.
+- Kani 0.69.0: 6/13 agree. Of the others it fails `read`, `data` and `signature` too, with
+  another message, and reports SUCCESSFUL for `same`, `compare`, `distinct` and `null`.
+- Mutation: master rejects the 13 fixtures with a verdict, and reads SUCCESSFUL for five of the
+  ten rejections. 11 mutants each fail at least one fixture (ESBMC's own address, a possibly null
+  one, a non-null one at any offset, comparison allowed, signature ignored, no assertion on the
+  transmute, and five of the rejections).
+- Coverage (gcov, Bitwuzla, this increment's fixtures): 52 of 54 added C++ lines; the others are a
+  closing brace and the rejection of malformed input. The driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. New matches: `CodegenMisc/main`, `Intrinsics/Transmute/ptr_to_fn_ptr`. No
+  other harness changes outcome.
+
+| Outcome (per harness) | master `9f6942ad1` | this PR |
+|---|---|---|
+| verdict matches Kani | 314 (39.1%) | 316 (39.4%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 46 (5.7%) | 44 (5.5%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: those in the two matrix rows. Found, not changed: for a data pointer `p`,
+  `!p.wrapping_sub(p as usize).is_null()` reads SUCCESSFUL, though the result is null.
+- Next run: that null check, then the bits of a NaN read through a raw pointer to an integer once
+  #13248 is merged.
