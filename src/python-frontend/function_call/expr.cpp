@@ -4672,12 +4672,20 @@ bool function_call_expr::is_builtin_name_call(const std::string &name) const
          function_id_.get_prefix() == "py:" && call_["func"]["_type"] == "Name";
 }
 
+std::string function_call_expr::typing_introspection_name() const
+{
+  // Through the module's imports, so `typing.get_origin` after `import
+  // typing` is found as well as a `from typing import` of the name (#13063).
+  const std::string callee = json_utils::resolve_import(
+    converter_.ast(), json_utils::dotted_name(call_["func"]));
+  if (callee == "typing.get_origin" || callee == "typing.get_args")
+    return callee.substr(sizeof("typing.") - 1);
+  return "";
+}
+
 bool function_call_expr::is_typing_introspection_call() const
 {
-  const std::string &f = function_id_.get_function();
-  return (f == "get_origin" || f == "get_args") &&
-         call_["func"]["_type"] == "Name" &&
-         json_utils::is_imported_from(converter_.ast(), "typing", f);
+  return !typing_introspection_name().empty();
 }
 
 bool function_call_expr::is_iter_on_builtin_call() const

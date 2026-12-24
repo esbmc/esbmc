@@ -1997,7 +1997,7 @@ exprt function_call_expr::handle_callable() const
 exprt function_call_expr::handle_typing_introspection() const
 {
   const auto &args = call_["args"];
-  const std::string &name = function_id_.get_function();
+  const std::string name = typing_introspection_name();
   if (args.size() != 1)
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", name + "() takes exactly one argument");

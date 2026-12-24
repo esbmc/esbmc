@@ -1100,6 +1100,20 @@ static std::optional<PyConstValue> ascii_string_len(const std::string &s)
   return PyConstValue::make_int(static_cast<long long>(s.size()));
 }
 
+// A case mapping of a str folds only ASCII text: std::toupper and
+// std::tolower keep each byte of a multi-byte character, where the str model
+// maps the character (#13063). bytes map only ASCII bytes, as these do.
+template <typename Map>
+static auto ascii_case_map(bool from_bytes, Map map)
+{
+  return
+    [from_bytes, map](const std::string &x) -> std::optional<PyConstValue> {
+      if (!from_bytes && !ascii_string_constant(x))
+        return std::nullopt;
+      return map(x);
+    };
+}
+
 std::optional<PyConstValue>
 python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
 {
@@ -1615,9 +1629,12 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
             folded->from_bytes = recv->from_bytes;
           return folded;
         };
+        auto case_map = [&](const auto &op) {
+          return unary(ascii_case_map(recv->from_bytes, op));
+        };
 
         if (m == "swapcase")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (char &c : out)
             {
@@ -1631,7 +1648,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           });
 
         if (m == "upper")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (char &c : out)
               c =
@@ -1640,7 +1657,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           });
 
         if (m == "lower" || m == "casefold")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (char &c : out)
               c =
@@ -1649,7 +1666,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           });
 
         if (m == "capitalize")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (size_t i = 0; i < out.size(); ++i)
             {
@@ -1664,7 +1681,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         // uncased (CPython semantics — digits are uncased, so they *end* a
         // word: "3d movie".title() == "3D Movie", "a1a".title() == "A1A").
         if (m == "title")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             bool prev_cased = false;
             for (char &c : out)
