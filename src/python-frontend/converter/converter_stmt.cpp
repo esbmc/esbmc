@@ -1418,8 +1418,8 @@ void python_converter::pass_reference_receiver(
 static exprt char_as_string(const exprt &rhs, const typet &target)
 {
   if (
-    !target.is_array() || target.subtype() != char_type() ||
-    rhs.type() != char_type())
+    !target.is_array() || !type_utils::is_char_integer(target.subtype()) ||
+    !type_utils::is_char_integer(rhs.type()))
     return rhs;
   exprt str = gen_zero(target);
   if (str.operands().size() < 2)
@@ -9504,9 +9504,8 @@ void python_converter::get_var_assign(
     // the new value is not used in a subsequent assertion.
     if (
       lhs_symbol && !lhs.type().is_pointer() && rhs.type().is_pointer() &&
-      rhs.type().subtype() ==
-        char_type() && // only skip string (char*) reassignment, not None
-                       // (void*/bool*)
+      // only skip string (char*) reassignment, not None (void*/bool*)
+      type_utils::is_char_integer(rhs.type().subtype()) &&
       type_utils::is_number_type(scalar_probe_type(lhs.type())))
     {
       refuse_dropped_attribute_store(lhs);
@@ -11324,7 +11323,7 @@ void python_converter::widen_char_ifexp_arm(
   code_blockt &effects)
 {
   if (
-    !current_block || arm.type() != char_type() ||
+    !current_block || !type_utils::is_char_integer(arm.type()) ||
     !type_utils::is_string_type(other.type()))
     return;
   code_blockt *saved_block = current_block;
