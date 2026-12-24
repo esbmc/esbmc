@@ -6020,6 +6020,44 @@ exprt python_converter::compare_tuple_with_list(
   return op == "Eq" ? equal : exprt(not_exprt(equal));
 }
 
+/// Strings, lists and dicts compare by content, numbers by value. A tuple
+/// holds its lists and dicts by reference, which `equality2tc` would compare
+/// (#13149, #13150).
+expr2tc python_converter::tuple_member_equality(
+  exprt li,
+  exprt ri,
+  const nlohmann::json &element)
+{
+  expr2tc eq2;
+  const bool strings = type_utils::is_string_type(li.type()) &&
+                       type_utils::is_string_type(ri.type());
+  if (!strings && has_number_kind(li.type()) && has_number_kind(ri.type()))
+  {
+    expr2tc lt2;
+    scalar_order(li, ri, element, lt2, eq2);
+    return eq2;
+  }
+  if (!strings && li.type() != ri.type())
+    return expr2tc();
+  // A nil equality is one the string comparison left to strcmp.
+  exprt equality = nil_exprt();
+  if (strings)
+    equality = handle_string_comparison("Eq", li, ri, element);
+  else if (type_handler::is_list_type(li.type()))
+    equality = python_list(*this, element).compare(li, ri, "Eq");
+  else if (dict_handler_->is_dict_type(ns.follow(li.type())))
+    equality = dict_handler_->compare(li, ri, "Eq");
+  if (!equality.is_nil())
+  {
+    migrate_expr(equality, eq2);
+    return eq2;
+  }
+  expr2tc l2, r2;
+  migrate_expr(li, l2);
+  migrate_expr(ri, r2);
+  return equality2tc(l2, r2);
+}
+
 exprt python_converter::handle_tuple_operations(
   const std::string &op,
   exprt &lhs,
@@ -6189,43 +6227,12 @@ exprt python_converter::handle_tuple_operations(
     expr2tc result2 = gen_true_expr();
     for (size_t i = 0; i < lt.components().size(); i++)
     {
-      exprt li = tuple_handler_->get_tuple_element(lhs, lt, i);
-      exprt ri = tuple_handler_->get_tuple_element(rhs, rt, i);
-
-      expr2tc eq2;
-      if (
-        type_utils::is_string_type(li.type()) &&
-        type_utils::is_string_type(ri.type()))
-      {
-        // String content equality via the shared comparison machinery, which
-        // either folds to a boolean or sets up a strcmp(...) == 0 expression
-        // (signalled by a nil return — assemble it like the binop caller does).
-        exprt equality = handle_string_comparison("Eq", li, ri, element);
-        if (equality.is_nil())
-        {
-          expr2tc l2, r2;
-          migrate_expr(li, l2);
-          migrate_expr(ri, r2);
-          eq2 = equality2tc(l2, r2);
-        }
-        else
-          migrate_expr(equality, eq2);
-      }
-      else if (has_number_kind(li.type()) && has_number_kind(ri.type()))
-      {
-        expr2tc lt2;
-        scalar_order(li, ri, element, lt2, eq2);
-      }
-      else if (li.type() == ri.type())
-      {
-        expr2tc l2, r2;
-        migrate_expr(li, l2);
-        migrate_expr(ri, r2);
-        eq2 = equality2tc(l2, r2);
-      }
-      else
+      const expr2tc eq2 = tuple_member_equality(
+        tuple_handler_->get_tuple_element(lhs, lt, i),
+        tuple_handler_->get_tuple_element(rhs, rt, i),
+        element);
+      if (is_nil_expr(eq2))
         return constant_bool(false);
-
       result2 = and2tc(result2, eq2);
     }
 
