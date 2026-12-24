@@ -1052,8 +1052,8 @@ exprt python_converter::current_storage(const exprt &value, bool hoist)
   if (hoist && variable.get_type().is_pointer())
     return python_expr::build_symbol(variable);
   throw std::runtime_error(
-    "Unsupported: a str or bytes argument read before a later argument's "
-    "walrus binds a value of another length");
+    "Unsupported: a str or bytes value read before a later walrus binds one "
+    "of another length");
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
@@ -1482,7 +1482,13 @@ python_converter::call_returned_function(const nlohmann::json &element)
     for (const auto &arg : element["args"])
       operands.push_back(call_as_value(
         convert_argument(element, arg, operands, operands.size())));
+    // A function-typed callee: a statement made of this call, as a list
+    // append inside a comprehension makes it, is not dereferenced for it
+    // (#13017). A call that may return different types keeps the pointer,
+    // which guard_tagged_callee checks ahead of the call.
     call.function() = operands.front();
+    if (!element.contains("esbmc_tagged_call"))
+      call.function() = dereference_exprt(operands.front(), callee_pointer);
     call.arguments().assign(operands.begin() + 1, operands.end());
   }
   refuse_unbound_parameters(call, *callee_type, is_lambda);
@@ -2438,8 +2444,10 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     if (element.contains("args"))
       for (const auto &arg : element["args"])
       {
-        exprt arg_expr = convert_argument(
-          element, arg, call.arguments(), call.arguments().size());
+        exprt arg_expr = to_value_expr(
+          convert_argument(
+            element, arg, call.arguments(), call.arguments().size()),
+          ns);
         // No parameter types to check against here, so refuse cleanly.
         if (type_handler_.is_tagged_scalar_type(arg_expr.type()))
           dynamic_type_handler_.refuse_tagged_argument();

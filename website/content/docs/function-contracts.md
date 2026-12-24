@@ -207,9 +207,8 @@ asserts after it that everything the clause does not name is unchanged. A
 violation reports `assigns compliance: <object> not in assigns clause`. The
 snapshots cover:
 
-- every global variable of non-pointer type the clause does not name. A
-  pointer-typed global is not snapshotted itself, so a body that assigns
-  `g = 0` outside the clause is not reported;
+- every global variable the clause does not name. For a pointer-typed global
+  `g`, `__ESBMC_assigns(g)` allows `g = 0` and `__ESBMC_assigns(*g)` does not;
 - the fields of `*p` for each pointer parameter `p` whose extent is known (see
   [Known limitations](#known-limitations));
 - for each pointer-typed global `g` that no target mentions, the object `*g`

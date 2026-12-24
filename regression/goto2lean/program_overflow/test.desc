@@ -1,0 +1,10 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --overflow-check --unsigned-overflow-check
+\.assert \(\.not \(\.ovf \.ssub x0 x2\)\)
+\.assert \(\.not \(\.ovf \.smul x0 x2\)\)
+\(\.ovf \.sdiv x[0-9]+ x[0-9]+\)
+\.assert \(\.not \(\.ovf \.usub x4 x6\)\)
+\.assert \(\.not \(\.ovf \.umul x4 x6\)\)
+\(\.negOvfS x[0-9]+\)
+\(\.cmp \.ne x[0-9]+ \(\.lit 0#32\)\)
