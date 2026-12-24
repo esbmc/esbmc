@@ -1422,8 +1422,20 @@ fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         tcx.is_lang_item(t, LangItem::Deref) || tcx.is_lang_item(t, LangItem::DerefMut)
     })
 }
+// The size and alignment a box passes to `dealloc` when dropped. None for a
+// pointee that is unsized, zero-sized (never allocated) or whose size in the
+// frontend is not rustc's: that drop is not checked.
+fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let inner = boxed(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
+    let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
+    (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
+        [layout.size.bytes(), layout.align.abi.bytes()]
+            .map(|bytes| FfiOperand::bits(Type::U64, bytes.into()))
+    })
+}
 // `Box::from_raw` of a sized `T`: the caller's `unsafe` call, which asserts
-// that the pointer is the start of a heap object of `T`'s size.
+// that the pointer is the start of a heap object of `T`'s size and alignment.
 fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::boxed::Box::<T>::from_raw"
@@ -2081,7 +2093,8 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => thin_pointee(tcx, t),
     }
 }
-// A copy in a `core`, `VecDeque` or `vec_iterator_item` body between raw
+// A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
+// shifts the elements of a `Vec` or the bytes of a `String`, between raw
 // pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
 // loop. alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_integer_copy<'tcx>(
@@ -2099,17 +2112,21 @@ fn core_integer_copy<'tcx>(
                 .is_some_and(|n| n.as_str() == "vec_deque")
         })
     };
-    let in_vec_shift = || {
+    let in_shift = || {
         matches!(
             tcx.def_path_str(owner).as_str(),
             "std::vec::Vec::<T, A>::insert_mut"
                 | "std::vec::Vec::<T, A>::try_remove"
                 | "std::vec::Vec::<T, A>::swap_remove"
+                | "std::string::String::insert"
+                | "std::string::String::insert_str"
+                | "std::string::String::remove"
+                | "std::string::String::remove_matches"
         )
     };
     let krate = tcx.crate_name(owner.krate);
     (krate.as_str() == "core"
-        || krate.as_str() == "alloc" && (in_vec_deque() || in_vec_shift())
+        || krate.as_str() == "alloc" && (in_vec_deque() || in_shift())
         || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
@@ -5533,6 +5550,11 @@ fn lower<'tcx>(
                 if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
                     .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
             {
+                call_args.extend(
+                    box_layout(tcx, place.ty(&body.local_decls, tcx).ty)
+                        .into_iter()
+                        .flatten(),
+                );
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
                 t.op = Op::Free;
@@ -5891,6 +5913,7 @@ fn lower<'tcx>(
                             op: Op::RcRaw,
                             line,
                             lhs: pointer,
+                            rhs: FfiOperand::bits(Type::U64, align.into()),
                             overflow: size as usize,
                             variant: offset as usize,
                             ..Default::default()
@@ -5898,7 +5921,7 @@ fn lower<'tcx>(
                     }
                 }
                 // `Box::from_raw` takes the pointer `into_raw` returned: the
-                // start of a heap object of `T`'s size.
+                // start of a heap object of `T`'s size and alignment.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
                         let env = ty::TypingEnv::fully_monomorphized();
@@ -5913,6 +5936,7 @@ fn lower<'tcx>(
                                 op: Op::BoxRaw,
                                 line,
                                 lhs: pointer,
+                                rhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
                                 overflow: layout.size.bytes() as usize,
                                 ..Default::default()
                             });
@@ -6763,6 +6787,7 @@ fn lower<'tcx>(
                         if tcx.is_lang_item(tcx.parent(id), LangItem::Drop)
                             && boxed(tcx, receiver).is_some() =>
                     {
+                        call_args.extend(box_layout(tcx, receiver).into_iter().flatten());
                         let (local, mut projection) = ctx.operand_place(&boxed_ref.node)?;
                         projection.push(Projection::Deref);
                         projection.extend(BOX_POINTER);
@@ -6878,12 +6903,13 @@ fn lower<'tcx>(
                         call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, size, _], Some(target))
+                    ("alloc", _, [pointer, size, align], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_dealloc" =>
                     {
                         t.op = Op::Free;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
                         call_args.push(ctx.operand(&size.node)?);
+                        call_args.push(ctx.operand(&align.node)?);
                         t.target = target.as_usize();
                     }
                     ("alloc", _, [], Some(target))
@@ -7167,7 +7193,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];

@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 11 function rust::main
+  the pointer is not the data pointer of an Rc or Arc allocation
+^VERIFICATION FAILED$

@@ -795,7 +795,7 @@ expr2tc dereferencet::dereference(
 
   expr2tc value;
   if (!known_exhaustive)
-    value = make_failed_symbol(type);
+    value = unresolved_value(src, lexical_offset, type, mode);
 
   // Where p can land: every target build_reference_to() produced a guard for.
   expr2tc resolved = gen_false_expr();
@@ -844,10 +844,35 @@ expr2tc dereferencet::dereference(
     /* Fallback if dereference failes entirely: to make this a valid formula,
      * return a failed symbol, so that this assignment gets a well typed free
      * value. */
-    value = make_failed_symbol(type);
+    value = unresolved_value(src, lexical_offset, type, mode);
   }
 
   return value;
+}
+
+expr2tc dereferencet::unresolved_value(
+  const expr2tc &src,
+  const expr2tc &lexical_offset,
+  const type2tc &type,
+  modet mode)
+{
+  if (
+    !is_read(mode) || !is_scalar_type(type) || !may_fold_index(src) ||
+    !may_fold_index(lexical_offset) || contains_sideeffect(src) ||
+    contains_sideeffect(lexical_offset))
+    return make_failed_symbol(type);
+
+  dereference_callbackt::read_locationt location{src, lexical_offset, type};
+  dereference_callback.rename(location.pointer);
+  if (!is_nil_expr(location.offset))
+    dereference_callback.rename(location.offset);
+
+  expr2tc *value = dereference_callback.unresolved_read(location);
+  if (!value)
+    return make_failed_symbol(type);
+  if (is_nil_expr(*value))
+    *value = make_failed_symbol(type);
+  return *value;
 }
 
 expr2tc dereferencet::make_failed_symbol(const type2tc &out_type)

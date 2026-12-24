@@ -828,7 +828,9 @@ smt_astt smt_solver_baset::int_mode_fresh_fp_bits(
   assert_ast(mk_lt(bits, mk_smt_int(BigInt::power2(width))));
 
   // Unless the float is a NaN, its sign and whether it is zero still show in
-  // the bits: the sign bit, and a zero magnitude (#2579).
+  // the bits: the sign bit, and a zero magnitude (#2579). Under --ir a
+  // nondet float may be a NaN without a predicate, so only --ir-ieee can tell
+  // that the bits are no NaN pattern.
   smt_astt sign_bit = mk_smt_int(BigInt::power2(width - 1));
   smt_astt negative = ir_ieee_api->is_negative(fp);
   smt_astt sign_set = mk_le(sign_bit, bits);
@@ -839,10 +841,11 @@ smt_astt smt_solver_baset::int_mode_fresh_fp_bits(
     mk_and(
       mk_implies(is_zero, zero_magnitude),
       mk_implies(zero_magnitude, is_zero)));
+  smt_astt nan_bits = int_mode_bits_are_nan(bits, type);
+  if (ir_ieee)
+    facts = mk_and(facts, mk_not(nan_bits));
   if (nan)
-    facts = mk_and(
-      mk_implies(mk_not(nan), facts),
-      mk_implies(nan, int_mode_bits_are_nan(bits, type)));
+    facts = mk_ite(nan, nan_bits, facts);
   assert_ast(facts);
   return bits;
 }

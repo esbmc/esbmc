@@ -1874,6 +1874,7 @@ asserted, and `drain`.
 | PR | Branch | Status |
 |---|---|---|
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | this PR (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
+| esbmc#13095 | `vrs/ch10-string-insert-remove` | this PR: `String::insert`, `insert_str`, `remove` and `remove_matches` lowered; Ch10 (`String`) measured with the native frontend (60 crates, bounded; 4 to 12 with the expected verdict under Bitwuzla and Z3, none wrong), `scripts/vrs/ch10_harnesses.py`. 10 fixtures |
 | esbmc#13028 | `vrs/fix-12851-niche-tags` | this PR (part of esbmc#12851): enums with a niche tag laid out as rustc does; `scripts/vrs/niche_element_harnesses.py` (88 crates, bounded): 32 wrong verdicts on master, 0 with it, 24 rejected. 17 fixtures |
 | esbmc#13029 | `vrs/fix-12964-repr-align` | this PR (fixes esbmc#12964): objects, allocations and dangling pointers are aligned as rustc aligns them; 32 crates over a zero-sized type of alignment 4 added to Ch23 (18 with Kani's verdict before, 19 after under both solvers; 2 false alarms before, none after). 9 fixtures |
 | esbmc#12946 | `vrs/fix-12851-rust-layout` | merged 2026-12-23 (part of esbmc#12851): structs and enums with a tag of their own laid out at rustc's offsets, raw pointer casts of the other types rejected; 26 `layout_*` and `unsupported_layout_*` fixtures |
@@ -3650,3 +3651,93 @@ enum with a niche tag and data in a second variant.
 Next by priority: initialisation tracking (esbmc#12850, a false proof that Ch23 requires),
 then `Vec::insert`, `remove` and `swap_remove` of elements that are not integers (24
 crates above).
+
+### Native frontend: the alignment given to `dealloc` and `realloc` (esbmc#13034)
+
+Status: done in this PR (`vrs/fix-13034-dealloc-alignment`, esbmc#13079). Chosen by
+the rule that a wrong verdict outranks a missing feature: esbmc#13034 is a false
+proof, and `Vec::from_raw_parts` (Ch23) needs the same check for its allocation
+contract.
+
+Measured 2026-12-23 on ESBMC master `3557f221f` plus this PR (version 8.9.0, Linux
+x86_64, LLVM 22, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3,
+verify-rust-std `04af9455373`; nothing is copied from it). Miri from the same
+toolchain is the reference: Kani 0.69.0 does not compare the alignment and reports
+SUCCESSFUL for every program below but the wrong size.
+
+| Program | Miri | Master (both solvers) | This PR (both solvers) |
+|---|---|---|---|
+| `dealloc` or `realloc` with another alignment | undefined | SUCCESSFUL | FAILED |
+| `dealloc` with another alignment for one of six inputs | undefined | SUCCESSFUL | FAILED |
+| `dealloc` of a `Box<u32>` with alignment 1 | undefined | SUCCESSFUL | FAILED |
+| `Box::<u64>::from_raw` of an allocation of alignment 16 | undefined | SUCCESSFUL | FAILED |
+| drop of a `Box<u64>` whose pointer was overwritten with an allocation of alignment 32, or of size 16 | undefined | SUCCESSFUL | FAILED |
+| `Rc::<u64>::from_raw` into a hand-made allocation of alignment 16 | undefined | SUCCESSFUL | FAILED |
+| matching layouts from `alloc`, `alloc_zeroed`, `realloc`, `Box::new` | no error | SUCCESSFUL | SUCCESSFUL |
+
+Crates of the Ch6, 23, 24, 25, 26, 27, 29 and 31 generators, plain `esbmc main.rs`,
+8 s each, 4 jobs. No crate changes verdict, and the two solvers agree on all:
+
+| Result (774 crates) | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 648 (83.7%) | 648 (83.7%) | 648 (83.7%) |
+| wrong verdict | 0 | 0 | 0 |
+| rejected by the frontend or by rustc | 98 (12.7%) | 98 (12.7%) | 98 (12.7%) |
+| no verdict in 8 s | 28 (3.6%) | 28 (3.6%) | 28 (3.6%) |
+
+Bounded evidence, as stated in the challenges' own sections; no challenge is solved.
+
+**Not covered.** The drop of a box of an unsized type (`Box<[T]>`, `Box<dyn Trait>`),
+or of a type whose size in the frontend is not rustc's, asserts no layout.
+
+Next: esbmc#13033 (`repr(packed)`), initialisation tracking (esbmc#12850), then by the
+ranking `split_off`, `Vec::from_raw_parts` with its allocation contract (the alignment
+half can use `__ESBMC_alloc_align`) and `drain`.
+
+### Challenge 10 (`String`): harnesses measured (esbmc#13095)
+
+Measured 2026-12-23 on ESBMC 8.9.0, master `66347b7fd` plus this PR (the "Master"
+column: `83b4be528`), Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0,
+Z3 4.13.3, verify-rust-std `04af9455373` (unchanged, for the challenge text only: alloc's
+MIR runs, nothing is copied). Challenge 10 is open (tracking issue #61). Chosen because
+the Ch24 entry named it next and it had not been measured natively.
+
+`scripts/vrs/ch10_harnesses.py` writes 60 crates over the 15 listed functions, each with a
+`_fail` twin: `ascii` (3 nondeterministic ASCII chars), `wide` ("a\u{e9}\u{20ac}", index
+at any char boundary) and `surrogate` (UTF-16). **Bounded evidence:** the challenge asks
+for unbounded strings for 9 of the 15, so no result solves it. All 60 agree with
+native runs on feasible inputs. Kani 0.69.0 (CBMC 6.11.0, 7 GB, 150 s,
+`#[kani::unwind(8)]`, 4 for UTF-16) gives the expected verdict on 52; the other 8 have no
+verdict (5 timeouts, 2 out of memory, `replace_range_ascii` ends with no failed check).
+
+| Result (60 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict, plain BMC, 10 s (20 s for `insert`, `remove`) | 4 (6.7%) | 8 (13.3%) |
+| expected verdict, only with `--incremental-bmc --max-k-step 8`, 60 s | 0 | 4 (6.7%) |
+| wrong verdict | 0 | 0 |
+| no verdict | 4 (6.7%) | 12 (20.0%) |
+| rejected | 52 (86.7%) | 36 (60.0%) |
+
+The 12 with the expected verdict are the `wide` crates of `pop`, `leak`, `insert`,
+`insert_str`, `remove` and `remove_matches`. The 12 without are the `ascii` crates of the
+same functions: a `push` of a nondeterministic char has a symbolic length. On master
+Bitwuzla decides the 4 of `pop` and `leak` in 24 s or more; Z3 gives them no verdict in 70 s
+to 100 s.
+
+First stopping construct of the 36 rejected crates:
+
+| Construct | Crates |
+|---|---|
+| `from_utf16{le,be}{,_lossy}`: feature `str_from_utf16_endian` not allowed; with it allowed, the call in the crate is rejected | 16 |
+| `retain`, `replace_range`: `drop_in_place` (`ptr/mod.rs:809`) | 8 |
+| `split_off`: its `assert_failed` helper (`vec/mod.rs:3093`), as in Ch23 | 4 |
+| `drain`: the call in the crate, as in Ch23 | 4 |
+| `into_boxed_str`: `transmute` of a wide pointer (`non_null.rs:238`), as in Ch23 | 4 |
+
+**What a submission would need.** As for Challenge 23 above: contracts passing the ESBMC
+`--binary` workflow, for strings of any length. Reads of uninitialised memory, which the
+challenge requires to exclude, are not reported (esbmc#12850).
+
+Next: initialisation tracking (esbmc#12850) stays first by priority; then, by the
+ranking, `from_utf16*` (16 crates), the `drop_in_place` of `retain` and `replace_range` (8),
+and `split_off` (4 here, 8 in Ch23).
