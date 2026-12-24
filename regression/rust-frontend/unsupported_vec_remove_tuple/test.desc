@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust call at .*ptr/mod\.rs:642:.* in alloc code called at .*main\.rs:3:5:
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -1103,20 +1103,6 @@ class DataclassMixin:
         ast.fix_missing_locations(init_func)
         return init_func
 
-    def _build_tuple_from_fields(self, class_node, fields, predicate):
-        tuple_node = ast.Tuple(
-            elts=[
-                ast.Attribute(
-                    value=self.create_name_node("self", ast.Load(), class_node),
-                    attr=field["name"],
-                    ctx=ast.Load(),
-                ) for field in fields if field["kind"] == "instance" and predicate(field)
-            ],
-            ctx=ast.Load(),
-        )
-        self.ensure_all_locations(tuple_node, class_node)
-        return tuple_node
-
     def build_dataclass_repr(self, class_node, fields):
         parts = [ast.Constant(value=f"{class_node.name}(")]
         repr_fields = [f for f in fields if f["kind"] == "instance" and f["repr"]]

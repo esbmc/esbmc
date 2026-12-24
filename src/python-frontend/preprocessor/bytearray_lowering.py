@@ -10,7 +10,7 @@ reaching the converter, which would answer differently from CPython.
 import ast
 
 from preprocessor.not_callable_values import _preamble
-from preprocessor.rejection import attach_location
+from preprocessor.rejection import refuse_unsupported
 
 _MODULE = "esbmc_bytearray"
 _CLASS = "ESBMC_bytearray"
@@ -18,12 +18,6 @@ _ZEROS = "ESBMC_bytearray_zeros"
 _METHODS = {"append", "extend", "pop"}
 # A bytearray passed straight to one of these keeps the converter's checks.
 _CONVERTERS = {"complex", "int", "float"}
-
-
-def _refuse(node, module_name, detail):
-    exc = NotImplementedError(f"unsupported: {detail}")
-    attach_location(exc, node, module_name)
-    raise exc
 
 
 def _is_name(node, name):
@@ -166,10 +160,9 @@ def _route_extends(module, module_name, bound):
         if values is not None:
             node.args = [values]
         elif not (isinstance(arg, ast.Name) and arg.id in int_lists):
-            _refuse(
-                node, module_name,
-                "bytearray.extend is modelled only for a list[int], or a list, tuple or "
-                "bytes literal")
+            refuse_unsupported(
+                node, "bytearray.extend is modelled only for a list[int], or a list, tuple or "
+                "bytes literal", module_name)
 
 
 class _UnmodelledOps(ast.NodeVisitor):
@@ -188,7 +181,7 @@ class _UnmodelledOps(ast.NodeVisitor):
                 or _is_call_of(node, self.returns))
 
     def _refuse(self, node, detail):
-        _refuse(node, self.module_name, detail)
+        refuse_unsupported(node, detail, self.module_name)
 
     def visit_Attribute(self, node):  # pylint: disable=invalid-name,missing-function-docstring
         if isinstance(node.value, ast.Name) and node.value.id in self.bound \
@@ -239,10 +232,9 @@ def _route_calls(module, module_name):
         if _is_call_of(node, {"bytearray"}) and id(node) not in kept:
             model = _model_args(node, int_names)
             if model is None:
-                _refuse(
-                    node, module_name,
-                    "bytearray is modelled only with no argument, an int, a list or "
-                    "tuple literal, or a bytes literal")
+                refuse_unsupported(
+                    node, "bytearray is modelled only with no argument, an int, a list or "
+                    "tuple literal, or a bytes literal", module_name)
             routed[id(node)] = (node, model)
     return routed, kept
 
@@ -256,7 +248,7 @@ def _name_model_class(module, module_name, routed, kept):
         if not _is_name(node, "bytearray") or id(node) in callees:
             continue
         if id(node) not in types:
-            _refuse(node, module_name, "using bytearray as a value is not modelled")
+            refuse_unsupported(node, "using bytearray as a value is not modelled", module_name)
         node.id = _CLASS
 
 

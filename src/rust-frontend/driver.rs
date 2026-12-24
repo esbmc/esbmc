@@ -2175,15 +2175,11 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     }
 }
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
-// shifts the elements of a `Vec` or the bytes of a `String`, between raw
-// pointers to integers is one `memcpy` or `memmove`, so it is modelled without a
-// loop. alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
-fn core_integer_copy<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    body: &Body<'tcx>,
-    src: &Ty<'tcx>,
-    dst: &Ty<'tcx>,
-) -> bool {
+// shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
+// or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove` and
+// `swap_remove` are modelled for every sized element: a loop if it is not an integer.
+// alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
+fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
     let owner = body.source.def_id();
     let in_vec_deque = || {
@@ -2193,13 +2189,19 @@ fn core_integer_copy<'tcx>(
                 .is_some_and(|n| n.as_str() == "vec_deque")
         })
     };
-    let in_shift = || {
+    if matches!(
+        tcx.def_path_str(owner).as_str(),
+        "std::ptr::swap"
+            | "std::vec::Vec::<T, A>::insert_mut"
+            | "std::vec::Vec::<T, A>::try_remove"
+            | "std::vec::Vec::<T, A>::swap_remove"
+    ) {
+        return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
+    }
+    let in_string_shift = || {
         matches!(
             tcx.def_path_str(owner).as_str(),
-            "std::vec::Vec::<T, A>::insert_mut"
-                | "std::vec::Vec::<T, A>::try_remove"
-                | "std::vec::Vec::<T, A>::swap_remove"
-                | "std::string::String::insert"
+            "std::string::String::insert"
                 | "std::string::String::insert_str"
                 | "std::string::String::remove"
                 | "std::string::String::remove_matches"
@@ -2207,7 +2209,7 @@ fn core_integer_copy<'tcx>(
     };
     let krate = tcx.crate_name(owner.krate);
     (krate.as_str() == "core"
-        || krate.as_str() == "alloc" && (in_vec_deque() || in_shift())
+        || krate.as_str() == "alloc" && (in_vec_deque() || in_string_shift())
         || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
@@ -5419,7 +5421,7 @@ fn lower<'tcx>(
                                     | "<std::vec::Vec<T, A> as std::vec::ExtendFromWithinSpec>::spec_extend_from_within"
                             )
                             || binary_heap_item(tcx, body.source.def_id())
-                            || core_integer_copy(
+                            || core_copy(
                                 tcx,
                                 body,
                                 &copy.src.ty(&body.local_decls, tcx),
@@ -6233,8 +6235,8 @@ fn lower<'tcx>(
                     // `ptr::copy_nonoverlapping` and `ptr::copy` called from the
                     // crate's `unsafe` code are lowered in place, with the
                     // non-overlap check (`copy` allows overlap) and a
-                    // per-element copy that symex checks. core's own copies of
-                    // integers (one memcpy or memmove) and every copy of
+                    // per-element copy that symex checks. The copies
+                    // `core_copy` admits and every copy of
                     // zero-sized elements (no bytes) are lowered the same way;
                     // other pointees (a `Vec` growing with another alignment)
                     // keep the unmodelled statement: a modelled loop there
@@ -6245,7 +6247,7 @@ fn lower<'tcx>(
                                 .source_info
                                 .span
                                 .in_external_macro(tcx.sess.source_map())
-                            || core_integer_copy(
+                            || core_copy(
                                 tcx,
                                 body,
                                 &src.node.ty(&body.local_decls, tcx),

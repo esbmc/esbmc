@@ -574,22 +574,6 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
   return side2;
 }
 
-// Brings a shift count to the width of the shifted value, as SMT requires. A
-// wider count is saturated rather than truncated, so x << 2^32 does not become
-// x << 0: shifting by the width already gives the result of any larger count.
-static expr2tc shift_count(const expr2tc &value, const expr2tc &count)
-{
-  const type2tc &type = value->type;
-  if (count->type->get_width() < type->get_width())
-    return typecast2tc(type, count);
-  const BigInt width(type->get_width());
-  return if2tc(
-    type,
-    greaterthanequal2tc(count, constant_int2tc(count->type, width)),
-    constant_int2tc(type, width),
-    typecast2tc(type, count));
-}
-
 // The expr_ids whose operands convert_ast_node() does not convert up front.
 static bool skips_operand_conversion(expr2t::expr_ids id)
 {
