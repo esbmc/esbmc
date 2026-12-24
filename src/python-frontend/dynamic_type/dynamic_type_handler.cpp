@@ -1107,7 +1107,7 @@ exprt dynamic_type_handler::build_scalar_payload(
   exprt &elem_size)
 {
   exprt value_to_store = rhs;
-  if (rhs.type() == bool_type())
+  if (is_bool_type(type_utils::scalar_kind(rhs.type())))
     value_to_store =
       build_typecast(rhs, signedbv_typet(config.ansi_c.long_long_int_width));
 
@@ -1143,10 +1143,11 @@ exprt dynamic_type_handler::build_scalar_payload(
   if (value_to_store.type().is_pointer())
     return build_typecast(build_symbol(backing), pointer_typet(empty_typet()));
 
-  if (value_to_store.type() == long_long_int_type())
+  const type2tc stored_kind = type_utils::scalar_kind(value_to_store.type());
+  if (stored_kind == long_long_int_type2())
     return int_payload(build_symbol(backing));
 
-  if (value_to_store.type() == double_type())
+  if (stored_kind == double_type2())
     return double_payload(build_symbol(backing));
 
   const symbolt *copy_func =

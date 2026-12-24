@@ -3087,7 +3087,7 @@ exprt string_handler::handle_chr_conversion(
   }
 
   // Cast to int type if it's a different integer width
-  if (codepoint_expr.type() != int_type())
+  if (type_utils::scalar_kind(codepoint_expr.type()) != int_type2())
     codepoint_expr = build_typecast(codepoint_expr, int_type());
 
   // Find the __python_chr function symbol

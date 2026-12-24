@@ -352,7 +352,7 @@ list_elem_info python_list::get_list_element_info(
   // failed. Normalizing here, the single point every storage and lookup path
   // funnels through, keeps the two sides consistent. The type hash stays the
   // bool hash computed above, so only the stored representation/size widens.
-  if (elem.type() == bool_type())
+  if (is_bool_type(type_utils::scalar_kind(elem.type())))
   {
     symbolt &bool_as_long = converter_.create_tmp_symbol(
       op,

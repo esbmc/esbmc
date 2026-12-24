@@ -4432,8 +4432,9 @@ static bool numpy_reducer_has_unsupported_keywords(const nlohmann::json &call)
 
 static exprt numpy_cast_to_double(const exprt &value)
 {
-  return value.type() == double_type() ? value
-                                       : typecast_exprt(value, double_type());
+  return type_utils::scalar_kind(value.type()) == double_type2()
+           ? value
+           : typecast_exprt(value, double_type());
 }
 
 static exprt reduce_numpy_descriptor_values(
@@ -7663,8 +7664,9 @@ array_entries(const exprt &array, const std::vector<int> &shape)
       const exprt entry =
         np_index(row, from_integer(j, size_type()), row.type().subtype());
       entries.back().push_back(
-        entry.type() == double_type() ? entry
-                                      : typecast_exprt(entry, double_type()));
+        type_utils::scalar_kind(entry.type()) == double_type2()
+          ? entry
+          : typecast_exprt(entry, double_type()));
     }
   }
   return entries;

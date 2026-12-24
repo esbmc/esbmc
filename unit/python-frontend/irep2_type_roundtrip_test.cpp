@@ -660,3 +660,65 @@ TEST_CASE(
   REQUIRE_FALSE(th.is_numeric_scalar_type(migrate_type(signedbv_typet(8))));
   REQUIRE_FALSE(th.is_numeric_scalar_type(migrate_type(char_array)));
 }
+
+TEST_CASE(
+  "the scalar type tests name exactly one Python type",
+  "[python-frontend][irep2][scalar-types]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+  const bool int_encoding = GENERATE(false, true);
+  config.options.set_option("int-encoding", int_encoding);
+
+  contextt context;
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"_type", "Module"},
+    {"body", nlohmann::json::array()},
+    {"filename", "test.py"},
+    {"type_ignores", nlohmann::json::array()}};
+  python_converter converter(context, &ast, gs);
+  const type_handler &th = converter.get_type_handler();
+
+  struct scalar_case
+  {
+    typet type;
+    std::string name;
+    bool optional;
+  };
+  // migrate_type crashes on an array of unknown size.
+  const std::vector<scalar_case> cases = {
+    {bool_type(), "bool", true},
+    {long_long_int_type(), "int", true},
+    {signedbv_typet(512), int_encoding ? "int" : "", false},
+    {long_long_uint_type(), "uint64", true},
+    {double_type(), "float", true},
+    {uint256_type(), "uint256", false},
+    {float_type(), "", false},
+    {int_type(), "", false},
+    {char_type(), "", false},
+    {empty_typet(), "", false},
+    {any_type(), "", false},
+    {pointer_typet(double_type()), "", false},
+    {array_typet(int_type(), from_integer(4, size_type())), "bytes", false},
+    {array_typet(long_long_int_type(), from_integer(4, size_type())),
+     "",
+     false},
+    {array_typet(int_type(), nil_exprt()), "bytes", false},
+    {static_cast<const typet &>(get_nil_irep()), "", false},
+    {typet(), "", false}};
+  for (const scalar_case &c : cases)
+  {
+    INFO(c.type.pretty());
+    REQUIRE(th.type_to_string(c.type) == c.name);
+    REQUIRE(type_utils::is_optional_scalar(c.type) == c.optional);
+    REQUIRE(
+      type_utils::is_bytes_value(pointer_typet(c.type)) ==
+      (c.type == long_long_int_type()));
+    REQUIRE(
+      type_handler::int_storage_type(c.type) ==
+      (c.name == "int" ? long_long_int_type() : c.type));
+  }
+
+  config.options.set_option("int-encoding", false);
+}
