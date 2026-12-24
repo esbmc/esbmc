@@ -1,5 +1,5 @@
 CORE
 main.py
 --unwind 6
-^  file main\.py line 9 column 0$
+^  file .*main\.py line 9 column 0$
 ^VERIFICATION FAILED$

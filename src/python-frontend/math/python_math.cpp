@@ -1062,16 +1062,13 @@ exprt python_math::handle_divmod(
 
   // An unannotated parameter no call site types is a void* carrier. Read it
   // as an int, as binary arithmetic does, so the divmod lowering stays typed.
-  auto is_any_ptr = [](const exprt &e) {
-    return e.type().is_pointer() && e.type().subtype().is_empty();
-  };
   auto int_like = [this](const exprt &other) {
     const typet &t = other.type();
     return is_int(t) ? t : type_handler_.get_typet(std::string("int"));
   };
-  if (is_any_ptr(dividend))
+  if (python_expr::is_void_pointer(dividend.type()))
     dividend = typecast_exprt(dividend, int_like(divisor));
-  if (is_any_ptr(divisor))
+  if (python_expr::is_void_pointer(divisor.type()))
     divisor = typecast_exprt(divisor, int_like(dividend));
   // A bool operand is an int in arithmetic: divmod(7, True) == (7, 0).
   if (is_bool_type(migrate_type(dividend.type())))

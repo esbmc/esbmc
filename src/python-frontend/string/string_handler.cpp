@@ -2180,7 +2180,8 @@ static expr2tc none_pointer_test(const exprt &operand)
 {
   const typet &t = operand.type();
   if (
-    !t.is_pointer() || (t.subtype().id() != "empty" && !t.subtype().is_array()))
+    !python_expr::is_void_pointer(t) &&
+    !(t.is_pointer() && t.subtype().is_array()))
     return expr2tc();
   expr2tc p;
   migrate_expr(operand, p);
