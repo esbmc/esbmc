@@ -70,7 +70,7 @@ public:
 
   void swap(tuple &other)
   {
-    Head temp = this->head;
+    typename std::remove_reference<Head>::type temp = this->head;
     this->head = other.head;
     other.head = temp;
     this->tail.swap(other.tail);
@@ -182,7 +182,7 @@ constexpr bool operator<(const tuple<T1...> &lhs, const tuple<T2...> &rhs)
 {
   if (std::get<0>(lhs) < std::get<0>(rhs))
     return true;
-  if (std::get<0>(lhs) > std::get<0>(rhs))
+  if (std::get<0>(rhs) < std::get<0>(lhs))
     return false;
   return lhs.tail < rhs.tail;
 }

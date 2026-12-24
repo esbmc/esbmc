@@ -1022,7 +1022,7 @@ std::string function_call_builder::subscript_receiver_class(
   const symbolt *base_sym = converter_.find_symbol(base_sid.to_string());
   if (!base_sym)
     return "str";
-  if (base_sym->get_type() != converter_.get_type_handler().get_list_type())
+  if (!type_handler::is_list_type(base_sym->get_type()))
   {
     const std::string cls = dict_sole_class(*base_sym);
     return cls.empty() ? "str" : cls;

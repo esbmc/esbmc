@@ -416,6 +416,19 @@ public:
     return flags;
   }
 
+  /// Whether @p annotation names a set type: `set`, `Set`, `frozenset`, or one
+  /// of them subscripted.
+  static bool is_set_annotation(const nlohmann::json &annotation)
+  {
+    if (!annotation.is_object())
+      return false;
+    const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
+                                   ? annotation["value"]
+                                   : annotation;
+    const std::string name = base.value("id", "");
+    return name == "set" || name == "Set" || name == "frozenset";
+  }
+
   // Whether an annotation spells a union with None (`T | None`,
   // `Union[T, None]`).
   static bool annotation_admits_none(const nlohmann::json &ann)

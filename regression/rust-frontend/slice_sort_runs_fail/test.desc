@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 17 function .*\n\s+assertion failed: calls != 4161$
+^VERIFICATION FAILED$

@@ -506,9 +506,9 @@ void bmct::record_violated_properties(
     if (weak_invariant)
       weak_invariant_detected = true;
     goto_functionst::property_verdicts.record(
-      property_key(*step.source.pc, description),
+      property_key(*step.source.pc, description, step.pointer),
       weak_invariant ? property_verdictt::Unknown : property_verdictt::Failed,
-      property_location(*step.source.pc, description),
+      property_location(*step.source.pc, description, step.pointer),
       weak_invariant ? weak_invariant_note : "");
   }
 }
@@ -2417,7 +2417,7 @@ void bmct::note_live_claims(const symex_target_equationt &eq)
   for (const auto &step : eq.SSA_steps)
     if (step.is_assert() && !step.instance.empty())
       live_claims.insert(
-        property_key(*step.source.pc, id2string(step.comment)));
+        property_key(*step.source.pc, id2string(step.comment), step.pointer));
 }
 
 bool bmct::is_dead_copy(const claim_slicer &claim) const
@@ -2756,7 +2756,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     if (res)
     {
       if (res == P_SATISFIABLE)
-        ++interleaving_failed;
+        keep_failed_interleaving(eq);
 
       // --dead-code-check has to see every interleaving before it can call a
       // branch dead: each *live* probe comes back SAT, so stopping here would
@@ -2849,7 +2849,29 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     }
   }
 
+  restore_failed_interleaving(eq);
   return interleaving_failed > 0 ? P_SATISFIABLE : res;
+}
+
+void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)
+{
+  ++interleaving_failed;
+  if (
+    interleaving_failed == 1 && options.get_bool_option("all-runs") &&
+    !options.get_bool_option("multi-property"))
+  {
+    failed_solver = std::move(runtime_solver);
+    failed_eq = eq;
+  }
+}
+
+void bmct::restore_failed_interleaving(
+  std::shared_ptr<symex_target_equationt> &eq)
+{
+  if (!failed_solver)
+    return;
+  runtime_solver = std::move(failed_solver);
+  eq = std::move(failed_eq);
 }
 
 void bmct::bidirectional_search(
@@ -3834,8 +3856,8 @@ smt_resultt bmct::multi_property_check(
     }
 
     // Skip a claim already found violated. property_key still merges two
-    // claims of one kind that symex raises at one instruction, such as the
-    // NULL checks of `*p + *q` (discussion #7900).
+    // claims of one kind that symex raises at one instruction, unless they are
+    // about different pointers (discussion #7900).
     bool is_verified = false;
     std::string claim_sig = claim.claim_msg + "\t" + claim.claim_loc;
     if (is_assert_cov)
@@ -4408,9 +4430,9 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
 
     const std::string description = id2string(step.comment);
     const property_locationt loc =
-      classified_location(options, *step.source.pc, description);
+      classified_location(options, *step.source.pc, description, step.pointer);
     verdict_table(loc).record(
-      property_key(*step.source.pc, description),
+      property_key(*step.source.pc, description, step.pointer),
       property_verdictt::NotChecked,
       loc);
   }
