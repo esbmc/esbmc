@@ -3833,3 +3833,93 @@ Next: esbmc#13201 and esbmc#13179 (`ptr::copy` of 0 elements through a misaligne
 Ch2), both false proofs on challenge targets, and initialisation tracking (esbmc#12850), which
 no longer waits for esbmc#13120; then, by the ranking, `split_off`, `Vec::from_raw_parts` and
 `drain`.
+
+### Native frontend: `offset_from` outside the allocation (esbmc#13201)
+
+Status: done in this PR (`vrs/fix-13201-offset-from-bounds`, esbmc#13251). Chosen by the
+rule that a wrong verdict outranks a missing feature: `offset_from` is a target of Ch3 and
+Ch6, and master proved programs that break its safety contract ("the memory range between
+the two pointers must be in bounds of that object").
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `9f6942ad1` with and without this PR, Linux
+x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla and Z3; core's and alloc's MIR
+runs, nothing is copied from verify-rust-std (pin `04af9455373`, unchanged). "Expected" is
+the contract's verdict; CBMC was not run on these crates.
+
+`scripts/vrs/ch3_harnesses.py` gains 26 crates, `offset_from_bounds_*`: one pointer moves by
+a nondeterministic `wrapping_add` from an 8-element array, over the 13 pointees that are not
+`()`. All 262 Ch3 crates, plain `esbmc main.rs`, 60 s, the same under Bitwuzla and Z3:
+
+| Result (262 crates) | Master | This PR |
+|---|---|---|
+| expected verdict | 246 (93.9%) | 259 (98.9%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 13 (5.0%) | 0 |
+| rejected (`byte_add`, `byte_sub`, `byte_offset` on `()`) | 3 (1.1%) | 3 (1.1%) |
+
+The 836 crates of the Ch6, 17, 18, 23, 24 and 25 generators, 8 s, to look for false alarms in
+core's own uses (slice and `Vec` iterators):
+
+| Result (836 crates), the same on master and with this PR | Bitwuzla | Z3 |
+|---|---|---|
+| expected verdict | 735 (87.9%) | 732 (87.6%) |
+| wrong verdict | 0 | 0 |
+| rejected | 42 (5.0%) | 42 (5.0%) |
+| no verdict in 8 s | 59 (7.1%) | 62 (7.4%) |
+
+Under Z3 `align_to_4` and `align_to_mut_8` cross the 8 s cap in opposite directions; both are
+SUCCESSFUL in 6 to 11 s with and without this PR.
+
+Cost: `chars_count_nondet_fail` under Z3 takes 63 s instead of 41 s (two runs each, 2 jobs);
+`memrchr_rfind_pass` and `float_log_pass`, the other slow fixtures, do not change.
+
+Bounded evidence (8-element arrays); no challenge is solved.
+
+**Found on the way, not fixed.** `(p + k) - p` is simplified to `k` even when `k` elements
+wrap the address space, so `offset_from` after such a `wrapping_add` gives a wrong distance:
+a false proof and a false alarm (esbmc#13253, in the shared simplifier). An object that holds
+a `()` is larger than in Rust (esbmc#12622), so the bound is too wide there.
+
+Next: esbmc#13253, a write through a pointer to an immutable static (esbmc#13180) and
+initialisation tracking (esbmc#12850), all false proofs; then, by the ranking, `split_off`,
+`Vec::from_raw_parts` and `drain`.
+### Native frontend: alignment of a copy of 0 elements (esbmc#13179)
+
+Status: done in this PR (`vrs/fix-13179-zero-count-alignment`, esbmc#13236). Chosen by the
+rule that a wrong verdict outranks a missing feature: `ptr::copy` and
+`ptr::copy_nonoverlapping` are targets of Ch2, and master proved programs that pass them a
+misaligned pointer and a count of 0 ("even if the effectively copied size is 0, the pointers
+must be properly aligned"). The Ch2 crates assume `count > 0`, so they did not show it.
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `404313c4e` with and without this PR, Linux
+x86_64, LLVM 22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; nothing is copied
+from verify-rust-std (`04af9455373`, unchanged). "Expected" is the contract's verdict; CBMC
+was not run on these crates. **Bounded evidence** (4-element arrays, counts 0 to 2).
+
+`scripts/vrs/ch2_harnesses.py` gains 16 crates, `zero_count_*`: both functions on `char`,
+`u32`, `struct(u8, u16)` and a `repr(align(8))` struct, at nondeterministic byte offsets; a
+`_fail` crate drops the alignment clause for a count of 0 only. `--incremental-bmc
+--max-k-step 16`, 60 s; each takes under 3 s:
+
+| Result (16 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 8 (50%), 2 of them for another reason | 14 (87.5%) |
+| SUCCESSFUL, expected FAILED | 6 (37.5%) | 0 |
+| FAILED, expected SUCCESSFUL (esbmc#13242) | 2 (12.5%) | 2 (12.5%) |
+
+False alarms: of the 873 other crates of the Ch2, 6, 17, 23, 24, 25, 29 and niche-element
+generators, 66 contain the new assertion. Plain `esbmc main.rs`, 8 s, gives the same verdict
+with and without this PR on all 66, under each solver: 56 expected, 10 without a verdict.
+The layout fix below can reach the other 807: under
+Bitwuzla, 6 s, none changes its verdict either. All 1601 Rust fixtures pass under both solvers.
+
+**Fixed on the way.** A zero-sized field (`[u64; 0]`) had no padding before it, so its address
+could be misaligned: `&raw const s.b as usize % 4 == 0` failed for `repr(C) {u8, [u32; 0], u8}`,
+and the new assertion would have rejected a valid empty copy to such a field. It now lies at
+rustc's offset (`struct_zero_sized_field_offset_*`).
+
+**Found on the way, not fixed.** A copy of a struct that starts in the middle of an array
+element is valid Rust but fails as `incompatible base type` (esbmc#13242): the two crates above.
+
+No challenge is solved. Next: esbmc#13201 (`offset_from` outside the allocation, Ch3 and Ch6)
+and esbmc#13180 (a write to an immutable static), both false proofs, and initialisation
+tracking (esbmc#12850); then, by the ranking, `split_off`, `Vec::from_raw_parts` and `drain`.
