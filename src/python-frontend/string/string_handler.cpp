@@ -663,7 +663,7 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
-  if (type == none_type())
+  if (type_utils::is_none_type(type))
     return converter_.get_string_builder().build_string_literal("None");
   if (value.is_symbol() && python_expr::is_void_pointer(type))
     return untyped_to_string(value, location, true);
@@ -1468,10 +1468,9 @@ exprt string_handler::apply_format_specification(
     return convert_to_string(expr);
 
   // The 'c' type renders an integer as the character with that code point.
-  // Fold only 1-127 (printable-through-DEL ASCII) for a constant integer:
-  // code point 0 embeds a NUL (unreliable in the null-terminated string model)
-  // and > 127 is multi-byte UTF-8, so those fall through to the nondet
-  // handling.
+  // Fold only 0-127 (ASCII) for a constant integer: > 127 is multi-byte UTF-8,
+  // so it falls through to the nondet handling. Code point 0 is the array
+  // {NUL, NUL} of length 1, as chr(0) builds it (#12784).
   if (format == "c" && is_bv_type(probe))
   {
     exprt v = expr;
@@ -1483,7 +1482,7 @@ exprt string_handler::apply_format_specification(
         v = sym->get_value();
     }
     BigInt n;
-    if (v.is_constant() && !to_integer(v, n) && n >= 1 && n <= 127)
+    if (v.is_constant() && !to_integer(v, n) && n >= 0 && n <= 127)
     {
       std::vector<unsigned char> chars{
         static_cast<unsigned char>(n.to_uint64()), '\0'};
@@ -1774,7 +1773,7 @@ exprt string_handler::constant_to_string(const exprt &expr)
 {
   const typet &t = expr.type();
   // str(None) is repr(None): NoneType inherits object.__str__.
-  if (t == none_type())
+  if (type_utils::is_none_type(t))
     return converter_.get_string_builder().build_string_literal("None");
 
   const type2tc probe = python_expr::scalar_probe_type(t);
@@ -3360,17 +3359,37 @@ bool string_handler::is_single_binding(const std::string &var_name)
   return assign_count == 1 && !has_augassign;
 }
 
-// Whether @p var_name's only binding in @p ast is a call to the builtin chr().
-// The binding is read directly: get_var_value follows `b = a` to a's first
-// binding, which need not be its only one.
-static bool binds_only_builtin_chr(
+// Whether @p value is `f"{k:c}"` for a code point k: one character, which may
+// be a NUL that strlen does not count (#12784).
+static bool is_char_fstring(const nlohmann::json &value)
+{
+  const auto field = [](const nlohmann::json &node, const char *key) {
+    return node.is_object() && node.contains(key) ? node[key]
+                                                  : nlohmann::json();
+  };
+  const nlohmann::json parts = field(value, "values");
+  if (field(value, "_type") != "JoinedStr" || parts.size() != 1)
+    return false;
+  const nlohmann::json spec = field(field(parts[0], "format_spec"), "values");
+  const nlohmann::json code = field(field(parts[0], "value"), "value");
+  return field(parts[0], "conversion") == -1 && spec.size() == 1 &&
+         field(spec[0], "value") == "c" && code.is_number_integer() &&
+         code >= 0 && code <= 0x10FFFF;
+}
+
+// Whether @p var_name's only binding in @p ast is one character: a call to the
+// builtin chr() or `f"{k:c}"`. The binding is read directly: get_var_value
+// follows `b = a` to a's first binding, which need not be its only one.
+static bool binds_only_one_char(
   const nlohmann::json &ast,
   const std::string &function,
   const std::string &var_name)
 {
   const nlohmann::json decl =
     json_utils::find_var_decl(var_name, function, ast);
-  return decl.contains("value") && is_builtin_chr_call(ast, decl["value"]) &&
+  return decl.contains("value") &&
+         (is_builtin_chr_call(ast, decl["value"]) ||
+          is_char_fstring(decl["value"])) &&
          json_utils::count_name_bindings(ast, var_name) == 1;
 }
 
@@ -3492,9 +3511,10 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     }
   }
 
-  if (
-    binds_only_builtin_chr(
-      converter_.get_ast_json(), converter_.get_current_func_name(), var_name))
+  if (binds_only_one_char(
+        converter_.get_ast_json(),
+        converter_.get_current_func_name(),
+        var_name))
     return from_integer(1, size_type());
 
   return nil_exprt();

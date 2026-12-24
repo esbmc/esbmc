@@ -228,6 +228,11 @@ exprt python_list::build_list_at_call(
     return list_at_call;
   }
 
+  // The position below reads the index several times, so a call in it runs
+  // once, before the size is read, as CPython evaluates it (#13004).
+  const exprt once =
+    converter_.hoist_side_effecting_operand(index, element, "$list_idx$");
+
   // Get list size
   const symbolt *size_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -249,7 +254,7 @@ exprt python_list::build_list_at_call(
   converter_.add_instruction(size_call);
 
   const exprt size = build_symbol(size_var);
-  const expr2tc position = list_position(index, size, index_may_be_negative);
+  const expr2tc position = list_position(once, size, index_may_be_negative);
   exprt converted_index =
     build_typecast(migrate_expr_back(position), size_type());
 
@@ -5360,7 +5365,7 @@ exprt python_list::handle_index_access(
 
     if (
       recorded && index < recorded->size() &&
-      (*recorded)[index].second == none_type())
+      type_utils::is_none_type((*recorded)[index].second))
     {
       elem_type = none_type();
     }
@@ -6346,7 +6351,7 @@ exprt python_list::extract_pyobject_value(
   if (
     elem_type.is_pointer() &&
     (type_utils::is_char_storage(elem_type.subtype()) ||
-     is_bool_type(type_utils::scalar_kind(elem_type.subtype()))))
+     type_utils::is_none_type(elem_type)))
   {
     // String and None case: cast void* directly to the pointer type (no
     // dereference needed)

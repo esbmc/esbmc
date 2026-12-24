@@ -772,7 +772,7 @@ enum class store_kind
 store_kind kind_of(const typet &type, python_converter &converter)
 {
   // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
-  if (type == none_type())
+  if (type_utils::is_none_type(type))
     return store_kind::none;
   const type2tc type2 = scalar_probe_type(type);
   if (is_bool_type(type2))
@@ -862,8 +862,9 @@ std::optional<exprt> python_list::build_element_replacement(
 {
   // An instance built apart for a None slot is a stack value; the slot keeps
   // a reference to it, so it lives on the heap as a list literal's does.
-  const exprt rhs =
-    lhs.type() == none_type() ? as_object_reference(op, value) : value;
+  const exprt rhs = type_utils::is_none_type(lhs.type())
+                      ? as_object_reference(op, value)
+                      : value;
   if (!store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
@@ -2132,8 +2133,11 @@ exprt python_list::build_remove_list_call(
   const nlohmann::json &op,
   const exprt &elem)
 {
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "ValueError", "list.remove(x): x not in list");
+  exprt raise = list.is_set
+                  ? converter_.get_exception_handler().gen_exception_raise(
+                      "KeyError", "set.remove(x): x not in set")
+                  : converter_.get_exception_handler().gen_exception_raise(
+                      "ValueError", "list.remove(x): x not in list");
   codet throw_code("expression");
   throw_code.operands().push_back(raise);
 

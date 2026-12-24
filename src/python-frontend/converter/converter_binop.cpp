@@ -55,6 +55,20 @@ bool has_number_kind(const typet &t)
   return type_utils::is_number_type(scalar_probe_type(t));
 }
 
+/// The type two number types are compared in: a signed type holding every value
+/// of two ints, as a float would round an int past 2**53, and double for any
+/// other pair.
+typet common_number_type(const typet &a, const typet &b)
+{
+  auto signed_width = [](const type2tc &t) -> unsigned {
+    return is_bool_type(t) ? 2 : t->get_width() + is_unsignedbv_type(t);
+  };
+  const type2tc a_kind = scalar_probe_type(a), b_kind = scalar_probe_type(b);
+  if (is_floatbv_type(a_kind) || is_floatbv_type(b_kind))
+    return double_type();
+  return signedbv_typet(std::max(signed_width(a_kind), signed_width(b_kind)));
+}
+
 // Parse a constant integer from a Python AST argument node: a Constant int or
 // bool, or a UnaryOp(USub) over one (the parser emits negative literals that
 // way). Returns false when the node is not a compile-time integer.
@@ -1054,7 +1068,7 @@ exprt python_converter::guard_none_conversion(
 {
   // An Optional[str] keeps its str pointer type and holds None as null.
   const bool may_be_none =
-    operand.type() == none_type() ||
+    type_utils::is_none_type(operand.type()) ||
     (operand.type().is_pointer() && type_utils::is_string_type(operand.type()));
   if (
     !may_be_none || !current_block || !safe_to_emit_side_effecting_statement())
@@ -1622,7 +1636,9 @@ void python_converter::type_none_operands_as_list(exprt &logical_expr) const
   const typet list_type = type_handler_.get_list_type();
   exprt::operandst &operands = logical_expr.operands();
   const auto is_list = [&](const exprt &e) { return e.type() == list_type; };
-  const auto is_none = [](const exprt &e) { return e.type() == none_type(); };
+  const auto is_none = [](const exprt &e) {
+    return type_utils::is_none_type(e.type());
+  };
   if (std::any_of(operands.begin(), operands.end(), is_list))
     std::replace_if(
       operands.begin(), operands.end(), is_none, gen_zero(list_type));
@@ -2292,7 +2308,7 @@ bool python_converter::may_hold_none(const exprt &value) const
 {
   const typet &type = value.type();
   if (type.is_pointer())
-    return type != none_type() && !value.is_address_of();
+    return !type_utils::is_none_type(type) && !value.is_address_of();
   if (type_utils::is_optional_struct(type))
     return true;
   const symbolt *symbol =
@@ -2379,7 +2395,7 @@ void python_converter::guard_none_container(
   const typet dict_type = nullable_dict_pointee(rhs_type);
   const typet &t = rhs.type();
   const bool nullable_name =
-    (t == type_handler_.get_list_type() || t == none_type() ||
+    (t == type_handler_.get_list_type() || type_utils::is_none_type(t) ||
      (t.is_pointer() && type_utils::is_string_type(t))) &&
     container_is_name(element);
   if (dict_type.id().empty() && !nullable_name)
@@ -2407,7 +2423,7 @@ void python_converter::guard_none_typed_container(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  if ((op != "In" && op != "NotIn") || rhs.type() != none_type())
+  if ((op != "In" && op != "NotIn") || !type_utils::is_none_type(rhs.type()))
     return;
   typet rhs_type = rhs.type();
   guard_none_container(rhs, rhs_type, element);
@@ -3636,9 +3652,9 @@ void python_converter::guard_untyped_str_concat(
 static bool
 is_none_arithmetic(const std::string &op, const exprt &lhs, const exprt &rhs)
 {
-  if (rhs.type() == none_type())
+  if (type_utils::is_none_type(rhs.type()))
     return !(op == "Mod" && type_utils::is_string_type(lhs.type()));
-  return lhs.type() == none_type() && op != "In" && op != "NotIn";
+  return type_utils::is_none_type(lhs.type()) && op != "In" && op != "NotIn";
 }
 
 static void reject_opaque_array_operator(
@@ -4650,12 +4666,15 @@ bool python_converter::handle_none_check_setup(
   const exprt &lhs,
   const exprt &rhs)
 {
-  bool is_none_check = (op == "Is" || op == "IsNot") &&
-                       (lhs.type() == none_type() || rhs.type() == none_type());
+  bool is_none_check =
+    (op == "Is" || op == "IsNot") && (type_utils::is_none_type(lhs.type()) ||
+                                      type_utils::is_none_type(rhs.type()));
 
   if (!is_none_check && (op == "Eq" || op == "NotEq"))
   {
-    if (lhs.type() == none_type() || rhs.type() == none_type())
+    if (
+      type_utils::is_none_type(lhs.type()) ||
+      type_utils::is_none_type(rhs.type()))
       is_none_check = true;
   }
 
@@ -5848,8 +5867,9 @@ bool python_converter::scalar_order(
       return true;
     if (a.type() != b.type())
     {
-      a = typecast_exprt(a, double_type());
-      b = typecast_exprt(b, double_type());
+      const typet common = common_number_type(a.type(), b.type());
+      a = typecast_exprt(a, common);
+      b = typecast_exprt(b, common);
     }
     expr2tc a2, b2;
     migrate_expr(a, a2);
@@ -6088,6 +6108,44 @@ exprt python_converter::compare_tuple_with_list(
   return op == "Eq" ? equal : exprt(not_exprt(equal));
 }
 
+/// Strings, lists and dicts compare by content, numbers by value. A tuple
+/// holds its lists and dicts by reference, which `equality2tc` would compare
+/// (#13149, #13150).
+expr2tc python_converter::tuple_member_equality(
+  exprt li,
+  exprt ri,
+  const nlohmann::json &element)
+{
+  expr2tc eq2;
+  const bool strings = type_utils::is_string_type(li.type()) &&
+                       type_utils::is_string_type(ri.type());
+  if (!strings && has_number_kind(li.type()) && has_number_kind(ri.type()))
+  {
+    expr2tc lt2;
+    scalar_order(li, ri, element, lt2, eq2);
+    return eq2;
+  }
+  if (!strings && li.type() != ri.type())
+    return expr2tc();
+  // A nil equality is one the string comparison left to strcmp.
+  exprt equality = nil_exprt();
+  if (strings)
+    equality = handle_string_comparison("Eq", li, ri, element);
+  else if (type_handler::is_list_type(li.type()))
+    equality = python_list(*this, element).compare(li, ri, "Eq");
+  else if (dict_handler_->is_dict_type(ns.follow(li.type())))
+    equality = dict_handler_->compare(li, ri, "Eq");
+  if (!equality.is_nil())
+  {
+    migrate_expr(equality, eq2);
+    return eq2;
+  }
+  expr2tc l2, r2;
+  migrate_expr(li, l2);
+  migrate_expr(ri, r2);
+  return equality2tc(l2, r2);
+}
+
 exprt python_converter::handle_tuple_operations(
   const std::string &op,
   exprt &lhs,
@@ -6163,6 +6221,8 @@ exprt python_converter::handle_tuple_operations(
     lhs_is_tuple && rhs_is_tuple &&
     (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE"))
   {
+    lhs = hoist_side_effecting_operand(lhs, element, "$tuple_cmp$");
+    rhs = hoist_side_effecting_operand(rhs, element, "$tuple_cmp$");
     bool ok = true;
 
     // Strict lexicographic less-than over the first `limit` components of two
@@ -6240,6 +6300,9 @@ exprt python_converter::handle_tuple_operations(
   // pair unequal, as in Python; differing arity likewise.
   if (lhs_is_tuple && rhs_is_tuple && (op == "Eq" || op == "NotEq"))
   {
+    // A call runs once, not once per member read (#13148).
+    lhs = hoist_side_effecting_operand(lhs, element, "$tuple_cmp$");
+    rhs = hoist_side_effecting_operand(rhs, element, "$tuple_cmp$");
     const struct_typet &lt = to_struct_type(lhs.type());
     const struct_typet &rt = to_struct_type(rhs.type());
     const bool negate = op == "NotEq";
@@ -6257,43 +6320,12 @@ exprt python_converter::handle_tuple_operations(
     expr2tc result2 = gen_true_expr();
     for (size_t i = 0; i < lt.components().size(); i++)
     {
-      exprt li = tuple_handler_->get_tuple_element(lhs, lt, i);
-      exprt ri = tuple_handler_->get_tuple_element(rhs, rt, i);
-
-      expr2tc eq2;
-      if (
-        type_utils::is_string_type(li.type()) &&
-        type_utils::is_string_type(ri.type()))
-      {
-        // String content equality via the shared comparison machinery, which
-        // either folds to a boolean or sets up a strcmp(...) == 0 expression
-        // (signalled by a nil return — assemble it like the binop caller does).
-        exprt equality = handle_string_comparison("Eq", li, ri, element);
-        if (equality.is_nil())
-        {
-          expr2tc l2, r2;
-          migrate_expr(li, l2);
-          migrate_expr(ri, r2);
-          eq2 = equality2tc(l2, r2);
-        }
-        else
-          migrate_expr(equality, eq2);
-      }
-      else if (has_number_kind(li.type()) && has_number_kind(ri.type()))
-      {
-        expr2tc lt2;
-        scalar_order(li, ri, element, lt2, eq2);
-      }
-      else if (li.type() == ri.type())
-      {
-        expr2tc l2, r2;
-        migrate_expr(li, l2);
-        migrate_expr(ri, r2);
-        eq2 = equality2tc(l2, r2);
-      }
-      else
+      const expr2tc eq2 = tuple_member_equality(
+        tuple_handler_->get_tuple_element(lhs, lt, i),
+        tuple_handler_->get_tuple_element(rhs, rt, i),
+        element);
+      if (is_nil_expr(eq2))
         return constant_bool(false);
-
       result2 = and2tc(result2, eq2);
     }
 

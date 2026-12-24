@@ -1263,7 +1263,7 @@ exprt function_call_expr::repr_of_object(exprt &value) const
   const bool one_arg =
     call_["args"].size() == 1 &&
     (!call_.contains("keywords") || call_["keywords"].empty());
-  if (one_arg && value.is_symbol() && value.type() == none_type())
+  if (one_arg && value.is_symbol() && type_utils::is_none_type(value.type()))
     return none_or(
       value,
       converter_.get_string_handler().build_nondet_string_fallback(location));
@@ -7900,8 +7900,10 @@ exprt function_call_expr::call_field(
 
   for (const auto &arg_node : call_["args"])
   {
-    exprt arg = converter_.convert_argument(
-      call_, arg_node, call.arguments(), call.arguments().size());
+    exprt arg = to_value_expr(
+      converter_.convert_argument(
+        call_, arg_node, call.arguments(), call.arguments().size()),
+      converter_.ns);
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
     call.arguments().push_back(arg);
@@ -8480,7 +8482,7 @@ size_t function_call_expr::bind_call_receiver(
         converter_.current_lhs->type().is_pointer() &&
         (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
          converter_.current_lhs->type().subtype().id().empty() ||
-         converter_.current_lhs->type() == none_type()))
+         type_utils::is_none_type(converter_.current_lhs->type())))
       {
         const typet class_ptr = gen_pointer_type(call.type());
         converter_.current_lhs->type() = class_ptr;

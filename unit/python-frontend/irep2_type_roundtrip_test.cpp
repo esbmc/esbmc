@@ -611,6 +611,50 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "is_none_type accepts only a pointer to bool",
+  "[python-frontend][irep2][none-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  REQUIRE(type_utils::is_none_type(none_type()));
+  typet tagged_bool = bool_typet();
+  tagged_bool.cmt_constant(true);
+  REQUIRE(type_utils::is_none_type(pointer_typet(tagged_bool)));
+
+  const typet bool_array =
+    array_typet(bool_typet(), from_integer(4, size_type()));
+  // migrate_type crashes on an array without a size.
+  const typet unsized = array_typet(bool_typet(), nil_exprt());
+  struct_typet holds_unsized;
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  const std::vector<typet> others = {
+    bool_typet(),
+    empty_typet(),
+    any_type(),
+    bool_array,
+    pointer_typet(bool_array),
+    pointer_typet(none_type()),
+    pointer_typet(long_long_int_type()),
+    pointer_typet(unsignedbv_typet(1)),
+    pointer_typet(symbol_typet("tag-A")),
+    pointer_typet(code_typet()),
+    typet(),
+    static_cast<const typet &>(get_nil_irep()),
+    typet("pointer"),
+    pointer_typet(static_cast<const typet &>(get_nil_irep())),
+    unsized,
+    pointer_typet(unsized),
+    pointer_typet(pointer_typet(unsized)),
+    pointer_typet(holds_unsized)};
+  for (const typet &t : others)
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(type_utils::is_none_type(t));
+  }
+}
+
+TEST_CASE(
   "type_handler scalar and str tests agree on the legacy and IREP2 form",
   "[python-frontend][irep2][type-handler]")
 {
