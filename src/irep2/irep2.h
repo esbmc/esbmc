@@ -251,6 +251,8 @@ public:
   // read is enough.
   T *get()
   {
+    if (!ptr_)
+      return nullptr;
     detach();
     // Single-writer contract: relaxed is enough to invalidate the
     // cache; the next crc() recomputation will publish via release.

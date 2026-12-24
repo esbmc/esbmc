@@ -52,8 +52,9 @@ bool try_get_single_char_expr(
   }
 
   if (
-    allow_void_pointer && expr.type().is_pointer() &&
-    (expr.type().subtype().is_nil() || expr.type().subtype().id() == "empty"))
+    allow_void_pointer &&
+    (python_expr::is_void_pointer(expr.type()) ||
+     (expr.type().is_pointer() && expr.type().subtype().is_nil())))
   {
     exprt char_ptr = build_typecast(expr, pointer_typet(char_type()));
     char_expr = build_dereference(char_ptr, char_type());
