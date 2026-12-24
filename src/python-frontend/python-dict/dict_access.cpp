@@ -501,7 +501,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle list types
-  if (resolved_type == list_type)
+  if (type_handler::is_list_type(resolved_type))
   {
     exprt value_as_list_ptr_ptr =
       build_typecast(obj_value, pointer_typet(list_type));
