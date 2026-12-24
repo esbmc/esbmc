@@ -1526,20 +1526,8 @@ exprt function_call_expr::build_constant_from_arg() const
       return converter_.get_string_builder().build_string_literal(
         format_complex_string(real_val, imag_val));
     }
-
-    // Fall back: check if the expression has complex type.
-    bool is_simple_literal =
-      arg.contains("value") &&
-      (arg["value"].is_number_integer() || arg["value"].is_number_float() ||
-       arg["value"].is_string());
-    if (!is_simple_literal)
-    {
-      exprt value_expr = converter_.get_expr(arg);
-      if (
-        !value_expr.is_nil() && value_expr.statement() != "cpp-throw" &&
-        is_complex_type(value_expr.type()))
-        return handle_complex_to_str();
-    }
+    // A value typed complex is found by the str branch's own conversion, so
+    // the argument, a walrus say, is converted and run once (#12985).
   }
 
   // Handle str(): convert int to str
@@ -1825,6 +1813,8 @@ exprt function_call_expr::build_constant_from_arg() const
     converter_.convert_function_call_to_side_effect(value_expr);
     if (!value_expr.is_nil() && value_expr.statement() != "cpp-throw")
     {
+      if (is_complex_type(value_expr.type()))
+        return handle_complex_to_str();
       exprt dunder_result = str_of_object(value_expr, arg);
       if (!dunder_result.is_nil())
         return dunder_result;
