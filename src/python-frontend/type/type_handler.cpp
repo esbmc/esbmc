@@ -1307,15 +1307,24 @@ typet type_handler::get_list_type(const nlohmann::json &list_value) const
   return typet();
 }
 
+static const char *const list_type_id = "tag-struct __ESBMC_PyListObj";
+
 const typet type_handler::get_list_type() const
 {
   static const symbolt *list_type_symbol = nullptr;
-  const char *list_type_id = "tag-struct __ESBMC_PyListObj";
   list_type_symbol = converter_.symbol_table().find_symbol(list_type_id);
   assert(list_type_symbol);
   // Phase 4.3 (Part IV §5): pointer-to-symbol built IREP2-internal (symbol type
   // constructed natively, no legacy round-trip) and lowered at the seam.
   return lower_to_seam(pointer_type2tc(symbol_type2tc(list_type_symbol->id)));
+}
+
+bool type_handler::is_list_type(const typet &t)
+{
+  // Only a pointer to a symbol is migrated: migrate_type crashes on an array
+  // without a size.
+  return t.is_pointer() && t.subtype().is_symbol() &&
+         to_symbol_type(migrate_type(t.subtype())).symbol_name == list_type_id;
 }
 
 typet type_handler::get_tagged_object_type() const

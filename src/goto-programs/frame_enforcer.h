@@ -63,6 +63,15 @@ public:
     const locationt &loc,
     const std::string &scope_prefix);
 
+  /// \brief Capture the pointer each `*p` or `p->field` target goes through.
+  /// ASSERT mode then excuses the named member of a snapshotted variable the
+  /// pointer denoted on entry. Call after materialize_snapshots, before the
+  /// call.
+  void capture_pointee_targets(
+    const std::vector<expr2tc> &explicit_assigns,
+    goto_programt &dest,
+    const locationt &loc);
+
   /// \brief Enforce frame rule with configurable mode.
   /// For each snapshotted variable NOT in explicit_assigns, generates either
   /// ASSUME(var == snapshot_var) or ASSERT(var == snapshot_var).
@@ -150,6 +159,14 @@ private:
   /// Arrays whose post-havoc frame was withheld, snapshotted after the havoc
   /// for the compliance assertion.
   std::vector<snapshot_entryt> post_havoc_snapshots;
+
+  /// An assigns target reached through a pointer.
+  struct pointee_targett
+  {
+    expr2tc entry_ptr;          ///< The pointer's value on entry
+    std::vector<irep_idt> path; ///< Members named in its pointee, or empty
+  };
+  std::vector<pointee_targett> pointee_targets;
 
   std::string snapshot_prefix;
 

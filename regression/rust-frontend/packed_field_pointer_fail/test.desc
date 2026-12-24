@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+misaligned pointer dereference|Incorrect alignment
+^VERIFICATION FAILED$
