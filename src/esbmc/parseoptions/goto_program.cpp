@@ -79,6 +79,7 @@ void link_python_model_bodies([[maybe_unused]] goto_functionst &goto_functions)
 #include <goto-programs/assign_params_as_non_det.h>
 #include <goto2c/goto2c.h>
 #include <goto2lean/goto2lean.h>
+#include <goto2lean/goto2lean_program.h>
 #include <util/irep/irep.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
@@ -1203,11 +1204,20 @@ static void translate_to_lean_if_requested(
   std::string res;
   try
   {
-    res = goto2leant(
+    // Checked during symbolic execution, so not in the GOTO program.
+    for (const char *limit : {"stack-limit", "total-stack-limit"})
+      if (atol(options.get_option(limit).c_str()) > 0)
+        throw goto2lean_unsupported(
+          "goto2lean: unsupported --" + std::string(limit));
+    const bool int_mode = options.get_bool_option("int-encoding");
+    res =
+      cmdline.isset("goto2lean-program")
+        ? goto2lean_programt(ns, goto_functions, entry, int_mode).translate()
+        : goto2leant(
             ns,
             goto_functions,
             entry,
-            options.get_bool_option("int-encoding"),
+            int_mode,
             !options.get_bool_option("no-div-by-zero-check"))
             .translate();
   }
