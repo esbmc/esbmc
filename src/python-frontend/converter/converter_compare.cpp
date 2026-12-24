@@ -10,7 +10,6 @@
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
 #include <util/irep/migrate.h>
-#include <util/lang/python_types.h>
 #include <algorithm>
 #include <set>
 
@@ -513,9 +512,9 @@ exprt python_converter::try_lower_slice_member_is_none(
   // One operand must be the None literal; the other must be a member access
   // on a __ESBMC_PySliceObj struct.
   const exprt *member_side = nullptr;
-  if (lhs.type() == none_type() && rhs.id() == "member")
+  if (type_utils::is_none_type(lhs.type()) && rhs.id() == "member")
     member_side = &rhs;
-  else if (rhs.type() == none_type() && lhs.id() == "member")
+  else if (type_utils::is_none_type(rhs.type()) && lhs.id() == "member")
     member_side = &lhs;
   else
     return nil_exprt();
@@ -747,8 +746,8 @@ exprt python_converter::handle_none_comparison(
   const exprt &rhs)
 {
   const bool is_eq = (op == "Eq" || op == "Is");
-  const bool lhs_is_none = (lhs.type() == none_type());
-  const bool rhs_is_none = (rhs.type() == none_type());
+  const bool lhs_is_none = type_utils::is_none_type(lhs.type());
+  const bool rhs_is_none = type_utils::is_none_type(rhs.type());
 
   // Only handle actual None comparisons
   if (!lhs_is_none && !rhs_is_none)
@@ -784,12 +783,11 @@ exprt python_converter::handle_none_comparison(
     // exclude pointer to array (strings), as they could be Optional[str]
     // parameters
     if (
-      non_none.is_constant() &&
-      (!non_none.type().is_pointer() ||
-       (non_none.type().is_pointer() &&
-        !is_bool_type(type_utils::scalar_kind(non_none.type().subtype())) &&
-        non_none.type().subtype() != empty_typet() &&
-        !non_none.type().subtype().is_array())))
+      non_none.is_constant() && (!non_none.type().is_pointer() ||
+                                 (non_none.type().is_pointer() &&
+                                  !type_utils::is_none_type(non_none.type()) &&
+                                  non_none.type().subtype() != empty_typet() &&
+                                  !non_none.type().subtype().is_array())))
     {
       // None is never equal to non-None constant values
       // For == or is: return False

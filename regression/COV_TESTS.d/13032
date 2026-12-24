@@ -1,0 +1,3 @@
+regression/rust-frontend/object_align_fail
+regression/rust-frontend/object_align_read_fail
+regression/rust-frontend/object_align_ptr_read_fail

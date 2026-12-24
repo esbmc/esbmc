@@ -774,12 +774,33 @@ std::optional<typet> returned_scalar_type(
   return types.get_typet(returned);
 }
 
+/// The str type of \p name when its only binding, of \p bindings in \p scope,
+/// is a parameter of \p scope annotated `str` (#12935).
+static std::optional<typet> str_parameter_type(
+  const nlohmann::json &scope,
+  const std::string &name,
+  size_t bindings)
+{
+  if (bindings != 1 || !scope.contains("args"))
+    return std::nullopt;
+  for (const char *field : {"posonlyargs", "args", "kwonlyargs"})
+    for (const auto &param :
+         scope["args"].value(field, nlohmann::json::array()))
+      if (param.value("arg", "") == name)
+        return json_utils::is_name(
+                 param.value("annotation", nlohmann::json()), "str")
+                 ? std::optional<typet>(gen_pointer_type(signed_char_type()))
+                 : std::nullopt;
+  return std::nullopt;
+}
+
 /// The scalar type of a call argument: a literal, a call returning a scalar,
-/// or a name every binding of which, in the scope the lambda resolves names
-/// in, is a top-level assignment agreeing on one scalar type. Any other
-/// binding -- a parameter, a `global` write, an augmented or branch-local
-/// assignment -- makes the binding count exceed the top-level assignments,
-/// and answers nothing (#7745).
+/// a parameter annotated str and never rebound, or a name every binding of
+/// which, in the scope the lambda resolves names in, is a top-level
+/// assignment agreeing on one scalar type. Any other binding -- another
+/// parameter, a `global` write, an augmented or branch-local assignment --
+/// makes the binding count exceed the top-level assignments, and answers
+/// nothing (#7745).
 std::optional<typet> scalar_argument_type(
   const nlohmann::json &arg,
   const nlohmann::json &scope,
@@ -809,7 +830,10 @@ std::optional<typet> scalar_argument_type(
     agreed = one;
     ++bindings;
   }
-  if (bindings != count_scope_bindings(scope, name, scope))
+  const size_t all = count_scope_bindings(scope, name, scope);
+  if (bindings == 0)
+    return str_parameter_type(scope, name, all);
+  if (bindings != all)
     return std::nullopt;
   return agreed;
 }

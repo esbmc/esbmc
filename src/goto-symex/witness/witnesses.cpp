@@ -1004,8 +1004,9 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step)
   std::string assignment = "";
   if (
     !is_nil_expr(step.value) && is_constant_expr(step.value) &&
-    !is_constant_array2t(step.value) && !is_constant_struct2t(step.value) &&
-    !is_constant_union2t(step.value) && is_valid_witness_step(ns, step))
+    !is_constant_array2t(step.value) && !is_constant_array_of2t(step.value) &&
+    !is_constant_struct2t(step.value) && !is_constant_union2t(step.value) &&
+    is_valid_witness_step(ns, step))
   {
     assignment += from_expr(ns, "", step.lhs, presentationt::WITNESS);
     assignment += " == ";
@@ -1513,19 +1514,11 @@ static expr2tc zero_fill_array(
     if (!effective || !is_constant_array2t(effective))
       return expr2tc();
     elems = to_constant_array2t(effective).datatype_members;
-    // For concrete-size arrays the SMT layer (smt_convt::get_array) and
-    // frontend migrators populate one element per declared index, so
-    // datatype_members.size() must match array_size. A shortfall is an
-    // upstream invariant violation and would silently truncate the
-    // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
-    // arrays) cannot be checked here.
-    if (is_constant_int2t(at.array_size))
-    {
-      [[maybe_unused]] const BigInt &n = to_constant_int2t(at.array_size).value;
-      assert(
-        n == BigInt(elems.size()) &&
-        "constant_array2t element count != array_type2t::array_size");
-    }
+    // smt_convt::get_array cuts a large array short.
+    if (
+      is_constant_int2t(at.array_size) &&
+      to_constant_int2t(at.array_size).value > elems.size())
+      elems = read_flattened_elements(at, effective, root_expr, 1, smt_conv);
   }
 
   for (size_t i = 0; i < elems.size(); ++i)

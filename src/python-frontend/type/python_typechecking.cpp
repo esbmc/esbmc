@@ -218,9 +218,6 @@ exprt python_typechecking::build_none_check(const exprt &value_expr) const
     return migrate_expr_back(equality2tc(ve2, null2));
   }
 
-  if (resolved_type == none_type())
-    return true_exprt();
-
   return nil_exprt();
 }
 
@@ -252,7 +249,7 @@ bool python_typechecking::build_type_assertion(
   bool allow_none = false;
   for (const auto &type : effective_types)
   {
-    if (type == none_type())
+    if (type_utils::is_none_type(type))
     {
       allow_none = true;
       continue;

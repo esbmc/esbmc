@@ -1622,7 +1622,7 @@ exprt function_call_expr::handle_type_call() const
 
   // None's C type would otherwise name it "pointer" (#8764).
   std::string type_name =
-    arg_expr.type() == none_type()
+    type_utils::is_none_type(arg_expr.type())
       ? "NoneType"
       : type_handler_.get_python_type_name(arg_expr.type());
   if (type_name.empty())
@@ -1997,7 +1997,7 @@ exprt function_call_expr::handle_callable() const
 exprt function_call_expr::handle_typing_introspection() const
 {
   const auto &args = call_["args"];
-  const std::string &name = function_id_.get_function();
+  const std::string name = typing_introspection_name();
   if (args.size() != 1)
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", name + "() takes exactly one argument");
@@ -3356,7 +3356,7 @@ exprt function_call_expr::handle_print() const
 exprt function_call_expr::compute_element_truthiness(const exprt &element) const
 {
   // V.3: build the scalar truthiness predicate in IREP2.
-  if (element.type() == none_type())
+  if (type_utils::is_none_type(element.type()))
     return migrate_expr_back(gen_false_expr());
 
   const type2tc probe = python_expr::scalar_probe_type(element.type());

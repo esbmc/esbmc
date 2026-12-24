@@ -1349,6 +1349,14 @@ std::size_t goto_convertt::keep_reference_member_temporaries(
   return kept - stack.begin();
 }
 
+void goto_convertt::end_lifetime_with_scope(
+  const symbol_exprt &symbol,
+  const locationt &decl_location)
+{
+  if (!decl_location.get_bool("#unscoped"))
+    targets.destructor_stack.push_back(code_deadt(symbol));
+}
+
 void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
 {
   if (code.operands().size() != 1 && code.operands().size() != 2)
@@ -1422,10 +1430,7 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
   // top of the destructor stack
   const symbol_exprt symbol_expr(s->id, s->get_type());
 
-  {
-    code_deadt code_dead(symbol_expr);
-    targets.destructor_stack.push_back(code_dead);
-  }
+  end_lifetime_with_scope(symbol_expr, new_code.location());
 
   // do destructor
   //

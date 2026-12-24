@@ -370,6 +370,7 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   no_return_value_opt = sym.no_return_value_opt;
   validate_witness = sym.validate_witness;
   witness_cursor = sym.witness_cursor;
+  unresolved_reads = sym.unresolved_reads;
 
   // Art ptr is shared
   art1 = sym.art1;
@@ -709,6 +710,8 @@ void goto_symext::symex_assign_symbol(
   const bool hidden,
   const bool full_rhs_after_write)
 {
+  forget_unresolved_reads(to_symbol2t(lhs).thename);
+
   // Each failed dereference makes a fresh sink (make_failed_symbol), so a
   // write to one is never read back; its validity claim is already emitted.
   if (has_prefix(to_symbol2t(lhs).thename.as_string(), "symex::invalid_object"))
@@ -805,7 +808,8 @@ void goto_symext::symex_assign_structure(
   guard2tc &guard,
   const bool hidden)
 {
-  const struct_type2t &structtype = to_struct_type(lhs->type);
+  const type2tc layout = struct_layout(lhs->type);
+  const struct_type2t &structtype = to_struct_type(layout);
   const constant_struct2t &the_structure = to_constant_struct2t(lhs);
 
   // Explicitly project lhs fields out of structure, assignment will just undo

@@ -323,9 +323,17 @@ void goto_symext::propagate_assume_equality(const expr2tc &the_assumption)
              to_constant_floatbv2t(e).value.is_zero());
   };
 
-  if (is_symbol2t(lhs) && is_liftable(rhs))
+  // phi_function() skips a failed dereference's symbol, so a value lifted onto
+  // one would outlive the path that assumed it (#5369).
+  auto takes_value = [](const expr2tc &e) {
+    return is_symbol2t(e) &&
+           !has_prefix(
+             to_symbol2t(e).thename.as_string(), "symex::invalid_object");
+  };
+
+  if (takes_value(lhs) && is_liftable(rhs))
     cur_state->assignment(lhs, rhs);
-  else if (is_symbol2t(rhs) && is_liftable(lhs))
+  else if (takes_value(rhs) && is_liftable(lhs))
     cur_state->assignment(rhs, lhs);
 }
 
@@ -546,6 +554,17 @@ void goto_symext::symex_step(reachability_treet &art)
 
   case FUNCTION_CALL:
   {
+    // A function without a body, or one symex models, may write memory with no
+    // assignment to show for it.
+    struct forget_readst
+    {
+      goto_symext &symex;
+      ~forget_readst()
+      {
+        symex.unresolved_reads.clear();
+      }
+    } forget_reads{*this};
+
     expr2tc deref_code = instruction.code;
     replace_nondet(deref_code);
 
@@ -704,7 +723,8 @@ std::string goto_symext::assertion_message(
   const std::string comment = i.location.comment().as_string();
   if (!comment.empty())
     return comment;
-  return "assertion " + from_expr(ns, "", migrate_expr_back(i.guard));
+  return uncommented_assertion_prefix +
+         from_expr(ns, "", migrate_expr_back(i.guard));
 }
 
 void goto_symext::symex_assert()
