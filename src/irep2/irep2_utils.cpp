@@ -360,6 +360,14 @@ void get_address_taken(
     [&out](const expr2tc &op) { get_address_taken(op, out); });
 }
 
+expr2tc whole_object(expr2tc e)
+{
+  while (is_index2t(e) || is_member2t(e))
+    e =
+      is_index2t(e) ? to_index2t(e).source_value : to_member2t(e).source_value;
+  return e;
+}
+
 expr2tc root_symbol(const expr2tc &e)
 {
   expr2tc obj = e;

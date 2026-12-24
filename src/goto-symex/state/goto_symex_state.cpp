@@ -237,10 +237,7 @@ static bool exposes_foreign_pointer(const expr2tc &value, const symbol2t &lhs)
     if (exposes_foreign_pointer(base, lhs))
       return true;
 
-    expr2tc root = base;
-    while (is_member2t(root) || is_index2t(root))
-      root = is_member2t(root) ? to_member2t(root).source_value
-                               : to_index2t(root).source_value;
+    const expr2tc root = whole_object(base);
     if (is_symbol2t(root) && same_l1_object(to_symbol2t(root), lhs))
       return false;
 

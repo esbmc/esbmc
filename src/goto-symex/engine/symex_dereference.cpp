@@ -235,9 +235,39 @@ void symex_dereference_statet::rename(expr2tc &expr)
   goto_symex.cur_state->rename(expr);
 }
 
+expr2tc *
+symex_dereference_statet::unresolved_read(const read_locationt &location)
+{
+  // The inductive step and other threads change memory without a step here.
+  if (
+    config.ansi_c.has_hidden_writes || goto_symex.inductive_step ||
+    goto_symex.art1->get_cur_state().threads_state.size() != 1)
+    return nullptr;
+
+  for (auto &[read, value] : goto_symex.unresolved_reads)
+    if (read == location)
+      return &value;
+  return &goto_symex.unresolved_reads.emplace_back(location, expr2tc()).second;
+}
+
+void goto_symext::forget_unresolved_reads(const irep_idt &object)
+{
+  // The scan for address-taken locals names neither symex's own objects nor the
+  // fields of split ones, and a loop-invariant havoc stands for iterations
+  // whose writes it may not name.
+  const symbolt *symbol = ns.lookup(object);
+  if (
+    !symbol || has_prefix(object.as_string(), "symex") ||
+    art1->split_structs.is_field(object) || art1->is_shared_storage(*symbol) ||
+    in_loop_havoc_call || cur_state->source.pc->loop_invariant_havoc)
+    unresolved_reads.clear();
+}
+
 void symex_dereference_statet::dump_internal_state(
   const std::list<struct internal_item> &data)
 {
+  // The caller may write to the objects, and drops a write that reaches none.
+  goto_symex.unresolved_reads.clear();
   goto_symex.internal_deref_items.insert(
     goto_symex.internal_deref_items.begin(), data.begin(), data.end());
 }
