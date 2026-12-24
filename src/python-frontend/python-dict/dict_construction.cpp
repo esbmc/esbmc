@@ -132,7 +132,8 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   if (
     iterable_expr.is_code() &&
     iterable_expr.get("statement") == "function_call" &&
-    to_code_function_call(to_code(iterable_expr)).type() == list_type)
+    type_handler::is_list_type(
+      to_code_function_call(to_code(iterable_expr)).type()))
   {
     const code_function_callt &call =
       to_code_function_call(to_code(iterable_expr));
@@ -247,7 +248,7 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   converter_.add_instruction(index_init);
 
   exprt length_expr;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -701,7 +702,8 @@ exprt python_dict_handler::create_dict_from_literal(
       // A list value: record its uniform element type so a later d[k] list
       // read can type the inner elements (e.g. a list-of-tuples value, which
       // otherwise dereferences to void and aborts the dereference layer).
-      if (value_expr.type() == list_type && value_expr.is_symbol())
+      if (
+        type_handler::is_list_type(value_expr.type()) && value_expr.is_symbol())
       {
         element_type_registry &registry =
           converter_.get_element_type_registry();

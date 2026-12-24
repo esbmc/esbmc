@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  assertion return_value\$_half\$2 != 1\.25$
+^VERIFICATION FAILED$
