@@ -797,6 +797,8 @@ expr2tc dereferencet::dereference(
   if (!known_exhaustive)
     value = unresolved_value(src, lexical_offset, type, mode);
 
+  const bool weak_target = has_weak_target(points_to_set, type);
+
   // Where p can land: every target build_reference_to() produced a guard for.
   expr2tc resolved = gen_false_expr();
 
@@ -805,7 +807,14 @@ expr2tc dereferencet::dereference(
     expr2tc new_value, pointer_guard;
 
     new_value = build_reference_to(
-      target, mode, src, type, guard, lexical_offset, pointer_guard);
+      target,
+      mode,
+      src,
+      type,
+      guard,
+      lexical_offset,
+      weak_target,
+      pointer_guard);
     resolved = or2tc(resolved, pointer_guard);
 
     if (is_nil_expr(new_value))
@@ -1126,7 +1135,8 @@ void dereferencet::check_pointer_alignment(
   const type2tc &type,
   const expr2tc &deref_expr,
   const guard2tc &guard,
-  const expr2tc &what)
+  const expr2tc &what,
+  bool weak_target)
 {
   // Caller has already declared the access is known-unaligned (e.g.
   // member of a __attribute__((packed)) struct accessed through a
@@ -1152,12 +1162,49 @@ void dereferencet::check_pointer_alignment(
       return;
   }
 
+  /* This claim is not limited to `what`, so when p may point into an object
+   * whose base is less aligned than the access, only its address decides. */
+  if (weak_target)
+  {
+    check_alignment(
+      access_size_bits,
+      mul2tc(
+        bitsize_type2(),
+        typecast2tc(bitsize_type2(), typecast2tc(ptraddr_type2(), deref_expr)),
+        gen_long(bitsize_type2(), 8)),
+      guard,
+      expr2tc());
+    return;
+  }
+
   expr2tc ptr_offset_bits = create_pointer_offset_bits(deref_expr);
   simplify(ptr_offset_bits);
   /* The object is not known here -- build_reference_to() has yet to unpack the
    * descriptor -- so this pre-check keeps assuming the base carries the width.
    * The object-aware sites below make the claim that actually bites. */
   check_alignment(access_size_bits, ptr_offset_bits, guard, expr2tc());
+}
+
+bool dereferencet::has_weak_target(
+  const value_setst::valuest &points_to_set,
+  const type2tc &type) const
+{
+  // The object-aware checks claim a lone target on its own base.
+  if (points_to_set.size() < 2)
+    return false;
+
+  const BigInt access_bits = checked_access_bits(type, ns);
+  return access_bits != 0 &&
+         std::any_of(
+           points_to_set.begin(),
+           points_to_set.end(),
+           [&](const expr2tc &target) {
+             if (!is_object_descriptor2t(target))
+               return false;
+             const expr2tc &object = to_object_descriptor2t(target).object;
+             return !is_null_object2t(get_base_object(object)) &&
+                    object_base_alignment(object) * 8 < access_bits;
+           });
 }
 
 expr2tc dereferencet::create_pointer_offset_bits(const expr2tc &deref_expr)
@@ -1228,13 +1275,14 @@ expr2tc dereferencet::build_reference_to(
   const type2tc &type,
   const guard2tc &guard,
   const expr2tc &lexical_offset,
+  bool weak_target,
   expr2tc &pointer_guard)
 {
   expr2tc value;
   pointer_guard = gen_false_expr();
 
   // Perform alignment checking for applicable access patterns
-  check_pointer_alignment(mode, type, deref_expr, guard, what);
+  check_pointer_alignment(mode, type, deref_expr, guard, what, weak_target);
 
   if (is_unknown2t(what) || is_invalid2t(what))
   {
@@ -1919,15 +1967,18 @@ void dereferencet::construct_from_array(
   // No alignment guarantee: assert that it's correct. A packed access type has
   // alignment 1, whether it is the member being read or the whole struct.
   const bool packed_type = is_structure_type(type) && struct_union_packed(type);
-  if (!is_correctly_aligned && !mode.unaligned && !packed_type)
+  if (!mode.unaligned && !packed_type)
   {
     /* An array access is as aligned as its element, not as wide as its whole
      * extent (#12133). */
+    const BigInt own_bits = checked_access_bits(
+      is_array_type(type) ? get_base_array_subtype(type) : type, ns);
     const BigInt access_bits =
-      is_array_type(type)
-        ? checked_access_bits(get_base_array_subtype(type), ns)
-        : BigInt(deref_size);
-    if (access_bits != 0)
+      is_array_type(type) ? own_bits : BigInt(deref_size);
+    // The elements may promise less than the access needs (#13032).
+    if (object_base_alignment(value) * 8 < own_bits)
+      check_alignment(own_bits, offset, guard, value, whole_element);
+    else if (!is_correctly_aligned && access_bits != 0)
       check_alignment(access_bits, std::move(mod), guard, value, whole_element);
   }
 
