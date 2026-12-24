@@ -254,7 +254,11 @@ enum class rust_opt : uint32_t
   fn_to_pointer = 111,
   // dst, a fn pointer, is the thin raw pointer lhs. Asserted: lhs is the
   // address of a function taken as a fn pointer of dst's type.
-  pointer_to_fn = 112
+  pointer_to_fn = 112,
+  // f32::min and f64::min, or max, of lhs and rhs: the other operand if one is
+  // NaN, and either one if they are equal (-0.0 and 0.0).
+  float_min = 113,
+  float_max = 114
 };
 
 template <typename T>
