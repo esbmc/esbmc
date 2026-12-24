@@ -29,6 +29,31 @@ def BinOp.eval {w} : BinOp → BitVec w → BitVec w → BitVec w
   | .lshr, a, b => a >>> b
   | .ashr, a, b => a.sshiftRight' b
 
+/-- Compiled Lean cannot shift by a huge count, so run shifts with the count
+capped at the width, which gives the same value. -/
+def BinOp.evalCapped {w} (op : BinOp) (a b : BitVec w) : BitVec w :=
+  match op with
+  | .shl => a <<< min b.toNat w
+  | .lshr => a >>> min b.toNat w
+  | .ashr => a.sshiftRight (min b.toNat w)
+  | op => op.eval a b
+
+@[csimp] theorem BinOp.eval_eq_evalCapped : @BinOp.eval = @BinOp.evalCapped := by
+  funext w op a b
+  have cap : b.toNat < w ∧ min b.toNat w = b.toNat ∨
+      w ≤ b.toNat ∧ min b.toNat w = w := by omega
+  cases op <;> try rfl
+  all_goals
+    rcases cap with ⟨_, e⟩ | ⟨h, e⟩ <;>
+      simp only [BinOp.eval, BinOp.evalCapped, e, BitVec.shiftLeft_eq',
+        BitVec.ushiftRight_eq', BitVec.sshiftRight_eq']
+  · rw [BitVec.shiftLeft_eq_zero h, BitVec.shiftLeft_eq_zero (Nat.le_refl w)]
+  · rw [BitVec.ushiftRight_eq_zero h,
+      BitVec.ushiftRight_eq_zero (Nat.le_refl w)]
+  · ext i hi
+    simp only [BitVec.getElem_sshiftRight]
+    rw [dite_eq_right (by omega), dite_eq_right (by omega)]
+
 def CmpOp.eval {w} : CmpOp → BitVec w → BitVec w → Bool
   | .eq, a, b => a == b
   | .ne, a, b => a != b
