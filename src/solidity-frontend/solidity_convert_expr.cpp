@@ -1755,24 +1755,25 @@ bool solidity_convertert::get_contract_member_call_expr(
   // kind "typeConversion". In that case, unwrap the cast chain to find the
   // innermost contract variable reference.
   nlohmann::json resolved_caller = caller_expr_json;
-  while (resolved_caller.contains("nodeType") &&
-         resolved_caller["nodeType"] == "FunctionCall" &&
-         resolved_caller.value("kind", "") == "typeConversion" &&
-         resolved_caller.contains("arguments") &&
-         resolved_caller["arguments"].size() == 1)
+  while (SolidityGrammar::get_expression_t(resolved_caller) ==
+         SolidityGrammar::TypeConversionExpression)
   {
     resolved_caller = resolved_caller["arguments"][0];
   }
 
-  if (!resolved_caller.contains("referencedDeclaration"))
-  {
-    log_error("cannot resolve contract variable reference in inline type cast");
-    return true;
-  }
+  // `IReceiver(msg.sender).method()` casts an address, so there is no contract
+  // variable to find: the object is the cast itself.
+  const std::string resolved_type =
+    resolved_caller["typeDescriptions"].value("typeIdentifier", "");
+  const bool is_address_cast =
+    SolidityGrammar::get_expression_t(caller_expr_json) ==
+      SolidityGrammar::TypeConversionExpression &&
+    resolved_type.compare(0, 10, "t_contract") != 0;
+
+  // 0 is no declaration's id
+  const int contract_var_id = resolved_caller.value("referencedDeclaration", 0);
 
   side_effect_expr_function_callt call;
-  const int contract_var_id =
-    resolved_caller["referencedDeclaration"].get<int>();
   assert(!current_baseContractName.empty());
   const nlohmann::json &base_expr_json =
     find_decl_ref(contract_var_id); // contract
@@ -1781,7 +1782,26 @@ bool solidity_convertert::get_contract_member_call_expr(
   // current_ContractName; therefore, we need to extract the based contract name
   exprt base;
   std::string base_cname = "";
-  if (base_expr_json.empty())
+  if (is_address_cast)
+  {
+    if (get_expr(caller_expr_json, base))
+      return true;
+    base_cname = get_sol_contract(base.type());
+    assert(!base_cname.empty());
+    // The object modelling another instance of this contract is `this`, which
+    // would prove what only holds when the address is address(this).
+    if (base_cname == current_contractName)
+    {
+      log_error("Casting an address to the enclosing contract is unsupported");
+      return true;
+    }
+  }
+  else if (contract_var_id == 0)
+  {
+    log_error("cannot resolve contract variable reference in inline type cast");
+    return true;
+  }
+  else if (base_expr_json.empty())
   {
     // assume it's 'this'
     if (contract_var_id < 0 && resolved_caller.value("name", "") == "this")
@@ -2576,9 +2596,11 @@ bool solidity_convertert::get_new_object_expr(
       if (opt_name == "value")
       {
         exprt value_expr;
-        nlohmann::json val_type = expr["expression"]["argumentTypes"][0];
+        const nlohmann::json val_type = {
+          {"typeIdentifier", "t_uint256"}, {"typeString", "uint256"}};
         if (get_expr(opt, val_type, value_expr))
           return true;
+        convert_type_expr(ns, value_expr, unsignedbv_typet(256), opt);
 
         exprt this_expr;
         if (current_functionDecl)
