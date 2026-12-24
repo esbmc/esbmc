@@ -85,13 +85,10 @@ exprt python_dict_handler::handle_dict_get(
   // When no explicit default is given, dict.get() returns Optional[T]:
   // either the value (key found) or None (key not found). Use an Optional
   // struct so that `result is None` correctly checks the is_none field.
-  // Exception: for string result types (char array or char*), use a null char*
-  // to represent None instead. Storing a char* inside an Optional struct field
-  // causes the ESBMC SMT encoder's dereference layer to fail (is_struct_type
-  // assertion in dereference.cpp). A null char* is correctly handled by the
-  // isnone evaluator's pointer path: `result is None` => `result == NULL`.
-  // Also normalize the result type to char* (not char[0]) for consistency with
-  // handle_dict_subscript which always returns char* for string values.
+  // Exception: for string result types (char array or char*), use a null
+  // pointer to represent None instead. Storing a char* inside an Optional
+  // struct field causes the ESBMC SMT encoder's dereference layer to fail
+  // (is_struct_type assertion in dereference.cpp).
   const bool no_explicit_default = !has_explicit_default(args);
   const bool is_string_result =
     (result_type.is_array() &&
@@ -253,9 +250,7 @@ exprt python_dict_handler::handle_dict_get(
   }
   else if (no_explicit_default)
   {
-    // String/pointer type with no explicit default: assign NULL char* to
-    // represent None. The isnone evaluator's pointer path handles
-    // `result is None` by checking pointer == NULL.
+    // String/pointer type with no explicit default: NULL represents None.
     code_assignt default_assign(
       build_symbol(result_var), gen_zero(effective_result_type));
     default_assign.location() = location;
