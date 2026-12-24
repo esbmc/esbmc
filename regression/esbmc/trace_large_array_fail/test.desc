@@ -1,0 +1,5 @@
+CORE
+main.c
+--no-slice
+^  a\[1099511627775\] = 1 
+^VERIFICATION FAILED$
