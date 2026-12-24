@@ -586,6 +586,10 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  // Whether the members @p li and @p ri of two tuples are equal; nil when
+  // their types never compare equal.
+  expr2tc
+  tuple_member_equality(exprt li, exprt ri, const nlohmann::json &element);
 
   // Raises OverflowError (infinity) or ValueError (NaN) before a float
   // @p operand is converted to int, and with @p reject_none TypeError for a
@@ -3186,16 +3190,13 @@ private:
     const typet &array_type_for_dict,
     bool array_is_dict_pointer,
     const nlohmann::json &element);
-  bool subscript_targets_list_model(
-    const typet &array_type,
-    const typet &list_type) const;
+  bool subscript_targets_list_model(const typet &array_type) const;
   std::optional<exprt> try_dispatch_multidim_tuple_index(
     const exprt &array,
     const typet &array_type,
     const nlohmann::json &slice,
     const nlohmann::json &element,
-    bool tuple_index_targets_list_model,
-    const typet &list_type);
+    bool tuple_index_targets_list_model);
   std::optional<exprt> try_dispatch_multidim_tuple_axes(
     const exprt &array,
     const nlohmann::json &element,
@@ -3203,8 +3204,7 @@ private:
   std::optional<exprt> try_dispatch_chained_axis_index(
     const exprt &array,
     const nlohmann::json &element,
-    const std::vector<nlohmann::json> &idx_nodes,
-    const typet &list_type);
+    const std::vector<nlohmann::json> &idx_nodes);
   std::optional<exprt> try_dispatch_fancy_list_index(
     const exprt &array,
     const nlohmann::json &slice,
@@ -3616,6 +3616,9 @@ private:
   std::string user_class_of(const typet &type);
   void
   add_presence_flags(const nlohmann::json &class_node, struct_typet &clazz);
+  void flag_class_attrs_read_in_init(
+    const nlohmann::json &class_node,
+    struct_typet &clazz);
   std::vector<std::string>
   outside_stored_class_attrs(const nlohmann::json &class_node) const;
   exprt presence_flag_of(const exprt &member) const;
@@ -4617,6 +4620,8 @@ private:
   void prepend_runtime_numpy_view_prologue(
     const std::string &function_id,
     exprt &function_body);
+  void
+  declare_walrus_locals(const std::string &function_id, exprt &function_body);
   void bind_runtime_numpy_view_arguments(
     const nlohmann::json &statement,
     codet &target_block);
@@ -4726,6 +4731,8 @@ private:
   // and the names whose metadata reads them.
   std::map<std::string, numpy_runtime_view_layoutt> numpy_view_layout_vars_;
   std::vector<std::string> numpy_view_layout_locals_;
+  // The names a walrus binds, declared at the top of their function.
+  std::set<std::string> walrus_locals_;
   std::set<std::string> numpy_merged_views_;
   std::map<std::string, std::set<std::string>> numpy_view_other_sources_;
   std::set<std::string> numpy_view_storage_roots(const std::string &id) const;

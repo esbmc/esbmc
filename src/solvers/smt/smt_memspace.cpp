@@ -875,6 +875,16 @@ smt_astt smt_solver_baset::init_pointer_obj(
     }
   }
 
+  // Rounding an address inside the object up to an alignment must not wrap. An
+  // aligned base ensures it; a base aligned below its size does not (#13032).
+  if (type && type->get_bool("#exact_alignment"))
+    assert_expr(lessthanequal2tc(
+      end_sym,
+      constant_int2tc(
+        ptr_loc_type,
+        BigInt::power2(ptr_loc_type->get_width()) -
+          config.ansi_c.max_alignment())));
+
   // Kani's NonNull::dangling() is a small integer (#8207).
   if (const BigInt floor = first_object_address(); floor > 0)
     assert_expr(
