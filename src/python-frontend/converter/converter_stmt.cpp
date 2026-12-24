@@ -1552,7 +1552,9 @@ void python_converter::handle_assignment_type_adjustments(
 
   // The converse: a bool is narrower than an any-type member, so storing it
   // uncast writes one byte of the slot and leaves the others nondeterministic.
-  if (lhs.is_member() && lhs.type() == any_type() && has_bool_type(rhs))
+  if (
+    lhs.is_member() && python_expr::is_void_pointer(lhs.type()) &&
+    has_bool_type(rhs))
   {
     rhs = typecast_exprt(rhs, lhs.type());
     return;
@@ -1709,7 +1711,7 @@ void python_converter::handle_assignment_type_adjustments(
         // cast the RHS instead.
         if (
           lhs.type() == type_handler_.get_list_type() &&
-          rhs.type() == any_type())
+          python_expr::is_void_pointer(rhs.type()))
         {
           rhs = typecast_exprt(rhs, lhs.type());
         }
@@ -4989,7 +4991,8 @@ typet python_converter::resolve_any_subscript_array_type(
   const typet &current_type)
 {
   if (
-    current_type != any_type() || ast_node["value"].is_null() ||
+    !python_expr::is_void_pointer(current_type) ||
+    ast_node["value"].is_null() ||
     ast_node["value"].value("_type", std::string()) != "Subscript")
     return current_type;
 
@@ -5160,7 +5163,7 @@ typet python_converter::resolve_numpy_arithmetic_type(
   const type2tc kind = scalar_probe_type(type);
   const bool numeric = is_bv_type(kind) || is_floatbv_type(kind);
   if (
-    current_type == any_type() && numeric &&
+    python_expr::is_void_pointer(current_type) && numeric &&
     value.value("_type", "") == "Subscript" &&
     value["value"].value("_type", "") == "BinOp")
     return type;
@@ -5252,7 +5255,7 @@ typet python_converter::resolve_numpy_reducer_call_array_type(
     return current_type;
 
   const typet probed_type = ns.follow(call_probe.type());
-  if (probed_type.is_empty() || probed_type == any_type())
+  if (probed_type.is_empty() || python_expr::is_void_pointer(probed_type))
     return current_type;
 
   any_subscript_array_needs_copy_ = !call_probe.is_symbol();
@@ -7824,7 +7827,7 @@ void python_converter::declare_tag_for_binop_result(
     dynamic_type_handler_.bound_symbol_id(name).to_string());
   if (
     !on_spine && existing &&
-    migrate_symbol_type(*existing) != migrate_type(any_type()) &&
+    !python_expr::is_void_pointer(migrate_symbol_type(*existing)) &&
     !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
     !type_handler_.is_string_type(migrate_symbol_type(*existing)))
     throw std::runtime_error(
@@ -8358,7 +8361,7 @@ bool python_converter::try_bound_method_store(
   const locationt location = get_location_from_decl(ast_node);
   current_element_type = any_type();
   const exprt lhs = create_lhs_expression(target, nullptr, location);
-  if (lhs.type() != any_type())
+  if (!python_expr::is_void_pointer(lhs.type()))
     throw std::runtime_error(
       "storing a bound method in typed attribute '" +
       target["attr"].get<std::string>() + "' is not supported");
@@ -9054,7 +9057,8 @@ void python_converter::get_var_assign(
     // `rhs` is default-constructed (empty type) outside function scope, where
     // is_pointer() is false, so no extra nil guard is needed.
     if (
-      current_element_type == any_type() && rhs.type().is_pointer() &&
+      python_expr::is_void_pointer(current_element_type) &&
+      rhs.type().is_pointer() &&
       type_utils::is_char_storage(rhs.type().subtype()))
     {
       current_element_type = rhs.type();
@@ -9063,7 +9067,7 @@ void python_converter::get_var_assign(
     // An inferred annotation is just a guess; adopt the tagged type if the
     // RHS turns out tagged, same as an Any-annotated target below.
     if (
-      (current_element_type == any_type() ||
+      (python_expr::is_void_pointer(current_element_type) ||
        ast_node.value("_inferred_annotation", false)) &&
       type_handler_.is_tagged_scalar_type(rhs.type()))
     {
@@ -10697,7 +10701,7 @@ static exprt coerce_ternary_branch(
   if (
     branch.type().is_array() && result_type.is_pointer() &&
     (result_type.subtype() == branch.type().subtype() ||
-     result_type == any_type()))
+     python_expr::is_void_pointer(result_type)))
   {
     const exprt address = strings.get_array_base_address(branch);
     if (address.type() == result_type)

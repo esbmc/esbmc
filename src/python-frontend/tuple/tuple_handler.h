@@ -152,6 +152,24 @@ public:
     const locationt &loc,
     codet &target_block);
 
+  /// What an element of a tuple or list display finds before it is converted:
+  /// the size of the current block, and the element types if a walrus in it may
+  /// change them.
+  struct before_element
+  {
+    size_t planted_from = 0;
+    std::optional<element_type_registry> types;
+  };
+  before_element before_converting(const nlohmann::json &element) const;
+
+  /// Python reads an element before a later one runs. When the statements the
+  /// later one planted may change an element of @p elems, binds those a call or
+  /// they may change to temporaries, in order, ahead of them (#12771, #12911).
+  void keep_overwritten_elements(
+    const nlohmann::json &element,
+    std::vector<exprt> &elems,
+    const before_element &before);
+
 private:
   /// `lhs == member` for one element of a tuple membership test.
   expr2tc member_equality(
@@ -182,14 +200,6 @@ private:
     const nlohmann::json &element,
     const exprt &value,
     code_blockt &block);
-
-  /// Python reads an element before a later one runs. Rebinds each variable of
-  /// @p elems that the current block's statements from @p planted_from on may
-  /// write to a temporary read ahead of them (#12771).
-  void keep_overwritten_elements(
-    const nlohmann::json &element,
-    std::vector<exprt> &elems,
-    size_t planted_from);
 
   /// Index of the Starred node in @p targets, or targets.size() if none.
   exprt unpacked_list_source(const exprt &rhs, size_t i) const;

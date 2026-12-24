@@ -665,7 +665,7 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
     return nil_exprt();
   if (type_utils::is_none_type(type))
     return converter_.get_string_builder().build_string_literal("None");
-  if (value.is_symbol() && type == any_type())
+  if (value.is_symbol() && python_expr::is_void_pointer(type))
     return untyped_to_string(value, location, true);
   const type2tc probe = python_expr::scalar_probe_type(type);
   if (

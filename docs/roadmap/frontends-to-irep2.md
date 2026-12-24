@@ -7647,6 +7647,34 @@ are KNOWNBUG or FUTURE and still fail. Under Bitwuzla or the solver their flags 
 master the same tests time out, except `np_linalg_runtime_argument_once_edge`, which takes 81 s there and 90 s here with an identical
 GOTO program. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
 
+## 249. The comparisons with `any_type()` read the IREP2 type (2026-12-24)
+
+Entries 246 and 248 left the comparisons with `any_type()`, the `void *` of a value whose Python type is lost. All 40 now ask
+`python_expr::is_void_pointer`: 35 compared a legacy type, one of them with `pointer_typet(empty_typet())`, and five migrated both sides
+and compared those. The IREP2 overload now answers a nil type, as those five did. No refusal changed. Still legacy: the comparisons with `none_type()` and with the list type.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2234 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, partly a sample and partly chosen for these constructs; none of 215035 calls
+disagrees. The `--goto-functions-only` output of 1200 of them is identical to master's, apart from timings, temporary paths, `__file__`,
+`unpack`, `compvar` and temporary names.
+
+Each call was then made to answer false, one at a time. Existing tests change verdict for sixteen (for example `github_8913` for the key of
+an erased element, `github_7876` for an opaque parameter, `repr_untyped_param` for `repr`). New tests pin eleven more:
+`irep2_concat_untyped_number{,_fail}` (both operands), `irep2_dynamic_arg_untyped_param{,_fail}`, `irep2_none_attribute_to_list{,_fail}`,
+`irep2_ifexp_any_str`, `irep2_any_rebound_both_arms{,_fail}`, `irep2_set_of_attribute_list{,_fail}`, `irep2_any_none_in_str_list{,_fail}`,
+`irep2_rmul_any_param{,_fail}`, `irep2_boolop_any_operand_unsupported` and `irep2_untyped_receiver_method_unsupported`.
+`irep2_ifexp_any_str_fail` fails either way.
+
+Thirteen are not pinned. Eleven answer true without a verdict changing in the programs tried: `tag_none_flagged_attributes`,
+`refine_any_param_to_list`, `refine_any_param_from_elements`, `reject_if_symbolic_shape_param`, `upgrade_param_type_from_default`, the
+store of a bool into an any-typed member, `resolve_any_subscript_array_type`, `resolve_numpy_arithmetic_type`, both tests in
+`get_var_assign`, and `joins_divergent_kinds`. The test in `declare_tag_for_binop_result` was only seen to answer false, and no program
+reached the one in `resolve_numpy_reducer_call_array_type`.
+
+Unit tests 1089/1089. Of 239 tests that reach one of the less common comparisons with a matching type, the new ones included, four are
+KNOWNBUG and still fail; the other 235 pass under Bitwuzla or the solver their flags name, and 234 under Z3. `tagged_attr_store_fail`
+gives no verdict in 200 s under Z3 on master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
 ## 250. The comparisons with `none_type()` read the IREP2 type (2026-12-24)
 
 Entry 249 is the comparisons with `any_type()` (#13168). `None` is held as a `bool *`, and 54 places in the Python frontend compared a

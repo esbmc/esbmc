@@ -69,7 +69,9 @@ static size_t str_buffer_width(const type2tc &type)
 // when \p key has no such condition.
 static exprt any_element_object(const exprt &key)
 {
-  if (key.type() != any_type() || key.id() != "if" || key.op0().id() != "=")
+  if (
+    !python_expr::is_void_pointer(key.type()) || key.id() != "if" ||
+    key.op0().id() != "=")
     return nil_exprt();
   const exprt &type_id = key.op0().op0();
   if (
@@ -548,7 +550,7 @@ static exprt tagged_element_source(const type_handler &th, const exprt &elem)
 {
   if (th.is_tagged_scalar_type(elem.type()))
     return elem;
-  if (elem.type() != any_type() || elem.id() != "dereference")
+  if (!python_expr::is_void_pointer(elem.type()) || elem.id() != "dereference")
     return nil_exprt();
   const exprt &cast = elem.op0();
   if (cast.id() != "typecast" || cast.op0().id() != "member")
