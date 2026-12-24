@@ -3752,6 +3752,8 @@ was not run on these crates. **Bounded evidence** (4-element arrays, counts 0 to
 False alarms: of the 873 other crates of the Ch2, 6, 17, 23, 24, 25, 29 and niche-element
 generators, 66 contain the new assertion. Plain `esbmc main.rs`, 8 s, gives the same verdict
 with and without this PR on all 66, under each solver: 56 expected, 10 without a verdict.
+The layout fix below can reach the other 807: under
+Bitwuzla, 6 s, none changes its verdict either. All 1601 Rust fixtures pass under both solvers.
 
 **Fixed on the way.** A zero-sized field (`[u64; 0]`) had no padding before it, so its address
 could be misaligned: `&raw const s.b as usize % 4 == 0` failed for `repr(C) {u8, [u32; 0], u8}`,
