@@ -1133,14 +1133,20 @@ expr2tc tuple_handler::member_equality(
     exprt l = lhs;
     exprt r = member;
     exprt equality = converter_.handle_string_comparison("Eq", l, r, element);
+    expr2tc eq2;
     if (equality.is_nil())
     {
-      migrate_expr(l, l2);
-      migrate_expr(r, m2);
-      return equality2tc(l2, m2);
+      expr2tc r2;
+      migrate_expr(l, eq2);
+      migrate_expr(r, r2);
+      eq2 = equality2tc(eq2, r2);
     }
-    migrate_expr(equality, m2);
-    return m2;
+    else
+      migrate_expr(equality, eq2);
+    // A pointer str may hold None, which equals no str.
+    if (!lhs.type().is_pointer())
+      return eq2;
+    return and2tc(notequal2tc(l2, gen_zero(l2->type)), eq2);
   }
   const type2tc member_probe = python_expr::scalar_probe_type(member.type());
   if (lhs_is_any && (is_bv_type(member_probe) || is_bool_type(member_probe)))
