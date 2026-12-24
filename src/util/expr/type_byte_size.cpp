@@ -77,6 +77,9 @@ thread_local std::unordered_map<type2tc, member_offset_table, type2_hash>
 BigInt
 type_sizet::member_offset_bits(const type2tc &type, const irep_idt &member)
 {
+  if (is_complex_type(type))
+    return member_offset_bits(struct_layout(type), member);
+
   // empty union generate an array
   if (!is_struct_type(type))
     return 0;
@@ -675,15 +678,7 @@ expr2tc type_sizet::pointer_offset_bits(const expr2tc &expr)
   {
     const member2t &memb = to_member2t(expr);
 
-    BigInt result;
-    if (is_struct_type(memb.source_value->type))
-    {
-      result = member_offset_bits(memb.source_value->type, memb.member);
-    }
-    else
-    {
-      result = 0; // Union offsets are always 0.
-    }
+    BigInt result = member_offset_bits(memb.source_value->type, memb.member);
 
     // Also accumulate any pointer offset in the source object.
     expr2tc res_expr = bitsize(result);
@@ -745,9 +740,7 @@ expr2tc type_sizet::pointer_offset_bytes(const expr2tc &expr)
   if (is_member2t(expr))
   {
     const member2t &memb = to_member2t(expr);
-    BigInt bits = 0;
-    if (is_struct_type(memb.source_value->type))
-      bits = member_offset_bits(memb.source_value->type, memb.member);
+    BigInt bits = member_offset_bits(memb.source_value->type, memb.member);
     if (bits % 8 != 0)
       return expr2tc();
 
@@ -983,10 +976,15 @@ BigInt alignment(const typet &type, const namespacet &ns)
  * pack(n)` both leave members at offsets their own types do not require, and
  * the dereference check honours that (dereferencet::is_aligned_member). The
  * recursion mirrors alignment()'s: ns.follow() resolves symbol types only, so
- * an array of packed structs has to be reached through its subtype. */
+ * an array of packed structs has to be reached through its subtype. A type
+ * marked `#exact_alignment` promises alignment() only: Rust aligns a [u8; 16]
+ * to 1, where a C ABI may align it to its size (#13032). */
 static bool declines_alignment(const typet &type, const namespacet &ns)
 {
   const typet &t = ns.follow(type);
+
+  if (t.get_bool("#exact_alignment"))
+    return true;
 
   if (t.is_array())
     return declines_alignment(t.subtype(), ns);

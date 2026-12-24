@@ -1,6 +1,6 @@
 """Give a def or import that a later import or def rebinds a name of its own
-(#12870, #12895, #12897), or that an import nested below module level hides
-(#12896).
+(#12870, #12895, #12897), or a def that a later assignment of a function
+rebinds (#12948), or that an import nested below module level hides (#12896).
 
 The converter holds one meaning per module-level name: the first def, which
 also hides an import of that name wherever the import stands, or else the first
@@ -96,6 +96,16 @@ def _statement_binds(stmt):
         return _star_names(stmt)
     if isinstance(stmt, (ast.Import, ast.ImportFrom)):
         return [a.asname or a.name for a in stmt.names if a.asname or "." not in a.name]
+    return []
+
+
+def _assigned_function(stmt, defs):
+    """The name of `defs` that `stmt` binds again to a lambda or to a function
+    of `defs` by an assignment, as `f = lambda: 5` or `f = g` (#12948)."""
+    if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+            and getattr(stmt.targets[0], "id", None) in defs
+            and (isinstance(stmt.value, ast.Lambda) or getattr(stmt.value, "id", None) in defs)):
+        return [stmt.targets[0].id]
     return []
 
 
@@ -233,7 +243,8 @@ def _refuse_early_reads(body, name, sites, module_name):
             _split_reads(stmt, name)[1] and not all(map(_runs_no_function, stmts[index:]))
             for index, stmt in enumerate(stmts)):
         return
-    verb = "defining" if isinstance(rebinding, _FUNCTIONS) else "importing"
+    verb = ("defining" if isinstance(rebinding, _FUNCTIONS) else
+            "assigning" if isinstance(rebinding, ast.Assign) else "importing")
     over = "a def" if isinstance(body[sites[-2]], _FUNCTIONS) else "an import"
     exc = NotImplementedError(f"{verb} '{name}' over {over} of that name, which a function that "
                               "may already have run reads, is not supported")
@@ -284,12 +295,14 @@ def _reads_through_module(stmt, name, only_called):
 
 def _can_shadow(body, name, sites):
     """Whether what the imports at `sites` but the last bind `name` to keeps its
-    meaning under another name."""
+    meaning under another name. An assignment rebinds only defs."""
+    imports = [body[i] for i in sites[:-1] if not isinstance(body[i], _FUNCTIONS)]
+    if imports and any(isinstance(body[i], ast.Assign) for i in sites):
+        return False
     before = body[:sites[-1]]
     reads = [n for stmt in before for part in _split_reads(stmt, name) for n in part]
     reads += _split_reads(body[sites[-1]], name)[0]
     only_called = _plainly_called(body[:sites[-1] + 1], reads)
-    imports = [body[i] for i in sites[:-1] if not isinstance(body[i], _FUNCTIONS)]
     return not reads or all(_reads_through_module(stmt, name, only_called) for stmt in imports)
 
 
@@ -311,7 +324,10 @@ def _rename_rebound(module, name, sites):
         renamed = _unused_name(name, taken)
         taken[renamed] += 1
         stmt = body[index]
-        reads = [n for s in body[index + 1:following + 1] for n in _split_reads(s, name)[0]]
+        reads = [
+            n for s in body[index + 1:following + 1] for n in _split_reads(s, name)[0]
+            if not isinstance(n.ctx, ast.Store)
+        ]
         # A def that is only called has returned by the time its name is rebound.
         if not getattr(stmt, "decorator_list", True) and _all_called(module, reads):
             reads += _recursive_calls(stmt, name)
@@ -334,11 +350,13 @@ def _module_bindings(module):
 
 def _rebound_names(module):
     """The indices of the statements that bind each name that defs and imports
-    alone bind, more than once and to more than one object."""
+    alone bind, more than once and to more than one object. The last may be an
+    assignment of a function after defs."""
     body = module.body
     sites = defaultdict(list)
+    defs = _def_names(body)
     for index, stmt in enumerate(body):
-        for name in _statement_binds(stmt):
+        for name in [*_statement_binds(stmt), *_assigned_function(stmt, defs)]:
             sites[name].append(index)
     bound = _module_bindings(module)
     for name, indices in sites.items():

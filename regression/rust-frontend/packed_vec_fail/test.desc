@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: v\[2\]\.a != 77 \|\| v\[2\]\.b != 77
+^VERIFICATION FAILED$

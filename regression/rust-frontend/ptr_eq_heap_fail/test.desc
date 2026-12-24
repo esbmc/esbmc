@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+main\.rs line 27 function rust::
+^  assertion failed: std::ptr::eq\(tail, &list\)$
