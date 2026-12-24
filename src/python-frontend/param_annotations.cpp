@@ -338,6 +338,7 @@ protected:
   {
     for (const auto &module : modules_)
       collect_shadowing_names(module.read->at("body"), true);
+    index_imports();
   }
 
   const std::vector<python_param_annotations::module_ast> &modules_;
@@ -408,27 +409,50 @@ protected:
   {
     std::string module;
     std::string name;
+
+    bool operator==(const imported_name &) const = default;
   };
+  using import_map = std::map<std::string, std::vector<imported_name>>;
+
+  /// What `from m import f as g` in any scope binds each name to, per module.
+  std::vector<import_map> imports_;
+
+  static void collect_imports(const nlohmann::json &node, import_map &imports)
+  {
+    if (is_node(node, "ImportFrom"))
+    {
+      const nlohmann::json &module = node["module"];
+      for (const auto &alias : node["names"])
+        imports[alias[alias["asname"].is_null() ? "name" : "asname"]].push_back(
+          {module.is_null() ? "" : module.get<std::string>(), alias["name"]});
+    }
+    for (const auto &child : node)
+      if (child.is_structured())
+        collect_imports(child, imports);
+  }
+
+  void index_imports()
+  {
+    imports_.assign(modules_.size(), {});
+    for (size_t i = 0; i < modules_.size(); ++i)
+      collect_imports(modules_[i].read->at("body"), imports_[i]);
+  }
 
   /// What @p id is in @p caller after `from module import name as id`, or none
   /// when the caller does not import it so or also binds @p id otherwise.
   std::optional<imported_name>
   import_of(const std::string &id, size_t caller) const
   {
-    const nlohmann::json &ast = *modules_[caller].read;
-    for (const auto &stmt : ast["body"])
-      if (is_node(stmt, "ImportFrom"))
-        for (const auto &alias : stmt["names"])
-          if (
-            (alias["asname"].is_null() ? alias["name"] : alias["asname"]) == id)
-          {
-            if (json_utils::count_name_bindings(ast, id) != 1)
-              return std::nullopt;
-            const nlohmann::json &module = stmt["module"];
-            return imported_name{
-              module.is_null() ? "" : module.get<std::string>(), alias["name"]};
-          }
-    return std::nullopt;
+    const auto it = imports_[caller].find(id);
+    if (it == imports_[caller].end())
+      return std::nullopt;
+    const std::vector<imported_name> &found = it->second;
+    if (
+      std::count(found.begin(), found.end(), found[0]) !=
+      static_cast<ptrdiff_t>(
+        json_utils::count_name_bindings(*modules_[caller].read, id)))
+      return std::nullopt;
+    return found[0];
   }
 
   /// The module imported as @p name, when it defines @p func itself. The entry
@@ -442,27 +466,29 @@ protected:
     return std::nullopt;
   }
 
-  static bool imports_name(const nlohmann::json &ast, const std::string &name)
+  /// Whether module @p i imports @p func under its own name.
+  bool passes_on(size_t i, const std::string &func) const
   {
-    for (const auto &stmt : ast["body"])
-      if (is_node(stmt, "ImportFrom"))
-        for (const auto &alias : stmt["names"])
-          if (alias["name"] == name && alias["asname"].is_null())
-            return true;
-    return false;
+    const auto it = imports_[i].find(func);
+    return it != imports_[i].end() &&
+           std::any_of(
+             it->second.begin(), it->second.end(), [&](const auto &import) {
+               return import.name == func;
+             });
   }
 
   /// Whether the module imported as @p name binds @p func itself, if only on
   /// some path, rather than passing on one it imports.
   bool binds_itself(const std::string &name, const std::string &func) const
   {
-    return std::any_of(
-      modules_.begin(), modules_.end(), [&](const auto &module) {
-        return module.name == name &&
-               (find_function(module.read->at("body"), func) ||
-                (json_utils::count_name_bindings(*module.read, func) &&
-                 !imports_name(*module.read, func)));
-      });
+    for (size_t i = 0; i < modules_.size(); ++i)
+      if (
+        modules_[i].name == name &&
+        (find_function(modules_[i].read->at("body"), func) ||
+         (json_utils::count_name_bindings(*modules_[i].read, func) &&
+          !passes_on(i, func))))
+        return true;
+    return false;
   }
 
   /// The name of the function a call to @p func in @p caller reaches, seen
@@ -1016,7 +1042,7 @@ public:
   {
     resolves_classes_ = true;
     for (const auto &module : modules_)
-      collect_names(module.read->at("body"));
+      collect_base_names(module.read->at("body"));
   }
 
   /// A parameter annotated in one round types the calls its function passes
@@ -1030,6 +1056,7 @@ public:
       bound_.clear();
       poisoned_.clear();
       calls_.clear();
+      index_imports();
       for (size_t module = 0; module < modules_.size(); ++module)
         visit(modules_[module].read->at("body"), module, nullptr, false);
     } while (apply());
@@ -1039,15 +1066,13 @@ private:
   /// Names some class derives from. A call to the subclass can reach the
   /// base's `__init__` without being a call to the base.
   std::set<std::string> base_names_;
-  /// The names any scope of any module imports under each alias.
-  std::map<std::string, std::set<std::string>> aliased_;
 
-  void collect_names(const nlohmann::json &node)
+  void collect_base_names(const nlohmann::json &node)
   {
     if (node.is_array())
     {
       for (const auto &elem : node)
-        collect_names(elem);
+        collect_base_names(elem);
       return;
     }
     if (!node.is_object())
@@ -1055,12 +1080,8 @@ private:
     if (is_node(node, "ClassDef"))
       for (const auto &base : node["bases"])
         base_names_.insert(callee_name(base));
-    if (is_node(node, "ImportFrom"))
-      for (const auto &alias : node["names"])
-        if (!alias["asname"].is_null())
-          aliased_[alias["asname"]].insert(alias["name"].get<std::string>());
     for (const auto &child : node)
-      collect_names(child);
+      collect_base_names(child);
   }
 
   /// The function a call to @p name reaches, or for a class its `__init__`.
@@ -1087,6 +1108,16 @@ private:
     const nlohmann::json *ctor;
     size_t module;
   };
+
+  static bool imports_name(const nlohmann::json &ast, const std::string &name)
+  {
+    for (const auto &stmt : ast["body"])
+      if (is_node(stmt, "ImportFrom"))
+        for (const auto &alias : stmt["names"])
+          if (alias["name"] == name && alias["asname"].is_null())
+            return true;
+    return false;
+  }
 
   /// The `Cls(...)` a method receiver is: the call itself, or a name one module
   /// binds once, at top level, to it that the caller is or imports.
@@ -1169,7 +1200,7 @@ private:
     const std::string name = callee_key(func, caller);
     const std::optional<size_t> callee = resolve_callee(func, caller);
     if (
-      !callee || (is_node(func, "Name") &&
+      !callee || (is_node(func, "Name") && !import_of(func["id"], caller) &&
                   json_utils::count_name_bindings(
                     *modules_[caller].read, func["id"].get<std::string>()) > 1))
       return std::nullopt;
@@ -1302,6 +1333,23 @@ private:
            is_none_constant(defaults[i - required]);
   }
 
+  /// Whether @p func names an import whose module only binds it where this pass
+  /// types no def, as under an `if`: no def of that name elsewhere is called.
+  bool reaches_untyped_def(const nlohmann::json &func, size_t caller) const
+  {
+    if (!is_node(func, "Name"))
+      return false;
+    const std::optional<imported_name> import = import_of(func["id"], caller);
+    if (!import)
+      return false;
+    for (size_t i = 0; i < modules_.size(); ++i)
+      if (modules_[i].name == import->module)
+        return !defines(i, import->name) && !imports_[i].count(import->name) &&
+               !has_star_import(modules_[i].read->at("body")) &&
+               json_utils::count_name_bindings(*modules_[i].read, import->name);
+    return false;
+  }
+
   /// @p scope is the function or lambda the call is made in, or null.
   void visit_call(
     const nlohmann::json &call,
@@ -1313,7 +1361,8 @@ private:
       resolve_target(call["func"], caller);
     if (!target)
     {
-      poison(name);
+      if (!reaches_untyped_def(call["func"], caller))
+        poison(name);
       return;
     }
     if (modules_[target->module].name.empty() || !target->def)
@@ -1376,8 +1425,12 @@ private:
     if (name.empty())
       return;
     poisoned_.insert(name);
-    if (const auto it = aliased_.find(name); it != aliased_.end())
-      poisoned_.insert(it->second.begin(), it->second.end());
+    for (const auto &module : modules_)
+      for (const auto &stmt : module.read->at("body"))
+        if (is_node(stmt, "ImportFrom"))
+          for (const auto &alias : stmt["names"])
+            if (alias["asname"] == name)
+              poisoned_.insert(alias["name"].get<std::string>());
   }
 
   static bool opens_scope(const nlohmann::json &node)

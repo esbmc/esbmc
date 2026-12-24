@@ -1,5 +1,5 @@
 CORE
 main.py
 
-^  assertion !return_value\$_t\$1$
+^  assertion return_value\$_half\$\d+ != 1\.25$
 ^VERIFICATION FAILED$

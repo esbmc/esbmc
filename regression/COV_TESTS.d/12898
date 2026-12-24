@@ -1,8 +1,11 @@
 regression/python/github_12898
 regression/python/github_12898_class_alias_fail
 regression/python/github_12898_conditional_def
+regression/python/github_12898_conditional_def_other
+regression/python/github_12898_conditional_def_other_fail
 regression/python/github_12898_fail
 regression/python/github_12898_kinds_fail
+regression/python/github_12898_local_alias
 regression/python/github_12898_local_alias_fail
 regression/python/github_12898_reexport
 regression/python/github_12898_reexport_fail
@@ -11,3 +14,5 @@ regression/python/github_12898_same_name_fail
 regression/python/github_12898_tuple_list
 regression/python/github_12898_tuple_list_fail
 regression/python/github_12898_two_imports_refused
+regression/python/github_13118
+regression/python/github_13118_fail
