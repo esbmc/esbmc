@@ -1,0 +1,5 @@
+CORE
+main.c
+
+  assertion __imag__ p->f == 1
+^VERIFICATION FAILED$

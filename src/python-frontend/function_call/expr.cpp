@@ -1263,7 +1263,7 @@ exprt function_call_expr::repr_of_object(exprt &value) const
   const bool one_arg =
     call_["args"].size() == 1 &&
     (!call_.contains("keywords") || call_["keywords"].empty());
-  if (one_arg && value.is_symbol() && value.type() == none_type())
+  if (one_arg && value.is_symbol() && type_utils::is_none_type(value.type()))
     return none_or(
       value,
       converter_.get_string_handler().build_nondet_string_fallback(location));
@@ -4672,12 +4672,20 @@ bool function_call_expr::is_builtin_name_call(const std::string &name) const
          function_id_.get_prefix() == "py:" && call_["func"]["_type"] == "Name";
 }
 
+std::string function_call_expr::typing_introspection_name() const
+{
+  // Through the module's imports, so `typing.get_origin` after `import
+  // typing` is found as well as a `from typing import` of the name (#13063).
+  const std::string callee = json_utils::resolve_import(
+    converter_.ast(), json_utils::dotted_name(call_["func"]));
+  if (callee == "typing.get_origin" || callee == "typing.get_args")
+    return callee.substr(sizeof("typing.") - 1);
+  return "";
+}
+
 bool function_call_expr::is_typing_introspection_call() const
 {
-  const std::string &f = function_id_.get_function();
-  return (f == "get_origin" || f == "get_args") &&
-         call_["func"]["_type"] == "Name" &&
-         json_utils::is_imported_from(converter_.ast(), "typing", f);
+  return !typing_introspection_name().empty();
 }
 
 bool function_call_expr::is_iter_on_builtin_call() const
@@ -7892,8 +7900,10 @@ exprt function_call_expr::call_field(
 
   for (const auto &arg_node : call_["args"])
   {
-    exprt arg = converter_.convert_argument(
-      call_, arg_node, call.arguments(), call.arguments().size());
+    exprt arg = to_value_expr(
+      converter_.convert_argument(
+        call_, arg_node, call.arguments(), call.arguments().size()),
+      converter_.ns);
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
     call.arguments().push_back(arg);
@@ -8472,7 +8482,7 @@ size_t function_call_expr::bind_call_receiver(
         converter_.current_lhs->type().is_pointer() &&
         (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
          converter_.current_lhs->type().subtype().id().empty() ||
-         converter_.current_lhs->type() == none_type()))
+         type_utils::is_none_type(converter_.current_lhs->type())))
       {
         const typet class_ptr = gen_pointer_type(call.type());
         converter_.current_lhs->type() = class_ptr;

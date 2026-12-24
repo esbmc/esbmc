@@ -97,7 +97,7 @@ exprt python_converter::wrap_in_optional(
     value.type().is_struct() &&
     to_struct_type(value.type()).tag() == struct_type.tag())
     return value;
-  const bool is_none = value.type() == none_type();
+  const bool is_none = type_utils::is_none_type(value.type());
 
   // V.3: build the optional value { is_none, value } in IREP2, back-migrating
   // once. Both members are already-built value exprs (a bool literal and either
@@ -136,7 +136,7 @@ exprt python_converter::wrap_stored_if_optional(
     return value;
   // None and a scalar read are wrapped too: retyping the variable to either
   // one drops the None flag on the other path (#8248).
-  if (value.type() == none_type())
+  if (type_utils::is_none_type(value.type()))
     return wrap_in_optional(value, type);
   const typet &value_type = to_struct_type(type).get_component("value").type();
   // A dict stored into its Optional<dict> is wrapped as a scalar is (#9081).
@@ -637,7 +637,7 @@ typet python_converter::get_type_from_annotation(
           flags.has_int = true;
         else if (is_bool_type(kind))
           flags.has_bool = true;
-        else if (type == none_type())
+        else if (type_utils::is_none_type(type))
           has_none = true;
         else if (type == pointer_type())
         {

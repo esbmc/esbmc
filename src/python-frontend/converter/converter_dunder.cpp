@@ -609,9 +609,10 @@ void python_converter::retype_placeholder_to_class(
   const typet &existing = sym.get_type();
   const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
-    existing == none_type() || python_expr::is_void_pointer(existing) ||
-    is_signedbv_type(existing2) || is_unsignedbv_type(existing2) ||
-    is_floatbv_type(existing2) || is_bool_type(existing2);
+    type_utils::is_none_type(existing) ||
+    python_expr::is_void_pointer(existing) || is_signedbv_type(existing2) ||
+    is_unsignedbv_type(existing2) || is_floatbv_type(existing2) ||
+    is_bool_type(existing2);
 
   if (
     is_user_class_pointer(new_type) && existing_is_safe_placeholder &&
