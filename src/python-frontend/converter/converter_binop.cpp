@@ -6513,7 +6513,7 @@ exprt python_converter::handle_list_operations(
     if (!type_handler::is_list_type(rhs.type()))
       rhs = typecast_exprt(rhs, list_type);
     python_list list(*this, element);
-    return list.build_concat_list_call(lhs, rhs, element);
+    return list.build_add_list_call(lhs, rhs, element);
   }
 
   // list + <definitely-non-list> is a Python TypeError ("can only concatenate
