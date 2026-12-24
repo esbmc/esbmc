@@ -103,7 +103,7 @@ static bool is_python_list_model_type(
 {
   if (type.id() == "symbol")
     type = ns.follow(type);
-  if (type == list_type)
+  if (type_handler::is_list_type(type))
     return true;
 
   typet list_object_type = list_type;
@@ -118,7 +118,7 @@ static bool is_python_list_model_type(
   typet subtype = type.subtype();
   if (subtype.id() == "symbol")
     subtype = ns.follow(subtype);
-  return subtype == list_type || subtype == list_object_type;
+  return type_handler::is_list_type(subtype) || subtype == list_object_type;
 }
 
 static nlohmann::json normalize_bool_index_node(const nlohmann::json &node)
@@ -2092,8 +2092,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_axes(
 std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
   const exprt &array,
   const nlohmann::json &element,
-  const std::vector<nlohmann::json> &idx_nodes,
-  const typet &list_type)
+  const std::vector<nlohmann::json> &idx_nodes)
 {
   python_list list(*this, element);
   exprt current = array;
@@ -2102,10 +2101,7 @@ std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
     if (axis > 0)
     {
       const typet current_type = ns.follow(current.type());
-      const bool current_is_list_like = current_type.is_array() ||
-                                        current_type.is_pointer() ||
-                                        current_type == list_type;
-      if (!current_is_list_like)
+      if (!current_type.is_array() && !current_type.is_pointer())
         throw_numpy_too_many_indices_error(*this, element, idx_nodes.size());
     }
 
@@ -2122,15 +2118,15 @@ std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
 }
 
 bool python_converter::subscript_targets_list_model(
-  const typet &array_type,
-  const typet &list_type) const
+  const typet &array_type) const
 {
   // A parameter used in an `a[mask]` pattern decays to pointer-to-whole-
   // array (see register_function_argument), so recognizing it here needs
   // the same pointer unwrap already used for the dict/tuple cases above.
   const bool array_is_runtime_list =
-    array_type == list_type ||
-    (array_type.is_pointer() && ns.follow(array_type.subtype()) == list_type);
+    type_handler::is_list_type(array_type) ||
+    (array_type.is_pointer() &&
+     type_handler::is_list_type(ns.follow(array_type.subtype())));
   const bool array_is_builtin_array =
     array_type.is_array() ||
     (array_type.is_pointer() && ns.follow(array_type.subtype()).is_array());
@@ -2142,8 +2138,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_index(
   const typet &,
   const nlohmann::json &slice,
   const nlohmann::json &element,
-  bool tuple_index_targets_list_model,
-  const typet &list_type)
+  bool tuple_index_targets_list_model)
 {
   // Multi-dimensional indexing ``a[i, j, k, ...]`` for list/array-backed
   // models: lower to chained single-axis indexing `a[i][j][k]...`, one
@@ -2173,7 +2168,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_index(
   if (has_slice_dim)
     return try_dispatch_multidim_tuple_axes(array, element, idx_nodes);
 
-  return try_dispatch_chained_axis_index(array, element, idx_nodes, list_type);
+  return try_dispatch_chained_axis_index(array, element, idx_nodes);
 }
 
 std::optional<exprt> python_converter::try_dispatch_fancy_list_index(
@@ -2319,7 +2314,7 @@ std::optional<exprt> python_converter::try_dispatch_bool_mask_variable_index(
 
   // Fancy indexing through a variable holding a concrete literal
   // list of integers, e.g. `idx = [0, 2]; a[idx]`.
-  if (mask_type == type_handler_.get_list_type())
+  if (type_handler::is_list_type(mask_type))
     return try_dispatch_fancy_index_via_list_variable(array, slice, element);
 
   return std::nullopt;
@@ -2570,18 +2565,12 @@ exprt python_converter::handle_subscript_expr(const nlohmann::json &element)
       array, array_type_for_dict, array_is_dict_pointer, element))
     return *dict_result;
 
-  const typet list_type = type_handler_.get_list_type();
   const bool tuple_index_targets_list_model =
-    subscript_targets_list_model(array_type, list_type);
+    subscript_targets_list_model(array_type);
 
   if (
     std::optional<exprt> multidim_result = try_dispatch_multidim_tuple_index(
-      array,
-      array_type,
-      slice,
-      element,
-      tuple_index_targets_list_model,
-      list_type))
+      array, array_type, slice, element, tuple_index_targets_list_model))
     return *multidim_result;
 
   if (

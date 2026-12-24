@@ -7760,3 +7760,37 @@ was not seen to answer true.
 Unit tests 1092/1092. Of the 490 tests with a true answer, the new ones included, three are KNOWNBUG and still fail. The other 487 pass
 under Bitwuzla or the solver their flags name, and 481 under Z3; the remaining six give no verdict in 60 s, on master either. Not run:
 the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 253. The list type tests of the operators and subscripts read the IREP2 type (2026-12-24)
+
+Entries 251 and 252 are the container handlers and `converter_stmt.cpp`. The 38 comparisons with `get_list_type()` in `converter_binop.cpp` and
+`converter_expr.cpp` now go through `type_handler::is_list_type`: 35 call it, two were a copy of `is_list_value` and call that, and one is
+removed, as a chained subscript had already accepted every pointer. Ten functions lose the `list_type` parameter they only compared
+with. No refusal changed. Still legacy: about fifty comparisons in the other files of `converter/`, `function_call/`, `string/`, `numpy/`,
+`math/` and `lambda/`, and the two comparisons with the list struct itself in `is_python_list_model_type`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1368 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, drawn from those a grep for these constructs selects; 603 get a true answer and none
+disagrees. Their `--goto-functions-only` output is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`,
+`compvar` and one temporary named after an address.
+
+Each of the 35 calls was then made to answer false, one at a time. The new `irep2_list_*` tests pin 18: `percent_repr`, `or_none`,
+`other_kind`, `none_container`, `holds_none`, `repeat_variable`, `add_non_list`, `fancy_index` and `boolop_identity`, each with a `_fail`
+half, and the refusals `boolop_empty_unsupported`, `boolop_bool_unsupported`, `boolop_return_unsupported` and
+`times_list_unsupported`. Existing tests pin three more: the operand of a tuple concatenation (`github_9088`) and both operands of a list
+concatenation.
+
+Fourteen are not pinned. Six answer true without one of up to 25 tests changing its verdict: both operands of a set operation, the call
+operand of `resolve_list_call`, the cast of an untyped right operand of `+`, the first test of `is_python_list_model_type` and the first
+test of `subscript_targets_list_model`. Six were not seen to answer true: the pointer to a list in `boolop_operand_may_be_empty`,
+`is_list_value`, `is_python_list_model_type` and `subscript_targets_list_model`, and both tests of `is_list_model_type`. The last two, in
+`coerce_erased_arith_operands`, answer true for `[1] / 2.0` and `1.5 - [1]` held in variables. CPython raises a TypeError there and ESBMC
+reports success, before this change and after it; that is a separate defect, and no test pins the wrong answer.
+
+Two of the calls were not evaluated by any program of the sample: the second float test of `coerce_erased_arith_operands` and the pointee
+test of `is_list_model_type`.
+
+Unit tests 1093/1093. Of the 603 tests with a true answer, 19 are KNOWNBUG or FUTURE and still fail. The other 584 pass under Bitwuzla or
+the solver their flags name, `github_11484` needing more than 60 s, and 572 under Z3; ten of the remaining 12 give no verdict in 60 s, on
+master either, and two take 66 s on both. The new tests pass under both. The Z3 run of the 584 and the GOTO comparison predate the merge
+of entry 252. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
