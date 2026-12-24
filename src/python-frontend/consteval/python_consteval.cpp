@@ -1629,7 +1629,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
             folded->from_bytes = recv->from_bytes;
           return folded;
         };
-        auto case_map = [&](auto &&op) {
+        auto case_map = [&](const auto &op) {
           return unary(ascii_case_map(recv->from_bytes, op));
         };
 
