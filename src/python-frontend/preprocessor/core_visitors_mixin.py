@@ -518,11 +518,11 @@ class CoreVisitorsMixin:
     def _annotated_assign_for_value(self, target_id, node, was_defaultdict_call):
         """The AnnAssign this assignment's value implies, or None for no annotation.
 
-        Two values imply one: a `defaultdict(...)` call, whose value type the
-        empty Dict literal replacing it no longer carries, and a rewritten
-        nondet builder, whose element types live in its name and which would
-        otherwise leave the converter no return type to infer from
-        (esbmc/esbmc#7575).
+        Three values imply one: a `defaultdict(...)` call, whose value type the
+        empty Dict literal replacing it no longer carries, a rewritten nondet
+        builder, whose element types live in its name and which would otherwise
+        leave the converter no return type to infer from (esbmc/esbmc#7575),
+        and the name of a typed dict (#13047).
 
         The two cannot both apply -- by the time this runs a defaultdict call
         has become an `ast.Dict` -- but the nondet arm is still guarded on the
@@ -537,6 +537,8 @@ class CoreVisitorsMixin:
                 and isinstance(node.value.func, ast.Name)):
             annotation = self._nondet_builder_annotation(node.value.func.id)
             known_type = self._infer_type_from_call(node.value)
+        if annotation is None and isinstance(node.value, ast.Name):
+            annotation = self._aliased_dict_annotation(node.value)
 
         if annotation is None:
             return None
@@ -640,6 +642,16 @@ class CoreVisitorsMixin:
 
         if isinstance(node.value, ast.Call):
             self._track_call_result_bindings(target_id, node)
+        self._alias_defaultdict(target_id, node.value)
+
+    def _alias_defaultdict(self, target_id, value):
+        """`target = d` names the defaultdict `d`, so a read through `target`
+        fills a missing key from the same factory (#13048)."""
+        name = getattr(value, "id", None)
+        if name in self._defaultdict_factory:
+            self._defaultdict_factory[target_id] = self._defaultdict_factory[name]
+            self._defaultdict_initialized_keys[target_id] = (
+                self._defaultdict_initialized_keys.setdefault(name, set()))
 
     def _track_call_result_bindings(self, target_id, node):
         if isinstance(node.value.func, ast.Name):
@@ -703,12 +715,19 @@ class CoreVisitorsMixin:
             tmp_name = f"ESBMC_chain_{self.listcomp_counter}"
             self.listcomp_counter += 1
             tmp_store = ast.Name(id=tmp_name, ctx=ast.Store())
-            assignments = [self._create_individual_assignment(tmp_store, node.value, node)]
+            tmp_assign = self._create_individual_assignment(tmp_store, node.value, node)
+            was_defaultdict_call = self._is_defaultdict_call(node.value)
+            self._update_name_target_assignment_metadata(tmp_name, tmp_assign)
+            assignments = [
+                self._annotated_assign_for_value(tmp_name, tmp_assign, was_defaultdict_call)
+                or tmp_assign
+            ]
             value = self._copy_location_info(node, ast.Name(id=tmp_name, ctx=ast.Load()))
         for target in node.targets:
             assignment = self._create_individual_assignment(target, value, node)
             self._update_variable_types_simple(target, node.value)
             if value is not node.value and isinstance(target, ast.Name):
+                self._alias_defaultdict(target.id, value)
                 assignment = self._annotate_dict_alias(assignment, node.value)
             assignments.append(assignment)
         return assignments
@@ -716,14 +735,9 @@ class CoreVisitorsMixin:
     def _keeps_chained_value(self, node):
         """Whether each target of `node` is assigned the value itself: one built
         from constants, or one the converter reads wrongly through a second name.
-        That is a dict display (#13047), kept only if evaluating it again has no
-        effect, and a str in a class body (#13050), where only an unpacking is
+        That is a str in a class body (#13050), where only an unpacking is
         staged."""
         parts = list(ast.walk(node.value))
-        if isinstance(node.value, ast.Dict):
-            bound = {n.id for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name)}
-            effects = (ast.Call, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)
-            return not any(isinstance(n, effects) or getattr(n, "id", None) in bound for n in parts)
         if self._in_class_body():
             return not any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
         constant = (ast.Constant, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop)
@@ -1736,7 +1750,7 @@ class CoreVisitorsMixin:
         split = self._split_linspace_retstep(node)
         if split is not None:
             return [self.visit(statement) for statement in split]
-        bound = self._bind_reordered_call_arg(node)
+        bound = self._bind_reordered_call_arg(node) or self._bind_whole_walrus(node)
         if bound is None:
             return None
         statements = []
@@ -1763,6 +1777,21 @@ class CoreVisitorsMixin:
         bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=arg)
         ast.copy_location(bind, node)
         value.args[0] = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), arg)
+        ast.fix_missing_locations(bind)
+        return bind
+
+    @staticmethod
+    def _bind_whole_walrus(node):
+        """Split `x = (t := v)` into `t = v` and `x = t`, the order CPython runs it in.
+        Each is then typed as a plain assignment: a new attribute target had no type
+        (#12980), and an instance was copied into x rather than shared (#12979)."""
+        value = node.value
+        if not isinstance(value, ast.NamedExpr):
+            return None
+        name = value.target.id
+        bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value.value)
+        ast.copy_location(bind, node)
+        node.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), value)
         ast.fix_missing_locations(bind)
         return bind
 

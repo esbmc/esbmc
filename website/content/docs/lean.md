@@ -163,8 +163,10 @@ so is division by a variable when `--no-div-by-zero-check` is given.
 
 Rejected with `ERROR: goto2lean: unsupported …`: arrays, pointers, structs,
 floating point, global variables, recursion, `printf`, ESBMC intrinsics,
-unstructured jumps, and assertions in code that runs before the entry function
-(C++ static constructors, Python module-level code). In Python, put the logic
+unstructured jumps, `--stack-limit` and `--total-stack-limit`, operators whose
+operands have another width (as in a shifted `_BitInt`), and assertions or
+dereferences in code that runs before the entry function (C++ static
+constructors, Python module-level code). In Python, put the logic
 in a function, select it with `--function`, and give the function a return
 type other than `None`.
 
@@ -184,11 +186,40 @@ constant operands (`spec_folded`) ESBMC's simplifier folds what it can and
 leaves the rest to the solver; the other programs keep the operands unknown to
 it. Implication and signed division overflow are not checked.
 
-This does not yet cover what `--goto2lean` prints: ESBMC cannot emit its GOTO
-program in this form, so the C++ translator remains unverified. The semantics
-covers bools and bit-vectors with branches; `wp` treats a loop as unprovable,
-and calls and quantifiers are not modelled. It follows the bit-vector encoding,
-not `--ir`, and says nothing about termination.
+### Proving a program with it
+
+Add `--goto2lean-program` to print the entry function as a `Goto.Program`, the
+data type those theorems are about, instead of as Lean functions:
+
+```bash
+esbmc mid.c --goto2lean --goto2lean-program --output mid.lean
+cd src/goto2lean/lean && lake build && lake env lean /path/to/mid.lean
+```
+
+The generated theorem is `Safe Prog.prog`: no execution under the Lean semantics
+fails an assertion. Its proof applies `safe_of_wp` and leaves the rest to
+`bv_decide`, so the translation from GOTO to a Lean proposition is itself proved.
+What remains trusted is ESBMC's front end and GOTO passes, the inliner, the
+printer (`goto2lean_program.cpp`), the semantics in `Goto/Semantics.lean`, and
+what Lean itself trusts, which for `bv_decide` includes its compiler.
+
+When an assertion can fail, Lean prints a counterexample or "The original goal
+was reduced to False". A `(kernel) deterministic timeout` or `deep recursion
+detected` means the program is too large for this proof, not that it is unsafe.
+
+This form supports less than plain `--goto2lean`:
+
+- Calls are inlined, so a call to a `noexcept` function is rejected.
+- `--ir`, quantifiers and `!=` on `_Bool` operands are rejected.
+- A program with a loop is printed, but its theorem ends in `sorry`: `wp` treats
+  a loop as unprovable.
+- The proof explores each path separately, so its cost grows exponentially with
+  the number of consecutive branches. Eight `if`s in a row took about 10 seconds
+  and ten ran out of time. Of straight-line programs, 40 additions took about 14
+  seconds and 80 ran out of time.
+
+What plain `--goto2lean` prints is still not covered by the proof. Neither form
+says anything about termination.
 
 ## Exit status
 

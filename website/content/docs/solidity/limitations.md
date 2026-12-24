@@ -87,8 +87,9 @@ call (checks-effects-interactions) is reported as well. See
 
 ## Balance Model
 
-- Without `--bound`, external calls are modelled as arbitrary behaviour and every read of `address(x).balance`, including `address(this).balance`, returns a fresh arbitrary value. Two reads in the same function can then differ.
-- With `--bound`, a contract's own balance is tracked. The balance of an address that is not a contract of the run is still a fresh arbitrary value at each read.
+- Without `--bound`, external calls are modelled as arbitrary behaviour and every read of `address(x).balance`, including `address(this).balance`, returns an arbitrary value.
+- With `--bound`, a contract's own balance is tracked. The balance of an address that is not a contract of the run is still arbitrary.
+- Within one call of a `view` function, reads of an arbitrary balance through the same variable, constant or `address(this)` agree. Two reads can differ in any other function, between two calls, in a modifier, through two variables that hold the same address, and where the address comes from a function call, a contract variable, or a mapping or array element.
 
 ## Solver Compatibility
 

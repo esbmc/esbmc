@@ -48,6 +48,9 @@ struct property_locationt
   std::string property_class;
 };
 
+/// An assertion without a comment is described by this and its guard.
+inline constexpr char uncommented_assertion_prefix[] = "assertion ";
+
 /// Where the claim \p description raised at \p pc lives, with the assertion's
 /// instruction and condition when the claim is \p pc's own assertion.
 property_locationt property_location(
