@@ -3856,10 +3856,14 @@ Plain `esbmc main.rs`, 60 s:
 | expected verdict | 84 (50%) | 168 (100%) |
 | wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
 
-Bounded evidence; no challenge is solved.
+All 1638 Rust fixtures pass under both solvers. Kani 0.69.0 has no check for these writes: it
+reads the 10 new `_fail` fixtures SUCCESSFUL, where Miri reports undefined behaviour and the
+native program ends with SIGSEGV. A Kani or CBMC verdict is therefore no reference for this
+behaviour. Bounded evidence; no challenge is solved.
 
 **Found on the way, not fixed.** A write through a pointer to an immutable `let` binding
-reads SUCCESSFUL (esbmc#13276).
+reads SUCCESSFUL (esbmc#13276). An assignment `*p = []` through a misaligned pointer is
+valid in Miri and reads FAILED, also on master.
 
 Next: initialisation tracking (esbmc#12850) and esbmc#13253 (a wrong `offset_from` distance in
 the simplifier), both false proofs on challenge targets; then, by the ranking, `split_off`,
