@@ -33,7 +33,7 @@ import ast
 import builtins
 import sys
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import classes_by_name, parent_map
 
 _HOOKS = {
     "setattr", "delattr", "vars", "dir", "globals", "locals", "eval", "exec", "__dict__",
@@ -418,7 +418,7 @@ def lower_path_dependent_attributes(module):
     if uses is None:
         return
     has_imports = any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in ast.walk(module))
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     scopes = _scopes(module)
     for attr, use in uses.items():
         binding = _binding(module, use, scopes)

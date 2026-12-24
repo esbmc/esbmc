@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-20):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-24):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -42,11 +42,13 @@ and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
 join result read on two paths so far
-merged, and so is the fix for an `_Atomic` increment through a pointer
-(#12412); the result of `pthread_detach` is in review; every task #11730 lists now gets the right answer at unwind 2 and 3.
+merged, and so are the fix for an `_Atomic` increment through a pointer
+(#12412) and the result of `pthread_detach` (#12604); every task #11730 lists now gets the right answer at unwind 2 and 3.
 A read through `memcpy`, `memmove`, `memcmp` or `memchr` is an event (§4,
 phase 4).
-Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
+The SV-COMP wrapper's `--partial-order` flag is merged (#11141), with the
+removal of #11284's encoding; on `unreach-call` it gains 35 tasks and loses 2
+(§4, phase 4). Every `weaver` run of `Concurrency.set` enters scope, and no `unreach-call`
 verdict differs from the default's (§4, phase 4).
 Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
@@ -76,7 +78,8 @@ Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
 thread's writes into the next. `--incremental-bmc` and `--falsification`
-raise its unwinding bound. The effort figures are estimates.
+raise its unwinding bound, and the SV-COMP wrapper runs it on request. The
+effort figures are estimates.
 Phase 5 (§4) is new: it takes what Iekkë, second to Theta in C.Concurrency at
 SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 **Origin:** [#10296](https://github.com/esbmc/esbmc/issues/10296), which found
@@ -86,7 +89,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-20.
+**Last updated:** 2026-12-24.
 
 ## 1. Goal
 
@@ -550,8 +553,44 @@ turns its inductive step off, as in the default mode, so it runs the base case
 and the forward condition (`partial_order_k_induction*`). So does
 `--k-induction-parallel`, whose forked processes each run the scope check on
 the program they build; a rejected program ends as `VERIFICATION UNKNOWN`, as
-a frontend error does there (`partial_order_k_induction_parallel*`). The
-SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
+a frontend error does there (`partial_order_k_induction_parallel*`).
+
+The SV-COMP wrapper's `--partial-order` flag runs a threaded `unreach-call`
+task as `--partial-order --incremental-bmc`, and falls back
+to the default command when that run reaches no verdict within half the time
+budget and 4 GB; `--sv-comp` no longer adds
+falsification rounds under `--partial-order` (`partial_order_sv_comp*`).
+`no-data-race` is left out: a 900 s run found false races on heap objects
+(#11730), and it has not been re-measured since the fixes that followed. No run
+definition here passes it; a benchmark branch adds them to
+`ConcurrencySafety.xml`.
+
+That run's first attempt gave 689 wrong `false` verdicts, all from
+`--smt-symex-guard`, which `--sv-comp` turns on: the equation encoded during
+symex never received the clock and read-from constraints `--partial-order`
+splices in. #11284 encoded them (#11196). The
+900 s run still gave wrong `false` verdicts in `weaver`: the questions
+`--smt-symex-guard`, `--smt-symex-assume` and `--smt-thread-guard` ask during
+symex see the guards before the memory model rewrites them, so a join on a
+thread that aborted, or was cut at its loop bound under `--incremental-bmc`,
+returned. `--sv-comp` no longer turns `--smt-symex-guard` on under
+`--partial-order` (`partial_order_sv_comp_abort*`,
+`partial_order_sv_comp_loop_cut*`), and
+`--partial-order` rejects the `smt-during-symex` option, which those three
+flags and `--smt-symex-assert` turn on (`partial_order_reject_smt_*`). Only
+those flags encode steps during symex, so the
+memory model's constraints now always precede every encoded step, and
+#11284's encoding of the steps spliced in front is removed.
+
+Benchexec on the 789 `unreach-call` concurrency tasks of `svcomp27-freeze`
+(`c9813a5008`, 900 s, 7 GB, one machine), the wrapper with and without its
+`--partial-order` flag: the default command gets 486 right (score 639) and
+the flag 519 (score 695), with no wrong result in either. The flag gains 35
+tasks and loses 2, `pthread/triangular-longest-1` and `-2`. UAutomizer
+confirms 144 of the default's 153 correctness witnesses and 154 of the
+flag's 176, refuting none, and 61 of 333 and 64 of 343 violation witnesses. What remains of this
+phase is the maintainer's: whether a run definition passes the flag, whether
+`no-data-race` is measured with it, and whether `--schedule` is removed.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints

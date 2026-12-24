@@ -17577,10 +17577,10 @@ exprt numpy_call_expr::get()
 
       exprt lhs_expr = converter_.get_expr(lhs);
       exprt rhs_expr = converter_.get_expr(rhs);
-      const typet list_type = type_handler_.get_list_type();
-      auto is_container = [&list_type](const exprt &e) {
-        return e.type().is_array() || e.type() == list_type ||
-               (e.type().is_pointer() && e.type().subtype() == list_type);
+      auto is_container = [](const exprt &e) {
+        return e.type().is_array() || type_handler::is_list_type(e.type()) ||
+               (e.type().is_pointer() &&
+                type_handler::is_list_type(e.type().subtype()));
       };
       if (is_container(lhs_expr) || is_container(rhs_expr))
         throw std::runtime_error(

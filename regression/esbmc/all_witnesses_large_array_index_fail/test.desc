@@ -1,0 +1,9 @@
+CORE
+main.c
+--all-witnesses
+WITH \[0:=1000000\] WITH \[1000000:=5\]
+WITH \[0:=1000000\] WITH \[1000000:=6\]
+WITH \[0:=2000000\] WITH \[2000000:=5\]
+WITH \[0:=2000000\] WITH \[2000000:=6\]
+UNSAT after 4 witnesses
+^VERIFICATION FAILED$
