@@ -2448,21 +2448,22 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
 
     side_effect_expr_function_callt call;
     call.location() = get_location_from_decl(element);
-    call.function() = func_ptr;
     call.type() = subscript_call_return_type(func_ptr, element);
     refuse_subscript_keywords(element);
+    // Python reads the callee before the arguments run (#12995).
+    exprt::operandst evaluated{func_ptr};
     if (element.contains("args"))
       for (const auto &arg : element["args"])
       {
         exprt arg_expr = to_value_expr(
-          convert_argument(
-            element, arg, call.arguments(), call.arguments().size()),
-          ns);
+          convert_argument(element, arg, evaluated, evaluated.size()), ns);
         // No parameter types to check against here, so refuse cleanly.
         if (type_handler_.is_tagged_scalar_type(arg_expr.type()))
           dynamic_type_handler_.refuse_tagged_argument();
-        call.arguments().push_back(arg_expr);
+        evaluated.push_back(arg_expr);
       }
+    call.function() = evaluated.front();
+    call.arguments().assign(evaluated.begin() + 1, evaluated.end());
 
     return call;
   }
