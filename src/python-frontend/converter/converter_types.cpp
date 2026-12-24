@@ -628,13 +628,14 @@ typet python_converter::get_type_from_annotation(
                                  TypeFlags &flags,
                                  bool &has_string,
                                  bool &has_none) {
+        const type2tc kind = type_utils::scalar_kind(type);
         if (type == gen_pointer_type(char_type()))
           has_string = true;
-        else if (type == double_type())
+        else if (kind == double_type2())
           flags.has_float = true;
-        else if (type == long_long_int_type())
+        else if (kind == long_long_int_type2())
           flags.has_int = true;
-        else if (type == bool_type())
+        else if (is_bool_type(kind))
           flags.has_bool = true;
         else if (type == none_type())
           has_none = true;

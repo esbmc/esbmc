@@ -1442,7 +1442,9 @@ exprt string_handler::apply_format_specification(
     auto unfoldable_padding = [&]() {
       return format_runtime_padding(expr, format, rest, width, align, zero_pad);
     };
-    if (!body.type().is_array() || body.type().subtype() != char_type())
+    if (
+      !body.type().is_array() ||
+      !type_utils::is_char_integer(body.type().subtype()))
       return width > 0 ? unfoldable_padding() : body;
     // Extract the literal characters; bail out if the body isn't a
     // string-constant or constant char array we can read.
@@ -1863,11 +1865,11 @@ exprt string_handler::convert_to_string(const exprt &expr)
   const typet &t = expr.type();
 
   // Already a string/char array - return as is
-  if (t.is_array() && t.subtype() == char_type())
+  if (t.is_array() && type_utils::is_char_integer(t.subtype()))
     return expr;
 
   // A char is a one-character str (an element of a str), not an int.
-  if (t == char_type())
+  if (type_utils::is_char_integer(t))
     return char_to_string(expr);
 
   if (expr.is_symbol())
@@ -2116,7 +2118,8 @@ std::string string_handler::extract_string_from_array_operands(
   // but store chars as individual operands with an empty value attribute.
   if (
     array_expr.is_constant() && array_expr.operands().empty() &&
-    array_expr.type().is_array() && array_expr.type().subtype() == char_type())
+    array_expr.type().is_array() &&
+    type_utils::is_char_integer(array_expr.type().subtype()))
     return to_constant_expr(array_expr).get_value().as_string();
 
   std::string result;
@@ -2973,7 +2976,8 @@ exprt string_handler::handle_int_conversion(
   }
 
   // If argument is a string or char array, use string conversion
-  if (arg.type().is_array() && arg.type().subtype() == char_type())
+  if (
+    arg.type().is_array() && type_utils::is_char_integer(arg.type().subtype()))
   {
     return handle_string_to_int_base10(arg, location);
   }
@@ -3083,7 +3087,7 @@ exprt string_handler::handle_chr_conversion(
   }
 
   // Cast to int type if it's a different integer width
-  if (codepoint_expr.type() != int_type())
+  if (type_utils::scalar_kind(codepoint_expr.type()) != int_type2())
     codepoint_expr = build_typecast(codepoint_expr, int_type());
 
   // Find the __python_chr function symbol
@@ -3302,7 +3306,7 @@ exprt string_handler::try_len_fast_path_from_constant_arg(
   }
   if (
     arg_expr.is_constant() && arg_expr.type().is_array() &&
-    arg_expr.type().subtype() == char_type())
+    type_utils::is_char_integer(arg_expr.type().subtype()))
   {
     if (auto len = constant_codepoint_len(arg_expr))
       return from_integer(*len, size_type());
@@ -3685,7 +3689,7 @@ exprt string_handler::handle_string_attribute_call(
         recv = s->get_value();
     }
     const typet &rt = recv.type();
-    if (rt.is_array() && rt.subtype() != char_type())
+    if (rt.is_array() && !type_utils::is_char_integer(rt.subtype()))
     {
       // A non-constant separator or grouping size is not folded — control
       // falls through to the regular (unsupported) dispatch, never a wrong

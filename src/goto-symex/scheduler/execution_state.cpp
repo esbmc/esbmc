@@ -1097,23 +1097,6 @@ bool is_part_of(const expr2tc &e)
   return is_index2t(e) || is_member2t(e);
 }
 
-bool has_dereference(const expr2tc &e)
-{
-  bool found = is_dereference2t(e);
-  e->foreach_operand(
-    [&found](const expr2tc &op) { found = found || has_dereference(op); });
-  return found;
-}
-
-/// The array or struct that the element or field \p e is part of.
-expr2tc whole_object(expr2tc e)
-{
-  while (is_part_of(e))
-    e =
-      is_index2t(e) ? to_index2t(e).source_value : to_member2t(e).source_value;
-  return e;
-}
-
 /// The array or struct an assignment to \p lhs writes part of, or nil.
 expr2tc assigned_aggregate(const expr2tc &full_lhs)
 {
@@ -2915,10 +2898,7 @@ bool execution_statet::heap_mutex_parts(
   if (is_address_of2t(mutex))
   {
     const expr2tc &part = to_address_of2t(mutex).ptr_obj;
-    expr2tc base = part;
-    while (is_member2t(base) || is_index2t(base))
-      base = is_member2t(base) ? to_member2t(base).source_value
-                               : to_index2t(base).source_value;
+    const expr2tc base = whole_object(part);
     if (is_dereference2t(base))
     {
       const type2tc bytes = pointer_type2tc(get_uint8_type());

@@ -1,0 +1,5 @@
+CORE
+main.c
+--goto2lean --goto2lean-program
+^    \.goto \(\.blit true\) 4, -- 7$
+^  sorry$
