@@ -123,7 +123,7 @@ static bool extract_constant_bytes(
   if (recv.is_symbol())
     return false;
   const typet &rt = recv.type();
-  if (!rt.is_array() || rt.subtype() == char_type())
+  if (!rt.is_array() || type_utils::is_char_integer(rt.subtype()))
     return false;
   out.clear();
   for (const exprt &op : recv.operands())
@@ -537,7 +537,8 @@ static std::optional<exprt> fold_constant_replace(
   // bytes are modelled as an int array; folding one through the char-array
   // string builder would retype it.
   const typet &recv_type = recv.type();
-  if (!recv_type.is_array() || recv_type.subtype() != char_type())
+  if (
+    !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
     return std::nullopt;
 
   std::string folded;
@@ -1069,7 +1070,8 @@ static std::optional<exprt> fold_constant_search(
 
   // bytes are an int array and carry their own literal fold; only str here.
   const typet &recv_type = recv.type();
-  if (!recv_type.is_array() || recv_type.subtype() != char_type())
+  if (
+    !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
     return std::nullopt;
 
   std::string haystack, needle;
@@ -1629,7 +1631,7 @@ exprt string_handler::build_affix_tuple_match(
     }
     if (
       !v.is_constant() || !v.type().is_array() ||
-      v.type().subtype() != char_type())
+      !type_utils::is_char_integer(v.type().subtype()))
       return false;
     out.clear();
     forall_operands (it, v)
@@ -1964,7 +1966,7 @@ exprt string_handler::handle_char_isspace(
 
   // Convert char to int for isspace
   exprt char_as_int = char_expr;
-  if (char_expr.type() != int_type())
+  if (type_utils::scalar_kind(char_expr.type()) != int_type2())
   {
     char_as_int = build_typecast(char_expr, int_type());
   }
@@ -2610,7 +2612,7 @@ exprt string_handler::handle_string_find(
 // selects the same slice.
 static exprt search_bound(const exprt &bound)
 {
-  if (bound.type() == int_type())
+  if (type_utils::scalar_kind(bound.type()) == int_type2())
     return bound;
   const typet wide = long_long_int_type();
   const exprt n = typecast_exprt(bound, wide);

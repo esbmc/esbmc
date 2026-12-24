@@ -175,6 +175,15 @@ precondition `wp` over it, and two theorems: a program whose `wp` holds fails no
 assertion (`safe_of_wp`), and with forward jumps only, `wp` holds of every such
 program (`safe_iff_wp`). Run `lake build` there to check them.
 
+`not_safeFrom_iff_run` shows that an executable interpreter reaches a failure
+under some choice of nondeterministic values exactly when there is one.
+
+`lake exe conformance` writes the `regression/goto2lean/spec_*` programs, in
+which ESBMC checks specified operator values on edge-case operands. With
+constant operands (`spec_folded`) ESBMC's simplifier folds what it can and
+leaves the rest to the solver; the other programs keep the operands unknown to
+it. Implication and signed division overflow are not checked.
+
 This does not yet cover what `--goto2lean` prints: ESBMC cannot emit its GOTO
 program in this form, so the C++ translator remains unverified. The semantics
 covers bools and bit-vectors with branches; `wp` treats a loop as unprovable,
