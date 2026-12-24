@@ -964,6 +964,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R160** | **Medium (false FAILED, default configuration)** — found under §16 Q6, §15 M9 (R160); **FIXED**, same entry | **A constant arm of a `?:` counted as a pointer.** The `if` and cast arms of `get_value_set_rec` did not pass `under_deref` on, so in `(uintptr_t)g + (c ? 4 : 0)` the constants became `invalid` and null, both operands of the sum kept objects, and it fell through to `unknown`: the read returned `invalid_object`. R157 is the same mechanism in the bitwise arm. | `get_if_value_set`, `get_cast_value_set`, `src/pointer-analysis/value_set.cpp`; `regression/esbmc/q6_ite_offset{,_nondet_arm}`, `q6_ite_offset{,_past,_wild,_mask}_fail` | — | **Fixed**: both pass it on, and a constant arm read as an offset is `unknown`. |
 | **R161** | **Medium (false SUCCESSFUL, default configuration)** — found under §16 Q6, §15 M9 (R161); **FIXED**, same entry | **A truncated address counted as the address.** `address_root_and_offset` looked through every cast, so `(char *)(uintptr_t)(unsigned)(uintptr_t)&x[1] - x` folded to 1 although `x` may lie above 4 GiB. | `address_root_and_offset`, `src/util/expr/expr_simplifier.cpp`; `regression/esbmc/q6_truncated_address{,_fail}` | — | **Fixed**: a cast to a type narrower than a pointer ends the walk. |
 | **R162** | **High (false SUCCESSFUL, and a false FAILED, default configuration)** — found from WI-4's `assign` claim, §15 M9 (R162); **FIXED**, same entry | **`std::string::insert(pos, s, n)` compared a truncated count.** The model converted `n` to `int` before testing it against `strlen(s)`, so `s.insert(1, "ab", std::string::npos)` became -1, passed, and verified. The test was also `<`, here and in `assign(s, n)`, so a count equal to the length was reported as `basic_string overflow` although it is valid. | `basic_string::insert`, `basic_string::assign`, `src/cpp/library/string`; `regression/esbmc-cpp/string/string_count_range`, `string_{assign,insert}_count{,_past_end}_fail`, `string_insert_count_npos_fail` | — | **Fixed**: both assert `n <= strlen(s)` on the `size_t`, and accept 0. |
+| **R163** | **High (false SUCCESSFUL, and false FAILEDs, default configuration)** — found from R162's remaining calls, §15 M9 (R163); **FIXED**, same entry | **`std::string::insert(pos1, t, pos2, n)` tested a wrapped sum.** The model asserted `pos2 + n < t.size()` where the standard inserts `min(n, t.size() - pos2)` characters, so `n == npos` wrapped, passed, and left a wrong length: `assert(s.length() == 1)` verified where the length is 4. A range that reached the end of `t` was reported as `basic_string overflow`, here and in `assign(t, pos, n)`, as were `insert(pos, n, c)` past the old length and `assign(0, c)`. | `basic_string::insert`, `basic_string::assign`, `src/cpp/library/string`; `regression/esbmc-cpp/string/string_substr_count_range`, `string_{assign,insert}_substr_npos_fail`, `string_assign_substr_nul_fail`, `string_insert_{substr_capacity,fill,fill_capacity}_fail`, `string_assign_empty_fill_fail` | — | **Fixed**: the count is clamped, a position past the end throws `std::out_of_range`, and a fill is bounded by the model's capacity. |
 
 ---
 
@@ -14601,8 +14602,45 @@ over the same VCC and assignment counts.
 Not done: SV-COMP, the full corpus, the `irep_idt` and `level1t` drivers. Still
 rejected although valid, by probe: `assign(t, 1, 2)` and `insert(1, t, 1, 2)`
 for a three-character `t` (the bound is `pos + n < length`), `insert(1, 3, 'c')`
-into a two-character string, and `assign(0, 'c')`. Next run: those four, then
-the `level1t` driver.
+into a two-character string, and `assign(0, 'c')`. Fixed as R163.
+
+### M9 (R163) — 2026-12-24, `std::string` `assign` and `insert` with a substring or a fill
+
+Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4
+cores, master `422d7e9ce`. These are the four calls the R162 entry left. The open
+Q6 PRs edit the same bound functions, so no Q6 step was taken.
+
+[string.assign] and [string.insert] clamp the count of a substring to
+`min(n, size() - pos)` and throw `std::out_of_range` only for a position past the
+end. The model asserted `pos + n < length` and `n > 0` instead. That rejected
+the four calls, and it wrapped for `n == npos`: `insert(1, t, 1, npos)` stored
+length `len - 1`, so `string_insert_substr_npos_fail` is VERIFICATION SUCCESSFUL
+on master under both solvers. Both forms now clamp, as `substr` and `erase`
+already did. `insert(pos, n, c)` and `assign(n, c)` accept any count the model's
+128-byte buffer holds and otherwise report `String capacity exceeded`, as
+`resize` does; so does the substring `insert`. `assign` copies with a loop,
+since `strncpy` stopped at an embedded NUL.
+
+`insert` also read the source after overwriting it when the source is the string
+itself: `t.insert(1, t, 0, 2)` on "abc" gave a wrong string on master. It now
+copies the source characters first.
+
+The eight new tests fail on master and pass with the change, under both solvers.
+`ctest -R 'esbmc-cpp/string/|string_view|stringstream|github_.*string|3387'`:
+347 of 348 pass; the `string_{assign,insert,substr,count}*` tests, 50, also pass
+under Z3. The other C++ suites in random order, 45 s per test, cut at the
+10-minute cap after 1,155 passes, have four failures. `ch8_5`,
+`github_7433_throw_site_fail` and, in the first run,
+`github_8698_string_view_uncaught_fail` expect `class std::out_of_range` or
+`struct my_error` where this LLVM 18 build prints no keyword, on master too.
+`github_7797_flat_map{,_update}` exceed the cap on master too: run uncapped, 86
+and 269 s on master and 77 and 274 s here, over the same VCC counts.
+
+Not done: SV-COMP, the full corpus, the `irep_idt` and `level1t` drivers. Found
+and not fixed: `t.insert(1, t)`, the form with no position, still gives a wrong
+string on "abc", for the same reason. `replace` asserts `pos < length()` and
+`pos + n <= length()` where the standard clamps too (read, not probed). Next run:
+those two, then the `level1t` driver.
 
 ## 16. Scale: the quadratic costs
 
