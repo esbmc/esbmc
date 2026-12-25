@@ -173,9 +173,6 @@ int bounded_loop_unroller::get_loop_bounds(
 
     symbol = *cond->get_sub_expr(0);
     k = to_constant_int2t(*cond->get_sub_expr(1)).value;
-    if (k < 0)
-      return -1;
-
     if (is_lessthanequal2t(cond))
       k += 1;
   }
@@ -194,14 +191,8 @@ int bounded_loop_unroller::get_loop_bounds(
   // for now only increments of one will work
   {
     auto &x = to_code_assign2t(te->code);
-    if (x.target != symbol || !is_add2t(x.source))
-      return -1;
-
-    auto &add = to_add2t(x.source);
-    if (add.side_1 != symbol || !is_constant_int2t(add.side_2))
-      return -1;
-
-    if (to_constant_int2t(add.side_2).value != 1)
+    const expr2tc one = constant_int2tc(symbol->type, 1);
+    if (x.target != symbol || x.source != add2tc(symbol->type, symbol, one))
       return -1;
   }
 
