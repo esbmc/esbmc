@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction
+^\s+PASSED\s+\[main\.assertion\.\d\]\s+line 10\s+x is not 4$
+^VERIFICATION SUCCESSFUL$
