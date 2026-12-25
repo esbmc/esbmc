@@ -24,10 +24,19 @@ def binding_sites(module_node, nodes=None):
     return sites
 
 
+def is_name(node, name):
+    return isinstance(node, ast.Name) and node.id == name
+
+
 def has_star_import(module):
     return any(
         isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
         for n in ast.walk(module))
+
+
+def has_yield(tree):
+    """Whether `tree` holds a yield, nested functions included."""
+    return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(tree))
 
 
 def classes_by_name(module):

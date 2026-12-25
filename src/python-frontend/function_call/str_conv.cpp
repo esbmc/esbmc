@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -567,7 +568,8 @@ exprt function_call_expr::build_float_conversion(
   const typet &float_type) const
 {
   if (!type_handler_.is_tagged_scalar_type(operand.type()))
-    return python_expr::build_typecast(operand, float_type);
+    return python_expr::build_typecast(
+      converter_.guard_int_to_float(operand, call_), float_type);
   return converter_.dynamic_type_handler_.build_numeric_conversion(
     to_value_expr(operand, converter_.ns),
     float_type,
@@ -620,8 +622,7 @@ exprt function_call_expr::handle_base_conversion(
       exprt operand_expr = converter_.get_expr(arg);
       const type2tc operand_probe =
         python_expr::scalar_probe_type(operand_expr.type());
-      if (
-        !is_signedbv_type(operand_probe) && !is_unsignedbv_type(operand_probe))
+      if (!is_bv_type(operand_probe))
         return converter_.get_exception_handler().gen_exception_raise(
           "TypeError", func_name + "() argument must be an integer");
 
@@ -629,7 +630,7 @@ exprt function_call_expr::handle_base_conversion(
       migrate_expr(operand_expr, operand2);
       simplify(operand2);
       BigInt extracted;
-      if (!to_integer(operand2, extracted))
+      if (!to_integer(operand2, extracted) && extracted.is_int64())
       {
         int_value = static_cast<long long>(extracted.to_int64());
         if (int_value < 0)
@@ -637,14 +638,17 @@ exprt function_call_expr::handle_base_conversion(
       }
       else
       {
-        // Symbolic int — dispatch to the runtime OM matching this builtin.
-        // Feed the simplified operand, migrated back to the legacy exprt the
-        // string builder expects.
+        // Symbolic or wide int — dispatch to the runtime OM matching this
+        // builtin. Feed the simplified operand, migrated back to the legacy
+        // exprt the string builder expects.
         operand_expr = migrate_expr_back(operand2);
-        const std::string fn_name = func_name == "bin" ? "__python_int_to_bin"
-                                    : func_name == "hex"
-                                      ? "__python_int_to_hex"
-                                      : "__python_int_to_oct";
+        static const std::map<std::string, int> shifts = {
+          {"bin", 1}, {"oct", 3}, {"hex", 4}};
+        const exprt wide = converter_.get_string_handler().wide_int_to_text(
+          operand_expr, shifts.at(func_name), prefix[1]);
+        if (wide.is_not_nil())
+          return wide;
+        const std::string fn_name = "__python_int_to_" + func_name;
         return converter_.get_string_builder()
           .build_runtime_str_conversion_call(
             fn_name, long_long_int_type(), operand_expr);

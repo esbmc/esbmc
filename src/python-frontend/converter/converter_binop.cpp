@@ -879,7 +879,9 @@ expr2tc python_converter::exact_int_float_relation(
 static void collect_assigned_tmps(const exprt &e, std::vector<exprt> &found)
 {
   if (
-    e.is_code() && e.statement() == "assign" && e.op0().is_symbol() &&
+    e.is_code() &&
+    (e.statement() == "assign" || e.statement() == "function_call") &&
+    e.op0().is_symbol() &&
     id2string(e.op0().identifier()).find('$') != std::string::npos)
     found.push_back(e.op0());
   forall_operands (it, e)
@@ -940,9 +942,15 @@ exprt python_converter::hoist_side_effecting_operand(
   const nlohmann::json &element,
   const std::string &prefix)
 {
-  if (!has_side_effect(operand))
-    return operand;
+  return has_side_effect(operand) ? store_operand(operand, element, prefix)
+                                  : operand;
+}
 
+exprt python_converter::store_operand(
+  const exprt &operand,
+  const nlohmann::json &element,
+  const std::string &prefix)
+{
   const locationt loc = get_location_from_decl(element);
   symbolt &tmp = create_tmp_symbol(element, prefix, operand.type(), exprt());
   code_declt decl(symbol_expr(tmp));
@@ -1093,6 +1101,108 @@ exprt python_converter::guard_nonfinite_float_to_int(
         "cannot convert float NaN to integer",
         loc);
     });
+}
+
+// float(n), or n / divisor if there is one, rounds to nearest, so it overflows
+// from halfway between the largest double and 2 ** 1024 on.
+static expr2tc overflows_double(const exprt &n, const exprt &divisor)
+{
+  expr2tc value, by = gen_one(int_type2());
+  migrate_expr(n, value);
+  if (divisor.is_not_nil())
+    migrate_expr(divisor, by);
+  // Folding wraps a constant to its type, so the type holds both sides.
+  const type2tc wide =
+    signedbv_type2tc(1088 + value->type->get_width() + by->type->get_width());
+  const BigInt max = BigInt::power2(1024) - BigInt::power2(970);
+  value = typecast2tc(wide, value);
+  const expr2tc limit = mul2tc(
+    wide, abs2tc(wide, typecast2tc(wide, by)), constant_int2tc(wide, max));
+  expr2tc raises = or2tc(
+    greaterthanequal2tc(value, limit),
+    lessthanequal2tc(value, neg2tc(wide, limit)));
+  simplify(raises);
+  return raises;
+}
+
+bool python_converter::may_overflow_float(
+  const exprt &operand,
+  const exprt &divisor) const
+{
+  // Elsewhere an int has at most 64 bits, as a NumPy one always does.
+  if (
+    !config.options.get_bool_option("int-encoding") || in_rhs_type_probe_ ||
+    in_contract_clause_ || !is_bv_type(scalar_probe_type(operand.type())) ||
+    type_utils::is_numpy_numeric_element(operand.type()))
+    return false;
+  return !is_false(overflows_double(operand, divisor));
+}
+
+void python_converter::raise_if_overflows_float(
+  const exprt &operand,
+  const locationt &location,
+  const exprt &divisor)
+{
+  if (!may_overflow_float(operand, divisor))
+    return;
+  emit_guarded_raise(
+    migrate_expr_back(overflows_double(operand, divisor)),
+    "OverflowError",
+    divisor.is_nil() ? "int too large to convert to float"
+                     : "integer division result too large for a float",
+    location);
+}
+
+exprt python_converter::guard_int_to_float(
+  exprt operand,
+  const nlohmann::json &element)
+{
+  if (
+    !may_overflow_float(operand) || !current_block ||
+    !safe_to_emit_side_effecting_statement())
+    return operand;
+
+  return guard_operand(
+    std::move(operand),
+    element,
+    "float_arg",
+    [this](const expr2tc &value, const locationt &loc) {
+      raise_if_overflows_float(migrate_expr_back(value), loc);
+    });
+}
+
+void python_converter::guard_ints_to_float(
+  exprt::operandst &args,
+  const std::vector<bool> &converted,
+  const nlohmann::json &element)
+{
+  bool overflows = false;
+  bool effects = false;
+  for (size_t i = 0; i < args.size(); ++i)
+  {
+    overflows |= converted[i] && may_overflow_float(args[i]);
+    effects |= args.size() > 1 &&
+               (args[i].is_function_call() || has_side_effect(args[i]));
+  }
+  if (!overflows)
+    return;
+
+  // Python evaluates every argument before it converts the first.
+  if (effects)
+  {
+    // Nothing can be stored ahead of an operand evaluated conditionally, so an
+    // overflow is missed there.
+    if (!can_emit_runtime_guard())
+      return;
+    const locationt loc = get_location_from_decl(element);
+    for (exprt &arg : args)
+      if (!arg.is_constant())
+        arg = store_operand(
+          store_call_result(arg, loc, "float_arg"), element, "$float_arg$");
+  }
+  for (size_t i = 0; i < args.size(); ++i)
+    if (converted[i])
+      args[i] = guard_int_to_float(args[i], element);
 }
 
 exprt python_converter::guard_none_conversion(
@@ -3287,6 +3397,57 @@ void python_converter::fold_class_subscript(
   operand = chosen;
 }
 
+void python_converter::record_int_read(
+  const nlohmann::json &element,
+  const exprt &read)
+{
+  const type2tc type = scalar_probe_type(read.type());
+  if (
+    !is_store_target(element) && read.is_symbol() &&
+    (is_bv_type(type) || is_bool_type(type)))
+    ++int_reads_[read.identifier().as_string()];
+}
+
+// Whether converting `other` to a double keeps its value.
+static bool is_exact_as_double(const exprt &other)
+{
+  const type2tc type = scalar_probe_type(other.type());
+  if (is_floatbv_type(type))
+    return true;
+  if (!other.is_constant() || !is_bv_type(type))
+    return false;
+  const BigInt value(python_expr::constant_int_value(other));
+  const BigInt limit = BigInt::power2(53);
+  return -limit <= value && value <= limit;
+}
+
+// python_adjust builds a comparison, and the arithmetic of `n += 1` that stores
+// back into `n`, from the final type of the symbols they read, so these reads
+// follow a later promotion to float of an int that a double stores exactly.
+void python_converter::forgive_retypable_int_read(
+  const nlohmann::json &element,
+  const nlohmann::json &operand,
+  const exprt &read,
+  const exprt &other,
+  const std::string &op)
+{
+  static const std::set<std::string> comparisons = {
+    "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE"};
+  static const std::set<std::string> arithmetic = {"Add", "Sub", "Mult", "Div"};
+  const bool own_target = element.value("_type", "") == "AugAssign" &&
+                          operand == element["target"] &&
+                          arithmetic.count(op) != 0;
+  const bool compared =
+    operand.value("_type", "") == "Name" && comparisons.count(op) != 0;
+  if (
+    !read.is_symbol() || !(own_target || compared) ||
+    !(op == "Div" || is_exact_as_double(other)))
+    return;
+  const auto reads = int_reads_.find(read.identifier().as_string());
+  if (reads != int_reads_.end() && reads->second > 0)
+    --reads->second;
+}
+
 exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
 {
   if (std::optional<exprt> bound = try_lowered_compare(element))
@@ -3348,6 +3509,9 @@ exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
     op = element["ops"][0]["_type"].get<std::string>();
   assert(!op.empty());
   guard_none_attribute_operands(op, left, right, lhs, rhs, element);
+
+  forgive_retypable_int_read(element, left, lhs, rhs, op);
+  forgive_retypable_int_read(element, right, rhs, lhs, op);
 
   const exprt result =
     get_binary_operator_expr(element, left, right, op, lhs, rhs);
@@ -4535,20 +4699,68 @@ exprt python_converter::build_power(
     });
 }
 
+// The int operand an arithmetic @p op converts to a float because the other one
+// is a float, or null.
+static const exprt *
+promoted_int_operand(const std::string &op, const exprt &lhs, const exprt &rhs)
+{
+  if (type_utils::is_relational_op(op) || op == "Pow")
+    return nullptr;
+  const type2tc lhs_kind = scalar_probe_type(lhs.type());
+  const type2tc rhs_kind = scalar_probe_type(rhs.type());
+  if (is_bv_type(lhs_kind) && is_floatbv_type(rhs_kind))
+    return &lhs;
+  if (is_floatbv_type(lhs_kind) && is_bv_type(rhs_kind))
+    return &rhs;
+  return nullptr;
+}
+
+// Raises OverflowError where the quotient of two ints is too large for a float.
+// Checked in place: an operand on the left may still rebind lhs or raise.
+exprt python_converter::guard_int_quotient(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  exprt result,
+  const nlohmann::json &element)
+{
+  if (
+    op != "Div" || !is_integer_operand(lhs) || is_float_operand(rhs) ||
+    !may_overflow_float(lhs, rhs) || !safe_to_emit_side_effecting_statement())
+    return result;
+
+  const bool saved_lazy = in_lazy_operand_;
+  in_lazy_operand_ = true;
+  exprt guarded = guard_operand(
+    std::move(result),
+    element,
+    "int_div",
+    [&](const expr2tc &, const locationt &loc) {
+      raise_if_overflows_float(lhs, loc, rhs);
+    });
+  in_lazy_operand_ = saved_lazy;
+  return guarded;
+}
+
 exprt python_converter::build_guarded_binop(
   const std::string &op,
   exprt lhs,
   exprt rhs,
   const nlohmann::json &element)
 {
-  if (!needs_operand_guard(op, rhs))
+  const bool guards_rhs = needs_operand_guard(op, rhs);
+  const exprt *promoted = promoted_int_operand(op, lhs, rhs);
+  const bool guards_int = promoted && may_overflow_float(*promoted);
+  if (!guards_rhs && !guards_int)
     return build_arithmetic_binop(op, lhs, rhs, element);
 
   // An and/or tail, a chained-comparison tail or a while test is evaluated
   // conditionally or repeatedly, so a guard planted ahead of the statement
   // would raise on a path Python never takes. There the hoist and the guard
-  // go into a statement expression that is evaluated with the division.
-  const bool lazy = in_lazy_operand_ || converting_lambda_body_;
+  // go into a statement expression that is evaluated with the division. So does
+  // the check of an int converted to a float: a call on its left, as in
+  // `f() + n * 0.5`, runs first and may rebind n or raise.
+  const bool lazy = in_lazy_operand_ || converting_lambda_body_ || guards_int;
   code_blockt lazy_block;
   code_blockt *const saved_block = current_block;
   if (lazy)
@@ -4563,6 +4775,9 @@ exprt python_converter::build_guarded_binop(
   // before the divisor, so hoist it first.
   lhs = hoist_side_effecting_operand(lhs, element, "$div_lhs$");
   rhs = hoist_side_effecting_operand(rhs, element, "$div_rhs$");
+
+  if (guards_int)
+    raise_if_overflows_float(*promoted, get_location_from_decl(element));
 
   if (is_shift_op(op))
   {
@@ -4591,7 +4806,7 @@ exprt python_converter::build_guarded_binop(
       "zero to a negative power",
       get_location_from_decl(element));
   }
-  else if (!is_nonzero_constant(rhs))
+  else if (guards_rhs && !is_nonzero_constant(rhs))
   {
     exprt is_zero("=", bool_type());
     is_zero.copy_to_operands(rhs, gen_zero(rhs.type()));
@@ -4603,8 +4818,11 @@ exprt python_converter::build_guarded_binop(
   }
   current_block = saved_block;
 
-  exprt result = op == "Pow" ? math_handler_.handle_power(lhs, rhs)
-                             : build_arithmetic_binop(op, lhs, rhs, element);
+  exprt result =
+    op == "Pow"
+      ? math_handler_.handle_power(lhs, rhs)
+      : guard_int_quotient(
+          op, lhs, rhs, build_arithmetic_binop(op, lhs, rhs, element), element);
   if (!lazy)
     return result;
 
