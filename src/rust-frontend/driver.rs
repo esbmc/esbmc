@@ -1,7 +1,7 @@
 #![feature(rustc_private)]
 
-// Build with ESBMC_RUST_SYSROOT set, -L native=$ESBMC_RUST_SYSROOT/lib,
-// and -C link-arg=-Wl,-rpath,$ESBMC_RUST_SYSROOT/lib.
+// Build with ESBMC_RUST_RUNTIME set to the path of libesbmc.rlib. Running it
+// needs the toolchain's lib directory on the library path.
 
 extern crate rustc_abi;
 extern crate rustc_driver;
@@ -33,12 +33,7 @@ impl Callbacks for Driver {
         Compilation::Stop
     }
 }
-use std::{
-    ffi::CStr,
-    io::{self, Write},
-    os::raw::{c_char, c_int},
-    panic::{catch_unwind, AssertUnwindSafe},
-};
+use std::process::ExitCode;
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -191,7 +186,6 @@ enum Op {
     FloatMin = 114,
     FloatMax = 115,
 }
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Slice<T> {
     data: *const T,
@@ -217,7 +211,6 @@ impl<T> Slice<T> {
         }
     }
 }
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct FfiOperand {
     ty: Type,
@@ -237,18 +230,15 @@ impl FfiOperand {
         }
     }
 }
-// Mirrors rust_projectiont in rust_ffi.h; the payloads are read by C++.
-#[repr(C, u32)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 enum Projection {
-    Field(u32) = 0,
-    Deref = 1,
-    Index(u32) = 2,
-    ConstantIndex(u32) = 3,
-    Downcast(u32) = 4,
-    ConstantIndexFromEnd(u32) = 5,
-    Subslice(u32, u32, u32) = 6,
+    Field(u32),
+    Deref,
+    Index(u32),
+    ConstantIndex(u32),
+    Downcast(u32),
+    ConstantIndexFromEnd(u32),
+    Subslice(u32, u32, u32),
 }
 #[repr(u32)]
 #[derive(Clone, Copy)]
@@ -256,9 +246,9 @@ enum ValidityKind {
     ByType = 0,
     Any = 1,
     Range = 2,
+    MayDangle = 3,
 }
 // The values a field may hold beyond what its type says.
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Validity {
     kind: ValidityKind,
@@ -278,30 +268,6 @@ impl Validity {
         }
     }
 }
-#[repr(C)]
-struct FfiType {
-    kind: Type,
-    pointee: usize,
-    name: Slice<u8>,
-    fields: Slice<usize>,
-    field_names: Slice<Slice<u8>>,
-    length: u64,
-    discriminants: Slice<u64>,
-    offsets: Slice<u64>,
-    align: u64,
-    untagged: usize,
-    niche_values: Slice<u64>,
-    niche_path: Slice<usize>,
-    validity: Slice<Validity>,
-}
-#[repr(C)]
-struct FfiLocal {
-    ty: usize,
-    name: Slice<u8>,
-    is_static: u64,
-    read_only: u64,
-}
-#[repr(C)]
 #[derive(Default)]
 struct Statement {
     op: Op,
@@ -313,14 +279,12 @@ struct Statement {
     operands: Slice<FfiOperand>,
     variant: usize,
 }
-#[repr(C)]
 struct SwitchTarget {
     value: u64,
     target: usize,
     // Bits 64 to 127 of the value.
     high: u64,
 }
-#[repr(C)]
 #[derive(Default)]
 struct Terminator {
     op: Op,
@@ -332,75 +296,8 @@ struct Terminator {
     arg: FfiOperand,
     callee: usize,
 }
-#[repr(C)]
-struct FfiTerminator {
-    op: Op,
-    line: usize,
-    dst: FfiOperand,
-    target: usize,
-    otherwise: usize,
-    expected: u32,
-    arg: FfiOperand,
-    message: Slice<u8>,
-    targets: Slice<SwitchTarget>,
-    args: Slice<FfiOperand>,
-    callee: usize,
-}
-#[repr(C)]
-struct FfiBlock {
-    statements: Slice<Statement>,
-    terminator: FfiTerminator,
-}
-#[repr(C)]
-struct FfiFunction {
-    name: Slice<u8>,
-    arg_count: usize,
-    locals: Slice<FfiLocal>,
-    blocks: Slice<FfiBlock>,
-}
-#[repr(C)]
-struct FfiMir {
-    functions: Slice<FfiFunction>,
-    types: Slice<FfiType>,
-}
-// Mirrors the static_asserts in rust_ffi.h.
-const _: () = {
-    use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 168 && offset_of!(FfiType, align) == 104);
-    assert!(offset_of!(FfiType, pointee) == 8);
-    assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
-    assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
-    assert!(offset_of!(FfiType, discriminants) == 72 && offset_of!(FfiType, offsets) == 88);
-    assert!(offset_of!(FfiType, untagged) == 112 && offset_of!(FfiType, niche_values) == 120);
-    assert!(offset_of!(FfiType, niche_path) == 136 && offset_of!(FfiType, validity) == 152);
-    assert!(size_of::<Validity>() == 40 && offset_of!(Validity, start) == 8);
-    assert!(offset_of!(Validity, start_high) == 16 && offset_of!(Validity, end) == 24);
-    assert!(offset_of!(Validity, end_high) == 32);
-    assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
-    assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
-    assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
-    assert!(offset_of!(FfiOperand, high) == 32);
-    assert!(size_of::<FfiLocal>() == 40 && offset_of!(FfiLocal, name) == 8);
-    assert!(offset_of!(FfiLocal, is_static) == 24 && offset_of!(FfiLocal, read_only) == 32);
-    assert!(size_of::<Statement>() == 168 && offset_of!(Statement, line) == 8);
-    assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
-    assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
-    assert!(offset_of!(Statement, operands) == 144 && offset_of!(Statement, variant) == 160);
-    assert!(size_of::<SwitchTarget>() == 24 && offset_of!(SwitchTarget, target) == 8);
-    assert!(size_of::<FfiTerminator>() == 176);
-    assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
-    assert!(offset_of!(FfiTerminator, target) == 56);
-    assert!(offset_of!(FfiTerminator, otherwise) == 64);
-    assert!(offset_of!(FfiTerminator, expected) == 72);
-    assert!(offset_of!(FfiTerminator, arg) == 80);
-    assert!(offset_of!(FfiTerminator, message) == 120);
-    assert!(offset_of!(FfiTerminator, targets) == 136);
-    assert!(offset_of!(FfiTerminator, args) == 152 && offset_of!(FfiTerminator, callee) == 168);
-    assert!(size_of::<FfiBlock>() == 192 && offset_of!(FfiBlock, terminator) == 16);
-    assert!(size_of::<FfiFunction>() == 56 && offset_of!(FfiFunction, arg_count) == 16);
-    assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
-    assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, types) == 16);
-};
+// The `read_only` of a local whose marker is not declared yet.
+const MARKED: u64 = 2;
 #[derive(Default)]
 struct Local {
     ty: usize,
@@ -409,8 +306,8 @@ struct Local {
     // static item named `name`, one object shared by every function.
     is_static: u64,
     // A static or a binding whose bytes are immutable: writing them through a
-    // pointer is undefined behaviour.
-    read_only: bool,
+    // pointer is undefined behaviour. See `rust_localt`.
+    read_only: u64,
 }
 struct Block {
     statements: Vec<Statement>,
@@ -419,7 +316,7 @@ struct Block {
     targets: Vec<SwitchTarget>,
     args: Vec<FfiOperand>,
 }
-// Projections and aggregate operands that the FFI statements point into.
+// Projections and aggregate operands that the statements point into.
 #[derive(Default)]
 struct Arena {
     projections: Vec<Box<[Projection]>>,
@@ -442,8 +339,9 @@ struct TypeInfo {
     length: u64,
     discriminants: Vec<u64>,
     offsets: Vec<u64>,
-    // rustc's alignment, or 0 for an unsized type.
+    // rustc's alignment and size, or 0 for an unsized type.
     align: u64,
+    size: u64,
     untagged: usize,
     niche_values: Vec<u64>,
     niche_path: Vec<usize>,
@@ -608,11 +506,13 @@ impl<'tcx> Types<'tcx> {
         let mut info = info?;
         info.name = self.unique(info.name);
         let env = ty::TypingEnv::fully_monomorphized();
-        info.align = tcx
+        (info.align, info.size) = tcx
             .layout_of(env.as_query_input(t))
             .ok()
             .filter(|layout| layout.is_sized())
-            .map_or(0, |layout| layout.align.abi.bytes());
+            .map_or((0, 0), |layout| {
+                (layout.align.abi.bytes(), layout.size.bytes())
+            });
         let entry = self.list.len();
         if info.pointee == DEFERRED {
             self.deferred.push((entry, pointee(t)?));
@@ -916,6 +816,9 @@ fn field_validity<'tcx>(
 ) -> Vec<Validity> {
     if maybe_uninit(tcx, t) {
         return vec![Validity::new(ValidityKind::Any, 0, 0)];
+    }
+    if matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeDangling)) {
+        return vec![Validity::new(ValidityKind::MayDangle, 0, 0)];
     }
     let range = |t: Ty<'tcx>| match t.kind() {
         ty::Pat(..) => scalar_range(tcx, t),
@@ -1403,13 +1306,6 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
     }
     borrowed
 }
-// Whether the bytes of a local of this type can be immutable once assigned: not
-// with interior mutability. Drop glue takes `&mut` to a local, so one of a type
-// with a destructor is not covered.
-fn immutable_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    let env = ty::TypingEnv::fully_monomorphized();
-    t.is_freeze(tcx, env) && !t.needs_drop(tcx, env)
-}
 // Whether a local is the environment of a closure whose captured variables are
 // all immutable. A capture by reference is not writable itself. An environment
 // the body borrows mutably may be overwritten as a whole.
@@ -1542,6 +1438,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
     };
     def.is_local()
         || string_clone_method(tcx, def)
+        || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1554,13 +1451,14 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .is_some_and(|t| tcx.fn_trait_kind_from_def_id(t).is_some())
                         || box_forwarding_method(tcx, def)
                         || vec_method(tcx, def)
-                        || binary_heap_item(tcx, def)
+                        || collection_item(tcx, def)
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || vec_iterator_item(tcx, def)
                         || vec_drain_item(tcx, def)
+                        || string_drain_method(tcx, def, &["next", "next_back", "last"])
                         || string_helper(tcx, def)
                         || slice_sort_item(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -1596,7 +1494,15 @@ fn instance_body<'tcx>(
 ) -> rustc_middle::mir::Body<'tcx> {
     match def {
         ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
-        ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => string_clone_body(tcx, id),
+        ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => {
+            forwarding_body(tcx, id, "vec")
+        }
+        ty::InstanceKind::Item(id) if string_drain_method(tcx, id, &["drop"]) => {
+            string_drain_drop_body(tcx, id)
+        }
+        ty::InstanceKind::Item(id) if string_drain_method(tcx, id, &["size_hint", "as_str"]) => {
+            forwarding_body(tcx, id, "iter")
+        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -1611,85 +1517,262 @@ fn string_clone_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         .trait_item_of(def)
         .is_some_and(|m| tcx.is_lang_item(tcx.parent(m), LangItem::Clone))
 }
-// The body alloc gives them: the same method of `vec`, the only field, on each
-// parameter's field and, for `clone`, into the result's.
-fn string_clone_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
-    use rustc_middle::mir::Local;
-    let span = tcx.def_span(def);
-    let source_info = SourceInfo::outermost(span);
-    let sig = tcx.instantiate_bound_regions_with_erased(
-        tcx.fn_sig(def).instantiate_identity().skip_normalization(),
-    );
-    let vec = components(tcx, sig.inputs()[0].peel_refs())[0];
-    let vec_of =
-        |place: Place<'tcx>| place.project_deeper(&[PlaceElem::Field(0u32.into(), vec)], tcx);
-    let erased = tcx.lifetimes.re_erased;
-    let mut locals = vec![sig.output()];
-    locals.extend(sig.inputs());
-    let mut statements = Vec::new();
-    let mut args = Vec::new();
-    for (i, input) in sig.inputs().iter().enumerate() {
-        let mutability = input.ref_mutability().unwrap_or(Mutability::Not);
+// The methods called `names` of `string::Drain`, `String::drain`'s iterator. rustc
+// exports no MIR for `drop`, `size_hint` and `as_str`.
+fn string_drain_method(tcx: TyCtxt<'_>, def: DefId, names: &[&str]) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            matches!(
+                tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                ty::Adt(adt, _)
+                    if tcx.def_path(adt.did()).to_string_no_crate_verbose() == "::string::Drain"
+            )
+        })
+        && names.contains(&tcx.item_name(def).as_str())
+}
+fn field_named<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, name: &str) -> (PlaceElem<'tcx>, Ty<'tcx>) {
+    let index = t
+        .ty_adt_def()
+        .and_then(|adt| {
+            let mut fields = adt.non_enum_variant().fields.iter();
+            fields.position(|f| f.name.as_str() == name)
+        })
+        .unwrap();
+    let field = components(tcx, t)[index];
+    (PlaceElem::Field(index.into(), field), field)
+}
+fn inherent_method<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, name: &str) -> DefId {
+    let impls = tcx.inherent_impls(t.ty_adt_def().unwrap().did());
+    let mut items = impls
+        .iter()
+        .flat_map(|&i| tcx.associated_items(i).in_definition_order());
+    items
+        .find(|item| item.name().as_str() == name)
+        .unwrap()
+        .def_id
+}
+// The MIR of a function without exported MIR, under construction.
+struct BodyBuilder<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    source_info: SourceInfo,
+    sig: ty::FnSig<'tcx>,
+    locals: Vec<Ty<'tcx>>,
+    blocks: Vec<BasicBlockData<'tcx>>,
+    statements: Vec<rustc_middle::mir::Statement<'tcx>>,
+}
+impl<'tcx> BodyBuilder<'tcx> {
+    fn new(tcx: TyCtxt<'tcx>, def: DefId) -> Self {
+        let sig = tcx.instantiate_bound_regions_with_erased(
+            tcx.fn_sig(def).instantiate_identity().skip_normalization(),
+        );
+        let sig = tcx.erase_and_anonymize_regions(sig);
+        let mut locals = vec![sig.output()];
+        locals.extend(sig.inputs());
+        BodyBuilder {
+            tcx,
+            def,
+            source_info: SourceInfo::outermost(tcx.def_span(def)),
+            sig,
+            locals,
+            blocks: vec![],
+            statements: vec![],
+        }
+    }
+    fn local(&mut self, t: Ty<'tcx>) -> Place<'tcx> {
+        self.locals.push(t);
+        rustc_middle::mir::Local::from_usize(self.locals.len() - 1).into()
+    }
+    // A new local of type `t` holding `value`.
+    fn assign(&mut self, t: Ty<'tcx>, value: Rvalue<'tcx>) -> Place<'tcx> {
+        let place = self.local(t);
+        self.statements.push(rustc_middle::mir::Statement::new(
+            self.source_info,
+            StatementKind::Assign(Box::new((place, value))),
+        ));
+        place
+    }
+    fn borrow(&mut self, t: Ty<'tcx>, mutability: Mutability, place: Place<'tcx>) -> Place<'tcx> {
         let kind = match mutability {
             Mutability::Not => BorrowKind::Shared,
             Mutability::Mut => BorrowKind::Mut {
                 kind: MutBorrowKind::Default,
             },
         };
-        let reference = Place::from(Local::from_usize(locals.len()));
-        locals.push(Ty::new_ref(tcx, erased, vec, mutability));
-        let field = vec_of(tcx.mk_place_deref(Local::from_usize(i + 1).into()));
-        let borrow = Rvalue::Ref(erased, kind, field);
-        statements.push(rustc_middle::mir::Statement::new(
-            source_info,
-            StatementKind::Assign(Box::new((reference, borrow))),
+        let erased = self.tcx.lifetimes.re_erased;
+        self.assign(
+            Ty::new_ref(self.tcx, erased, t, mutability),
+            Rvalue::Ref(erased, kind, place),
+        )
+    }
+    // Ends the current block.
+    fn terminate(&mut self, kind: TerminatorKind<'tcx>) {
+        self.blocks.push(BasicBlockData::new_stmts(
+            std::mem::take(&mut self.statements),
+            Some(rustc_middle::mir::Terminator {
+                source_info: self.source_info,
+                kind,
+            }),
+            false,
         ));
-        args.push(rustc_span::Spanned {
-            node: Operand::Move(reference),
+    }
+    // Ends the current block with a call that returns to the next one.
+    fn call(
+        &mut self,
+        callee: DefId,
+        generics: impl IntoIterator<Item = ty::GenericArg<'tcx>>,
+        args: Vec<Place<'tcx>>,
+        destination: Place<'tcx>,
+    ) {
+        let span = self.source_info.span;
+        let args = args.into_iter().map(|place| rustc_span::Spanned {
+            node: Operand::Move(place),
             span,
         });
+        self.terminate(TerminatorKind::Call {
+            func: Operand::function_handle(self.tcx, callee, generics, span),
+            args: args.collect(),
+            destination,
+            target: Some(BasicBlock::from_usize(self.blocks.len() + 1)),
+            unwind: UnwindAction::Continue,
+            call_source: CallSource::Normal,
+            fn_span: span,
+        });
+    }
+    // Ends the current block with a jump to `end` unless `low <= high`.
+    fn skip_unless_le(&mut self, low: Place<'tcx>, high: Place<'tcx>, end: BasicBlock) {
+        let operands = Box::new((Operand::Copy(low), Operand::Copy(high)));
+        let in_order = Rvalue::BinaryOp(BinOp::Le, operands);
+        let in_order = self.assign(self.tcx.types.bool, in_order);
+        let next = BasicBlock::from_usize(self.blocks.len() + 1);
+        self.terminate(TerminatorKind::SwitchInt {
+            discr: Operand::Move(in_order),
+            targets: SwitchTargets::static_if(0, end, next),
+        });
+    }
+    fn finish(mut self) -> Body<'tcx> {
+        self.terminate(TerminatorKind::Return);
+        let source_info = self.source_info;
+        Body::new(
+            MirSource::item(self.def),
+            self.blocks.into_iter().collect(),
+            Default::default(),
+            self.locals
+                .into_iter()
+                .map(|t| LocalDecl::with_source_info(t, source_info))
+                .collect(),
+            Default::default(),
+            self.sig.inputs().len(),
+            vec![],
+            source_info.span,
+            None,
+            None,
+        )
+    }
+}
+// A body that calls the method of `def`'s name on the field `name` of each parameter. A result of
+// the parameters' own type (`String::clone`) is built from that field.
+fn forwarding_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, name: &str) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let owner = body.sig.inputs()[0].peel_refs();
+    let (projection, field) = field_named(tcx, owner, name);
+    let mut args = Vec::new();
+    for (i, input) in body.sig.inputs().iter().enumerate() {
+        let parameter = tcx.mk_place_deref(rustc_middle::mir::Local::from_usize(i + 1).into());
+        let mutability = input.ref_mutability().unwrap_or(Mutability::Not);
+        args.push(body.borrow(
+            field,
+            mutability,
+            parameter.project_deeper(&[projection], tcx),
+        ));
     }
     let result = Place::from(RETURN_PLACE);
-    let call = TerminatorKind::Call {
-        func: Operand::function_handle(tcx, tcx.trait_item_of(def).unwrap(), [vec.into()], span),
-        args: args.into(),
-        destination: if sig.output().is_unit() {
-            result
-        } else {
-            vec_of(result)
-        },
-        target: Some(BasicBlock::from_usize(1)),
-        unwind: UnwindAction::Continue,
-        call_source: CallSource::Normal,
-        fn_span: span,
+    let destination = if body.sig.output() == owner {
+        result.project_deeper(&[projection], tcx)
+    } else {
+        result
     };
-    let block = |statements, kind| {
-        BasicBlockData::new_stmts(
-            statements,
-            Some(rustc_middle::mir::Terminator { source_info, kind }),
-            false,
-        )
+    let (callee, generics) = match tcx.trait_item_of(def) {
+        Some(method) => (method, vec![field.into()]),
+        // Its generics are those of the impl, all lifetimes here.
+        None => {
+            let method = inherent_method(tcx, field, tcx.item_name(def).as_str());
+            let count = tcx.generics_of(method).count();
+            (method, vec![tcx.lifetimes.re_erased.into(); count])
+        }
     };
-    Body::new(
-        MirSource::item(def),
-        [
-            block(statements, call),
-            block(vec![], TerminatorKind::Return),
-        ]
-        .into_iter()
-        .collect(),
-        Default::default(),
-        locals
+    body.call(callee, generics, args, destination);
+    body.finish()
+}
+// The body alloc gives `string::Drain::drop`: with `vec` the string's bytes,
+//   if self.start <= self.end && self.end <= vec.len() {
+//       vec.drain(self.start..self.end);
+//   }
+fn string_drain_drop_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let usize_type = tcx.types.usize;
+    let drain = body.sig.inputs()[0].peel_refs();
+    let this = tcx.mk_place_deref(rustc_middle::mir::Local::from_usize(1).into());
+    let mut read = |name| {
+        let (projection, field) = field_named(tcx, drain, name);
+        let place = this.project_deeper(&[projection], tcx);
+        (body.assign(field, Rvalue::Use(Operand::Copy(place))), field)
+    };
+    let ((string, pointer), (start, _), (end, _)) = (read("string"), read("start"), read("end"));
+    let (projection, vec) = field_named(tcx, pointee(pointer).unwrap(), "vec");
+    let vec_place = tcx
+        .mk_place_deref(string)
+        .project_deeper(&[projection], tcx);
+    let ty::Adt(_, vec_args) = vec.kind() else {
+        unreachable!()
+    };
+    let end_block = BasicBlock::from_usize(5);
+    body.skip_unless_le(start, end, end_block);
+    let shared = body.borrow(vec, Mutability::Not, vec_place);
+    let len = body.local(usize_type);
+    body.call(
+        inherent_method(tcx, vec, "len"),
+        vec_args.iter(),
+        vec![shared],
+        len,
+    );
+    body.skip_unless_le(end, len, end_block);
+    let bounds = tcx.require_lang_item(LangItem::Range, body.source_info.span);
+    let range_args = tcx.mk_args(&[usize_type.into()]);
+    let range = Ty::new_adt(tcx, tcx.adt_def(bounds), range_args);
+    let range_value = Rvalue::Aggregate(
+        Box::new(AggregateKind::Adt(
+            bounds,
+            0u32.into(),
+            range_args,
+            None,
+            None,
+        )),
+        [Operand::Copy(start), Operand::Copy(end)]
             .into_iter()
-            .map(|t| LocalDecl::with_source_info(t, source_info))
             .collect(),
-        Default::default(),
-        sig.inputs().len(),
-        vec![],
-        span,
-        None,
-        None,
-    )
+    );
+    let range_place = body.assign(range, range_value);
+    let exclusive = body.borrow(vec, Mutability::Mut, vec_place);
+    let vec_drain = inherent_method(tcx, vec, "drain");
+    let generics = tcx.mk_args_from_iter(vec_args.iter().chain([range.into()]));
+    let guard_type = tcx
+        .fn_sig(vec_drain)
+        .instantiate(tcx, generics)
+        .skip_normalization()
+        .output();
+    let guard_type = tcx.instantiate_bound_regions_with_erased(guard_type);
+    let guard = body.local(tcx.erase_and_anonymize_regions(guard_type));
+    body.call(vec_drain, generics, vec![exclusive, range_place], guard);
+    body.terminate(TerminatorKind::Drop {
+        place: guard,
+        target: end_block,
+        unwind: UnwindAction::Continue,
+        replace: false,
+        drop: None,
+        async_fut: None,
+    });
+    body.finish()
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
@@ -1785,6 +1868,7 @@ fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::boxed::Box::<T>::from_raw"
                 | "std::boxed::Box::<T, A>::from_raw_in"
                 | "std::boxed::Box::<T, A>::into_raw_with_allocator"
+                | "std::boxed::Box::<T, A>::into_non_null_with_allocator"
                 | "std::boxed::Box::<T, A>::leak"
                 | "std::boxed::Box::<T, A>::into_pin"
                 | "std::boxed::Box::<T>::pin"
@@ -1841,7 +1925,7 @@ fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // frontend is not rustc's: that drop is not checked.
 fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let env = ty::TypingEnv::fully_monomorphized();
-    let inner = boxed(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
+    let inner = freed_globally(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
     let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
     (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
         [layout.size.bytes(), layout.align.abi.bytes()]
@@ -2215,14 +2299,14 @@ fn drops_at_thread_exit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 }
 // An associated item of alloc's `BinaryHeap`, its `PeekMut` guard or its
 // `Hole` (the sift functions and the iterators over the heap), or of its
-// `VecDeque` and that type's iterators.
-fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+// `VecDeque` or `LinkedList` and that type's iterators.
+fn collection_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let in_collection = |def: DefId| {
         tcx.crate_name(def.krate).as_str() == "alloc"
             && tcx.def_path(def).data.iter().any(|d| {
-                d.data
-                    .get_opt_name()
-                    .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
+                d.data.get_opt_name().is_some_and(|n| {
+                    matches!(n.as_str(), "binary_heap" | "vec_deque" | "linked_list")
+                })
             })
     };
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
@@ -2266,11 +2350,17 @@ fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
 const BOX_POINTER: [Projection; 3] = [Projection::Field(0); 3];
 // T, if t is a `Box<T>` of the global allocator laid out as BOX_POINTER says.
 fn boxed<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    freed_globally(tcx, t)
+        .filter(|_| matches!(t.kind(), ty::Adt(_, args) if !args.type_at(1).is_ref()))
+}
+// As `boxed`, but also T of a `Box<T, &Global>` (a `LinkedList` node): dropping one
+// frees its pointer like a `Box<T>`, but its allocator field is not zero-sized.
+fn freed_globally<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     let ty::Adt(def, args) = t.kind() else {
         return None;
     };
     if !def.is_box()
-        || !matches!(args.type_at(1).kind(),
+        || !matches!(args.type_at(1).peel_refs().kind(),
         ty::Adt(a, _) if tcx.is_lang_item(a.did(), LangItem::GlobalAlloc))
     {
         return None;
@@ -3558,7 +3648,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ty,
             name: format!("const#{temp}"),
             is_static,
-            read_only: false,
+            read_only: 0,
         });
         Some(temp)
     }
@@ -3792,7 +3882,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Some(name) => self.global_object(name, object, contents)?,
             None => self.build(object, 1, Op::Use, contents)?,
         };
-        self.temps.borrow_mut().last_mut()?.read_only = read_only;
+        self.temps.borrow_mut().last_mut()?.read_only = read_only.into();
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
         let borrow = self.build(reference, 0, Op::Ref, holder)?;
         if matches!(place, Some((id, _))
@@ -5822,6 +5912,9 @@ fn lower<'tcx>(
             }
         }
     }
+    let crate_unsafe = tcx
+        .hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()));
     let mut locals = Vec::new();
     let mut declarations = Vec::new();
     let mut names = vec![None; body.local_decls.len()];
@@ -5856,13 +5949,26 @@ fn lower<'tcx>(
                     .span_to_diagnostic_string(decl.source_info.span)
             )
         })?;
+        // The bytes of a value without interior mutability are immutable once
+        // assigned. Drop glue takes `&mut` to a local, which ends that, so one
+        // with a destructor gets a marker below.
+        let read_only = if !decl.ty.is_freeze(tcx, env)
+            || !(entry.is_none() && names[i].is_some() && decl.mutability.is_not()
+                || immutable_captures(tcx, body, i.into()))
+        {
+            0
+        } else if !decl.ty.needs_drop(tcx, env) {
+            1
+        } else if crate_unsafe {
+            MARKED
+        } else {
+            0
+        };
         let id = declarations.len();
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
-            read_only: immutable_bytes(tcx, decl.ty)
-                && (entry.is_none() && names[i].is_some() && decl.mutability.is_not()
-                    || immutable_captures(tcx, body, i.into())),
+            read_only,
             ..Default::default()
         });
         let overflow = if split {
@@ -5878,9 +5984,22 @@ fn lower<'tcx>(
         };
         locals.push((id, overflow));
     }
-    let crate_unsafe = tcx
-        .hir_body_owners()
-        .any(|id| user_unsafe(tcx, id.to_def_id()));
+    // Parameters come first, so the markers follow all other locals.
+    for i in 0..declarations.len() {
+        if declarations[i].read_only == MARKED {
+            declarations[i].read_only = declarations.len() as u64;
+            declarations.push(Local {
+                ty: types.index(tcx, tcx.types.bool).unwrap(),
+                name: format!("{}_immutable", declarations[i].name),
+                ..Default::default()
+            });
+        }
+    }
+    // The local that is live while the one with index `id` is immutable.
+    let markers: Vec<_> = declarations
+        .iter()
+        .map(|l| (l.read_only > 1).then_some(l.read_only as usize))
+        .collect();
     let ctx = Lower {
         tcx,
         body,
@@ -5955,6 +6074,15 @@ fn lower<'tcx>(
                         variant: ctx.crate_unsafe.into(),
                         ..Default::default()
                     });
+                    if let (Op::Live, Some(marker)) = (op, markers[ctx.locals[l.as_usize()].0]) {
+                        stmts.push(Statement {
+                            op,
+                            line,
+                            dst: ctx.slot(marker, vec![]),
+                            variant: 1,
+                            ..Default::default()
+                        });
+                    }
                 }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
@@ -5979,7 +6107,7 @@ fn lower<'tcx>(
                                     | "std::vec::Vec::<T, A>::dedup_by"
                                     | "<std::vec::Vec<T, A> as std::vec::ExtendFromWithinSpec>::spec_extend_from_within"
                             )
-                            || binary_heap_item(tcx, body.source.def_id())
+                            || collection_item(tcx, body.source.def_id())
                             || core_copy(
                                 tcx,
                                 body,
@@ -6234,7 +6362,7 @@ fn lower<'tcx>(
             TerminatorKind::Return => t.op = Op::Return,
             // Dropping a box whose contents have no drop glue frees it.
             TerminatorKind::Drop { place, target, .. }
-                if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
+                if freed_globally(tcx, place.ty(&body.local_decls, tcx).ty)
                     .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
             {
                 call_args.extend(
@@ -6275,6 +6403,16 @@ fn lower<'tcx>(
                 let (Some(pointer), Some(unit)) = (pointer, unit) else {
                     return ctx.fail(span, "drop");
                 };
+                let marker = markers.get(ctx.locals[place.local.as_usize()].0);
+                if let (false, Some(&Some(marker))) = (place.is_indirect(), marker) {
+                    stmts.push(Statement {
+                        op: Op::Dead,
+                        line,
+                        dst: ctx.slot(marker, vec![]),
+                        variant: 1,
+                        ..Default::default()
+                    });
+                }
                 call_args.push(pointer);
                 t.op = Op::Call;
                 t.dst = ctx.slot(unit, vec![]);
@@ -7512,11 +7650,35 @@ fn lower<'tcx>(
                         t.arg = ctx.operand(&value.node)?;
                         t.target = target.as_usize();
                     }
+                    // The node of a `LinkedList`: a `Box<T, &Global>`, made as
+                    // `Box::new` makes a `Box<T>`, and its allocator.
+                    ("alloc", "std::boxed::Box::<T, A>::new_in", [value, allocator], Some(target))
+                        if freed_globally(tcx, destination.ty(&body.local_decls, tcx).ty)
+                            .is_some() =>
+                    {
+                        let (dst, projection) = ctx.place(*destination)?;
+                        let field = |path: &[Projection]| {
+                            ctx.slot(dst, [&projection[..], path].concat())
+                        };
+                        let lhs = ctx.operand(&allocator.node)?;
+                        t.arg = ctx.operand(&value.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            line,
+                            dst: field(&[Projection::Field(1)]),
+                            lhs,
+                            ..Default::default()
+                        });
+                        t.op = Op::BoxNew;
+                        t.otherwise = extent(tcx, fn_args.type_at(0));
+                        t.dst = field(&BOX_POINTER);
+                        t.target = target.as_usize();
+                    }
                     // A drop shim drops a box's contents before calling its
                     // destructor, which only frees the allocation.
                     ("core", _, [boxed_ref], Some(target))
                         if tcx.is_lang_item(tcx.parent(id), LangItem::Drop)
-                            && boxed(tcx, receiver).is_some() =>
+                            && freed_globally(tcx, receiver).is_some() =>
                     {
                         call_args.extend(box_layout(tcx, receiver).into_iter().flatten());
                         let (local, mut projection) = ctx.operand_place(&boxed_ref.node)?;
@@ -7959,140 +8121,177 @@ fn lower<'tcx>(
     })
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn esbmc_rust_compile(
-    source: *const c_char,
-    runtime: *const c_char,
-    callback: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const FfiMir)>,
-    user: *mut std::ffi::c_void,
-) -> c_int {
-    match catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
-        if source.is_null() || runtime.is_null() || callback.is_none() {
-            return Err("invalid Rust FFI arguments".into());
+// Every number is a little-endian u64 and every sequence follows its length.
+// rust_mir_file.cpp reads the fields in the same order.
+trait Encode {
+    fn encode(&self, out: &mut Vec<u8>);
+}
+macro_rules! encode_as_u64 {
+    ($($t:ty),*) => {$(
+        impl Encode for $t {
+            fn encode(&self, out: &mut Vec<u8>) {
+                out.extend((*self as u64).to_le_bytes());
+            }
         }
-        let source = unsafe { CStr::from_ptr(source) }
-            .to_str()
-            .map_err(|_| "invalid UTF-8 source path")?;
-        let runtime = unsafe { CStr::from_ptr(runtime) }
-            .to_str()
-            .map_err(|_| "invalid UTF-8 runtime path")?;
-        if !std::path::Path::new(runtime).is_absolute() {
-            return Err("Rust runtime path must be absolute".into());
+    )*};
+}
+encode_as_u64!(bool, u32, u64, usize, Type, Op, ValidityKind);
+// The pattern names every field, so one that is not encoded does not compile.
+macro_rules! encode_fields {
+    ($t:ident { $($field:ident),* }) => {
+        impl Encode for $t {
+            fn encode(&self, out: &mut Vec<u8>) {
+                let Self { $($field),* } = self;
+                $($field.encode(out);)*
+            }
         }
-        let sysroot = option_env!("ESBMC_RUST_SYSROOT")
-            .ok_or("ESBMC_RUST_SYSROOT must be set at build time")?;
-        let rustc_args = vec![
-            "rustc".into(),
-            source.into(),
-            "--sysroot".into(),
-            sysroot.into(),
-            "--edition=2021".into(),
-            "-Coverflow-checks=on".into(),
-            "-Cpanic=abort".into(),
-            "-Zmir-opt-level=0".into(),
-            "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
-            "--extern".into(),
-            format!("esbmc={runtime}"),
-        ];
-        let mut driver = Driver { result: None };
-        rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
-            .map_err(|_| "Rust compilation failed")?;
-        let (mir, types) = driver.result.ok_or("unsupported Rust compilation")??;
-        let locals: Vec<Vec<_>> = mir
-            .iter()
-            .map(|f| {
-                f.locals
-                    .iter()
-                    .map(|l| FfiLocal {
-                        ty: l.ty,
-                        name: Slice::from_slice(l.name.as_bytes()),
-                        is_static: l.is_static.into(),
-                        read_only: l.read_only.into(),
-                    })
-                    .collect()
-            })
-            .collect();
-        let blocks: Vec<Vec<_>> = mir
-            .iter()
-            .map(|f| {
-                f.blocks
-                    .iter()
-                    .map(|b| {
-                        let t = &b.terminator;
-                        FfiBlock {
-                            statements: Slice::from_slice(&b.statements),
-                            terminator: FfiTerminator {
-                                op: t.op,
-                                line: t.line,
-                                dst: t.dst,
-                                target: t.target,
-                                otherwise: t.otherwise,
-                                expected: t.expected,
-                                arg: t.arg,
-                                message: Slice::from_slice(b.message.as_bytes()),
-                                targets: Slice::from_slice(&b.targets),
-                                args: Slice::from_slice(&b.args),
-                                callee: t.callee,
-                            },
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        let functions: Vec<_> = mir
-            .iter()
-            .zip(locals.iter().zip(&blocks))
-            .map(|(f, (l, b))| FfiFunction {
-                name: Slice::from_slice(f.name.as_bytes()),
-                arg_count: f.arg_count,
-                locals: Slice::from_slice(l),
-                blocks: Slice::from_slice(b),
-            })
-            .collect();
-        let field_names: Vec<Vec<_>> = types
-            .iter()
-            .map(|t| {
-                t.field_names
-                    .iter()
-                    .map(|n| Slice::from_slice(n.as_bytes()))
-                    .collect()
-            })
-            .collect();
-        let ffi_types: Vec<_> = types
-            .iter()
-            .zip(&field_names)
-            .map(|(t, names)| FfiType {
-                kind: t.kind,
-                pointee: t.pointee,
-                name: Slice::from_slice(t.name.as_bytes()),
-                fields: Slice::from_slice(&t.fields),
-                field_names: Slice::from_slice(names),
-                length: t.length,
-                discriminants: Slice::from_slice(&t.discriminants),
-                offsets: Slice::from_slice(&t.offsets),
-                align: t.align,
-                untagged: t.untagged,
-                niche_values: Slice::from_slice(&t.niche_values),
-                niche_path: Slice::from_slice(&t.niche_path),
-                validity: Slice::from_slice(&t.validity),
-            })
-            .collect();
-        let ffi = FfiMir {
-            functions: Slice::from_slice(&functions),
-            types: Slice::from_slice(&ffi_types),
+    };
+}
+encode_fields!(Validity { kind, start, start_high, end, end_high });
+encode_fields!(FfiOperand { ty, is_local, value, projection, high });
+encode_fields!(Local { ty, name, is_static, read_only });
+encode_fields!(Statement { op, line, dst, overflow, lhs, rhs, operands, variant });
+encode_fields!(SwitchTarget { value, target, high });
+#[rustfmt::skip]
+encode_fields!(TypeInfo {
+    kind, pointee, name, fields, field_names, length, discriminants, offsets,
+    align, untagged, niche_values, niche_path, validity, size
+});
+impl Encode for String {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.len().encode(out);
+        out.extend(self.as_bytes());
+    }
+}
+impl<T: Encode> Encode for [T] {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.len().encode(out);
+        self.iter().for_each(|x| x.encode(out));
+    }
+}
+impl<T: Encode> Encode for Vec<T> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_slice().encode(out);
+    }
+}
+impl<T: Encode> Encode for Slice<T> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        if self.size == 0 {
+            return 0usize.encode(out);
+        }
+        // The Function that holds this Slice also holds the arena it points to.
+        unsafe { std::slice::from_raw_parts(self.data, self.size) }.encode(out);
+    }
+}
+impl Encode for Projection {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let (kind, value, to, ty) = match *self {
+            Self::Field(value) => (0u32, value, 0, 0),
+            Self::Deref => (1, 0, 0, 0),
+            Self::Index(value) => (2, value, 0, 0),
+            Self::ConstantIndex(value) => (3, value, 0, 0),
+            Self::Downcast(value) => (4, value, 0, 0),
+            Self::ConstantIndexFromEnd(value) => (5, value, 0, 0),
+            Self::Subslice(value, to, ty) => (6, value, to, ty),
         };
-        unsafe { callback.unwrap()(user, &ffi) };
-        Ok(())
-    })) {
-        Ok(Ok(())) => 0,
-        Ok(Err(e)) => {
-            let _ = writeln!(io::stderr().lock(), "{e}");
-            1
-        }
-        Err(_) => {
-            let _ = writeln!(io::stderr().lock(), "Rust compiler panicked");
-            1
+        [kind, value, to, ty].iter().for_each(|x| x.encode(out));
+    }
+}
+impl Encode for Block {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let Self {
+            statements,
+            terminator,
+            message,
+            targets,
+            args,
+        } = self;
+        let Terminator {
+            op,
+            line,
+            dst,
+            target,
+            otherwise,
+            expected,
+            arg,
+            callee,
+        } = terminator;
+        statements.encode(out);
+        op.encode(out);
+        line.encode(out);
+        dst.encode(out);
+        target.encode(out);
+        otherwise.encode(out);
+        expected.encode(out);
+        arg.encode(out);
+        message.encode(out);
+        targets.encode(out);
+        args.encode(out);
+        callee.encode(out);
+    }
+}
+impl Encode for Function {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let Self {
+            name,
+            arg_count,
+            locals,
+            blocks,
+            _arena,
+        } = self;
+        name.encode(out);
+        arg_count.encode(out);
+        locals.encode(out);
+        blocks.encode(out);
+    }
+}
+
+fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
+    let write = |name: &str, contents: &[u8]| {
+        let path = format!("{dir}/{name}");
+        std::fs::write(&path, contents).map_err(|e| format!("cannot write {path}: {e}"))
+    };
+    write("libesbmc.rlib", include_bytes!(env!("ESBMC_RUST_RUNTIME")))?;
+    let rustc_args = vec![
+        "rustc".into(),
+        source.into(),
+        "--sysroot".into(),
+        sysroot.into(),
+        "--edition=2021".into(),
+        "-Coverflow-checks=on".into(),
+        "-Cpanic=abort".into(),
+        "-Zmir-opt-level=0".into(),
+        "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
+        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
+        "--extern".into(),
+        format!("esbmc={dir}/libesbmc.rlib"),
+    ];
+    let mut driver = Driver { result: None };
+    rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
+        .map_err(|_| "Rust compilation failed")?;
+    let (functions, types) = driver.result.ok_or("unsupported Rust compilation")??;
+    let mut out = b"ESBMCMIR".to_vec();
+    functions.encode(&mut out);
+    types.encode(&mut out);
+    write("mir", &out)
+}
+
+// Usage: esbmc-rust-driver <sysroot> <source.rs> <dir>, which writes <dir>/mir.
+fn main() -> ExitCode {
+    let args: Result<Vec<_>, _> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect();
+    let result = match args.as_deref() {
+        Ok([sysroot, source, dir]) => compile(sysroot, source, dir),
+        Ok(_) => Err("expected a sysroot, a source and an output directory".into()),
+        Err(arg) => Err(format!("invalid UTF-8 path {arg:?}")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
         }
     }
 }

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  range end index \{\} out of range for slice of length \{\}$
+^VERIFICATION FAILED$

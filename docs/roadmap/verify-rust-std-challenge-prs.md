@@ -1873,6 +1873,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#13342 | `vrs/fix-13310-stale-pointer-havoc` | this PR (fixes esbmc#13310, esbmc#13349): the loop-invariant havoc follows the pointers a loop assigns, and `--llm-invariants` reports the violations its own check finds; `for` over an integer range proved for any length with a stand-in model. 16 fixtures in `loop-invariants` and `llm` |
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | merged 2026-12-24 (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
 | esbmc#13161 | `vrs/fix-13054-element-copies` | this PR (fixes esbmc#13054): `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of elements that are not integers; the 24 rejected crates of `niche_element_harnesses.py` give the expected verdict under Bitwuzla and Z3, and 4 of the 6 rejected `aligned` ones of Ch23. 14 fixtures |
 | esbmc#13095 | `vrs/ch10-string-insert-remove` | this PR: `String::insert`, `insert_str`, `remove` and `remove_matches` lowered; Ch10 (`String`) measured with the native frontend (60 crates, bounded; 4 to 12 with the expected verdict under Bitwuzla and Z3, none wrong), `scripts/vrs/ch10_harnesses.py`. 10 fixtures |
@@ -4056,6 +4057,46 @@ open.
 Next: the above; the open false proofs esbmc#13180 (esbmc#13275), esbmc#13276, esbmc#13253 and
 esbmc#12850 keep their priority over missing features.
 
+### Loop invariants: a pointer the loop assigns before it writes (esbmc#13310)
+
+Status: done in this PR (`vrs/fix-13310-stale-pointer-havoc`, esbmc#13342), with esbmc#13349. First in
+the order of work above: MIR gives every `for` loop this shape (`_13 = &iter; _12 = &*_13; next(_12)`),
+and the result was a false proof.
+
+Two causes. The havoc at the loop head used the value the pointer has before the loop, so it missed the
+object the loop writes; C programs with that shape had the same false proof. And `--llm-invariants` hid
+the failure: a dereference its own check finds violated was reported PASSED (esbmc#13349), also for a
+null dereference that has nothing to do with the loop.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `647855411` with and without this PR, `-DENABLE_LLM=On`,
+Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, `esbmc main.rs
+--llm-invariants --llm-max-rounds 1 --llm-command <script>`. A script with invariants written by hand
+stands in for the model, and both builds accept `rust::main` as a function name (esbmc#13311, a scratch
+change). "Expected" is the native result. Nothing is copied from verify-rust-std and no challenge crate
+was run. All 1717 Rust fixtures pass under both solvers.
+
+| Loop, the same under Bitwuzla and Z3 | Expected | Master | This PR |
+|---|---|---|---|
+| `for _i in 0..n { c += 1 }`, any `n < 1000000`, `assert!(c == n)` | SUCCESSFUL | SUCCESSFUL, the loop's exit was never reached | SUCCESSFUL, no unwinding, under 0.2 s |
+| the same, `assert!(c != n)` | FAILED | **SUCCESSFUL, wrong** | FAILED |
+| `for` over `slice::Iter`, 3 elements, `assert!(c <= 1)`, invariant `c <= 1` | FAILED | **SUCCESSFUL, wrong** | FAILED, the invariant is dropped |
+| `for` over `slice::Iter`, 3 elements, `assert!(c == s)`, invariants `c == s`, `s <= 3` | SUCCESSFUL | SUCCESSFUL, the loop's exit was never reached | UNKNOWN |
+
+So a loop over an integer range can be proved for any length. A loop over `slice::Iter` cannot yet: the
+havoc covers the iterator's two pointers, and an invariant that keeps them in the slice (same object,
+`ptr <= end`) cannot be written in the form the model answers in. The pointers a loop loads from memory
+that the loop also stores pointers to leave the loop to the unwinder, with a warning.
+
+**Found on the way, not fixed.** A loop that changes a pointer through an integer member of a union
+reads SUCCESSFUL on a false assertion, also on master (esbmc#13354).
+
+`regression/llm/llm_loop_invariant_wrong_answer` expects UNKNOWN and reads FAILED here, with and without
+this PR; the program does violate its assertion.
+
+Next: esbmc#13311, so that invariants of Rust functions are accepted; then an invariant for
+`slice::Iter`, which the Ch17, 18, 20 and 22 loops need. The open false proofs esbmc#13323, esbmc#13276
+and esbmc#12850 keep their priority over missing features.
+
 ### Native frontend: writes to immutable bindings (esbmc#13276)
 
 Status: done in this PR (`vrs/fix-13276-immutable-binding-write`, esbmc#13371). Chosen by the rule
@@ -4193,3 +4234,73 @@ lists the smaller gaps: `dyn` and slice-tailed pointees, `Box` alignment, `repr(
 
 Next: esbmc#13430, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false
 proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: dangling references (esbmc#13430)
+
+Status: done in this PR (`vrs/fix-13430-dangling-reference`, esbmc#13440). Chosen by the rule that a
+wrong verdict outranks a missing feature; it is the first entry of the ledger's previous "Next".
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `5a577a8e9` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.8.12; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged) except the Ch8 crates' sorting code. CBMC was not run on
+these crates.
+
+`scripts/vrs/invalid_local_harnesses.py` gains 32 crates: `&u32` and `Option<&u32>`, whose bits are
+the address of a static or, in the `_fail` ones, possibly the one after its end, read in 8 ways. Miri
+agrees with the 28 that are not rejected. Plain `esbmc main.rs`, 20 s:
+
+| Result (32 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 14 (43.8%) | 28 (87.5%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 14 (43.8%) | 0 |
+| rejected (`MaybeUninit::assume_init`, esbmc#13400) | 4 (12.5%) | 4 (12.5%) |
+
+False alarms: none found. Of the 1461 crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), 67 are lowered differently: 28 of this script's older ones and 39
+of Ch8, 17, 23 and 26. None of the 67 changes its verdict under either solver, 20 s each; 4 have none
+under Bitwuzla and 7 none under Z3, with and without this PR.
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, false proofs.** A dangling `Box` (esbmc#13446), and the two smaller gaps in the `COVERAGE.md`
+row.
+
+Next: esbmc#13446, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
+`MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: writes to immutable bindings with a destructor (esbmc#13374)
+
+Status: done in this PR (`vrs/fix-13374-immutable-binding-drop`, esbmc#13452). Chosen by the rule that a
+wrong verdict outranks a missing feature: "Mutating immutable bytes" is among the behaviours 24 of the
+31 files in `doc/src/challenges` exclude, and `Vec`, `Box`, `Rc` and `Arc` (Ch23, 24, 26, 27 and 29) all
+have destructors. Of the other open false proofs, esbmc#13430 was claimed (esbmc#13440), esbmc#13446
+builds on it and esbmc#12850 is larger.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `c2b22196c`, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged) except the Ch8 crates' sorting code. The "Master" column is master's driver
+under this PR's binary: without the driver's marker the shared code behaves as before. CBMC was not run.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 168 crates (`drop_*`): the 12 writing functions over 7
+integer types, on a nondeterministic element of a 4-element array in a struct whose destructor writes
+the array, with and without `mut`. Miri agrees with the expected verdict of the 24 `u16` ones. Plain
+`esbmc main.rs`, 30 s:
+
+| Result (168 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
+
+False alarms: none found. Of 2133 other crates (the older ones of this script and those of the other
+generators with `unsafe`), 52 of Ch8, 23, 26, 27 and 29 are lowered differently. They keep their
+verdicts under both solvers, 20 s: 38 as expected, 14 without a verdict before and after. After
+merging master `64565e95d`, the 220 crates give the same verdicts and all 1920 Rust fixtures pass under
+both.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, false proofs.** A type with an `UnsafeCell` in it, and the two `KNOWNBUG` closures of
+esbmc#13373.
+
+Next: esbmc#13446, initialisation tracking (esbmc#12850) and esbmc#13361, all
+false proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.

@@ -4,8 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 
-// Mirrored in driver.rs: keep the discriminants and the layout asserts below in
-// step with it.
+// Mirrored in driver.rs: keep the discriminants in step with it. The driver
+// writes the fields of each struct in the order below, see rust_mir_file.cpp.
 enum class rust_typet : uint32_t
 {
   unit = 0,
@@ -284,7 +284,9 @@ enum class rust_validity_kindt : uint32_t
   any = 1,
   // An integer, char or address is also restricted to a range (a rustc pattern
   // type).
-  range = 2
+  range = 2,
+  // As by_type, but a reference in the field may dangle (`MaybeDangling`).
+  may_dangle = 3
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if
@@ -312,7 +314,7 @@ struct rust_validityt
 // or a pointer that holds niche_values[v] (two words, as a discriminant) for
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
-// align is rustc's alignment in bytes, or 0 for an unsized type.
+// align and size are rustc's, in bytes, or 0 for an unsized type.
 // validity, if not empty, restricts each field of a struct, or the address in a
 // reference; a raw pointer, which has the same kind, has none.
 struct rust_type_infot
@@ -330,6 +332,7 @@ struct rust_type_infot
   rust_slicet<uint64_t> niche_values;
   rust_slicet<size_t> niche_path;
   rust_slicet<rust_validityt> validity;
+  uint64_t size;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -370,8 +373,10 @@ struct rust_operandt
 
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
 // borrowed constant and outlives the function; is_static 2 is the static
-// item named `name`, one global shared by every function. read_only (0 or 1)
-// says that the bytes of a static, or of a local once assigned, are immutable.
+// item named `name`, one global shared by every function. read_only 1 says that
+// the bytes of a static, or of a local once assigned, are immutable. A larger
+// value, only for a local, says that they are while the bool local with that
+// index is live: until drop glue may write them.
 struct rust_localt
 {
   size_t type;
@@ -444,74 +449,5 @@ struct rust_mirt
   rust_slicet<rust_functiont> functions;
   rust_slicet<rust_type_infot> types;
 };
-
-static_assert(
-  sizeof(rust_type_infot) == 168 && offsetof(rust_type_infot, pointee) == 8 &&
-  offsetof(rust_type_infot, name) == 16 &&
-  offsetof(rust_type_infot, fields) == 32 &&
-  offsetof(rust_type_infot, field_names) == 48 &&
-  offsetof(rust_type_infot, length) == 64 &&
-  offsetof(rust_type_infot, discriminants) == 72 &&
-  offsetof(rust_type_infot, offsets) == 88 &&
-  offsetof(rust_type_infot, align) == 104 &&
-  offsetof(rust_type_infot, untagged) == 112 &&
-  offsetof(rust_type_infot, niche_values) == 120 &&
-  offsetof(rust_type_infot, niche_path) == 136 &&
-  offsetof(rust_type_infot, validity) == 152);
-static_assert(
-  sizeof(rust_validityt) == 40 && offsetof(rust_validityt, start) == 8 &&
-  offsetof(rust_validityt, start_high) == 16 &&
-  offsetof(rust_validityt, end) == 24 &&
-  offsetof(rust_validityt, end_high) == 32);
-static_assert(
-  sizeof(rust_projectiont) == 16 && offsetof(rust_projectiont, value) == 4 &&
-  offsetof(rust_projectiont, to) == 8 &&
-  offsetof(rust_projectiont, type) == 12);
-static_assert(
-  sizeof(rust_operandt) == 40 && offsetof(rust_operandt, is_local) == 4 &&
-  offsetof(rust_operandt, value) == 8 &&
-  offsetof(rust_operandt, projection) == 16 &&
-  offsetof(rust_operandt, high) == 32);
-static_assert(
-  sizeof(rust_localt) == 40 && offsetof(rust_localt, name) == 8 &&
-  offsetof(rust_localt, is_static) == 24 &&
-  offsetof(rust_localt, read_only) == 32);
-static_assert(
-  sizeof(rust_statementt) == 168 && offsetof(rust_statementt, line) == 8 &&
-  offsetof(rust_statementt, dst) == 16 &&
-  offsetof(rust_statementt, overflow) == 56 &&
-  offsetof(rust_statementt, lhs) == 64 &&
-  offsetof(rust_statementt, rhs) == 104 &&
-  offsetof(rust_statementt, operands) == 144 &&
-  offsetof(rust_statementt, variant) == 160);
-static_assert(
-  sizeof(rust_switch_targett) == 24 &&
-  offsetof(rust_switch_targett, target) == 8);
-static_assert(
-  sizeof(rust_terminatort) == 176 && offsetof(rust_terminatort, line) == 8 &&
-  offsetof(rust_terminatort, dst) == 16 &&
-  offsetof(rust_terminatort, target) == 56 &&
-  offsetof(rust_terminatort, otherwise) == 64 &&
-  offsetof(rust_terminatort, expected) == 72 &&
-  offsetof(rust_terminatort, arg) == 80 &&
-  offsetof(rust_terminatort, message) == 120 &&
-  offsetof(rust_terminatort, targets) == 136 &&
-  offsetof(rust_terminatort, args) == 152 &&
-  offsetof(rust_terminatort, callee) == 168);
-static_assert(
-  sizeof(rust_blockt) == 192 && offsetof(rust_blockt, terminator) == 16);
-static_assert(
-  sizeof(rust_functiont) == 56 && offsetof(rust_functiont, arg_count) == 16 &&
-  offsetof(rust_functiont, locals) == 24 &&
-  offsetof(rust_functiont, blocks) == 40);
-static_assert(sizeof(rust_mirt) == 32 && offsetof(rust_mirt, types) == 16);
-
-// MIR storage is borrowed only for the duration of the callback.
-using rust_mir_callbackt = void (*)(void *, const rust_mirt *) noexcept;
-extern "C" int esbmc_rust_compile(
-  const char *source,
-  const char *runtime,
-  rust_mir_callbackt callback,
-  void *user) noexcept;
 
 #endif

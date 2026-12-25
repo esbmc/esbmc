@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  dereference failure: accessed expired variable pointer `x'$
+^VERIFICATION FAILED$
