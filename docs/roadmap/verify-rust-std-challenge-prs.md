@@ -4304,3 +4304,8 @@ esbmc#13373.
 
 Next: esbmc#13446, initialisation tracking (esbmc#12850) and esbmc#13361, all
 false proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: reads of uninitialised heap memory (esbmc#12850)
+
+Status: in progress (this PR, `vrs/fix-12850-uninit-heap-read`). Chosen by the rule that a wrong verdict
+outranks a missing feature; esbmc#13446 is claimed (esbmc#13483).
