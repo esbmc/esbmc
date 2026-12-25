@@ -4055,3 +4055,8 @@ open.
 
 Next: the above; the open false proofs esbmc#13180 (esbmc#13275), esbmc#13276, esbmc#13253 and
 esbmc#12850 keep their priority over missing features.
+
+### Loop invariants: a pointer the loop assigns before it writes (esbmc#13310)
+
+Status: in progress (this PR, `vrs/fix-13310-stale-pointer-havoc`). First in the order of work above:
+every `for` loop over a core iterator has this shape in MIR.
