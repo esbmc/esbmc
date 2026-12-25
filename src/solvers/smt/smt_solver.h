@@ -1049,13 +1049,20 @@ public:
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
   void tie_base_addrspace(unsigned int idx, const expr2tc &val);
-  /** Gives the base version every object's range, now and on registration,
-   *  for convert_typecast_to_ptr(), the only reader of a slot before it is
-   *  stored. */
+  /** Gives the base version the range of every object a read may look up
+   *  before its store: those stored after the oldest read, those registered
+   *  from now on, and INVALID, which a cast may name. */
   void tie_base_addrspace_to_objects();
   /** The context level the base version was tied at; empty when no cast to a
    *  pointer needed it. */
   std::optional<unsigned int> base_addrspace_tied;
+  struct oldest_addrspace_readt
+  {
+    unsigned int version;
+    unsigned int level;
+  };
+  /** The first read still live; versions only grow, so none is older. */
+  std::optional<oldest_addrspace_readt> oldest_addrspace_read;
   /** The object of a pointer convert_typecast_to_ptr() made, the context
    *  level it was made at, and the one close_int_to_ptr_objects() closed it
    *  at. */
