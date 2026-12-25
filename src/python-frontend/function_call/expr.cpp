@@ -6719,6 +6719,32 @@ std::optional<exprt> function_call_expr::try_fold_sorted()
   return fold_sorted_symbolic_tuples(list_id, map_size, fast_path_reverse);
 }
 
+/// The parser's literal for @p value, which --ir does not limit to 64 bits: a
+/// negative int is UnaryOp(USub, Constant(|v|)), since a bare negative Constant
+/// nested in a tuple takes a slow conversion path. -2**63 stays one Constant,
+/// as its magnitude does not fit 64 bits.
+static nlohmann::json int_literal_node(
+  const python_converter &converter,
+  const nlohmann::json &call,
+  const BigInt &value)
+{
+  nlohmann::json node = {{"_type", "Constant"}, {"kind", nullptr}};
+  if (value < 0 && value != -BigInt::power2(63))
+    node = {
+      {"_type", "UnaryOp"},
+      {"op", {{"_type", "USub"}}},
+      {"operand", int_literal_node(converter, call, -value)}};
+  else if (value.is_int64())
+    node["value"] = value.to_int64();
+  else
+  {
+    node["value"] = nullptr;
+    node["_bigint"] = integer2string(value);
+  }
+  converter.copy_location_fields_from_decl(call, node);
+  return node;
+}
+
 /// The internal keys-list symbol of the dict `<name>.keys()` reads, or empty
 /// when the argument is not that shape or the dict has no literal keys list.
 std::string
@@ -6798,14 +6824,8 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
     sorted_list["elts"] = nlohmann::json::array();
     converter_.copy_location_fields_from_decl(call_, sorted_list);
     for (const auto &elem : elems)
-    {
-      nlohmann::json cst;
-      cst["_type"] = "Constant";
-      cst["value"] = elem.key.to_int64();
-      cst["kind"] = nullptr;
-      converter_.copy_location_fields_from_decl(call_, cst);
-      sorted_list["elts"].push_back(cst);
-    }
+      sorted_list["elts"].push_back(
+        int_literal_node(converter_, call_, elem.key));
 
     python_list sorted_list_expr(converter_, sorted_list);
     return sorted_list_expr.get();
@@ -7014,27 +7034,7 @@ std::optional<exprt> function_call_expr::fold_sorted_constant_tuples(
           tup["elts"].push_back(scst);
           continue;
         }
-        const BigInt &v = ck.i;
-        // Mirror the parser's literal shape: a negative integer is
-        // UnaryOp(USub, Constant(|v|)), not Constant(-v). A bare
-        // negative Constant nested in a tuple takes a slow conversion
-        // path, so emit the UnaryOp form for negatives.
-        nlohmann::json cst;
-        cst["_type"] = "Constant";
-        cst["value"] = (v < 0 ? -v : v).to_int64();
-        cst["kind"] = nullptr;
-        converter_.copy_location_fields_from_decl(call_, cst);
-        if (v < 0)
-        {
-          nlohmann::json neg;
-          neg["_type"] = "UnaryOp";
-          neg["op"] = {{"_type", "USub"}};
-          neg["operand"] = cst;
-          converter_.copy_location_fields_from_decl(call_, neg);
-          tup["elts"].push_back(neg);
-        }
-        else
-          tup["elts"].push_back(cst);
+        tup["elts"].push_back(int_literal_node(converter_, call_, ck.i));
       }
       sorted_list["elts"].push_back(tup);
     }
