@@ -2976,20 +2976,28 @@ bool numeric_less(const numeric_constantt &a, const numeric_constantt &b)
                     : compare_int_float(a.i, b.f) < 0;
 }
 
-// min()/max() return the selected argument itself, so over int and float
-// arguments the result type depends on the values. Select it here when every
-// argument is a constant; otherwise the caller still promotes to float.
-std::optional<exprt> select_mixed_int_float(
-  const std::vector<exprt> &exprs,
-  const std::string &func_name)
+/// Whether every operand is a number, at least one an int and one a float.
+bool mixes_int_and_float(const std::vector<exprt> &exprs)
 {
   const auto is_float = [](const exprt &e) {
     return is_floatbv_type(python_expr::scalar_probe_type(e.type()));
   };
-  const auto is_int = [](const exprt &e) { return is_int_like(e.type()); };
-  if (
-    std::none_of(exprs.begin(), exprs.end(), is_float) ||
-    std::none_of(exprs.begin(), exprs.end(), is_int))
+  const size_t floats = std::count_if(exprs.begin(), exprs.end(), is_float);
+  const size_t ints =
+    std::count_if(exprs.begin(), exprs.end(), [](const exprt &e) {
+      return is_int_like(e.type());
+    });
+  return floats > 0 && ints > 0 && floats + ints == exprs.size();
+}
+
+// min()/max() return the selected argument itself, so over int and float
+// arguments the result type depends on the values. Select it here when every
+// argument is a constant; otherwise select_min_max promotes to float.
+std::optional<exprt> select_mixed_int_float(
+  const std::vector<exprt> &exprs,
+  const std::string &func_name)
+{
+  if (!mixes_int_and_float(exprs))
     return std::nullopt;
 
   std::vector<numeric_constantt> values;
@@ -3011,6 +3019,22 @@ std::optional<exprt> select_mixed_int_float(
              : numeric_less(values[k], values[best]))
       best = k;
   return exprs[best];
+}
+
+/// Whether casting @p e to @p type keeps its value. It may not only from an int
+/// to a float, which holds every integer up to 2^(fraction + 1) in magnitude.
+expr2tc survives_float_cast(const expr2tc &e, const type2tc &type)
+{
+  if (!is_bv_type(e) || !is_floatbv_type(type))
+    return gen_true_expr();
+  const unsigned significand = to_floatbv_type(type).fraction + 1;
+  if (e->type->get_width() <= significand)
+    return gen_true_expr();
+  const BigInt limit = BigInt::power2(significand);
+  const expr2tc below = lessthanequal2tc(e, from_integer(limit, e->type));
+  if (is_unsignedbv_type(e))
+    return below;
+  return and2tc(lessthanequal2tc(from_integer(-limit, e->type), e), below);
 }
 
 typet common_min_max_type(
@@ -3102,6 +3126,13 @@ exprt function_call_expr::handle_min_max(
         std::vector<exprt> tuple{arg};
         bind_min_max_operands(tuple);
         arg = tuple.front();
+
+        std::vector<exprt> members;
+        for (const auto &component : components)
+          members.push_back(
+            build_member(arg, component.get_name(), component.type()));
+        if (mixes_int_and_float(members))
+          return select_min_max(members, double_type(), comparison_op);
 
         // Start with first element: result = t.element_0
         exprt result =
@@ -3207,27 +3238,68 @@ exprt function_call_expr::handle_min_max(
 
   refuse_int_lambda_min_max(exprs, result_type, comparison_op);
 
-  // Cast all args to the common type.
-  for (auto &e : exprs)
-    if (!base_type_eq(e.type(), result_type, converter_.ns))
-      e = build_typecast(e, result_type);
+  return select_min_max(exprs, result_type, comparison_op);
+}
 
-  // Fold: result = exprs[0]; for each subsequent arg update via if-expr.
-  // V.3: build the min/max selection chain in IREP2. All args are already
-  // promoted to result_type, so the if2t branch types agree.
-  const type2tc rt2 = migrate_type(result_type);
-  expr2tc result2;
-  migrate_expr(exprs[0], result2);
-  for (size_t i = 1; i < exprs.size(); ++i)
+exprt function_call_expr::select_min_max(
+  const std::vector<exprt> &exprs,
+  const typet &result_type,
+  irep_idt comparison_op) const
+{
+  const bool is_min = comparison_op == exprt::i_lt;
+  const type2tc type = migrate_type(result_type);
+  // `best` is a float, so once it holds a rounded int a later comparison may be
+  // wrong. No float lies strictly between an int and its nearest float, so the
+  // operand selected then is again an int that `exact` refuses.
+  expr2tc best, exact;
+  for (const exprt &e : exprs)
   {
-    expr2tc e2;
-    migrate_expr(exprs[i], e2);
-    expr2tc cond = comparison_op == exprt::i_lt ? lessthan2tc(e2, result2)
-                                                : greaterthan2tc(e2, result2);
-    result2 = if2tc(rt2, cond, e2, result2);
+    expr2tc operand, value;
+    migrate_expr(e, operand);
+    migrate_expr(
+      base_type_eq(e.type(), result_type, converter_.ns)
+        ? e
+        : build_typecast(e, result_type),
+      value);
+    const expr2tc survives = survives_float_cast(operand, type);
+    if (is_nil_expr(best))
+    {
+      best = value;
+      exact = survives;
+      continue;
+    }
+    expr2tc better = python_converter::exact_int_float_relation(
+      is_min ? "Lt" : "Gt", e, migrate_expr_back(best));
+    if (is_nil_expr(better))
+      better = is_min ? lessthan2tc(value, best) : greaterthan2tc(value, best);
+    best = if2tc(type, better, value, best);
+    exact = if2tc(get_bool_type(), better, survives, exact);
   }
 
-  return migrate_expr_back(result2);
+  simplify(exact);
+  if (is_true(exact) || converter_.in_type_probe())
+    return migrate_expr_back(best);
+
+  const std::string refusal =
+    std::string("Unsupported: ") + (is_min ? "min" : "max") +
+    "() of ints and floats selecting an int that a float may not hold";
+  // An operand still unbound here would be evaluated again by the check.
+  const exprt held = migrate_expr_back(exact);
+  if (has_side_effect(held))
+    throw std::runtime_error(refusal);
+  const auto check = [&](const expr2tc &, const locationt &location) {
+    code_assertt assertion{held};
+    assertion.location() = location;
+    assertion.location().user_provided(true);
+    assertion.location().comment(refusal);
+    converter_.add_instruction(assertion);
+    converter_.add_instruction(code_assumet(held));
+  };
+  if (!converter_.can_emit_operand_statement())
+    return converter_.guard_operand(
+      migrate_expr_back(best), call_, "min_max", check);
+  check(best, converter_.get_location_from_decl(call_));
+  return migrate_expr_back(best);
 }
 
 /// The preprocessor packs min/max(a, b, key=len) into a list, but not when an
@@ -3327,7 +3399,7 @@ void function_call_expr::refuse_int_lambda_min_max(
     e = build_symbol(tmp);
   }
 
-  // handle_min_max's selection chain, tracking whether it selects a float.
+  // select_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
   expr2tc best2, returns_float2 = constant_bool2tc(is_floatbv_type(
                    python_expr::scalar_probe_type(exprs[0].type())));
