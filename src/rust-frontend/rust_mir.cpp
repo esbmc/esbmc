@@ -4442,11 +4442,12 @@ expr2tc convertert::valid_reference(
     valid_pointee(value, type, walk));
 }
 
-// Whether the pointer `value`, not null, is aligned for its pointee and does not
-// dangle: its pointee's first and last bytes can be read. Nil if no other
+// Whether the pointer `value`, not null, is aligned for its pointee and does
+// not dangle: its pointee's first and last bytes can be read. Nil if no other
 // address is invalid. An alignment that `repr(align)` raises is not required: a
 // field of such a type may be placed at less (see object_type). Of a pointee
-// with a `dyn` or slice tail neither the alignment nor the allocation is checked.
+// with a `dyn` or slice tail neither the alignment nor the allocation is
+// checked.
 expr2tc convertert::valid_pointee(
   const expr2tc &value,
   size_t type,
