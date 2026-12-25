@@ -2465,7 +2465,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove` and core's sorts are modelled for every sized element: a loop if it is not an integer.
+// `swap_remove`, `split_off` and core's sorts are modelled for every sized element: a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
@@ -2483,6 +2483,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::insert_mut"
             | "std::vec::Vec::<T, A>::try_remove"
             | "std::vec::Vec::<T, A>::swap_remove"
+            | "std::vec::Vec::<T, A>::split_off"
     ) || core_sort_item(tcx, owner)
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
@@ -7641,6 +7642,7 @@ fn lower<'tcx>(
                             "insert_mut" => "insertion index (is {}) should be <= len (is {})",
                             "remove" => "removal index (is {}) should be < len (is {})",
                             "swap_remove" => "swap_remove index (is {}) should be < len (is {})",
+                            "split_off" => "`at` split index (is {}) should be <= len (is {})",
                             _ => return ctx.fail(term.source_info.span, "call"),
                         }
                         .into();
