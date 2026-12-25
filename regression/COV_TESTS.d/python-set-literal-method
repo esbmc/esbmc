@@ -1,2 +1,3 @@
 regression/python/set_literal_method
 regression/python/set_literal_method_fail
+regression/python/set_literal_remove_fail
