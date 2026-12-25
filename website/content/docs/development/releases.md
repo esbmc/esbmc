@@ -84,6 +84,9 @@ git push --tags
 > need to run the workflow manually, create the release by hand, or upload any
 > artifacts yourself.
 
+To try the release build first, run the workflow by hand on a branch other than
+`master`: it builds and checks every platform but publishes nothing.
+
 ### Publish the Draft Release
 
 Wait for the Release workflow to finish, then open the repository’s

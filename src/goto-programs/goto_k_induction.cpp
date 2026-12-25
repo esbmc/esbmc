@@ -98,10 +98,6 @@ struct head_valuest
   }
 };
 
-void for_each_subexpr(
-  const expr2tc &e,
-  const std::function<void(const expr2tc &)> &f);
-
 /// Calls @p write with each symbol @p instr may write, or with nil when it may
 /// write what a pointer reaches or anything a callee can.
 void for_each_write(
@@ -960,16 +956,6 @@ bool names(const loopst::loop_varst &vars, const irep_idt &name)
   });
 }
 
-void for_each_subexpr(
-  const expr2tc &e,
-  const std::function<void(const expr2tc &)> &f)
-{
-  if (is_nil_expr(e))
-    return;
-  f(e);
-  e->foreach_operand([&f](const expr2tc &op) { for_each_subexpr(op, f); });
-}
-
 /// Whether \p code allocates; on the stack too unless \p heap_only.
 bool allocates(const expr2tc &code, bool heap_only = false)
 {
@@ -1112,28 +1098,6 @@ bool changes_only_tracked_variables(
     if (it == end)
       return true;
   }
-}
-
-/// Whether a value of \p type can hold a data address. CIL computes field
-/// addresses in integers, `(unsigned long)p + off`, so a pointer-wide integer
-/// can, unless \p wide_integers is unset.
-bool carries_address(const type2tc &type, bool wide_integers = true)
-{
-  if (is_pointer_type(type))
-    return !is_code_type(to_pointer_type(type).subtype);
-  if (is_bv_type(type))
-    return wide_integers && type->get_width() >= config.ansi_c.pointer_width();
-  if (is_array_type(type))
-    return carries_address(to_array_type(type).subtype, wide_integers);
-  if (is_struct_type(type) || is_union_type(type))
-  {
-    const std::vector<type2tc> members = struct_union_members(type);
-    return std::any_of(
-      members.begin(), members.end(), [wide_integers](const type2tc &m) {
-        return carries_address(m, wide_integers);
-      });
-  }
-  return is_symbol_type(type);
 }
 
 /// Where the program's loops and direct calls are, and so which instructions
@@ -2192,48 +2156,6 @@ bool holds_no_address(
     return false;
   const targetst t = held_by(points_to, loop, value);
   return t.named.empty() && !t.heap && !t.anything;
-}
-
-/// What \p instr reads, and the variable it assigns whole, if any. A DEAD
-/// reads nothing.
-void reads_and_assigns(
-  const instructiont &instr,
-  std::vector<irep_idt> &reads,
-  irep_idt &assigned)
-{
-  const auto read = [&reads](const expr2tc &e) {
-    for_each_subexpr(e, [&reads](const expr2tc &sub) {
-      if (is_symbol2t(sub))
-        reads.push_back(to_symbol2t(sub).thename);
-    });
-  };
-  expr2tc target;
-  if (instr.is_assign())
-  {
-    target = to_code_assign2t(instr.code).target;
-    read(to_code_assign2t(instr.code).source);
-  }
-  else if (instr.is_function_call())
-  {
-    const code_function_call2t &call = to_code_function_call2t(instr.code);
-    target = call.ret;
-    read(call.function);
-    for (const expr2tc &op : call.operands)
-      read(op);
-  }
-  else if (instr.is_decl())
-  {
-    assigned = to_code_decl2t(instr.code).value;
-    read(to_code_decl2t(instr.code).init);
-  }
-  else if (instr.type != DEAD)
-    read(instr.code);
-  read(instr.guard);
-
-  if (!is_nil_expr(target) && is_symbol2t(target))
-    assigned = to_symbol2t(target).thename;
-  else
-    read(target);
 }
 
 /// A loop's body in program order, and the position of each instruction.

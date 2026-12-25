@@ -93,6 +93,58 @@ ast_equal_ignoring_location(const nlohmann::json &a, const nlohmann::json &b)
 }
 
 /// True for `X = Y` between two bare names, such as `_Elem = int`.
+/// Visits each statement of @p body and of the blocks nested in it, such as an
+/// if, try, with or loop body, in source order. With @p into_defs false a
+/// function or class body is not entered.
+inline void for_each_statement(
+  const nlohmann::json &body,
+  bool into_defs,
+  const std::function<void(const nlohmann::json &)> &visit)
+{
+  if (!body.is_array())
+    return;
+  for (const auto &stmt : body)
+  {
+    visit(stmt);
+    const std::string type = stmt.value("_type", "");
+    if (
+      !into_defs && (type == "FunctionDef" || type == "AsyncFunctionDef" ||
+                     type == "ClassDef"))
+      continue;
+    for (const char *block : {"body", "orelse", "finalbody"})
+      if (stmt.contains(block))
+        for_each_statement(stmt[block], into_defs, visit);
+    for (const char *clauses : {"handlers", "cases"})
+      if (stmt.contains(clauses) && stmt[clauses].is_array())
+        for (const auto &clause : stmt[clauses])
+          if (clause.contains("body"))
+            for_each_statement(clause["body"], into_defs, visit);
+  }
+}
+
+/// Visits each import statement of the module whose statements are @p body:
+/// its own, also in a try, an if or another block (#12899), and then those in
+/// its functions and methods (#13059).
+inline void for_each_import(
+  const nlohmann::json &body,
+  const std::function<void(const nlohmann::json &)> &visit)
+{
+  const auto import = [&visit](const nlohmann::json &stmt) {
+    const std::string type = stmt.value("_type", "");
+    if (type == "Import" || type == "ImportFrom")
+      visit(stmt);
+  };
+  for_each_statement(body, false, import);
+  for_each_statement(body, false, [&import](const nlohmann::json &stmt) {
+    const std::string type = stmt.value("_type", "");
+    if (
+      (type == "FunctionDef" || type == "AsyncFunctionDef" ||
+       type == "ClassDef") &&
+      stmt.contains("body"))
+      for_each_statement(stmt["body"], true, import);
+  });
+}
+
 // True if the AST subtree contains a function-call node. Used to gate
 // constant-folding of assertion tests to expressions that actually invoke a
 // (potentially pure) function — plain symbolic asserts stay on the solver path.

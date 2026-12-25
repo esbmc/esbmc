@@ -96,6 +96,31 @@ void property_verdict_tablet::record(
   it->second.loc.condition = condition;
 }
 
+/// Takes back the proof \p result holds, if any.
+static void withdraw(property_resultt &result)
+{
+  if (result.verdict != property_verdictt::Passed)
+    return;
+  result.verdict = property_verdictt::NotChecked;
+  result.note.clear();
+}
+
+void property_verdict_tablet::record_undecided(
+  const std::string &property,
+  const property_locationt &loc)
+{
+  record(property, property_verdictt::NotChecked, loc);
+  std::lock_guard lock(mutex);
+  withdraw(results.at(property));
+}
+
+void property_verdict_tablet::withdraw_passed()
+{
+  std::lock_guard lock(mutex);
+  for (auto &[property, result] : results)
+    withdraw(result);
+}
+
 void property_verdict_tablet::record_unreached(
   const std::string &property,
   property_verdictt verdict,

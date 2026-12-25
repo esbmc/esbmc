@@ -3,6 +3,9 @@
 
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/type/type_utils.h>
+#include <python-frontend/python-dict/python_dict_handler.h>
+#include <python-frontend/python-list/list_type_inference.h>
+#include <python-frontend/python-list/python_list.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/tuple/tuple_handler.h>
@@ -855,6 +858,78 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "is_dict_type accepts only the struct named as the dict model",
+  "[python-frontend][irep2][dict-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.components().push_back(
+      struct_typet::componentt("keys", "keys", long_long_int_type()));
+    t.tag(tag);
+    return t;
+  };
+
+  contextt ctx;
+  // get_dict_struct_type() needs the list model.
+  symbolt list_model;
+  list_model.id = "tag-struct __ESBMC_PyListObj";
+  list_model.name = "struct __ESBMC_PyListObj";
+  list_model.is_type = true;
+  REQUIRE_FALSE(ctx.add(list_model));
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"_type", "Module"},
+    {"body", nlohmann::json::array()},
+    {"filename", "test.py"},
+    {"type_ignores", nlohmann::json::array()}};
+  python_converter conv(ctx, &ast, gs);
+
+  // The type is built on the first call and read from its symbol on the next.
+  const typet built = conv.get_dict_handler()->get_dict_struct_type();
+  const typet stored = conv.get_dict_handler()->get_dict_struct_type();
+  for (const typet &t :
+       std::vector<typet>{built, stored, tagged("__python_dict__")})
+  {
+    INFO(t.pretty());
+    REQUIRE(python_dict_handler::is_dict_type(t));
+    REQUIRE(python_dict_handler::is_dict_type(migrate_type(t)));
+  }
+
+  union_typet union_type;
+  union_type.tag("__python_dict__");
+
+  for (const typet &t : std::vector<typet>{
+         tagged("__python_dict__pair"),
+         tagged("my__python_dict__"),
+         tagged("tag-__python_dict__"),
+         tagged("dict"),
+         struct_typet(),
+         symbol_typet("tag-__python_dict__"),
+         pointer_typet(built),
+         array_typet(built, from_integer(4, size_type())),
+         any_type(),
+         long_long_int_type(),
+         union_type,
+         typet(),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(python_dict_handler::is_dict_type(t));
+    REQUIRE_FALSE(python_dict_handler::is_dict_type(migrate_type(t)));
+  }
+
+  // migrate_type crashes on an array without a size.
+  const array_typet unsized(built, nil_exprt());
+  struct_typet holds_unsized = tagged("Holder");
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  for (const typet &t : std::vector<typet>{unsized, holds_unsized})
+    REQUIRE_FALSE(python_dict_handler::is_dict_type(t));
+}
+
+TEST_CASE(
   "is_optional_struct accepts only the struct of an Optional scalar",
   "[python-frontend][irep2][optional-type]")
 {
@@ -912,9 +987,130 @@ TEST_CASE(
   }
 
   // migrate_type crashes on an array without a size.
-  REQUIRE_FALSE(
-    type_utils::is_optional_struct(
-      array_typet(tagged("tag-Optional_signedbv_64"), nil_exprt())));
+  const array_typet unsized(tagged("tag-Optional_signedbv_64"), nil_exprt());
+  REQUIRE_FALSE(type_utils::is_optional_struct(unsized));
+  struct_typet holds_unsized = tagged("tag-Optional_array");
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  REQUIRE(type_utils::is_optional_struct(holds_unsized));
+}
+
+TEST_CASE(
+  "the class value and mask rows tests accept only their own struct",
+  "[python-frontend][irep2][model-struct]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.components().push_back(struct_typet::componentt("id", "id", int_type()));
+    t.tag(tag);
+    return t;
+  };
+  const auto is_class_value = [](const auto &t) {
+    return type_handler::is_class_value_type(t);
+  };
+  const auto is_mask_rows = [](const auto &t) {
+    return python_list::is_bool_mask_rows_type(t);
+  };
+
+  const typet class_value = type_handler::class_value_type();
+  const typet mask_rows = tagged("tag-numpy_bool_mask_rows_array_3");
+  REQUIRE(is_class_value(class_value));
+  REQUIRE(is_class_value(migrate_type(class_value)));
+  REQUIRE(is_mask_rows(mask_rows));
+  REQUIRE(is_mask_rows(migrate_type(mask_rows)));
+  REQUIRE_FALSE(is_class_value(mask_rows));
+  REQUIRE_FALSE(is_mask_rows(class_value));
+
+  union_typet class_union;
+  class_union.tag("__ESBMC_PyClass");
+  union_typet mask_union;
+  mask_union.tag("tag-numpy_bool_mask_rows");
+
+  for (const typet &t : std::vector<typet>{
+         tagged("__ESBMC_PyClassroom"),
+         tagged("tag-__ESBMC_PyClass"),
+         tagged("numpy_bool_mask_rows"),
+         tagged("my_tag-numpy_bool_mask_rows"),
+         struct_typet(),
+         symbol_typet("__ESBMC_PyClass"),
+         symbol_typet("tag-numpy_bool_mask_rows"),
+         pointer_typet(class_value),
+         pointer_typet(mask_rows),
+         array_typet(class_value, from_integer(4, size_type())),
+         any_type(),
+         long_long_int_type(),
+         class_union,
+         mask_union,
+         typet(),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(is_class_value(t));
+    REQUIRE_FALSE(is_class_value(migrate_type(t)));
+    REQUIRE_FALSE(is_mask_rows(t));
+    REQUIRE_FALSE(is_mask_rows(migrate_type(t)));
+  }
+
+  // migrate_type crashes on an array without a size.
+  struct_typet holds_unsized = tagged("Holder");
+  holds_unsized.components().emplace_back(
+    "a", "a", array_typet(class_value, nil_exprt()));
+  REQUIRE_FALSE(is_class_value(holds_unsized));
+  REQUIRE_FALSE(is_mask_rows(holds_unsized));
+}
+
+TEST_CASE(
+  "is_empty_user_class_object_type accepts only a class without fields",
+  "[python-frontend][irep2][model-struct]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const auto is_empty_class = [&ns](const typet &t) {
+    return python_list_detail::is_empty_user_class_object_type(t, ns);
+  };
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.tag(tag);
+    return t;
+  };
+
+  REQUIRE(is_empty_class(tagged("Token")));
+  symbolt token;
+  token.id = "tag-Token";
+  token.name = "Token";
+  token.is_type = true;
+  token.set_type(tagged("Token"));
+  REQUIRE_FALSE(context.add(token));
+  REQUIRE(is_empty_class(symbol_typet("tag-Token")));
+
+  struct_typet with_field = tagged("Token");
+  with_field.components().emplace_back("size", "size", int_type());
+  // migrate_type crashes on an array without a size.
+  struct_typet holds_unsized = tagged("Token");
+  holds_unsized.components().emplace_back(
+    "a", "a", array_typet(int_type(), nil_exprt()));
+  struct_typet aggregate = tagged("tag-tuple");
+  set_python_aggregate_kind(aggregate, "tuple");
+
+  for (const typet &t : std::vector<typet>{
+         with_field,
+         holds_unsized,
+         aggregate,
+         struct_typet(),
+         tagged("struct __ESBMC_PyListObj"),
+         tagged("__ESBMC_Token"),
+         pointer_typet(tagged("Token")),
+         long_long_int_type(),
+         typet()})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(is_empty_class(t));
+  }
 }
 
 TEST_CASE(

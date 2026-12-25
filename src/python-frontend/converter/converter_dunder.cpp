@@ -347,7 +347,9 @@ static bool is_excluded_struct_tag(const struct_typet &st)
   // but they own their own operator paths and must not be routed through
   // user-dunder dispatch. They are not stamped with the aggregate kind, so
   // exclude them by tag here.
-  return st.tag().as_string().find("__ESBMC_Py") != std::string::npos;
+  return to_struct_type(migrate_struct_name(st))
+    .name.as_string()
+    .contains("__ESBMC_Py");
 }
 
 static typet resolve_operand_type(
