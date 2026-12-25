@@ -11057,6 +11057,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   auto size_truthiness = [&](const exprt &value, const locationt &location) {
     if (is_list_value(value.type()))
       return list_truthiness(value, location);
+    if (tuple_handler_->is_tuple_type(value.type()))
+      return exprt(not_exprt(build_emptiness_check(value, ast_node["test"])));
     if (!dict_handler_->is_dict_type(value.type()))
       return value;
 
