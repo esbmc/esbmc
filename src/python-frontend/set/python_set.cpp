@@ -1,4 +1,5 @@
 #include <python-frontend/set/python_set.h>
+#include <python-frontend/function_call/expr.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python-list/python_list.h>
@@ -66,25 +67,41 @@ exprt python_set::get()
   // Create a python_list helper to reuse push functionality
   python_list list_helper(converter_, set_value_);
 
-  // Track unique elements (sets don't allow duplicates)
-  std::set<exprt> elements;
+  // Literals are told apart here; any other element may equal an earlier one
+  // only at run time.
+  std::set<exprt> literals;
+  bool only_literals = true;
 
   for (auto &e : set_value_["elts"])
   {
-    exprt elem = converter_.get_expr(e);
-    converter_.refuse_skipped_hash(
-      elem.type(), "set or dict hashing", converter_.get_location_from_decl(e));
+    exprt elem = list_helper.as_object_reference(
+      set_value_,
+      to_value_expr(
+        converter_.get_expr_without_lhs(e), converter_.name_space()));
+    const locationt loc = converter_.get_location_from_decl(e);
+    converter_.refuse_skipped_hash(elem.type(), "set or dict hashing", loc);
 
-    // Skip duplicates
-    if (elements.count(elem))
+    only_literals &= e["_type"] == "Constant";
+    if (only_literals && !literals.insert(elem).second)
       continue;
 
-    elements.insert(elem);
-
-    // Use list push functionality
-    exprt set_push_func_call =
-      list_helper.build_push_list_call(set_symbol, set_value_, elem);
-    converter_.add_instruction(set_push_func_call);
+    const exprt set_expr = build_symbol(set_symbol);
+    if (
+      &e == &set_value_["elts"].front() ||
+      (only_literals &&
+       !list_helper.may_equal_other_number_type(elem, set_expr)))
+      converter_.add_instruction(
+        list_helper.build_push_list_call(set_symbol, set_value_, elem));
+    else
+    {
+      elem = converter_.hoist_side_effecting_operand(elem, e, "$set_elem$");
+      code_ifthenelset guard;
+      guard.location() = loc;
+      guard.cond() = not_exprt(list_helper.contains(elem, set_expr));
+      guard.then_case() =
+        to_code(list_helper.build_push_list_call(set_symbol, set_value_, elem));
+      converter_.add_instruction(guard);
+    }
 
     // Track type information
     converter_.get_element_type_registry().record(
