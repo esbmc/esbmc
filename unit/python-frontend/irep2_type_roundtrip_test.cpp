@@ -855,6 +855,69 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "is_optional_struct accepts only the struct of an Optional scalar",
+  "[python-frontend][irep2][optional-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.components().push_back(
+      struct_typet::componentt("value", "value", long_long_int_type()));
+    t.tag(tag);
+    return t;
+  };
+
+  contextt ctx;
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"filename", "test.py"}, {"body", nlohmann::json::array()}};
+  python_converter conv(ctx, &ast, gs);
+  type_handler th(conv);
+
+  for (const typet &t : std::vector<typet>{
+         th.build_optional_type(long_long_int_type()),
+         th.build_optional_type(bool_typet()),
+         tagged("tag-Optional_")})
+  {
+    INFO(t.pretty());
+    REQUIRE(type_utils::is_optional_struct(t));
+    REQUIRE(type_utils::is_optional_struct(migrate_type(t)));
+  }
+
+  union_typet union_type;
+  union_type.tag("tag-Optional_signedbv_64");
+
+  // A Python class is tagged with its bare name.
+  for (const typet &t : std::vector<typet>{
+         tagged("Optional_pair"),
+         tagged("tag-Optional"),
+         tagged("tag-tuple"),
+         tagged("__python_dict__"),
+         struct_typet(),
+         symbol_typet("tag-Optional_signedbv_64"),
+         pointer_typet(tagged("tag-Optional_signedbv_64")),
+         array_typet(
+           tagged("tag-Optional_signedbv_64"), from_integer(4, size_type())),
+         any_type(),
+         long_long_int_type(),
+         union_type,
+         typet(),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(type_utils::is_optional_struct(t));
+    REQUIRE_FALSE(type_utils::is_optional_struct(migrate_type(t)));
+  }
+
+  // migrate_type crashes on an array without a size.
+  REQUIRE_FALSE(
+    type_utils::is_optional_struct(
+      array_typet(tagged("tag-Optional_signedbv_64"), nil_exprt())));
+}
+
+TEST_CASE(
   "is_tagged_scalar_type accepts only the tagged object symbol",
   "[python-frontend][irep2][tagged-type]")
 {

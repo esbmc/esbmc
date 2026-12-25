@@ -11842,15 +11842,11 @@ void python_converter::get_return_statements(
         "is not yet supported");
 
     // If the function returns Optional, wrap None in Optional struct
-    if (current_func_return_type_.is_struct())
+    if (type_utils::is_optional_struct(current_func_return_type_))
     {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-      {
-        constant_exprt none_expr(none_type());
-        return_code.return_value() =
-          wrap_in_optional(none_expr, current_func_return_type_);
-      }
+      constant_exprt none_expr(none_type());
+      return_code.return_value() =
+        wrap_in_optional(none_expr, current_func_return_type_);
     }
     // A bare `return` yields None. When the function returns None — either
     // already typed none_type(), or still an empty placeholder that the funcdef
@@ -12005,12 +12001,8 @@ void python_converter::get_return_statements(
       is_user_class_struct_type(temp_var_expr.type()))
       ret_expr = box_value_on_heap(temp_var_expr, location, target_block);
     // Wrap in Optional if the function returns Optional
-    else if (current_func_return_type_.is_struct())
-    {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-        ret_expr = wrap_in_optional(ret_expr, current_func_return_type_);
-    }
+    else
+      ret_expr = wrap_if_optional(ret_expr, current_func_return_type_);
 
     coerce_not_callable_return(ret_expr, location, target_block);
     coerce_to_tagged_return(ret_expr);

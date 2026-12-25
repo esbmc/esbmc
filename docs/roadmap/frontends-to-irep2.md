@@ -7927,3 +7927,30 @@ After a merge of the master that holds entries 256 and 257, the 487 tests with a
 result under Bitwuzla or the solver their flags name; five of them are KNOWNBUG or FUTURE. Under Z3 491 do;
 `github_10234_conflicting_member_lists_unsupported` gives no verdict in 60 s, on master either. Unit tests 1098/1098. The comparison of
 answers and of GOTO output is from before that merge. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 259. The Optional struct test reads the IREP2 type (2026-12-25)
+
+An `Optional` of a scalar or a tuple is a struct whose tag starts with `tag-Optional_`. `type_utils::is_optional_struct`, which most of the
+Python frontend already called, read that tag from the legacy type, and six places in the attribute, subscript, `return` and call code
+repeated the test. It now reads the name of the IREP2 struct and also takes a `type2tc`; the six places call it or `wrap_if_optional`. No
+refusal changed. Entry 258 is the tuple test (#13344). Still legacy: the code that reads `is_none` and `value` after the test,
+`should_skip_type_assertion` in `util/lang`, and the test in `python_lambda.cpp`, which searches for `Optional_` anywhere in the tag and
+so also accepts a class with that in its name.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1430 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 830 a grep for `None`, `Optional`, `.get(` and similar constructs selects, and 600
+of the rest. 1409 ask the question, 257 get a true answer, and none of 280355 calls disagrees. The `--goto-functions-only` output of all
+1430 is identical to master's, apart from timings, temporary paths, `unpack` and `compvar` names and two temporaries named after an
+address. The test now migrates the members of every struct it is asked about, and `migrate_type` crashes on an array without a size; no
+program gave the frontend such a struct.
+
+Each of the six places was then made to answer false, one at a time. Existing tests change for five (for example `github_9843{,_fail}`
+for a subscript, `dict_get_struct_attribute{,_fail}` for an attribute, `optional_int_param{,_fail}` for an argument). The sixth, the result
+of a call that is returned, had no test: the new `irep2_optional_return_call{,_fail}` pin it. `irep2_optional_bare_return{,_fail}` and
+`irep2_optional_keyword_default{,_fail}` add a failing half for a bare `return` and for a default. Only the unit test pins that a class
+named `Optional_pair` is not taken for an `Optional`: no program was found that gives the test such a class as a struct with a visible
+effect.
+
+Of the 257 tests with a true answer, three are KNOWNBUG and still fail. The other 254 and the six new ones pass under Bitwuzla or the
+solver their flags name, and under Z3. Unit tests 1098/1098. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage
+build.
