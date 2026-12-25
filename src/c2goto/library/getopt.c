@@ -1,21 +1,34 @@
 extern char *optarg;
+int optind = 1;
 
 /* When an option takes an argument the library points optarg into argv, so
  * modelling that keeps optarg a valid pointer and callers that dereference it
  * (e.g. strlen(optarg)) stay sound.  The return value is nondeterministic so
  * every option branch -- and loop termination via -1 -- stays reachable.
  *
- * This over-approximates: optarg is always a valid non-NULL argv element (the
- * real library leaves it NULL for options taking no argument), and optind /
- * *longindex are not advanced.  A program that dereferences optarg for a
- * no-argument option therefore is not flagged. */
+ * optind advances to any index up to argc: a call may stay within a cluster
+ * ("-ab"), consume an option-argument, or skip operands.  When the scan ends,
+ * glibc permutes argv and moves optind back to the first operand.  As in glibc,
+ * a missing option-argument leaves it at argc, and optind == 0 restarts at 1.
+ *
+ * optarg is always a valid non-NULL argv element (the real library leaves it
+ * NULL for options taking no argument), so a program that dereferences optarg
+ * for a no-argument option is not flagged.  *longindex is not written. */
 static int __ESBMC_getopt(int argc, char *const argv[])
 {
 __ESBMC_HIDE:;
   unsigned result_index;
   __ESBMC_assume(result_index < argc);
   optarg = argv[result_index];
-  return nondet_int();
+  int result = nondet_int();
+  int first = optind < 1 || result == -1 ? 1 : optind;
+  if (optind <= argc && first <= argc)
+  {
+    int next = nondet_int();
+    __ESBMC_assume(next >= first && next <= argc);
+    optind = next;
+  }
+  return result;
 }
 
 int getopt(int argc, char *const argv[], const char *optstring)

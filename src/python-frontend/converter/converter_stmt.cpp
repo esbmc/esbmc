@@ -1736,6 +1736,7 @@ void python_converter::handle_assignment_type_adjustments(
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
             reject_number_to_list_retype(*lhs_symbol, rhs.type());
+            reject_list_to_str_retype(*lhs_symbol, rhs.type());
             adopt_array_type(*lhs_symbol, lhs, rhs);
           }
         }
@@ -7574,6 +7575,22 @@ bool python_converter::is_local_number_to_list_rebind(
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
 
+// A list rebound to a str: retyping its one symbol in place would retype the
+// list stores before the rebind as stores to a char array, and len() and the
+// other operations chosen by the name's annotation would still read a list
+// (#13324).
+void python_converter::reject_list_to_str_retype(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (
+    (symbol.is_parameter || symbol.get_value().is_not_nil()) &&
+    type_handler::is_list_type(symbol.get_type()) && type.is_array() &&
+    type_utils::is_string_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding a list to a str is not supported");
+}
+
 // A NumPy array rebound to another shape or dtype where it cannot get its own
 // symbol (in a branch or loop, or read by another function): retyping the
 // symbol in place would retype every read of the earlier binding.
@@ -8933,13 +8950,10 @@ void python_converter::get_var_assign(
         target, ast_node, container_expr, target_block))
       return;
 
-    const namespacet ns(symbol_table_);
-    const typet resolved_container = ns.follow(container_type);
-    const typet resolved_list = ns.follow(type_handler_.get_list_type());
     const bool container_is_list =
-      resolved_container == resolved_list ||
-      (resolved_container.is_pointer() &&
-       ns.follow(resolved_container.subtype()) == resolved_list);
+      type_handler::is_list_type(container_type) ||
+      (container_type.is_pointer() &&
+       type_handler::is_list_type(container_type.subtype()));
 
     // List slice assignment (a[i:j:k] = ...) is lowered to the
     // __ESBMC_list_slice_assign model, which mutates the target list in
@@ -9380,50 +9394,14 @@ void python_converter::get_var_assign(
 
   if (converted_value && rhs != exprt("_init_undefined"))
   {
-    auto try_follow_symbol_type = [this](const typet &type) -> typet {
-      if (type.id() != "symbol")
-        return type;
-
-      const irep_idt &symbol_id = type.identifier();
-      if (symbol_id.empty())
-        return type;
-
-      if (symbol_table_.find_symbol(symbol_id) == nullptr)
-        return type;
-
-      return ns.follow(type);
-    };
-
-    auto is_list_model_type = [this,
-                               &try_follow_symbol_type](const typet &in_type) {
-      typet t = in_type;
-      t = try_follow_symbol_type(t);
-      if (t.is_pointer())
-        t = t.subtype();
-      t = try_follow_symbol_type(t);
-      if (!t.is_struct())
-        return false;
-      return to_struct_type(t).tag().as_string().find("__ESBMC_PyListObj") !=
-             std::string::npos;
-    };
-
-    auto resolve_runtime_type = [this,
-                                 &try_follow_symbol_type](const exprt &expr) {
-      typet t = expr.type();
-      if (expr.is_symbol())
-      {
-        if (const symbolt *sym = symbol_table_.find_symbol(expr.identifier()))
-          t = sym->get_type();
-      }
-      return try_follow_symbol_type(t);
-    };
-
     const typet lhs_runtime_type =
       lhs_symbol ? lhs_symbol->get_type() : lhs.type();
-    const typet rhs_runtime_type = resolve_runtime_type(rhs);
+    const symbolt *rhs_symbol =
+      rhs.is_symbol() ? symbol_table_.find_symbol(rhs.identifier()) : nullptr;
     if (
       dict_handler_->is_dict_type(lhs_runtime_type) &&
-      is_list_model_type(rhs_runtime_type))
+      type_handler::is_list_model(
+        rhs_symbol ? rhs_symbol->get_type() : rhs.type()))
     {
       throw std::runtime_error(
         "Unsupported reassignment from dict to list for variable '" +
@@ -10096,7 +10074,104 @@ void python_converter::get_compound_assign(
   // Reset RHS flag
   is_converting_rhs = false;
 
+  record_augassign_kind(ast_node, rhs);
   store_compound_result(ast_node["target"], lhs, rhs, loc, target_block);
+}
+
+void python_converter::record_augassign_kind(
+  const nlohmann::json &statement,
+  const exprt &stored)
+{
+  const type2tc type = scalar_probe_type(stored.type());
+  if (type_utils::is_number_type(type))
+    augassign_kinds_[source_position(statement)] =
+      is_floatbv_type(type) ? "float" : "int";
+}
+
+static bool contains_scope_or_declaration(const nlohmann::json &node)
+{
+  static const std::set<std::string> kinds = {
+    "FunctionDef",
+    "AsyncFunctionDef",
+    "ClassDef",
+    "Lambda",
+    "Global",
+    "Nonlocal"};
+  return (node.is_object() && kinds.count(node.value("_type", "")) != 0) ||
+         std::any_of(node.begin(), node.end(), [](const auto &child) {
+           return child.is_structured() && contains_scope_or_declaration(child);
+         });
+}
+
+// Whether `name` is surely a local of `def`. A nested scope or a `global` in
+// the body leaves that open.
+static bool binds_locally(const nlohmann::json &def, const std::string &name)
+{
+  return !contains_scope_or_declaration(def["body"]) &&
+         (json_utils::count_name_bindings(def["args"], name) > 0 ||
+          json_utils::count_name_bindings(def["body"], name) > 0);
+}
+
+// Whether a function, lambda or class nested in `node` uses the `name` of the
+// scope that `node` belongs to.
+static bool is_used_by_nested_scope(
+  const nlohmann::json &node,
+  const std::string &name,
+  bool nested = false)
+{
+  const std::string type = node.is_object() ? node.value("_type", "") : "";
+  const bool function =
+    type == "FunctionDef" || type == "AsyncFunctionDef" || type == "Lambda";
+  if (nested && type == "Name" && node.value("id", "") == name)
+    return true;
+  if (function && binds_locally(node, name))
+    return false;
+  nested |= function || type == "ClassDef";
+  return std::any_of(node.begin(), node.end(), [&](const auto &child) {
+    return child.is_structured() &&
+           is_used_by_nested_scope(child, name, nested);
+  });
+}
+
+// `x /= 2` on an int binds the name to a float, as `x = x / 2` does. On the
+// spine the float takes a fresh slot, so earlier reads keep the int. Elsewhere
+// the one symbol becomes a float, which is refused unless every int it holds
+// and every read already converted survives that.
+void python_converter::rebind_compound_target_to_float(
+  const nlohmann::json &target,
+  exprt &stored,
+  exprt &rhs,
+  const locationt &loc,
+  codet &target_block)
+{
+  reject_attribute_scalar_change(stored, rhs);
+
+  const std::string name = target.value("id", "");
+  symbol_id sid = create_symbol_id();
+  sid.set_object(name);
+  const symbolt *local =
+    follow_retype_alias(symbol_table_.find_symbol(sid.to_string()));
+  const bool class_body =
+    !current_class_name_.empty() && current_func_name_.empty();
+  const bool own_name = local && !class_body && stored.is_symbol() &&
+                        stored.identifier() == local->id &&
+                        !is_used_by_nested_scope(current_scope_body(), name);
+  if (
+    own_name && loop_body_depth_ == 0 &&
+    block_nesting_ == function_body_depth_ + 1)
+  {
+    stored = symbol_expr(*mint_retyped_symbol(
+      *local, sid.to_string(), rhs.type(), loc, sid, target_block));
+    return;
+  }
+  if (
+    !own_name || local->is_parameter || int_reads_[local->id.as_string()] ||
+    !has_only_exact_int_bindings(name))
+    throw std::runtime_error(
+      "unsupported: an augmented assignment rebinds '" +
+      target.value("id", target.value("attr", "")) +
+      "' from an int to a float, which not every use of it can follow");
+  adjust_statement_types(stored, rhs);
 }
 
 void python_converter::store_compound_result(
@@ -10137,6 +10212,12 @@ void python_converter::store_compound_result(
       ->set_type(migrate_type(rhs.type()));
     stored.type() = rhs.type();
   }
+
+  if (
+    is_floatbv_type(scalar_probe_type(rhs.type())) &&
+    !is_floatbv_type(scalar_probe_type(lhs.type())) &&
+    type_utils::is_number_type(lhs.type()))
+    rebind_compound_target_to_float(target, stored, rhs, loc, target_block);
 
   mark_augassign_list_escaped(lhs, rhs);
   set_presence_flag(lhs, target, target_block);
@@ -11563,7 +11644,8 @@ bool python_converter::reject_or_defer_numpy_view_name_return(
   return true;
 }
 
-// Python does not enforce `-> int`: the caller sees the float itself, which
+// Python does not enforce `-> int`, and an unannotated function's return type
+// may follow an earlier int binding: the caller sees the float itself, which
 // the int return slot holds only when it is finite and integral (#1966).
 exprt python_converter::check_float_fits_int_return(
   const nlohmann::json &ast_node,
@@ -11571,7 +11653,8 @@ exprt python_converter::check_float_fits_int_return(
   codet &target_block)
 {
   if (
-    !current_func_annotated_int_ ||
+    !(current_func_annotated_int_ ||
+      is_bv_type(scalar_probe_type(current_func_return_type_))) ||
     !is_floatbv_type(scalar_probe_type(value.type())))
     return value;
 
@@ -11592,8 +11675,11 @@ exprt python_converter::check_float_fits_int_return(
   check.location() = location;
   check.location().user_provided(true);
   check.location().comment(
-    "a function annotated to return int returns a float that int cannot "
-    "hold; not modelled");
+    current_func_annotated_int_
+      ? "a function annotated to return int returns a float that int cannot "
+        "hold; not modelled"
+      : "a function inferred to return int returns a float that int cannot "
+        "hold; not modelled");
   target_block.copy_to_operands(check);
   return result;
 }
@@ -11759,15 +11845,11 @@ void python_converter::get_return_statements(
         "is not yet supported");
 
     // If the function returns Optional, wrap None in Optional struct
-    if (current_func_return_type_.is_struct())
+    if (type_utils::is_optional_struct(current_func_return_type_))
     {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-      {
-        constant_exprt none_expr(none_type());
-        return_code.return_value() =
-          wrap_in_optional(none_expr, current_func_return_type_);
-      }
+      constant_exprt none_expr(none_type());
+      return_code.return_value() =
+        wrap_in_optional(none_expr, current_func_return_type_);
     }
     // A bare `return` yields None. When the function returns None — either
     // already typed none_type(), or still an empty placeholder that the funcdef
@@ -11922,12 +12004,8 @@ void python_converter::get_return_statements(
       is_user_class_struct_type(temp_var_expr.type()))
       ret_expr = box_value_on_heap(temp_var_expr, location, target_block);
     // Wrap in Optional if the function returns Optional
-    else if (current_func_return_type_.is_struct())
-    {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-        ret_expr = wrap_in_optional(ret_expr, current_func_return_type_);
-    }
+    else
+      ret_expr = wrap_if_optional(ret_expr, current_func_return_type_);
 
     coerce_not_callable_return(ret_expr, location, target_block);
     coerce_to_tagged_return(ret_expr);

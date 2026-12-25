@@ -19,7 +19,7 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import classes_by_name, parent_map
+from preprocessor.binding_sites import classes_by_name, has_yield, parent_map
 from preprocessor.function_value_types import _Analysis
 
 _KNOWN_RETURNS = {"int", "str", "float", "bool"}
@@ -29,7 +29,7 @@ def _plain_method(method):
     args = method.args
     return (isinstance(method, ast.FunctionDef) and not method.decorator_list and args.args and
             not (args.posonlyargs or args.vararg or args.kwarg or args.kwonlyargs or args.defaults)
-            and not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(method)))
+            and not has_yield(method))
 
 
 def constructions(stmt):

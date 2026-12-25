@@ -121,14 +121,14 @@ static inline expr2tc replace_dyn_offset_with_zero(const expr2tc &e)
   return gen_long(e->type, 0);
 }
 
-bool dereferencet::has_dereference(const expr2tc &expr) const
+bool dereferencet::has_dereference(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
     return false;
 
   // Check over each operand,
   bool result = false;
-  expr->foreach_operand([this, &result](const expr2tc &e) {
+  expr->foreach_operand([&result](const expr2tc &e) {
     if (has_dereference(e))
       result = true;
   });
@@ -1200,6 +1200,20 @@ void dereferencet::check_pointer_alignment(
   check_alignment(access_size_bits, ptr_offset_bits, guard, expr2tc());
 }
 
+/// Whether an object of @p type has room for @p bits; true when its size is
+/// not a constant. A smaller one fails the bounds check instead.
+static bool fits(const type2tc &type, const BigInt &bits, const namespacet &ns)
+{
+  try
+  {
+    return type_byte_size_bits(type, &ns) >= bits;
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return true;
+  }
+}
+
 bool dereferencet::has_weak_target(
   const value_setst::valuest &points_to_set,
   const type2tc &type) const
@@ -1217,8 +1231,10 @@ bool dereferencet::has_weak_target(
              if (!is_object_descriptor2t(target))
                return false;
              const expr2tc &object = to_object_descriptor2t(target).object;
-             return !is_null_object2t(get_base_object(object)) &&
-                    object_base_alignment(object) * 8 < access_bits;
+             const expr2tc &base = get_base_object(object);
+             return !is_null_object2t(base) &&
+                    object_base_alignment(object) * 8 < access_bits &&
+                    fits(base->type, access_bits, ns);
            });
 }
 
@@ -3989,7 +4005,8 @@ bool dereferencet::is_read_only(const expr2tc &object, const namespacet &ns)
     return true;
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
-  return sym != nullptr && is_const_static(*sym);
+  return sym != nullptr && (is_const_static(*sym) ||
+                            sym->get_type().get_bool("#immutable_binding"));
 }
 
 void dereferencet::read_only_write_check(

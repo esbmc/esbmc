@@ -8,7 +8,7 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `exp`, `exp2`, `ln`, `log2` and `log10` as intervals around the result; `powi` and `powf` as a sign enclosure), tuples, structs (also `repr(packed)` ones of alignment 1), enums (also recursive ones, such as linked lists and trees), unions of integers, `f32`, `f64`, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round`, `copysign`, `min` and `max`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]; `exp`, `exp2`, `ln`, `log2` and `log10` as intervals around the result; `powi` and `powf` as a sign enclosure), tuples, structs (also `repr(packed)` ones of alignment 1), enums (also recursive ones, such as linked lists and trees), unions of integers, `f32`, `f64`, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars, `array::from_fn`, `map`, `each_ref`, `each_mut`, `clone`), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and

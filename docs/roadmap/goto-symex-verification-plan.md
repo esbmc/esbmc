@@ -17360,6 +17360,41 @@ proof. Still building the chain: `4 * (i + 1)` with `i >= -1`, because
 (unsigned)i != 0xffffffff`; and `i > j` where `j` and `i` differ in type. Next
 run: `4 * (i + 1)`.
 
+**The fold, bounded through a computed copy (2026-12-23, Linux x86-64, Release,
+Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 22 bundled, 4 cores, master
+`ed9a03d3f`).** An index incremented after its test (`if (i < 15) { i++; ... 4 *
+i }`), or held in a variable (`j = i & 15; ... 4 * j`), still built the chain,
+although `4 * (i & 15)` folds. `copy_definitions` already maps the symbol to
+`i + 1` or `i & 15`, but `assumed_bound` only looked for conditions on that
+whole expression, `?:` apart. It now starts from `non_negative_bound` of the
+expression, which the conditions then narrow. Of 15 shapes probed with
+`--smt-formula-only --output -`, 14 had `int_to_ptr` on master and eight of them
+do not with the change: `i++` after a test or an ASSUME, and `j = i & 15`, `i >>
+28`, `i | 8`, `i << 1` or an `unsigned char`. Probe: C blocks of `if (i >= 0 && i
+< 15) { i++; s += *(int *)((uintptr_t)g_k + 4 * i); }`, or `unsigned j = i & 15`
+with `4 * j`, each over its own `int g_k[16]`, `s != 123456789 || nondet_int()`
+asserted, `--no-pointer-check --no-bounds-check --no-align-check --no-slice`,
+"Runtime decision procedure", one run each, master / change, C = 4 / 8 / 16:
+increment Z3 0.478 / 0.006 s, 5.98 / 0.018 s, 37.4 / 0.060 s, Bitwuzla 0.363 /
+0.001 s, 1.92 / 0.002 s, 11.6 / 0.004 s; mask Z3 0.296 / 0.005 s, 1.29 / 0.013 s,
+15.8 / 0.049 s, Bitwuzla 0.355 / 0.001 s, 1.81 / 0.002 s, 8.19 / 0.004 s;
+`VERIFICATION SUCCESSFUL` all 24. `q6_computed_index_bound_formula` fails its
+regex on master; `q6_computed_index_bound{,_fail}` pass both ways.
+`q6_computed_index_bound_outside_fail` turns `SUCCESSFUL` when the bound of `i`
+is taken for that of `i + 5`, and `_sign_fail` and `_wrap_fail` when a bound that
+`non_negative_bound` refused is used. All 149
+`q5_` and `q6_` tests pass under both solvers, the related `ctest` subset has no
+failure in 378 (6 skipped) and the 985 unit tests pass. `ctest -L '^esbmc/$' -j4`
+in random order with a 45 s per-test cap, cut at the 10-minute cap: 3,250 pass
+and nine fail, all nine on master too (eight need Boolector, which is not built
+here; `github_11014_signed` exceeds the cap).
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
+building the chain: `j = i * 2`, `i / 2`, `i % 16` and `uintptr_t o = 4 * i`,
+because `is_stable_value` admits no `*`, `/` or `%`; `i--` (#12797); and the
+second and later iterations of `while (i < 15) { i++; ... }`. Next run:
+`is_stable_value`, which also feeds the path-guard subsumption, so it needs its
+own verdict check.
+
 **The fold, bounded by `!=` (2026-12-23, Linux x86-64, Release, Bitwuzla 0.9.0
 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master `eb17802bb`).** `(int
 *)((uintptr_t)g + 4 * i)` under `i >= 0 && i <= 16 && i != 16` still built the
@@ -17510,8 +17545,55 @@ lower bound taken, or the upper or the lower bound taken from one arm alone.
 The 150 `q5_` and `q6_` tests pass under Z3 4.8.12, the related `ctest` subset
 (625, 2 skipped) and the 985 unit tests pass.
 Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
-building the chain: two `case` labels sharing a body, and an arm bounded by
-another variable. Next run: the `case` labels.
+building the chain: two `case` labels sharing a body (done 2026-12-24, below),
+and an arm bounded by another variable.
+
+**The fold, bounded where paths merge (2026-12-24, Linux x86-64, Release,
+Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`9f6942ad1`).** `(int *)((uintptr_t)g + 4 * i)` in a body that `case 3:` and
+`case 5:` share still built the chain. The two paths merge into one conjunct,
+`g1 || (!g1 && g2)`, and `for_each_path_condition` replaced a guard symbol by
+its condition only when it was a whole conjunct. `expand_guard_symbols` now
+replaces the symbols under `&&` and `||` as well, for at most 256 nodes of a
+conjunct: 64 labels fold, 200 do not. The same holds for a `goto` into a shared
+label. Probe: C blocks of `switch (i) { case 3: case 5: s += *(int
+*)((uintptr_t)g_k + 4 * i); }`, each over its own `int g_k[16]`, `s !=
+123456789 || nondet_int()` asserted, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice`, "Runtime decision procedure", one run each, master
+/ change, C = 4 / 8 / 16: Z3 1.503 / 0.005 s, 7.874 / 0.010 s, 64.5 / 0.018 s;
+Bitwuzla 0.577 / 0.001 s, 2.260 / 0.002 s, 10.0 / 0.003 s; `VERIFICATION
+SUCCESSFUL` all twelve. Where nothing folds, 100 casts after a loop with a
+`break` at `--unwind 201`, symex takes 2.59 to 2.77 s on master and 2.44 to 2.66 s
+with the change, three runs each.
+
+**A crash on master, fixed with it.** `if ((int *)(base + 4 * i) != p) return
+0;` followed by a read at the same address overflowed the stack. Negating the
+branch condition simplified it under the live path conditions, the cast fold in
+it asked for those conditions, and that negated it again. The negation is now
+simplified with no conditions live.
+
+`q6_case_labels_bound_formula` fails on master, and
+`q6_guard_cast_recursion{,_fail}` crash there. `q6_case_labels_bound{,_fail}`,
+`_many` (past the 256 nodes) and `_cast{,_fail}` (the recursion through a merged
+guard) give the same verdict on both binaries.
+`q6_case_labels_bound_{wider,one_arm,negated}_fail` turn `SUCCESSFUL` under four
+mutations: either arm of a disjunction taken alone, `||` read as `&&`, and the
+negation dropped. All give the same verdicts under both solvers. 200 random
+programs over `case` labels, `goto` and `if` merges, half under each solver, gave
+the same verdict on both binaries; 27 lose their `int_to_ptr`.
+The 1,085 unit tests pass. `ctest -R
+'q6_|q5_|q1_|q3_|switch|case|goto|assume|intptr|uintptr|github_9221|simplif|cast|pointer_arith'`
+less the Python, Solidity, Jimple and Rust suites: 1,633 of 1,640 pass, 5 are
+skipped, and `goto2lean/program_midpoint` and `pytest_gen_8` fail on master too.
+`ctest -L '^esbmc/$' -j4` over the others in random order with a 45 s per-test
+cap, cut at the 10-minute cap: 2,871 pass and 11 fail, all 11 on master too;
+seven need Boolector (not built here), and `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs`, `irep2_only_va_binds_by_reference_c23` and
+`shufflevector_nonconstant` were not investigated.
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
+building the chain: an arm of a disjunction bounded by another variable, and a
+negated disjunction whose symbols are not expanded. Next run: the first of
+these.
 
 **The fold, bounded through a chain of variables (2026-12-23, Linux x86-64,
 Release, Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master

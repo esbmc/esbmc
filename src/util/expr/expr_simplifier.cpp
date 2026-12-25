@@ -572,6 +572,36 @@ static bool fits_in_width(const BigInt &value, unsigned width, bool is_signed);
 static bool is_all_ones_constant(const expr2tc &e);
 static bool coerce_to_common_type(expr2tc &a, expr2tc &b);
 
+/// p + C -> p + C', the signed step that moves p by as many bytes, when C steps
+/// scale past the address width: `int *` plus 2^62 + 1 is plus 1. The folds
+/// that cancel a shared base keep C as the distance and need this form
+/// (#13253).
+static expr2tc
+wrap_pointer_step(const type2tc &type, const expr2tc &ptr, const expr2tc &step)
+{
+  const type2tc &pointee = to_pointer_type(type).subtype;
+  if (
+    !is_pointer_type(ptr) || !is_constant_int2t(step) ||
+    is_empty_type(pointee) || is_code_type(pointee) ||
+    (is_symbol_type(pointee) && !migrate_namespace_lookup))
+    return expr2tc();
+
+  try
+  {
+    const BigInt size = type_byte_size(pointee, migrate_namespace_lookup);
+    const BigInt &count = to_constant_int2t(step).value;
+    const BigInt bytes = binary2integer(
+      integer2binary(count * size, ptraddr_type2()->get_width()), true);
+    if (bytes == count * size || bytes % size != 0)
+      return expr2tc();
+    return add2tc(type, ptr, from_integer(bytes / size, index_type2()));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
 /// (p + C1) + C2 -> p + (C1 + C2), for a pointer-typed add.
 ///
 /// Symex sometimes calls do_simplify() directly after renaming a pointer
@@ -629,6 +659,15 @@ static expr2tc simplify_pointer_add_const(
              ? base
              : add2tc(type, base, folded);
   };
+
+  if (
+    expr2tc wrapped = wrap_pointer_step(type, side_1, side_2);
+    !is_nil_expr(wrapped))
+    return wrapped;
+  if (
+    expr2tc wrapped = wrap_pointer_step(type, side_2, side_1);
+    !is_nil_expr(wrapped))
+    return wrapped;
 
   expr2tc base, constant;
   if (
@@ -4497,11 +4536,8 @@ static void collect_excluded(
     excluded.insert(to_constant_int2t(k).value);
 }
 
-static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
-
-/// Bounds on the symbol \p e from its type, whose largest value is \p max, and
-/// the conditions the simplifier may assume, or, when it copies a `?:`, those
-/// of the `?:`.
+/// Bounds on the symbol \p e from its type, whose largest value is \p max, the
+/// value it copies and the conditions the simplifier may assume.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
@@ -4510,8 +4546,13 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   hi = max;
   expr2tc key = e;
   simplify_assumptions::canonicalise(key);
-  if (is_if2t(key))
-    return selected_bound(to_if2t(key), lo, hi);
+  BigInt vlo, vhi;
+  if (!is_symbol2t(key) && non_negative_bound(key, vlo, vhi))
+  {
+    lo = vlo;
+    hi = vhi;
+    have_lo = have_hi = true;
+  }
   narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
   std::set<BigInt> excluded;
   simplify_assumptions::for_each(
