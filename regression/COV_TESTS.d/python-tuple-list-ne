@@ -1,1 +1,2 @@
 regression/python/tuple_copy_ne_list
+regression/python/tuple_copy_eq_list_fail
