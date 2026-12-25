@@ -3938,6 +3938,9 @@ exprt python_list::handle_range_slice(
       result_size = build_add(slice_len, gen_one(size_type()), size_type());
     }
     array_typet result_type(elem_type, result_size);
+    // A slice of a bytes is a bytes.
+    type_utils::set_cpp_type(
+      result_type, type_utils::get_cpp_type(resolved_array_type));
 
     // Create temporary for sliced array
     symbolt &result = converter_.create_tmp_symbol(

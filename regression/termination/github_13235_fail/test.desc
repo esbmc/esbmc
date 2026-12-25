@@ -1,0 +1,5 @@
+CORE
+main.c
+--termination --multi-property --max-k-step 4
+^Recurrent state shows a non-terminating execution \(k = 2\)$
+^VERIFICATION FAILED$

@@ -234,6 +234,7 @@ void smt_solver_baset::push_ctx()
   addr_space_sym_num.push_back(addr_space_sym_num.back());
   pointer_logic.push_back(pointer_logic.back());
   renumber_map.push_back(renumber_map.back());
+  valid_objects_sym_stack.push_back(current_valid_objects_sym);
 
   live_asts_sizes.push_back(live_asts.size());
 
@@ -384,6 +385,8 @@ void smt_solver_baset::pop_ctx()
   addr_space_sym_num.pop_back();
   addr_space_data.pop_back();
   renumber_map.pop_back();
+  current_valid_objects_sym = valid_objects_sym_stack.back();
+  valid_objects_sym_stack.pop_back();
 
   ctx_level--;
 
@@ -552,8 +555,10 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
       if (
         auto it = fp_bits.find(convert_ast(with.update_value));
         it != fp_bits.end())
-        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
-          it->second.first, ctx_level};
+        stored_fp_bits.try_emplace(
+          index2tc(subtype, eq.side_1, with.update_field),
+          it->second.first,
+          ctx_level);
   }
 
   // Put that into the smt cache, thus preserving the value of the assigned
