@@ -296,6 +296,8 @@ struct Terminator {
     arg: FfiOperand,
     callee: usize,
 }
+// The `read_only` of a local whose marker is not declared yet.
+const MARKED: u64 = 2;
 #[derive(Default)]
 struct Local {
     ty: usize,
@@ -304,8 +306,8 @@ struct Local {
     // static item named `name`, one object shared by every function.
     is_static: u64,
     // A static or a binding whose bytes are immutable: writing them through a
-    // pointer is undefined behaviour.
-    read_only: bool,
+    // pointer is undefined behaviour. See `rust_localt`.
+    read_only: u64,
 }
 struct Block {
     statements: Vec<Statement>,
@@ -1303,13 +1305,6 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
         }
     }
     borrowed
-}
-// Whether the bytes of a local of this type can be immutable once assigned: not
-// with interior mutability. Drop glue takes `&mut` to a local, so one of a type
-// with a destructor is not covered.
-fn immutable_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    let env = ty::TypingEnv::fully_monomorphized();
-    t.is_freeze(tcx, env) && !t.needs_drop(tcx, env)
 }
 // Whether a local is the environment of a closure whose captured variables are
 // all immutable. A capture by reference is not writable itself. An environment
@@ -3653,7 +3648,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ty,
             name: format!("const#{temp}"),
             is_static,
-            read_only: false,
+            read_only: 0,
         });
         Some(temp)
     }
@@ -3887,7 +3882,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Some(name) => self.global_object(name, object, contents)?,
             None => self.build(object, 1, Op::Use, contents)?,
         };
-        self.temps.borrow_mut().last_mut()?.read_only = read_only;
+        self.temps.borrow_mut().last_mut()?.read_only = read_only.into();
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
         let borrow = self.build(reference, 0, Op::Ref, holder)?;
         if matches!(place, Some((id, _))
@@ -5917,6 +5912,9 @@ fn lower<'tcx>(
             }
         }
     }
+    let crate_unsafe = tcx
+        .hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()));
     let mut locals = Vec::new();
     let mut declarations = Vec::new();
     let mut names = vec![None; body.local_decls.len()];
@@ -5951,13 +5949,26 @@ fn lower<'tcx>(
                     .span_to_diagnostic_string(decl.source_info.span)
             )
         })?;
+        // The bytes of a value without interior mutability are immutable once
+        // assigned. Drop glue takes `&mut` to a local, which ends that, so one
+        // with a destructor gets a marker below.
+        let read_only = if !decl.ty.is_freeze(tcx, env)
+            || !(entry.is_none() && names[i].is_some() && decl.mutability.is_not()
+                || immutable_captures(tcx, body, i.into()))
+        {
+            0
+        } else if !decl.ty.needs_drop(tcx, env) {
+            1
+        } else if crate_unsafe {
+            MARKED
+        } else {
+            0
+        };
         let id = declarations.len();
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
-            read_only: immutable_bytes(tcx, decl.ty)
-                && (entry.is_none() && names[i].is_some() && decl.mutability.is_not()
-                    || immutable_captures(tcx, body, i.into())),
+            read_only,
             ..Default::default()
         });
         let overflow = if split {
@@ -5973,9 +5984,22 @@ fn lower<'tcx>(
         };
         locals.push((id, overflow));
     }
-    let crate_unsafe = tcx
-        .hir_body_owners()
-        .any(|id| user_unsafe(tcx, id.to_def_id()));
+    // Parameters come first, so the markers follow all other locals.
+    for i in 0..declarations.len() {
+        if declarations[i].read_only == MARKED {
+            declarations[i].read_only = declarations.len() as u64;
+            declarations.push(Local {
+                ty: types.index(tcx, tcx.types.bool).unwrap(),
+                name: format!("{}_immutable", declarations[i].name),
+                ..Default::default()
+            });
+        }
+    }
+    // The local that is live while the one with index `id` is immutable.
+    let markers: Vec<_> = declarations
+        .iter()
+        .map(|l| (l.read_only > 1).then_some(l.read_only as usize))
+        .collect();
     let ctx = Lower {
         tcx,
         body,
@@ -6050,6 +6074,15 @@ fn lower<'tcx>(
                         variant: ctx.crate_unsafe.into(),
                         ..Default::default()
                     });
+                    if let (Op::Live, Some(marker)) = (op, markers[ctx.locals[l.as_usize()].0]) {
+                        stmts.push(Statement {
+                            op,
+                            line,
+                            dst: ctx.slot(marker, vec![]),
+                            variant: 1,
+                            ..Default::default()
+                        });
+                    }
                 }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
@@ -6370,6 +6403,16 @@ fn lower<'tcx>(
                 let (Some(pointer), Some(unit)) = (pointer, unit) else {
                     return ctx.fail(span, "drop");
                 };
+                let marker = markers.get(ctx.locals[place.local.as_usize()].0);
+                if let (false, Some(&Some(marker))) = (place.is_indirect(), marker) {
+                    stmts.push(Statement {
+                        op: Op::Dead,
+                        line,
+                        dst: ctx.slot(marker, vec![]),
+                        variant: 1,
+                        ..Default::default()
+                    });
+                }
                 call_args.push(pointer);
                 t.op = Op::Call;
                 t.dst = ctx.slot(unit, vec![]);
