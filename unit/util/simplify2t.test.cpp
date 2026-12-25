@@ -2287,6 +2287,21 @@ TEST_CASE(
     const expr2tc elements = sub2tc(u64, p, symbol2tc(ptr, "q"));
     REQUIRE(is_nil_expr(distance(elements, whole("a"))));
   }
+  SECTION("a step that wraps the address space")
+  {
+    const type2tc ptr = pointer_type2tc(s32);
+    const expr2tc base =
+      address_of2tc(s32, index2tc(s32, symbol2tc(arr, "a"), num(2)));
+    const expr2tc back = add2tc(ptr, base, num(BigInt::power2(64) - 1));
+    REQUIRE(distance(typecast2tc(u64, back), whole("a")) == num(4));
+    const expr2tc elements = sub2tc(get_int64_type(), base, back)->simplify();
+    REQUIRE(elements == gen_one(get_int64_type()));
+    const expr2tc start = symbol2tc(ptr, "p");
+    const expr2tc step = num(BigInt::power2(62) + 1);
+    const expr2tc one = gen_one(get_int64_type());
+    REQUIRE(add2tc(ptr, start, step)->simplify() == add2tc(ptr, start, one));
+    REQUIRE(add2tc(ptr, step, start)->simplify() == add2tc(ptr, start, one));
+  }
   SECTION("two objects have no constant distance")
   {
     REQUIRE(is_nil_expr(distance(add2tc(u64, element("a", 0), k), whole("b"))));

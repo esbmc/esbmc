@@ -3923,3 +3923,135 @@ element is valid Rust but fails as `incompatible base type` (esbmc#13242): the t
 No challenge is solved. Next: esbmc#13201 (`offset_from` outside the allocation, Ch3 and Ch6)
 and esbmc#13180 (a write to an immutable static), both false proofs, and initialisation
 tracking (esbmc#12850); then, by the ranking, `split_off`, `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: distances after a wrapping offset (esbmc#13253)
+
+Status: done in this PR (`vrs/fix-13253-wrapping-distance`, esbmc#13302). Chosen by the rule
+that a wrong verdict outranks a missing feature: `offset_from` is a target of Ch3 and Ch6. The
+other open false proofs are claimed (esbmc#13180, esbmc#13280), depend on esbmc#13275
+(esbmc#13276) or are larger (esbmc#12850).
+
+Cause: the simplifier's folds for the distance between two addresses keep a constant step as
+the distance, also when the step scales past 2^64 bytes. A pointer plus such a step is now
+rewritten to the signed step that moves it by as many bytes. The code is shared with C, where
+`int *q = p + (size_t)-1` gave `p - q != 1`. A step that is not constant is still kept as the
+distance if symex sees `(p + k) - p` as one expression; the frontend's one statement per
+operation does not produce that (24 programs with nondeterministic values, no wrong verdict).
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `acfbfff2b` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; nothing is copied from
+verify-rust-std (`04af9455373`, unchanged). "Expected" is the contract's verdict; CBMC was not
+run on these crates.
+
+`scripts/vrs/ch3_harnesses.py` gains 22 crates, `offset_from_wrap_*`: one pointer moves by
+2^64 bytes and three elements, over the 11 pointees larger than a byte. Plain `esbmc main.rs`,
+60 s, the same under Bitwuzla and Z3:
+
+| Result | Master, 22 new crates | This PR, 22 new crates | This PR, all 284 crates |
+|---|---|---|---|
+| expected verdict | 0 | 22 (100%) | 281 (98.9%) |
+| SUCCESSFUL, expected FAILED | 11 (50%) | 0 | 0 |
+| FAILED, expected SUCCESSFUL | 11 (50%) | 0 | 0 |
+| rejected (`byte_add`, `byte_sub`, `byte_offset` on `()`) | 0 | 0 | 3 (1.1%) |
+
+All 1691 Rust fixtures pass under both solvers; the four new ones agree with native runs and
+with Kani 0.69.0. Each of them, and the C pair `regression/esbmc/github_13253_*`, gives the
+opposite verdict on master.
+
+Bounded evidence (8-element arrays, one constant count per pointee); no challenge is solved.
+
+Next: esbmc#13276 (a write through a pointer to an immutable binding) once esbmc#13275 is
+merged, and initialisation tracking (esbmc#12850), both false proofs; then esbmc#13242, and by
+the ranking `split_off`, `Vec::from_raw_parts` and `drain`.
+### Native frontend: writes to immutable statics (esbmc#13180)
+
+Status: done in this PR (`vrs/fix-13180-immutable-static-write`, esbmc#13275). Chosen by
+the rule that a wrong verdict outranks a missing feature: 24 of the 31 files in
+`doc/src/challenges` list "Mutating immutable bytes" among the behaviours a proof must
+exclude, and master proves programs that do it.
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `3e4b997e68` with and without this PR, Linux
+x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; core's MIR runs,
+nothing is copied from verify-rust-std (read at `583ec8f9c776`, for the challenge texts
+only). "Expected" is Miri's result at one input per crate; CBMC was not run.
+
+`scripts/vrs/immutable_static_harnesses.py` writes 168 crates: 12 functions that write
+through a pointer (targets of Ch2, 3 and 6) over 7 integer types, on a nondeterministic
+element of a 4-element static, once `static mut` (valid) and once immutable (undefined).
+Plain `esbmc main.rs`, 60 s:
+
+| Result (168 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
+
+All 1700 Rust fixtures pass under both solvers after merging master `7dde347850`. Kani 0.69.0
+has no check for these writes: it reads the 10 new `_fail` fixtures SUCCESSFUL, where Miri
+reports undefined behaviour and the native program ends with SIGSEGV. A Kani or CBMC verdict
+is therefore no reference for this behaviour. Bounded evidence; no challenge is solved.
+
+**Found on the way, not fixed.** A write through a pointer to an immutable `let` binding
+reads SUCCESSFUL (esbmc#13276). An assignment `*p = []` through a misaligned pointer is
+valid in Miri and reads FAILED, also on master.
+
+Next: initialisation tracking (esbmc#12850) and esbmc#13253 (a wrong `offset_from` distance in
+the simplifier), both false proofs on challenge targets; then, by the ranking, `split_off`,
+`Vec::from_raw_parts` and `drain`.
+
+### Native frontend: zero-sized accesses through raw pointers (esbmc#13280)
+
+Status: done in this PR (`vrs/fix-13280-zst-access`, esbmc#13293), with esbmc#13281. Chosen by the
+rule that a wrong verdict outranks a missing feature: `read`, `write` and `swap` are targets of Ch6,
+and master proved programs that break their safety contract ("even if `T` has size `0`, the pointer
+must be properly aligned").
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `bf318e01e` with and without this PR,
+Linux x86_64, LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla and Z3 4.13.3; core's MIR runs, nothing
+is copied from verify-rust-std. "Expected" is the contract's verdict; CBMC was not run on these
+crates.
+
+`scripts/vrs/ch6_harnesses.py` gains 28 crates, `zst_*`: `NonNull::read`, `write` and `swap` (either
+argument) of `()`, `[u32; 0]`, `[u64; 0]` and a `repr(align(16))` struct, at a nondeterministic byte
+offset of a 32-byte buffer or one past its end. Plain `esbmc main.rs`, 8 s:
+
+| Result, the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| `zst_*` (28 crates): expected verdict | 14 (50%) | 28 (100%) |
+| `zst_*`: wrong verdict (2 FAILED, 12 SUCCESSFUL) | 14 (50%) | 0 |
+| other Ch6 crates (198): expected verdict | 198 (100%) | 198 (100%) |
+
+No verdict changes on the 1251 crates of the Ch2, 3, 17, 18, 23, 24, 25, 26, 27, 29 and niche-element
+generators, 8 s: 1046 (83.6%) as expected under Bitwuzla and 1042 (83.3%) under Z3, 111 (8.9%)
+rejected, 94 and 98 without a verdict, none wrong. No challenge is solved.
+
+### Loop invariants for unbounded loops: first probe
+
+The user asked on 2026-12-24 for the challenges to be attacked with inferred loop invariants, as in
+"LLM Generated Invariants for Bounded Model Checking Without Loop Unrolling" (ASE 2024,
+doi 10.1145/3691620.3695512). It addresses the main reason no challenge is solved: bounded results
+where arbitrary length is required. ESBMC has the method for C: `--llm-invariants` asks a model for
+invariants and `--loop-invariant-check` proves each one, so a wrong answer is dropped.
+
+Probed 2026-12-24 on master `acfbfff2b` plus this PR, `-DENABLE_LLM=On`, Z3 only, with a script
+standing in for the model (invariants written by hand) and a scratch change to the answer parser
+(esbmc#13311), which on master drops every Rust invariant:
+
+| Loop | Result |
+|---|---|
+| two counters, `n < 1000000` | SUCCESSFUL, 0.13 s, no unwinding; false assertion FAILED; wrong invariant dropped |
+| `while i < n` reading `a[i]`, `n <= 100000` | SUCCESSFUL, 0.17 s, no unwinding |
+| `while i < n` writing `p[i]` in a callee, `n <= 1000` | SUCCESSFUL, 0.09 s, no unwinding |
+| `for` over `slice::Iter`, 3 elements, `assert!(c <= 1)` | **SUCCESSFUL, wrong**: esbmc#13310 |
+
+`--synthesise-loop-invariants` finds no invariant for the first loop: MIR computes the guard into a
+temporary at the loop head. The frontend has no way to write an invariant in the source.
+
+Order of work: esbmc#13310 first, since core's `for` loops all have that shape and the result is a
+false proof; then esbmc#13311, with names of generic and trait functions; then an
+`esbmc::loop_invariant` for the crate's own loops; then the Ch17, 18, 20 and 22 crates that have no
+verdict because a loop has a symbolic bound. An invariant covers any length up to the size of the
+harness's object, so arbitrary length also needs an object of symbolic size, and generic `T` stays
+open.
+
+Next: the above; the open false proofs esbmc#13180 (esbmc#13275), esbmc#13276, esbmc#13253 and
+esbmc#12850 keep their priority over missing features.
