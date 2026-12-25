@@ -133,6 +133,30 @@ static expr2tc array_member_at(expr2tc obj, BigInt begin, BigInt end)
   return expr2tc();
 }
 
+/// Whether @p to is a pointer, or an integer as wide as one, that reinterprets
+/// the bytes of an aggregate @p from.
+static bool is_aggregate_address(const type2tc &from, const type2tc &to)
+{
+  return !is_scalar_type(from) &&
+         (is_pointer_type(to) ||
+          (is_bv_type(to) && to->get_width() == config.ansi_c.pointer_width()));
+}
+
+/// The paths of the members at the start of @p from that can hold an address.
+static std::vector<std::string>
+leading_address_paths(const type2tc &from, const namespacet &ns)
+{
+  const unsigned width = config.ansi_c.pointer_width();
+  std::vector<std::string> paths;
+  for (const type2tc &target :
+       {pointer_type2tc(get_empty_type()),
+        get_uint_type(width),
+        get_int_type(width)})
+    for (std::string &path : member_paths_at_offset(from, 0, target, ns, true))
+      paths.push_back(std::move(path));
+  return paths;
+}
+
 void value_sett::get_cast_value_set(
   const expr2tc &expr,
   object_mapt &dest,
@@ -148,7 +172,18 @@ void value_sett::get_cast_value_set(
   if (!is_bv_type(expr) || !is_bv_type(from))
     under_deref = true;
   object_mapt cast_set;
-  get_value_set_rec_cached(from, cast_set, suffix, original_type, under_deref);
+  const bool from_aggregate = is_aggregate_address(from->type, expr->type);
+  std::vector<std::string> paths;
+  if (from_aggregate && suffix.empty())
+    paths = leading_address_paths(from->type, ns);
+  if (paths.empty())
+    paths.push_back(suffix);
+  for (const std::string &path : paths)
+    get_value_set_rec_cached(from, cast_set, path, original_type, under_deref);
+  // The address may also have been stored in pieces, which no member's set
+  // records. Unknown keeps a write through this cast from being dropped.
+  if (from_aggregate)
+    insert(cast_set, unknown2tc(original_type), BigInt(0));
   for (const auto &[n, object] : cast_set)
   {
     objectt o = object;

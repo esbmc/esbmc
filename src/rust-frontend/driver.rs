@@ -680,6 +680,12 @@ impl<'tcx> Types<'tcx> {
                 return Some(TypeInfo {
                     kind: Type::Reference,
                     pointee: self.pointee_entry(tcx, t)?,
+                    validity: t
+                        .is_ref()
+                        .then(|| scalar_range(tcx, t))
+                        .flatten()
+                        .into_iter()
+                        .collect(),
                     ..Default::default()
                 })
             }
@@ -876,11 +882,10 @@ impl<'tcx> Types<'tcx> {
         Some(info)
     }
 }
-// Whether some bit pattern of a value of type `t`, pointers aside, may be
-// invalid.
+// Whether some bit pattern of a value of type `t` may be invalid.
 fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     match t.kind() {
-        ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Ref(..) | ty::RawPtr(..) => false,
+        ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::RawPtr(..) => false,
         ty::Array(element, _) => restricted(tcx, *element, depth + 1),
         ty::Tuple(ts) => ts.iter().any(|t| restricted(tcx, t, depth + 1)),
         ty::Adt(..) if maybe_uninit(tcx, t) => false,
@@ -888,6 +893,17 @@ fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
             .all_fields()
             .any(|f| restricted(tcx, f.ty(tcx, args), depth + 1)),
         _ => true,
+    }
+}
+// The valid bits of a scalar of type `t`, or of the address in a wide pointer.
+fn scalar_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Validity> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    match tcx.layout_of(env.as_query_input(t)).ok()?.backend_repr {
+        rustc_abi::BackendRepr::Scalar(s) | rustc_abi::BackendRepr::ScalarPair(s, _) => {
+            let valid = s.valid_range(&tcx);
+            Some(Validity::new(ValidityKind::Range, valid.start, valid.end))
+        }
+        _ => None,
     }
 }
 // What the fields of the struct `t` may hold where their entries do not say it:
@@ -901,16 +917,8 @@ fn field_validity<'tcx>(
     if maybe_uninit(tcx, t) {
         return vec![Validity::new(ValidityKind::Any, 0, 0)];
     }
-    let env = ty::TypingEnv::fully_monomorphized();
     let range = |t: Ty<'tcx>| match t.kind() {
-        ty::Pat(base, _) if base.is_integral() || base.is_char() => {
-            let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-            let rustc_abi::BackendRepr::Scalar(scalar) = layout.backend_repr else {
-                return None;
-            };
-            let valid = scalar.valid_range(&tcx);
-            Some(Validity::new(ValidityKind::Range, valid.start, valid.end))
-        }
+        ty::Pat(..) => scalar_range(tcx, t),
         _ => None,
     };
     let ranges: Vec<_> = fields.iter().map(|(_, t)| range(*t)).collect();
@@ -1395,12 +1403,44 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
     }
     borrowed
 }
-// Whether the bytes of a local are immutable once assigned: a binding without
-// `mut`, unless its type has interior mutability. Drop glue takes `&mut` to a
-// binding, so one of a type with a destructor is not covered.
-fn immutable_binding<'tcx>(tcx: TyCtxt<'tcx>, decl: &rustc_middle::mir::LocalDecl<'tcx>) -> bool {
+// Whether the bytes of a local of this type can be immutable once assigned: not
+// with interior mutability. Drop glue takes `&mut` to a local, so one of a type
+// with a destructor is not covered.
+fn immutable_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
-    decl.mutability.is_not() && decl.ty.is_freeze(tcx, env) && !decl.ty.needs_drop(tcx, env)
+    t.is_freeze(tcx, env) && !t.needs_drop(tcx, env)
+}
+// Whether a local is the environment of a closure whose captured variables are
+// all immutable. A capture by reference is not writable itself. An environment
+// the body borrows mutably may be overwritten as a whole.
+fn immutable_captures<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    local: rustc_middle::mir::Local,
+) -> bool {
+    let ty::Closure(id, _) = body.local_decls[local].ty.kind() else {
+        return false;
+    };
+    let Some(id) = id.as_local() else {
+        return false;
+    };
+    let mutably_borrowed =
+        body.basic_blocks
+            .iter()
+            .flat_map(|bb| &bb.statements)
+            .any(|s| match &s.kind {
+                StatementKind::Assign(pair) => match &pair.1 {
+                    Rvalue::Ref(_, BorrowKind::Mut { .. }, p)
+                    | Rvalue::RawPtr(RawPtrKind::Mut, p) => p.local == local && !p.is_indirect(),
+                    _ => false,
+                },
+                _ => false,
+            });
+    !mutably_borrowed
+        && tcx.closure_captures(id).iter().all(|capture| {
+            capture.mutability.is_not()
+                || matches!(capture.info.capture_kind, ty::UpvarCapture::ByRef(_))
+        })
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -1473,13 +1513,17 @@ fn box_impl_trait(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     (tcx.crate_name(def.krate).as_str() == "alloc" && implementor.skip_normalization().is_box())
         .then(|| tcx.trait_of_assoc(tcx.trait_item_of(def)?))?
 }
-// `Iterator`, `DoubleEndedIterator` and `ExactSizeIterator` of `Box<I>`, which
-// call `I`'s methods through the box.
-fn box_iterator_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+// Iterator and comparison methods of `Box<T>`, which call `T`'s through the box.
+fn box_forwarding_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     box_impl_trait(tcx, def).is_some_and(|t| {
         matches!(
             tcx.item_name(t).as_str(),
-            "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator"
+            "Iterator"
+                | "DoubleEndedIterator"
+                | "ExactSizeIterator"
+                | "PartialEq"
+                | "PartialOrd"
+                | "Ord"
         )
     })
 }
@@ -1508,7 +1552,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                     tcx.trait_item_of(def)
                         .and_then(|m| tcx.trait_of_assoc(m))
                         .is_some_and(|t| tcx.fn_trait_kind_from_def_id(t).is_some())
-                        || box_iterator_method(tcx, def)
+                        || box_forwarding_method(tcx, def)
                         || vec_method(tcx, def)
                         || binary_heap_item(tcx, def)
                         || rc_item(tcx, def)
@@ -1516,6 +1560,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || box_init_item(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || vec_iterator_item(tcx, def)
+                        || vec_drain_item(tcx, def)
                         || string_helper(tcx, def)
                         || slice_sort_item(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -2100,6 +2145,15 @@ fn vec_iterator_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         .iter()
         .any(|module| path.starts_with(module))
 }
+// An item of `alloc::vec::drain`: `Vec`'s `Drain` and the guard whose drop moves
+// the tail back.
+fn vec_drain_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx
+            .def_path(def)
+            .to_string_no_crate_verbose()
+            .starts_with("::vec::drain::")
+}
 // An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
 // of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods
 // that touch the counts.
@@ -2465,7 +2519,8 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove`, `split_off` and core's sorts are modelled for every sized element: a loop if it is not an integer.
+// `swap_remove`, `split_off`, the drop of a `Drain` and core's sorts are modelled for every sized element:
+// a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
@@ -2485,6 +2540,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::swap_remove"
             | "std::vec::Vec::<T, A>::split_off"
     ) || core_sort_item(tcx, owner)
+        || vec_drain_item(tcx, owner)
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
     }
@@ -5804,7 +5860,9 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
-            read_only: entry.is_none() && names[i].is_some() && immutable_binding(tcx, decl),
+            read_only: immutable_bytes(tcx, decl.ty)
+                && (entry.is_none() && names[i].is_some() && decl.mutability.is_not()
+                    || immutable_captures(tcx, body, i.into())),
             ..Default::default()
         });
         let overflow = if split {

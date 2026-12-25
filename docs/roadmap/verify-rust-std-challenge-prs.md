@@ -4124,3 +4124,72 @@ IREP2's `bool` keeps one bit.
 Next: esbmc#13276 (a write through a pointer to an immutable binding), initialisation tracking
 (esbmc#12850) and esbmc#13361, all false proofs; then `MaybeUninit::assume_init`, `split_off`,
 `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: writes to immutable captured variables (esbmc#13373)
+
+Status: done in this PR (`vrs/fix-13373-captured-binding-write`, esbmc#13405). Chosen by the rule
+that a wrong verdict outranks a missing feature; it is the first entry of the ledger's previous
+"Next". It completes "Mutating immutable bytes" for closures, not for destructors (esbmc#13374).
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `a046a722c` with and without this PR, Linux x86_64,
+LLVM 22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged). CBMC was not run: Kani has no check for such writes.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 168 crates (`capture_*`): the 12 writing functions
+over 7 integer types, on a nondeterministic element of a 4-element array that a `move` closure
+captures, with and without `mut`. Plain `esbmc main.rs`, 30 s:
+
+| Result (168 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
+
+The 504 crates on statics, bindings and parameters keep the expected verdicts. False alarms: none
+found. The new failure appears in none of the 98 crates of the other generators with `unsafe` and a
+closure, 20 s, under either solver; 58 of them reached a verdict under Bitwuzla and 53 under Z3. All
+1794 `CORE` Rust fixtures pass under both.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, false proofs.** An environment in a `Box` or another value, and one that also captures
+a `mut` variable by value (both `KNOWNBUG` fixtures); esbmc#13374.
+
+Next: esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
+`MaybeUninit::assume_init`, `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: null and misaligned references and null `NonNull`s (esbmc#13387)
+
+Status: done in this PR (`vrs/fix-13387-null-reference`, esbmc#13424). Chosen by the rule that a
+wrong verdict outranks a missing feature: 28 of the 31 files in `doc/src/challenges` list "Producing
+an invalid value" among the behaviours a proof must exclude, and Challenge 6 is about `NonNull`. The
+other open false proofs are claimed (esbmc#13310), larger (esbmc#12850) or about a rarer case
+(esbmc#13374, esbmc#13361).
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `43700b8b7` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged) except the Ch8 crates' sorting code. CBMC was not run on
+these crates.
+
+`scripts/vrs/invalid_local_harnesses.py` gains 48 crates: `NonNull<u32>`, `&u32` and `Option<&u32>`,
+whose bits are written through a pointer, read in 8 ways. Miri agrees with the 48 expected verdicts.
+Plain `esbmc main.rs`, 20 s:
+
+| Result (48 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 21 (43.8%) | 42 (87.5%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 21 (43.8%) | 0 |
+| rejected (`MaybeUninit::assume_init`, esbmc#13400) | 6 (12.5%) | 6 (12.5%) |
+
+False alarms: none found. Of the 1448 crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), 183 gain or change an assertion: these 42, and 141 of Ch6, 8, 17, 23,
+26 and 27. These 141 keep their
+verdicts under both solvers, 20 s each. After merging master
+`b8ba68da8`, all 1863 Rust fixtures pass under both.
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, a false proof.** A dangling reference to an aligned address (esbmc#13430). `COVERAGE.md`
+lists the smaller gaps: `dyn` and slice-tailed pointees, `Box` alignment, `repr(align)`, `fn` pointers.
+
+Next: esbmc#13430, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false
+proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.

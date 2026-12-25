@@ -1,0 +1,5 @@
+CORE
+../github_13301_fail/main.c
+--incremental-bmc --multi-property --smt-symex-assert --z3
+^  FAILED       \[main\.assertion\.\d+\] .* p\[1\] is not 0$
+^VERIFICATION FAILED$

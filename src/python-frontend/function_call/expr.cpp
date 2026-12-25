@@ -2922,7 +2922,7 @@ exprt function_call_expr::handle_tuple_method() const
         build_member(receiver, comp.get_name(), comp.type()), member2);
       expr2tc sel = if2tc(
         result_type,
-        equality2tc(member2, elem2),
+        converter_.member_equal(member2, elem2),
         gen_one(result_type),
         gen_zero(result_type));
       total = add2tc(result_type, total, sel);
@@ -2944,7 +2944,7 @@ exprt function_call_expr::handle_tuple_method() const
   {
     expr2tc member2;
     migrate_expr(build_member(receiver, comp.get_name(), comp.type()), member2);
-    any_match = or2tc(any_match, equality2tc(member2, elem2));
+    any_match = or2tc(any_match, converter_.member_equal(member2, elem2));
   }
   code_assertt found_assert(migrate_expr_back(any_match));
   found_assert.location() = converter_.get_location_from_decl(call_);
@@ -2963,7 +2963,7 @@ exprt function_call_expr::handle_tuple_method() const
       member2);
     result = if2tc(
       result_type,
-      equality2tc(member2, elem2),
+      converter_.member_equal(member2, elem2),
       from_integer(BigInt(k), result_type),
       result);
   }

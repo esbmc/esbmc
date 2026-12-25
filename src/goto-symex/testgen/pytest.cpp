@@ -113,6 +113,110 @@ nondet_model_scopet classify_nondet_model(const std::string &function_name)
   }
   return scope;
 }
+
+/// The nondet_list/nondet_dict inputs read off a counterexample. Sizes and
+/// elements are collected separately, then combined.
+struct composite_inputst
+{
+  std::vector<std::pair<std::string, BigInt>>
+    list_sizes;                   // (nondet_symbol, size_value)
+  std::vector<BigInt> dict_sizes; // entry counts from a dict builder
+  std::vector<std::pair<std::string, std::string>>
+    list_elems; // (nondet_symbol, elem_value_str)
+  std::vector<std::pair<std::string, std::string>>
+    dict_keys; // (nondet_symbol, key_value_str)
+  // Key type of the builder that produced this dict. The builders use concrete
+  // keys, so no nondet symbol records them and `dict_keys` stays empty for
+  // every key type -- the rendered literal has to be typed from here.
+  std::string dict_key_kind;
+  std::vector<std::pair<std::string, std::string>>
+    dict_values; // (nondet_symbol, value_value_str)
+
+  /// Append the rendered list or dict literals to `params` and their names to
+  /// `param_names`.
+  void append_to(
+    std::vector<std::string> &params,
+    std::vector<std::string> &param_names) const
+  {
+    // The sizes of a dict are internal to it, not a separate list.
+    if (dict_keys.empty() && dict_values.empty() && dict_sizes.empty())
+      append_lists(params, param_names);
+    else
+    {
+      params.push_back(dict_literal());
+      param_names.push_back("dict0");
+    }
+  }
+
+private:
+  void append_lists(
+    std::vector<std::string> &params,
+    std::vector<std::string> &param_names) const
+  {
+    if (list_elems.size() > list_sizes.size())
+    {
+      // Each loop iteration of the builder drew a fresh element of one list.
+      std::vector<std::string> elems;
+      for (const auto &elem : list_elems)
+        elems.push_back(elem.second);
+      params.push_back(fmt::format("[{}]", fmt::join(elems, ", ")));
+      param_names.push_back("list0");
+      return;
+    }
+
+    // Passed elem_type case: each (size, elem) pair creates [elem] * size, and
+    // a size without an element is filled with 0.
+    for (size_t i = 0; i < list_sizes.size(); ++i)
+    {
+      const int64_t size =
+        std::clamp<int64_t>(list_sizes[i].second.to_int64(), 0, 100);
+      const std::vector<std::string> elems(
+        size, i < list_elems.size() ? list_elems[i].second : "0");
+      params.push_back(fmt::format("[{}]", fmt::join(elems, ", ")));
+      param_names.push_back("list" + std::to_string(i));
+    }
+  }
+
+  std::string dict_literal() const
+  {
+    size_t num_entries = std::max(dict_keys.size(), dict_values.size());
+    for (const BigInt &entries : dict_sizes)
+    {
+      const int64_t count = entries.to_int64();
+      if (count > 0 && static_cast<size_t>(count) > num_entries)
+        num_entries =
+          std::min(static_cast<size_t>(count), max_generated_dict_entries);
+    }
+
+    std::string dict_str = "{";
+    for (size_t i = 0; i < num_entries; ++i)
+    {
+      if (i > 0)
+        dict_str += ", ";
+
+      std::string key_val;
+      if (i < dict_keys.size())
+        key_val = dict_keys[i].second;
+      else if (dict_key_kind == "str")
+        key_val = "\"" + std::to_string(i) + "\"";
+      else if (dict_key_kind == "bool")
+        key_val = i == 0 ? "False" : "True";
+      else
+        key_val = std::to_string(i);
+
+      std::string value_val;
+      if (i < dict_values.size())
+        value_val = dict_values[i].second;
+      else if (i < dict_keys.size())
+        value_val = dict_keys[i].second;
+      else
+        value_val = "0";
+
+      dict_str += key_val + ": " + value_val;
+    }
+    return dict_str + "}";
+  }
+};
 } // namespace
 
 // Refuse to clobber a file we did not generate ourselves (github #6220, same
@@ -810,21 +914,7 @@ void pytest_generator::collect(
   std::vector<std::string> current_param_names;
   std::unordered_set<std::string> seen_nondets;
 
-  // Track nondet_list/nondet_dict components for building composite values
-  // We collect size values and element values separately, then combine them
-  std::vector<std::pair<std::string, BigInt>>
-    list_sizes;                   // (nondet_symbol, size_value)
-  std::vector<BigInt> dict_sizes; // entry counts from a dict builder
-  std::vector<std::pair<std::string, std::string>>
-    list_elems; // (nondet_symbol, elem_value_str)
-  std::vector<std::pair<std::string, std::string>>
-    dict_keys; // (nondet_symbol, key_value_str)
-  // Key type of the builder that produced this dict. The builders use concrete
-  // keys, so no nondet symbol records them and `dict_keys` stays empty for
-  // every key type -- the rendered literal has to be typed from here.
-  std::string dict_key_kind;
-  std::vector<std::pair<std::string, std::string>>
-    dict_values; // (nondet_symbol, value_value_str)
+  composite_inputst composites;
 
   // Extract function name if not already set
   std::string extracted_func_name;
@@ -881,7 +971,7 @@ void pytest_generator::collect(
         const bool in_nondet_list = scope.list;
         const bool in_nondet_dict = scope.dict;
         if (!scope.dict_key_kind.empty())
-          dict_key_kind = scope.dict_key_kind;
+          composites.dict_key_kind = scope.dict_key_kind;
 
         // Track the role of internal variables. A size helper's only input is
         // the size, which reaches `size` through a temporary since #9923. The
@@ -960,9 +1050,10 @@ void pytest_generator::collect(
         if (is_list_size)
         {
           if (is_dict_size)
-            dict_sizes.push_back(int_value);
+            composites.dict_sizes.push_back(int_value);
           else
-            list_sizes.push_back({sym.thename.as_string(), int_value});
+            composites.list_sizes.push_back(
+              {sym.thename.as_string(), int_value});
           continue; // Don't add as regular param - will be combined later
         }
       }
@@ -1004,17 +1095,17 @@ void pytest_generator::collect(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.push_back({sym.thename.as_string(), value_str});
         continue; // Don't add as regular param - will be combined later
       }
       if (is_dict_key)
       {
-        dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.push_back({sym.thename.as_string(), value_str});
         continue;
       }
       if (is_dict_value)
       {
-        dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.push_back({sym.thename.as_string(), value_str});
         continue;
       }
 
@@ -1056,128 +1147,7 @@ void pytest_generator::collect(
     }
   }
 
-  // Determine if we're building a dict (has dict components)
-  // If so, skip list building because list_sizes are internal to dict
-  // construction
-  bool has_dict_components =
-    !dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty();
-
-  // Build composite list values from collected size and element values
-  // Skip if we have dict components - the sizes are for the dict, not a
-  // separate list
-  if (!has_dict_components)
-  {
-    if (list_elems.size() > list_sizes.size())
-    {
-      // Multi-element list: each loop iteration generated a fresh nondet value
-      // Build a single list from all collected element values
-      std::string list_str = "[";
-      for (size_t j = 0; j < list_elems.size(); ++j)
-      {
-        if (j > 0)
-          list_str += ", ";
-        list_str += list_elems[j].second;
-      }
-      list_str += "]";
-      current_params.push_back(list_str);
-      current_param_names.push_back("list0");
-    }
-    else
-    {
-      // Passed elem_type case: each (size, elem) pair creates [elem] * size
-      for (size_t i = 0; i < list_sizes.size() && i < list_elems.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        const std::string &elem = list_elems[i].second;
-
-        std::string list_str = "[";
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100; // Cap at reasonable size
-
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += elem;
-        }
-        list_str += "]";
-
-        std::string param_name = "list" + std::to_string(i);
-        current_params.push_back(list_str);
-        current_param_names.push_back(param_name);
-      }
-
-      // Handle orphan list sizes (build list with default element 0)
-      for (size_t i = list_elems.size(); i < list_sizes.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100;
-
-        std::string list_str = "[";
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += "0";
-        }
-        list_str += "]";
-
-        current_params.push_back(list_str);
-        current_param_names.push_back("list" + std::to_string(i));
-      }
-    }
-  }
-
-  // Build composite dict values from collected key and value values
-  if (!dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty())
-  {
-    std::string dict_str = "{";
-    size_t num_entries = std::max(dict_keys.size(), dict_values.size());
-    for (const BigInt &entries : dict_sizes)
-    {
-      const int64_t count = entries.to_int64();
-      if (count > 0 && static_cast<size_t>(count) > num_entries)
-        num_entries =
-          std::min(static_cast<size_t>(count), max_generated_dict_entries);
-    }
-
-    for (size_t i = 0; i < num_entries; ++i)
-    {
-      if (i > 0)
-        dict_str += ", ";
-
-      std::string key_val;
-      if (i < dict_keys.size())
-        key_val = dict_keys[i].second;
-      else if (dict_key_kind == "str")
-        key_val = "\"" + std::to_string(i) + "\"";
-      else if (dict_key_kind == "bool")
-        key_val = i == 0 ? "False" : "True";
-      else
-        key_val = std::to_string(i);
-
-      std::string value_val;
-      if (i < dict_values.size())
-        value_val = dict_values[i].second;
-      else if (i < dict_keys.size())
-        value_val = dict_keys[i].second;
-      else
-        value_val = "0";
-
-      dict_str += key_val + ": " + value_val;
-    }
-    dict_str += "}";
-
-    current_params.push_back(dict_str);
-    current_param_names.push_back("dict0");
-  }
+  composites.append_to(current_params, current_param_names);
 
   // Store collected data if we found any nondet values
   if (!current_params.empty())
@@ -1358,15 +1328,7 @@ void pytest_generator::generate_single(
   std::vector<std::string> current_params;
   std::vector<std::string> current_param_names;
 
-  // Track nondet_list/nondet_dict components for building composite values
-  std::vector<std::pair<std::string, BigInt>> list_sizes;
-  std::vector<BigInt> dict_sizes;
-  std::vector<std::pair<std::string, std::string>> list_elems;
-  std::vector<std::pair<std::string, std::string>> dict_keys;
-  // See the identically-named local in collect_nondet_values: dict keys are
-  // concrete, so the key type has to come from the builder name.
-  std::string dict_key_kind;
-  std::vector<std::pair<std::string, std::string>> dict_values;
+  composite_inputst composites;
 
   // Extract function name
   std::string func_name = extract_function_name(target, smt_conv);
@@ -1410,7 +1372,7 @@ void pytest_generator::generate_single(
         const bool in_nondet_list = scope.list;
         const bool in_nondet_dict = scope.dict;
         if (!scope.dict_key_kind.empty())
-          dict_key_kind = scope.dict_key_kind;
+          composites.dict_key_kind = scope.dict_key_kind;
 
         // Track the role of internal variables. A size helper's only input is
         // the size, which reaches `size` through a temporary since #9923. The
@@ -1483,9 +1445,10 @@ void pytest_generator::generate_single(
         if (is_list_size)
         {
           if (is_dict_size)
-            dict_sizes.push_back(int_value);
+            composites.dict_sizes.push_back(int_value);
           else
-            list_sizes.push_back({sym.thename.as_string(), int_value});
+            composites.list_sizes.push_back(
+              {sym.thename.as_string(), int_value});
           continue;
         }
       }
@@ -1527,17 +1490,17 @@ void pytest_generator::generate_single(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.push_back({sym.thename.as_string(), value_str});
         continue;
       }
       if (is_dict_key)
       {
-        dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.push_back({sym.thename.as_string(), value_str});
         continue;
       }
       if (is_dict_value)
       {
-        dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.push_back({sym.thename.as_string(), value_str});
         continue;
       }
 
@@ -1572,128 +1535,7 @@ void pytest_generator::generate_single(
     }
   }
 
-  // Determine if we're building a dict (has dict components)
-  // If so, skip list building because list_sizes are internal to dict
-  // construction
-  bool has_dict_components =
-    !dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty();
-
-  // Build composite list values from collected size and element values
-  // Skip if we have dict components - the sizes are for the dict, not a
-  // separate list
-  if (!has_dict_components)
-  {
-    if (list_elems.size() > list_sizes.size())
-    {
-      // Multi-element list: each loop iteration generated a fresh nondet value
-      // Build a single list from all collected element values
-      std::string list_str = "[";
-      for (size_t j = 0; j < list_elems.size(); ++j)
-      {
-        if (j > 0)
-          list_str += ", ";
-        list_str += list_elems[j].second;
-      }
-      list_str += "]";
-      current_params.push_back(list_str);
-      current_param_names.push_back("list0");
-    }
-    else
-    {
-      // Passed elem_type case: each (size, elem) pair creates [elem] * size
-      for (size_t i = 0; i < list_sizes.size() && i < list_elems.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        const std::string &elem = list_elems[i].second;
-
-        std::string list_str = "[";
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100;
-
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += elem;
-        }
-        list_str += "]";
-
-        std::string param_name = "list" + std::to_string(i);
-        current_params.push_back(list_str);
-        current_param_names.push_back(param_name);
-      }
-
-      // Handle orphan list sizes (build list with default element 0)
-      for (size_t i = list_elems.size(); i < list_sizes.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100;
-
-        std::string list_str = "[";
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += "0";
-        }
-        list_str += "]";
-
-        current_params.push_back(list_str);
-        current_param_names.push_back("list" + std::to_string(i));
-      }
-    }
-  }
-
-  // Build composite dict values from collected key and value values
-  if (!dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty())
-  {
-    std::string dict_str = "{";
-    size_t num_entries = std::max(dict_keys.size(), dict_values.size());
-    for (const BigInt &entries : dict_sizes)
-    {
-      const int64_t count = entries.to_int64();
-      if (count > 0 && static_cast<size_t>(count) > num_entries)
-        num_entries =
-          std::min(static_cast<size_t>(count), max_generated_dict_entries);
-    }
-
-    for (size_t i = 0; i < num_entries; ++i)
-    {
-      if (i > 0)
-        dict_str += ", ";
-
-      std::string key_val;
-      if (i < dict_keys.size())
-        key_val = dict_keys[i].second;
-      else if (dict_key_kind == "str")
-        key_val = "\"" + std::to_string(i) + "\"";
-      else if (dict_key_kind == "bool")
-        key_val = i == 0 ? "False" : "True";
-      else
-        key_val = std::to_string(i);
-
-      std::string value_val;
-      if (i < dict_values.size())
-        value_val = dict_values[i].second;
-      else if (i < dict_keys.size())
-        value_val = dict_keys[i].second;
-      else
-        value_val = "0";
-
-      dict_str += key_val + ": " + value_val;
-    }
-    dict_str += "}";
-
-    current_params.push_back(dict_str);
-    current_param_names.push_back("dict0");
-  }
+  composites.append_to(current_params, current_param_names);
 
   // If no nondets found, nothing to generate
   if (current_params.empty())
@@ -1717,8 +1559,8 @@ void pytest_generator::generate_single(
   // A call to func_name cannot fail when the violated assertion lies outside
   // it (#11175). The replay takes the values in the order they were drawn,
   // which the composite inputs, appended last, do not keep.
-  const bool replay = !values_only && list_sizes.empty() &&
-                      dict_sizes.empty() &&
+  const bool replay = !values_only && composites.list_sizes.empty() &&
+                      composites.dict_sizes.empty() &&
                       violated_function(target, smt_conv) != func_name;
   if (replay)
     write_replay_test(pytest_file, module_name, current_param_names, test_data);
