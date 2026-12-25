@@ -1451,6 +1451,10 @@ private:
     const nlohmann::json &node,
     exprt::operandst &args,
     size_t slot);
+  void convert_held_call(
+    const nlohmann::json &element,
+    exprt callee,
+    side_effect_expr_function_callt &call);
 
   exprt convert_boolop_operands(
     const nlohmann::json &element,
