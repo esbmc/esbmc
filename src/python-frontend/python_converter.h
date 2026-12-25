@@ -3905,11 +3905,13 @@ private:
    * @brief Handles chained comparison expressions (e.g., 0 <= x <= 10).
    * @param element The JSON AST node containing the chained comparison.
    * @param bin_expr The base binary expression.
+   * @param reuse The temporary bin_expr binds comparators[0] to, or nil.
    * @return The combined expression for the chained comparison.
    */
   exprt handle_chained_comparisons_logic(
     const nlohmann::json &element,
-    exprt &bin_expr);
+    exprt &bin_expr,
+    exprt reuse = nil_exprt());
 
   /// Converts the operands of the chained comparison's pair \p i, binding
   /// those an adjacent pair also reads; \p first_pair is pair 0.
@@ -3918,6 +3920,16 @@ private:
     size_t i,
     exprt &first_pair,
     exprt &reuse);
+
+  /// exact_int_float_relation where an operand has a side effect: evaluates it
+  /// once, in place, into a temporary, which \p rhs_reuse is set to for the
+  /// right one. Nil where no operand can be bound or promoting is exact.
+  exprt bound_int_float_relation(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element,
+    exprt &rhs_reuse);
 
   /// Binds a side-effecting comparator that two adjacent pairs of a chained
   /// comparison read to a temporary, so Python's single evaluation is kept.

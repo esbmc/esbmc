@@ -677,12 +677,17 @@ exprt python_list::build_bool_mask_row_select(
   return build_symbol(result);
 }
 
+bool python_list::is_bool_mask_rows_type(const type2tc &type)
+{
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().starts_with(
+           "tag-numpy_bool_mask_rows");
+}
+
 bool python_list::is_bool_mask_rows_type(const typet &type)
 {
-  if (!type.is_struct())
-    return false;
-  return to_struct_type(type).tag().as_string().find(
-           "tag-numpy_bool_mask_rows") == 0;
+  return type.is_struct() &&
+         is_bool_mask_rows_type(migrate_struct_name(to_struct_type(type)));
 }
 
 exprt python_list::build_bool_mask_row_select_symbolic(

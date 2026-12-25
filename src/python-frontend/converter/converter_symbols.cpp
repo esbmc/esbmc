@@ -1176,8 +1176,8 @@ import_lookup_name(const std::string &id, const ::symbol_id &parsed)
   return parsed.get_object();
 }
 
-/// The imports of the module being converted, top-level ones first and then
-/// those directly inside its functions. `from pkg import mod` names pkg's own
+/// The imports of the module being converted, in json_utils::for_each_import's
+/// order. `from pkg import mod` names pkg's own
 /// file, so each submodule it binds follows it as an import of that
 /// submodule's file, held in @p submodules (#8375).
 std::vector<const nlohmann::json *>
@@ -1205,15 +1205,7 @@ python_converter::import_nodes(std::deque<nlohmann::json> &submodules) const
     }
   };
 
-  const nlohmann::json &body = (*ast_json)["body"];
-  for (const auto &node : body)
-    add(node);
-  for (const auto &node : body)
-    if (
-      node["_type"] == "FunctionDef" && node.contains("body") &&
-      node["body"].is_array())
-      for (const auto &stmt : node["body"])
-        add(stmt);
+  json_utils::for_each_import((*ast_json)["body"], add);
   return imports;
 }
 

@@ -4472,6 +4472,15 @@ void clang_c_convertert::rewrite_builtin_ref(
       boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");
       boost::replace_all(id, "__builtin_neon_", "__ESBMC_neon_");
     }
+    // adcintrin.h's and adxintrin.h's carry arithmetic, modelled in the C
+    // library's x86.c.
+    static const llvm::Regex ia32_modelled(
+      "^__builtin_ia32_(addcarryx|subborrow)_u(32|64)$");
+    if (builtin_id && ia32_modelled.match(name))
+    {
+      boost::replace_all(name, "__builtin_ia32_", "__ESBMC_ia32_");
+      boost::replace_all(id, "__builtin_ia32_", "__ESBMC_ia32_");
+    }
   }
 }
 
