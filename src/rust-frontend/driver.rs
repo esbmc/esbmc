@@ -1473,23 +1473,17 @@ fn box_impl_trait(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     (tcx.crate_name(def.krate).as_str() == "alloc" && implementor.skip_normalization().is_box())
         .then(|| tcx.trait_of_assoc(tcx.trait_item_of(def)?))?
 }
-// `Iterator`, `DoubleEndedIterator` and `ExactSizeIterator` of `Box<I>`, which
-// call `I`'s methods through the box.
-fn box_iterator_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+// Iterator and comparison methods of `Box<T>`, which call `T`'s through the box.
+fn box_forwarding_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     box_impl_trait(tcx, def).is_some_and(|t| {
         matches!(
             tcx.item_name(t).as_str(),
-            "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator"
-        )
-    })
-}
-// `PartialEq`, `PartialOrd` and `Ord` of `Box<T>`, which call `T`'s methods
-// through the boxes.
-fn box_comparison(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    box_impl_trait(tcx, def).is_some_and(|t| {
-        matches!(
-            tcx.item_name(t).as_str(),
-            "PartialEq" | "PartialOrd" | "Ord"
+            "Iterator"
+                | "DoubleEndedIterator"
+                | "ExactSizeIterator"
+                | "PartialEq"
+                | "PartialOrd"
+                | "Ord"
         )
     })
 }
@@ -1518,8 +1512,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                     tcx.trait_item_of(def)
                         .and_then(|m| tcx.trait_of_assoc(m))
                         .is_some_and(|t| tcx.fn_trait_kind_from_def_id(t).is_some())
-                        || box_iterator_method(tcx, def)
-                        || box_comparison(tcx, def)
+                        || box_forwarding_method(tcx, def)
                         || vec_method(tcx, def)
                         || binary_heap_item(tcx, def)
                         || rc_item(tcx, def)
