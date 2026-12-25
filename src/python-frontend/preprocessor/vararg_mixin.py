@@ -46,6 +46,11 @@ class VarargMixin:
             if not isinstance(cls, ast.ClassDef):
                 continue
             calls = calls_to.get(cls.name, [])
+            if self._init_never_runs(cls, module, parents, bind_counts):
+                init = self._plain_init(cls)
+                if init is not None:
+                    self._fix_init_arity(init, len(init.args.args))
+                continue
             if not self._called_only_by(cls, calls, parents, bind_counts):
                 continue
             init = self._plain_init(cls)
@@ -60,6 +65,29 @@ class VarargMixin:
                         call.keywords = []
                     continue
             self._kwargs_gets_as_parameters(init, signatures)
+
+    def _init_never_runs(self, cls, module, parents, bind_counts):
+        """Whether `cls` is read only as the one base of module-level classes
+        that define their own `__init__`, in a module that never calls
+        `super()`: no construction can then reach the `__init__` of `cls`."""
+        reads = [
+            n for n in parents
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id == cls.name
+        ]
+        if (not reads or bind_counts.get(cls.name) != 1
+                or any(isinstance(n, ast.Name) and n.id == "super" for n in parents)):
+            return False
+        children = [parents[n] for n in reads]
+        return all(
+            isinstance(child, ast.ClassDef) and child in module.body and child.bases == [read]
+            and not child.keywords and not child.decorator_list and self._own_init(child)
+            for child, read in zip(children, reads))
+
+    @staticmethod
+    def _own_init(cls):
+        """Whether the body of `cls` defines one `__init__`, undecorated."""
+        inits = [s for s in cls.body if isinstance(s, ast.FunctionDef) and s.name == "__init__"]
+        return len(inits) == 1 and not inits[0].decorator_list
 
     @staticmethod
     def _kwargs_gets_as_parameters(init, signatures):
@@ -115,7 +143,8 @@ class VarargMixin:
         methods = [s for s in class_def.body if isinstance(s, ast.FunctionDef)]
         init = next((m for m in methods if m.name == "__init__"), None)
         # A base can bring a metaclass, so any base disqualifies the class.
-        if class_def.bases or class_def.keywords or class_def.decorator_list or any(
+        bases = [b for b in class_def.bases if not (isinstance(b, ast.Name) and b.id == "object")]
+        if bases or class_def.keywords or class_def.decorator_list or any(
                 m.decorator_list or m.name == "__new__" for m in methods):
             return None
         return init
