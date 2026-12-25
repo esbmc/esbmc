@@ -2210,7 +2210,8 @@ void python_converter::convert_function_calls_to_side_effects(
 /// Handle chained comparisons
 exprt python_converter::handle_chained_comparisons_logic(
   const nlohmann::json &element,
-  exprt &bin_expr)
+  exprt &bin_expr,
+  exprt reuse)
 {
   // Collect the per-pair comparisons (bin_expr is the first), then fold the
   // conjunction in IREP2 and back-migrate once. V.3: the legacy n-ary "and"
@@ -2226,7 +2227,6 @@ exprt python_converter::handle_chained_comparisons_logic(
   const bool old_own_block = in_operand_effects_block_;
   in_lazy_operand_ = true;
   in_operand_effects_block_ = false;
-  exprt reuse = nil_exprt();
   for (size_t i = 0; i + 1 < element["comparators"].size(); ++i)
   {
     std::string op(element["ops"][i + 1]["_type"].get<std::string>());
@@ -2274,6 +2274,14 @@ exprt python_converter::handle_chained_comparisons_logic(
       if (const expr2tc exact = exact_int_float_relation(op, op1, op2); exact)
       {
         conjuncts.push_back(migrate_expr_back(exact));
+        continue;
+      }
+      exprt unread = nil_exprt();
+      if (
+        exprt bound = bound_int_float_relation(op, op1, op2, element, unread);
+        bound.is_not_nil())
+      {
+        conjuncts.push_back(bound);
         continue;
       }
       exprt logical_expr(
@@ -2347,6 +2355,39 @@ std::pair<exprt, exprt> python_converter::chained_pair_operands(
       op2 = bound;
   }
   return {op1, op2};
+}
+
+exprt python_converter::bound_int_float_relation(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element,
+  exprt &rhs_reuse)
+{
+  if (!int_float_pair(lhs, rhs, true))
+    return nil_exprt();
+  exprt lhs_reuse = nil_exprt();
+  const exprt bound_lhs = bind_chained_comparator(lhs, element, lhs_reuse);
+  const exprt bound_rhs = bind_chained_comparator(rhs, element, rhs_reuse);
+  const expr2tc exact = exact_int_float_relation(
+    op,
+    lhs_reuse.is_nil() ? lhs : lhs_reuse,
+    rhs_reuse.is_nil() ? rhs : rhs_reuse);
+  if (!exact)
+  {
+    rhs_reuse = nil_exprt();
+    return nil_exprt();
+  }
+
+  code_blockt block;
+  for (const exprt &bound : {bound_lhs, bound_rhs})
+    if (bound.is_not_nil())
+      block.copy_to_operands(code_expressiont(bound));
+  block.copy_to_operands(code_expressiont(migrate_expr_back(exact)));
+  side_effect_exprt relation("statement_expression", bool_type());
+  relation.copy_to_operands(block);
+  relation.location() = get_location_from_decl(element);
+  return relation;
 }
 
 exprt python_converter::bind_chained_comparator(
@@ -3757,7 +3798,6 @@ exprt python_converter::handle_dict_bitwise(
 {
   if (
     (op != "BitOr" && op != "BitAnd" && op != "BitXor") ||
-    !lhs.type().is_struct() || !rhs.type().is_struct() ||
     !dict_handler_->is_dict_type(lhs.type()) ||
     !dict_handler_->is_dict_type(rhs.type()))
     return nil_exprt();
@@ -4233,7 +4273,6 @@ exprt python_converter::get_binary_operator_expr(
 
   // Handle dictionary comparison
   if (
-    lhs.type().is_struct() && rhs.type().is_struct() &&
     dict_handler_->is_dict_type(lhs.type()) &&
     dict_handler_->is_dict_type(rhs.type()) && (op == "Eq" || op == "NotEq"))
   {
@@ -6873,9 +6912,14 @@ exprt python_converter::int_float_comparison(
   if (const expr2tc exact = exact_int_float_relation(op, lhs, rhs); exact)
   {
     exprt result = migrate_expr_back(exact);
-    if (element.contains("comparators") && element["comparators"].size() > 1)
-      return handle_chained_comparisons_logic(element, result);
-    return result;
+    return chained ? handle_chained_comparisons_logic(element, result) : result;
+  }
+  if (chained)
+  {
+    exprt reuse = nil_exprt();
+    exprt bound = bound_int_float_relation(op, lhs, rhs, element, reuse);
+    if (bound.is_not_nil())
+      return handle_chained_comparisons_logic(element, bound, reuse);
   }
 
   if (is_float_operand(lhs) && is_integer_operand(rhs))

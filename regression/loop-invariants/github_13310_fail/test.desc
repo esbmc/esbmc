@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+^\s+FAILED\s+\[main\.assertion\.\d+\]\s+line\s+\d+\s+end$
+^VERIFICATION FAILED$

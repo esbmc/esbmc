@@ -1801,6 +1801,115 @@ VERIFICATION FAILED
         self.assertNotIn("--interval-analysis", calls[1])
 
 
+class LeakFreeRoundTest(unittest.TestCase):
+    """A valid-memsafety task runs without the leak check first, and only a
+    violation found there is kept."""
+
+    MEMSAFETY = ("CHECK( init(main()), LTL(G valid-free) )\n"
+                 "CHECK( init(main()), LTL(G valid-deref) )\n"
+                 "CHECK( init(main()), LTL(G valid-memtrack) )\n")
+    REACH = "CHECK( init(main()), LTL(G ! call(reach_error())) )\n"
+    VIOLATION = """
+Violated property:
+  file task.c line 1 column 20 function main
+  dereference failure: %s
+
+VERIFICATION FAILED
+"""
+    DEREF = VIOLATION % "NULL pointer"
+    FREE = VIOLATION % "invalid pointer freed"
+    LEAK = VIOLATION % "forgotten memory: dynamic_1_array"
+    SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
+    # As ESBMC writes them without --memory-leak-check (#13363).
+    YAML = '    specification: "G ! call(reach_error())"\n'
+    GRAPHML = ('<data key="specification">'
+               'CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>\n')
+
+    def run_wrapper(self, first, second, prop=MEMSAFETY, extra=()):
+        """Run the wrapper on a stand-in esbmc that answers a run with the leak
+        check with `second` and any other with `first`."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("first.out", first), ("second.out", second), ("task.prp", prop),
+                               ("task.c", "int main() { return 0; }\n"), ("witness.yml", self.YAML),
+                               ("witness.graphml", self.GRAPHML)):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            esbmc = os.path.join(d, "esbmc")
+            with open(esbmc, "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\necho "$@" >> calls.log\n'
+                        'case "$*" in *--memory-leak-check*) cat second.out ;;'
+                        ' *) cat first.out ;; esac\n')
+            os.chmod(esbmc, 0o755)
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
+            out = subprocess.run(
+                [sys.executable, script, "-p", "task.prp", "-s", "kinduction", *extra, "task.c"],
+                capture_output=True,
+                text=True,
+                check=True,
+                cwd=d).stdout
+            texts = []
+            for name in ("calls.log", "witness.yml", "witness.graphml"):
+                path = os.path.join(d, name)
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8") as f:
+                        texts.append(f.read())
+                else:
+                    texts.append("")
+        return out.splitlines()[-1], texts[0].splitlines(), texts[1] + texts[2]
+
+    def test_a_violation_is_kept_with_its_property_in_the_witness(self):
+        for first, expected in ((self.DEREF, "FALSE_DEREF"), (self.FREE, "FALSE_FREE")):
+            verdict, calls, witness = self.run_wrapper(first, self.SUCCESSFUL)
+            self.assertEqual(verdict, expected)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--k-step 1 ", calls[0])
+            self.assertIn("--memlimit " + wrapper.LEAK_FREE_MEMLIMIT, calls[0])
+            self.assertNotIn("memory-leak-check", calls[0])
+            self.assertNotIn("--no-assertions", calls[0])
+            self.assertIn("--no-summarize-array-loops", calls[0])
+            self.assertNotIn("call(", witness)
+            self.assertEqual(witness.count("G valid-free|valid-deref|valid-memtrack"), 2)
+
+    def test_a_proof_is_not_kept(self):
+        verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL, self.LEAK)
+        self.assertEqual(verdict, "FALSE_MEMTRACK")
+        self.assertEqual(len(calls), 2)
+        self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[1])
+        self.assertIn("--k-step 2 ", calls[1])
+        self.assertNotIn("--memlimit", calls[1])
+
+    def test_a_violation_after_a_failed_assert_is_not_kept(self):
+        failed_assert = self.VIOLATION.replace("dereference failure: %s", "assertion p")
+        verdict, calls, witness = self.run_wrapper(failed_assert + self.DEREF, self.SUCCESSFUL)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(witness, "")
+
+    def test_an_assert_that_quotes_a_dereference_failure_is_not_kept(self):
+        quoting = self.VIOLATION.replace("dereference failure: %s",
+                                         'assertion p && "dereference failure: NULL pointer"')
+        verdict, calls, _ = self.run_wrapper(quoting, self.SUCCESSFUL)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+
+    def test_no_verdict_falls_back(self):
+        for first in ("ERROR: Timed out\n", "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n"):
+            verdict, calls, _ = self.run_wrapper(first, self.SUCCESSFUL)
+            self.assertEqual(verdict, "TRUE")
+            self.assertEqual(len(calls), 2)
+
+    def test_other_runs_skip_it(self):
+        _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--k-step 2 ", calls[0])
+        _, calls, _ = self.run_wrapper("",
+                                       self.DEREF,
+                                       extra=("--witness", "witness.yml",
+                                              "--validate-violation-witness"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[0])
+
+
 class StaticRaceCheckTest(unittest.TestCase):
     """A no-data-race task asks --static-race-check first; only its exact
     race-free line is a TRUE, and anything else goes on to BMC."""
