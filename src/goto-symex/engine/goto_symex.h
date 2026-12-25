@@ -447,6 +447,14 @@ protected:
     bool user_assertion = false);
 
   /**
+   *  Whether an earlier base case of this k-step run already violated the claim
+   *  \p msg of the current instruction. The closing phases then neither assert
+   *  it, which would keep them from ever holding, nor assume it, as it is
+   * false.
+   */
+  bool is_settled_violation(const std::string &msg) const;
+
+  /**
    *  Record a verdict for the claim being symbolically executed.
    *  Used for claims symex discharges itself, so that they are reported once
    *  per run alongside the ones the solver discharges, rather than once per
