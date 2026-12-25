@@ -796,6 +796,18 @@ private:
    */
   static size_t generate_nested_dict_type_hash(const typet &dict_type);
 
+  /// Emit the pushes of one dict literal pair onto its keys and values lists
+  /// and record their types.
+  void push_literal_pair(
+    const nlohmann::json &element,
+    const symbolt &keys_list,
+    const symbolt &values_list,
+    exprt key_expr,
+    const exprt &value_expr,
+    const std::string &key_id,
+    bool all_values_float,
+    const locationt &location);
+
   /**
    * @brief Store a nested dictionary value in the values list
    * @param element AST node for the dict element

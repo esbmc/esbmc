@@ -33,6 +33,7 @@ bool same_constant_key(const std::string &a, const std::string &b)
     return number(x) == number(y);
   return x == y;
 }
+
 } // namespace
 
 exprt python_dict_handler::get_dict_literal(const nlohmann::json &element)
@@ -663,17 +664,6 @@ exprt python_dict_handler::create_dict_from_literal(
     }
     stored_keys.emplace_back(key_id, key_expr);
 
-    const std::string key_elem_id = materialize_tuple_key(key_expr, element);
-
-    exprt push_key =
-      list_handler.build_push_list_call(keys_list, element, key_expr);
-    converter_.add_instruction(push_key);
-    // Track the key's element type so that handle_index_access can resolve
-    // the concrete struct type for tuple keys instead of relying solely on
-    // the "tuple" annotation (which produces empty_typet as a sentinel).
-    converter_.get_element_type_registry().record(
-      keys_list.id.as_string(), key_elem_id, key_expr.type());
-
     exprt value_expr = converter_.get_expr(values[i]);
     value_expr = converter_.wrap_if_optional(value_expr, expected_value);
 
@@ -681,56 +671,15 @@ exprt python_dict_handler::create_dict_from_literal(
     if (value_expr.type().is_code() && value_expr.is_symbol())
       value_expr = build_address_of(value_expr);
 
-    // Check if this is a nested dict that needs special pointer storage
-    if (value_expr.type().is_struct() && holds_dict_lists(value_expr.type()))
-    {
-      // Nested dict, bare or Optional-wrapped: store pointer to it
-      // (reference semantics)
-      store_nested_dict_value(element, values_list, value_expr, location);
-    }
-    else
-    {
-      // Regular value: store value directly (value semantics). For a
-      // homogeneous-float dict, keep the float path enabled (as for keys) so a
-      // float value is copied into the real-sorted __ESBMC_float_buf and its
-      // float_idx is recorded; reading it back through .values()/.items() then
-      // yields the correct value instead of float_buf[0] (#5501). For a
-      // heterogeneous dict, disable it so reads use the integer bit-pattern
-      // copy instead of the float_buf pointer (github_3719_4).
-      exprt push_value = list_handler.build_push_list_call(
-        values_list, element, value_expr, all_values_float);
-      converter_.add_instruction(push_value);
-      // Record the value's type in its own slot so has_mixed_numeric() can
-      // detect a heterogeneous int/float dict at the subscript read site
-      // (where a single static value type otherwise misreads the other
-      // type's bits). It must NOT go in the values-list's elements slot: that
-      // would flip the .values()/.items() list read onto the generic
-      // mixed-list path, which reads dict value storage incorrectly
-      // (github_3719_4).
-      converter_.get_element_type_registry().record(
-        values_list.id.as_string(),
-        key_id,
-        value_expr.type(),
-        type_slot::dict_value_types);
-
-      // A list value: record its uniform element type so a later d[k] list
-      // read can type the inner elements (e.g. a list-of-tuples value, which
-      // otherwise dereferences to void and aborts the dereference layer).
-      if (
-        type_handler::is_list_type(value_expr.type()) && value_expr.is_symbol())
-      {
-        element_type_registry &registry =
-          converter_.get_element_type_registry();
-        const typet uniform =
-          registry.uniform_element_type(value_expr.identifier().as_string());
-        if (uniform != typet())
-          registry.record(
-            values_list.id.as_string(),
-            std::string(),
-            uniform,
-            type_slot::dict_value_list_elems);
-      }
-    }
+    push_literal_pair(
+      element,
+      keys_list,
+      values_list,
+      key_expr,
+      value_expr,
+      key_id,
+      all_values_float,
+      location);
   }
 
   // Record the dict symbol → internal list symbol mapping so that
@@ -744,6 +693,78 @@ exprt python_dict_handler::create_dict_from_literal(
   }
 
   return target_symbol;
+}
+
+void python_dict_handler::push_literal_pair(
+  const nlohmann::json &element,
+  const symbolt &keys_list,
+  const symbolt &values_list,
+  exprt key_expr,
+  const exprt &value_expr,
+  const std::string &key_id,
+  bool all_values_float,
+  const locationt &location)
+{
+  python_list list_handler(converter_, element);
+  const std::string key_elem_id = materialize_tuple_key(key_expr, element);
+
+  exprt push_key =
+    list_handler.build_push_list_call(keys_list, element, key_expr);
+  converter_.add_instruction(push_key);
+  // Track the key's element type so that handle_index_access can resolve
+  // the concrete struct type for tuple keys instead of relying solely on
+  // the "tuple" annotation (which produces empty_typet as a sentinel).
+  converter_.get_element_type_registry().record(
+    keys_list.id.as_string(), key_elem_id, key_expr.type());
+
+  // Check if this is a nested dict that needs special pointer storage
+  if (value_expr.type().is_struct() && holds_dict_lists(value_expr.type()))
+  {
+    // Nested dict, bare or Optional-wrapped: store pointer to it
+    // (reference semantics)
+    store_nested_dict_value(element, values_list, value_expr, location);
+  }
+  else
+  {
+    // Regular value: store value directly (value semantics). For a
+    // homogeneous-float dict, keep the float path enabled (as for keys) so a
+    // float value is copied into the real-sorted __ESBMC_float_buf and its
+    // float_idx is recorded; reading it back through .values()/.items() then
+    // yields the correct value instead of float_buf[0] (#5501). For a
+    // heterogeneous dict, disable it so reads use the integer bit-pattern
+    // copy instead of the float_buf pointer (github_3719_4).
+    exprt push_value = list_handler.build_push_list_call(
+      values_list, element, value_expr, all_values_float);
+    converter_.add_instruction(push_value);
+    // Record the value's type in its own slot so has_mixed_numeric() can
+    // detect a heterogeneous int/float dict at the subscript read site
+    // (where a single static value type otherwise misreads the other
+    // type's bits). It must NOT go in the values-list's elements slot: that
+    // would flip the .values()/.items() list read onto the generic
+    // mixed-list path, which reads dict value storage incorrectly
+    // (github_3719_4).
+    converter_.get_element_type_registry().record(
+      values_list.id.as_string(),
+      key_id,
+      value_expr.type(),
+      type_slot::dict_value_types);
+
+    // A list value: record its uniform element type so a later d[k] list
+    // read can type the inner elements (e.g. a list-of-tuples value, which
+    // otherwise dereferences to void and aborts the dereference layer).
+    if (type_handler::is_list_type(value_expr.type()) && value_expr.is_symbol())
+    {
+      element_type_registry &registry = converter_.get_element_type_registry();
+      const typet uniform =
+        registry.uniform_element_type(value_expr.identifier().as_string());
+      if (uniform != typet())
+        registry.record(
+          values_list.id.as_string(),
+          std::string(),
+          uniform,
+          type_slot::dict_value_list_elems);
+    }
+  }
 }
 
 exprt python_dict_handler::create_dict_with_unpacking(
