@@ -212,6 +212,7 @@ public:
    * build_bool_mask_row_select_symbolic (identified by its `tag-` prefix,
    * mirroring tuple_handler::is_tuple_type).
    */
+  static bool is_bool_mask_rows_type(const type2tc &type);
   static bool is_bool_mask_rows_type(const typet &type);
 
   /**

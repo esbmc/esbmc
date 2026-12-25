@@ -296,6 +296,8 @@ struct Terminator {
     arg: FfiOperand,
     callee: usize,
 }
+// The `read_only` of a local whose marker is not declared yet.
+const MARKED: u64 = 2;
 #[derive(Default)]
 struct Local {
     ty: usize,
@@ -304,8 +306,8 @@ struct Local {
     // static item named `name`, one object shared by every function.
     is_static: u64,
     // A static or a binding whose bytes are immutable: writing them through a
-    // pointer is undefined behaviour.
-    read_only: bool,
+    // pointer is undefined behaviour. See `rust_localt`.
+    read_only: u64,
 }
 struct Block {
     statements: Vec<Statement>,
@@ -1304,13 +1306,6 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
     }
     borrowed
 }
-// Whether the bytes of a local of this type can be immutable once assigned: not
-// with interior mutability. Drop glue takes `&mut` to a local, so one of a type
-// with a destructor is not covered.
-fn immutable_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    let env = ty::TypingEnv::fully_monomorphized();
-    t.is_freeze(tcx, env) && !t.needs_drop(tcx, env)
-}
 // Whether a local is the environment of a closure whose captured variables are
 // all immutable. A capture by reference is not writable itself. An environment
 // the body borrows mutably may be overwritten as a whole.
@@ -1456,7 +1451,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .is_some_and(|t| tcx.fn_trait_kind_from_def_id(t).is_some())
                         || box_forwarding_method(tcx, def)
                         || vec_method(tcx, def)
-                        || binary_heap_item(tcx, def)
+                        || collection_item(tcx, def)
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
@@ -1873,6 +1868,7 @@ fn box_raw_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::boxed::Box::<T>::from_raw"
                 | "std::boxed::Box::<T, A>::from_raw_in"
                 | "std::boxed::Box::<T, A>::into_raw_with_allocator"
+                | "std::boxed::Box::<T, A>::into_non_null_with_allocator"
                 | "std::boxed::Box::<T, A>::leak"
                 | "std::boxed::Box::<T, A>::into_pin"
                 | "std::boxed::Box::<T>::pin"
@@ -1929,7 +1925,7 @@ fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // frontend is not rustc's: that drop is not checked.
 fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let env = ty::TypingEnv::fully_monomorphized();
-    let inner = boxed(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
+    let inner = freed_globally(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
     let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
     (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
         [layout.size.bytes(), layout.align.abi.bytes()]
@@ -2303,14 +2299,14 @@ fn drops_at_thread_exit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 }
 // An associated item of alloc's `BinaryHeap`, its `PeekMut` guard or its
 // `Hole` (the sift functions and the iterators over the heap), or of its
-// `VecDeque` and that type's iterators.
-fn binary_heap_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+// `VecDeque` or `LinkedList` and that type's iterators.
+fn collection_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let in_collection = |def: DefId| {
         tcx.crate_name(def.krate).as_str() == "alloc"
             && tcx.def_path(def).data.iter().any(|d| {
-                d.data
-                    .get_opt_name()
-                    .is_some_and(|n| matches!(n.as_str(), "binary_heap" | "vec_deque"))
+                d.data.get_opt_name().is_some_and(|n| {
+                    matches!(n.as_str(), "binary_heap" | "vec_deque" | "linked_list")
+                })
             })
     };
     tcx.impl_of_assoc(tcx.typeck_root_def_id(def))
@@ -2354,11 +2350,17 @@ fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
 const BOX_POINTER: [Projection; 3] = [Projection::Field(0); 3];
 // T, if t is a `Box<T>` of the global allocator laid out as BOX_POINTER says.
 fn boxed<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    freed_globally(tcx, t)
+        .filter(|_| matches!(t.kind(), ty::Adt(_, args) if !args.type_at(1).is_ref()))
+}
+// As `boxed`, but also T of a `Box<T, &Global>` (a `LinkedList` node): dropping one
+// frees its pointer like a `Box<T>`, but its allocator field is not zero-sized.
+fn freed_globally<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     let ty::Adt(def, args) = t.kind() else {
         return None;
     };
     if !def.is_box()
-        || !matches!(args.type_at(1).kind(),
+        || !matches!(args.type_at(1).peel_refs().kind(),
         ty::Adt(a, _) if tcx.is_lang_item(a.did(), LangItem::GlobalAlloc))
     {
         return None;
@@ -3646,7 +3648,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ty,
             name: format!("const#{temp}"),
             is_static,
-            read_only: false,
+            read_only: 0,
         });
         Some(temp)
     }
@@ -3880,7 +3882,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Some(name) => self.global_object(name, object, contents)?,
             None => self.build(object, 1, Op::Use, contents)?,
         };
-        self.temps.borrow_mut().last_mut()?.read_only = read_only;
+        self.temps.borrow_mut().last_mut()?.read_only = read_only.into();
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
         let borrow = self.build(reference, 0, Op::Ref, holder)?;
         if matches!(place, Some((id, _))
@@ -5910,6 +5912,9 @@ fn lower<'tcx>(
             }
         }
     }
+    let crate_unsafe = tcx
+        .hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()));
     let mut locals = Vec::new();
     let mut declarations = Vec::new();
     let mut names = vec![None; body.local_decls.len()];
@@ -5944,13 +5949,26 @@ fn lower<'tcx>(
                     .span_to_diagnostic_string(decl.source_info.span)
             )
         })?;
+        // The bytes of a value without interior mutability are immutable once
+        // assigned. Drop glue takes `&mut` to a local, which ends that, so one
+        // with a destructor gets a marker below.
+        let read_only = if !decl.ty.is_freeze(tcx, env)
+            || !(entry.is_none() && names[i].is_some() && decl.mutability.is_not()
+                || immutable_captures(tcx, body, i.into()))
+        {
+            0
+        } else if !decl.ty.needs_drop(tcx, env) {
+            1
+        } else if crate_unsafe {
+            MARKED
+        } else {
+            0
+        };
         let id = declarations.len();
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
-            read_only: immutable_bytes(tcx, decl.ty)
-                && (entry.is_none() && names[i].is_some() && decl.mutability.is_not()
-                    || immutable_captures(tcx, body, i.into())),
+            read_only,
             ..Default::default()
         });
         let overflow = if split {
@@ -5966,9 +5984,22 @@ fn lower<'tcx>(
         };
         locals.push((id, overflow));
     }
-    let crate_unsafe = tcx
-        .hir_body_owners()
-        .any(|id| user_unsafe(tcx, id.to_def_id()));
+    // Parameters come first, so the markers follow all other locals.
+    for i in 0..declarations.len() {
+        if declarations[i].read_only == MARKED {
+            declarations[i].read_only = declarations.len() as u64;
+            declarations.push(Local {
+                ty: types.index(tcx, tcx.types.bool).unwrap(),
+                name: format!("{}_immutable", declarations[i].name),
+                ..Default::default()
+            });
+        }
+    }
+    // The local that is live while the one with index `id` is immutable.
+    let markers: Vec<_> = declarations
+        .iter()
+        .map(|l| (l.read_only > 1).then_some(l.read_only as usize))
+        .collect();
     let ctx = Lower {
         tcx,
         body,
@@ -6043,6 +6074,15 @@ fn lower<'tcx>(
                         variant: ctx.crate_unsafe.into(),
                         ..Default::default()
                     });
+                    if let (Op::Live, Some(marker)) = (op, markers[ctx.locals[l.as_usize()].0]) {
+                        stmts.push(Statement {
+                            op,
+                            line,
+                            dst: ctx.slot(marker, vec![]),
+                            variant: 1,
+                            ..Default::default()
+                        });
+                    }
                 }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
@@ -6067,7 +6107,7 @@ fn lower<'tcx>(
                                     | "std::vec::Vec::<T, A>::dedup_by"
                                     | "<std::vec::Vec<T, A> as std::vec::ExtendFromWithinSpec>::spec_extend_from_within"
                             )
-                            || binary_heap_item(tcx, body.source.def_id())
+                            || collection_item(tcx, body.source.def_id())
                             || core_copy(
                                 tcx,
                                 body,
@@ -6322,7 +6362,7 @@ fn lower<'tcx>(
             TerminatorKind::Return => t.op = Op::Return,
             // Dropping a box whose contents have no drop glue frees it.
             TerminatorKind::Drop { place, target, .. }
-                if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
+                if freed_globally(tcx, place.ty(&body.local_decls, tcx).ty)
                     .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
             {
                 call_args.extend(
@@ -6363,6 +6403,16 @@ fn lower<'tcx>(
                 let (Some(pointer), Some(unit)) = (pointer, unit) else {
                     return ctx.fail(span, "drop");
                 };
+                let marker = markers.get(ctx.locals[place.local.as_usize()].0);
+                if let (false, Some(&Some(marker))) = (place.is_indirect(), marker) {
+                    stmts.push(Statement {
+                        op: Op::Dead,
+                        line,
+                        dst: ctx.slot(marker, vec![]),
+                        variant: 1,
+                        ..Default::default()
+                    });
+                }
                 call_args.push(pointer);
                 t.op = Op::Call;
                 t.dst = ctx.slot(unit, vec![]);
@@ -7600,11 +7650,35 @@ fn lower<'tcx>(
                         t.arg = ctx.operand(&value.node)?;
                         t.target = target.as_usize();
                     }
+                    // The node of a `LinkedList`: a `Box<T, &Global>`, made as
+                    // `Box::new` makes a `Box<T>`, and its allocator.
+                    ("alloc", "std::boxed::Box::<T, A>::new_in", [value, allocator], Some(target))
+                        if freed_globally(tcx, destination.ty(&body.local_decls, tcx).ty)
+                            .is_some() =>
+                    {
+                        let (dst, projection) = ctx.place(*destination)?;
+                        let field = |path: &[Projection]| {
+                            ctx.slot(dst, [&projection[..], path].concat())
+                        };
+                        let lhs = ctx.operand(&allocator.node)?;
+                        t.arg = ctx.operand(&value.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            line,
+                            dst: field(&[Projection::Field(1)]),
+                            lhs,
+                            ..Default::default()
+                        });
+                        t.op = Op::BoxNew;
+                        t.otherwise = extent(tcx, fn_args.type_at(0));
+                        t.dst = field(&BOX_POINTER);
+                        t.target = target.as_usize();
+                    }
                     // A drop shim drops a box's contents before calling its
                     // destructor, which only frees the allocation.
                     ("core", _, [boxed_ref], Some(target))
                         if tcx.is_lang_item(tcx.parent(id), LangItem::Drop)
-                            && boxed(tcx, receiver).is_some() =>
+                            && freed_globally(tcx, receiver).is_some() =>
                     {
                         call_args.extend(box_layout(tcx, receiver).into_iter().flatten());
                         let (local, mut projection) = ctx.operand_place(&boxed_ref.node)?;

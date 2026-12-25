@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: a.back\(\) == Some\(&1\)
+^VERIFICATION FAILED$

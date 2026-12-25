@@ -218,11 +218,13 @@ limitations.
 | null and misaligned references (`&T`, `&mut T`, wide ones included) and null `NonNull`s and boxes, read through a pointer, or by name from a local whose address the body takes (esbmc#13387) | the `rust_opt::valid_value` assertion of the two rows above. The driver gives the entry of a reference, and a pattern-typed pointer field, rustc's valid range of the address; the address is a `typecast2t` of the pointer (of `data` in a wide one), and its low bits are 0 for the pointee's alignment | supported, except the cases under Notes (this PR) | `github_13387_*`, `validity_reference_*`, `validity_non_null_*`, `validity_box_null_fail`, `validity_raw_pointer_pass` | null in an `Option<&T>` is `None`. Not reported: a reference to a `dyn` or a slice-tailed struct, or a `Box`, that is misaligned; an alignment that only `repr(align)` asks for, since the frontend may place such a field at less; a null `fn` pointer |
 | dangling references (`&T`, `&mut T`, slices) read through a pointer, or by name from a local whose address the body takes (esbmc#13430) | the `rust_opt::valid_value` assertion of the row above, whose condition also reads the first and the last byte of the pointee (`dereference2t` of a `typecast2t` to `u8 *`), so that symex reports a pointer into no live object; a slice of nonzero length is at most `isize::MAX` bytes long | supported, except the cases under Notes (this PR) | `github_13430_*`, `dangling_reference_*` | the failure is symex's `dereference failure: ...`. A reference to a zero-sized value or an empty slice, and one inside a `ManuallyDrop` or `MaybeDangling`, may dangle. Not reported: a dangling `Box` (esbmc#13446); a dangling reference to a `dyn` or a slice-tailed struct; one of whose pointee only the bytes that a larger lowered type has and rustc's has not are outside (`&(u8, (), u64)`) |
 | writes through a pointer to an immutable `static`, a promoted constant or a string literal (esbmc#13180) | the driver sets `read_only` when rustc's allocation is immutable; the global's type is then `#constant`, so symex's `write access to const object` check applies to `write`, `*p = v`, `write_bytes`, `swap`, `replace`, `copy` and `copy_nonoverlapping` | supported (this PR) | `github_13180_*`, `immutable_*` | `static mut` and statics with interior mutability stay writable; a copy of 0 elements and a write of a zero-sized value are allowed (the pointer is read instead). Not reported: a write to the bytes of a static outside its `UnsafeCell` when another field has one. The native oracle (each write faults with SIGSEGV) and Miri confirm every fixture; Kani 0.69.0 has no such check and reads the 10 `_fail` ones SUCCESSFUL |
-| writes through a pointer to an immutable `let` binding or parameter (esbmc#13276) | the driver sets `read_only` on a named local without `mut`; its symbol's type then has `#immutable_binding`, which symex's `write access to const object` check reads. Assignments by name, which initialise the binding, are not checked | supported (this PR) | `github_13276_*`, `immutable_binding_*` | only in bodies of the crate. Not reported: a type with a destructor (esbmc#13374), a type with an `UnsafeCell` anywhere in it. Miri confirms every fixture; the native run and Kani 0.69.0 have no such check |
+| writes through a pointer to an immutable `let` binding or parameter (esbmc#13276) | the driver sets `read_only` on a named local without `mut`; its symbol's type then has `#immutable_binding`, which symex's `write access to const object` check reads. Assignments by name, which initialise the binding, are not checked | supported (this PR) | `github_13276_*`, `immutable_binding_*` | only in bodies of the crate. A type with a destructor is esbmc#13374's row. Not reported: a type with an `UnsafeCell` anywhere in it. Miri confirms every fixture; the native run and Kani 0.69.0 have no such check |
 | writes through a pointer to an immutable variable that a closure captures by value (esbmc#13373) | the driver also sets `read_only` on a local that holds the environment of a closure of the crate, named or not, in crate and library bodies; the check is the one of the row above | supported, except the environments under Notes (this PR) | `github_13373_*`, `immutable_capture_*` | only if every variable captured by value is immutable and the body never borrows the environment mutably (`mem::swap` of two closures is allowed). Not reported (`KNOWNBUG`): an environment in a `Box` or inside another value (`immutable_capture_box_fail`), and one that also captures a `mut` variable by value (`immutable_capture_mixed_fail`). Nor is a write through a `&raw const` of a `mut` captured variable |
+| writes through a pointer to an immutable binding of a type with a destructor (esbmc#13374) | the driver declares a `bool` marker local, live from the binding's `StorageLive` (or the entry of the function) until just before each call of its drop glue; `#immutable_while` on the type of the binding's symbol names it, and `dereferencet::is_read_only` asks symex whether it is live in the frame that holds the binding | supported (this PR) | `github_13374_*`, `immutable_drop_*` | drop glue may write the binding. Only in crates with `unsafe` code. After a join of a path that dropped the binding and one that did not, it counts as immutable. Not reported: a type with an `UnsafeCell` anywhere in it. Miri confirms every fixture; the native run has no such check |
 
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
 | `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
+| `LinkedList<T>` of sized elements, also with drop glue or zero-sized: `new`, `push_*`, `pop_*`, `front`, `back` and their `_mut` forms, `len`, `contains`, `clear`, `append`, `split_off`, `extract_if`, `iter`, `iter_mut`, `into_iter` from both ends, `for` loops, `from`, `collect`, `extend`, `clone`, `clone_from`, comparisons, `hash`, drop | alloc's own MIR. A node is a `Box<Node<T>, &Global>`: `Box::new_in` is lowered as `Box::new` is (`malloc` of `Node<T>`'s `struct_type2t`, `code_assume2t` that it is not null, `code_assign2t` to its `dereference2t`) after an assignment of the allocator, the box's `member2t` 1; its drop is the `code_free2t` of a `Box<T>` | supported (#13450) | `linked_list_*`, `unsupported_linked_list_debug` | each node is freed once and each element dropped once, front to back (`linked_list_drop_*`, `linked_list_leak_*`); a pointer to a removed element dangles (`linked_list_freed_fail`). A list whose length symex cannot fold to a constant needs `--incremental-bmc`. `Debug` is rejected, as are the unstable cursors, `remove` and `retain`; `LinkedList::from` of an array of over-aligned elements is rejected as `invalid Rust MIR` (so is any by-value iteration of such an array) |
 | Functions nested in the body of a `BinaryHeap` or `VecDeque` method (`VecDeque::drain`'s `join_head_and_tail_wrapping`) | alloc's own MIR, admitted with the type's other items | supported (PR vrs/vecdeque-methods) | `vecdeque_drain_pass`, `vecdeque_drain_fail`, `vecdeque_drain_wrap_pass`, `vecdeque_drain_wrap_fail` | the nested function is lowered once per instantiation like any alloc item; the `VecDeque` methods of the Challenge 25 probe (`get`, `swap`, `insert`, `remove`, `rotate_*`, `make_contiguous`, `split_off`, `append`, `resize_with`, `truncate`, `drain`) already worked; `retain_mut` needs `--incremental-bmc` (the second loop's bound is symbolic) |
 | `Rc<dyn Trait>`, `rc::Weak<dyn Trait>`, `Arc<dyn Trait>`, `Pin<Box<dyn Trait>>` and `Pin<Rc<dyn Trait>>` from the unsize coercion of a sized `T`, their upcasts, `Rc<RefCell<dyn Trait>>`, `Arc<Mutex<dyn Trait>>`, and any struct whose last field is a `dyn` value (`&S<T>`, `Box<S<T>>` to `S<dyn Trait>`); `size_of_val` and `align_of_val` of them | `rust_typet::tail_struct` with a `dyn` tail: a `struct_type2t` of the object's address and a 64-bit metadata word (tag, and the logarithm of the concrete type's alignment). A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail's address is `add2t` of the offset the alignment gives (constant, or an `if2t` chain on it). `size_of_val` and `align_of_val` are a switch on the tag over constants from rustc's layouts | supported (this PR) | `rc_dyn_*`, `arc_dyn_*`, `rc_refcell_dyn_*`, `arc_mutex_dyn_*`, `pin_dyn_*`, `struct_dyn_tail_*`, `dyn_tail_align_*`, `box_struct_dyn_tail_drop_*`, `size_of_val_dyn_*`, `unsupported_rc_dyn_{self,from_box,from_raw}`, `unsupported_ref_dyn` | the pointer is 16 bytes, as in Rust, so `Vec<Rc<dyn Trait>>` allocates and indexes correctly; each coercion compares the tail's computed offset with its offset in the concrete struct and stops on a mismatch; the count updates, the drop by tag and the free (whose size is checked) are alloc's own bodies |
 | structs whose last field is a slice or `str`, nested ones and those that end in a newtype of a slice: references and raw pointers to them, the unsize coercion of `&S<[T; N]>`, `Box`, `Rc` and `Arc` (`Rc<[T]>`, `Arc<Mutex<[T]>>`), drop glue, `size_of_val`, `align_of_val`; `*const [u8]` cast to such a struct of integers | `rust_typet::tail_struct` with a slice tail: a `struct_type2t` of the object's address and the length, as for `dyn`. A sized field is a `member2t` of a `dereference2t` through a struct of the sized fields; the tail is the slice at `add2t` of its constant offset. `size_of_val` is length times element size, plus the offset, rounded up at each level | supported (this PR) | `struct_slice_tail_*`, `size_of_val_slice_tail_*`, `slice_newtype_coerce_*`, `rc_slice_*`, `arc_mutex_slice_*`, `box_rc_slice_tail_drop_*`, `unsafe_slice_tail_cast_*`, `unsafe_str_tail_cast_*` | a borrow through a raw pointer checks every sized field and all `size_of_val` bytes, trailing padding included, of at most `isize::MAX`; a cast from a slice is accepted only if rustc places the fields in declaration order at the offsets ESBMC uses and a sized field has the struct's alignment |
@@ -5800,4 +5802,64 @@ shared code. The FFI's type entry gains rustc's size, and `validity` a kind for 
   rustc's size as a slice's stride `_slice_layout_fail`; without the `isize::MAX` bound
   `_slice_length_fail`; without the exceptions for an empty slice, a zero-sized pointee and
   `MaybeDangling`, `_slice_empty_pass`, `_zero_sized_pass` and `_manually_drop_pass`.
+
+## Immutable bindings with a destructor increment (esbmc#13374)
+
+A false proof: esbmc#13276 skipped every type with a destructor, since drop glue takes `&mut` to the
+binding. No irep2 extension; the FFI's `read_only` may now be the index of a marker local. Shared code:
+`dereferencet::is_read_only` is no longer static and asks the new callback `is_immutable_now`, which
+answers true for an object without `#immutable_while`. Only this frontend sets that attribute.
+
+- Fixtures (new, 17, and `github_13374_fail`, now `CORE`): `github_13374_pass`, `immutable_drop_*`.
+- Program (`github_13374_fail`): `DECL _Bool x_immutable` after `DECL x`, `ASSIGN *p=2`, then
+  `DEAD x_immutable`, `FUNCTION_CALL: drop_in_place::<Count>(...)`, `DEAD x`. Symex reports
+  `write access to const object` for the assignment.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1920/1920, Z3 4.13.3 1920/1920. Unit tests:
+  994/994. `regression/esbmc`, Bitwuzla: every test passes or is skipped but the 15 that need Boolector,
+  which was not built. Built with LLVM 18.1.3.
+- Miri (nightly-2026-05-01), 6 seeded inputs each: 18/18 agree with the expected verdict. Native
+  oracle: the 8 `_pass` ones agree; the undefined behaviour of the 10 `_fail` ones does not panic. Kani
+  not run.
+- Mutation, under both solvers: master's driver fails the 10 `_fail` ones; without the `DEAD` before drop
+  glue 7 `_pass` ones fail; without a new marker at `StorageLive` `immutable_drop_loop_fail` fails; looking
+  the marker up in the current frame fails 6 `_fail` ones. `immutable_drop_wipe_large_pass` fails if a
+  `write_bytes` in drop glue falls back to memset's byte loop (4096 bytes: 2.8 s instead of 0.05 s).
 - Coverage: unmeasured.
+
+## `LinkedList` increment
+
+Not from the Kani ranking: the 43 frontend rejections left there are spread over many constructs, and
+`LinkedList` is a whole `std` type that was rejected at `new` or the first `push`. No irep2 extension,
+no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 28): `linked_list_*` (27), `unsupported_linked_list_debug`.
+- GOTO (`linked_list_leak_fail`), in `push_back_mut`: `ASSIGN b.1=_5`,
+  `ASSIGN b.0.pointer.pointer=MALLOC(Node<u8>)`, `ASSUME b.0.pointer.pointer != 0`,
+  `ASSIGN *b.0.pointer.pointer=_4`.
+- Rust fixtures, `testing_tool.py --timeout 120`, after merging #13440: Bitwuzla 1931/1931, Z3 4.13.3
+  1931/1931, counting the `KNOWNBUG` ones, which still fail as recorded. Unit tests, before that merge:
+  992/992. Built with LLVM 18.
+- Native oracle: 26/27 agree, every `_pass` one exhaustively. `linked_list_freed_fail` is undefined
+  behaviour that does not panic. Miri (nightly-2026-05-01), inputs 0, 1, 3 and 9: 27/27 agree. Kani
+  0.69.0: 23/26 agree; it has no leak check for `linked_list_leak_fail`. `_empty_fail`,
+  `_split_oob_fail` and `_freed_fail` fail the same check with another line or wording.
+- Mutation, under both solvers: master rejects 27 of the 28; the other pins a rejection. Not freeing a
+  node fails `_drop_pass`, `_freed_fail` and `_leak_pass`; not dropping its element `_drop_pass`,
+  `_drop_fail` and `_leak_pass`. Dropping the store of the allocator fails none: `Global` is
+  zero-sized and alloc never reads the field.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none uses `LinkedList`.
+
+| Outcome (per harness) | master `c2b22196c` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: those in the matrix row.
+- Next run: `From<E>` for `Box<dyn Error>` (`?`), `Vec::into_boxed_slice`, `ManuallyDrop::drop`. Small
+  programs using `BTreeMap`, `HashMap`, `OnceLock`, `[T]::concat`, `str::repeat`, `str::replace`,
+  `String::retain`, `Cow`, `Arc::downgrade`, `format!` or threads are rejected too.
