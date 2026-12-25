@@ -86,6 +86,10 @@ void convert_float_literal(const std::string &src, exprt &dest)
     else
       assert(false);
 
+    // A folded -0.0 loses its sign in the integer significand.
+    if (a.is_zero() && src.front() == '-')
+      a.negate();
+
     dest.value(integer2binary(a.pack(), a.spec.width()));
   }
 }
