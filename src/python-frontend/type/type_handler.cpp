@@ -1335,18 +1335,21 @@ bool type_handler::is_list_model(const typet &t)
          to_symbol_type(migrate_type(model)).symbol_name == list_type_id;
 }
 
+static const char *const tagged_object_type_id = "tag-struct __ESBMC_PyObj";
+
 typet type_handler::get_tagged_object_type() const
 {
   static const symbolt *type = nullptr;
-  const char *type_id = "tag-struct __ESBMC_PyObj";
-  type = converter_.symbol_table().find_symbol(type_id);
+  type = converter_.symbol_table().find_symbol(tagged_object_type_id);
   assert(type);
   return symbol_typet(type->id);
 }
 
-bool type_handler::is_tagged_scalar_type(const typet &t) const
+bool type_handler::is_tagged_scalar_type(const typet &t)
 {
-  return t == get_tagged_object_type();
+  // Only a symbol is migrated: migrate_type crashes on an array without a size.
+  return t.is_symbol() &&
+         to_symbol_type(migrate_type(t)).symbol_name == tagged_object_type_id;
 }
 
 exprt type_handler::tagged_scalar_type_id(const typet &type) const
