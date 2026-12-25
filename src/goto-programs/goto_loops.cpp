@@ -142,7 +142,7 @@ void reads_and_assigns(
   std::vector<irep_idt> &reads,
   irep_idt &assigned)
 {
-  const auto read = [&reads](const expr2tc &e) {
+  const auto add_reads = [&reads](const expr2tc &e) {
     for_each_subexpr(e, [&reads](const expr2tc &sub) {
       if (is_symbol2t(sub))
         reads.push_back(to_symbol2t(sub).thename);
@@ -152,29 +152,29 @@ void reads_and_assigns(
   if (instr.is_assign())
   {
     target = to_code_assign2t(instr.code).target;
-    read(to_code_assign2t(instr.code).source);
+    add_reads(to_code_assign2t(instr.code).source);
   }
   else if (instr.is_function_call())
   {
     const code_function_call2t &call = to_code_function_call2t(instr.code);
     target = call.ret;
-    read(call.function);
+    add_reads(call.function);
     for (const expr2tc &op : call.operands)
-      read(op);
+      add_reads(op);
   }
   else if (instr.is_decl())
   {
     assigned = to_code_decl2t(instr.code).value;
-    read(to_code_decl2t(instr.code).init);
+    add_reads(to_code_decl2t(instr.code).init);
   }
   else if (instr.type != DEAD)
-    read(instr.code);
-  read(instr.guard);
+    add_reads(instr.code);
+  add_reads(instr.guard);
 
   if (!is_nil_expr(target) && is_symbol2t(target))
     assigned = to_symbol2t(target).thename;
   else
-    read(target);
+    add_reads(target);
 }
 
 /// The instructions that can follow \p from. A run may go on past a failed
