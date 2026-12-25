@@ -1798,6 +1798,12 @@ VERIFICATION FAILED
         self.assertNotIn("--goto-unwind", calls[0])
         self.assertIn(wrapper.GOTO_UNWIND.strip(), calls[1])
         self.assertIn("--memlimit " + wrapper.KIND_OVERFLOW_MEMLIMIT, calls[1])
+        self.assertIn(wrapper.KIND_OVERFLOW_INTERVALS, calls[1] + " ")
+
+    def test_an_overflow_found_with_loops_unrolled_is_kept(self):
+        verdict, calls = self.run_wrapper(self.UNKNOWN, self.SUCCESSFUL, self.OVERFLOW)
+        self.assertEqual(verdict, "FALSE_OVERFLOW")
+        self.assertEqual(len(calls), 2)
 
     def test_a_witness_with_invariants_keeps_its_loops(self):
         options = ("--witness", "witness.yml", "--validate-correctness-witness")
