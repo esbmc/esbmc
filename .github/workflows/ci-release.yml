@@ -21,7 +21,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             arch: x86_64
-            flags: '-b RelWithDebInfo -e OFF'
+            flags: '-b RelWithDebInfo -e OFF -R ON'
           - os: ubuntu-24.04
             arch: armv8
             flags: '-b RelWithDebInfo -e OFF'
@@ -30,7 +30,7 @@ jobs:
             flags: '-b RelWithDebInfo -e OFF'
           - os: macos-latest
             arch: x86_64
-            flags: '-b RelWithDebInfo -e OFF -c 21'
+            flags: '-b RelWithDebInfo -e OFF -c 21 -R ON'
     uses: ./.github/workflows/aux-build.yml
     with:
       operating-system: ${{ matrix.os }}
@@ -59,13 +59,60 @@ jobs:
       - name: Build ESBMC
         run: ./scripts/build.sh -b RelWithDebInfo -S OFF -c 22 -e OFF
 
+  # The build machines hold rustc's own libraries; a user has only the toolchain
+  # that rustup installs.
+  check-rust-linux:
+    name: Rust on a clean machine (Linux)
+    needs: [build]
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: esbmc-linux
+          path: .
+      - name: Install rustup without a toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends binutils ca-certificates curl python3 unzip
+          unzip -q esbmc-linux.zip
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Check the released Rust frontend
+        run: scripts/ci/check_rust_release.sh release/bin/esbmc
+      - name: Run the Rust regressions under Bitwuzla and Z3
+        run: scripts/ci/rust_regressions.sh release/bin/esbmc
+
+  check-rust-macos:
+    name: Rust on a clean machine (macOS)
+    needs: [build]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: esbmc-macos
+          path: .
+      - name: Check the released Rust frontend
+        run: |
+          unzip -q esbmc-macos.zip
+          scripts/ci/check_rust_release.sh release/bin/esbmc
+
   build-info:
     uses: ./.github/workflows/aux-build-info.yml
 
   create-release:
     name: Upload Release Asset
     runs-on: ubuntu-24.04
-    needs: [build, build-info]
+    needs: [build, build-info, check-rust-linux, check-rust-macos]
+    # A manual run on another branch builds and checks, but publishes nothing.
+    if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') }}
     steps:
       # The build jobs run with canon-names: true, so each platform already
       # uploaded its canonical esbmc-<platform>.zip; just fetch and attach them.

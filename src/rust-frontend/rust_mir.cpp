@@ -513,6 +513,16 @@ expr2tc rotate(
       shift(left ? rust_opt::shr : rust_opt::shl, value, complement, false)));
 }
 
+// The state of valid_value()'s walk through a value.
+struct validity_walkt
+{
+  // An arbitrary number, whose bits from `used` on choose array elements.
+  expr2tc index;
+  unsigned used = 0;
+  // Inside a `MaybeDangling`.
+  bool may_dangle = false;
+};
+
 // type indexes rust_mirt::types.
 struct localt
 {
@@ -665,6 +675,10 @@ private:
     const locationt &loc);
   void distance_precondition(const rust_statementt &object);
   void storage(const rust_statementt &object);
+  void mark_read_only(
+    typet &type,
+    const rust_slicet<rust_localt> &all,
+    const rust_localt &local) const;
   void allocation(const rust_terminatort &object);
   expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
@@ -717,24 +731,23 @@ private:
   expr2tc valid_enum(
     const expr2tc &value,
     size_t type,
-    const expr2tc &index,
-    unsigned used) const;
+    const validity_walkt &walk) const;
   expr2tc valid_array(
     const expr2tc &value,
     size_t type,
-    const expr2tc &index,
-    unsigned used) const;
-  expr2tc valid_reference(const expr2tc &value, size_t type) const;
+    const validity_walkt &walk) const;
+  expr2tc valid_reference(
+    const expr2tc &value,
+    size_t type,
+    const validity_walkt &walk) const;
   expr2tc valid_fields(
     const expr2tc &value,
     size_t type,
-    const expr2tc &index,
-    unsigned used) const;
+    const validity_walkt &walk) const;
   expr2tc valid_value(
     const expr2tc &value,
     size_t type,
-    const expr2tc &index,
-    unsigned used) const;
+    const validity_walkt &walk) const;
   void check_validity(const rust_statementt &object);
   void distinct_indices(const rust_statementt &object);
   void nul_terminated(const rust_statementt &object);
@@ -4361,15 +4374,14 @@ expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
 expr2tc convertert::valid_enum(
   const expr2tc &value,
   size_t type,
-  const expr2tc &index,
-  unsigned used) const
+  const validity_walkt &walk) const
 {
   const auto &info = mir.types.data[type];
   std::vector<expr2tc> variants;
   for (size_t v = 0; v + 1 < info.fields.size; ++v)
   {
-    const expr2tc payload = valid_value(
-      field(value, type, v + 1), info.fields.data[v + 1], index, used);
+    const expr2tc payload =
+      valid_value(field(value, type, v + 1), info.fields.data[v + 1], walk);
     if (info.niche_path.size && v == info.untagged && is_nil_expr(payload))
       return expr2tc();
     variants.push_back(conjoin(has_variant(value, type, v), payload));
@@ -4378,59 +4390,95 @@ expr2tc convertert::valid_enum(
 }
 
 // An array is valid if its element at a nondeterministic position is. Each
-// nested array takes its position from bits of `index` of its own.
+// nested array takes its position from bits of `walk.index` of its own.
 expr2tc convertert::valid_array(
   const expr2tc &value,
   size_t type,
-  const expr2tc &index,
-  unsigned used) const
+  const validity_walkt &walk) const
 {
   const auto &info = mir.types.data[type];
   const unsigned bits = std::bit_width(info.length);
-  if (used + bits > index->type->get_width())
+  const type2tc &index = walk.index->type;
+  if (walk.used + bits > index->get_width())
     invalid("array too large to check its elements");
   const expr2tc position =
-    bit_field(index, used, 0, BigInt::power2(bits) - BigInt(1));
+    bit_field(walk.index, walk.used, 0, BigInt::power2(bits) - BigInt(1));
   const expr2tc valid = valid_value(
     index2tc(types[info.pointee], value, position),
     info.pointee,
-    index,
-    used + bits);
+    {walk.index, walk.used + bits, walk.may_dangle});
   if (is_nil_expr(valid))
     return valid;
   return or2tc(
-    greaterthanequal2tc(
-      position, constant_int2tc(index->type, BigInt(info.length))),
+    greaterthanequal2tc(position, constant_int2tc(index, BigInt(info.length))),
     valid);
 }
 
-// A reference is not null and is aligned for its pointee. An alignment that
-// `repr(align)` raises is not required: a field of such a type may be placed at
-// less (see object_type). Whether the reference dangles is not checked, nor is
-// the alignment of a pointee with a `dyn` or slice tail.
-expr2tc convertert::valid_reference(const expr2tc &value, size_t type) const
+// Whether the byte `offset` after `pointer` can be read. Symex asserts that of
+// the dereference; the comparison itself always holds.
+expr2tc readable(const expr2tc &pointer, const expr2tc &offset)
+{
+  const type2tc byte = get_uint8_type();
+  const type2tc bytes = pointer_type2tc(byte);
+  return lessthanequal2tc(
+    dereference2tc(byte, add2tc(bytes, typecast2tc(bytes, pointer), offset)),
+    constant_int2tc(byte, BigInt(255)));
+}
+
+// A reference is not null, is aligned for its pointee and does not dangle: its
+// pointee's first and last bytes can be read. An alignment that `repr(align)`
+// raises is not required: a field of such a type may be placed at less (see
+// object_type). Of a pointee with a `dyn` or slice tail neither the alignment
+// nor the allocation is checked.
+expr2tc convertert::valid_reference(
+  const expr2tc &value,
+  size_t type,
+  const validity_walkt &walk) const
 {
   const auto &info = mir.types.data[type];
   validate_slice(info.validity);
   if (!info.validity.size)
     return expr2tc();
-  const expr2tc bits = address(thin_pointer(value));
-  const expr2tc non_null = in_range(bits, info.validity.data[0]);
+  const expr2tc pointer = thin_pointer(value);
+  const expr2tc bits = address(pointer);
+  expr2tc valid = in_range(bits, info.validity.data[0]);
   const bool slice = kind(info.pointee) == rust_typet::slice;
   const size_t pointee =
     slice ? mir.types.data[info.pointee].pointee : info.pointee;
-  const uint64_t align = mir.types.data[pointee].align;
-  if (align <= 1)
-    return non_null;
-  const uint64_t placed = alignment_of(types[pointee]).to_uint64();
-  return and2tc(non_null, is_aligned(bits, std::min(align, placed)));
+  const auto &[align, size] =
+    std::tie(mir.types.data[pointee].align, mir.types.data[pointee].size);
+  if (align > 1)
+  {
+    const uint64_t placed = alignment_of(types[pointee]).to_uint64();
+    valid = and2tc(valid, is_aligned(bits, std::min(align, placed)));
+  }
+  if (walk.may_dangle || !size)
+    return valid;
+  // An object takes the lowered size, which may differ from rustc's.
+  const type2tc number = size_type2();
+  const BigInt lowered = type_byte_size(types[pointee]);
+  const expr2tc end =
+    constant_int2tc(number, std::min(BigInt(size), lowered) - BigInt(1));
+  const expr2tc first = readable(pointer, gen_zero(number));
+  if (!slice)
+    return and2tc(valid, and2tc(first, readable(pointer, end)));
+  const expr2tc length = member2tc(number, value, "len");
+  const expr2tc last = mul2tc(
+    number,
+    sub2tc(number, length, gen_one(number)),
+    constant_int2tc(number, lowered));
+  // "The total size of the slice must be no larger than isize::MAX."
+  const BigInt most = (BigInt::power2(63) - BigInt(1)) / BigInt(size);
+  const expr2tc in_memory = and2tc(
+    lessthanequal2tc(length, constant_int2tc(number, most)),
+    and2tc(first, readable(pointer, add2tc(number, last, end))));
+  return and2tc(valid, or2tc(equality2tc(length, gen_zero(number)), in_memory));
 }
 
 expr2tc convertert::valid_fields(
   const expr2tc &value,
   size_t type,
-  const expr2tc &index,
-  unsigned used) const
+  const validity_walkt &walk) const
 {
   const auto &info = mir.types.data[type];
   validate_slice(info.validity);
@@ -4445,7 +4493,9 @@ expr2tc convertert::valid_fields(
       continue;
     const size_t member_type = info.fields.data[i];
     const expr2tc member = field(value, type, i);
-    valid = conjoin(valid, valid_value(member, member_type, index, used));
+    validity_walkt inner = walk;
+    inner.may_dangle |= rule == rust_validity_kindt::may_dangle;
+    valid = conjoin(valid, valid_value(member, member_type, inner));
     if (rule == rust_validity_kindt::range)
     {
       const rust_typet k = kind(member_type);
@@ -4460,12 +4510,10 @@ expr2tc convertert::valid_fields(
 
 // Whether the place `value` holds a valid value of its type, or nil if every
 // bit pattern is one. A bool has no third value in IREP2, so its byte is read.
-// The low `used` bits of `index` are taken.
 expr2tc convertert::valid_value(
   const expr2tc &value,
   size_t type,
-  const expr2tc &index,
-  unsigned used) const
+  const validity_walkt &walk) const
 {
   switch (kind(type))
   {
@@ -4481,14 +4529,14 @@ expr2tc convertert::valid_value(
   case rust_typet::char_:
     return valid_char(value);
   case rust_typet::enum_:
-    return valid_enum(value, type, index, used);
+    return valid_enum(value, type, walk);
   case rust_typet::array:
-    return valid_array(value, type, index, used);
+    return valid_array(value, type, walk);
   case rust_typet::tuple:
   case rust_typet::struct_:
-    return valid_fields(value, type, index, used);
+    return valid_fields(value, type, walk);
   case rust_typet::reference:
-    return valid_reference(value, type);
+    return valid_reference(value, type, walk);
   default:
     return expr2tc();
   }
@@ -4500,8 +4548,8 @@ void convertert::check_validity(const rust_statementt &object)
 {
   const auto [value, type] = place(object.lhs);
   const expr2tc index = place(object.rhs).first;
-  const expr2tc valid = object.variant ? valid_tag(value, type)
-                                       : valid_value(value, type, index, 0);
+  const expr2tc valid =
+    object.variant ? valid_tag(value, type) : valid_value(value, type, {index});
   if (is_nil_expr(valid))
     return;
   auto check = location(object.line);
@@ -5042,6 +5090,28 @@ std::vector<size_t> block_order(const rust_functiont &input)
   return order;
 }
 
+// Symex reports a write through a pointer to an object whose type is marked.
+void convertert::mark_read_only(
+  typet &type,
+  const rust_slicet<rust_localt> &all,
+  const rust_localt &local) const
+{
+  if (local.is_static)
+  {
+    type.cmt_constant(local.read_only != 0);
+    return;
+  }
+  type.set("#immutable_binding", local.read_only != 0);
+  if (local.read_only <= 1)
+    return;
+  if (local.read_only >= all.size)
+    invalid("invalid immutability marker");
+  const auto &marker = all.data[local.read_only];
+  type.set(
+    "#immutable_while",
+    local_id(function_id, local.read_only, text(marker.name)));
+}
+
 void convertert::function(size_t which)
 {
   const auto &input = mir.functions.data[which];
@@ -5074,10 +5144,7 @@ void convertert::function(size_t which)
     // Assigned the borrowed constant before each borrow.
     symbol.static_lifetime = local.is_static != 0;
     typet symbol_type = object_type(type);
-    if (local.is_static)
-      symbol_type.cmt_constant(local.read_only != 0);
-    else
-      symbol_type.set("#immutable_binding", local.read_only != 0);
+    mark_read_only(symbol_type, input.locals, local);
     symbol.set_type(symbol_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);

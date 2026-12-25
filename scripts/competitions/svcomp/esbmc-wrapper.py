@@ -545,6 +545,11 @@ def python_search_flags(strat):
   return strategy_flags(strat) + "--k-step 2 --unlimited-k-steps "
 
 
+def witness_name(benchmark, esbmc_ci):
+  """The witness files' name, without the extension ESBMC adds."""
+  return os.path.basename(benchmark) if esbmc_ci else "witness"
+
+
 def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=False):
   if prop in PYTHON_EXCEPTION_FAMILIES:
     # A Python task is a whole program whose only specification is that an
@@ -577,8 +582,7 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     command_line += "--64 "
 
   # Add witness arg
-  witness_name = os.path.basename(benchmark) if esbmc_ci else "witness"
-  command_line += "--witness-output " + witness_name + " "
+  command_line += "--witness-output " + witness_name(benchmark, esbmc_ci) + " "
 
   # Special case for termination, it runs regardless of the strategy
   if prop == Property.termination:
@@ -600,7 +604,7 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     # holds for floating-point arithmetic overflow (esbmc #10173).
     command_line += "--no-pointer-check --no-bounds-check --overflow-check --no-assertions --no-fp-conversion-check --no-fp-overflow-check "
   elif prop == Property.memory:
-    command_line += "--memory-leak-check --no-reachable-memory-leak --no-assertions "
+    command_line += LEAK_CHECK_FLAGS + "--no-assertions "
     # Forming an out-of-range &a[i] is undefined but dereferences nothing, so
     # it is not a valid-deref violation (#10787).
     command_line += "--no-pointer-arith-check "
@@ -654,6 +658,60 @@ KIND_OVERFLOW_INTERVALS = ("--interval-analysis --interval-analysis-arithmetic "
                            "--interval-analysis-extrapolate "
                            "--interval-analysis-extrapolate-under-approximate "
                            "--interval-analysis-assume-asserts ")
+
+
+# valid-memsafety first runs without the leak check, whose reachability walk
+# enlarges every formula (#9693) and can hide an invalid dereference on the same
+# path (#9967). Wall-clock seconds and memory cap for that round.
+LEAK_CHECK_FLAGS = "--memory-leak-check --no-reachable-memory-leak "
+LEAK_FREE_TIMEOUT = 60
+LEAK_FREE_MEMLIMIT = "4g"
+
+# Without --memory-leak-check ESBMC labels a memory-safety witness as a
+# reach_error one (#13363).
+WITNESS_SPECIFICATIONS = (
+  (".yml", 'specification: "G ! call(reach_error())"',
+   'specification: "G valid-free|valid-deref|valid-memtrack"'),
+  (".graphml", "LTL(G ! call(__VERIFIER_error()))",
+   "LTL(G valid-free|valid-deref|valid-memtrack)"),
+)
+
+
+def settle_memory_witness(name, keep):
+  """Name valid-memsafety as the property of the witness ESBMC just wrote, or
+  delete a witness for a verdict that is not kept."""
+  for extension, written, expected in WITNESS_SPECIFICATIONS:
+    path = name + extension
+    if not os.path.isfile(path):
+      continue
+    if keep:
+      with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        text = f.read()
+      with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text.replace(written, expected, 1))
+    else:
+      os.remove(path)
+
+
+def verify_without_leak_check(command_line, prop, witness, witness_path):
+  """An invalid dereference or free found without the leak check, or None.
+
+  Only the leak check makes --no-assertions end a path at a failed assert, so
+  the assertions stay on: a violation after a failed assert then reports the
+  assert first, which decides nothing here. A summarised loop checks its assert
+  at one index only, so it would let such a path go on unreported (#13379)."""
+  if prop != Property.memory or witness_path:
+    return None
+  command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
+                  .replace("--k-step 2 ", "--k-step 1 ")
+                  + "--no-summarize-array-loops --memlimit " + LEAK_FREE_MEMLIMIT + " ")
+  output = run(command_line, LEAK_FREE_TIMEOUT).decode()
+  res = parse_result(output, prop)
+  # An assert's comment quotes its source, which may spell a dereference failure.
+  keep = (res in (Result.fail_deref, Result.fail_free)
+          and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
+  settle_memory_witness(witness, keep)
+  return res if keep else None
 
 
 def confirmed_by_integer_encoding(esbmc_command_line, the_output, prop, elapsed):
@@ -1169,15 +1227,16 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   if statically_race_free(prop, arch, benchmark, witness_path):
     return Result.success
 
-  if witness_path and validate_mode == "violation":
-    strat = "incr"
-
   # Unrolling a loop moves the waypoints placed on it, and an invariant on a
   # loop --goto-unwind removes is never checked. Without it a bounded loop is
   # proved one k-step at a time, so a correctness witness with no invariants,
   # such as the ones ESBMC writes, is validated with it.
-  keep_loops = bool(witness_path) and (
-    validate_mode == "violation" or has_invariants(witness_path))
+  keep_loops = False
+  if witness_path:
+    violation = validate_mode == "violation"
+    keep_loops = violation or has_invariants(witness_path)
+    if violation:
+      strat = "incr"
   esbmc_command_line = get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops)
 
   if witness_path:
@@ -1187,6 +1246,10 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   started = time.monotonic()
   result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,
                                 witness_path)
+  if result:
+    return result
+  result = verify_without_leak_check(esbmc_command_line, prop, witness_name(benchmark, esbmc_ci),
+                                     witness_path)
   if result:
     return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:

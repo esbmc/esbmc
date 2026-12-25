@@ -16,6 +16,7 @@
 //
 // As a result, this particular class is due for some serious maintenance.
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -427,7 +428,8 @@ public:
 
   // Index map, between index expressions, and where the value for that index
   // actually sits in ast vectors.
-  std::vector<index_map_containert> expr_index_map;
+  // A deque, as converting an element may add an array while another is walked.
+  std::deque<index_map_containert> expr_index_map;
 
   // Storage of the sets of arrays that other arrays interact with.
   struct touched_array

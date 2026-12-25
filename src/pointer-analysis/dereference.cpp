@@ -4030,7 +4030,7 @@ void dereferencet::valid_check(
   }
 }
 
-bool dereferencet::is_read_only(const expr2tc &object, const namespacet &ns)
+bool dereferencet::is_read_only(const expr2tc &object) const
 {
   const expr2tc &symbol = get_symbol(object);
   if (is_constant_string2t(symbol))
@@ -4038,7 +4038,8 @@ bool dereferencet::is_read_only(const expr2tc &object, const namespacet &ns)
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
   return sym != nullptr && (is_const_static(*sym) ||
-                            sym->get_type().get_bool("#immutable_binding"));
+                            (sym->get_type().get_bool("#immutable_binding") &&
+                             dereference_callback.is_immutable_now(symbol)));
 }
 
 void dereferencet::read_only_write_check(
@@ -4051,7 +4052,7 @@ void dereferencet::read_only_write_check(
       "Code separation", "Program code accessed in write or free mode", guard);
     return;
   }
-  if (!is_read_only(object, ns))
+  if (!is_read_only(object))
     return;
   const expr2tc &symbol = get_symbol(object);
   dereference_failure(
