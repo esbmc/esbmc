@@ -3152,7 +3152,15 @@ exprt function_call_expr::handle_list_copy() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   python_list list_helper(converter_, call_);
-  return list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  const exprt copy =
+    list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  // The copy of a set is a set, so a later s.add() on it is a set method.
+  if (copy.is_symbol())
+    if (
+      symbolt *copied =
+        converter_.symbol_table().find_symbol(copy.identifier().as_string()))
+      copied->is_set = list_symbol->is_set;
+  return copy;
 }
 
 exprt function_call_expr::handle_list_remove() const
