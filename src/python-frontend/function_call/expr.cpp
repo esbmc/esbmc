@@ -3173,7 +3173,7 @@ exprt function_call_expr::handle_list_remove() const
     throw std::runtime_error("remove() takes exactly one argument");
 
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
