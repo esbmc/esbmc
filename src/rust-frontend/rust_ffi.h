@@ -318,8 +318,9 @@ struct rust_validityt
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 // align and size are rustc's, in bytes, or 0 for an unsized type.
-// validity, if not empty, restricts each field of a struct, or the address in a
-// reference; a raw pointer, which has the same kind, has none.
+// validity, if not empty, restricts each field of a struct, the address in a
+// reference (a raw pointer, which has the same kind, has none) or the niche
+// that holds the tag of an enum.
 struct rust_type_infot
 {
   rust_typet kind;

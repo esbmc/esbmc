@@ -778,6 +778,7 @@ impl<'tcx> Types<'tcx> {
             if let Some(niche) = niche {
                 info.untagged = niche.untagged;
                 info.niche_path = niche.path;
+                info.validity.extend(niche.valid);
             }
         }
         Some(info)
@@ -925,10 +926,12 @@ struct EnumLayout<'tcx> {
     layout: ty::layout::TyAndLayout<'tcx>,
 }
 // A tag held in a field of the variant `untagged`: the value the field has for
-// each other variant, and the fields that lead to it from that payload.
+// each other variant, and the fields that lead to it from that payload. `valid`
+// is the range of a tag that has invalid bits.
 struct NicheTag {
     untagged: usize,
     values: Vec<u128>,
+    valid: Option<Validity>,
     path: Vec<usize>,
 }
 // None if the frontend lays the enum out in its own way. The payloads of
@@ -1007,6 +1010,10 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
                 niche: Some(NicheTag {
                     untagged: untagged_variant.as_usize(),
                     values,
+                    valid: (!tag.is_always_valid(&tcx)).then(|| {
+                        let range = tag.valid_range(&tcx);
+                        Validity::new(ValidityKind::Range, range.start, range.end)
+                    }),
                     path: niche_field(tcx, payload, offset)?,
                 }),
                 layout,
