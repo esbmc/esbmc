@@ -4375,7 +4375,8 @@ without a verdict in 20 s before and after. The time for all 252 crates is the s
 Bounded evidence (3 elements); no challenge is solved.
 
 **Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
-(esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum.
+(esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum; padding of a `Box::new`
+value, and padding that a typed write makes uninitialised again.
 
 Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
 esbmc#13400 and `Vec::from_raw_parts`. esbmc#13361 is claimed (esbmc#13503).

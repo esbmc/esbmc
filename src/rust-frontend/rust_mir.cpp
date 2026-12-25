@@ -818,6 +818,8 @@ private:
   void initialise(const expr2tc &where, const locationt &loc);
   expr2tc holds_data(size_t type, const expr2tc &offset, bool is_write) const;
   expr2tc tracked_data(const rust_operandt &object, bool is_write) const;
+  expr2tc
+  tracked_data(const expr2tc &pointer, size_t type, bool is_write) const;
   expr2tc arbitrary(const type2tc &type, const locationt &loc);
   void allocate_tracked(
     const expr2tc &pointer,
@@ -3353,6 +3355,19 @@ void convertert::slice_equality(const rust_terminatort &object)
   const std::string label =
     "slice_eq" + std::to_string(object.args.data[1].value);
   body.push_back(code_assign2tc(result, equality2tc(len(lhs), len(rhs)), loc));
+  // core compares slices of equal length by `compare_bytes`, which reads all
+  // their bytes, except those of floats.
+  const bool bytewise = !is_floatbv_type(element);
+  const expr2tc bytes = mul2tc(
+    size_type2(),
+    len(lhs),
+    constant_int2tc(size_type2(), type_byte_size(element)));
+  if (bytewise)
+    for (const expr2tc &slice : {lhs, rhs})
+      check_initialised(
+        and2tc(
+          result, tracked_within(member2tc(members[0], slice, "data"), bytes)),
+        loc);
   body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
   body.push_back(
     code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
@@ -3361,8 +3376,9 @@ void convertert::slice_equality(const rust_terminatort &object)
     code_goto2tc(label + "_end", loc),
     expr2tc(),
     loc));
-  for (const expr2tc &element : {at(lhs), at(rhs)})
-    check_element(element, loc);
+  if (!bytewise)
+    for (const expr2tc &slice : {lhs, rhs})
+      check_element(at(slice), loc);
   body.push_back(code_assign2tc(result, equality2tc(at(lhs), at(rhs)), loc));
   body.push_back(code_assign2tc(
     index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
@@ -4072,6 +4088,9 @@ void convertert::compare_bytes(const rust_statementt &object)
         typecast2tc(pointer_type2tc(byte), pointer),
         index));
   };
+  // "The whole range, not just until the first byte that differs."
+  for (const expr2tc &pointer : {left, right})
+    check_initialised(tracked_within(pointer, count), loc);
   const std::string label =
     "compare" + std::to_string(object.operands.data[1].value);
   body.push_back(code_assign2tc(result, gen_zero(status), loc));
@@ -4083,8 +4102,6 @@ void convertert::compare_bytes(const rust_statementt &object)
     code_goto2tc(label + "_end", loc),
     expr2tc(),
     loc));
-  for (const expr2tc &element : {at(left), at(right)})
-    check_element(element, loc);
   body.push_back(code_ifthenelse2tc(
     notequal2tc(at(left), at(right)),
     code_block2tc(
@@ -4203,10 +4220,8 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     check_aligned(pointer, object.variant, "copy of a misaligned pointer", loc);
   if (!overlapping)
   {
-    const expr2tc from =
-      typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), source));
-    const expr2tc to =
-      typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), target));
+    const expr2tc from = offset_of(source);
+    const expr2tc to = offset_of(target);
     auto check = loc;
     check.comment("copy_nonoverlapping ranges overlap");
     body.push_back(code_assert2tc(
@@ -4333,13 +4348,15 @@ void convertert::swap_nonoverlapping(
     invalid("swap scratch type");
   const auto loc = location(object.line);
   const expr2tc bytes = constant_int2tc(size_type2(), type_byte_size(element));
-  const expr2tc from =
-    typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), x));
-  const expr2tc to =
-    typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), y));
+  const expr2tc from = offset_of(x);
+  const expr2tc to = offset_of(y);
   auto check = loc;
   check.comment("typed_swap_nonoverlapping pointees overlap");
   if (!overlap_ok)
+  {
+    const size_t type = place(object.operands.data[0]).second;
+    for (const expr2tc &pointer : {x, y})
+      check_initialised(tracked_data(pointer, type, false), loc);
     body.push_back(code_assert2tc(
       or2tc(
         not2tc(same_object2tc(x, y)),
@@ -4347,6 +4364,7 @@ void convertert::swap_nonoverlapping(
           lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
           lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
       check));
+  }
   swap_tracked(x, y, bytes, loc);
   body.push_back(code_assign2tc(scratch, dereference2tc(element, x), loc));
   store(dereference2tc(element, x), dereference2tc(element, y), loc);
@@ -4843,9 +4861,8 @@ convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
     return gen_false_expr();
   case rust_typet::array:
   {
+    // Not zero, as the array is not empty.
     const BigInt size = type_byte_size(types[info.pointee]);
-    if (size.is_zero())
-      return gen_false_expr();
     return holds_data(
       info.pointee,
       modulus2tc(number, offset, constant_int2tc(number, size)),
@@ -4911,6 +4928,15 @@ convertert::tracked_data(const rust_operandt &object, bool is_write) const
     is_constant_int2t(offset) && to_constant_int2t(offset).value.is_zero()
       ? start
       : add2tc(bytes, start, offset);
+  return tracked_data(pointer, type, is_write);
+}
+
+// The same of the value of the type at `pointer`.
+expr2tc convertert::tracked_data(
+  const expr2tc &pointer,
+  size_t type,
+  bool is_write) const
+{
   return conjoin(
     tracked_within(
       pointer, constant_int2tc(size_type2(), type_byte_size(types[type]))),
