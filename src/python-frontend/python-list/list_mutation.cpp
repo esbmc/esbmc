@@ -2062,7 +2062,10 @@ exprt python_list::build_shallow_copy_call(
 
   // Materialize a list-returning call into a temporary so it can be passed
   // to the model by value (same pattern as handle_slice_assignment's RHS).
-  exprt src = src_list;
+  // A tuple is a struct, so the model reads it through a list copy.
+  exprt src = converter_.get_tuple_handler().is_tuple_type(src_list.type())
+                ? build_list_from_tuple(converter_, src_list, element)
+                : src_list;
   if (src.is_function_call())
   {
     code_function_callt &fcall = static_cast<code_function_callt &>(src);
