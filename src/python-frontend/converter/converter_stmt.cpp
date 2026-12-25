@@ -1627,9 +1627,8 @@ void python_converter::handle_assignment_type_adjustments(
     {
       if (rhs.type().is_array())
       {
-        rhs = string_handler_.get_array_base_address(rhs);
-        if (rhs.type() != lhs.type())
-          rhs = typecast_exprt(rhs, lhs.type());
+        rhs = python_expr::cast_to(
+          string_handler_.get_array_base_address(rhs), lhs.type());
       }
       else if (rhs.type().is_struct() && lhs_symbol->get_value().is_nil())
       {
@@ -1667,8 +1666,13 @@ void python_converter::handle_assignment_type_adjustments(
         rhs_symbol->get_value().type().is_array())
       {
         rhs = rhs_symbol->get_value();
-        lhs_symbol->set_type(migrate_type(rhs.type()));
-        lhs.type() = rhs.type();
+        // An attribute keeps its class's char * field, to which the store
+        // decays the literal (#13046).
+        if (lhs.id() != "member")
+        {
+          lhs_symbol->set_type(migrate_type(rhs.type()));
+          lhs.type() = rhs.type();
+        }
       }
     }
     // Array to pointer decay
