@@ -17,7 +17,7 @@ TYPES = {
     "char": ("char", "u32", "'a'", "x < 0xD800 || (x > 0xDFFF && x <= 0x10FFFF)"),
     "enum": ("Level", "u8", "Level::Low", "x == 1 || x == 2"),
     "option_char": ("Option<char>", "u32", "Some('a')",
-                    "x < 0xD800 || (x > 0xDFFF && x <= 0x110000)"),
+                    "x < 0xD800 || (x > 0xDFFF && x <= 0x10FFFF) || x == 0xFFFF_FFFF"),
     "nonzero_u8": ("NonZero<u8>", "u8", "NonZero::<u8>::MIN", "x != 0"),
     "nonzero_i32": ("NonZero<i32>", "i32", "NonZero::<i32>::MIN", "x != 0"),
     "nonzero_u64": ("NonZero<u64>", "u64", "NonZero::<u64>::MIN", "x != 0"),

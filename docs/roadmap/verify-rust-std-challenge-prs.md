@@ -4058,4 +4058,32 @@ esbmc#12850 keep their priority over missing features.
 
 ### Native frontend: reads of locals that hold an invalid value (esbmc#13323)
 
-Status: in progress (this PR, `vrs/fix-13323-invalid-local-read`).
+Status: in progress (`vrs/fix-13323-invalid-local-read`, esbmc#13359). Chosen by the rule that a
+wrong verdict outranks a missing feature: 28 of the 31 files in `doc/src/challenges` list "Producing
+an invalid value" among the behaviours a proof must exclude. The other open false proofs are claimed
+(esbmc#13310) or larger (esbmc#12850, esbmc#13276).
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `647855411` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla and Z3; nothing is copied from verify-rust-std (read
+at `583ec8f9c776`). "Expected" follows from the bits rustc accepts for the type; CBMC was not run.
+
+`scripts/vrs/invalid_local_harnesses.py` writes 112 crates: 7 types (`char`, an enum,
+`Option<char>`, three `NonZero`s, a struct) whose bits are written through a pointer, read in 8 ways.
+Plain `esbmc main.rs`, 60 s:
+
+| Result (112 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 56 (50%) | 98 (87.5%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 42 (37.5%) | 0 |
+| rejected (`MaybeUninit::assume_init`) | 14 (12.5%) | 14 (12.5%) |
+
+The crates of the other generators: run in progress.
+
+Bounded evidence (arrays of 3 elements); no challenge is solved.
+
+**Found on the way, not fixed.** A `bool` object that holds a 2 reads SUCCESSFUL (esbmc#13361):
+IREP2's `bool` keeps one bit.
+
+Next: esbmc#13276 (a write through a pointer to an immutable binding), initialisation tracking
+(esbmc#12850) and esbmc#13361, all false proofs; then `MaybeUninit::assume_init`, `split_off`,
+`Vec::from_raw_parts` and `drain`.
