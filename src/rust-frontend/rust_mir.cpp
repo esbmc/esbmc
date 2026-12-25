@@ -2107,6 +2107,17 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
         if2tc(t, down, ieee_sub2tc(t, r, abs_rhs, rm), r)),
       kind};
   }
+  case rust_opt::float_min:
+  case rust_opt::float_max:
+  {
+    const expr2tc strict =
+      op == rust_opt::float_min ? lessthan2tc(lhs, rhs) : lessthan2tc(rhs, lhs);
+    // Rust leaves open which of two equal operands is returned.
+    const expr2tc either =
+      and2tc(equality2tc(lhs, rhs), gen_nondet(get_bool_type()));
+    return {
+      if2tc(t, or2tc(isnan2tc(rhs), or2tc(strict, either)), lhs, rhs), kind};
+  }
   case rust_opt::bitand_:
   case rust_opt::bitor_:
   case rust_opt::bitxor_:

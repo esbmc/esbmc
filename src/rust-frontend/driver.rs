@@ -188,6 +188,8 @@ enum Op {
     FnToPointer = 111,
     PointerToFn = 112,
     Aligned = 113,
+    FloatMin = 114,
+    FloatMax = 115,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -7355,6 +7357,12 @@ fn lower<'tcx>(
                             }
                             ("copysignf32" | "copysignf64", [x, y]) => {
                                 (Op::CopySign, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            ("minimum_number_nsz_f32" | "minimum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMin, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            ("maximum_number_nsz_f32" | "maximum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMax, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
                             (
                                 "floorf32"
