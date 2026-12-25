@@ -8003,3 +8003,32 @@ answers for the classes tried.
 Unit tests 1103/1103. The 924 programs with a true answer and the five new tests: seven are KNOWNBUG or FUTURE and still fail. Under Bitwuzla or
 the solver their flags name the other 922 pass, `github_11484` in more than 100 s. Under Z3 904 do; the other 18 give no verdict in 100 s, on
 master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 262. The class value, mask rows and model struct tests read the IREP2 type (2026-12-25)
+
+Five tests ask whether a struct is one of the frontend's own models by its name. `type_handler::is_class_value_type` (a class known only at run
+time) and `python_list::is_bool_mask_rows_type` (the rows a symbolic NumPy mask selects) compared the legacy tag. They now read the name of the
+IREP2 struct through `migrate_struct_name` (entry 260) and also take a `type2tc`. So do the `__ESBMC_Py` exclusion in `converter_dunder.cpp` and
+`is_empty_user_class_object_type`, which drops a second condition its first one implies. `is_optional_struct` migrates only the name, which lifts
+the limit entries 259 and 260 record: a member may be an array without a size. No refusal changed. Still legacy: the `Optional_` search in
+`python_lambda.cpp`, which also accepts a class with that in its name, `should_skip_type_assertion` in `util/lang`, the comparisons of two tags,
+and the code that reads the name of a class.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1214 `regression/python`, `numpy`, `humaneval` and
+`python-intensive` programs: those a grep for lambdas, `Optional`, dunder methods, masks and conditional classes selects, and a sample of the
+rest. None disagrees. The `--goto-functions-only` output is identical to master's, apart from timings, temporary paths, `__file__`, `unpack` and
+`compvar` names.
+
+The answers were then broken one at a time. The new `irep2_class_value_compare{,_fail,_str_unsupported}` change result when no struct is a class
+value; the refusal the last one pins had no test, and without it the program verifies. `irep2_numpy_mask_rows_shape` changes verdict when no
+struct holds mask rows; its `_fail` half fails to verify either way. Unit tests pin the two predicates, `is_empty_user_class_object_type` and an
+`Optional` with an unsized member. The `__ESBMC_Py` exclusion is not pinned: 276 of the 277 tests where it answers true keep their result
+without it, and `python-intensive/list5` crashes on master as well.
+
+One defect, on master too, is not fixed here: a user class whose name contains `__ESBMC_Py` is excluded as well, so `a + 4` on one that defines
+`__add__` is reported as a violation.
+
+Unit tests 1107/1107. Of the 467 tests where one of these answers is true or the `__ESBMC_Py` test is asked, the new ones included, seven are
+KNOWNBUG and still fail. Under Bitwuzla or the solver their flags name the others pass, except `list5`, which crashes on master too. Under Z3
+eight more give no verdict within 100 s and 15 GB, on master either. After a move to a newer master the unit tests, the Bitwuzla run and, under
+Z3, only the new tests were repeated, with the same result. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.

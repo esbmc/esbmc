@@ -111,6 +111,16 @@ public:
     const property_locationt &loc,
     const std::string &note = "");
 
+  /// Records that an instance of \p property is left for the solver. It takes
+  /// back the Passed of an instance symex discharged, which says nothing of
+  /// this one.
+  void
+  record_undecided(const std::string &property, const property_locationt &loc);
+
+  /// Takes every Passed back: the run stopped where a later instance of a
+  /// claim symex discharged was still out of reach.
+  void withdraw_passed();
+
   /// Records \p verdict for a property no path has reached. It never displaces
   /// a row, and the first record() of the property replaces it whatever the
   /// verdicts, since that phase did reach it.
