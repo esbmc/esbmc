@@ -3745,6 +3745,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
     expr = symbol_expr(*symbol);
     reject_inexact_number_join(element, expr);
+    record_int_read(element, expr);
 
     // If the looked-up symbol is an enum class attribute with int type,
     // wrap it in the proper enum struct expression so callers that expect
@@ -4476,9 +4477,20 @@ python_converter::scope_numeric_bindings(
     before,
     include_later,
     bindings,
-    [this](const nlohmann::json &call) { return call_number_kind(call); },
+    [this](const nlohmann::json &node) -> std::string {
+      if (node.value("_type", "") != "AugAssign")
+        return call_number_kind(node);
+      const auto kind = augassign_kinds_.find(source_position(node));
+      return kind == augassign_kinds_.end() ? "" : kind->second;
+    },
     (*ast_json)["body"]);
   return bindings;
+}
+
+std::string python_converter::source_position(const nlohmann::json &node) const
+{
+  return current_python_file + ":" + std::to_string(node.value("lineno", 0)) +
+         ":" + std::to_string(node.value("col_offset", 0));
 }
 
 /// "int" or "float" for a call of a function, by name or through a module,
@@ -4496,9 +4508,7 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
     (kind != "Name" || is_class(func.value("id", ""), *ast_json)))
     return "";
 
-  const std::string key = current_python_file + ":" +
-                          std::to_string(call.value("lineno", 0)) + ":" +
-                          std::to_string(call.value("col_offset", 0));
+  const std::string key = source_position(call);
   if (
     const auto known = call_number_kinds_.find(key);
     known != call_number_kinds_.end())
@@ -4594,6 +4604,21 @@ static bool is_literal_range_counter(
       advance = true;
   }
   return initial && advance;
+}
+
+/// Whether every int bound to `name` in this scope is known and stored exactly
+/// by a double.
+bool python_converter::has_only_exact_int_bindings(
+  const std::string &name) const
+{
+  const auto bindings = scope_numeric_bindings(name, 0, true);
+  const type2tc type = migrate_type(double_type());
+  const auto is_int = [](const auto &binding) { return binding.kind == "int"; };
+  return std::any_of(bindings.begin(), bindings.end(), is_int) &&
+         std::all_of(
+           bindings.begin(), bindings.end(), [&](const auto &binding) {
+             return !is_int(binding) || stored_exactly(binding.value, type);
+           });
 }
 
 /// A name bound an int on one path and a float on another ends up one C

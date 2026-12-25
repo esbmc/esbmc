@@ -10057,7 +10057,104 @@ void python_converter::get_compound_assign(
   // Reset RHS flag
   is_converting_rhs = false;
 
+  record_augassign_kind(ast_node, rhs);
   store_compound_result(ast_node["target"], lhs, rhs, loc, target_block);
+}
+
+void python_converter::record_augassign_kind(
+  const nlohmann::json &statement,
+  const exprt &stored)
+{
+  const type2tc type = scalar_probe_type(stored.type());
+  if (type_utils::is_number_type(type))
+    augassign_kinds_[source_position(statement)] =
+      is_floatbv_type(type) ? "float" : "int";
+}
+
+static bool contains_scope_or_declaration(const nlohmann::json &node)
+{
+  static const std::set<std::string> kinds = {
+    "FunctionDef",
+    "AsyncFunctionDef",
+    "ClassDef",
+    "Lambda",
+    "Global",
+    "Nonlocal"};
+  return (node.is_object() && kinds.count(node.value("_type", "")) != 0) ||
+         std::any_of(node.begin(), node.end(), [](const auto &child) {
+           return child.is_structured() && contains_scope_or_declaration(child);
+         });
+}
+
+// Whether `name` is surely a local of `def`. A nested scope or a `global` in
+// the body leaves that open.
+static bool binds_locally(const nlohmann::json &def, const std::string &name)
+{
+  return !contains_scope_or_declaration(def["body"]) &&
+         (json_utils::count_name_bindings(def["args"], name) > 0 ||
+          json_utils::count_name_bindings(def["body"], name) > 0);
+}
+
+// Whether a function, lambda or class nested in `node` uses the `name` of the
+// scope that `node` belongs to.
+static bool is_used_by_nested_scope(
+  const nlohmann::json &node,
+  const std::string &name,
+  bool nested = false)
+{
+  const std::string type = node.is_object() ? node.value("_type", "") : "";
+  const bool function =
+    type == "FunctionDef" || type == "AsyncFunctionDef" || type == "Lambda";
+  if (nested && type == "Name" && node.value("id", "") == name)
+    return true;
+  if (function && binds_locally(node, name))
+    return false;
+  nested |= function || type == "ClassDef";
+  return std::any_of(node.begin(), node.end(), [&](const auto &child) {
+    return child.is_structured() &&
+           is_used_by_nested_scope(child, name, nested);
+  });
+}
+
+// `x /= 2` on an int binds the name to a float, as `x = x / 2` does. On the
+// spine the float takes a fresh slot, so earlier reads keep the int. Elsewhere
+// the one symbol becomes a float, which is refused unless every int it holds
+// and every read already converted survives that.
+void python_converter::rebind_compound_target_to_float(
+  const nlohmann::json &target,
+  exprt &stored,
+  exprt &rhs,
+  const locationt &loc,
+  codet &target_block)
+{
+  reject_attribute_scalar_change(stored, rhs);
+
+  const std::string name = target.value("id", "");
+  symbol_id sid = create_symbol_id();
+  sid.set_object(name);
+  const symbolt *local =
+    follow_retype_alias(symbol_table_.find_symbol(sid.to_string()));
+  const bool class_body =
+    !current_class_name_.empty() && current_func_name_.empty();
+  const bool own_name = local && !class_body && stored.is_symbol() &&
+                        stored.identifier() == local->id &&
+                        !is_used_by_nested_scope(current_scope_body(), name);
+  if (
+    own_name && loop_body_depth_ == 0 &&
+    block_nesting_ == function_body_depth_ + 1)
+  {
+    stored = symbol_expr(*mint_retyped_symbol(
+      *local, sid.to_string(), rhs.type(), loc, sid, target_block));
+    return;
+  }
+  if (
+    !own_name || local->is_parameter || int_reads_[local->id.as_string()] ||
+    !has_only_exact_int_bindings(name))
+    throw std::runtime_error(
+      "unsupported: an augmented assignment rebinds '" +
+      target.value("id", target.value("attr", "")) +
+      "' from an int to a float, which not every use of it can follow");
+  adjust_statement_types(stored, rhs);
 }
 
 void python_converter::store_compound_result(
@@ -10098,6 +10195,12 @@ void python_converter::store_compound_result(
       ->set_type(migrate_type(rhs.type()));
     stored.type() = rhs.type();
   }
+
+  if (
+    is_floatbv_type(scalar_probe_type(rhs.type())) &&
+    !is_floatbv_type(scalar_probe_type(lhs.type())) &&
+    type_utils::is_number_type(lhs.type()))
+    rebind_compound_target_to_float(target, stored, rhs, loc, target_block);
 
   mark_augassign_list_escaped(lhs, rhs);
   set_presence_flag(lhs, target, target_block);
@@ -11524,7 +11627,8 @@ bool python_converter::reject_or_defer_numpy_view_name_return(
   return true;
 }
 
-// Python does not enforce `-> int`: the caller sees the float itself, which
+// Python does not enforce `-> int`, and an unannotated function's return type
+// may follow an earlier int binding: the caller sees the float itself, which
 // the int return slot holds only when it is finite and integral (#1966).
 exprt python_converter::check_float_fits_int_return(
   const nlohmann::json &ast_node,
@@ -11532,7 +11636,8 @@ exprt python_converter::check_float_fits_int_return(
   codet &target_block)
 {
   if (
-    !current_func_annotated_int_ ||
+    !(current_func_annotated_int_ ||
+      is_bv_type(scalar_probe_type(current_func_return_type_))) ||
     !is_floatbv_type(scalar_probe_type(value.type())))
     return value;
 
@@ -11553,8 +11658,11 @@ exprt python_converter::check_float_fits_int_return(
   check.location() = location;
   check.location().user_provided(true);
   check.location().comment(
-    "a function annotated to return int returns a float that int cannot "
-    "hold; not modelled");
+    current_func_annotated_int_
+      ? "a function annotated to return int returns a float that int cannot "
+        "hold; not modelled"
+      : "a function inferred to return int returns a float that int cannot "
+        "hold; not modelled");
   target_block.copy_to_operands(check);
   return result;
 }
