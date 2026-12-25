@@ -340,7 +340,8 @@ converted to JSON; see [Java and Kotlin](/docs/jimple) for producing the input.
 
 {{% details title="Rust (experimental)" closed="true" %}} Add
 `-DENABLE_RUST_FRONTEND=On -DRUSTC=<absolute path to rustc>` to the configure
-step ([#12025](https://github.com/esbmc/esbmc/pull/12025)). The configure step
+step ([#12025](https://github.com/esbmc/esbmc/pull/12025)), or pass `-R ON` to
+`scripts/build.sh`, which also installs the toolchain through `rustup`. The configure step
 (`src/rust-frontend/CMakeLists.txt`) stops with an error unless:
 
 - the host is Linux x86_64 or macOS arm64;
