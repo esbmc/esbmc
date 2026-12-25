@@ -2,6 +2,7 @@ import ast
 import copy
 import keyword
 
+from preprocessor.binding_sites import has_yield
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
@@ -1330,8 +1331,7 @@ class CoreVisitorsMixin:
 
     def _prepare_generator_function(self, node):
         node = self._YieldFromToFor(self).visit(node)
-        is_generator = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
-        if not is_generator:
+        if not has_yield(node):
             return node, False
         if self._is_recursive_call(node.name, node.body):
             return self._transform_recursive_generator(node), False
@@ -2032,6 +2032,19 @@ class CoreVisitorsMixin:
             return isinstance(node.value, bytes)
         return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "bytes"
 
+    def _is_str_name(self, node):
+        return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "str"
+
+    def _unwrap_list_of_str(self, iterable):
+        """`s` for the loop iterable `list(s)` with s a str: both yield its
+        characters, and the comprehension list(s) is rewritten to is not a loop
+        iterable the converter supports."""
+        if (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Name)
+                and iterable.func.id == "list" and len(iterable.args) == 1 and not iterable.keywords
+                and self._is_str_name(iterable.args[0])):
+            return iterable.args[0]
+        return iterable
+
     def _maybe_rewrite_list_over_instance(self, node):
         """list(x) of a user-class instance or of bytes -> [v for v in x].
 
@@ -2039,13 +2052,15 @@ class CoreVisitorsMixin:
         so list() of a non-iterable instance verified where CPython raises
         TypeError. The comprehension iterates through the class's own protocol.
         It also reads a bytes object as the list of its integer elements, where
-        the generic builder got the length and element layout wrong (#11172).
+        the generic builder got the length and element layout wrong (#11172),
+        and a str variable as the list of its characters, where the builder
+        returned the str itself.
         """
         if not (isinstance(node.func, ast.Name) and node.func.id == "list" and len(node.args) == 1
                 and not node.keywords):
             return None
         plain_classes = getattr(self, "plain_user_classes", ())
-        if not (self._is_bytes_operand(node.args[0])
+        if not (self._is_bytes_operand(node.args[0]) or self._is_str_name(node.args[0])
                 or self._element_instance_class(node.args[0]) in plain_classes):
             return None
         elem = f"__esbmc_list_elem_{node.lineno}_{node.col_offset}"

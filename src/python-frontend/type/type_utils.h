@@ -288,6 +288,13 @@ public:
     return t.is_pointer() && is_bool_type(scalar_kind(t.subtype()));
   }
 
+  /// Whether a function returning @p t yields nothing a postcondition could
+  /// name: `-> None` or no annotation.
+  static bool returns_no_value(const typet &t)
+  {
+    return t.is_nil() || is_none_type(t) || t.is_empty();
+  }
+
   /// The `#cpp_type` of an integer type; empty for any other type.
   static irep_idt integer_spelling(const type2tc &t)
   {
@@ -414,6 +421,19 @@ public:
     }
 
     return flags;
+  }
+
+  /// Whether @p annotation names a set type: `set`, `Set`, `frozenset`, or one
+  /// of them subscripted.
+  static bool is_set_annotation(const nlohmann::json &annotation)
+  {
+    if (!annotation.is_object())
+      return false;
+    const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
+                                   ? annotation["value"]
+                                   : annotation;
+    const std::string name = base.value("id", "");
+    return name == "set" || name == "Set" || name == "frozenset";
   }
 
   // Whether an annotation spells a union with None (`T | None`,
