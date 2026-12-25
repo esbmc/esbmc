@@ -965,6 +965,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R161** | **Medium (false SUCCESSFUL, default configuration)** — found under §16 Q6, §15 M9 (R161); **FIXED**, same entry | **A truncated address counted as the address.** `address_root_and_offset` looked through every cast, so `(char *)(uintptr_t)(unsigned)(uintptr_t)&x[1] - x` folded to 1 although `x` may lie above 4 GiB. | `address_root_and_offset`, `src/util/expr/expr_simplifier.cpp`; `regression/esbmc/q6_truncated_address{,_fail}` | — | **Fixed**: a cast to a type narrower than a pointer ends the walk. |
 | **R162** | **High (false SUCCESSFUL, and a false FAILED, default configuration)** — found from WI-4's `assign` claim, §15 M9 (R162); **FIXED**, same entry | **`std::string::insert(pos, s, n)` compared a truncated count.** The model converted `n` to `int` before testing it against `strlen(s)`, so `s.insert(1, "ab", std::string::npos)` became -1, passed, and verified. The test was also `<`, here and in `assign(s, n)`, so a count equal to the length was reported as `basic_string overflow` although it is valid. | `basic_string::insert`, `basic_string::assign`, `src/cpp/library/string`; `regression/esbmc-cpp/string/string_count_range`, `string_{assign,insert}_count{,_past_end}_fail`, `string_insert_count_npos_fail` | — | **Fixed**: both assert `n <= strlen(s)` on the `size_t`, and accept 0. |
 | **R163** | **High (false SUCCESSFUL, and false FAILEDs, default configuration)** — found from R162's remaining calls, §15 M9 (R163); **FIXED**, same entry | **`std::string::insert(pos1, t, pos2, n)` tested a wrapped sum.** The model asserted `pos2 + n < t.size()` where the standard inserts `min(n, t.size() - pos2)` characters, so `n == npos` wrapped, passed, and left a wrong length: `assert(s.length() == 1)` verified where the length is 4. A range that reached the end of `t` was reported as `basic_string overflow`, here and in `assign(t, pos, n)`, as were `insert(pos, n, c)` past the old length and `assign(0, c)`. | `basic_string::insert`, `basic_string::assign`, `src/cpp/library/string`; `regression/esbmc-cpp/string/string_substr_count_range`, `string_{assign,insert}_substr_npos_fail`, `string_assign_substr_nul_fail`, `string_insert_{substr_capacity,fill,fill_capacity}_fail`, `string_assign_empty_fill_fail` | — | **Fixed**: the count is clamped, a position past the end throws `std::out_of_range`, and a fill is bounded by the model's capacity. |
+| **R164** | **High (false SUCCESSFUL, and false FAILEDs, default configuration)** — found from R163's remaining calls, §15 M9 (R164); **FIXED**, same entry | **`std::string::insert` and `replace` read a source they had already overwritten.** `t.insert(1, t)`, `t.insert(1, t.c_str())` and `t.replace(0, 1, t)` built a wrong string. `replace(pos1, n1, t, pos2, n2)` also asserted a wrapped `pos2 + n2`, so `n2 == npos` inserted nothing and verified, and every `replace` with a position reported `overflow` for a position at the end, a count past the end or an empty source. | `basic_string::insert`, `basic_string::replace`, `src/cpp/library/string`; `regression/esbmc-cpp/string/string_insert_self{,_fail}`, `string_insert_cstr_capacity_fail`, `string_replace_{clamp,clamp_npos_fail,count_capacity_fail,embedded_nul,out_of_range,out_of_range_fail,self,self_fail,wide,wide_fail}` | — | **Fixed**: the source is copied first, the counts are clamped, and a position past the end throws `std::out_of_range`. |
 
 ---
 
@@ -14686,11 +14687,49 @@ under Z3. The other C++ suites in random order, 45 s per test, cut at the
 `github_7797_flat_map{,_update}` exceed the cap on master too: run uncapped, 86
 and 269 s on master and 77 and 274 s here, over the same VCC counts.
 
+Not done: SV-COMP, the full corpus, the `irep_idt` and `level1t` drivers. Left by
+this entry: `t.insert(1, t)`, the form with no position, still gave a wrong
+string on "abc", and `replace` asserted `pos < length()` and `pos + n <=
+length()` where the standard clamps too. Fixed as R164.
+
+### M9 (R164) — 2026-12-24, `std::string` `insert` and `replace` with their own characters, and `replace`'s counts
+
+Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4
+cores, master `4d23f0c29`. These are the two items the R163 entry left. No Q step
+was taken: open PRs work on Q6, Q5 item 2 needs a design, and Q7 waits on SV-COMP.
+
+`insert(pos, t)`, `insert(pos, s)` and `insert(pos, s, n)` wrote the new prefix
+before reading the source, so a source inside the string was read after it had
+changed. The two short forms now call the counted ones, which copy the source
+first. [string.replace] throws `std::out_of_range` only for a position past the
+end and clamps both counts. The model asserted `pos1 < length()`, `pos1 + n1 <=
+length()` and a non-zero second count instead, and `pos2 + n2` wrapped for `n2 ==
+npos`: `t.replace(1, 1, x, 1, npos)` inserted nothing, so `assert(t.length() ==
+2)` is VERIFICATION SUCCESSFUL on master where the length is 4. `replace` also
+cut a source at an embedded NUL. All of its forms but the four-iterator one now
+copy the source, call `erase`, which clamps, and then `insert`. The copy avoids
+the `(const CharT *, size_t)` constructor, since the model stores `char` for
+`std::wstring` too; `string_replace_wide{,_fail}` pin that and pass both ways.
+
+The other eleven new tests fail on master and pass with the change, under both solvers;
+`string_insert_self_fail`, `string_replace_clamp_npos_fail` and
+`string_replace_self_fail` are SUCCESSFUL on master. 21 calls whose results were
+checked with libstdc++ verify under both. `ctest -R
+'esbmc-cpp/string/|string_view|stringstream|github_.*string|3387'`: 360 of 361
+pass, and `github_8698_string_view_uncaught_fail` fails on master too. The 66 C++
+tests that call `insert` or `replace` and include `<string>` pass under Z3. Of
+the 1,402 other `esbmc-cpp*` tests that include `<string>`, `<iostream>`, `<map>`
+or a like header, two fail, `ch8_5` and `github_7433_library_fail`, both on master
+too. The 988 unit tests pass. The 52 of the 66 in `esbmc-cpp/string` take 14.5 and
+15.8 s here and 14.3 and 15.6 s on master.
+
 Not done: SV-COMP, the full corpus, the `irep_idt` and `level1t` drivers. Found
-and not fixed: `t.insert(1, t)`, the form with no position, still gives a wrong
-string on "abc", for the same reason. `replace` asserts `pos < length()` and
-`pos + n <= length()` where the standard clamps too (read, not probed). Next run:
-those two, then the `level1t` driver.
+and not fixed, both on master: `append(x, 1, npos)` reports `basic_string
+overflow` where the standard clamps, and `replace(i1, i2, i3, i4)` returns the
+string unchanged. `insert(pos, x)` with a const `x` is a `PARSING ERROR`, because
+the parameter is not const. `insert(pos, s, n)` still rejects a range with an
+embedded NUL (R162). Next run: those three, then the `level1t` driver,
+which has not been measured since the encoding wall was removed.
 
 ## 16. Scale: the quadratic costs
 
