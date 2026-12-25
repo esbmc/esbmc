@@ -96,29 +96,11 @@ static exprt build_runtime_list_len_expr(
   return migrate_expr_back(typecast2tc(migrate_type(int_type()), size_call));
 }
 
-static bool is_python_list_model_type(
-  typet type,
-  const typet &list_type,
-  const namespacet &ns)
+/// Whether @p type is the list model behind at most two pointers.
+static bool is_python_list_model_type(const typet &type)
 {
-  if (type.id() == "symbol")
-    type = ns.follow(type);
-  if (type_handler::is_list_type(type))
-    return true;
-
-  typet list_object_type = list_type;
-  if (list_object_type.is_pointer())
-    list_object_type = ns.follow(list_object_type.subtype());
-
-  if (type == list_object_type)
-    return true;
-  if (!type.is_pointer())
-    return false;
-
-  typet subtype = type.subtype();
-  if (subtype.id() == "symbol")
-    subtype = ns.follow(subtype);
-  return type_handler::is_list_type(subtype) || subtype == list_object_type;
+  return type_handler::is_list_model(type) ||
+         (type.is_pointer() && type_handler::is_list_model(type.subtype()));
 }
 
 static nlohmann::json normalize_bool_index_node(const nlohmann::json &node)
@@ -637,7 +619,7 @@ symbolt *python_converter::contract_return_value_symbol(
     func_symbol && is_code_type(migrate_symbol_type(*func_symbol))
       ? to_code_type(func_symbol->get_type()).return_type()
       : typet();
-  if (returns_no_value(ret_type))
+  if (type_utils::returns_no_value(ret_type))
     return nullptr;
 
   ret_sid.set_object(var_name);
@@ -1637,10 +1619,7 @@ void python_converter::reject_numpy_shape_attr_on_nonobject_call_result(
   if (base_type.id() == "symbol")
     base_type = ns.follow(base_type);
 
-  const typet list_type = type_handler_.get_list_type();
-  if (
-    base_type.is_array() ||
-    is_python_list_model_type(base_expr.type(), list_type, ns))
+  if (base_type.is_array() || is_python_list_model_type(base_expr.type()))
     throw std::runtime_error(
       fmt::format("Cannot resolve attribute '{}' on Call result", attr_name));
 }
@@ -1664,8 +1643,7 @@ bool python_converter::should_reject_numpy_shape_attr_on_symbol(
   if (sym_type.is_array())
     return true;
 
-  const typet list_type = type_handler_.get_list_type();
-  return is_python_list_model_type(symbol.get_type(), list_type, ns);
+  return is_python_list_model_type(symbol.get_type());
 }
 
 std::optional<exprt> python_converter::try_get_numpy_bool_mask_rows_shape_attr(
@@ -3767,6 +3745,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
     expr = symbol_expr(*symbol);
     reject_inexact_number_join(element, expr);
+    record_int_read(element, expr);
 
     // If the looked-up symbol is an enum class attribute with int type,
     // wrap it in the proper enum struct expression so callers that expect
@@ -3816,10 +3795,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           break;
         }
 
-        const typet list_type = type_handler_.get_list_type();
         if (
           numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
-          is_python_list_model_type(symbol->get_type(), list_type, ns))
+          is_python_list_model_type(symbol->get_type()))
         {
           exprt list_len = build_runtime_list_len_expr(
             symbol_table_,
@@ -3848,10 +3826,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           break;
         }
 
-        const typet list_type = type_handler_.get_list_type();
         if (
           numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
-          is_python_list_model_type(symbol->get_type(), list_type, ns))
+          is_python_list_model_type(symbol->get_type()))
         {
           expr = from_integer(1, int_type());
           break;
@@ -3876,10 +3853,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           break;
         }
 
-        const typet list_type = type_handler_.get_list_type();
         if (
           numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
-          is_python_list_model_type(symbol->get_type(), list_type, ns))
+          is_python_list_model_type(symbol->get_type()))
         {
           expr = build_runtime_list_len_expr(
             symbol_table_,
@@ -4501,9 +4477,20 @@ python_converter::scope_numeric_bindings(
     before,
     include_later,
     bindings,
-    [this](const nlohmann::json &call) { return call_number_kind(call); },
+    [this](const nlohmann::json &node) -> std::string {
+      if (node.value("_type", "") != "AugAssign")
+        return call_number_kind(node);
+      const auto kind = augassign_kinds_.find(source_position(node));
+      return kind == augassign_kinds_.end() ? "" : kind->second;
+    },
     (*ast_json)["body"]);
   return bindings;
+}
+
+std::string python_converter::source_position(const nlohmann::json &node) const
+{
+  return current_python_file + ":" + std::to_string(node.value("lineno", 0)) +
+         ":" + std::to_string(node.value("col_offset", 0));
 }
 
 /// "int" or "float" for a call of a function, by name or through a module,
@@ -4521,9 +4508,7 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
     (kind != "Name" || is_class(func.value("id", ""), *ast_json)))
     return "";
 
-  const std::string key = current_python_file + ":" +
-                          std::to_string(call.value("lineno", 0)) + ":" +
-                          std::to_string(call.value("col_offset", 0));
+  const std::string key = source_position(call);
   if (
     const auto known = call_number_kinds_.find(key);
     known != call_number_kinds_.end())
@@ -4619,6 +4604,21 @@ static bool is_literal_range_counter(
       advance = true;
   }
   return initial && advance;
+}
+
+/// Whether every int bound to `name` in this scope is known and stored exactly
+/// by a double.
+bool python_converter::has_only_exact_int_bindings(
+  const std::string &name) const
+{
+  const auto bindings = scope_numeric_bindings(name, 0, true);
+  const type2tc type = migrate_type(double_type());
+  const auto is_int = [](const auto &binding) { return binding.kind == "int"; };
+  return std::any_of(bindings.begin(), bindings.end(), is_int) &&
+         std::all_of(
+           bindings.begin(), bindings.end(), [&](const auto &binding) {
+             return !is_int(binding) || stored_exactly(binding.value, type);
+           });
 }
 
 /// A name bound an int on one path and a float on another ends up one C

@@ -210,13 +210,15 @@ phase_left_properties_undecided(bool report_incomplete, smt_resultt res)
   return report_incomplete || res == P_ERROR || res == P_SMTLIB;
 }
 
-/// Whether this phase is a k-step strategy's base case, which opens and
-/// completes a round and discharges a claim only within the current k
-/// (withholds_proofs()).
+/// Whether this phase opens and completes a round, and its discharges are not
+/// yet proofs (withholds_proofs()): a k-step strategy's base case, which holds
+/// only within the current k, or its diagnostic pass, which may have assumed a
+/// claim it does not prove.
 static bool is_bounded_round(const optionst &options)
 {
-  return options.get_bool_option("base-case") &&
-         strategy_owns_property_table(options);
+  return strategy_owns_property_table(options) &&
+         (options.get_bool_option("base-case") ||
+          options.get_bool_option("diagnose-unknown-properties"));
 }
 
 /// --rounds K and --infer-rounds (K = 0) select the round model.
@@ -2700,7 +2702,7 @@ size_t bmct::barren_interleaving_budget() const
 }
 
 /// A k-step strategy clears the store once, before its first phase, and
-/// starts a round at each base case.
+/// starts a round at each base case and each diagnostic pass.
 static void prepare_property_verdicts(const optionst &options)
 {
   if (reports_multi_property_verdict(options))
@@ -4447,6 +4449,22 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
 
 void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
 {
+  // Of a k-step strategy's phases, only the base case follows real paths to
+  // the user's assertions: the forward condition skips them, and the inductive
+  // step starts from arbitrary loop states.
+  if (
+    options.get_bool_option("forward-condition") ||
+    options.get_bool_option("inductive-step"))
+    return;
+
+  // A strategy's next k may still reach what this phase does not. base-case
+  // does not tell: a single --multi-property run sets it too.
+  const bool has_larger_k = options.get_bool_option("k-induction") ||
+                            options.get_bool_option("k-induction-parallel") ||
+                            options.get_bool_option("incremental-bmc") ||
+                            options.get_bool_option("falsification");
+  const property_verdictt verdict =
+    has_larger_k ? property_verdictt::NotChecked : property_verdictt::Passed;
   const bool every_claim = options.get_bool_option("report-unreached-claims");
   std::unordered_set<const goto_programt::instructiont *> reached;
   for (const auto &step : eq.SSA_steps)
@@ -4463,9 +4481,9 @@ void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
           classified_location(options, instruction, description);
         if (loc.property_class.empty() && !every_claim)
           continue;
-        verdict_table(loc).record(
+        verdict_table(loc).record_unreached(
           property_key(instruction, description),
-          property_verdictt::Passed,
+          verdict,
           loc,
           unreached_claim_note);
       }
@@ -4479,10 +4497,7 @@ bool bmct::reports_final_verdict(smt_resultt res) const
   // A k-step run prints one table. A base case deepens rather than concludes
   // -- the loop goes on to k+1 whatever it finds -- and the diagnostic pass
   // runs after the strategy has already given up, so the driver reports both.
-  if (
-    is_bounded_round(options) ||
-    (strategy_owns_property_table(options) &&
-     options.get_bool_option("diagnose-unknown-properties")))
+  if (is_bounded_round(options))
     return false;
 
   if (res == P_SATISFIABLE)
