@@ -28,9 +28,9 @@ import copy
 import itertools
 
 from preprocessor.function_value_types import _REFLECTIVE
-from preprocessor.receiver_classes import (_assigned_literals, _binding_nodes, _bound_classes,
-                                           _constructed_classes, _module_classes, _outside_names,
-                                           _own_nodes, _parameters, _scope_blocks)
+from preprocessor.receiver_classes import (_assign, _assigned_literals, _binding_nodes,
+                                           _bound_classes, _constructed_classes, _module_classes,
+                                           _outside_names, _own_nodes, _parameters, _scope_blocks)
 from preprocessor.unbound_locals import _located
 
 _PREFIX = "_esbmc_mcl"
@@ -88,10 +88,6 @@ def _mixed(elts, bound, classes, returns):
         else:
             found |= _constructed_classes(elt, classes, returns) or set()
     return len(found) > 1
-
-
-def _assign(name, value):
-    return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
 
 
 def _unrolled(loop, fresh):
