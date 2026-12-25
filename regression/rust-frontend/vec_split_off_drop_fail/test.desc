@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: log.get\(\) != 123$
+^VERIFICATION FAILED$

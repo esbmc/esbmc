@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Write native-frontend harness crates for the behaviour "mutating immutable
 bytes", which most verify-rust-std challenges exclude (esbmc#13180,
-esbmc#13276).
+esbmc#13276, esbmc#13373).
 
 Each crate calls one function that writes through a raw pointer, targeted by
 Challenges 2, 3 and 6, on the element `k` of an array held by a static, a `let`
-binding (`let_*`) or a parameter (`param_*`). OUT/<name>/main.rs writes to a
+binding (`let_*`), a parameter (`param_*`) or a `move` closure that captures a
+binding (`capture_*`). OUT/<name>/main.rs writes to a
 `mut` one and must read SUCCESSFUL; OUT/<name>_fail/main.rs writes to an
 immutable one and must read FAILED. The index is nondeterministic, the length
 of a copy is concrete.
@@ -54,6 +55,8 @@ HOLDERS = {
     "": ("static {mutability}X: [{t}; 4] = [1, 2, 3, 4];\n\nfn main() {{", ""),
     "let_": ("fn main() {{\n    let {mutability}X: [{t}; 4] = [1, 2, 3, 4];", ""),
     "param_": ("fn run({mutability}X: [{t}; 4]) {{", "\nfn main() {\n    run([1, 2, 3, 4]);\n}\n"),
+    "capture_": ("fn main() {{\n    let {mutability}X: [{t}; 4] = [1, 2, 3, 4];\n"
+                 "    let mut run = move || {{", ";\n    run();\n}\n"),
 }
 
 

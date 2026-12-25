@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: self\.is_char_boundary\(at\)$
+^VERIFICATION FAILED$

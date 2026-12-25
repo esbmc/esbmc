@@ -1655,17 +1655,13 @@ exprt python_math::handle_remainder(
 
 exprt python_math::handle_dist(exprt p, exprt q, const nlohmann::json &element)
 {
-  // Both arguments must be tuples (struct types with tag-tuple prefix)
-  if (!p.type().is_struct() || !q.type().is_struct())
+  if (
+    !tuple_handler::is_tuple_type(p.type()) ||
+    !tuple_handler::is_tuple_type(q.type()))
     throw std::runtime_error("math.dist() arguments must be tuples");
 
   const struct_typet &p_type = to_struct_type(p.type());
   const struct_typet &q_type = to_struct_type(q.type());
-
-  if (
-    p_type.tag().as_string().find("tag-tuple") != 0 ||
-    q_type.tag().as_string().find("tag-tuple") != 0)
-    throw std::runtime_error("math.dist() arguments must be tuples");
 
   size_t p_size = p_type.components().size();
   size_t q_size = q_type.components().size();
