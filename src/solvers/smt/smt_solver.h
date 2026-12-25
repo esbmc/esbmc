@@ -1489,6 +1489,11 @@ public:
   /** Whether @p ptr names a heap object and its address lies in that object's
    *  range, one past the end included. */
   smt_astt points_into_heap(const expr2tc &ptr);
+  /** Whether a step converted so far may free a heap object, and whether a
+   *  heap object was registered after one. Never reset: a stale value only
+   *  weakens the address tie. */
+  bool heap_freed = false;
+  bool address_reusable = false;
 
   /** The SSA step being converted: its guard, the flattens its operands may
    *  hold (all a rebuild in it reads), those it makes, and the symbol it

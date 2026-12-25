@@ -318,10 +318,14 @@ void smt_solver_baset::record_flattened_pointer(
   step_flattens.insert(flat.id);
 
   for (const ptr_flatten_entry &prev : ptr_flatten_history)
+  {
+    smt_astt tied = pointer->eq(this, prev.pointer);
+    if (address_reusable)
+      tied = mk_or(tied, mk_and(flat.in_heap, prev.in_heap));
     assert_ast(mk_implies(
       mk_and(mk_and(flat.guard, prev.guard), mk_eq(address, prev.address)),
-      mk_or(
-        pointer->eq(this, prev.pointer), mk_and(flat.in_heap, prev.in_heap))));
+      tied));
+  }
 
   ptr_flatten_history.push_back(flat);
 }
@@ -375,8 +379,25 @@ void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
     record_flattened_pointer(flat.address, flat.pointer, flat.in_heap);
 }
 
+/** Whether @p alloc, a value of __ESBMC_alloc, only adds allocations to an
+ *  earlier version. */
+static bool only_allocates(const expr2tc &alloc)
+{
+  if (is_symbol2t(alloc))
+    return to_symbol2t(alloc).thename == "c:@__ESBMC_alloc";
+  if (is_with2t(alloc))
+    return is_true(to_with2t(alloc).update_value) &&
+           only_allocates(to_with2t(alloc).source_value);
+  if (is_if2t(alloc))
+    return only_allocates(to_if2t(alloc).true_value) &&
+           only_allocates(to_if2t(alloc).false_value);
+  return is_constant_array_of2t(alloc);
+}
+
 void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
 {
+  if (to_symbol2t(lhs).thename == "c:@__ESBMC_alloc" && !only_allocates(rhs))
+    heap_freed = true;
   step_assigned = to_symbol2t(lhs).get_symbol_name();
   // A byte store into a pointer held in an array or struct is a WITH around
   // the byte update.
