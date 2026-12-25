@@ -1033,7 +1033,11 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
         "volatile-check",
         "unknown-method-args-check",
         "generate-testcase",
-        "generate-json-report"})
+        "generate-json-report",
+        // violated_claim, read below, is only set where one trace is built.
+        "multi-property",
+        "parallel-solving",
+        "result-only"})
     run.set_option(unwanted, false);
   for (const char *output :
        {"witness-output-yaml",
@@ -1080,6 +1084,10 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
 // final per-VCC inductive-step check at the last k to identify which specific
 // properties could not be resolved, without impacting the main k-induction
 // loop.
+//
+// Each claim is proved with the others as induction hypotheses, so a proof
+// counts only if they are proved too. The check is repeated without the claims
+// it could not prove until it proves every claim it assumes.
 void esbmc_parseoptionst::diagnose_unknown_properties(
   optionst &options,
   goto_functionst &goto_functions,
@@ -1119,11 +1127,31 @@ void esbmc_parseoptionst::diagnose_unknown_properties(
   options.set_option("unwind", integer2string(k_step));
   options.set_option("diagnose-unknown-properties", true);
 
-  bmct bmc(goto_functions, options, context);
-
   log_progress(
     "\nDiagnosing unresolved properties (inductive step, k = {:d}):", k_step);
-  do_bmc(bmc);
+
+  // Without the one table for all k steps, each pass clears what the previous
+  // one recorded.
+  const bool one_table = options.get_bool_option("k-step-property-table");
+  auto &verdicts = goto_functionst::property_verdicts;
+  const auto unproved_count = [&verdicts] {
+    return verdicts.unproved_count() +
+           goto_functionst::reported_verdicts.unproved_count();
+  };
+  const bool undecided_before = verdicts.is_incomplete();
+  std::size_t unproved_before;
+  do
+  {
+    unproved_before = unproved_count();
+    bmct bmc(goto_functions, options, context);
+    do_bmc(bmc);
+  } while (one_table && !verdicts.is_incomplete() &&
+           unproved_count() != unproved_before);
+
+  if (undecided_before)
+    verdicts.note_incomplete();
+  if (one_table)
+    verdicts.promote_unchecked_to_passed();
 
   options.set_option("base-case", saved_base_case);
   options.set_option("forward-condition", saved_forward_condition);

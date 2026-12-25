@@ -10,6 +10,7 @@ way (stored, passed, scheduled) is refused, as is awaiting anything else.
 
 import ast
 
+from preprocessor.binding_sites import has_yield
 from preprocessor.rejection import refuse
 
 
@@ -93,10 +94,6 @@ class _Lowering(ast.NodeTransformer):
         return node
 
 
-def _is_generator(fn):
-    return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn))
-
-
 def lower_coroutines(module, module_name):
     """Rewrite each module-level `async def` in `module` as a `def`."""
     defs = [s for s in module.body if isinstance(s, ast.AsyncFunctionDef)]
@@ -105,7 +102,7 @@ def lower_coroutines(module, module_name):
     counts = _binding_counts(module)
     coroutines = {
         d.name
-        for d in defs if counts[d.name] == 1 and not d.decorator_list and not _is_generator(d)
+        for d in defs if counts[d.name] == 1 and not d.decorator_list and not has_yield(d)
     }
     lowering = _Lowering(coroutines, counts, module_name)
     for i, stmt in enumerate(module.body):

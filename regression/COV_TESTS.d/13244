@@ -1,0 +1,5 @@
+regression/esbmc-cpp/cpp/github_13244
+regression/esbmc-cpp/cpp/github_13244_fail
+regression/esbmc-cpp/cpp/github_13244_member
+regression/esbmc-cpp/cpp/github_13244_member_fail
+regression/esbmc-cpp/cpp/github_13244_null_fail

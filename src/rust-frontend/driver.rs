@@ -187,6 +187,7 @@ enum Op {
     Extent = 110,
     FnToPointer = 111,
     PointerToFn = 112,
+    Aligned = 113,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -296,6 +297,7 @@ struct FfiLocal {
     ty: usize,
     name: Slice<u8>,
     is_static: u64,
+    read_only: u64,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -376,8 +378,8 @@ const _: () = {
     assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(offset_of!(FfiOperand, high) == 32);
-    assert!(size_of::<FfiLocal>() == 32 && offset_of!(FfiLocal, name) == 8);
-    assert!(offset_of!(FfiLocal, is_static) == 24);
+    assert!(size_of::<FfiLocal>() == 40 && offset_of!(FfiLocal, name) == 8);
+    assert!(offset_of!(FfiLocal, is_static) == 24 && offset_of!(FfiLocal, read_only) == 32);
     assert!(size_of::<Statement>() == 168 && offset_of!(Statement, line) == 8);
     assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
     assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
@@ -404,6 +406,8 @@ struct Local {
     // 1: holds a borrowed constant, which outlives the function; 2: the
     // static item named `name`, one object shared by every function.
     is_static: u64,
+    // A static whose bytes are immutable: writing them is undefined behaviour.
+    read_only: bool,
 }
 struct Block {
     statements: Vec<Statement>,
@@ -2489,6 +2493,15 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
         && integer(src)
         && integer(dst)
 }
+// Asserts that the raw pointer `pointer` is a multiple of `align`.
+fn aligned(pointer: FfiOperand, align: rustc_abi::Align) -> Statement {
+    Statement {
+        op: Op::Aligned,
+        lhs: pointer,
+        variant: align.bytes() as usize,
+        ..Default::default()
+    }
+}
 // Size 0 and alignment 1: an access reads no byte and every address will do.
 fn byteless<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
@@ -2866,48 +2879,63 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         Ok(())
     }
-    // The type of `*p`, or of a field of it, when `*p` is zero-sized, of
-    // alignment 1, and holds a `()`. An access of size zero is valid at every
-    // address (`core::ptr`, "Safety"), but the frontend gives `()` one byte, so
-    // such an access does not use the pointer.
-    fn unit_pointee(&self, p: Place<'tcx>) -> Option<Ty<'tcx>> {
+    // The type of `*p`, or of a field of it, when `*p` is zero-sized. An access
+    // of size zero is valid at every aligned address (`core::ptr`, "Safety"),
+    // null included, so it does not use the pointer.
+    fn zero_sized_pointee(&self, p: Place<'tcx>) -> Option<Ty<'tcx>> {
         let env = ty::TypingEnv::fully_monomorphized();
         let (ProjectionElem::Deref, fields) = p.projection.split_first()? else {
             return None;
         };
         let pointer = self.body.local_decls[p.local].ty;
         let pointee = pointer.builtin_deref(true)?;
+        let layout = self.tcx.layout_of(env.as_query_input(pointee)).ok()?;
         if !fields
             .iter()
             .all(|e| matches!(e, ProjectionElem::Field(..)))
-            || !holds_unit_member(self.tcx, pointee, 0)
+            || !layout.is_zst()
+            || layout.is_uninhabited()
         {
-            return None;
-        }
-        let layout = self.tcx.layout_of(env.as_query_input(pointee)).ok()?;
-        if !byteless(self.tcx, pointee) || layout.is_uninhabited() {
             return None;
         }
         // A reference or a box (whose pointer is transmuted from its `NonNull`)
         // is never null; a raw pointer may be for an access of size zero.
-        let raw = pointer.is_raw_ptr()
+        let raw = pointer.is_raw_ptr();
+        let nullable = raw
             && !matches!(self.assigned(p.local.into()),
                 Some(Rvalue::Cast(CastKind::Transmute, from, _))
                     if !from.ty(&self.body.local_decls, self.tcx).is_raw_ptr());
-        if !raw {
-            self.pending.borrow_mut().push(Statement {
+        let lhs = self.local(p.local.into()).ok()?;
+        let mut pending = self.pending.borrow_mut();
+        if !nullable {
+            pending.push(Statement {
                 op: Op::NonNull,
-                lhs: self.local(p.local.into()).ok()?,
+                lhs,
                 ..Default::default()
             });
         }
+        if raw {
+            pending.push(aligned(lhs, layout.align.abi));
+        }
         Some(p.ty(self.body, self.tcx).ty)
     }
-    // The element count of a copy to the raw pointer (or `NonNull`) `dst`. A
-    // zero-sized element has no bytes, and an access of size zero is valid at
-    // every address (`core::ptr`, "Safety"), but the frontend gives `()` one
-    // byte: copy none. Alignment is required even so; an element that needs
-    // more than a byte keeps its count, and so its checks.
+    // Where a write of a `t` through a pointer to `place` goes. A write of a
+    // zero-sized value changes no byte, so it may target an immutable static:
+    // `place` is only read, which checks the pointer.
+    fn destination(&self, place: FfiOperand, t: Ty<'tcx>) -> Result<FfiOperand, String> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let layout = self.tcx.layout_of(env.as_query_input(t));
+        if !layout.is_ok_and(|layout| layout.is_zst()) {
+            return Ok(place);
+        }
+        self.build(t, 0, Op::Use, place)
+            .map_or_else(|| self.fail(self.body.span, "zero-sized write"), Ok)
+    }
+    // The element count of a copy to, or fill of, the raw pointer (or
+    // `NonNull`) `dst`. A zero-sized element has no bytes, and an access of
+    // size zero is valid at every address (`core::ptr`, "Safety"), but the
+    // frontend gives `()` one byte: copy none. Alignment is required even so;
+    // an element that needs more than a byte keeps its count, and so its checks.
     fn copy_count(&self, dst: &Operand<'tcx>, count: &Operand<'tcx>) -> Result<FfiOperand, String> {
         let dst = dst.ty(&self.body.local_decls, self.tcx);
         if byteless_pointee(self.tcx, dst) {
@@ -3025,7 +3053,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 ty: Type::Unit,
                 ..Default::default()
             }),
-            Operand::Copy(p) | Operand::Move(p) => match self.unit_pointee(*p) {
+            Operand::Copy(p) | Operand::Move(p) => match self.zero_sized_pointee(*p) {
                 Some(t) => self
                     .materialize(ConstValue::ZeroSized, t)
                     .map_or_else(|| self.fail(self.body.span, "zero-sized read"), Ok),
@@ -3459,6 +3487,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ty,
             name: format!("const#{temp}"),
             is_static,
+            read_only: false,
         });
         Some(temp)
     }
@@ -3652,13 +3681,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 }
             }
         }
-        let contents = match place {
+        let (contents, read_only) = match place {
             // A zero-sized pointee has no allocation behind its address.
-            _ if layout.is_zst() => ConstValue::ZeroSized,
-            Some((alloc_id, offset)) => ConstValue::Indirect {
-                alloc_id: self.constant_alloc(alloc_id)?,
-                offset,
-            },
+            _ if layout.is_zst() => (ConstValue::ZeroSized, false),
+            Some((alloc_id, offset)) => {
+                let alloc_id = self.constant_alloc(alloc_id)?;
+                let memory = self.tcx.global_alloc(alloc_id).unwrap_memory();
+                let read_only = memory.inner().mutability.is_not();
+                (ConstValue::Indirect { alloc_id, offset }, read_only)
+            }
             None => return None,
         };
         let contents = self.materialize(contents, object)?;
@@ -3690,6 +3721,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Some(name) => self.global_object(name, object, contents)?,
             None => self.build(object, 1, Op::Use, contents)?,
         };
+        self.temps.borrow_mut().last_mut()?.read_only = read_only;
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
         let borrow = self.build(reference, 0, Op::Ref, holder)?;
         if matches!(place, Some((id, _))
@@ -4366,8 +4398,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         span: rustc_span::Span,
     ) -> Result<Statement, String> {
         let mut s = Statement {
-            dst: match self.unit_pointee(dst).and_then(|t| self.temp(t, 0)) {
+            dst: match self.zero_sized_pointee(dst).and_then(|t| self.temp(t, 0)) {
                 Some(temp) => self.slot(temp, vec![]),
+                None if dst.is_indirect() => {
+                    self.destination(self.local(dst)?, dst.ty(self.body, self.tcx).ty)?
+                }
                 None => self.local(dst)?,
             },
             ..Default::default()
@@ -6849,12 +6884,11 @@ fn lower<'tcx>(
                             let t = destination.ty(&body.local_decls, tcx).ty;
                             ctx.push_validity(place, t, false)?;
                         }
-                        ctx.flush(&mut stmts, line);
-                        stmts.push(match rest {
+                        let access = match rest {
                             [value] => Statement {
                                 op: Op::Use,
                                 line,
-                                dst: place,
+                                dst: ctx.destination(place, value.node.ty(&body.local_decls, tcx))?,
                                 lhs: ctx.operand(&value.node)?,
                                 ..Default::default()
                             },
@@ -6865,7 +6899,9 @@ fn lower<'tcx>(
                                 lhs: place,
                                 ..Default::default()
                             },
-                        });
+                        };
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(access);
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
@@ -6991,15 +7027,37 @@ fn lower<'tcx>(
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         let operands: Box<[FfiOperand]> = Box::new([ctx.slot(scratch, vec![])]);
                         let (lhs, rhs) = (ctx.raw_pointer(&x.node)?, ctx.raw_pointer(&y.node)?);
+                        let layout = tcx
+                            .layout_of(
+                                ty::TypingEnv::fully_monomorphized().as_query_input(pointee),
+                            )
+                            .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
                         ctx.flush(&mut stmts, line);
-                        stmts.push(Statement {
-                            op: Op::SwapOverlapping,
-                            line,
-                            lhs,
-                            rhs,
-                            operands: Slice::from_slice(&operands),
-                            ..Default::default()
-                        });
+                        if layout.is_zst() {
+                            // Unlike `read` and `write`, not valid for null.
+                            for pointer in [lhs, rhs] {
+                                stmts.push(Statement {
+                                    op: Op::NonNull,
+                                    line,
+                                    lhs: pointer,
+                                    variant: 1,
+                                    ..Default::default()
+                                });
+                                stmts.push(Statement {
+                                    line,
+                                    ..aligned(pointer, layout.align.abi)
+                                });
+                            }
+                        } else {
+                            stmts.push(Statement {
+                                op: Op::SwapOverlapping,
+                                line,
+                                lhs,
+                                rhs,
+                                operands: Slice::from_slice(&operands),
+                                ..Default::default()
+                            });
+                        }
                         ctx.arena.borrow_mut().operands.push(operands);
                         t.op = Op::Goto;
                         t.target = target.as_usize();
@@ -7220,6 +7278,12 @@ fn lower<'tcx>(
                                 }
                             }
                             // `mem::swap`: two disjoint places of one type exchange values.
+                            // As in `copy_count`: a swap of no bytes writes none.
+                            ("typed_swap_nonoverlapping", [x, _])
+                                if byteless_pointee(tcx, x.node.ty(&body.local_decls, tcx)) =>
+                            {
+                                (Op::Use, unit, unit)
+                            }
                             ("typed_swap_nonoverlapping", [x, y])
                                 if thin_pointer(tcx, x.node.ty(&body.local_decls, tcx))
                                     && x.node.ty(&body.local_decls, tcx)
@@ -7247,8 +7311,10 @@ fn lower<'tcx>(
                                 let index = ctx
                                     .temp(tcx.types.usize, 0)
                                     .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
-                                operands =
-                                    Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                                operands = Box::new([
+                                    ctx.copy_count(&pointer.node, &count.node)?,
+                                    ctx.slot(index, vec![]),
+                                ]);
                                 (
                                     Op::WriteBytes,
                                     ctx.operand(&pointer.node)?,
@@ -7861,6 +7927,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                         ty: l.ty,
                         name: Slice::from_slice(l.name.as_bytes()),
                         is_static: l.is_static.into(),
+                        read_only: l.read_only.into(),
                     })
                     .collect()
             })
