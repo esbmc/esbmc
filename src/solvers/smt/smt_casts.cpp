@@ -583,7 +583,7 @@ smt_astt smt_solver_baset::name_object_by_value(
   smt_astt reused,
   bool from_byte_update)
 {
-  tie_base_addrspace_to_objects();
+  tie_base_addrspace_to_invalid();
   smt_astt pointer = convert_ast(ptr);
   smt_astt obj = pointer->project(this, 0);
   smt_astt same_object = obj->eq(

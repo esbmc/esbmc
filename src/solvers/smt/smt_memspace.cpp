@@ -921,6 +921,13 @@ smt_astt smt_solver_baset::init_pointer_obj(
   return ptr_val;
 }
 
+bool smt_solver_baset::may_assert_lazily() const
+{
+  return supports_assumptions() &&
+         !options.get_bool_option("smt-formula-only") &&
+         !options.get_bool_option("smt-formula-too");
+}
+
 void smt_solver_baset::register_layout(
   unsigned int obj_num,
   const BigInt &reserved)
@@ -930,9 +937,7 @@ void smt_solver_baset::register_layout(
     (object_layouts.empty() ? std::max(first_object_address(), BigInt(2))
                             : object_layouts.back().extent) +
     reserved;
-  const bool lazy = registering_lazily && supports_assumptions() &&
-                    !options.get_bool_option("smt-formula-only") &&
-                    !options.get_bool_option("smt-formula-too");
+  const bool lazy = registering_lazily && may_assert_lazily();
   object_layouts.push_back(
     {obj_num,
      current_valid_objects_sym,
@@ -1141,7 +1146,7 @@ bool smt_solver_baset::assert_overlapping_layouts()
     "layout round: asserted {} of {} lazy layouts",
     overlapping.size(),
     lazy_layouts.size());
-  return !overlapping.empty();
+  return assert_lazy_ties() || !overlapping.empty();
 }
 
 smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
@@ -1351,9 +1356,10 @@ void smt_solver_baset::bump_addrspace_array(
   if (eager_addrspace())
     convert_assign(tuple_addrspace_store(
       addr_space_arr_type, version, idx, val, machine_ptr));
-  addrspace_stores.push_back({version, idx, val, ctx_level, std::nullopt});
-  if (base_addrspace_tied)
-    tie_base_addrspace(idx, val);
+  else
+    addrspace_stores.push_back({version, idx, val, ctx_level, std::nullopt});
+  if (base_addrspace_read_at)
+    tie_base_addrspace(idx, val, may_assert_lazily());
 }
 
 void smt_solver_baset::assert_addrspace_stores(unsigned int version)
@@ -1393,8 +1399,8 @@ expr2tc smt_solver_baset::addrspace_read(
   const expr2tc &obj)
 {
   lay_out_objects();
-  if (version != base_addrspace && !oldest_addrspace_read)
-    oldest_addrspace_read = {version, ctx_level};
+  if (!base_addrspace_read_at)
+    base_addrspace_read_at = ctx_level;
   if (!eager_addrspace())
     assert_addrspace_stores(version);
   if (eager_addrspace() || *tuple_addrspace)
@@ -1411,28 +1417,46 @@ expr2tc smt_solver_baset::addrspace_read(
   return index2tc(ptraddr_type2(), addrspace_array(version, member), obj);
 }
 
-void smt_solver_baset::tie_base_addrspace(unsigned int idx, const expr2tc &val)
+void smt_solver_baset::tie_base_addrspace(
+  unsigned int idx,
+  const expr2tc &val,
+  bool lazily)
 {
   expr2tc obj = constant_int2tc(machine_ptr, BigInt(idx));
   for (unsigned int m = 0; m < 2; m++)
-    assert_expr(equality2tc(
-      addrspace_read(base_addrspace, m, obj), range_member(val, m)));
+  {
+    expr2tc tie =
+      equality2tc(addrspace_read(base_addrspace, m, obj), range_member(val, m));
+    if (lazily)
+      lazy_ties.push_back({tie, ctx_level, std::nullopt});
+    else
+      assert_expr(tie);
+  }
 }
 
-void smt_solver_baset::tie_base_addrspace_to_objects()
+bool smt_solver_baset::assert_lazy_ties()
 {
-  if (base_addrspace_tied)
-    return;
-  base_addrspace_tied = ctx_level;
-  // Indexed, with a copy: a tie may register an object, growing the vector.
-  for (size_t i = 0; i < addrspace_stores.size(); i++)
+  bool asserted = false;
+  for (lazy_tiet &t : lazy_ties)
   {
-    const addrspace_storet s = addrspace_stores[i];
-    if (
-      s.idx == pointer_logic.back().get_invalid_object() ||
-      (oldest_addrspace_read && s.version > oldest_addrspace_read->version))
-      tie_base_addrspace(s.idx, s.range);
+    if (t.asserted_at)
+      continue;
+    assert_expr(t.tie);
+    t.asserted_at = ctx_level;
+    asserted = true;
   }
+  return asserted;
+}
+
+void smt_solver_baset::tie_base_addrspace_to_invalid()
+{
+  if (invalid_tied_at)
+    return;
+  invalid_tied_at = ctx_level;
+  tie_base_addrspace(
+    pointer_logic.back().get_invalid_object(),
+    symbol2tc(addr_space_type, "__ESBMC_ptr_addr_range_1"),
+    false);
 }
 
 unsigned int smt_solver_baset::cur_addrspace() const

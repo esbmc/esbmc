@@ -310,8 +310,9 @@ public:
    *  int-to-pointer casts, so a model rarely overlaps it and most of those
    *  quadratic constraints are never asserted (#10796). */
   void convert_laid_out_lazily(const expr2tc &expr);
-  /** Assert the deferred non-overlap constraints the current model violates.
-   *  @return Whether any was asserted, i.e. whether the model is spurious. */
+  /** Assert the deferred non-overlap constraints the current model violates
+   *  and every range held back.
+   *  @return Whether any was asserted, i.e. whether to solve again. */
   bool assert_overlapping_layouts();
 
   /** Get the satisfying assignment using the type.
@@ -1048,21 +1049,26 @@ public:
   /** init_addr_space_array() starts the version count here; every other
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
-  void tie_base_addrspace(unsigned int idx, const expr2tc &val);
-  /** Gives the base version the range of every object a read may look up
-   *  before its store: those stored after the oldest read, those registered
-   *  from now on, and INVALID, which a cast may name. */
-  void tie_base_addrspace_to_objects();
-  /** The context level the base version was tied at; empty when no cast to a
-   *  pointer needed it. */
-  std::optional<unsigned int> base_addrspace_tied;
-  struct oldest_addrspace_readt
+  void tie_base_addrspace(unsigned int idx, const expr2tc &val, bool lazily);
+  /** A range tie_base_addrspace() holds back until a model is found or a
+   *  context is pushed: asserted at once, they slow Z3 down (#13449). */
+  struct lazy_tiet
   {
-    unsigned int version;
+    expr2tc tie;
     unsigned int level;
+    std::optional<unsigned int> asserted_at;
   };
-  /** The first read still live; versions only grow, so none is older. */
-  std::optional<oldest_addrspace_readt> oldest_addrspace_read;
+  std::vector<lazy_tiet> lazy_ties;
+  /** @return Whether any was still held back. */
+  bool assert_lazy_ties();
+  /** The context level of the first live read. It finds an object registered
+   *  later only in the base version, which is therefore given that object's
+   *  range. */
+  std::optional<unsigned int> base_addrspace_read_at;
+  /** Gives the base version INVALID's range, for a cast from an integer to
+   *  name it; done at the context level invalid_tied_at. */
+  void tie_base_addrspace_to_invalid();
+  std::optional<unsigned int> invalid_tied_at;
   /** The object of a pointer convert_typecast_to_ptr() made, the context
    *  level it was made at, and the one close_int_to_ptr_objects() closed it
    *  at. */
@@ -1220,6 +1226,9 @@ public:
     std::optional<unsigned int> asserted_at;
   };
   std::vector<lazy_layoutt> lazy_layouts;
+  /** Whether the solver can be asked again after a model, and no formula is
+   *  dumped that would lack the constraints held back. */
+  bool may_assert_lazily() const;
   bool registering_lazily = false;
 
   /** Typecast data to bools */
