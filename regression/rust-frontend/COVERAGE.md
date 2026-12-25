@@ -5739,3 +5739,25 @@ and its drop were calls into alloc. No irep2 extension, no C++ change, no shared
 
 - Limitations: those in the matrix row.
 - Next run: `String::drain`, whose drop needs a body as `String::clone` has, then `Hash` of `Box<T>`.
+
+## Dangling references increment (esbmc#13430)
+
+A false proof: the validity check of esbmc#13387 did not look at the pointee. No irep2 extension and no
+shared code. The FFI's type entry gains rustc's size, and `validity` a kind for `MaybeDangling`.
+
+- Fixtures (new, 20): `github_13430_*`, `dangling_reference_*`. Master proves 11 of the 12 `_fail` ones;
+  `dangling_reference_manually_drop_fail` (null) already failed there.
+- GOTO (`github_13430_fail`), added to the condition of the `ASSERT`:
+  `&& ((unsigned char *)(*src))[0] <= 255 && ((unsigned char *)(*src))[3] <= 255
+  // read of an invalid value`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1883/1883, Z3 4.8.12 1882/1883,
+  `KNOWNBUG` ones included. `box_order_sort_pass` exceeds 120 s under Z3; it has no `unsafe` code, its
+  GOTO is the same on master, and master proves it in 178 s. Built with LLVM 18.
+- Miri (nightly-2026-05-01): 20/20 agree. Native oracle: the 8 `_pass` ones agree; the undefined
+  behaviour of the `_fail` ones does not panic. Kani not run (0.69.0 checks a reference only for null).
+- Mutation, under both solvers: without the read of the first byte `dangling_reference_before_start_fail`
+  fails; of the last, `_past_end_fail`, or for a slice `_slice_fail` and `_slice_layout_fail`; with
+  rustc's size as a slice's stride `_slice_layout_fail`; without the `isize::MAX` bound
+  `_slice_length_fail`; without the exceptions for an empty slice, a zero-sized pointee and
+  `MaybeDangling`, `_slice_empty_pass`, `_zero_sized_pass` and `_manually_drop_pass`.
+- Coverage: unmeasured.
