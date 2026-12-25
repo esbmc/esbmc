@@ -17289,6 +17289,46 @@ Not done: the Bitwuzla backend, SV-COMP, the full corpus, line coverage, the
 Mode C proof. Still building the chain: `i == 3 || i == 5` and `i < n` with
 `n <= 16`; `i - 1` is in #12797, `/` and `>>` in #12786. Next run: `i < n`.
 
+**The fold, bounded through a boolean and through `>>`, `<<` and `/` by a
+variable (2026-12-24, Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.13.3,
+Ubuntu 24.04, LLVM 18, 4 cores, master `50c9e3cfb`).**
+`(int *)((uintptr_t)g + 4 * k)` still built the chain when `k` was `a > b`, `!a` or a `_Bool`, and when it
+was `i >> n`, `1u << n` or `i / n` for bounded operands, because
+`non_negative_bound` took neither a boolean nor a non-constant count or divisor.
+A boolean is now 0 or 1, and a count or divisor contributes its own bounds: the
+least one gives the upper bound of a quotient, the greatest one that of a left
+shift. A divisor must be known to be at least 1 and a count below the width. Of
+14 shapes probed eight built the chain on master and fold now; `i < 17` over
+`int g[16]` keeps it. Probe: C blocks, each over its own `int g_k[16]`, `s !=
+123456789 || nondet_int()` asserted, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice`, "Runtime decision procedure" in seconds, one run
+each, master / change; `VERIFICATION SUCCESSFUL` throughout:
+
+| Index, C | Z3 | Bitwuzla |
+|---|---|---|
+| `a > 7`, 4 | 0.715 / 0.007 | 0.112 / 0.001 |
+| `a > 7`, 8 | 2.99 / 0.023 | 0.680 / 0.002 |
+| `a > 7`, 16 | 33.0 / 0.080 | 12.1 / 0.004 |
+| `i >> n`, 16 | 110 / 0.094 | 14.7 / 0.009 |
+| `1u << n`, 16 | 65.1 / 0.073 | 16.2 / 0.004 |
+| `i / n`, 16 | 189 / 0.558 | 31.5 / 0.009 |
+
+`q6_operand_bound_formula` fails on master; `q6_operand_bound{,_fail}` pass both
+ways. `q6_bool_bound_outside_fail`,
+`q6_variable_{shl,shr,quotient}_outside_fail` and
+`q6_variable_divisor_{zero,sign}_fail` each turn `SUCCESSFUL` under one mutation
+of a bound. All give the same results under both solvers. 400 generated programs
+with random indexes of these operators have the same verdict on master and with
+the change; 146 of them fold only with it. The 985 unit tests pass. `ctest -R
+'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|shl|shr|div|pointer_arith|cast|bitwise'`
+less the Python, Solidity, Jimple and Rust suites: no failure in 752, 8 skipped.
+`ctest -L '^esbmc/$' -j4` in random order with a 45 s per-test cap, cut at the
+10-minute cap: 2,445 passed and 9 failed, all 9 for want of Boolector, which
+this build lacks. Not done: SV-COMP, the full corpus, line coverage, the Mode C
+proof. A shift count known only from its type still builds the chain, as does
+`/` by an `n` with only `n != 0` known when `n` is signed. Next run: once the
+open Q6 PRs merge, re-probe which shapes are left.
+
 **The fold, bounded by another variable (2026-12-22, Linux x86-64, Release,
 Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
 `0ffe02945`).** `i < n` with `n <= 16`, the last shape listed above that no open
