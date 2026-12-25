@@ -210,13 +210,15 @@ phase_left_properties_undecided(bool report_incomplete, smt_resultt res)
   return report_incomplete || res == P_ERROR || res == P_SMTLIB;
 }
 
-/// Whether this phase is a k-step strategy's base case, which opens and
-/// completes a round and discharges a claim only within the current k
-/// (withholds_proofs()).
+/// Whether this phase opens and completes a round, and its discharges are not
+/// yet proofs (withholds_proofs()): a k-step strategy's base case, which holds
+/// only within the current k, or its diagnostic pass, which may have assumed a
+/// claim it does not prove.
 static bool is_bounded_round(const optionst &options)
 {
-  return options.get_bool_option("base-case") &&
-         strategy_owns_property_table(options);
+  return strategy_owns_property_table(options) &&
+         (options.get_bool_option("base-case") ||
+          options.get_bool_option("diagnose-unknown-properties"));
 }
 
 /// --rounds K and --infer-rounds (K = 0) select the round model.
@@ -2700,7 +2702,7 @@ size_t bmct::barren_interleaving_budget() const
 }
 
 /// A k-step strategy clears the store once, before its first phase, and
-/// starts a round at each base case.
+/// starts a round at each base case and each diagnostic pass.
 static void prepare_property_verdicts(const optionst &options)
 {
   if (reports_multi_property_verdict(options))
@@ -4495,10 +4497,7 @@ bool bmct::reports_final_verdict(smt_resultt res) const
   // A k-step run prints one table. A base case deepens rather than concludes
   // -- the loop goes on to k+1 whatever it finds -- and the diagnostic pass
   // runs after the strategy has already given up, so the driver reports both.
-  if (
-    is_bounded_round(options) ||
-    (strategy_owns_property_table(options) &&
-     options.get_bool_option("diagnose-unknown-properties")))
+  if (is_bounded_round(options))
     return false;
 
   if (res == P_SATISFIABLE)
