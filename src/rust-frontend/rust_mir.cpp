@@ -675,6 +675,10 @@ private:
     const locationt &loc);
   void distance_precondition(const rust_statementt &object);
   void storage(const rust_statementt &object);
+  void mark_read_only(
+    typet &type,
+    const rust_slicet<rust_localt> &all,
+    const rust_localt &local) const;
   void allocation(const rust_terminatort &object);
   expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
@@ -5086,6 +5090,28 @@ std::vector<size_t> block_order(const rust_functiont &input)
   return order;
 }
 
+// Symex reports a write through a pointer to an object whose type is marked.
+void convertert::mark_read_only(
+  typet &type,
+  const rust_slicet<rust_localt> &all,
+  const rust_localt &local) const
+{
+  if (local.is_static)
+  {
+    type.cmt_constant(local.read_only != 0);
+    return;
+  }
+  type.set("#immutable_binding", local.read_only != 0);
+  if (local.read_only <= 1)
+    return;
+  if (local.read_only >= all.size)
+    invalid("invalid immutability marker");
+  const auto &marker = all.data[local.read_only];
+  type.set(
+    "#immutable_while",
+    local_id(function_id, local.read_only, text(marker.name)));
+}
+
 void convertert::function(size_t which)
 {
   const auto &input = mir.functions.data[which];
@@ -5118,10 +5144,7 @@ void convertert::function(size_t which)
     // Assigned the borrowed constant before each borrow.
     symbol.static_lifetime = local.is_static != 0;
     typet symbol_type = object_type(type);
-    if (local.is_static)
-      symbol_type.cmt_constant(local.read_only != 0);
-    else
-      symbol_type.set("#immutable_binding", local.read_only != 0);
+    mark_read_only(symbol_type, input.locals, local);
     symbol.set_type(symbol_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
