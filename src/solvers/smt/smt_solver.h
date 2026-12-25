@@ -1432,6 +1432,8 @@ public:
     /** The flattening step's guard: an unexecuted step can flatten any
      *  pointer. */
     smt_astt guard;
+    /** Whether the pointer names an object other than NULL and INVALID. */
+    smt_astt in_object;
     unsigned int level;
     size_t id;
   };

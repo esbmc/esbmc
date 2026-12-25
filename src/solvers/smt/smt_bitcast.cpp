@@ -205,7 +205,9 @@ static expr2tc flatten_to_bitvector(const expr2tc &new_expr)
  * every pointer a bitcast flattens.
  *
  * Flattened pointers sharing an address are tied: two values with the same
- * object representation compare equal (C17 6.2.6.1p4). A rebuilt pointer is
+ * object representation compare equal (C17 6.2.6.1p4). Exempt are two that
+ * each name an object: live objects lie apart already, and an allocation may
+ * reuse the address of a freed one (#13402). A rebuilt pointer is
  * not tied but defined: it is the flattened pointer its bits came from, or the
  * address-space reconstruction when none matches. Tying the reconstruction
  * instead pins it to the live object at that address and makes a NULL-based
@@ -271,7 +273,7 @@ smt_astt smt_solver_baset::encode_pointer_repr(
   smt_astt pointer = convert_ast(ptr);
   flattened.emplace(
     bitcast2tc(to_type, ptr),
-    ptr_flatten_entry{address, pointer, nullptr, ctx_level, 0});
+    ptr_flatten_entry{address, pointer, nullptr, nullptr, ctx_level, 0});
   record_flattened_pointer(address, pointer);
   // A symbol reaches a later step through ptr_flow instead.
   if (expr2tc value = folded_pointer(ptr); !is_symbol2t(value))
@@ -283,10 +285,15 @@ void smt_solver_baset::record_flattened_pointer(
   smt_astt address,
   smt_astt pointer)
 {
+  smt_astt object = pointer->project(this, 0);
+  smt_astt in_object = mk_not(mk_or(
+    object->eq(this, null_ptr_ast->project(this, 0)),
+    object->eq(this, invalid_ptr_ast->project(this, 0))));
   const ptr_flatten_entry flat{
     address,
     pointer,
     step_guard ? step_guard : mk_smt_bool(true),
+    in_object,
     ctx_level,
     flatten_count++};
   step_flattens.insert(flat.id);
@@ -294,7 +301,9 @@ void smt_solver_baset::record_flattened_pointer(
   for (const ptr_flatten_entry &prev : ptr_flatten_history)
     assert_ast(mk_implies(
       mk_and(mk_and(flat.guard, prev.guard), mk_eq(address, prev.address)),
-      pointer->eq(this, prev.pointer)));
+      mk_or(
+        pointer->eq(this, prev.pointer),
+        mk_and(flat.in_object, prev.in_object))));
 
   ptr_flatten_history.push_back(flat);
 }
