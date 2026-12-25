@@ -4,6 +4,7 @@
 #include <goto-programs/goto_functions.h>
 #include <goto-programs/loopst.h>
 #include <util/irep/std_types.h>
+#include <functional>
 #include <unordered_map>
 #include <optional>
 #include <unordered_set>
@@ -30,6 +31,33 @@ expr2tc havoc_object_function();
 std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
   const goto_programt &program,
   goto_programt::const_targett head);
+
+/// Calls \p f with \p e and each expression inside it.
+void for_each_subexpr(
+  const expr2tc &e,
+  const std::function<void(const expr2tc &)> &f);
+
+/// Whether a value of \p type can hold a data address. CIL computes field
+/// addresses in integers, `(unsigned long)p + off`, so a pointer-wide integer
+/// can, unless \p wide_integers is unset.
+bool carries_address(const type2tc &type, bool wide_integers = true);
+
+/// What \p instr reads, and the variable it assigns whole, if any. A DEAD
+/// reads nothing.
+void reads_and_assigns(
+  const goto_programt::instructiont &instr,
+  std::vector<irep_idt> &reads,
+  irep_idt &assigned);
+
+/// The parameters of \p callee and the variables its body declares.
+std::unordered_set<irep_idt, irep_id_hash>
+local_names(const goto_functiont &callee);
+
+/// Whether a write to \p target may change a pointer kept in memory other than
+/// the variables \p unaliased.
+bool stores_pointer(
+  const expr2tc &target,
+  const std::unordered_set<irep_idt, irep_id_hash> &unaliased);
 
 /// Which instructions of a loop its writes are collected over.
 enum class loop_walkt
@@ -86,6 +114,8 @@ protected:
     /// it writes through one it cannot name. See loopst::add_written_pointer.
     loopst::loop_varst written_pointers;
     bool unnamed_write = false;
+    /// Whether the callee may change a pointer outside its own variables.
+    bool stores_pointer = false;
     /// The variables whose address the callee takes.
     std::unordered_set<irep_idt, irep_id_hash> address_taken;
 
@@ -133,7 +163,8 @@ protected:
     const code_function_call2t &call,
     std::vector<irep_idt> &in_progress,
     function_summaryt &local,
-    std::vector<expr2tc> &written_ptrs);
+    std::vector<expr2tc> &written_ptrs,
+    const std::unordered_set<irep_idt, irep_id_hash> &locals);
 
   static void apply_callee_summary(
     loopst &loop,

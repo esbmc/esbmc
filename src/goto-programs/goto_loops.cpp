@@ -108,6 +108,75 @@ expr2tc havoc_object_function()
     "c:@F@__ESBMC_havoc_object");
 }
 
+void for_each_subexpr(
+  const expr2tc &e,
+  const std::function<void(const expr2tc &)> &f)
+{
+  if (is_nil_expr(e))
+    return;
+  f(e);
+  e->foreach_operand([&f](const expr2tc &op) { for_each_subexpr(op, f); });
+}
+
+bool carries_address(const type2tc &type, bool wide_integers)
+{
+  if (is_pointer_type(type))
+    return !is_code_type(to_pointer_type(type).subtype);
+  if (is_bv_type(type))
+    return wide_integers && type->get_width() >= config.ansi_c.pointer_width();
+  if (is_array_type(type))
+    return carries_address(to_array_type(type).subtype, wide_integers);
+  if (is_struct_type(type) || is_union_type(type))
+  {
+    const std::vector<type2tc> members = struct_union_members(type);
+    return std::any_of(
+      members.begin(), members.end(), [wide_integers](const type2tc &m) {
+        return carries_address(m, wide_integers);
+      });
+  }
+  return is_symbol_type(type);
+}
+
+void reads_and_assigns(
+  const goto_programt::instructiont &instr,
+  std::vector<irep_idt> &reads,
+  irep_idt &assigned)
+{
+  const auto read = [&reads](const expr2tc &e) {
+    for_each_subexpr(e, [&reads](const expr2tc &sub) {
+      if (is_symbol2t(sub))
+        reads.push_back(to_symbol2t(sub).thename);
+    });
+  };
+  expr2tc target;
+  if (instr.is_assign())
+  {
+    target = to_code_assign2t(instr.code).target;
+    read(to_code_assign2t(instr.code).source);
+  }
+  else if (instr.is_function_call())
+  {
+    const code_function_call2t &call = to_code_function_call2t(instr.code);
+    target = call.ret;
+    read(call.function);
+    for (const expr2tc &op : call.operands)
+      read(op);
+  }
+  else if (instr.is_decl())
+  {
+    assigned = to_code_decl2t(instr.code).value;
+    read(to_code_decl2t(instr.code).init);
+  }
+  else if (instr.type != DEAD)
+    read(instr.code);
+  read(instr.guard);
+
+  if (!is_nil_expr(target) && is_symbol2t(target))
+    assigned = to_symbol2t(target).thename;
+  else
+    read(target);
+}
+
 /// The instructions that can follow \p from. A run may go on past a failed
 /// assertion (--multi-property, #7900).
 static std::vector<goto_programt::const_targett>
@@ -480,7 +549,8 @@ void goto_loopst::function_summaryt::bind_arguments(
 
 using local_namest = std::unordered_set<irep_idt, irep_id_hash>;
 
-static local_namest callee_local_names(const goto_functiont &callee)
+std::unordered_set<irep_idt, irep_id_hash>
+local_names(const goto_functiont &callee)
 {
   local_namest locals;
   if (is_code_type(callee.type))
@@ -511,7 +581,7 @@ writes_callee_local(const expr2tc &target, const local_namest &locals)
 void goto_loopst::function_summaryt::drop_callee_locals(
   const goto_functiont &callee)
 {
-  const local_namest locals = callee_local_names(callee);
+  const local_namest locals = local_names(callee);
 
   for (loopst::loop_varst *vars : {&modified, &unmodified})
     for (auto it = vars->begin(); it != vars->end();)
@@ -595,6 +665,7 @@ void goto_loopst::merge_summary(
   out.written_pointers.insert(
     from.written_pointers.begin(), from.written_pointers.end());
   out.unnamed_write |= from.unnamed_write;
+  out.stores_pointer |= from.stores_pointer;
   out.address_taken.insert(
     from.address_taken.begin(), from.address_taken.end());
 }
@@ -628,6 +699,16 @@ static bool is_unassigned_parameter(
          !modified.count(ptr);
 }
 
+bool stores_pointer(
+  const expr2tc &target,
+  const std::unordered_set<irep_idt, irep_id_hash> &unaliased)
+{
+  if (is_nil_expr(target) || !carries_address(target->type, false))
+    return false;
+  const expr2tc object = whole_object(target);
+  return !is_symbol2t(object) || !unaliased.count(to_symbol2t(object).thename);
+}
+
 void goto_loopst::note_pointer_write(
   const expr2tc &target,
   function_summaryt &local,
@@ -652,7 +733,8 @@ bool goto_loopst::summarise_call(
   const code_function_call2t &call,
   std::vector<irep_idt> &in_progress,
   function_summaryt &local,
-  std::vector<expr2tc> &written_ptrs)
+  std::vector<expr2tc> &written_ptrs,
+  const std::unordered_set<irep_idt, irep_id_hash> &locals)
 {
   if (is_dereference2t(call.function))
   {
@@ -662,6 +744,7 @@ bool goto_loopst::summarise_call(
   }
 
   note_pointer_write(call.ret, local, written_ptrs);
+  local.stores_pointer |= stores_pointer(call.ret, locals);
   collect_loop_symbols(call.ret, local.modified);
 
   const irep_idt &callee = to_symbol2t(call.function).thename;
@@ -724,7 +807,7 @@ bool goto_loopst::compute_function_summary(
   bool complete = true;
   function_summaryt local;
   std::vector<expr2tc> written_ptrs;
-  const local_namest locals = callee_local_names(it->second);
+  const local_namest locals = local_names(it->second);
 
   for (const auto &instr : it->second.body.instructions)
   {
@@ -737,6 +820,7 @@ bool goto_loopst::compute_function_summary(
       const expr2tc &target = to_code_assign2t(instr.code).target;
       if (!writes_callee_local(target, locals))
         note_pointer_write(target, local, written_ptrs);
+      local.stores_pointer |= stores_pointer(target, locals);
       collect_lhs_symbols(target, local);
     }
     else if (instr.is_function_call())
@@ -745,7 +829,8 @@ bool goto_loopst::compute_function_summary(
             to_code_function_call2t(instr.code),
             in_progress,
             local,
-            written_ptrs))
+            written_ptrs,
+            locals))
         complete = false;
     }
     else if (instr.is_goto() || instr.is_assert() || instr.is_assume())

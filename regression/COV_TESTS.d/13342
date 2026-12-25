@@ -1,0 +1,5 @@
+regression/loop-invariants/github_13310
+regression/loop-invariants/github_13310_alias_fail
+regression/loop-invariants/github_13310_callee_assigns_fail
+regression/loop-invariants/github_13310_loaded_fail
+regression/loop-invariants/github_13310_member
