@@ -13,11 +13,14 @@ def other() -> int:
 
 class A:
 
+    def __init__(self) -> None:
+        self.base = 10
+
     def grow(self) -> int:
         b = b"abc"
         n = len(b)
         b = b"pqrst"
-        return n * 10 + len(b)
+        return n * self.base + len(b)
 
 
 a = b"abc"
