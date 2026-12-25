@@ -424,8 +424,9 @@ smt_astt array_convt::unbounded_array_ite(
   // Add storage for the eventual collation of all these values
   array_valuation[new_arr_id].emplace_back();
 
-  add_new_indexes();
+  // add_new_indexes re-executes this ite, so the arrays must be joined first.
   join_array_indexes();
+  add_new_indexes();
   execute_new_updates();
   add_array_equalities();
 
