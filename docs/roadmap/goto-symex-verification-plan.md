@@ -7,11 +7,12 @@ SMT backend.
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
 **Status (body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as
-milestones (§10). Record later results only as dated entries in §15 and §16: a
-list of them here made every open PR that added one conflict.
-"§15 M9 (…)" has since become the running defect log: every soundness fix adds
-a §9.2 row and a §15 entry under that heading, and the register now runs to
-R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
+milestones (§10). **Results after 2026-12-25 are in
+[`goto-symex-verification-log/`](goto-symex-verification-log/README.md)**, one
+file per entry: add yours there, not here, so that open PRs do not conflict.
+"§15 M9 (…)" was the running defect log until then: every soundness fix added
+a §9.2 row and a §15 entry under that heading. §6.4 records the tier-ordering
+rule M1 produced. Except where §15 records a discharged
 result, every harness below is a *proposal* and nothing here asserts a proof.
 Findings not marked discharged in §9.2 remain *hypotheses with cited evidence*,
 not confirmed end-to-end bugs.
@@ -1579,9 +1580,11 @@ Stated plainly, to avoid over-claiming:
 
 ## 15. Verdict log (D11)
 
-Append-only. One row per discharged (or attempted) harness run, with the exact
-artefact it was run against. A row here is the *only* place this document claims
-a result; §7's harness descriptions remain proposals until they appear below.
+Closed to new entries: add them to
+[`goto-symex-verification-log/`](goto-symex-verification-log/README.md), which
+continues this log. One row per discharged (or attempted) harness run, with the
+exact artefact it was run against. A row here is the *only* place this document claims
+a result; §7's harness descriptions remain proposals until they appear in either.
 
 **Environment.** ESBMC 8.4.0, tree at `ecf26b5312`, `RelWithDebInfo` (`-DNDEBUG`
 present — see R1), Bitwuzla 0.9.0, Z3 4.13.3, Linux x86_64.
@@ -14733,6 +14736,9 @@ which has not been measured since the encoding wall was removed.
 
 ## 16. Scale: the quadratic costs
 
+New results go to
+[`goto-symex-verification-log/`](goto-symex-verification-log/README.md).
+
 The plan so far is about wrong verdicts. This section is about time and
 memory. Mikhail Ramalho's LLVM-IR verifier plan (`mikhailramalho/vereda`,
 commit `7c1b987b28`, `llvm-verifier-plan.md` §2) lists scale as one reason
@@ -17581,7 +17587,7 @@ The 150 `q5_` and `q6_` tests pass under Z3 4.8.12, the related `ctest` subset
 (625, 2 skipped) and the 985 unit tests pass.
 Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
 building the chain: two `case` labels sharing a body (done 2026-12-24, below),
-and an arm bounded by another variable.
+and an arm bounded by another variable (done 2026-12-25, below).
 
 **The fold, bounded where paths merge (2026-12-24, Linux x86-64, Release,
 Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
@@ -17689,6 +17695,96 @@ SSA in the part compared. Not done: Bitwuzla (its cadical download is refused
 here), SV-COMP, the full corpus, line coverage, the Mode C proof. Still building
 the chain: `i | 8` of a bounded `i`, `i == 3`, and `i < n` with `n <= 16`; `/`
 and `>>` are in #12786. Next run: `i == 3`, then `i | 8`.
+
+**The fold, through a sum with a term subtracted (2026-12-24, Linux x86-64,
+Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master
+`acfbfff2b`).** `(int *)((uintptr_t)g + 4 * i - 4)`, an address moved back over
+a header, still built the chain: `split_address_sum` stopped at a subtraction.
+It now returns the address, the terms added and the terms subtracted, and
+`position_in_object` bounds the two against each other, with the constant offset
+of `&g[k]` counted in. Folding now: `base + 4 * i - 4` for an `int` or
+`unsigned` `i`, `base + 4 * i + 12 - 4 * j`, `base - 4 * j + 12`,
+`(uintptr_t)&g[2] + 4 * i - 12`, and `(base + 4 * i - 1) & ~3`. The walk stops
+at a difference of two pointers, which counts elements. Probe: C blocks of `s +=
+*(int *)((uintptr_t)g_k + 4 * i - 4)` with `1 <= i <= 16` assumed, each over its
+own nondet `int g_k[16]`, `s != 123456789 || nondet_int()` asserted, `--no-slice
+--no-pointer-check --no-bounds-check --no-align-check`, "Runtime decision
+procedure", one run each, master / change, C = 4 / 8 / 16: Z3 0.116 / 0.027 s,
+0.302 / 0.069 s, 4.29 / 0.264 s; Bitwuzla 0.127 / 0.020 s, 0.386 / 0.040 s, 2.40
+/ 0.132 s; `VERIFICATION FAILED` all twelve.
+
+`q6_sum_minus_formula` has 49 `int_to_ptr` on master and none with the change.
+`q6_sum_minus{,_fail}` give the same verdict on both binaries, and
+`q6_sum_minus` turns `FAILED` if the subtracted terms are dropped.
+`q6_sum_minus_{below,outside}_fail` each turn `SUCCESSFUL` when the check
+against the start of the object is dropped, or the greatest subtracted value is
+used for the end. Walking into a pointer difference fails only the unit test.
+The first version simplified the terms before it knew the sum held an address,
+which doubled the work at each level of a nested sum without one:
+`q6_sum_minus_deep` did not finish in 60 s, and takes under 1 s on master and
+now. 180 random sums, half under each solver, agree with their value computed
+over every input; 111 of them lose the chain.
+
+Of the 1,094 unit tests one fails, a segfault in `type_handler::type_to_string`
+(Python frontend) that master's simplifier has too. The 209 `esbmc/` tests named
+`q5_`, `q6_` or `word_read` pass with `--z3` too. `ctest -R
+'q6_|q5_|word_read|intptr|uintptr|github_9221|simplif|assume|bitand|mask|pointer_arith|align|cast|address'`
+less the Python, Solidity, Jimple, Rust and `ir-ra` suites: no failure in 948, 8
+skipped. `ctest -L '^esbmc/$' -j4` in random order with a 45 s per-test cap, cut
+at the 10-minute cap: 2,607 pass and 13 fail, all 13 on master too: seven need
+Boolector, `github_11014_signed` exceeds the cap, and `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs`, `github_2572{,_2}` and `shufflevector_nonconstant`
+were not investigated.
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
+building the chain: a constant that wraps, `base + 4 * i + (uintptr_t)-4`, which
+the simplifier also makes of `- 8 + 4`; a sum held in a variable, `q = base +
+4 * i`; and a choice of addresses with two offsets added. Next run: the
+variable.
+
+**The fold, bounded by a variable inside a disjunction (2026-12-25, Linux
+x86-64, Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores,
+master `647855411`).** `(int *)((uintptr_t)g + 4 * i)` under `i < n || i < m`,
+with `n` and `m` at most 16, still built the chain, because the arms of a
+connective were read for constant comparisons only. `narrow_by_condition` now
+applies `narrow_by_relation` in the arms as well, under the same limit on the
+symbols followed. Folding now: `i < n || i < m`, `i >= n || i >= m`, `i == n ||
+i == m`, `i == 3 || i == n`, the same under `__ESBMC_assume`, and two `goto`s to
+one label. Probe: C blocks of `if (n <= 16 && m <= 16 && i >= 0 && (i < n || i <
+m)) s += *(int *)((uintptr_t)g_k + 4 * i)`, each over its own `int g_k[16]`, `s
+!= 123456789 || nondet_int()` asserted, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice`, "Runtime decision procedure", one run each, master
+/ change, C = 4 / 8 / 16: Z3 0.855 / 0.005 s, 4.776 / 0.009 s, 85.6 / 0.018 s;
+Bitwuzla 0.587 / 0.001 s, 1.896 / 0.001 s, 14.7 / 0.003 s; `VERIFICATION
+SUCCESSFUL` all twelve. The cost where nothing folds: 30 casts under a branch on
+435 disjunctions of two relations over 30 unbounded variables take 2.0 to 2.3 s
+of symex against 0.2 to 0.3 s, three runs each; the same 870 relations joined by
+`&&` take 2.7 to 4.0 s on master.
+One ASSUME of 200 / 400 disjuncts `i < n_k` that bounds nothing, with five stores,
+takes 1.1 / 3.0 s to the formula against 0.5 / 0.6 s, one run each.
+`q6_disjunction_relation_formula` fails on master;
+`q6_disjunction_relation{,_fail}` pass both ways.
+`q6_disjunction_relation_{wider,one_arm,low}_fail` each turn `SUCCESSFUL` under
+one mutation: the lesser upper bound taken, or the upper or the lower bound taken
+from one arm alone. `q6_disjunction_relation_cycle_fail` overflows the stack when
+a symbol is followed without limit. 280 random programs over two related bounds,
+half under each solver, gave the same verdict on both binaries, and the 185 whose
+index stays inside the array agree with their value computed over every input.
+Two of them lose their fold, both in code whose path condition contradicts
+itself, where the bounds now come out empty.
+The 217 `q5_` and `q6_` tests pass under both solvers and the 1,097 unit tests
+pass. `ctest -R
+'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith|switch'`
+less the Python, Solidity, Jimple and Rust suites: no failure in 840 (7 skipped).
+`ctest -L '^esbmc/$' -j4` in random order, cut at the 10-minute cap: 2,470 pass
+and 10 fail, all 10 on master too: eight need Boolector (not built here), and
+`builtin_clzg_ctzg` and `bundled_headers_from_vfs` are the failures earlier
+entries record.
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
+building the chain: a bound that only the arm itself gives (`(n <= 16 && i < n)
+|| i == 3`); `i == n - 1`, since `n - 1` may wrap when `n` can be 0; and a second
+arm that needs a relation of a symbol the first arm followed: with `n <= m` and
+`m <= 16`, `i < n || i < m` folds and `i < m || i < n` does not, because a symbol
+is followed once per query. Next run: the first of these.
 
 #### Q7. Flattened-pointer ties are pairwise again (P2, encoder)
 

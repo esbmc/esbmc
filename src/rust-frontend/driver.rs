@@ -1395,12 +1395,44 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
     }
     borrowed
 }
-// Whether the bytes of a local are immutable once assigned: a binding without
-// `mut`, unless its type has interior mutability. Drop glue takes `&mut` to a
-// binding, so one of a type with a destructor is not covered.
-fn immutable_binding<'tcx>(tcx: TyCtxt<'tcx>, decl: &rustc_middle::mir::LocalDecl<'tcx>) -> bool {
+// Whether the bytes of a local of this type can be immutable once assigned: not
+// with interior mutability. Drop glue takes `&mut` to a local, so one of a type
+// with a destructor is not covered.
+fn immutable_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
-    decl.mutability.is_not() && decl.ty.is_freeze(tcx, env) && !decl.ty.needs_drop(tcx, env)
+    t.is_freeze(tcx, env) && !t.needs_drop(tcx, env)
+}
+// Whether a local is the environment of a closure whose captured variables are
+// all immutable. A capture by reference is not writable itself. An environment
+// the body borrows mutably may be overwritten as a whole.
+fn immutable_captures<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    local: rustc_middle::mir::Local,
+) -> bool {
+    let ty::Closure(id, _) = body.local_decls[local].ty.kind() else {
+        return false;
+    };
+    let Some(id) = id.as_local() else {
+        return false;
+    };
+    let mutably_borrowed =
+        body.basic_blocks
+            .iter()
+            .flat_map(|bb| &bb.statements)
+            .any(|s| match &s.kind {
+                StatementKind::Assign(pair) => match &pair.1 {
+                    Rvalue::Ref(_, BorrowKind::Mut { .. }, p)
+                    | Rvalue::RawPtr(RawPtrKind::Mut, p) => p.local == local && !p.is_indirect(),
+                    _ => false,
+                },
+                _ => false,
+            });
+    !mutably_borrowed
+        && tcx.closure_captures(id).iter().all(|capture| {
+            capture.mutability.is_not()
+                || matches!(capture.info.capture_kind, ty::UpvarCapture::ByRef(_))
+        })
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -2860,11 +2892,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can make a pointer or a reference to one. A type that is not
-    // laid out as in rustc is skipped: the crate cannot cast a pointer to it.
+    // `unsafe` code can write one through a pointer. A type that is not laid out
+    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        if p.projection.contains(&ProjectionElem::Deref) {
-            let t = p.ty(self.body, self.tcx).ty;
+        let t = p.ty(self.body, self.tcx).ty;
+        let checked = if p.is_indirect() {
+            rust_layout(self.tcx, t, 0)
+        } else {
+            self.borrowed[p.local.as_usize()]
+        };
+        if checked {
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -2875,7 +2912,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             && restricted(self.tcx, t, 0)
             && t.is_sized(self.tcx, env)
             && !byteless(self.tcx, t)
-            && rust_layout(self.tcx, t, 0)
         {
             let index = self
                 .temp(self.tcx.types.usize, 0)
@@ -5800,7 +5836,9 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
-            read_only: entry.is_none() && names[i].is_some() && immutable_binding(tcx, decl),
+            read_only: immutable_bytes(tcx, decl.ty)
+                && (entry.is_none() && names[i].is_some() && decl.mutability.is_not()
+                    || immutable_captures(tcx, body, i.into())),
             ..Default::default()
         });
         let overflow = if split {
@@ -6892,9 +6930,9 @@ fn lower<'tcx>(
                         let (local, mut projection) = ctx.operand_place(&pointer.node)?;
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
-                        if rest.is_empty() {
-                            let t = destination.ty(&body.local_decls, tcx).ty;
-                            ctx.push_validity(place, t, false)?;
+                        let read = destination.ty(&body.local_decls, tcx).ty;
+                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                            ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
                             [value] => Statement {

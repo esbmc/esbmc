@@ -618,8 +618,10 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
       if (
         auto it = fp_bits.find(convert_ast(with.update_value));
         it != fp_bits.end())
-        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
-          it->second.first, ctx_level};
+        stored_fp_bits.try_emplace(
+          index2tc(subtype, eq.side_1, with.update_field),
+          it->second.first,
+          ctx_level);
   }
 
   // Put that into the smt cache, thus preserving the value of the assigned
