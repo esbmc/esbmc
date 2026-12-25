@@ -6,7 +6,8 @@ int main(void)
   __ESBMC_assume(n == 2 || n == 3);
   char a[n];
   int k;
-  __ESBMC_assume(__ESBMC_forall(&k, !(k >= 0 && k < n) || a[k] == 5 || a[k] == 6));
+  __ESBMC_assume(
+    __ESBMC_forall(&k, !(k >= 0 && k < n) || a[k] == 5 || a[k] == 6));
   __ESBMC_assert(n < 0, "quantified");
   return 0;
 }
