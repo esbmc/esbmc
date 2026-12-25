@@ -1108,6 +1108,55 @@ void python_converter::keep_argument(
     is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
+/// Whether \p body binds \p name more than once in its own scope, or in a loop.
+static bool is_rebound(const nlohmann::json &body, const std::string &name)
+{
+  size_t bindings = 0;
+  for (const auto &stmt : body)
+  {
+    // A def or a class is a scope of its own.
+    if (stmt.contains("name"))
+      continue;
+    const std::string kind = stmt["_type"];
+    const size_t bound = json_utils::count_name_bindings(stmt, name);
+    bindings += kind == "For" || kind == "While" ? 2 * bound : bound;
+  }
+  return bindings > 1;
+}
+
+/// \p arg, or a copy of it if it is a str or bytes variable the program
+/// rebinds: a parameter points at its argument's elements, and rebinding the
+/// variable overwrites them (#13012). The callee may store or return the
+/// parameter, so the copy is on the heap.
+exprt python_converter::detach_argument(
+  const nlohmann::json &call,
+  const exprt &arg)
+{
+  const symbolt *variable =
+    arg.is_symbol() && is_immutable_array(arg.type()) &&
+        to_array_type(arg.type()).size().is_constant() &&
+        can_emit_operand_statement()
+      ? ns.lookup(arg.identifier())
+      : nullptr;
+  if (!variable)
+    return arg;
+  const std::string name = variable->name.as_string();
+  const bool rebound =
+    variable->file_local
+      ? nonlocal_targets_.contains(variable->id.as_string()) ||
+          (enclosing_function_node_ &&
+           is_rebound((*enclosing_function_node_)["body"], name))
+      : module_bindings(name).declared_outer ||
+          is_rebound((*ast_json)["body"], name);
+  if (!rebound)
+    return arg;
+  const typet pointer = gen_pointer_type(arg.type());
+  return dereference_exprt(
+    box_value_on_heap(
+      arg, get_location_from_decl(call), *current_block, pointer),
+    pointer);
+}
+
 /// Converts \p node, the argument of \p call for \p slot of \p args. Python
 /// reads an argument before a later one runs, but goto conversion moves the
 /// calls in a call's arguments ahead of the reads (#12759), so this binds each
@@ -1148,7 +1197,7 @@ exprt python_converter::convert_argument(
              (effect && reads_shared_storage(argument_value(arg)));
     });
   if (ordered && !effect)
-    return next;
+    return detach_argument(call, next);
 
   const bool hoist = !ordered && can_emit_operand_statement();
   code_blockt kept;
@@ -1163,7 +1212,7 @@ exprt python_converter::convert_argument(
     kept.operands().begin(),
     kept.operands().end());
   return before_next.operands().empty()
-           ? next
+           ? detach_argument(call, next)
            : with_binding(before_next, call_as_value(next));
 }
 
