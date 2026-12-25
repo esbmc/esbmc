@@ -1,2 +1,3 @@
 regression/python/dict_literal_duplicate_key
 regression/python/dict_literal_duplicate_key_fail
+regression/python/dict_literal_duplicate_key_len_fail
