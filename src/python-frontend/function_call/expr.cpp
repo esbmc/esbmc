@@ -3173,7 +3173,7 @@ exprt function_call_expr::handle_list_remove() const
     throw std::runtime_error("remove() takes exactly one argument");
 
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
@@ -3195,12 +3195,13 @@ const symbolt *function_call_expr::resolve_list_receiver_symbol(
     return named;
 
   const nlohmann::json &receiver = call_["func"]["value"];
-  if (receiver.value("_type", "") != "List")
+  const std::string kind = receiver.value("_type", "");
+  if (kind != "List" && kind != "Set")
     return nullptr;
 
   // Converting the literal emits its list_create/list_push instructions and
-  // yields the temporary symbol that holds the list.
-  display_name = "[list literal]";
+  // yields the temporary symbol that holds the list (a set is one too).
+  display_name = "[" + kind + " literal]";
   const exprt list = converter_.get_expr(receiver);
   if (!list.is_symbol())
     return nullptr;
@@ -3695,7 +3696,7 @@ exprt function_call_expr::handle_set_method() const
   }
 
   std::string set_display_name;
-  const symbolt *set_symbol = get_object_list_symbol(set_display_name);
+  const symbolt *set_symbol = resolve_list_receiver_symbol(set_display_name);
   materialize_list_symbol(set_symbol);
   if (!set_symbol)
     throw std::runtime_error("Set variable not found: " + set_display_name);
