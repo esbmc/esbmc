@@ -2269,6 +2269,24 @@ TEST_CASE(
     REQUIRE(behind == sub2tc(u64, k, num(8)));
     REQUIRE(distance(element("a", 3), whole("a")) == num(12));
   }
+  SECTION("a term taken from the address is kept")
+  {
+    const expr2tc m = symbol2tc(u64, "m");
+    const expr2tc sum = add2tc(u64, element("a", 2), k);
+    REQUIRE(
+      distance(sub2tc(u64, sum, m), element("a", 2)) == sub2tc(u64, k, m));
+    REQUIRE(
+      distance(
+        add2tc(u64, sub2tc(u64, element("a", 2), m), k), element("a", 2)) ==
+      sub2tc(u64, k, m));
+  }
+  SECTION("a difference of pointers counts elements, not bytes")
+  {
+    const type2tc ptr = pointer_type2tc(s32);
+    const expr2tc p = typecast2tc(ptr, address_of2tc(arr, symbol2tc(arr, "a")));
+    const expr2tc elements = sub2tc(u64, p, symbol2tc(ptr, "q"));
+    REQUIRE(is_nil_expr(distance(elements, whole("a"))));
+  }
   SECTION("a step that wraps the address space")
   {
     const type2tc ptr = pointer_type2tc(s32);

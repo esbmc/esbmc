@@ -1602,7 +1602,7 @@ bool goto_convert_functionst::convert_native_rec(
 
     const destructor_stackt stack = targets.destructor_stack;
     goto_programt tmp;
-    if (!convert_native_rec(
+    if (!convert_native_full_expression(
           sc.code, tmp, effective_location(sc.location, inherited)))
       return false;
 
@@ -1805,7 +1805,7 @@ bool goto_convert_functionst::convert_native_rec(
     const code_label2t &l = to_code_label2t(code2);
 
     goto_programt tmp;
-    if (!convert_native_rec(
+    if (!convert_native_full_expression(
           l.code, tmp, effective_location(l.location, inherited)))
       return false;
 

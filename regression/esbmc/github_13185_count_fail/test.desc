@@ -1,0 +1,6 @@
+CORE
+main.c
+--std c23 --ub-shift-check
+^VERIFICATION FAILED$
+undefined behavior on shift operation shl$
+REQUIRES bitint

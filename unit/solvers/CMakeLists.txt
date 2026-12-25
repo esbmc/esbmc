@@ -95,6 +95,12 @@ new_unit_test(simplification_equivalence_test
 new_unit_test(tuple_node_update_test "tuple_node_update.test.cpp"
               "solvers;util_esbmc;filesystem;bigint")
 
+new_unit_test(reencode_keeps_sources_test "reencode_keeps_sources.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")
+# solver_config.h says which backends this build has.
+target_include_directories(reencode_keeps_sources_test
+  PRIVATE ${CMAKE_BINARY_DIR}/src/solvers)
+
 new_unit_test(byte_extract_array_source_test "byte_extract_array_source.test.cpp"
               "solvers;util_esbmc;filesystem;bigint")
 

@@ -149,6 +149,13 @@ public:
   {
   }
 
+  /** Turn the ptr_mem2t \p expr into the member access it selects.
+   *  @return False, leaving \p expr as it was, if the member is not known. */
+  virtual bool resolve_ptr_mem(expr2tc &expr [[maybe_unused]])
+  {
+    return false;
+  }
+
   /** A scalar read through a pointer, with its operands renamed to their
    *  current values. */
   struct read_locationt
@@ -363,6 +370,7 @@ private:
   virtual void
   dereference_addrof_expr(expr2tc &expr, guard2tc &guard, modet mode);
   bool address_in_one_object(expr2tc &expr, const expr2tc &base);
+  bool resolve_ptr_mem_steps(expr2tc &expr, guard2tc &guard, modet mode);
 
   /** Interpret an expression that accesses a nonscalar type. This means that
    *  it's an index or member (or some other glue expr) on top of a dereference
