@@ -5739,3 +5739,42 @@ and its drop were calls into alloc. No irep2 extension, no C++ change, no shared
 
 - Limitations: those in the matrix row.
 - Next run: `String::drain`, whose drop needs a body as `String::clone` has, then `Hash` of `Box<T>`.
+
+## `String::drain` increment
+
+Named next by the `Vec::drain` increment (#13419). The iterator of `String::drain` is not generic, so
+rustc exports no MIR for its `drop`, `size_hint` and `as_str`. The driver builds alloc's bodies with
+`BodyBuilder`, extracted from the builder of `String::clone`. No irep2 extension, no C++ change, no
+shared code.
+
+- Fixtures (new, 21): `string_drain_*` (19), `unsupported_string_drain_as_ref`,
+  `unsupported_string_replace_range`. Removed: `unsupported_string_drain`, which now verifies
+  (`string_drain_drop_pass`).
+- GOTO (`string_drain_fail`), in `<string::Drain as Drop>::drop`: `_5=_3 <= _4`, `IF _5 == 0 THEN
+  GOTO 1`, `_7=Vec::<u8>::len(_6)`, `_8=_4 <= _7`, `IF _8 == 0 THEN GOTO 1`,
+  `_11=Vec::<u8>::drain::<Range<usize>>(_10, _9)`, `drop_in_place::<vec::Drain<u8>>(&_11)`.
+- Rust fixtures, `testing_tool.py --timeout 120`, after merging #13424: Bitwuzla 0.9.0 1883/1883, Z3
+  1883/1883, counting the `KNOWNBUG` ones, which still fail as recorded. Unit tests, before that
+  merge: 991/991. Built with LLVM 18.
+- Native oracle: 19/19 agree, and the 10 `_fail` ones also with Z3's counterexamples; every `_pass`
+  one ran exhaustively. Kani 0.69.0: 15/19 agree. `string_drain_boundary_fail` and
+  `string_drain_oob_fail` fail the same check, but Kani names the library's line; it runs out of memory
+  (15 GB) on `string_drain_push_{pass,fail}`.
+- Mutation, under both solvers: master rejects 17 of the 21; the other 4 pin the 2 rejections and a
+  leaked iterator, which master verified. A drop that does nothing, one that drains `end..end` and
+  either bounds test with its operands swapped fail 12 each; one that leaks `Vec`'s `Drain` fails 11.
+  No fixture takes the edge on which a bounds test is false: safe code cannot.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none calls `drain`.
+
+| Outcome (per harness) | master `5a577a8e9` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: those in the matrix row.
+- Next run: `Hash` of `Box<T>`, then `Vec::splice` and `String::replace_range`.
