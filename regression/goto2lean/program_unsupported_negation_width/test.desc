@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --std c23
+^ERROR: goto2lean: unsupported neg with an operand of another width$

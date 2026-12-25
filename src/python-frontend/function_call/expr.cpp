@@ -1476,12 +1476,7 @@ exprt function_call_expr::build_constant_from_arg() const
     const typet &et = expr.type();
     if (converter_.get_tuple_handler().is_tuple_type(et))
       return expr; // returned unchanged — CPython tuple(t) also returns t
-    const namespacet ns(converter_.symbol_table());
-    const typet list_type = type_handler_.get_list_type(); // PyListObject *
-    if (
-      et == list_type ||
-      (et.is_pointer() && list_type.is_pointer() &&
-       ns.follow(et.subtype()) == ns.follow(list_type.subtype())))
+    if (type_handler::is_list_type(et))
     {
       // Covers list literals, variables, and list-returning calls.
       python_list list_handler(converter_, call_);
@@ -7766,7 +7761,8 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
 
       for (const auto &arg_node : positional["args"])
       {
-        exprt arg = converter_.get_expr(arg_node);
+        exprt arg = converter_.convert_argument(
+          call_, arg_node, call.arguments(), call.arguments().size());
         if (type_handler_.is_tagged_scalar_type(arg.type()))
           converter_.dynamic_type_handler_.refuse_tagged_argument();
         if (arg.type().is_code() && arg.is_symbol())
@@ -8265,7 +8261,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
 
         for (const auto &arg_node : call_["args"])
         {
-          exprt arg = converter_.get_expr(arg_node);
+          exprt arg = converter_.convert_argument(
+            call_, arg_node, call.arguments(), call.arguments().size());
           if (type_handler_.is_tagged_scalar_type(arg.type()))
             converter_.dynamic_type_handler_.refuse_tagged_argument();
           if (arg.type().is_array())
@@ -8354,7 +8351,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // Process arguments normally
         for (const auto &arg_node : call_["args"])
         {
-          exprt arg = converter_.get_expr(arg_node);
+          exprt arg = converter_.convert_argument(
+            call_, arg_node, call.arguments(), call.arguments().size());
           if (type_handler_.is_tagged_scalar_type(arg.type()))
             converter_.dynamic_type_handler_.refuse_tagged_argument();
           if (arg.type().is_array())
@@ -9422,17 +9420,11 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       // explicitly rather than emit an unsound cast.
       if (
         !type_utils::is_char_storage(arg.type().subtype()) &&
-        param_idx < params.size() && params[param_idx].type().is_pointer())
-      {
-        const typet &target =
-          converter_.ns.follow(params[param_idx].type().subtype());
-        if (
-          target.is_struct() && to_struct_type(target).tag().as_string().find(
-                                  "__ESBMC_PyListObj") != std::string::npos)
-          throw std::runtime_error(
-            "TypeError: numpy arrays cannot be passed as function "
-            "parameters yet");
-      }
+        param_idx < params.size() &&
+        type_handler::is_list_type(params[param_idx].type()))
+        throw std::runtime_error(
+          "TypeError: numpy arrays cannot be passed as function "
+          "parameters yet");
 
       if (
         arg_node["_type"] == "Constant" && arg_node["value"].is_string() &&
@@ -9491,23 +9483,17 @@ void function_call_expr::reject_list_for_numpy_parameter(
   // The type probe of an assignment's value is discarded.
   if (
     param_idx >= params.size() || converter_.in_rhs_type_probe_ ||
-    !arg_type.is_pointer())
+    !type_handler::is_list_type(arg_type))
     return;
   const typet &param_type = params[param_idx].type();
   if (!param_type.is_pointer())
     return;
-  const typet &target = converter_.ns.follow(param_type.subtype());
-  const typet &source = converter_.ns.follow(arg_type.subtype());
-  typet leaf = target;
+  typet leaf = converter_.ns.follow(param_type.subtype());
   while (leaf.is_array())
     leaf = leaf.subtype();
-  const bool numeric_target =
-    type_utils::is_number_type(scalar_probe_type(leaf)) &&
-    !type_utils::is_char_integer(leaf);
   if (
-    numeric_target && source.is_struct() &&
-    to_struct_type(source).tag().as_string().find("__ESBMC_PyListObj") !=
-      std::string::npos)
+    type_utils::is_number_type(scalar_probe_type(leaf)) &&
+    !type_utils::is_char_integer(leaf))
     throw std::runtime_error(
       "TypeError: a list passed where a numpy array parameter is expected is "
       "not supported");

@@ -164,9 +164,10 @@ so is division by a variable when `--no-div-by-zero-check` is given.
 Rejected with `ERROR: goto2lean: unsupported …`: arrays, pointers, structs,
 floating point, global variables, recursion, `printf`, ESBMC intrinsics,
 unstructured jumps, `--stack-limit` and `--total-stack-limit`, operators whose
-operands have another width (as in a shifted `_BitInt`), and assertions or
-dereferences in code that runs before the entry function (C++ static
-constructors, Python module-level code). In Python, put the logic
+operands have another width (as in a shifted `_BitInt`), and assertions,
+dereferences, memory operations (`new`, `free`, `realloc`) or calls to
+functions without a body in code that runs before or after the entry function
+(C++ static constructors and destructors, Python module-level code). In Python, put the logic
 in a function, select it with `--function`, and give the function a return
 type other than `None`.
 

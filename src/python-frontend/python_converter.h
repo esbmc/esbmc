@@ -930,6 +930,12 @@ private:
   resolve_variable_type(const std::string &var_name, const locationt &loc);
 
   void get_compound_assign(const nlohmann::json &ast_node, codet &target_block);
+  void rebind_compound_target_to_float(
+    const nlohmann::json &target,
+    exprt &stored,
+    exprt &rhs,
+    const locationt &loc,
+    codet &target_block);
   void store_compound_result(
     const nlohmann::json &target,
     const exprt &lhs,
@@ -1293,6 +1299,23 @@ private:
     bool include_later) const;
   std::string call_number_kind(const nlohmann::json &call) const;
   mutable std::unordered_map<std::string, std::string> call_number_kinds_;
+  std::string source_position(const nlohmann::json &node) const;
+  /// The kind of number, "int" or "float", that the augmented assignment at a
+  /// source_position stores, for scope_numeric_bindings.
+  std::unordered_map<std::string, std::string> augassign_kinds_;
+  void
+  record_augassign_kind(const nlohmann::json &statement, const exprt &stored);
+  bool has_only_exact_int_bindings(const std::string &name) const;
+  /// How many converted reads of a symbol keep it an int, so that promoting
+  /// the symbol to a float afterwards would truncate them.
+  std::unordered_map<std::string, unsigned> int_reads_;
+  void record_int_read(const nlohmann::json &element, const exprt &read);
+  void forgive_retypable_int_read(
+    const nlohmann::json &element,
+    const nlohmann::json &operand,
+    const exprt &read,
+    const exprt &other,
+    const std::string &op);
 
   void reject_inexact_number_join(
     const nlohmann::json &element,
@@ -1428,6 +1451,10 @@ private:
     const nlohmann::json &node,
     exprt::operandst &args,
     size_t slot);
+  void convert_held_call(
+    const nlohmann::json &element,
+    exprt callee,
+    side_effect_expr_function_callt &call);
 
   exprt convert_boolop_operands(
     const nlohmann::json &element,
