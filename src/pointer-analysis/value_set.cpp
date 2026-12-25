@@ -696,6 +696,36 @@ std::optional<BigInt> value_sett::constant_pointer_arith_offset(
   return total_offs;
 }
 
+/* The constant operand of a bitwise operator, if it has one. */
+static const BigInt *bitwise_constant_operand(const expr2tc &expr)
+{
+  for (unsigned i = 0; i < 2; ++i)
+    if (is_constant_int2t(*expr->get_sub_expr(i)))
+      return &to_constant_int2t(*expr->get_sub_expr(i)).value;
+  return nullptr;
+}
+
+/* `addr & mask` returns addr unchanged when every bit the mask clears is below
+ * the alignment addr is known to have: the object's base is aligned to its
+ * natural alignment and a known offset adds to it. */
+static bool mask_keeps_address(
+  const value_sett::objectt &object,
+  uint64_t natural_align,
+  const BigInt &mask)
+{
+  if (!object.offset_is_set || mask.is_negative())
+    return false;
+  const BigInt pointer_range =
+    power(BigInt(2), BigInt(config.ansi_c.pointer_width()));
+  if (mask >= pointer_range)
+    return false;
+  const uint64_t offset = object.offset.is_negative()
+                            ? (-object.offset).to_uint64()
+                            : object.offset.to_uint64();
+  const BigInt cleared = pointer_range - 1 - mask;
+  return cleared < BigInt(std::gcd(natural_align, offset));
+}
+
 void value_sett::offset_pointer_arith_objects(
   const object_mapt &pointer_expr_set,
   const expr2tc &ptr_op,
@@ -1191,7 +1221,21 @@ void value_sett::get_value_set_rec(
       *expr->get_sub_expr(0), operand_set, suffix, original_type, false);
     get_value_set_rec_cached(
       *expr->get_sub_expr(1), operand_set, suffix, original_type, false);
-    offset_pointer_arith_objects(operand_set, expr, std::nullopt, dest);
+    const BigInt *mask = is_bitand2t(expr) ? bitwise_constant_operand(expr)
+                                           : nullptr;
+    object_mapt moved;
+    for (const auto &it : operand_set)
+    {
+      if (
+        mask && mask_keeps_address(
+                  it.second,
+                  get_natural_alignment(object_numbering[it.first]),
+                  *mask))
+        insert(dest, it.first, it.second);
+      else
+        insert(moved, it.first, it.second);
+    }
+    offset_pointer_arith_objects(moved, expr, std::nullopt, dest);
     return;
   }
 
