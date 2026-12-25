@@ -758,7 +758,8 @@ static bool mask_keeps_address(
                             ? (-object.offset).to_uint64()
                             : object.offset.to_uint64();
   // The address is only known to be aligned to the largest power of two that
-  // divides both, so take the lowest set bit of the gcd (gcd(6, x) is 2, not 6).
+  // divides both, so take the lowest set bit of the gcd (gcd(6, x) is 2, not
+  // 6).
   const uint64_t known = std::gcd(natural_align, offset);
   const uint64_t alignment = known & (~known + 1);
   const BigInt cleared = pointer_range - 1 - mask;
@@ -1260,16 +1261,15 @@ void value_sett::get_value_set_rec(
       *expr->get_sub_expr(0), operand_set, suffix, original_type, false);
     get_value_set_rec_cached(
       *expr->get_sub_expr(1), operand_set, suffix, original_type, false);
-    const BigInt *mask = is_bitand2t(expr) ? bitwise_constant_operand(expr)
-                                           : nullptr;
+    const BigInt *mask =
+      is_bitand2t(expr) ? bitwise_constant_operand(expr) : nullptr;
     object_mapt moved;
     for (const auto &it : operand_set)
     {
       if (
-        mask && mask_keeps_address(
-                  it.second,
-                  get_natural_alignment(object_numbering[it.first]),
-                  *mask))
+        mask &&
+        mask_keeps_address(
+          it.second, get_natural_alignment(object_numbering[it.first]), *mask))
         insert(dest, it.first, it.second);
       else
         insert(moved, it.first, it.second);
