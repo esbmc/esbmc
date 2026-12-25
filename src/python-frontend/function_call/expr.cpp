@@ -1445,6 +1445,9 @@ exprt function_call_expr::build_constructor_without_args(
 {
   if (func_name == "str")
     return converter_.get_string_builder().build_string_literal("");
+  // tuple() is the empty tuple literal ().
+  if (func_name == "tuple")
+    return converter_.get_expr(build_char_sequence_node("Tuple", "", call_));
   return exprt("constant", type_handler_.get_typet(func_name, 0));
 }
 
