@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  assertion failed: s != "z"$
+^  assertion failed: s != "q"$
 ^VERIFICATION FAILED$

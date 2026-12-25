@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  assertion failed: s == "acd"$
+^  assertion failed: s == "abcd"$
 ^VERIFICATION FAILED$
