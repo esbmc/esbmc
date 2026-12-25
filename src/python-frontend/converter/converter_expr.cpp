@@ -1810,9 +1810,7 @@ void python_converter::unwrap_subscript_base_types(
   }
   // Unwrap Optional[tuple] (e.g. `v = d.get(k); v[0]`): subscripting None
   // raises TypeError, so guard the read of the value field.
-  if (
-    array_type.is_struct() &&
-    to_struct_type(array_type).tag().as_string().starts_with("tag-Optional_"))
+  if (type_utils::is_optional_struct(array_type))
   {
     exprt unwrapped = optional_tuple_payload(
       array, element, "'NoneType' object is not subscriptable");
@@ -3403,13 +3401,10 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           base_type = ns.follow(base_type);
 
         // Unwrap Optional[T] before attribute access.
-        if (base_type.is_struct())
+        if (type_utils::is_optional_struct(base_type))
         {
           const struct_typet &opt_st = to_struct_type(base_type);
-          const std::string &tag = opt_st.tag().as_string();
-          if (
-            tag.rfind("tag-Optional_", 0) == 0 &&
-            opt_st.has_component("value") && !opt_st.has_component(attr_name))
+          if (opt_st.has_component("value") && !opt_st.has_component(attr_name))
           {
             guard_attribute_on_none(base_expr, attr_name, base_node);
             const typet &inner_raw = opt_st.get_component("value").type();

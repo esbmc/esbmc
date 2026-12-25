@@ -408,7 +408,8 @@ struct Local {
     // 1: holds a borrowed constant, which outlives the function; 2: the
     // static item named `name`, one object shared by every function.
     is_static: u64,
-    // A static whose bytes are immutable: writing them is undefined behaviour.
+    // A static or a binding whose bytes are immutable: writing them through a
+    // pointer is undefined behaviour.
     read_only: bool,
 }
 struct Block {
@@ -1393,6 +1394,13 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
         }
     }
     borrowed
+}
+// Whether the bytes of a local are immutable once assigned: a binding without
+// `mut`, unless its type has interior mutability. Drop glue takes `&mut` to a
+// binding, so one of a type with a destructor is not covered.
+fn immutable_binding<'tcx>(tcx: TyCtxt<'tcx>, decl: &rustc_middle::mir::LocalDecl<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    decl.mutability.is_not() && decl.ty.is_freeze(tcx, env) && !decl.ty.needs_drop(tcx, env)
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -5775,6 +5783,7 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
+            read_only: entry.is_none() && names[i].is_some() && immutable_binding(tcx, decl),
             ..Default::default()
         });
         let overflow = if split {
