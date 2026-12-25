@@ -382,9 +382,11 @@ void ir_ieee_convt::assert_absorbed_sum(
 
 void ir_ieee_convt::assert_sum_monotone(
   smt_astt result,
+  smt_astt exact,
   smt_astt a,
   smt_astt b,
   bool negate_b,
+  const floatbv_type2t &fbv_type,
   smt_astt guard)
 {
   smt_astt zero = ctx->get_zero_real();
@@ -397,6 +399,21 @@ void ir_ieee_convt::assert_sum_monotone(
   };
   monotone(a, addend);
   monotone(addend, a);
+
+  // x + x and x - x are exact, and the bounds below slow Z3 down on them.
+  if (a == b)
+    return;
+
+  // 2 * min(a, b) <= a + b <= 2 * max(a, b), and doubling is exact. Past the
+  // largest value a directed mode returns that value, which may break this.
+  smt_astt ordered = ctx->mk_le(a, addend);
+  smt_astt min = ctx->mk_ite(ordered, a, addend);
+  smt_astt max = ctx->mk_ite(ordered, addend, a);
+  ctx->assert_ast(ctx->mk_implies(
+    ctx->mk_and(guard, is_finite_real(exact, fbv_type)),
+    ctx->mk_and(
+      ctx->mk_le(ctx->mk_add(min, min), result),
+      ctx->mk_le(result, ctx->mk_add(max, max)))));
 }
 
 void ir_ieee_convt::store_zero_sum_sign(
@@ -1204,7 +1221,8 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
     for (smt_astt side : {side1, side2})
       if (smt_astt nan = get_nan_pred(side))
         operands_ordinary = ctx->mk_and(operands_ordinary, ctx->mk_not(nan));
-    assert_sum_monotone(flushed, side1, side2, false, operands_ordinary);
+    assert_sum_monotone(
+      flushed, real_result, side1, side2, false, fbv_type, operands_ordinary);
     return flushed;
   }
   return ctx->apply_ieee754_semantics(
@@ -1264,7 +1282,8 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
     for (smt_astt side : {side1, side2})
       if (smt_astt nan = get_nan_pred(side))
         operands_ordinary = ctx->mk_and(operands_ordinary, ctx->mk_not(nan));
-    assert_sum_monotone(flushed, side1, side2, true, operands_ordinary);
+    assert_sum_monotone(
+      flushed, real_result, side1, side2, true, fbv_type, operands_ordinary);
     return flushed;
   }
   return ctx->apply_ieee754_semantics(

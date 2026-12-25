@@ -2178,7 +2178,7 @@ exprt python_converter::get_rhs_with_dict_resolution(
   }
 
   const typet base_type = probe_expr(ast_node["value"]["value"]).type();
-  if (!base_type.is_struct() || !dict_handler_->is_dict_type(base_type))
+  if (!dict_handler_->is_dict_type(base_type))
     return value_expr();
 
   exprt dict_expr = get_expr(ast_node["value"]["value"]);

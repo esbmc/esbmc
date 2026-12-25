@@ -514,7 +514,7 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
   }
 
   const std::vector<smt_astt> newer_holds = held_by_newer_object(is_in_range);
-  ast_vec guards, reused;
+  ast_vec guards, reused, names_none;
   for (i = 0; i < addr_space_data.back().size(); i++)
   {
     if (i == 1)
@@ -531,6 +531,7 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     smt_astt obj_eq = this_obj->eq(this, output_obj);
     smt_astt offs_eq = this_offs->eq(this, output_offs);
     smt_astt is_eq = mk_and(obj_eq, offs_eq);
+    names_none.push_back(mk_not(obj_eq));
 
     smt_astt in_range = is_in_range[i];
     guards.push_back(in_range);
@@ -554,6 +555,11 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     is_byte_update2t(cast.from) ||
     (is_extract2t(cast.from) && is_byte_update2t(to_extract2t(cast.from).from));
 
+  // The base version, which name_object_by_value() reads, has no range for
+  // these objects.
+  if (!from_byte_update)
+    assert_ast(mk_implies(not_matched, make_n_ary_and(names_none)));
+
   return name_object_by_value(
     output_sym,
     cast_to_unsigned,
@@ -565,11 +571,11 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
 /* An integer names one pointer wherever it is converted: its object is a
  * function of the integer (#7855). A conversion before an allocation must then
  * be free to name that object, so where no object registered so far holds the
- * integer the pointer is in any object whose range does -- INVALID's always
- * does -- read from the base address-space version, which every object's range
- * reaches; pre_solve() then closes it over the registered objects. Under
- * @p reused (null: never) two objects have held the integer in turn, so it need
- * not name the same one each time. */
+ * integer the pointer is in INVALID or a later object whose range does, read
+ * from the base address-space version, which both reach; pre_solve() then
+ * closes it over the registered objects. Under @p reused
+ * (null: never) two objects have held the integer in turn, so it need not name
+ * the same one each time. */
 smt_astt smt_solver_baset::name_object_by_value(
   const expr2tc &ptr,
   const expr2tc &target,

@@ -3624,12 +3624,7 @@ exprt numpy_call_expr::handle_axis_permutation_view_call(
 
   if (axis_values[0] == axis_values[1])
   {
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = source_expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return source_expr;
+    return retype_current_lhs_and_return(converter_, source_expr);
   }
 
   std::vector<std::size_t> axes(rank);
@@ -3649,14 +3644,10 @@ exprt numpy_call_expr::handle_axis_permutation_view_call(
     axes.insert(axes.begin() + destination, moved_axis);
   }
 
-  exprt transposed = build_numpy_axis_permuted_expr(
-    type_handler_, source_expr, source_shape, axes);
-  if (converter_.current_lhs)
-  {
-    converter_.current_lhs->type() = transposed.type();
-    converter_.update_symbol(*converter_.current_lhs);
-  }
-  return transposed;
+  return retype_current_lhs_and_return(
+    converter_,
+    build_numpy_axis_permuted_expr(
+      type_handler_, source_expr, source_shape, axes));
 }
 
 exprt numpy_call_expr::handle_broadcast_to_call()
@@ -9248,13 +9239,8 @@ exprt numpy_call_expr::norm_array(
   std::vector<exprt> arrays;
   for (const auto &row : rows)
     arrays.push_back(double_array(row));
-  const exprt result = as_matrix ? double_array(arrays) : arrays.front();
-  if (converter_.current_lhs)
-  {
-    converter_.current_lhs->type() = result.type();
-    converter_.update_symbol(*converter_.current_lhs);
-  }
-  return result;
+  return retype_current_lhs_and_return(
+    converter_, as_matrix ? double_array(arrays) : arrays.front());
 }
 
 // inv: exact when LU's factors are exact, otherwise rounded by about
@@ -12439,27 +12425,18 @@ exprt numpy_call_expr::create_expr_from_call()
       const std::string &operation = function_id_.get_function();
       if (operation == "floor" || operation == "fabs" || operation == "trunc")
       {
-        exprt folded = fold_numpy_unary_constant_list(
-          converter_, operation, call_["args"][0]);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_,
+          fold_numpy_unary_constant_list(
+            converter_, operation, call_["args"][0]));
       }
 
       if (operation == "arccos")
       {
         try
         {
-          exprt folded = numpy_math_list(operation, call_["args"][0]);
-          if (converter_.current_lhs)
-          {
-            converter_.current_lhs->type() = folded.type();
-            converter_.update_symbol(*converter_.current_lhs);
-          }
-          return folded;
+          return retype_current_lhs_and_return(
+            converter_, numpy_math_list(operation, call_["args"][0]));
         }
         catch (const std::runtime_error &)
         {
@@ -12493,13 +12470,8 @@ exprt numpy_call_expr::create_expr_from_call()
 
       if (is_supported_numpy_unary_math(operation))
       {
-        exprt folded = numpy_math_list(operation, call_["args"][0]);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, numpy_math_list(operation, call_["args"][0]));
       }
 
       if (operation == "transpose")
@@ -12512,13 +12484,8 @@ exprt numpy_call_expr::create_expr_from_call()
              list_arg["elts"][0].contains("_type") &&
              list_arg["elts"][0]["_type"] == "List")))
         {
-          exprt folded = converter_.get_expr(list_arg);
-          if (converter_.current_lhs)
-          {
-            converter_.current_lhs->type() = folded.type();
-            converter_.update_symbol(*converter_.current_lhs);
-          }
-          return folded;
+          return retype_current_lhs_and_return(
+            converter_, converter_.get_expr(list_arg));
         }
 
         // Constant-fold transpose for fully constant 2D numeric lists.
@@ -12584,13 +12551,8 @@ exprt numpy_call_expr::create_expr_from_call()
 
             if (all_numeric_constants)
             {
-              exprt folded = converter_.get_expr(transposed);
-              if (converter_.current_lhs)
-              {
-                converter_.current_lhs->type() = folded.type();
-                converter_.update_symbol(*converter_.current_lhs);
-              }
-              return folded;
+              return retype_current_lhs_and_return(
+                converter_, converter_.get_expr(transposed));
             }
           }
         }
@@ -12633,12 +12595,7 @@ exprt numpy_call_expr::create_expr_from_call()
             std::optional<exprt> folded =
               try_fold_transpose_literal_2d(*materialized, converter_))
           {
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded->type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return *folded;
+            return retype_current_lhs_and_return(converter_, *folded);
           }
 
           return build_default_axis_transpose_expr(
@@ -12675,13 +12632,8 @@ exprt numpy_call_expr::create_expr_from_call()
           {
             if (allow_numpy_fold)
             {
-              exprt folded = numpy_math_list(function, list_arg);
-              if (converter_.current_lhs)
-              {
-                converter_.current_lhs->type() = folded.type();
-                converter_.update_symbol(*converter_.current_lhs);
-              }
-              return folded;
+              return retype_current_lhs_and_return(
+                converter_, numpy_math_list(function, list_arg));
             }
           }
           catch (const std::runtime_error &)
@@ -12722,13 +12674,8 @@ exprt numpy_call_expr::create_expr_from_call()
           typet t = type_handler_.get_list_type(list_arg);
           if (allow_numpy_fold && !t.subtype().is_array())
           {
-            exprt folded = converter_.get_expr(list_arg);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(list_arg));
           }
 
           std::vector<int> shape = type_handler_.get_array_type_shape(t);
@@ -12783,13 +12730,8 @@ exprt numpy_call_expr::create_expr_from_call()
         {
           if (allow_numpy_fold)
           {
-            exprt folded = numpy_math_list(function, list_arg);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded;
+            return retype_current_lhs_and_return(
+              converter_, numpy_math_list(function, list_arg));
           }
         }
 
@@ -12812,13 +12754,8 @@ exprt numpy_call_expr::create_expr_from_call()
               elem["value"] = std::ceil(to_double(value));
               out["elts"].push_back(elem);
             }
-            exprt folded = converter_.get_expr(out);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(out));
           }
         }
 
@@ -13066,13 +13003,8 @@ exprt numpy_call_expr::create_expr_from_call()
         for (const auto &v : lhs_1d)
           out["elts"].push_back(
             to_json_constant(apply_complex_binary(function, v, rhs_scalar)));
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         try_extract_scalar_constant(lhs, lhs_scalar) &&
@@ -13084,13 +13016,8 @@ exprt numpy_call_expr::create_expr_from_call()
         for (const auto &v : rhs_1d)
           out["elts"].push_back(
             to_json_constant(apply_complex_binary(function, lhs_scalar, v)));
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         try_extract_scalar_2d_list(lhs, lhs_2d) &&
@@ -13109,13 +13036,8 @@ exprt numpy_call_expr::create_expr_from_call()
               to_json_constant(apply_complex_binary(function, v, rhs_scalar)));
           out["elts"].push_back(row);
         }
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         try_extract_scalar_constant(lhs, lhs_scalar) &&
@@ -13134,13 +13056,8 @@ exprt numpy_call_expr::create_expr_from_call()
               to_json_constant(apply_complex_binary(function, lhs_scalar, v)));
           out["elts"].push_back(row);
         }
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         get_literal_shape(lhs, lhs_shape) && get_literal_shape(rhs, rhs_shape))
@@ -13164,13 +13081,8 @@ exprt numpy_call_expr::create_expr_from_call()
               0,
               folded))
           {
-            exprt result_expr = converter_.get_expr(folded);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = result_expr.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return result_expr;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(folded));
           }
         }
       }
@@ -13233,13 +13145,8 @@ exprt numpy_call_expr::create_expr_from_call()
           nlohmann::json folded;
           if (fold_literal_dot(lhs, rhs, folded))
           {
-            exprt folded_expr = converter_.get_expr(folded);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded_expr.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded_expr;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(folded));
           }
         }
 
@@ -13860,14 +13767,10 @@ exprt numpy_call_expr::get_arange_expr()
   const arange_materialize_result result = materialize_arange_ex(resolved_args);
   if (result.list)
   {
-    exprt expr = literal_constructor_expr(
-      *materialize_arange_dtype(resolved_args, get_dtype()));
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return expr;
+    return retype_current_lhs_and_return(
+      converter_,
+      literal_constructor_expr(
+        *materialize_arange_dtype(resolved_args, get_dtype())));
   }
 
   switch (result.reason)
@@ -15886,13 +15789,7 @@ numpy_call_expr::narrow_ufunc_as_operator(const std::string &function)
   binop["left"] = args[0];
   binop["right"] = args[1];
   binop["op"] = {{"_type", op->second}};
-  exprt result = converter_.get_expr(binop);
-  if (converter_.current_lhs)
-  {
-    converter_.current_lhs->type() = result.type();
-    converter_.update_symbol(*converter_.current_lhs);
-  }
-  return result;
+  return retype_current_lhs_and_return(converter_, converter_.get_expr(binop));
 }
 
 // The literal folds read an inline constructor without its dtype, so a call
@@ -16824,12 +16721,7 @@ exprt numpy_call_expr::get()
       expr = make_filled_ndarray(type_handler_, elem_type, dims, 0, fill);
     }
 
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return expr;
+    return retype_current_lhs_and_return(converter_, expr);
   }
 
   if (function == "empty")
@@ -16903,18 +16795,14 @@ exprt numpy_call_expr::get()
         "TypeError: empty() argument must be int or tuple of ints");
 
     validate_ndarray_shape(dims);
-    exprt expr = make_nondet_ndarray(
-      type_handler_,
-      elem_type,
-      dims,
-      0,
-      converter_.get_location_from_decl(call_));
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return expr;
+    return retype_current_lhs_and_return(
+      converter_,
+      make_nondet_ndarray(
+        type_handler_,
+        elem_type,
+        dims,
+        0,
+        converter_.get_location_from_decl(call_)));
   }
 
   // Create array from numpy.zeros() or numpy.ones()
@@ -17564,13 +17452,8 @@ exprt numpy_call_expr::get()
               0,
               folded))
           {
-            exprt result_expr = converter_.get_expr(folded);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = result_expr.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return result_expr;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(folded));
           }
         }
       }

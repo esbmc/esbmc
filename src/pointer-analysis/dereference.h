@@ -856,11 +856,13 @@ private:
   bool may_fold_index(const expr2tc &index) const;
 
 public:
-  /** A static object of const-qualified type; writing it is UB (C11 6.7.3p6).
-   */
+  /** A static object defined with a const-qualified type; writing it is UB
+   *  (C11 6.7.3p6). An extern declaration alone does not say how the object is
+   *  defined. */
   static bool is_const_static(const symbolt &sym)
   {
-    return sym.static_lifetime && sym.get_type().cmt_constant();
+    return sym.static_lifetime && !sym.is_extern &&
+           sym.get_type().cmt_constant();
   }
 
   /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static

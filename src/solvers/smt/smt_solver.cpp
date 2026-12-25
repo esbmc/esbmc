@@ -435,6 +435,8 @@ void smt_solver_baset::pop_ctx()
   });
   if (base_addrspace_tied && *base_addrspace_tied >= ctx_level)
     base_addrspace_tied.reset();
+  if (oldest_addrspace_read && oldest_addrspace_read->level >= ctx_level)
+    oldest_addrspace_read.reset();
   pop_entries(addrspace_stores, ctx_level, &addrspace_storet::asserted_at);
   pop_entries(int_to_ptr_objects, ctx_level, &int_to_ptr_objectt::closed_at);
   pop_entries(object_layouts, ctx_level, &object_layoutt::laid_out_at);

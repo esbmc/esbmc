@@ -168,6 +168,23 @@ KANI_UNWIND = {
     "binary_heap_for_ref_fail": 4,
     "str_string_pattern_pass": 6,
     "str_string_pattern_fail": 6,
+    "string_drain_collect_fail": 8,
+    "string_drain_collect_pass": 10,
+    "string_drain_drop_fail": 8,
+    "string_drain_drop_pass": 8,
+    "string_drain_fail": 8,
+    "string_drain_forget_fail": 8,
+    "string_drain_forget_pass": 8,
+    "string_drain_last_pass": 8,
+    "string_drain_pass": 8,
+    "string_drain_push_fail": 8,
+    "string_drain_push_pass": 8,
+    "string_drain_size_hint_fail": 8,
+    "string_drain_size_hint_pass": 8,
+    "string_drain_symbolic_fail": 8,
+    "string_drain_symbolic_pass": 8,
+    "string_drain_utf8_fail": 8,
+    "string_drain_utf8_pass": 8,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)

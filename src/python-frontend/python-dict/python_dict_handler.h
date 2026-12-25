@@ -74,6 +74,7 @@
 #ifndef PYTHON_DICT_HANDLER_H
 #define PYTHON_DICT_HANDLER_H
 
+#include <irep2/irep2_type.h>
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/element_type_registry.h>
 
@@ -361,7 +362,8 @@ public:
    * @param type The type to check.
    * @return true if the type is the dictionary struct type, false otherwise.
    */
-  bool is_dict_type(const typet &type) const;
+  static bool is_dict_type(const type2tc &type);
+  static bool is_dict_type(const typet &type);
 
   /// True when a dict value of \p type holds a dict's list pointers, which a
   /// byte copy into the values list does not preserve: a dict or an
