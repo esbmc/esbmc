@@ -873,6 +873,31 @@ impl<'tcx> Types<'tcx> {
         Some(info)
     }
 }
+// Whether every enum in `t` stores a tag that is always written. One with a
+// single inhabited variant (`Option<Infallible>`) may be read uninitialised.
+fn tagged<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let t = tcx
+        .try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+        .unwrap_or(t);
+    let inner = |t| depth < 32 && tagged(tcx, t, depth + 1);
+    match t.kind() {
+        ty::Never => false,
+        ty::Array(element, _) => inner(*element),
+        ty::Tuple(ts) => ts.iter().all(inner),
+        ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
+        ty::Adt(..) if maybe_uninit(tcx, t) => true,
+        ty::Adt(def, args) => {
+            let single = def.is_enum()
+                && def.variants().len() > 1
+                && !tcx.layout_of(env.as_query_input(t)).is_ok_and(|layout| {
+                    matches!(layout.variants, rustc_abi::Variants::Multiple { .. })
+                });
+            !single && def.all_fields().all(|f| inner(f.ty(tcx, args)))
+        }
+        _ => true,
+    }
+}
 // Whether some bit pattern of a value of type `t`, pointers aside, may be
 // invalid.
 fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
@@ -2849,11 +2874,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can make a pointer or a reference to one. A type that is not
-    // laid out as in rustc is skipped: the crate cannot cast a pointer to it.
+    // `unsafe` code can write one through a pointer. A type that is not laid out
+    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        if p.projection.contains(&ProjectionElem::Deref) {
-            let t = p.ty(self.body, self.tcx).ty;
+        let t = p.ty(self.body, self.tcx).ty;
+        if p.is_indirect() && rust_layout(self.tcx, t, 0)
+            || !p.is_indirect() && self.borrowed[p.local.as_usize()] && tagged(self.tcx, t, 0)
+        {
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -2864,7 +2891,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             && restricted(self.tcx, t, 0)
             && t.is_sized(self.tcx, env)
             && !byteless(self.tcx, t)
-            && rust_layout(self.tcx, t, 0)
         {
             let index = self
                 .temp(self.tcx.types.usize, 0)
@@ -6864,8 +6890,8 @@ fn lower<'tcx>(
                         let (local, mut projection) = ctx.operand_place(&pointer.node)?;
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
-                        if rest.is_empty() {
-                            let t = destination.ty(&body.local_decls, tcx).ty;
+                        let t = destination.ty(&body.local_decls, tcx).ty;
+                        if rest.is_empty() && rust_layout(tcx, t, 0) {
                             ctx.push_validity(place, t, false)?;
                         }
                         let access = match rest {
