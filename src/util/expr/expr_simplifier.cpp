@@ -4332,30 +4332,49 @@ static void narrow_by_comparison(
   bool &have_lo,
   bool &have_hi);
 
-/// narrow_by_comparison of a conjunction, by both its arms, and of a
-/// disjunction, by the range covering both: either arm may be the true one.
-static void narrow_by_connective(
+static void narrow_by_relation(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
+/// Tighten [\p lo, \p hi] by \p cond: a comparison; a conjunction, by both its
+/// arms; or a disjunction, by the range covering both, since either arm may be
+/// the true one. Comparisons with a non-constant count only if \p relations.
+static void narrow_by_condition(
   const expr2tc &cond,
   const expr2tc &e,
   BigInt &lo,
   BigInt &hi,
   bool &have_lo,
-  bool &have_hi)
+  bool &have_hi,
+  bool relations)
 {
+  if (is_comparison_expr(cond))
+  {
+    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+    if (relations)
+      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
+    return;
+  }
   if (!is_and2t(cond) && !is_or2t(cond))
     return;
   const expr2tc &side_1 = *cond->get_sub_expr(0);
   const expr2tc &side_2 = *cond->get_sub_expr(1);
   if (is_and2t(cond))
   {
-    narrow_by_comparison(side_1, e, lo, hi, have_lo, have_hi);
-    narrow_by_comparison(side_2, e, lo, hi, have_lo, have_hi);
+    narrow_by_condition(side_1, e, lo, hi, have_lo, have_hi, relations);
+    narrow_by_condition(side_2, e, lo, hi, have_lo, have_hi, relations);
     return;
   }
   BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
   bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
-  narrow_by_comparison(side_1, e, alo, ahi, have_alo, have_ahi);
-  narrow_by_comparison(side_2, e, blo, bhi, have_blo, have_bhi);
+  narrow_by_condition(side_1, e, alo, ahi, have_alo, have_ahi, relations);
+  if (!have_alo && !have_ahi)
+    return;
+  narrow_by_condition(side_2, e, blo, bhi, have_blo, have_bhi, relations);
   if (have_ahi && have_bhi)
   {
     const BigInt v = std::max(ahi, bhi);
@@ -4371,7 +4390,7 @@ static void narrow_by_connective(
 }
 
 /// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
-/// of it, against a constant, or joins such comparisons.
+/// of it, against a constant.
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4380,8 +4399,6 @@ static void narrow_by_comparison(
   bool &have_lo,
   bool &have_hi)
 {
-  if (!is_comparison_expr(cmp))
-    return narrow_by_connective(cmp, e, lo, hi, have_lo, have_hi);
   const expr2tc &side_1 = *cmp->get_sub_expr(0);
   const expr2tc &side_2 = *cmp->get_sub_expr(1);
   const bool e_left = is_constant_int2t(side_2);
@@ -4465,8 +4482,6 @@ static void narrow_by_relation(
   bool &have_lo,
   bool &have_hi)
 {
-  if (!is_comparison_expr(cmp))
-    return;
   for (const bool e_left : {true, false})
   {
     const expr2tc &side = *cmp->get_sub_expr(e_left ? 0 : 1);
@@ -4514,9 +4529,7 @@ static void narrow_by_assumptions(
   if (follow)
     followed.push_back(e);
   simplify_assumptions::for_each([&](const expr2tc &cond) {
-    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
-    if (follow)
-      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
+    narrow_by_condition(cond, e, lo, hi, have_lo, have_hi, follow);
   });
   if (outermost)
     followed.clear();

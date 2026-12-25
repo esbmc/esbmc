@@ -17581,7 +17581,7 @@ The 150 `q5_` and `q6_` tests pass under Z3 4.8.12, the related `ctest` subset
 (625, 2 skipped) and the 985 unit tests pass.
 Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
 building the chain: two `case` labels sharing a body (done 2026-12-24, below),
-and an arm bounded by another variable.
+and an arm bounded by another variable (done 2026-12-25, below).
 
 **The fold, bounded where paths merge (2026-12-24, Linux x86-64, Release,
 Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
@@ -17734,6 +17734,51 @@ building the chain: a constant that wraps, `base + 4 * i + (uintptr_t)-4`, which
 the simplifier also makes of `- 8 + 4`; a sum held in a variable, `q = base +
 4 * i`; and a choice of addresses with two offsets added. Next run: the
 variable.
+
+**The fold, bounded by a variable inside a disjunction (2026-12-25, Linux
+x86-64, Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores,
+master `647855411`).** `(int *)((uintptr_t)g + 4 * i)` under `i < n || i < m`,
+with `n` and `m` at most 16, still built the chain, because the arms of a
+connective were read for constant comparisons only. `narrow_by_condition` now
+applies `narrow_by_relation` in the arms as well, under the same limit on the
+symbols followed. Folding now: `i < n || i < m`, `i >= n || i >= m`, `i == n ||
+i == m`, `i == 3 || i == n`, the same under `__ESBMC_assume`, and two `goto`s to
+one label. Probe: C blocks of `if (n <= 16 && m <= 16 && i >= 0 && (i < n || i <
+m)) s += *(int *)((uintptr_t)g_k + 4 * i)`, each over its own `int g_k[16]`, `s
+!= 123456789 || nondet_int()` asserted, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice`, "Runtime decision procedure", one run each, master
+/ change, C = 4 / 8 / 16: Z3 0.855 / 0.005 s, 4.776 / 0.009 s, 85.6 / 0.018 s;
+Bitwuzla 0.587 / 0.001 s, 1.896 / 0.001 s, 14.7 / 0.003 s; `VERIFICATION
+SUCCESSFUL` all twelve. The cost where nothing folds: 30 casts under a branch on
+435 disjunctions of two relations over 30 unbounded variables take 2.0 to 2.3 s
+of symex against 0.2 to 0.3 s, three runs each; the same 870 relations joined by
+`&&` take 2.7 to 4.0 s on master.
+One ASSUME of 200 / 400 disjuncts `i < n_k` that bounds nothing, with five stores,
+takes 1.1 / 3.0 s to the formula against 0.5 / 0.6 s, one run each.
+`q6_disjunction_relation_formula` fails on master;
+`q6_disjunction_relation{,_fail}` pass both ways.
+`q6_disjunction_relation_{wider,one_arm,low}_fail` each turn `SUCCESSFUL` under
+one mutation: the lesser upper bound taken, or the upper or the lower bound taken
+from one arm alone. `q6_disjunction_relation_cycle_fail` overflows the stack when
+a symbol is followed without limit. 280 random programs over two related bounds,
+half under each solver, gave the same verdict on both binaries, and the 185 whose
+index stays inside the array agree with their value computed over every input.
+Two of them lose their fold, both in code whose path condition contradicts
+itself, where the bounds now come out empty.
+The 217 `q5_` and `q6_` tests pass under both solvers and the 1,097 unit tests
+pass. `ctest -R
+'q6_|q5_|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith|switch'`
+less the Python, Solidity, Jimple and Rust suites: no failure in 840 (7 skipped).
+`ctest -L '^esbmc/$' -j4` in random order, cut at the 10-minute cap: 2,470 pass
+and 10 fail, all 10 on master too: eight need Boolector (not built here), and
+`builtin_clzg_ctzg` and `bundled_headers_from_vfs` are the failures earlier
+entries record.
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
+building the chain: a bound that only the arm itself gives (`(n <= 16 && i < n)
+|| i == 3`); `i == n - 1`, since `n - 1` may wrap when `n` can be 0; and a second
+arm that needs a relation of a symbol the first arm followed: with `n <= m` and
+`m <= 16`, `i < n || i < m` folds and `i < m || i < n` does not, because a symbol
+is followed once per query. Next run: the first of these.
 
 #### Q7. Flattened-pointer ties are pairwise again (P2, encoder)
 
