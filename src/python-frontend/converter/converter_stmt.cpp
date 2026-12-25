@@ -7699,7 +7699,8 @@ bool python_converter::is_bytes_resize_rebind(
 {
   const nlohmann::json &scope =
     enclosing_function_node_ ? (*enclosing_function_node_)["body"] : *ast_json;
-  return block_nesting_ == function_body_depth_ + 1 &&
+  // A while test counts as a loop: it runs again after a walrus in it.
+  return block_nesting_ == function_body_depth_ + 1 && numpy_loop_depth_ == 0 &&
          sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
          resizes_bytes(lhs.type(), rhs.type()) &&
          symbol_table_.find_symbol(lhs_id)->get_value().is_not_nil() &&
@@ -11140,6 +11141,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       for (size_t i = 1; i < operands.size(); ++i)
       {
         code_blockt next_operand_block;
+        // A walrus in an operand that may be skipped binds conditionally.
+        block_nesting_guard nesting_guard(block_nesting_, nullptr, nullptr);
         code_blockt *saved_block = current_block;
         current_block = &next_operand_block;
         saved_lhs = current_lhs;

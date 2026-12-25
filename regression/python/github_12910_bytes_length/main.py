@@ -1,4 +1,4 @@
-# A walrus binding bytes of another length changes the argument's storage (#12910).
+# An argument is read before a walrus binding bytes of another length (#12910).
 def first(a: bytes, b: bytes) -> int:
     return a[0]
 

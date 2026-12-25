@@ -1,3 +1,5 @@
 regression/python/github_13014
 regression/python/github_13014_fail
+regression/python/github_13014_operand_unsupported
 regression/python/github_13014_unsupported
+regression/python/github_13014_walrus_fail
