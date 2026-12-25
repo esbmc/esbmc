@@ -6890,9 +6890,9 @@ fn lower<'tcx>(
                         let (local, mut projection) = ctx.operand_place(&pointer.node)?;
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
-                        let t = destination.ty(&body.local_decls, tcx).ty;
-                        if rest.is_empty() && rust_layout(tcx, t, 0) {
-                            ctx.push_validity(place, t, false)?;
+                        let read = destination.ty(&body.local_decls, tcx).ty;
+                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                            ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
                             [value] => Statement {
