@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: Unsupported: comparing a class value with a value that may be one$
