@@ -367,7 +367,7 @@ typet python_converter::narrow_union_to_member(const std::string &member_name)
     return type_handler_.build_optional_type(base_type);
 
   // List types are already pointers.
-  if (base_type == type_handler_.get_list_type())
+  if (type_handler::is_list_type(base_type))
     return base_type;
 
   return gen_pointer_type(base_type);
@@ -459,7 +459,7 @@ typet python_converter::get_optional_type(const nlohmann::json &slice)
     if (type_utils::is_optional_scalar(base_type))
       return type_handler_.build_optional_type(base_type);
     // A list is already a reference, NULL for None, as in Optional[List[T]].
-    if (base_type == type_handler_.get_list_type())
+    if (type_handler::is_list_type(base_type))
       return base_type;
     return gen_pointer_type(base_type);
   }
@@ -467,9 +467,12 @@ typet python_converter::get_optional_type(const nlohmann::json &slice)
   return optional_container_type(slice);
 }
 
+/// A set is held as a list, so set[T] and FrozenSet[T] take the list type.
 static bool names_list_annotation(const std::string &name)
 {
-  return name == "list" || name == "List" || name == "Sequence";
+  static const std::set<std::string> names = {
+    "list", "List", "Sequence", "set", "Set", "frozenset", "FrozenSet"};
+  return names.count(name) != 0;
 }
 
 /// The type an annotation spelling class \p name stands for. A class of a
@@ -880,7 +883,7 @@ typet python_converter::get_type_from_annotation(
         return type_handler_.build_optional_type(base_type);
       }
 
-      if (base_type == type_handler_.get_list_type())
+      if (type_handler::is_list_type(base_type))
         return base_type;
 
       if (contains_none)

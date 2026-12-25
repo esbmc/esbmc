@@ -13,11 +13,6 @@ typet any_type()
   return pointer_typet(empty_typet()); // void*
 }
 
-bool returns_no_value(const typet &t)
-{
-  return t.is_nil() || t == none_type() || t.id() == "empty";
-}
-
 bool should_skip_type_assertion(const typet &annotated_type)
 {
   if (annotated_type.is_nil() || annotated_type.id().empty())

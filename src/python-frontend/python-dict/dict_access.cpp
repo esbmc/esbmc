@@ -57,7 +57,12 @@ bool python_dict_handler::may_hold_other_number_key(
     return list_handler.may_equal_other_number_type(key, dict);
   const std::string &keys_id =
     get_internal_list_id(dict.identifier().as_string(), true);
-  if (!converter_.get_element_type_registry().find(keys_id))
+  // A dict built elsewhere (a returned or nondet dict) records no key types.
+  // An int lookup in it stays on the typed search: the number search makes
+  // nondet dicts with int keys too slow to verify.
+  if (
+    !converter_.get_element_type_registry().find(keys_id) &&
+    key.type() == long_long_int_type())
     return false;
   return list_handler.may_equal_other_number_type(
     key, symbol_exprt(keys_id, keys.type()));
@@ -269,6 +274,61 @@ typet python_dict_handler::stored_instance_type(
   return classes.empty() ? read_type : classes.begin()->second;
 }
 
+/// Whether @p node builds a dict from its own entries only, so that the types
+/// recorded for them cannot be stale. An unpacked dict is typed by its name.
+static bool builds_own_entries(const nlohmann::json &node)
+{
+  const std::string kind = node.value("_type", "");
+  if (kind != "Dict")
+    return kind == "DictComp";
+  const auto &keys = node["keys"];
+  return std::none_of(
+    keys.begin(), keys.end(), [](const auto &key) { return key.is_null(); });
+}
+
+bool python_dict_handler::type_unnamed_dict_read(
+  const exprt &dict_expr,
+  const nlohmann::json &subscript,
+  typet &type)
+{
+  const nlohmann::json *root = &subscript;
+  while (root->value("_type", "") == "Subscript")
+    root = &(*root)["value"];
+  const std::string kind = root->value("_type", "");
+  if (kind == "Name" || kind == "Attribute")
+    return false;
+
+  type = type_handler_.get_tagged_object_type();
+  const element_type_registry &registry =
+    converter_.get_element_type_registry();
+  const std::string &vals_id =
+    get_internal_list_id(dict_expr.identifier().as_string(), false);
+  // Typed as an int, a read of such a dict yields a float (see
+  // handle_dict_subscript).
+  if (registry.has_mixed_numeric(vals_id, type_slot::dict_value_types))
+    return true;
+
+  const std::string key =
+    dict_key_id(subscript["slice"], converter_.get_ast_json());
+  std::set<typet> types;
+  if (
+    const element_type_registry::entries *entries =
+      registry.find(vals_id, type_slot::dict_value_types))
+    for (const element_type_registry::entry &e : *entries)
+      if (key.empty() || e.first.empty() || e.first == key)
+        types.insert(e.second);
+  const typet literal = nested_literal_value_type(subscript);
+  // The caller checks the stored type against one that has a name.
+  if (
+    types.size() == 1 &&
+    (builds_own_entries(*root) ||
+     !type_handler_.type_to_string(*types.begin()).empty()))
+    type = *types.begin();
+  else if (!literal.is_empty())
+    type = literal;
+  return true;
+}
+
 /// Whether a read of @p dict_expr at @p slice_node, whose recorded values are
 /// @p entries, yields the stored item as a tagged scalar: every value is
 /// tagged, the values it can see are not all of @p read_type's kind, or the
@@ -472,31 +532,23 @@ exprt python_dict_handler::handle_dict_subscript(
   exprt obj_value =
     build_member(deref_obj, "value", pointer_typet(empty_typet()));
 
-  check_value_type(check_type, deref_obj, resolved_type, location);
-
   // A tagged value is already a PyObject header, unlike other values whose
   // item->value points at a nested payload. resolved_type can't be trusted
   // here: it comes from static inference, which misses dynamic typing.
-  {
-    const std::string dict_id = dict_expr.is_symbol()
-                                  ? dict_expr.identifier().as_string()
-                                  : std::string();
-    const std::string vals_id =
-      dict_id.empty() ? std::string() : get_internal_list_id(dict_id, false);
-    if (!vals_id.empty())
-    {
-      const element_type_registry::entries *entries =
-        converter_.get_element_type_registry().find(
-          vals_id, type_slot::dict_value_types);
-      if (
-        entries && !entries->empty() &&
-        reads_value_as_tagged(dict_expr, slice_node, *entries, resolved_type))
-        // element_type was resolved to the struct above; is_tagged_scalar_type
-        // matches on the symbol_typet identity instead.
-        return build_dereference(
-          build_symbol(obj_var), type_handler_.get_tagged_object_type());
-    }
-  }
+  const element_type_registry::entries *entries =
+    converter_.get_element_type_registry().find(
+      get_internal_list_id(dict_expr.identifier().as_string(), false),
+      type_slot::dict_value_types);
+  // element_type was resolved to the struct above; is_tagged_scalar_type
+  // matches on the symbol_typet identity instead.
+  if (
+    type_handler_.is_tagged_scalar_type(resolved_type) ||
+    (entries &&
+     reads_value_as_tagged(dict_expr, slice_node, *entries, resolved_type)))
+    return build_dereference(
+      build_symbol(obj_var), type_handler_.get_tagged_object_type());
+
+  check_value_type(check_type, deref_obj, resolved_type, location);
 
   // Handle dict types
   if (!resolved_type.is_nil() && is_dict_type(resolved_type))

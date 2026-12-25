@@ -212,6 +212,7 @@ public:
    * build_bool_mask_row_select_symbolic (identified by its `tag-` prefix,
    * mirroring tuple_handler::is_tuple_type).
    */
+  static bool is_bool_mask_rows_type(const type2tc &type);
   static bool is_bool_mask_rows_type(const typet &type);
 
   /**
@@ -692,6 +693,14 @@ public:
    */
   void retype_element_store(exprt &lhs, exprt &rhs);
 
+  /// For `x = xs[i]` with a `void *` x read from a list whose element type
+  /// was lost, store the element's type_id in item_type_id_symbol(x), so
+  /// isinstance(x, list) can read it.
+  void record_item_type(const exprt &lhs, const exprt &rhs, codet &block);
+
+  /// The symbol record_item_type stores @p var's element type_id in, if any.
+  static std::string item_type_id_symbol(const exprt &var);
+
   bool has_shared_payload(const typet &type) const;
 
   /// Whether @p lhs is a list subscript target `*(T *)item->value`.
@@ -744,6 +753,13 @@ public:
     const symbolt &list,
     const nlohmann::json &op,
     const exprt &other_list);
+
+  /// `xs += ys` extends xs in place, so an alias of xs sees the new items;
+  /// `xs + ys` builds a new list.
+  exprt build_add_list_call(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
 
   // Build: result = lhs + rhs   (concatenation)
   exprt build_concat_list_call(
@@ -909,7 +925,7 @@ public:
     const nlohmann::json &element);
 
   /**
-   * @brief Emit a __ESBMC_list_copy_shallow call producing a shallow copy of
+   * @brief Emit a __ESBMC_list_copy_shallow_sz call producing a shallow copy of
    * src_list (Python copy semantics: scalar elements get independent buffers,
    * nested containers stay shared). Used by tuple(list), which must snapshot
    * the source so later list mutations do not show through the tuple.

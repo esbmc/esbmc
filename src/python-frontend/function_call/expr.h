@@ -265,10 +265,11 @@ private:
    * @brief Resolve the list receiver of a method call to a symbol.
    *
    * A named receiver (`a.index(x)`) resolves through get_object_list_symbol. A
-   * list *literal* receiver (`[1, 2, 1].index(x)`) has no named symbol, so it
-   * is converted here and the temporary symbol its construction creates is
-   * returned. Without this the call fell through to the general-call handler,
-   * which folded `index()` to a constant 0 and verified false assertions.
+   * list or set *literal* receiver (`[1, 2, 1].index(x)`, `{1, 2}.remove(x)`)
+   * has no named symbol, so it is converted here and the temporary symbol its
+   * construction creates is returned. Without this the call fell through to the
+   * general-call handler, which folded `index()` to a constant 0 and verified
+   * false assertions.
    *
    * @param display_name Receiver name for diagnostics, when there is one.
    * @return The receiver's symbol, or null when it is neither.
@@ -376,6 +377,7 @@ private:
   exprt bind_isinstance_call(exprt &obj_expr) const;
   std::optional<exprt>
   list_isinstance(const exprt &obj, const std::string &type_name) const;
+  std::optional<exprt> isinstance_list_item(const exprt &obj) const;
   std::optional<exprt> str_isinstance(
     const exprt &obj,
     const typet &expected_type,
@@ -616,6 +618,13 @@ private:
   /// Binds the operands @p exprs of min()/max() once each when one has a
   /// side effect, since the selection reads each of them twice.
   void bind_min_max_operands(std::vector<exprt> &exprs) const;
+  /// min()/max() over @p exprs as a @p result_type, ordered by exact value.
+  /// Where that is a float, an assertion refuses selecting an int beyond its
+  /// significand.
+  exprt select_min_max(
+    const std::vector<exprt> &exprs,
+    const typet &result_type,
+    irep_idt comparison_op) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(
     const std::vector<exprt> &exprs,
@@ -1185,6 +1194,15 @@ private:
     const typet &param_type,
     const symbolt &callee) const;
 
+  void guard_math_arguments(
+    const std::string &function,
+    exprt::operandst &args,
+    const std::vector<bool> &converted) const;
+  void guard_math_model_arguments(exprt::operandst &args, const symbolt &callee)
+    const;
+  /// python_math's lowering of the math call, with its arguments guarded.
+  exprt dispatch_math(const std::string &function, exprt::operandst args) const;
+
   exprt real_to_complex_argument(
     const exprt &arg,
     const typet &param_type,
@@ -1197,7 +1215,6 @@ private:
 
   typet dict_param_value_type(const symbolt *func, size_t idx) const;
   bool is_size_builtin() const;
-  bool is_list_typed(const typet &type) const;
   exprt build_dict_size_call(const exprt &dict);
   exprt len_of_instance(exprt object, const locationt &location);
   exprt size_of_aggregate(const exprt &arg, const locationt &location);

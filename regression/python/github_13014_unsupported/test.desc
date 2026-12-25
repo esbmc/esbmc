@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 8
+^ERROR: TypeError: rebinding a bytes to another length inside a branch or loop, or while a function uses it, is not supported

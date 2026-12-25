@@ -6,6 +6,7 @@
 #include <irep2/irep2_guard.h>
 #include <util/symtab/context.h>
 #include <irep2/irep2_expr.h>
+#include <optional>
 #include <set>
 #include <unordered_set>
 #include <vector>
@@ -157,28 +158,21 @@ protected:
 
   static type2tc havoc_pointee_type(const expr2tc &ptr, const namespacet &ns);
 
-  /// False when a pointee the loop writes is out of the havoc's reach, which
-  /// leaves the loop to the unwinder.
-  bool pointees_havocable(const loopst &loop) const;
-
-  /// Appends to \p targets the pointers the loop assigns to a pointer it
-  /// writes through, whose pointees the havoc must cover as well (#12549).
-  /// False when one cannot be resolved or havoced, which leaves the loop to
-  /// the unwinder.
-  bool collect_redirected_targets(
-    const loopst &loop,
-    std::vector<expr2tc> &targets) const;
+  /// Pointers to the objects the loop writes through a pointer, to havoc at
+  /// its head; nothing when the havoc cannot reach them all, which leaves the
+  /// loop to the unwinder.
+  std::optional<std::vector<expr2tc>> written_targets(const loopst &loop);
 
   // Insert HAVOC and ASSUME at \p loop_head, which must be the loop head's own
   // instruction, so that everything the guard evaluates runs after the havoc
   // (inserts side_effects between the HAVOC block and the ASSUME).
-  /// Havoc the objects the loop writes through a pointer, or, when \p declared
-  /// is set, what the loop contract's assigns clause names.
+  /// Havoc the objects \p targets point to, or, when it is null, what the loop
+  /// contract's assigns clause names.
   void havoc_pointees(
-    const loopst &loop,
+    const std::vector<expr2tc> *targets,
+    const std::vector<expr2tc> &loop_assigns,
     const locationt &loc,
-    goto_programt &dest,
-    const std::vector<expr2tc> *declared) const;
+    goto_programt &dest) const;
 
   /// Havoc what a loop contract's assigns clause names.
   void havoc_declared(
@@ -192,7 +186,7 @@ protected:
     const std::vector<expr2tc> &invariants,
     const std::vector<expr2tc> &loop_assigns,
     const goto_programt &side_effects,
-    const std::vector<expr2tc> *declared);
+    const std::vector<expr2tc> *targets);
 
   // Insert inductive step verification and loop termination
   // (prepends side_effects before the ASSERT)

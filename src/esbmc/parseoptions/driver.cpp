@@ -249,9 +249,10 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// --k-induction and --k-induction-parallel are accepted: a spawn disables
 /// their inductive step, as in the default mode, and the base case and forward
 /// condition remain.
-/// --slice-assumes would drop the memory model's constraints, which come first
-/// in the equation: the slicer's one reverse pass keeps an assumption only if
-/// a later step already reads one of its symbols.
+/// --slice-assumes would drop the
+/// memory model's constraints, which come first in the equation: the slicer's
+/// one reverse pass keeps an assumption only if a later step already reads one
+/// of its symbols.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
@@ -697,6 +698,15 @@ bool esbmc_parseoptionst::prepare_partial_order(
   // --partial-order explores none, so it runs the plain race check.
   if (options.get_bool_option("data-races-check-only"))
     options.set_option("data-races-check", true);
+  // The solver would answer questions asked during symex before the memory
+  // model rewrites the guards of the steps already encoded (#11196).
+  if (options.get_bool_option("smt-during-symex"))
+  {
+    log_error(
+      "--partial-order cannot be combined with --smt-during-symex, which "
+      "--smt-thread-guard and the --smt-symex-* flags turn on");
+    return true;
+  }
   if (!partial_order_in_scope(
         goto_functions,
         namespacet(context),

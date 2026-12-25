@@ -5,6 +5,7 @@
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_type.h>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -94,7 +95,19 @@ public:
   /** Integer-encoding path for a floatbv-to-floatbv cast. Rounds a narrowing
    *  cast under --ir-ieee; returns nullptr for a cast that is exact, which
    *  then keeps the value. */
-  smt_astt encode_fp_narrowing(const typecast2t &cast);
+  smt_astt encode_fp_narrowing(const expr2tc &expr);
+
+  /** The integers a and b if `expr` is `(to)((wide)a / (wide)b)`, with `wide`
+   *  precise enough that rounding to it first does not change the result. */
+  static std::optional<std::pair<expr2tc, expr2tc>>
+  int_quotient(const expr2tc &expr);
+
+  /** Encode `cast`, whose int_quotient() is a and b, as one rounding of the
+   *  exact a / b. */
+  smt_astt encode_int_quotient(
+    const expr2tc &a,
+    const expr2tc &b,
+    const typecast2t &cast);
 
   /** Encode ieee_rem2t (IEEE 754 remainder, C's remainder()). Exact, so no
    *  rounding, enclosure or flush; r is pinned as x - n*y through a fresh
@@ -213,12 +226,16 @@ public:
 
   /** Rounding is monotone and an operand is representable, so adding a
    *  non-negative value never lowers `result` = a + b (a - b if `negate_b`)
-   *  below the other operand, and a non-positive one never raises it. */
+   *  below the other operand, and a non-positive one never raises it. Doubling
+   *  is exact, so `result` lies between twice either addend unless the exact
+   *  sum is past the largest finite value. */
   void assert_sum_monotone(
     smt_astt result,
+    smt_astt exact,
     smt_astt a,
     smt_astt b,
     bool negate_b,
+    const floatbv_type2t &fbv_type,
     smt_astt guard);
 
   /** Record on `result` the sign of an exact zero sum of addends whose signs
@@ -402,10 +419,6 @@ private:
   /** Set of symbol names that have already received integer range assertions,
    *  preventing duplicate constraints for the same SSA variable. */
   std::unordered_set<std::string> ir_ieee_ranged_syms;
-
-  /** Store combine_nan_preds(get_nan_pred(s1), get_nan_pred(s2)) on result.
-   *  No-op if neither operand has a known NaN predicate. */
-  void store_combined_nan_pred(smt_astt result, smt_astt s1, smt_astt s2);
 
   /** |x|. */
   smt_astt abs_real(smt_astt x) const;

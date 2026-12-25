@@ -8,6 +8,8 @@
 #include <cstdlib>
 
 property_verdict_tablet goto_functionst::property_verdicts;
+std::unordered_set<std::string> goto_functionst::reached_claims;
+std::mutex goto_functionst::reached_claims_mutex;
 property_verdict_tablet goto_functionst::reported_verdicts;
 std::map<std::string, property_resultt> goto_functionst::unselected_claims;
 
@@ -23,26 +25,28 @@ property_location(const locationt &location, const std::string &description)
   return loc;
 }
 
-// clear_verified_claims_in_goto turns a checked ASSERT into a SKIP in place,
-// keeping its location and number, so a later instance of the claim must key
-// the same way off the SKIP.
+// clear_verified_claims_in_goto turns a checked ASSERT into a SKIP or an OTHER
+// in place, keeping its location and number, so a later instance of the claim
+// must key the same way off it.
 static bool
 is_own_assertion(const goto_programt::instructiont &pc, const std::string &desc)
 {
-  if (!pc.is_assert() && !pc.is_skip())
+  if (!pc.is_assert() && !pc.is_skip() && !pc.is_other())
     return false;
   const std::string comment = id2string(pc.location.comment());
-  // The SKIP has lost the guard an uncommented assertion is described by, so
-  // match the prefix. No other claim symex raises starts with it.
+  // A cleared ASSERT has lost the guard an uncommented assertion is described
+  // by, so match the prefix. No other claim symex raises starts with it.
   return desc == comment ||
          (comment.empty() && has_prefix(desc, uncommented_assertion_prefix));
 }
 
 property_locationt property_location(
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
   property_locationt loc = property_location(pc.location, description);
+  loc.pointer = pointer;
   if (is_own_assertion(pc, description))
   {
     loc.instruction = pc.location_number;
@@ -54,9 +58,12 @@ property_locationt property_location(
 
 std::string property_key(
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
   const std::string key = description + " at " + pc.location.as_string();
+  if (!is_nil_expr(pointer))
+    return key + "\t*" + std::to_string(pointer->crc());
   // The node's address, not its location_number: --bidirectional inserts an
   // ASSERT mid-run and renumbers the program, but no instruction moves.
   const auto *own = pc.restates ? pc.restates : &pc;
@@ -80,13 +87,49 @@ void property_verdict_tablet::record(
     results.emplace(property, property_resultt{verdict, note, loc});
   if (inserted)
     return;
-  // An instance recorded off a SKIP carries no condition; keep the one taken
-  // while the ASSERT was intact.
+  // An instance recorded off a cleared ASSERT carries no condition; keep the
+  // one taken while the ASSERT was intact.
   expr2tc condition =
     is_nil_expr(loc.condition) ? it->second.loc.condition : loc.condition;
-  if (verdict > it->second.verdict)
+  if (it->second.unreached || verdict > it->second.verdict)
     it->second = property_resultt{verdict, note, loc};
   it->second.loc.condition = condition;
+}
+
+/// Takes back the proof \p result holds, if any.
+static void withdraw(property_resultt &result)
+{
+  if (result.verdict != property_verdictt::Passed)
+    return;
+  result.verdict = property_verdictt::NotChecked;
+  result.note.clear();
+}
+
+void property_verdict_tablet::record_undecided(
+  const std::string &property,
+  const property_locationt &loc)
+{
+  record(property, property_verdictt::NotChecked, loc);
+  std::lock_guard lock(mutex);
+  withdraw(results.at(property));
+}
+
+void property_verdict_tablet::withdraw_passed()
+{
+  std::lock_guard lock(mutex);
+  for (auto &[property, result] : results)
+    withdraw(result);
+}
+
+void property_verdict_tablet::record_unreached(
+  const std::string &property,
+  property_verdictt verdict,
+  const property_locationt &loc,
+  const std::string &note)
+{
+  std::lock_guard lock(mutex);
+  recorded_this_round.insert(property);
+  results.emplace(property, property_resultt{verdict, note, loc, true});
 }
 
 void property_verdict_tablet::promote_unchecked_to_passed(bool whole_run)
@@ -129,9 +172,10 @@ reported_property_class(const optionst &options, const locationt &location)
 property_locationt classified_location(
   const optionst &options,
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
-  property_locationt loc = property_location(pc, description);
+  property_locationt loc = property_location(pc, description, pointer);
   loc.property_class = reported_property_class(options, pc.location);
   return loc;
 }
@@ -146,6 +190,13 @@ bool withholds_proofs(const optionst &options)
 {
   return options.get_bool_option("k-step-property-table") &&
          (options.get_bool_option("base-case") ||
+          goto_functionst::property_verdicts.is_incomplete());
+}
+
+bool withholds_symex_proofs(const optionst &options)
+{
+  return options.get_bool_option("k-step-property-table") &&
+         (!options.get_bool_option("diagnose-unknown-properties") ||
           goto_functionst::property_verdicts.is_incomplete());
 }
 
@@ -174,6 +225,21 @@ bool property_verdict_tablet::all_passed() const
     if (result.verdict != property_verdictt::Passed)
       return false;
   return true;
+}
+
+bool property_verdict_tablet::is_unproved(const std::string &property) const
+{
+  std::lock_guard lock(mutex);
+  const auto it = results.find(property);
+  return it != results.end() && it->second.verdict > property_verdictt::Passed;
+}
+
+std::size_t property_verdict_tablet::unproved_count() const
+{
+  std::lock_guard lock(mutex);
+  return std::count_if(results.begin(), results.end(), [](const auto &entry) {
+    return entry.second.verdict > property_verdictt::Passed;
+  });
 }
 
 std::size_t property_verdict_tablet::size() const

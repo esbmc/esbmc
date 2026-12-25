@@ -220,7 +220,7 @@ void goto_symext::havoc_bodyless_call_writes(
     // A string literal, a function or a const static is not written.
     if (
       !is_symbol2t(target.object) || is_code_type(target.object->type) ||
-      dereferencet::is_read_only(target.object, ns))
+      is_read_only(target.object))
       continue;
     symex_assign(
       code_assign2tc(target.object, gen_nondet(target.object->type)),
