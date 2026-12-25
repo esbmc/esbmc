@@ -48,6 +48,9 @@ size_t __ESBMC_int_type_id = SIZE_MAX;
 // a dict), set by the frontend. The shallow copies share it like a nested list.
 size_t __ESBMC_ptr_type_id = SIZE_MAX;
 
+// The type_id of a float, set by the frontend.
+size_t __ESBMC_float_type_id = SIZE_MAX;
+
 static inline bool
 __ESBMC_list_elem_is_shared(const PyObject *o, size_t list_type_id)
 {
@@ -96,6 +99,28 @@ __ESBMC_values_equal(const void *a, const void *b, size_t size)
   // to any converging test (large-struct compares only occur in tests that
   // stay KNOWNBUG on the symbolic-list scalability wall, #5121).
   return memcmp(a, b, size) == 0;
+}
+
+// CPython's `a is b or a == b`, by which containers compare their members. The
+// NaN object a member holds is not recorded, so whether two NaNs are one object
+// is left open, by an unset local: test generation takes a nondet call for a
+// program input.
+bool __ESBMC_float_is_or_eq(double a, double b)
+{
+  bool one_object;
+  return a == b || (a != a && b != b && one_object);
+}
+
+// Whether an element equals an item of the same type_id and size.
+static inline bool __ESBMC_elem_equal(
+  const void *elem,
+  const void *item,
+  size_t type_id,
+  size_t size)
+{
+  if (elem != item && size == 8 && type_id == __ESBMC_float_type_id)
+    return __ESBMC_float_is_or_eq(*(const double *)elem, *(const double *)item);
+  return __ESBMC_values_equal(elem, item, size);
 }
 
 // Default maximum nesting depth to prevent state explosion during symbolic
@@ -275,6 +300,17 @@ static inline void *__ESBMC_copy_value(
     return cell;
   }
 
+  // Likewise a float. The int's type_id is set under --ir only, which spares
+  // the other modes a branch on a symbolic type_id.
+  if (
+    __ESBMC_int_type_id != SIZE_MAX && size == 8 &&
+    type_id == __ESBMC_float_type_id)
+  {
+    double *cell = __ESBMC_alloca(sizeof(double));
+    *cell = *(const double *)value;
+    return cell;
+  }
+
   if ((ptr_free | 1) == 5 && size == 16)
     return __ESBMC_copy_pointer_pair(value, ptr_free);
 
@@ -290,38 +326,37 @@ static inline void *__ESBMC_copy_value(
   // pushing list-slice-assign past the CI per-test cap for no benefit to any
   // converging test (large-struct copies only appear in tests that stay
   // KNOWNBUG on the symbolic-list scalability wall, #5121).
-  if (size == 8)
+  switch (size)
+  {
+  case 8:
     *(uint64_t *)copied = *(const uint64_t *)value;
-  else if (size == 16)
-  {
+    break;
+  case 16:
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];
-  }
-  else if (ptr_free != 3 && size == 24)
-  {
+    break;
+  case 24:
+  case 32:
+    if (ptr_free == 3)
+    {
+      // Copied as pointers so each one still names its object; memcpy's byte
+      // copy cannot rebuild them (os.walk's tuple[str, list, list], #9162).
+      ((void **)copied)[0] = ((void *const *)value)[0];
+      ((void **)copied)[1] = ((void *const *)value)[1];
+      ((void **)copied)[2] = ((void *const *)value)[2];
+      if (size == 32)
+        ((void **)copied)[3] = ((void *const *)value)[3];
+      break;
+    }
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];
     ((uint64_t *)copied)[2] = ((const uint64_t *)value)[2];
-  }
-  else if (ptr_free != 3 && size == 32)
-  {
-    ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
-    ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];
-    ((uint64_t *)copied)[2] = ((const uint64_t *)value)[2];
-    ((uint64_t *)copied)[3] = ((const uint64_t *)value)[3];
-  }
-  else if (ptr_free == 3 && (size == 24 || size == 32))
-  {
-    // Copied as pointers so each one still names its object; memcpy's byte
-    // copy cannot rebuild them (os.walk's tuple[str, list, list], #9162).
-    ((void **)copied)[0] = ((void *const *)value)[0];
-    ((void **)copied)[1] = ((void *const *)value)[1];
-    ((void **)copied)[2] = ((void *const *)value)[2];
     if (size == 32)
-      ((void **)copied)[3] = ((void *const *)value)[3];
-  }
-  else
+      ((uint64_t *)copied)[3] = ((const uint64_t *)value)[3];
+    break;
+  default:
     memcpy(copied, value, size);
+  }
 
   return copied;
 }
@@ -739,8 +774,11 @@ bool __ESBMC_list_eq(
     else
     {
       // Primitive comparison - use optimized version (no memcmp loop).
-      if (!__ESBMC_values_equal(
-            a->value, b->value, __ESBMC_elem_cmp_size(a, elem_size)))
+      if (!__ESBMC_elem_equal(
+            a->value,
+            b->value,
+            a->type_id,
+            __ESBMC_elem_cmp_size(a, elem_size)))
         return false;
     }
   }
@@ -767,13 +805,18 @@ bool __ESBMC_list_eq_tagged(
     return false;
 
   for (size_t i = 0; i < l1->size; ++i)
-    if (!__python_scalar_eq_obj(
-          &l1->items[i],
-          &l2->items[i],
-          num_type_id,
-          bool_type_id,
-          float_type_id))
+  {
+    const PyObject *a = &l1->items[i];
+    const PyObject *b = &l2->items[i];
+    const bool equal =
+      a->type_id == float_type_id && b->type_id == float_type_id
+        ? __ESBMC_float_is_or_eq(
+            *(const double *)a->value, *(const double *)b->value)
+        : __python_scalar_eq_obj(
+            a, b, num_type_id, bool_type_id, float_type_id);
+    if (!equal)
       return false;
+  }
   return true;
 }
 
@@ -822,7 +865,10 @@ bool __ESBMC_list_set_eq(const PyListObject *l1, const PyListObject *l2)
         continue;
       }
 
-      if (__ESBMC_values_equal(a->value, b->value, a->size))
+      if (
+        a->type_id == b->type_id
+          ? __ESBMC_elem_equal(a->value, b->value, a->type_id, a->size)
+          : __ESBMC_values_equal(a->value, b->value, a->size))
       {
         matched[j] = true;
         found = true;
@@ -1607,19 +1653,9 @@ bool __ESBMC_list_contains(
     // Check if types and sizes match
     if (elem->type_id == item_type_id && elem->size == item_size)
     {
-      // The type ids match, so item is a double when the element sits in the
-      // double buffer. Comparing doubles folds for constants, where a bit-wise
-      // read does not, and equates 0.0 with -0.0 as Python does (#9635).
-      if (item_size == 8 && __ESBMC_same_object(elem->value, __ESBMC_float_buf))
-      {
-        if (*(const double *)elem->value == *(const double *)item)
-          return true;
-        ++i;
-        continue;
-      }
       // Compare the actual data
       // TODO: Not sure if this works for recursive types
-      if (__ESBMC_values_equal(elem->value, item, item_size))
+      if (__ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
         return true;
     }
 
@@ -1675,7 +1711,7 @@ size_t __ESBMC_list_count(
     const PyObject *elem = &l->items[i];
     if (
       elem->type_id == item_type_id && elem->size == item_size &&
-      __ESBMC_values_equal(elem->value, item, item_size))
+      __ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
       ++cnt;
     ++i;
   }
@@ -1716,7 +1752,7 @@ size_t __ESBMC_list_index_range(
     const PyObject *elem = &l->items[i];
     if (
       elem->type_id == item_type_id && elem->size == item_size &&
-      __ESBMC_values_equal(elem->value, item, item_size))
+      __ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
       return i;
     ++i;
   }
@@ -1746,7 +1782,8 @@ static inline bool __ESBMC_number_eq(
       *(const int64_t *)(item_is_float ? elem->value : item),
       *(const double *)(item_is_float ? item : elem->value));
   return item_is_float
-           ? *(const double *)elem->value == *(const double *)item
+           ? __ESBMC_float_is_or_eq(
+               *(const double *)elem->value, *(const double *)item)
            : *(const int64_t *)elem->value == *(const int64_t *)item;
 }
 
@@ -1898,7 +1935,7 @@ size_t __ESBMC_list_find_index(
 
     if (elem->type_id == item_type_id && elem->size == item_size)
     {
-      if (__ESBMC_values_equal(elem->value, item, item_size))
+      if (__ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
         return i;
     }
 
@@ -1957,7 +1994,10 @@ size_t __ESBMC_list_try_find_index(
     if (elem->type_id == item_type_id && elem->size == item_size)
     {
       size_t size = __builtin_constant_p(item_size) ? item_size : elem->size;
-      if (__ESBMC_key_equal(elem->value, item, size))
+      if (
+        item_type_id == __ESBMC_float_type_id
+          ? __ESBMC_elem_equal(elem->value, item, item_type_id, size)
+          : __ESBMC_key_equal(elem->value, item, size))
         return i;
     }
 
@@ -2117,8 +2157,11 @@ bool __ESBMC_dict_eq(
         lhs_value->type_id != rhs_value->type_id ||
         lhs_value->size != rhs_value->size)
         return false;
-      if (!__ESBMC_values_equal(
-            lhs_value->value, rhs_value->value, lhs_value->size))
+      if (!__ESBMC_elem_equal(
+            lhs_value->value,
+            rhs_value->value,
+            lhs_value->type_id,
+            lhs_value->size))
         return false;
     }
 
@@ -2395,7 +2438,7 @@ static bool __ESBMC_list_remove_first(
     const PyObject *elem = &l->items[i];
     if (
       elem->type_id == item_type_id && elem->size == item_size &&
-      __ESBMC_values_equal(elem->value, item, item_size))
+      __ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
       break;
     i++;
   }
@@ -2619,7 +2662,7 @@ bool __ESBMC_list_lt(
     {
       double av = *(const double *)a->value;
       double bv = *(const double *)b->value;
-      if (av != bv)
+      if (!__ESBMC_float_is_or_eq(av, bv))
         return av < bv;
     }
     else if (a->size == 8 && type_flag == 3)
@@ -2630,7 +2673,7 @@ bool __ESBMC_list_lt(
       double bv = (b->type_id == float_type_id) ? *(const double *)b->value
                   : (b->size == 1) ? (double)(*(const uint8_t *)b->value)
                                    : (double)(*(const int64_t *)b->value);
-      if (av != bv)
+      if (!__ESBMC_float_is_or_eq(av, bv))
         return av < bv;
     }
     else if (a->size == 8)

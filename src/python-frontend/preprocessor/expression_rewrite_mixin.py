@@ -3,7 +3,26 @@ import copy
 from collections import Counter
 
 from preprocessor.binding_sites import is_name, parent_map
+
 # pylint: disable=protected-access,too-many-locals,too-many-boolean-expressions,too-many-statements
+
+
+def _is_lowering_call(call):
+    """Whether a lowering made @p call: to a helper, a method of a temporary or
+    the len() of one."""
+    func = call.func
+    named = call.args[0] if is_name(func, "len") and call.args else func
+    root = named.value if isinstance(named, ast.Attribute) else named
+    return isinstance(root, ast.Name) and root.id.startswith("ESBMC_")
+
+
+def _loses_meaning_in_a_name(operand):
+    """Whether the frontend reads @p operand right only where it stands: a dict
+    view, which is live anyway, and an element of an element."""
+    return any(
+        isinstance(n, ast.Subscript) and isinstance(n.value, ast.Subscript)
+        or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in
+        ("keys", "values", "items") for n in ast.walk(operand))
 
 
 class ExpressionRewriteMixin:
@@ -326,6 +345,95 @@ for {i} in range(0, len({seq})):
                 self.conditional_depth -= 1
 
         visit_IfExp = visit_BoolOp = visit_Lambda = _visit_conditionally
+
+        @staticmethod
+        def _operand_slots(node):
+            """Where @p node holds its operands, in the order they run, each as
+            a container and the key of the operand in it."""
+            slots = []
+            for name, value in ast.iter_fields(node):
+                if isinstance(value, list):
+                    slots.extend((value, i) for i in range(len(value)))
+                elif isinstance(value, ast.AST):
+                    slots.append((vars(node), name))
+            if isinstance(node, ast.Dict):
+                values = len(node.keys)
+                slots = [slot for i in range(values) for slot in (slots[i], slots[values + i])]
+            slots = [(holder, key) for holder, key in slots if holder[key] is not None]
+            if hasattr(node, "esbmc_keyword_order"):  # keywords moved into parameter order
+                slots.sort(key=lambda slot: (getattr(slot[0][slot[1]], "lineno", 0),
+                                             getattr(slot[0][slot[1]], "col_offset", 0)))
+            return slots
+
+        @staticmethod
+        def _effects(tree):
+            """The walruses and the program's calls under @p tree."""
+            return [
+                n for n in ast.walk(tree) if isinstance(n, ast.NamedExpr)
+                or isinstance(n, ast.Call) and not _is_lowering_call(n)
+            ]
+
+        def _may_change(self, operand, statements):
+            """Whether @p operand may evaluate differently, or change what @p
+            statements do, when they run first."""
+            effects = [n for stmt in statements for n in self._effects(stmt)]
+            if not effects or _loses_meaning_in_a_name(operand):
+                return False
+            rebound = self.preprocessor.rebindable_names
+            if rebound is None:
+                rebound = self.preprocessor.variable_names
+            rebound = rebound | {n.target.id for n in effects if isinstance(n, ast.NamedExpr)}
+            attributes = self.preprocessor.rebindable_attributes
+            return bool(self._effects(operand)) or any(
+                isinstance(n, ast.Subscript) or isinstance(n, ast.Name) and n.id in rebound
+                or isinstance(n, ast.Attribute) and n.attr in attributes for n in ast.walk(operand))
+
+        @staticmethod
+        def _runs_first(node, operand):
+            """Whether @p operand is an expression that @p node always evaluates,
+            other than the function of a call. A chained comparison may stop
+            before its third operand."""
+            if isinstance(node, ast.Compare):
+                return operand is node.left or operand is node.comparators[0]
+            return (isinstance(operand, ast.expr)
+                    and not isinstance(getattr(operand, "ctx", None), ast.Store)
+                    and operand is not getattr(node, "func", None))
+
+        def generic_visit(self, node):
+            """Visit the operands of @p node. The statements one is lowered into
+            run ahead of the whole expression, so an earlier operand they may
+            change is bound to a temporary ahead of them (#13025)."""
+            if self.conditional_depth or isinstance(node, ast.DictComp):
+                return super().generic_visit(node)
+            earlier = []
+            for holder, key in self._operand_slots(node):
+                start = len(self.statements)
+                operand = holder[key] = self.visit(holder[key])
+                bindings = [
+                    stmt for slot in earlier
+                    if self._may_change(slot[0][slot[1]], self.statements[start:])
+                    for stmt in self._bind_operand(*slot)
+                ]
+                self.statements[start:start] = bindings
+                if isinstance(operand, (ast.keyword, ast.Starred, ast.FormattedValue)):
+                    earlier.append((vars(operand), "value"))
+                elif self._runs_first(node, operand):
+                    earlier.append((holder, key))
+            return node
+
+        def _bind_operand(self, holder, key):
+            """Replace the operand @p key of @p holder by a temporary, and
+            return the statements that assign it."""
+            operand = holder[key]
+            name = f"ESBMC_operand_{self.preprocessor.listcomp_counter}"
+            self.preprocessor.listcomp_counter += 1
+            self.preprocessor.known_variable_types[name] = self.preprocessor._infer_type_from_value(
+                operand)
+            holder[key] = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), operand)
+            inits, value = self.preprocessor._lower_defaultdict_reads_in_expr(operand, operand)
+            assign = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
+            ast.copy_location(assign, operand)
+            return inits + [ast.fix_missing_locations(assign)]
 
         def _lower_functools_reduce_call(self, node):
             """The lowered fold for a functools.reduce call, else None."""

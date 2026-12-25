@@ -2808,6 +2808,15 @@ exprt python_converter::convert_into_block(
   }
 }
 
+// Whether `node` holds a dict comprehension.
+static bool contains_dict_comprehension(const nlohmann::json &node)
+{
+  if (node.is_object() && node.value("_type", "") == "DictComp")
+    return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), contains_dict_comprehension);
+}
+
 exprt python_converter::probe_rhs_type(
   const nlohmann::json &value,
   const std::function<exprt()> &convert)
@@ -2821,6 +2830,10 @@ exprt python_converter::probe_rhs_type(
     current_block = &dropped;
     saved_types = element_type_registry_;
   }
+  // A dict comprehension plants its loop, and the calls in it, which the real
+  // build then runs a second time (#13312).
+  else if (contains_dict_comprehension(value))
+    current_block = &dropped;
   const bool saved_probe = std::exchange(in_rhs_type_probe_, true);
   const auto restore = [&] {
     current_block = saved_block;

@@ -115,7 +115,8 @@ public:
         (!options.get_bool_option("generate-testcase") &&
          !options.get_bool_option("generate-ctest-testcase") &&
          options.get_option("witness-output-yaml").empty())),
-      hide_unconstrained_prints(options.get_bool_option("field-sensitive-ssa"))
+      hide_unconstrained_prints(options.get_bool_option("field-sensitive-ssa")),
+      keep_dead_stores(options.get_bool_option("smt-during-symex"))
   {
   }
 
@@ -182,6 +183,9 @@ protected:
   const bool slice_nondet;
   /// Whether a kept step whose printed rhs reads a sliced definition is hidden
   const bool hide_unconstrained_prints;
+  /// Whether to keep dead stores: the --smt-during-symex solver already holds
+  /// them as symex wrote them, and `a2 == a1` would contradict that (#13301)
+  const bool keep_dead_stores;
 
   /**
    * Collect every symbol of \expr into #depends (mutating "reverse-taint"
