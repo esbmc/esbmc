@@ -265,13 +265,15 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   return tuple_expr;
 }
 
-bool tuple_handler::is_tuple_type(const typet &type) const
+bool tuple_handler::is_tuple_type(const type2tc &type)
 {
-  if (!type.is_struct())
-    return false;
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().starts_with("tag-tuple");
+}
 
-  const struct_typet &struct_type = to_struct_type(type);
-  return struct_type.tag().as_string().find("tag-tuple") == 0;
+bool tuple_handler::is_tuple_type(const typet &type)
+{
+  return type.is_struct() && is_tuple_type(migrate_type(type));
 }
 
 exprt tuple_handler::get_tuple_element(
@@ -709,6 +711,12 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
 
     symbol_id temp_sid = converter_.create_symbol_id();
     temp_sid.set_object(temp_name);
+    // Both operands of one node may need a temporary (#13324).
+    while (converter_.symbol_table().find_symbol(temp_sid.to_string()))
+    {
+      temp_name += "$";
+      temp_sid.set_object(temp_name);
+    }
 
     symbolt temp_symbol = converter_.create_symbol(
       loc.get_file().as_string(),
@@ -1134,7 +1142,7 @@ expr2tc tuple_handler::member_equality(
   // non-tuple.
   if (lhs_is_string != comp_is_string || lhs_is_tuple != member_is_tuple)
     return gen_false_expr();
-  return equality2tc(l2, m2);
+  return converter_.member_equal(l2, m2);
 }
 
 exprt tuple_handler::handle_tuple_membership(

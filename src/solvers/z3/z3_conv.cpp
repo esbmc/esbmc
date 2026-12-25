@@ -1767,11 +1767,16 @@ smt_astt z3_convt::mk_from_fp_to_bv(smt_astt op)
 {
   smt_sortt to = mk_bvfp_sort(
     op->sort->get_exponent_width(), op->sort->get_significand_width() - 1);
-  return new_ast(
+  /* Z3's fp.to_ieee_bv gives every NaN the same bits, so two NaNs would always
+   * compare equal as integers. A converted NaN gets bits of its own instead. */
+  smt_astt nan = mk_smt_symbol(mk_fresh_name("z3_convt::nan_bits"), to);
+  assert_ast(mk_smt_fpbv_is_nan(mk_from_bv_to_fp(nan, op->sort)));
+  smt_astt bits = new_ast(
     z3::to_expr(
       z3_ctx,
       Z3_mk_fpa_to_ieee_bv(z3_ctx, to_solver_smt_ast<z3_smt_ast>(op)->a)),
     to);
+  return mk_ite(mk_smt_fpbv_is_nan(op), nan, bits);
 }
 
 smt_astt

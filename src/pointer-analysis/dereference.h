@@ -149,6 +149,13 @@ public:
   {
   }
 
+  /** Turn the ptr_mem2t \p expr into the member access it selects.
+   *  @return False, leaving \p expr as it was, if the member is not known. */
+  virtual bool resolve_ptr_mem(expr2tc &expr [[maybe_unused]])
+  {
+    return false;
+  }
+
   /** A scalar read through a pointer, with its operands renamed to their
    *  current values. */
   struct read_locationt
@@ -310,7 +317,7 @@ public:
    *  @param expr The expression to check for existence of a dereference.
    *  @return True when the given expression does have a dereference.
    */
-  bool has_dereference(const expr2tc &expr) const;
+  static bool has_dereference(const expr2tc &expr);
 
   /** Zero the failed-symbol counter. Called once per exploration from
    *  reachability_treet::setup_for_new_explore, so the equation is a function
@@ -363,6 +370,7 @@ private:
   virtual void
   dereference_addrof_expr(expr2tc &expr, guard2tc &guard, modet mode);
   bool address_in_one_object(expr2tc &expr, const expr2tc &base);
+  bool resolve_ptr_mem_steps(expr2tc &expr, guard2tc &guard, modet mode);
 
   /** Interpret an expression that accesses a nonscalar type. This means that
    *  it's an index or member (or some other glue expr) on top of a dereference
@@ -855,8 +863,9 @@ public:
     return sym.static_lifetime && sym.get_type().cmt_constant();
   }
 
-  /** Whether @p object lies in a string literal (C11 6.4.5p7) or a const
-   *  static object. */
+  /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static
+   *  object or an immutable Rust binding, which only assignments by name
+   *  initialise. */
   static bool is_read_only(const expr2tc &object, const namespacet &ns);
 
   /** Fail a write to @p object under @p guard when it is read-only. */

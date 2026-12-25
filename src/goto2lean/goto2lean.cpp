@@ -1091,38 +1091,67 @@ std::string goto2leant::translate_function(const std::string &id)
   return out + header + body + "\n";
 }
 
-// ESBMC runs start-up code before the entry (C++ static constructors, Python
-// module code); its assertions are not part of this translation.
+// ESBMC runs start-up code around the entry (C++ static constructors and
+// destructors, Python module code), which this translation leaves out. Accept
+// only statements on which neither ESBMC nor symbolic execution puts a check.
 void goto2leant::check_startup_code() const
 {
   std::vector<std::string> todo = {"__ESBMC_main"};
-  std::set<std::string> seen;
+  std::set<std::string> seen = {entry_id};
   while (!todo.empty())
   {
     std::string id = todo.back();
     todo.pop_back();
-    auto it = goto_functions.function_map.find(id);
-    // ESBMC's own runtime hooks (e.g. thread counters) are part of its
-    // trusted model; __ESBMC_main itself can hold checks on the program.
-    bool runtime =
-      id != "__ESBMC_main" && source_name(id).rfind("__ESBMC_", 0) == 0;
+    // The thread hooks are part of ESBMC's trusted model.
     if (
-      id == entry_id || runtime || !seen.insert(id).second ||
-      it == goto_functions.function_map.end())
+      !seen.insert(id).second ||
+      source_name(id).rfind("__ESBMC_pthread_", 0) == 0)
       continue;
-    for (const auto &i : it->second.body.instructions)
-      // Symbolic execution adds the checks on a dereference.
-      if (i.is_assert() || has_dereference(i.guard) || has_dereference(i.code))
+    for (const auto &i : goto_functions.function_map.at(id).body.instructions)
+    {
+      const char *kind = has_dereference(i.guard) || has_dereference(i.code)
+                           ? "dereference"
+                           : nullptr;
+      switch (i.type)
+      {
+      case ASSERT:
+        kind = "assertion";
+        break;
+      case OTHER:
+        if (!is_code_expression2t(i.code))
+          kind = "statement";
+        break;
+      case ASSIGN:
+      {
+        const expr2tc &value = to_code_assign2t(i.code).source;
+        if (is_sideeffect2t(value) && !is_nondet(value))
+          kind = "memory operation";
+        break;
+      }
+      case FUNCTION_CALL:
+      {
+        const expr2tc &f = to_code_function_call2t(i.code).function;
+        auto callee =
+          is_symbol2t(f)
+            ? goto_functions.function_map.find(to_symbol2t(f).thename)
+            : goto_functions.function_map.end();
+        if (
+          callee != goto_functions.function_map.end() &&
+          callee->second.body_available)
+          todo.push_back(callee->first.as_string());
+        else
+          kind = "call without a body";
+        break;
+      }
+      default:
+        break;
+      }
+      if (kind)
         unsupported(
-          std::string(i.is_assert() ? "assertion" : "dereference") +
-            " in start-up code " + source_name(id) +
-            " (static constructor or module code)",
+          std::string(kind) + " in start-up code " + source_name(id) +
+            " (static constructor, destructor or module code)",
           i.location);
-      else if (
-        i.is_function_call() &&
-        is_symbol2t(to_code_function_call2t(i.code).function))
-        todo.push_back(to_symbol2t(to_code_function_call2t(i.code).function)
-                         .thename.as_string());
+    }
   }
 }
 

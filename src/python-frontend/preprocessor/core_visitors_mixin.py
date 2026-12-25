@@ -2,6 +2,7 @@ import ast
 import copy
 import keyword
 
+from preprocessor.binding_sites import has_yield
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
@@ -1330,8 +1331,7 @@ class CoreVisitorsMixin:
 
     def _prepare_generator_function(self, node):
         node = self._YieldFromToFor(self).visit(node)
-        is_generator = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
-        if not is_generator:
+        if not has_yield(node):
             return node, False
         if self._is_recursive_call(node.name, node.body):
             return self._transform_recursive_generator(node), False

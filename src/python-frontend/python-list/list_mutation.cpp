@@ -1019,12 +1019,24 @@ exprt python_list::build_add_list_call(
   const exprt &rhs,
   const nlohmann::json &element)
 {
+  if (element.value("_type", "") != "AugAssign")
+    return build_concat_list_call(lhs, rhs, element);
+  // An attribute target is held in a temp that points at the same list, as a
+  // method called on it is.
   const symbolt *target =
-    element.value("_type", "") == "AugAssign" && lhs.is_symbol()
-      ? converter_.symbol_table().find_symbol(lhs.identifier())
+    lhs.is_symbol() ? converter_.symbol_table().find_symbol(lhs.identifier())
+    : lhs.id() == "member"
+      ? &converter_.create_tmp_symbol(element, "$attr_list$", lhs.type(), lhs)
       : nullptr;
   if (!target)
     return build_concat_list_call(lhs, rhs, element);
+  if (!lhs.is_symbol())
+  {
+    code_declt decl(build_symbol(*target));
+    decl.copy_to_operands(lhs);
+    decl.location() = converter_.get_location_from_decl(element);
+    converter_.add_instruction(decl);
+  }
   converter_.add_instruction(build_extend_list_call(*target, element, rhs));
   return lhs;
 }
