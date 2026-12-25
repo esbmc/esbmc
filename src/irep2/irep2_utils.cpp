@@ -150,12 +150,11 @@ expr2tc gen_zero(const type2tc &type, bool array_as_array_of)
   }
   case type2t::array_id:
   {
-    if (array_as_array_of)
-      return constant_array_of2tc(type, gen_zero(to_array_type(type).subtype));
-
     auto arr_type = to_array_type(type);
 
-    assert(is_constant_int2t(arr_type.array_size));
+    if (array_as_array_of || !is_constant_int2t(arr_type.array_size))
+      return constant_array_of2tc(type, gen_zero(arr_type.subtype));
+
     auto s = to_constant_int2t(arr_type.array_size);
 
     std::vector<expr2tc> members;

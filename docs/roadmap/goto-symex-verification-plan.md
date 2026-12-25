@@ -14619,7 +14619,59 @@ witness, because its padding member is blocked but not printed (`struct {char x;
 int y;} a[2]`); and an array whose size is not a constant shows and blocks only
 its first 1,024 elements (`char a[n]` with `n == 5000`, reading `a[4000]`), so
 the witness lacks the element that matters and `UNSAT` could be reported early.
-Next run: the second, for which `read_large_array` can serve, then the first.
+The second is fixed in the twentieth step, below.
+
+### M9 (WI-6, twentieth step) — 2026-12-25, `--all-witnesses` read 1,024 elements of a VLA, whatever its size
+
+Linux x86-64, Release, Bitwuzla 0.9.0 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4
+cores, 15 GB, master `f40237db0`. The second of the two bugs the step above
+left. Six open PRs edit Q6's bound functions, so no Q6 step was taken.
+
+`smt_convt::get` returns 1,024 elements for an array whose size is not a
+constant, and the witness showed and blocked those. Three things went wrong.
+With `n` 1501 or 1502, `a[1500]` was missing from the witness. With `n` 3 or 4,
+1,020 elements past the end counted as inputs, so the set never ended. With the
+first 1,024 elements fixed by assumptions, both solvers printed `UNSAT after 2
+witnesses`, which means a complete set, where there are four. `char a[2][n]` showed 1,024 rows, and `char a[n][2][n]`
+ended in an irep2 cast error.
+
+An array with a dimension that is not a constant now takes the path of an array
+above 2^17 elements (`is_read_sparsely`): zero, updated with the elements the
+trace reads, below the model's value of the size. The read set is matched by
+type, but a VLA's row type can spell its size in more than one way, so such
+sizes match any other (`may_be_same_type`). `gen_zero` gave no value for an
+array of VLAs and now uses `ARRAY_OF` for them. A read under a quantifier, or at
+an index the model gives no value for (a member of an array of structs), has no
+single index: every element then counts as read, or, above 2^17 elements, a
+warning says that the set may lack witnesses. The nineteenth step dropped such
+reads silently. A size that an assumption fixes
+is propagated, so `n == 5000`, the step above's example, is a constant size and
+prints in full.
+
+Wall time of `--all-witnesses --max-witnesses 3 --no-bounds-check`, one run
+each, two at a time, 40 s limit, master / change: 60 VLAs of 20 or 21 `char`s,
+Bitwuzla 7.2 / 3.9 s, Z3 over the limit / 3.8 s; one of 1,000 or 1,001 read in
+full, Bitwuzla 2.9 / 3.1 s, Z3 over the limit both; `a[n][n]` with `n` 20 or 21
+read in full, Bitwuzla 1.0 / 1.0 s, Z3 6.8 / 14.5 s. The last is Z3's re-solve of the blocked formula, where all eight stack
+samples were.
+
+`all_witnesses_vla{,_small,_unsat,_rows,_3d,_bound,_quantifier,_struct_index}_fail`
+and `all_witnesses_large_array_quantifier_fail` fail on master and pass now,
+under both solvers; `all_witnesses_vla` passes both ways. Undoing the `gen_zero`
+change, the type match, the bound by the size or the fallback for reads without
+an index each fails at least one. The tests outside the
+Python, Solidity and Jimple suites that ask for witnesses or test cases have the
+same failures on both binaries: three under Bitwuzla, eight under Z3. The 989
+unit tests pass. `ctest -L '^esbmc/$'` in random order, 45 s per test, cut at the
+10-minute cap: 2,869 pass, and the 15 failures are on master too, 11 of them
+because Boolector is not built here. That run came before the fallback was
+added, which only the witness and test-case options reach.
+
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Found and
+not fixed, on master too: the contents of a `malloc` or `alloca` block are not
+inputs, so `char *a = malloc(n)` with `a[4000]` 5 or 6 gives one witness per `n`
+and `UNSAT`. The padding repeat above is also open. Next run: the padding, then
+the heap block.
 
 ### M9 (R162) — 2026-12-23, `std::string` `assign` and `insert` with a pointer and a count
 
