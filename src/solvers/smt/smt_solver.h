@@ -1432,7 +1432,7 @@ public:
     /** The flattening step's guard: an unexecuted step can flatten any
      *  pointer. */
     smt_astt guard;
-    /** Whether the pointer names an object other than NULL and INVALID. */
+    /** points_into_object() of the pointer. */
     smt_astt in_object;
     unsigned int level;
     size_t id;
@@ -1482,7 +1482,13 @@ public:
     std::vector<std::pair<unsigned int, size_t>>,
     irep2_hash>
     flattened_values;
-  void record_flattened_pointer(smt_astt address, smt_astt pointer);
+  void record_flattened_pointer(
+    smt_astt address,
+    smt_astt pointer,
+    smt_astt in_object);
+  /** Whether @p ptr's address lies in the range of the registered object it
+   *  names, one past the end included; NULL and INVALID are no objects. */
+  smt_astt points_into_object(const expr2tc &ptr);
 
   /** The SSA step being converted: its guard, the flattens its operands may
    *  hold (all a rebuild in it reads), those it makes, and the symbol it
