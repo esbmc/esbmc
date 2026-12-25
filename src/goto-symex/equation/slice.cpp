@@ -7,6 +7,56 @@ static bool no_slice(const symbol2t &sym)
          config.no_slice_ids.count(sym.get_symbol_name());
 }
 
+/// Whether converting @p e may read an object's address, which makes the solver
+/// assert the memory layout (smt_solver_baset::lay_out_objects).
+static bool reads_address(const expr2tc &e)
+{
+  if (is_typecast2t(e))
+  {
+    const expr2tc &from = to_typecast2t(e).from;
+    return is_pointer_type(e->type) != is_pointer_type(from->type) &&
+           !is_bool_type(e->type) &&
+           !(is_constant_int2t(from) && to_constant_int2t(from).value == 0);
+  }
+  if (is_member2t(e))
+  {
+    const type2tc &source = to_member2t(e).source_value->type;
+    return is_union_type(source) && holds_pointer(source);
+  }
+  if (!is_bitcast2t(e) && !is_byte_extract2t(e) && !is_byte_update2t(e))
+    return false;
+  bool found = holds_pointer(e->type);
+  e->foreach_operand([&found](const expr2tc &op) {
+    found = found || (!is_nil_expr(op) && holds_pointer(op->type));
+  });
+  return found;
+}
+
+/// Whether a step of @p eq makes a pointer from an integer or from bytes.
+template <class Steps>
+static bool makes_pointer(const Steps &eq)
+{
+  std::unordered_set<const expr2t *> seen;
+  std::vector<expr2tc> worklist;
+  for (const auto &step : eq)
+  {
+    if (!step.ignore)
+      worklist.push_back(step.cond);
+    while (!worklist.empty())
+    {
+      const expr2tc cur = std::move(worklist.back());
+      worklist.pop_back();
+      if (is_nil_expr(cur) || !seen.insert(cur.get()).second)
+        continue;
+      if (reads_address(cur) && holds_pointer(cur->type))
+        return true;
+      cur->foreach_operand(
+        [&worklist](const expr2tc &op) { worklist.push_back(op); });
+    }
+  }
+  return false;
+}
+
 void symex_slicet::collect_dependencies(const expr2tc &expr)
 {
   // Explicit worklist (not recursion): guard and-chains are left-leaning and
@@ -53,6 +103,8 @@ void symex_slicet::collect_dependencies(const expr2tc &expr)
       continue;
     if (!grey_set.insert(cur.get()).second) // GREY: already queued this call
       continue;
+
+    address_read = address_read || reads_address(cur);
 
     // Push post-order sentinel BEFORE children so it fires after all children.
     worklist.push_back(FrameT{cur, true});
@@ -490,6 +542,17 @@ void symex_slicet::slice_event(Step &SSA_step)
 template <class Step>
 void symex_slicet::slice_step(Step &step)
 {
+  // The memory layout reads every element of __ESBMC_alloc to let an object
+  // reuse a freed one's address, though no step names it (#13338).
+  if (
+    address_read && step.is_assignment() &&
+    to_symbol2t(step.lhs).thename == "c:@__ESBMC_alloc")
+  {
+    const std::string name = to_symbol2t(step.lhs).get_symbol_name();
+    depends.insert(name);
+    array_disqualified.insert(name);
+  }
+
   switch (step.type)
   {
   case symex_targett::ASSIGNMENT:
@@ -534,6 +597,9 @@ bool symex_slicet::run_on(Steps &eq)
   // (Previously only `sliced` was reset, leaking `depends` across equations.)
   sliced = 0;
   depends.clear();
+  // A pointer made from an integer can name an object allocated later, so the
+  // reverse pass would drop the frees in between before it meets the cast.
+  address_read = makes_pointer(eq);
   collected_cache.clear();
   index_reads.clear();
   array_disqualified.clear();
