@@ -59,7 +59,8 @@ public:
    * @param type The type to check
    * @return bool True if the type is a tuple struct type
    */
-  bool is_tuple_type(const typet &type) const;
+  static bool is_tuple_type(const type2tc &type);
+  static bool is_tuple_type(const typet &type);
 
   /**
    * @brief Handle tuple unpacking assignments

@@ -7,6 +7,7 @@
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/symbol_id.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/type/element_type_registry.h>
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/type/type_utils.h>
@@ -244,7 +245,7 @@ static bool declares_body_return_type(const typet &actual)
     actual.is_struct() ? actual.get("tag").as_string() : std::string();
   const bool is_optional_or_tuple =
     tag.find("Optional_") != std::string::npos ||
-    tag.rfind("tag-tuple", 0) == 0;
+    tuple_handler::is_tuple_type(actual);
   const type2tc probe = python_expr::scalar_probe_type(actual);
   return (actual.is_pointer() && actual.subtype().is_code()) ||
          is_optional_or_tuple || is_signedbv_type(probe) ||

@@ -7901,3 +7901,56 @@ Unit tests and the 339 tests that reach these comparisons, the new ones included
 Under Z3 4.8.12, before the merge of #13133, 331 of 337 passed, two of them given more than 60 s on a loaded machine; five give no verdict
 in 60 s on master either, and `github_12978` failed until #13291. After it, only 18 of them were run again under Z3, and pass. Not run: the
 full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 258. The tuple type test reads the IREP2 type (2026-12-25)
+
+A Python tuple is a struct whose tag starts with `tag-tuple`. `tuple_handler::is_tuple_type`
+read that tag from the legacy type, and nine places in the assignment, `len`, `min`/`max`, `sorted`, `random`, `sum`, `math.dist` and
+lambda code repeated the test. `is_tuple_type` now reads the name of the IREP2 struct, is static, and also takes a `type2tc`; the nine
+places call it. No refusal changed. Still legacy: the code that reads the components after the test, and the tests for the `Optional`,
+dict and class structs.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1639 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, chosen by a grep for tuple constructs and lambdas, and a sample of the rest; none of
+142781 calls disagrees. The `--goto-functions-only` output of the 487 programs with a true answer is identical to master's, apart from
+timings, temporary paths, `__file__`, `unpack` and `compvar` names. The test now migrates the members of every struct it is asked about,
+and `migrate_type` crashes on an array without a size; no program gave the frontend such a struct.
+
+Each of the replaced tests was then made to answer false on its own, in up to 14 of the tests where it answers true. Existing tests
+change verdict for all but two (for example `github_9790_len` for `len`, `github_3589` for `math.dist`, `github_12913` for a lambda). The
+new `irep2_tuple_of_class_sort_unsupported` pins one of them, the refusal to sort tuples that hold a class with its own `__lt__`. The other
+is not pinned: when the test of a name passed to `len` answers false, `len` asks again after converting its argument.
+`irep2_class_named_like_tuple{,_fail}` fail if a class called `tuple_pair` is taken for a tuple, `irep2_tuple_of_int_sort` fails if no
+struct is, and a unit test covers the predicate. `irep2_tuple_of_int_sort_fail` fails to verify either way.
+
+After a merge of the master that holds entries 256 and 257, the 487 tests with a true answer and the five new ones give their expected
+result under Bitwuzla or the solver their flags name; five of them are KNOWNBUG or FUTURE. Under Z3 491 do;
+`github_10234_conflicting_member_lists_unsupported` gives no verdict in 60 s, on master either. Unit tests 1098/1098. The comparison of
+answers and of GOTO output is from before that merge. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 259. The Optional struct test reads the IREP2 type (2026-12-25)
+
+An `Optional` of a scalar or a tuple is a struct whose tag starts with `tag-Optional_`. `type_utils::is_optional_struct`, which most of the
+Python frontend already called, read that tag from the legacy type, and six places in the attribute, subscript, `return` and call code
+repeated the test. It now reads the name of the IREP2 struct and also takes a `type2tc`; the six places call it or `wrap_if_optional`. No
+refusal changed. Entry 258 is the tuple test (#13344). Still legacy: the code that reads `is_none` and `value` after the test,
+`should_skip_type_assertion` in `util/lang`, and the test in `python_lambda.cpp`, which searches for `Optional_` anywhere in the tag and
+so also accepts a class with that in its name.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1430 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 830 a grep for `None`, `Optional`, `.get(` and similar constructs selects, and 600
+of the rest. 1409 ask the question, 257 get a true answer, and none of 280355 calls disagrees. The `--goto-functions-only` output of all
+1430 is identical to master's, apart from timings, temporary paths, `unpack` and `compvar` names and two temporaries named after an
+address. The test now migrates the members of every struct it is asked about, and `migrate_type` crashes on an array without a size; no
+program gave the frontend such a struct.
+
+Each of the six places was then made to answer false, one at a time. Existing tests change for five (for example `github_9843{,_fail}`
+for a subscript, `dict_get_struct_attribute{,_fail}` for an attribute, `optional_int_param{,_fail}` for an argument). The sixth, the result
+of a call that is returned, had no test: the new `irep2_optional_return_call{,_fail}` pin it. `irep2_optional_bare_return{,_fail}` and
+`irep2_optional_keyword_default{,_fail}` add a failing half for a bare `return` and for a default. Only the unit test pins that a class
+named `Optional_pair` is not taken for an `Optional`: no program was found that gives the test such a class as a struct with a visible
+effect.
+
+Of the 257 tests with a true answer, three are KNOWNBUG and still fail. The other 254 and the six new ones pass under Bitwuzla or the
+solver their flags name, and under Z3. Unit tests 1098/1098. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage
+build.

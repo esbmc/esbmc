@@ -187,6 +187,9 @@ enum Op {
     Extent = 110,
     FnToPointer = 111,
     PointerToFn = 112,
+    Aligned = 113,
+    FloatMin = 114,
+    FloatMax = 115,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -405,7 +408,8 @@ struct Local {
     // 1: holds a borrowed constant, which outlives the function; 2: the
     // static item named `name`, one object shared by every function.
     is_static: u64,
-    // A static whose bytes are immutable: writing them is undefined behaviour.
+    // A static or a binding whose bytes are immutable: writing them through a
+    // pointer is undefined behaviour.
     read_only: bool,
 }
 struct Block {
@@ -1390,6 +1394,13 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
         }
     }
     borrowed
+}
+// Whether the bytes of a local are immutable once assigned: a binding without
+// `mut`, unless its type has interior mutability. Drop glue takes `&mut` to a
+// binding, so one of a type with a destructor is not covered.
+fn immutable_binding<'tcx>(tcx: TyCtxt<'tcx>, decl: &rustc_middle::mir::LocalDecl<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    decl.mutability.is_not() && decl.ty.is_freeze(tcx, env) && !decl.ty.needs_drop(tcx, env)
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -2454,7 +2465,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove` and core's sorts are modelled for every sized element: a loop if it is not an integer.
+// `swap_remove`, `split_off` and core's sorts are modelled for every sized element: a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
@@ -2472,6 +2483,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::insert_mut"
             | "std::vec::Vec::<T, A>::try_remove"
             | "std::vec::Vec::<T, A>::swap_remove"
+            | "std::vec::Vec::<T, A>::split_off"
     ) || core_sort_item(tcx, owner)
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
@@ -2491,6 +2503,15 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
         || vec_iterator_item(tcx, owner))
         && integer(src)
         && integer(dst)
+}
+// Asserts that the raw pointer `pointer` is a multiple of `align`.
+fn aligned(pointer: FfiOperand, align: rustc_abi::Align) -> Statement {
+    Statement {
+        op: Op::Aligned,
+        lhs: pointer,
+        variant: align.bytes() as usize,
+        ..Default::default()
+    }
 }
 // Size 0 and alignment 1: an access reads no byte and every address will do.
 fn byteless<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -2869,40 +2890,43 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         Ok(())
     }
-    // The type of `*p`, or of a field of it, when `*p` is zero-sized, of
-    // alignment 1, and holds a `()`. An access of size zero is valid at every
-    // address (`core::ptr`, "Safety"), but the frontend gives `()` one byte, so
-    // such an access does not use the pointer.
-    fn unit_pointee(&self, p: Place<'tcx>) -> Option<Ty<'tcx>> {
+    // The type of `*p`, or of a field of it, when `*p` is zero-sized. An access
+    // of size zero is valid at every aligned address (`core::ptr`, "Safety"),
+    // null included, so it does not use the pointer.
+    fn zero_sized_pointee(&self, p: Place<'tcx>) -> Option<Ty<'tcx>> {
         let env = ty::TypingEnv::fully_monomorphized();
         let (ProjectionElem::Deref, fields) = p.projection.split_first()? else {
             return None;
         };
         let pointer = self.body.local_decls[p.local].ty;
         let pointee = pointer.builtin_deref(true)?;
+        let layout = self.tcx.layout_of(env.as_query_input(pointee)).ok()?;
         if !fields
             .iter()
             .all(|e| matches!(e, ProjectionElem::Field(..)))
-            || !holds_unit_member(self.tcx, pointee, 0)
+            || !layout.is_zst()
+            || layout.is_uninhabited()
         {
-            return None;
-        }
-        let layout = self.tcx.layout_of(env.as_query_input(pointee)).ok()?;
-        if !byteless(self.tcx, pointee) || layout.is_uninhabited() {
             return None;
         }
         // A reference or a box (whose pointer is transmuted from its `NonNull`)
         // is never null; a raw pointer may be for an access of size zero.
-        let raw = pointer.is_raw_ptr()
+        let raw = pointer.is_raw_ptr();
+        let nullable = raw
             && !matches!(self.assigned(p.local.into()),
                 Some(Rvalue::Cast(CastKind::Transmute, from, _))
                     if !from.ty(&self.body.local_decls, self.tcx).is_raw_ptr());
-        if !raw {
-            self.pending.borrow_mut().push(Statement {
+        let lhs = self.local(p.local.into()).ok()?;
+        let mut pending = self.pending.borrow_mut();
+        if !nullable {
+            pending.push(Statement {
                 op: Op::NonNull,
-                lhs: self.local(p.local.into()).ok()?,
+                lhs,
                 ..Default::default()
             });
+        }
+        if raw {
+            pending.push(aligned(lhs, layout.align.abi));
         }
         Some(p.ty(self.body, self.tcx).ty)
     }
@@ -3040,7 +3064,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 ty: Type::Unit,
                 ..Default::default()
             }),
-            Operand::Copy(p) | Operand::Move(p) => match self.unit_pointee(*p) {
+            Operand::Copy(p) | Operand::Move(p) => match self.zero_sized_pointee(*p) {
                 Some(t) => self
                     .materialize(ConstValue::ZeroSized, t)
                     .map_or_else(|| self.fail(self.body.span, "zero-sized read"), Ok),
@@ -3553,6 +3577,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         ids[caller].2.is_none()
             || named(self.index, &["ptr_eq", "addr_eq"])
             || self.tcx.def_path_str(self.body.source.def_id()) == "std::ptr::eq"
+    }
+    // Whether core's sorts called this `wrapping_*` method. They step at most one
+    // element out of the slice, and symex folds their pointers only if it sees
+    // whole addresses.
+    fn offset_in_sort(&self) -> bool {
+        let ids = self.ids.borrow();
+        let mut caller = self.index;
+        while ids[caller].2.is_some()
+            && self
+                .tcx
+                .opt_item_name(ids[caller].0.def_id())
+                .is_some_and(|name| name.as_str().starts_with("wrapping_"))
+        {
+            caller = ids[caller].1;
+        }
+        core_sort_item(self.tcx, ids[caller].0.def_id())
     }
     // A static is one object, whose address every borrow shares: a global
     // assigned its immutable initializer before each borrow.
@@ -4369,7 +4409,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         span: rustc_span::Span,
     ) -> Result<Statement, String> {
         let mut s = Statement {
-            dst: match self.unit_pointee(dst).and_then(|t| self.temp(t, 0)) {
+            dst: match self.zero_sized_pointee(dst).and_then(|t| self.temp(t, 0)) {
                 Some(temp) => self.slot(temp, vec![]),
                 None if dst.is_indirect() => {
                     self.destination(self.local(dst)?, dst.ty(self.body, self.tcx).ty)?
@@ -4925,7 +4965,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 } else {
                     s.op = Op::Offset;
                     // In-bounds arithmetic: the C++ side asserts its safety
-                    // condition. `arith_offset` leaves the variant at 0.
+                    // condition. `arith_offset` has variant 0 or 2.
                     s.variant = 1;
                     s.rhs = self.operand(&pair.1)?;
                 }
@@ -5760,6 +5800,7 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
+            read_only: entry.is_none() && names[i].is_some() && immutable_binding(tcx, decl),
             ..Default::default()
         });
         let overflow = if split {
@@ -6998,9 +7039,28 @@ fn lower<'tcx>(
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         let operands: Box<[FfiOperand]> = Box::new([ctx.slot(scratch, vec![])]);
                         let (lhs, rhs) = (ctx.raw_pointer(&x.node)?, ctx.raw_pointer(&y.node)?);
+                        let layout = tcx
+                            .layout_of(
+                                ty::TypingEnv::fully_monomorphized().as_query_input(pointee),
+                            )
+                            .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
                         ctx.flush(&mut stmts, line);
-                        // As in `copy_count`: a swap of no bytes writes none.
-                        if !byteless(tcx, pointee) {
+                        if layout.is_zst() {
+                            // Unlike `read` and `write`, not valid for null.
+                            for pointer in [lhs, rhs] {
+                                stmts.push(Statement {
+                                    op: Op::NonNull,
+                                    line,
+                                    lhs: pointer,
+                                    variant: 1,
+                                    ..Default::default()
+                                });
+                                stmts.push(Statement {
+                                    line,
+                                    ..aligned(pointer, layout.align.abi)
+                                });
+                            }
+                        } else {
                             stmts.push(Statement {
                                 op: Op::SwapOverlapping,
                                 line,
@@ -7315,6 +7375,12 @@ fn lower<'tcx>(
                             ("copysignf32" | "copysignf64", [x, y]) => {
                                 (Op::CopySign, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
+                            ("minimum_number_nsz_f32" | "minimum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMin, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            ("maximum_number_nsz_f32" | "maximum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMax, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
                             (
                                 "floorf32"
                                 | "floorf64"
@@ -7339,6 +7405,7 @@ fn lower<'tcx>(
                         };
                         // The ieee_floatt::rounding_modet of a rounding intrinsic.
                         let variant = match name.as_str() {
+                            "arith_offset" if ctx.offset_in_sort() => 2,
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
                             // FloatEnclosure: numbered as in rust_ffi.h.
@@ -7592,6 +7659,7 @@ fn lower<'tcx>(
                             "insert_mut" => "insertion index (is {}) should be <= len (is {})",
                             "remove" => "removal index (is {}) should be < len (is {})",
                             "swap_remove" => "swap_remove index (is {}) should be < len (is {})",
+                            "split_off" => "`at` split index (is {}) should be <= len (is {})",
                             _ => return ctx.fail(term.source_info.span, "call"),
                         }
                         .into();

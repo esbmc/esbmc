@@ -8,6 +8,8 @@
 #include <cstdlib>
 
 property_verdict_tablet goto_functionst::property_verdicts;
+std::unordered_set<std::string> goto_functionst::reached_claims;
+std::mutex goto_functionst::reached_claims_mutex;
 property_verdict_tablet goto_functionst::reported_verdicts;
 std::map<std::string, property_resultt> goto_functionst::unselected_claims;
 
@@ -23,17 +25,17 @@ property_location(const locationt &location, const std::string &description)
   return loc;
 }
 
-// clear_verified_claims_in_goto turns a checked ASSERT into a SKIP in place,
-// keeping its location and number, so a later instance of the claim must key
-// the same way off the SKIP.
+// clear_verified_claims_in_goto turns a checked ASSERT into a SKIP or an OTHER
+// in place, keeping its location and number, so a later instance of the claim
+// must key the same way off it.
 static bool
 is_own_assertion(const goto_programt::instructiont &pc, const std::string &desc)
 {
-  if (!pc.is_assert() && !pc.is_skip())
+  if (!pc.is_assert() && !pc.is_skip() && !pc.is_other())
     return false;
   const std::string comment = id2string(pc.location.comment());
-  // The SKIP has lost the guard an uncommented assertion is described by, so
-  // match the prefix. No other claim symex raises starts with it.
+  // A cleared ASSERT has lost the guard an uncommented assertion is described
+  // by, so match the prefix. No other claim symex raises starts with it.
   return desc == comment ||
          (comment.empty() && has_prefix(desc, uncommented_assertion_prefix));
 }
@@ -85,8 +87,8 @@ void property_verdict_tablet::record(
     results.emplace(property, property_resultt{verdict, note, loc});
   if (inserted)
     return;
-  // An instance recorded off a SKIP carries no condition; keep the one taken
-  // while the ASSERT was intact.
+  // An instance recorded off a cleared ASSERT carries no condition; keep the
+  // one taken while the ASSERT was intact.
   expr2tc condition =
     is_nil_expr(loc.condition) ? it->second.loc.condition : loc.condition;
   if (it->second.unreached || verdict > it->second.verdict)

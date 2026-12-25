@@ -1598,10 +1598,7 @@ void python_converter::handle_assignment_type_adjustments(
     lhs_symbol && is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
     rhs.type().id() == "struct")
   {
-    const struct_typet &rhs_struct = to_struct_type(rhs.type());
-
-    // Check if RHS is a tuple (has tuple tag pattern)
-    if (rhs_struct.tag().as_string().find("tag-tuple") == 0)
+    if (tuple_handler::is_tuple_type(rhs.type()))
     {
       // Update symbol type from empty to concrete tuple type.
       lhs_symbol->set_type(migrate_type(rhs.type()));
@@ -1735,6 +1732,7 @@ void python_converter::handle_assignment_type_adjustments(
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
+            reject_bytes_resize(*lhs_symbol, rhs.type());
             reject_number_to_list_retype(*lhs_symbol, rhs.type());
             reject_list_to_str_retype(*lhs_symbol, rhs.type());
             adopt_array_type(*lhs_symbol, lhs, rhs);
@@ -7481,6 +7479,7 @@ bool python_converter::needs_fresh_retype_slot(
     !python_expr::is_void_pointer(rhs.type());
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
+         is_bytes_resize_rebind(lhs, rhs, lhs_id, sid) ||
          is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
 }
 
@@ -7607,6 +7606,24 @@ void python_converter::reject_numpy_array_retype(
       "branch or loop, or while a function reads it, is not supported");
 }
 
+static bool resizes_bytes(const typet &from, const typet &to)
+{
+  return type_utils::is_bytes_array(from) && type_utils::is_bytes_array(to) &&
+         from != to;
+}
+
+// A bytes rebound to another length where it cannot get its own symbol (see
+// is_bytes_resize_rebind).
+void python_converter::reject_bytes_resize(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (symbol.get_value().is_not_nil() && resizes_bytes(symbol.get_type(), type))
+    throw std::runtime_error(
+      "TypeError: rebinding a bytes to another length inside a branch or "
+      "loop, or while a function uses it, is not supported");
+}
+
 // A number parameter, or a local in a branch, rebound to a list where it
 // cannot get its own symbol (see is_local_number_to_list_rebind): retyping it
 // in place makes every path that skips the rebind read the number as a list.
@@ -7667,6 +7684,37 @@ bool python_converter::is_numpy_array_reshape_rebind(
   return symbol &&
          !is_read_in_other_scope(
            *ast_json, symbol->name.as_string(), current_func_name_, false);
+}
+
+// Whether the variable @p lhs may hold its value in a slot of retype_aliases_.
+bool python_converter::may_have_retype_slot(const exprt &lhs) const
+{
+  if (!lhs.is_symbol())
+    return false;
+  if (type_utils::is_bytes_array(lhs.type()))
+    return current_class_name_.empty() || !current_func_name_.empty();
+  return current_class_name_.empty() && loop_body_depth_ == 0;
+}
+
+static bool is_used_by_nested_scope(
+  const nlohmann::json &node,
+  const std::string &name,
+  bool nested = false);
+
+// A bytes rebound to one of another length: the length lives in the array's
+// type, so retyping the symbol in place would garble every earlier read.
+bool python_converter::is_bytes_resize_rebind(
+  const exprt &lhs,
+  const exprt &rhs,
+  const std::string &lhs_id,
+  const symbol_id &sid) const
+{
+  // A while test counts as a loop: it runs again after a walrus in it.
+  return block_nesting_ == function_body_depth_ + 1 && numpy_loop_depth_ == 0 &&
+         sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
+         resizes_bytes(lhs.type(), rhs.type()) &&
+         symbol_table_.find_symbol(lhs_id)->get_value().is_not_nil() &&
+         !is_used_by_nested_scope(current_scope_body(), sid.get_object());
 }
 
 // A NumPy array rebound to a view of itself, `x = x[1]`: retyping x in
@@ -9446,10 +9494,9 @@ void python_converter::get_var_assign(
     // rebinding to the existing fallback there preserves the pre-#5716 verdict
     // (see github_3647_15_fail). Class bodies are excluded via
     // current_class_name_: their attribute symbols are managed separately by
-    // python_class_builder.
-    if (
-      current_class_name_.empty() && lhs_symbol && lhs.is_symbol() &&
-      loop_body_depth_ == 0)
+    // python_class_builder. A bytes is let through in both: a store in a loop
+    // must reach the slot an earlier rebinding took (#13014).
+    if (lhs_symbol && may_have_retype_slot(lhs))
     {
       // The LHS lookup above returns the ORIGINAL symbol. If this variable was
       // already retyped, its live value lives in the alias target; resolve to
@@ -9957,11 +10004,14 @@ void python_converter::get_compound_assign(
   }
 
   // Desugar `x op= v` into `x = x op v`, reusing get_var_assign's tagged
-  // dispatch instead of duplicating it here.
-  if (type_handler_.is_tagged_scalar_type(lhs.type()))
+  // dispatch, or its slot for a bytes of another length, instead of
+  // duplicating it here.
+  const bool is_tagged = type_handler_.is_tagged_scalar_type(lhs.type());
+  if (is_tagged || type_utils::is_bytes_array(lhs.type()))
   {
+    static const std::set<std::string> tagged_ops = {"Add", "Sub", "Div"};
     std::string op_type = ast_node["op"]["_type"].get<std::string>();
-    if (op_type != "Add" && op_type != "Sub" && op_type != "Div")
+    if (is_tagged && !tagged_ops.count(op_type))
       throw std::runtime_error(
         "operator '" + op_type +
         "' on a dynamically-typed variable is not yet supported");
@@ -10117,7 +10167,7 @@ static bool binds_locally(const nlohmann::json &def, const std::string &name)
 static bool is_used_by_nested_scope(
   const nlohmann::json &node,
   const std::string &name,
-  bool nested = false)
+  bool nested)
 {
   const std::string type = node.is_object() ? node.value("_type", "") : "";
   const bool function =
@@ -11100,6 +11150,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       for (size_t i = 1; i < operands.size(); ++i)
       {
         code_blockt next_operand_block;
+        // A walrus in an operand that may be skipped binds conditionally.
+        block_nesting_guard nesting_guard(block_nesting_, nullptr, nullptr);
         code_blockt *saved_block = current_block;
         current_block = &next_operand_block;
         saved_lhs = current_lhs;
@@ -11845,15 +11897,11 @@ void python_converter::get_return_statements(
         "is not yet supported");
 
     // If the function returns Optional, wrap None in Optional struct
-    if (current_func_return_type_.is_struct())
+    if (type_utils::is_optional_struct(current_func_return_type_))
     {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-      {
-        constant_exprt none_expr(none_type());
-        return_code.return_value() =
-          wrap_in_optional(none_expr, current_func_return_type_);
-      }
+      constant_exprt none_expr(none_type());
+      return_code.return_value() =
+        wrap_in_optional(none_expr, current_func_return_type_);
     }
     // A bare `return` yields None. When the function returns None — either
     // already typed none_type(), or still an empty placeholder that the funcdef
@@ -12008,12 +12056,8 @@ void python_converter::get_return_statements(
       is_user_class_struct_type(temp_var_expr.type()))
       ret_expr = box_value_on_heap(temp_var_expr, location, target_block);
     // Wrap in Optional if the function returns Optional
-    else if (current_func_return_type_.is_struct())
-    {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-        ret_expr = wrap_in_optional(ret_expr, current_func_return_type_);
-    }
+    else
+      ret_expr = wrap_if_optional(ret_expr, current_func_return_type_);
 
     coerce_not_callable_return(ret_expr, location, target_block);
     coerce_to_tagged_return(ret_expr);
