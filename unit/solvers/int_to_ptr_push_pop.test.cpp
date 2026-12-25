@@ -1,7 +1,7 @@
 // A pointer's address read before an object is registered reaches that object
-// through the base address-space version, tied to its range by the first cast
-// from an integer (#7855). A pop must forget a tie made inside the popped
-// frame, or the next frame reuses a tie the solver no longer holds.
+// through the base address-space version (#7855). A pop must forget what was
+// tied inside the popped frame, or the next frame reuses a tie the solver no
+// longer holds.
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
 
@@ -33,7 +33,6 @@ SCENARIO(
   const expr2tc p = symbol2tc(int_ptr, "p");
   const expr2tc before = symbol2tc(uintptr, "before");
   solver->assert_expr(equality2tc(before, typecast2tc(uintptr, p)));
-  solver->assert_expr(notequal2tc(g, gen_zero(int_ptr)));
 
   const expr2tc u = symbol2tc(uintptr, "u");
   const expr2tc names_g_elsewhere = and2tc(
@@ -52,7 +51,7 @@ SCENARIO(
 }
 
 SCENARIO(
-  "a cast ties the base address space only to objects an older read may find",
+  "the base address space is tied only to objects an older read may find",
   "[solvers][bitwuzla]")
 {
   config.ansi_c.set_data_model(configt::LP64);
