@@ -20,7 +20,7 @@ public:
   {
   }
 
-  void read(rust_mirt &value)
+  void decode(rust_mirt &value)
   {
     if (take(magic.size()) != magic)
       malformed();
@@ -49,7 +49,7 @@ private:
   }
 
   template <typename T>
-  void read(T &value)
+  void decode(T &value)
   {
     uint64_t number;
     std::memcpy(&number, take(sizeof(number)).data(), sizeof(number));
@@ -58,22 +58,22 @@ private:
       malformed();
   }
 
-  void read(rust_textt &value)
+  void decode(rust_textt &value)
   {
-    read(value.size);
+    decode(value.size);
     value.data = take(value.size).data();
   }
 
   template <typename T>
-  void read(rust_slicet<T> &value)
+  void decode(rust_slicet<T> &value)
   {
-    read(value.size);
+    decode(value.size);
     // Each element takes at least one number.
     if (value.size > rest.size() / sizeof(uint64_t))
       malformed();
     auto elements = std::make_shared<std::vector<T>>(value.size);
     for (T &element : *elements)
-      read(element);
+      decode(element);
     value.data = elements->data();
     arrays.push_back(std::move(elements));
   }
@@ -81,16 +81,16 @@ private:
   template <typename... T>
   void fields(T &...values)
   {
-    (read(values), ...);
+    (decode(values), ...);
   }
 
-  void read(rust_validityt &value)
+  void decode(rust_validityt &value)
   {
     auto &[kind, start, start_high, end, end_high] = value;
     fields(kind, start, start_high, end, end_high);
   }
 
-  void read(rust_type_infot &value)
+  void decode(rust_type_infot &value)
   {
     auto
       &[kind,
@@ -124,37 +124,37 @@ private:
       size);
   }
 
-  void read(rust_projectiont &value)
+  void decode(rust_projectiont &value)
   {
     auto &[kind, number, to, type] = value;
     fields(kind, number, to, type);
   }
 
-  void read(rust_operandt &value)
+  void decode(rust_operandt &value)
   {
     auto &[type, is_local, number, projection, high] = value;
     fields(type, is_local, number, projection, high);
   }
 
-  void read(rust_localt &value)
+  void decode(rust_localt &value)
   {
     auto &[type, name, is_static, read_only] = value;
     fields(type, name, is_static, read_only);
   }
 
-  void read(rust_statementt &value)
+  void decode(rust_statementt &value)
   {
     auto &[op, line, dst, overflow, lhs, rhs, operands, variant] = value;
     fields(op, line, dst, overflow, lhs, rhs, operands, variant);
   }
 
-  void read(rust_switch_targett &value)
+  void decode(rust_switch_targett &value)
   {
     auto &[number, target, high] = value;
     fields(number, target, high);
   }
 
-  void read(rust_terminatort &value)
+  void decode(rust_terminatort &value)
   {
     auto
       &[op,
@@ -182,13 +182,13 @@ private:
       callee);
   }
 
-  void read(rust_blockt &value)
+  void decode(rust_blockt &value)
   {
     auto &[statements, terminator] = value;
     fields(statements, terminator);
   }
 
-  void read(rust_functiont &value)
+  void decode(rust_functiont &value)
   {
     auto &[name, arg_count, locals, blocks] = value;
     fields(name, arg_count, locals, blocks);
@@ -199,5 +199,5 @@ private:
 rust_mir_filet::rust_mir_filet(std::string contents)
   : mir(), bytes(std::move(contents))
 {
-  readert(bytes, arrays).read(mir);
+  readert(bytes, arrays).decode(mir);
 }
