@@ -4234,3 +4234,9 @@ lists the smaller gaps: `dyn` and slice-tailed pointees, `Box` alignment, `repr(
 
 Next: esbmc#13430, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false
 proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: writes to immutable bindings with a destructor (esbmc#13374)
+
+Status: in progress (this PR, `vrs/fix-13374-immutable-binding-drop`). Chosen by the rule that a wrong
+verdict outranks a missing feature. Of the other open false proofs, esbmc#13430 is claimed (esbmc#13440),
+esbmc#13446 depends on it and esbmc#12850 is larger.
