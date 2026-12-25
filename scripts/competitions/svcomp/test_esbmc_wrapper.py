@@ -1849,8 +1849,12 @@ VERIFICATION FAILED
                 cwd=d).stdout
             texts = []
             for name in ("calls.log", "witness.yml", "witness.graphml"):
-                with open(os.path.join(d, name), encoding="utf-8") as f:
-                    texts.append(f.read())
+                path = os.path.join(d, name)
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8") as f:
+                        texts.append(f.read())
+                else:
+                    texts.append("")
         return out.splitlines()[-1], texts[0].splitlines(), texts[1] + texts[2]
 
     def test_a_violation_is_kept_with_its_property_in_the_witness(self):
@@ -1875,7 +1879,15 @@ VERIFICATION FAILED
 
     def test_a_violation_after_a_failed_assert_is_not_kept(self):
         failed_assert = self.VIOLATION.replace("dereference failure: %s", "assertion p")
-        verdict, calls, _ = self.run_wrapper(failed_assert + self.DEREF, self.SUCCESSFUL)
+        verdict, calls, witness = self.run_wrapper(failed_assert + self.DEREF, self.SUCCESSFUL)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(witness, "")
+
+    def test_an_assert_that_quotes_a_dereference_failure_is_not_kept(self):
+        quoting = self.VIOLATION.replace("dereference failure: %s",
+                                         'assertion p && "dereference failure: NULL pointer"')
+        verdict, calls, _ = self.run_wrapper(quoting, self.SUCCESSFUL)
         self.assertEqual(verdict, "TRUE")
         self.assertEqual(len(calls), 2)
 

@@ -677,21 +677,24 @@ WITNESS_SPECIFICATIONS = (
 )
 
 
-def label_memory_witness(name):
-  """Name valid-memsafety as the property of the witness ESBMC just wrote."""
+def settle_memory_witness(name, keep):
+  """Name valid-memsafety as the property of the witness ESBMC just wrote, or
+  delete a witness for a verdict that is not kept."""
   for extension, written, expected in WITNESS_SPECIFICATIONS:
     path = name + extension
-    if os.path.isfile(path):
+    if not os.path.isfile(path):
+      continue
+    if keep:
       with open(path, encoding="utf-8", errors="surrogateescape") as f:
         text = f.read()
       with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text.replace(written, expected, 1))
+    else:
+      os.remove(path)
 
 
 def verify_without_leak_check(command_line, prop, witness, witness_path):
-  """An invalid dereference or free found without the leak check, or None. A
-  proof is dropped, because leaks were not checked. k advances by one, since
-  many of these violations need only k = 2.
+  """An invalid dereference or free found without the leak check, or None.
 
   Only the leak check makes --no-assertions end a path at a failed assert, so
   the assertions stay on: a violation after a failed assert then reports the
@@ -701,11 +704,13 @@ def verify_without_leak_check(command_line, prop, witness, witness_path):
   command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
                   .replace("--k-step 2 ", "--k-step 1 ")
                   + "--memlimit " + LEAK_FREE_MEMLIMIT + " ")
-  res = parse_result(run(command_line, LEAK_FREE_TIMEOUT).decode(), prop)
-  if res not in (Result.fail_deref, Result.fail_free):
-    return None
-  label_memory_witness(witness)
-  return res
+  output = run(command_line, LEAK_FREE_TIMEOUT).decode()
+  res = parse_result(output, prop)
+  # An assert's comment quotes its source, which may spell a dereference failure.
+  keep = (res in (Result.fail_deref, Result.fail_free)
+          and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
+  settle_memory_witness(witness, keep)
+  return res if keep else None
 
 
 def confirmed_by_integer_encoding(esbmc_command_line, the_output, prop, elapsed):
