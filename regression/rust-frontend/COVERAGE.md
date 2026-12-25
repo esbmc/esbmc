@@ -5813,8 +5813,9 @@ answers true for an object without `#immutable_while`. Only this frontend sets t
 - Program (`github_13374_fail`): `DECL _Bool x_immutable` after `DECL x`, `ASSIGN *p=2`, then
   `DEAD x_immutable`, `FUNCTION_CALL: drop_in_place::<Count>(...)`, `DEAD x`. Symex reports
   `write access to const object` for the assignment.
-- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1900/1900, Z3 4.13.3 1900/1900. Unit tests:
-  992/992. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1920/1920, Z3 4.13.3 1920/1920. Unit tests:
+  994/994. `regression/esbmc`, Bitwuzla: every test passes or is skipped but the 15 that need Boolector,
+  which was not built. Built with LLVM 18.1.3.
 - Miri (nightly-2026-05-01), 6 seeded inputs each: 18/18 agree with the expected verdict. Native
   oracle: the 8 `_pass` ones agree; the undefined behaviour of the 10 `_fail` ones does not panic. Kani
   not run.

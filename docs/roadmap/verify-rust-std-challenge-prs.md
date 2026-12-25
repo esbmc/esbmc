@@ -4286,15 +4286,16 @@ integer types, on a nondeterministic element of a 4-element array in a struct wh
 the array, with and without `mut`. Miri agrees with the expected verdict of the 24 `u16` ones. Plain
 `esbmc main.rs`, 30 s:
 
-| Result (168 new crates) | Master, Bitwuzla | This PR, Bitwuzla | Master, Z3 | This PR, Z3 |
-|---|---|---|---|---|
-| expected verdict | 84 (50%) | 168 (100%) | 82 (48.8%) | 166 (98.8%) |
-| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 | 82 (48.8%) | 0 |
-| timeout (`swap` and `write` of `u128`) | 0 | 0 | 4 (2.4%) | 2 (1.2%) |
+| Result (168 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
 
 False alarms: none found. Of 2133 other crates (the older ones of this script and those of the other
 generators with `unsafe`), 52 of Ch8, 23, 26, 27 and 29 are lowered differently. They keep their
-verdicts under both solvers, 20 s: 38 as expected, 14 without a verdict before and after.
+verdicts under both solvers, 20 s: 38 as expected, 14 without a verdict before and after. After
+merging master `64565e95d`, the 220 crates give the same verdicts and all 1920 Rust fixtures pass under
+both.
 
 Bounded evidence (4 elements); no challenge is solved.
 
