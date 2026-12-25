@@ -879,7 +879,9 @@ expr2tc python_converter::exact_int_float_relation(
 static void collect_assigned_tmps(const exprt &e, std::vector<exprt> &found)
 {
   if (
-    e.is_code() && e.statement() == "assign" && e.op0().is_symbol() &&
+    e.is_code() &&
+    (e.statement() == "assign" || e.statement() == "function_call") &&
+    e.op0().is_symbol() &&
     id2string(e.op0().identifier()).find('$') != std::string::npos)
     found.push_back(e.op0());
   forall_operands (it, e)
