@@ -1025,6 +1025,28 @@ std::vector<std::optional<typet>> python_lambda::call_site_argument_types(
   return types;
 }
 
+/// Whether @p node is arithmetic on ints, whose result CPython keeps an int.
+/// @p leaf answers for a node that is not an operator. `/` is a float, and so
+/// is `**` with a negative exponent.
+static bool is_int_arithmetic(
+  const nlohmann::json &node,
+  const std::function<bool(const nlohmann::json &)> &leaf)
+{
+  const std::string kind = node.value("_type", "");
+  if (kind != "UnaryOp" && kind != "BinOp")
+    return leaf(node);
+
+  const std::string op = node["op"].value("_type", "");
+  if (kind == "UnaryOp")
+    return op != "Not" && is_int_arithmetic(node["operand"], leaf);
+  if (
+    op == "Div" || op == "MatMult" ||
+    (op == "Pow" && node["right"].value("_type", "") != "Constant"))
+    return false;
+  return is_int_arithmetic(node["left"], leaf) &&
+         is_int_arithmetic(node["right"], leaf);
+}
+
 std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
   const nlohmann::json &call,
   const nlohmann::json &scope,
@@ -1033,22 +1055,32 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
   const auto &params = signature.arguments();
   if (call["args"].size() != params.size())
     return {};
+  // A name has the type its variable is stored with: an int annotation may
+  // hold a float (`y: int = 7 / 2`), which an int parameter would truncate.
+  const auto argument_type = [&](const nlohmann::json &passed) {
+    return passed.value("_type", "") == "Name"
+             ? std::optional<typet>(converter_.get_expr(passed).type())
+             : scalar_argument_type(
+                 passed, scope, type_handler_, converter_.ast());
+  };
+  const auto is_int = [&](const nlohmann::json &passed) {
+    const std::optional<typet> arg = argument_type(passed);
+    return arg && is_signedbv_type(python_expr::scalar_probe_type(*arg));
+  };
+
   std::vector<std::optional<typet>> types;
   bool narrowed = false;
   for (size_t i = 0; i < params.size(); ++i)
   {
     const nlohmann::json &passed = call["args"][i];
-    std::optional<typet> arg =
-      scalar_argument_type(passed, scope, type_handler_, converter_.ast());
-    // A name bound other than once at the top of the scope, such as in a
-    // branch, still has the type of its variable.
-    if (!arg && passed.value("_type", "") == "Name")
-      arg = converter_.get_expr(passed).type();
     const bool narrows =
-      arg && is_signedbv_type(python_expr::scalar_probe_type(*arg)) &&
-      is_floatbv_type(python_expr::scalar_probe_type(params[i].type()));
+      is_floatbv_type(python_expr::scalar_probe_type(params[i].type())) &&
+      is_int_arithmetic(passed, is_int);
     narrowed |= narrows;
-    types.push_back(narrows ? *arg : params[i].type());
+    types.push_back(
+      narrows ? argument_type(passed).value_or(
+                  type_handler_.get_typet(std::string("int")))
+              : params[i].type());
   }
   return narrowed ? types : std::vector<std::optional<typet>>();
 }
