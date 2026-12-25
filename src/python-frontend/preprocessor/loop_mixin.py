@@ -1619,6 +1619,20 @@ class LoopMixin:
         self.ensure_all_locations(check, node)
         return [check]
 
+    def _bind_range_arg(self, arg, name, node, binds):
+        """`arg`, or a load of `name` bound to it in `binds` if it may call."""
+        if not any(isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(arg)):
+            return arg
+        bind = ast.AnnAssign(
+            target=ast.Name(id=name, ctx=ast.Store()),
+            annotation=ast.Name(id="int", ctx=ast.Load()),
+            value=arg,
+            simple=1,
+        )
+        self.ensure_all_locations(bind, node)
+        binds.append(bind)
+        return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), arg)
+
     def _transform_range_for(self, node):  # pylint: disable=too-many-locals
         """Transform range-based for loops to while loops"""
         # Add validation for range arguments
@@ -1653,6 +1667,13 @@ class LoopMixin:
             step = node.iter.args[2]
         else:
             step = ast.Constant(value=1)
+
+        # CPython evaluates range()'s arguments once, before the loop, but the
+        # loop below reads each of them at every test (#13313).
+        arg_binds = []
+        start = self._bind_range_arg(start, f"range_start_{loop_id}", node, arg_binds)
+        end = self._bind_range_arg(end, f"range_end_{loop_id}", node, arg_binds)
+        step = self._bind_range_arg(step, f"range_step_{loop_id}", node, arg_binds)
 
         step_validation = self._range_zero_step_check(step, node)
 
@@ -1747,7 +1768,7 @@ class LoopMixin:
         while_stmt = ast.copy_location(ast.While(test=while_cond, body=while_body, orelse=[]), node)
 
         # Return the transformed statements
-        return step_validation + [start_assign, has_next_assign, while_stmt]
+        return arg_binds + step_validation + [start_assign, has_next_assign, while_stmt]
 
     @staticmethod
     def _body_destructures_name(body, name):
