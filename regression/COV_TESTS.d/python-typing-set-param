@@ -1,2 +1,3 @@
 regression/python/typing_set_param
 regression/python/typing_set_param_fail
+regression/python/typing_frozenset_param_fail
