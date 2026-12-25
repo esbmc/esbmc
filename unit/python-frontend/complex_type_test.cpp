@@ -6,6 +6,7 @@
 #include <python-frontend/type/type_handler.h>
 #include <util/config/config.h>
 #include <util/symtab/context.h>
+#include <util/symtab/namespace.h>
 
 TEST_CASE("complex type helpers", "[python-frontend][complex]")
 {
@@ -99,5 +100,108 @@ TEST_CASE("complex type helpers", "[python-frontend][complex]")
       to_struct_type(complex_type_symbol->get_type());
     const std::string derived_lookup = "tag-" + stored_struct.tag().as_string();
     REQUIRE(derived_lookup == "tag-complex");
+  }
+}
+
+TEST_CASE(
+  "the complex tests compare the whole struct name",
+  "[python-frontend][irep2][complex]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.components().push_back(
+      struct_typet::componentt("real", "real", double_type()));
+    t.tag(tag);
+    return t;
+  };
+
+  const auto require = [](const typet &t, bool is_complex, bool is_complex64) {
+    INFO(t.pretty());
+    REQUIRE(is_complex_type(t) == is_complex);
+    REQUIRE(is_complex_struct(migrate_type(t)) == is_complex);
+    REQUIRE(is_complex64_type(t) == is_complex64);
+    REQUIRE(is_complex64_struct(migrate_type(t)) == is_complex64);
+  };
+
+  require(get_complex_struct_type(), true, false);
+  require(tagged("tag-complex"), true, false);
+  require(symbol_typet("tag-complex"), true, false);
+  require(get_complex64_struct_type(), true, true);
+
+  complex_typet c_complex;
+  c_complex.set_base_type(double_type());
+  union_typet union_type;
+  union_type.tag("complex");
+
+  for (const typet &t : std::vector<typet>{
+         tagged("complex64_pair"),
+         tagged("Complex"),
+         tagged("tag-complex64"),
+         struct_typet(),
+         symbol_typet("tag-complex64"),
+         symbol_typet("complex"),
+         pointer_typet(get_complex_struct_type()),
+         array_typet(get_complex64_struct_type(), from_integer(2, size_type())),
+         c_complex,
+         union_type,
+         double_type(),
+         typet(),
+         static_cast<const typet &>(get_nil_irep())})
+    require(t, false, false);
+
+  // migrate_type crashes on an array without a size.
+  const array_typet unsized(get_complex_struct_type(), nil_exprt());
+  struct_typet holds_unsized = tagged("Holder");
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  for (const typet &t : std::vector<typet>{unsized, holds_unsized})
+  {
+    REQUIRE_FALSE(is_complex_type(t));
+    REQUIRE_FALSE(is_complex64_type(t));
+  }
+}
+
+TEST_CASE(
+  "a complex64 component is read as a double and stored as a float",
+  "[python-frontend][irep2][complex]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  struct migrate_lookupt
+  {
+    explicit migrate_lookupt(const namespacet &ns)
+    {
+      migrate_namespace_lookup = &ns;
+    }
+    ~migrate_lookupt()
+    {
+      migrate_namespace_lookup = nullptr;
+    }
+  } const lookup(ns);
+
+  const symbol_exprt narrow("z", get_complex64_struct_type());
+  const symbol_exprt wide("w", get_complex_struct_type());
+
+  expr2tc narrow2, wide2;
+  migrate_expr(narrow, narrow2);
+  migrate_expr(wide, wide2);
+  REQUIRE(is_typecast2t(complex_part(narrow2, "real")));
+  REQUIRE(is_member2t(complex_part(wide2, "real")));
+  REQUIRE(complex_member(narrow, "imag", double_type()).id() == "typecast");
+  REQUIRE(complex_member(wide, "imag", double_type()).id() == "member");
+
+  const exprt one = from_double(1.0, double_type());
+  for (const struct_typet &type :
+       {get_complex64_struct_type(), get_complex_struct_type()})
+  {
+    const exprt stored = complex_as_element(one, one, type);
+    REQUIRE(is_complex64_type(stored.type()) == is_complex64_type(type));
+    for (std::size_t i = 0; i < 2; ++i)
+      REQUIRE(stored.operands()[i].type() == type.components()[i].type());
   }
 }

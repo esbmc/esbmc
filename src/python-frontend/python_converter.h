@@ -291,6 +291,13 @@ public:
   /// cut at (#12762).
   bool may_hold_nul_str() const;
 
+  /// Whether \p holds of the AST of any module of the program, models aside.
+  bool any_program_ast(bool (*holds)(const nlohmann::json &)) const;
+
+  /// Whether the program calls id(), or compares with `is` other than to a
+  /// constant.
+  bool program_observes_identity() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -529,6 +536,11 @@ public:
     const std::string &lambda_id,
     const locationt &location);
 
+  exprt store_operand(
+    const exprt &operand,
+    const nlohmann::json &element,
+    const std::string &prefix);
+
   // Hoists @p operand into a temporary when it carries a side effect, so a
   // guard and its use evaluate it once.
   exprt hoist_side_effecting_operand(
@@ -604,14 +616,24 @@ public:
     const nlohmann::json &element,
     bool reject_none = false);
 
-  /// Whether the int @p operand may be too large to convert to a float, which
-  /// only the unbounded ints of --ir can be.
-  bool may_overflow_float(const exprt &operand) const;
-  void
-  raise_if_overflows_float(const exprt &operand, const locationt &location);
+  /// Whether the int @p operand, divided by the int @p divisor, may be too
+  /// large for a float, which only the unbounded ints of --ir can be.
+  bool may_overflow_float(
+    const exprt &operand,
+    const exprt &divisor = nil_exprt()) const;
+  void raise_if_overflows_float(
+    const exprt &operand,
+    const locationt &location,
+    const exprt &divisor = nil_exprt());
   /// Raises OverflowError before float() converts an int @p operand that is
   /// too large; returns the operand to convert.
   exprt guard_int_to_float(exprt operand, const nlohmann::json &element);
+  /// The same for each of @p args that a call has @p converted to a float,
+  /// after all of them are evaluated.
+  void guard_ints_to_float(
+    exprt::operandst &args,
+    const std::vector<bool> &converted,
+    const nlohmann::json &element);
 
   // Raises TypeError with @p message before a None-typed @p operand of
   // float() is converted, when it holds None.
@@ -821,6 +843,8 @@ public:
     exprt &lhs,
     exprt &rhs,
     const nlohmann::json &element);
+
+  expr2tc member_equal(const expr2tc &a, const expr2tc &b) const;
 
   bool scalar_order(
     exprt a,
@@ -1100,6 +1124,12 @@ private:
     exprt power,
     const exprt &base,
     const exprt &exponent,
+    const nlohmann::json &element);
+  exprt guard_int_quotient(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    exprt result,
     const nlohmann::json &element);
   exprt build_guarded_binop(
     const std::string &op,
@@ -1455,6 +1485,12 @@ private:
     bool hoist,
     code_blockt &planted,
     code_blockt *before_next);
+  bool binds_only_literals(
+    const nlohmann::json &node,
+    const std::string &name,
+    const typet &type);
+  bool may_be_rebound(const nlohmann::json &call, const exprt &arg);
+  exprt detach_argument(const nlohmann::json &call, const exprt &arg);
   exprt convert_argument(
     const nlohmann::json &call,
     const nlohmann::json &node,
@@ -2904,6 +2940,7 @@ private:
   mutable bool numpy_call_sites_cached_ = false;
   mutable std::optional<bool> non_ascii_str_literal_;
   mutable std::optional<bool> nul_str_;
+  mutable std::optional<bool> observes_identity_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of
@@ -3092,6 +3129,7 @@ private:
     codet &target_block);
   void
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
+  void reject_bytes_resize(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
@@ -3108,6 +3146,12 @@ private:
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id) const;
+  bool may_have_retype_slot(const exprt &lhs) const;
+  bool is_bytes_resize_rebind(
+    const exprt &lhs,
+    const exprt &rhs,
+    const std::string &lhs_id,
+    const symbol_id &sid) const;
   bool passes_numpy_view_anywhere(const nlohmann::json &call);
   bool is_handled_numpy_view_call(const nlohmann::json &call);
   bool is_attribute_store_of_numpy_view(
