@@ -461,9 +461,9 @@ static std::optional<const nlohmann::json *> literal_value_at_path(
   return value;
 }
 
-/// The Name that the read chain @p subscript starts from, with its constant
-/// keys in @p keys, outermost first; null when a key is not a constant or
-/// the chain does not start from a Name.
+/// The Name or dict literal that the read chain @p subscript starts from, with
+/// its constant keys in @p keys, outermost first; null when a key is not a
+/// constant or the chain starts from anything else.
 static const nlohmann::json *constant_key_path(
   const nlohmann::json &subscript,
   std::vector<const nlohmann::json *> &keys)
@@ -475,7 +475,8 @@ static const nlohmann::json *constant_key_path(
       return nullptr;
     keys.insert(keys.begin(), &(*root)["slice"]);
   }
-  return root->value("_type", "") == "Name" ? root : nullptr;
+  const std::string kind = root->value("_type", "");
+  return kind == "Name" || kind == "Dict" ? root : nullptr;
 }
 
 /// The dict literal that statement @p node binds to @p name alone, else null.
@@ -534,27 +535,35 @@ static bool collect_dict_literals(
 }
 
 /// The type of the value that the constant-key read chain @p subscript, as in
-/// `d["a"]["b"]`, takes from the dict literals bound to its root name. Empty
-/// unless every binding of the name is a dict literal, no subscript store can
-/// replace a value on the chain, and every literal holding the key path
-/// gives it the same type. A literal without the path would raise KeyError
-/// before this read.
+/// `d["a"]["b"]`, takes from the dict literals bound to its root name, or from
+/// the dict literal it starts from. For a name, empty unless every binding of
+/// the name is a dict literal, no subscript store can replace a value on the
+/// chain, and every literal holding the key path gives it the same type. A
+/// literal without the path would raise KeyError before this read.
 typet python_dict_handler::nested_literal_value_type(
   const nlohmann::json &subscript)
 {
   std::vector<const nlohmann::json *> keys;
   const nlohmann::json *root = constant_key_path(subscript, keys);
-  if (!root || keys.size() < 2)
+  if (!root)
     return empty_typet();
 
-  const std::string name = (*root)["id"].get<std::string>();
-  const nlohmann::json scope = binding_scope(
-    converter_.get_ast_json(), name, converter_.get_current_func_name());
   std::vector<const nlohmann::json *> literals;
-  if (
-    !collect_dict_literals(scope, name, keys.size(), literals) ||
-    json_utils::count_name_bindings(scope, name) != literals.size())
-    return empty_typet();
+  nlohmann::json scope;
+  if (root->value("_type", "") == "Dict")
+    literals.push_back(root);
+  else
+  {
+    if (keys.size() < 2)
+      return empty_typet();
+    const std::string name = (*root)["id"].get<std::string>();
+    scope = binding_scope(
+      converter_.get_ast_json(), name, converter_.get_current_func_name());
+    if (
+      !collect_dict_literals(scope, name, keys.size(), literals) ||
+      json_utils::count_name_bindings(scope, name) != literals.size())
+      return empty_typet();
+  }
 
   typet result = empty_typet();
   for (const nlohmann::json *literal : literals)
