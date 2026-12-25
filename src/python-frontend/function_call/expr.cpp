@@ -5168,8 +5168,10 @@ function_call_expr::try_bounded_math_call(const std::string &func_name)
       return std::nullopt;
     return converter_.get_math_handler().handle(func_name, x, call_);
   }
+  exprt::operandst operand = {x};
+  guard_math_arguments(function, operand, {true});
   return bounded_math(converter_, call_)
-    .runtime(function, x, math_module::math);
+    .runtime(function, operand[0], math_module::math);
 }
 
 std::optional<exprt>
@@ -5185,8 +5187,11 @@ function_call_expr::bounded_binary_math_call(const std::string &function)
     // The arguments are converted, so falling back would convert them again.
     if (!type_utils::is_number_type(x.type()))
       throw std::runtime_error("TypeError: must be real number");
-    args.push_back(model.capture(x));
+    args.push_back(x);
   }
+  guard_math_arguments(function, args, std::vector<bool>(args.size(), true));
+  for (exprt &arg : args)
+    arg = model.capture(arg);
   if (function == "hypot")
     return model.hypot_of(args);
   return model.binary(function, args[0], args[1], math_module::math);
@@ -5377,8 +5382,7 @@ exprt function_call_expr::handle_math_function_dispatch()
 
       return *type_error;
 
-    exprt dispatched =
-      converter_.get_math_handler().handle(func_name, arg_expr, call_);
+    exprt dispatched = dispatch_math(func_name, {arg_expr});
     if (!dispatched.is_nil())
       return dispatched;
   }
@@ -5392,8 +5396,7 @@ exprt function_call_expr::handle_math_function_dispatch()
 
       return *type_error;
 
-    exprt dispatched = converter_.get_math_handler().handle(
-      func_name, lhs_expr, rhs_expr, call_);
+    exprt dispatched = dispatch_math(func_name, {lhs_expr, rhs_expr});
     if (!dispatched.is_nil())
       return dispatched;
   }
@@ -5460,6 +5463,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       type_error.has_value())
 
       return *type_error;
+    arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for sqrt: operand must be >= 0.
     exprt domain_check;
     if (arg_expr.type().is_pointer())
@@ -5525,6 +5529,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       type_error.has_value())
 
       return *type_error;
+    arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for acos: operand must be in [-1.0, 1.0]
     // (V.3: built in IREP2).
     const type2tc float_type2 =
@@ -8788,6 +8793,52 @@ exprt function_call_expr::real_to_complex_argument(
   return promote_to_complex(arg);
 }
 
+/// Raises OverflowError before the math function \p function converts an int
+/// among \p args that is too large to a float.
+void function_call_expr::guard_math_arguments(
+  const std::string &function,
+  exprt::operandst &args,
+  const std::vector<bool> &converted) const
+{
+  // CPython computes these on the int itself.
+  static const std::set<std::string> exact = {
+    "ceil", "floor", "log", "log10", "log2", "trunc"};
+  if (exact.count(function) == 0)
+    converter_.guard_ints_to_float(args, converted, call_);
+}
+
+exprt function_call_expr::dispatch_math(
+  const std::string &function,
+  exprt::operandst args) const
+{
+  python_math &math = converter_.get_math_handler();
+  if (
+    math.is_unary_dispatch_function(function) ||
+    math.is_binary_dispatch_function(function))
+    guard_math_arguments(function, args, std::vector<bool>(args.size(), true));
+  return args.size() == 1 ? math.handle(function, args[0], call_)
+                          : math.handle(function, args[0], args[1], call_);
+}
+
+/// The same for a call of a function of models/math.py, of which only the
+/// parameters typed float convert.
+void function_call_expr::guard_math_model_arguments(
+  exprt::operandst &args,
+  const symbolt &callee) const
+{
+  const symbol_id id = symbol_id::from_string(callee.id.as_string());
+  const std::string file = id.get_filename();
+  if (
+    !boost::algorithm::ends_with(file, "/math.py") ||
+    converter_.is_program_file(file))
+    return;
+  std::vector<bool> converted(args.size(), false);
+  const auto &params = to_code_type(callee.get_type()).arguments();
+  for (size_t i = 0; i < std::min(args.size(), params.size()); ++i)
+    converted[i] = is_floatbv_type(scalar_probe_type(params[i].type()));
+  guard_math_arguments(id.get_function(), args, converted);
+}
+
 // `2 ** e` with a non-constant int `e` is lowered to an exact double by
 // power_of_two, so it can be passed to an int parameter where it is an int in
 // CPython. A negative `e` gives a float and a large one does not fit the
@@ -9454,6 +9505,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     else
       slot = arg;
   }
+  guard_math_model_arguments(call.arguments(), *func_symbol);
   return raise_positional_oversupply(*func_symbol);
 }
 

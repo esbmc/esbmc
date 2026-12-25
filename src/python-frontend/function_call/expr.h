@@ -1186,6 +1186,15 @@ private:
     const typet &param_type,
     const symbolt &callee) const;
 
+  void guard_math_arguments(
+    const std::string &function,
+    exprt::operandst &args,
+    const std::vector<bool> &converted) const;
+  void guard_math_model_arguments(exprt::operandst &args, const symbolt &callee)
+    const;
+  /// python_math's lowering of the math call, with its arguments guarded.
+  exprt dispatch_math(const std::string &function, exprt::operandst args) const;
+
   exprt real_to_complex_argument(
     const exprt &arg,
     const typet &param_type,

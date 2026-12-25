@@ -1096,6 +1096,12 @@ exprt python_math::handle_divmod(
   if (is_bool_type(migrate_type(divisor.type())))
     divisor = typecast_exprt(divisor, int_like(dividend));
 
+  exprt::operandst operands = {dividend, divisor};
+  converter.guard_ints_to_float(
+    operands, {is_float(divisor.type()), is_float(dividend.type())}, element);
+  dividend = operands[0];
+  divisor = operands[1];
+
   // A zero divisor raises a catchable ZeroDivisionError, as `//` and `%` do.
   if (
     converter.can_emit_runtime_guard() &&
