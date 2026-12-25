@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+copy of a misaligned pointer
+^VERIFICATION FAILED$

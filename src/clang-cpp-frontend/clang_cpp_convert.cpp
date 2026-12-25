@@ -4268,15 +4268,6 @@ bool clang_cpp_convertert::is_copy_or_move_ctor(const clang::DeclContext &dcxt)
   return false;
 }
 
-bool clang_cpp_convertert::is_defaulted_ctor(const clang::CXXMethodDecl &md)
-{
-  if (const auto *ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(&md))
-    if (ctor->isDefaulted())
-      return true;
-
-  return false;
-}
-
 void clang_cpp_convertert::annotate_ctor_dtor_rtn_type(
   const clang::CXXMethodDecl &cxxmdd,
   typet &rtn_type)

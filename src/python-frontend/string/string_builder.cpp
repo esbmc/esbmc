@@ -1,6 +1,7 @@
 #include "string_builder.h"
 #include "python_converter.h"
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_expr_builder.h>
 #include <util/arith/arith_tools.h>
 #include <util/irep/std_code.h>
@@ -205,7 +206,7 @@ exprt string_builder::build_string_literal(const std::string &str)
 exprt string_builder::ensure_null_terminated_string(exprt &e)
 {
   // Already a proper string array - return as is
-  if (e.type().is_array() && e.type().subtype() == char_type())
+  if (e.type().is_array() && type_utils::is_char_integer(e.type().subtype()))
     return e;
 
   // Single character constant - convert to null-terminated string
@@ -633,11 +634,10 @@ const symbolt &string_builder::char_ptr_model_function(
 
 exprt string_builder::list_model_argument(const exprt &list_expr)
 {
-  const typet list_ptr = get_type_handler().get_list_type();
   exprt list_arg =
     list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr);
-  if (list_arg.type() != list_ptr)
-    list_arg = build_typecast(list_arg, list_ptr);
+  if (!type_handler::is_list_type(list_arg.type()))
+    list_arg = build_typecast(list_arg, get_type_handler().get_list_type());
   return list_arg;
 }
 

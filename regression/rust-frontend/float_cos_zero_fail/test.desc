@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x.cos\(\) < 1\.0
+^VERIFICATION FAILED$

@@ -24,7 +24,8 @@ contract Proxy {
 
     function test() public {
         x = 0;
-        address(this).delegatecall(
+        Logic logic = new Logic();
+        address(logic).delegatecall(
             abi.encodeWithSignature("earlyExit(uint256)", uint256(7))
         );
         // After the delegatecall x must be 100 (v==7 took the early

@@ -170,6 +170,7 @@ def _is_imported_model(module_name: str) -> bool:
         "sys",
         "subprocess",
         "array",
+        "esbmc_bytearray",
     }
     return module_name in models
 
@@ -783,7 +784,8 @@ def ensure_default_helper_imports(tree: ast.AST) -> None:
 
 def process_collected_imports(output_dir: str,
                               callbacks: ResolverCallbacks,
-                              entry_tree: ast.Module | None = None) -> None:
+                              entry_tree: ast.Module | None = None,
+                              entry_preprocessor: object = None) -> None:
     """Emit collected imports after transitive discovery converges.
 
     Callback parameters wire parser-owned routines (parse, rewrite propagation,
@@ -821,6 +823,9 @@ def process_collected_imports(output_dir: str,
 
     callbacks.propagate_range_aliases(parsed_trees)
 
+    if entry_tree is not None and entry_preprocessor is not None:
+        _rename_builtin_defs(parsed_trees, entry_tree, entry_preprocessor)
+        _hold_rebound_values(parsed_trees, entry_tree, entry_preprocessor)
     _finalize_parsed_trees(parsed_trees, entry_tree)
 
     # Each module was preprocessed in isolation, so it only knows its own call
@@ -959,6 +964,55 @@ def _adopt_type_specializations(entry_tree: ast.Module, parsed_trees: ParsedTree
                     for new in ([ast.alias(name=c, asname=None)
                                  for c in specs[alias.name]] if alias.name in specs else [alias])
                 ]
+
+
+def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
+                         entry_preprocessor: object) -> None:
+    """Rename each imported def named like a builtin, with what reads it."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.builtin_named_defs import follow_renamed_def, rename_builtin_defs
+    modules = {
+        name: (tree, preprocessor)
+        for name, (tree, _filename, preprocessor) in parsed_trees.items()
+        if not is_imported_model(_base_module_name(name))
+    }
+    pending = [
+        (module_name, name, renamed) for module_name, (tree, _pp) in modules.items()
+        for name, renamed in rename_builtin_defs(tree, "__esbmc_user_" +
+                                                 module_name.replace(".", "_")).items()
+    ]
+    changed = {module_name for module_name, _name, _renamed in pending}
+    # The last importer is the program, which no module imports.
+    importers = {**modules, "": (entry_tree, entry_preprocessor)}
+    for module_name, name, renamed in pending:
+        if name in module_imports[module_name]['specific_names']:
+            module_imports[module_name]['specific_names'] ^= {name, renamed}
+        for importer, (tree, preprocessor) in importers.items():
+            if importer != module_name and follow_renamed_def(tree, preprocessor.module_name,
+                                                              module_name, name, renamed):
+                changed.add(importer)
+                if importer:
+                    pending.append((importer, name, renamed))
+    for importer in changed:
+        importers[importer][1].rescan_renamed(importers[importer][0])
+
+
+def _hold_rebound_values(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
+                         entry_preprocessor: object) -> None:
+    """Keep each value a `from` import binds apart from a later rebinding in its module."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.rebound_imports import hold_rebound_values
+    modules = {
+        name: tree
+        for name, (tree, _filename, _pp) in parsed_trees.items()
+        if not is_imported_model(_base_module_name(name))
+    }
+    preprocessors = [parsed_trees[name][2] for name in modules] + [entry_preprocessor]
+    trees = [*modules.values(), entry_tree]
+    held = hold_rebound_values(modules, trees)
+    for tree, preprocessor, holds in zip(trees, preprocessors, held):
+        if holds:
+            preprocessor.rescan_renamed(tree)
 
 
 def _finalize_parsed_trees(parsed_trees: ParsedTreeState, entry_tree: ast.Module | None) -> None:

@@ -1,4 +1,5 @@
 #include "python_dict_internal.h"
+#include <map>
 #include <set>
 
 using namespace python_expr;
@@ -34,10 +35,63 @@ void python_dict_handler::refuse_untyped_key(
   const typet &key_type,
   const locationt &location)
 {
-  if (key_type.is_pointer() && key_type.subtype().is_empty())
+  if (python_expr::is_void_pointer(key_type))
     refuse(
       "Unsupported: a dict lookup with a key whose type is not known",
       location);
+}
+
+bool python_dict_handler::may_hold_other_number_key(
+  const exprt &key,
+  const exprt &keys) const
+{
+  const exprt &dict = keys.op0();
+  if (!dict.is_symbol())
+    return false;
+  const nlohmann::json no_node;
+  python_list list_handler(converter_, no_node);
+  // A parameter's keys come from its caller's dict, recorded under the
+  // caller's symbol.
+  const symbolt *symbol = converter_.find_symbol(dict.identifier().as_string());
+  if (symbol && symbol->is_parameter)
+    return list_handler.may_equal_other_number_type(key, dict);
+  const std::string &keys_id =
+    get_internal_list_id(dict.identifier().as_string(), true);
+  // A dict built elsewhere (a returned or nondet dict) records no key types.
+  // An int lookup in it stays on the typed search: the number search makes
+  // nondet dicts with int keys too slow to verify.
+  if (
+    !converter_.get_element_type_registry().find(keys_id) &&
+    key.type() == long_long_int_type())
+    return false;
+  return list_handler.may_equal_other_number_type(
+    key, symbol_exprt(keys_id, keys.type()));
+}
+
+codet python_dict_handler::key_lookup(
+  const code_function_callt &find_call,
+  const exprt &key,
+  const nlohmann::json &node)
+{
+  const exprt &keys = find_call.arguments().front();
+  if (!may_hold_other_number_key(key, keys))
+    return find_call;
+  python_list list_handler(converter_, node);
+  code_assignt assign(
+    find_call.lhs(),
+    list_handler.find_number(
+      key, keys, "dict key lookup", find_call.location()));
+  assign.location() = find_call.location();
+  return assign;
+}
+
+exprt python_dict_handler::contains_key(const exprt &key, const exprt &keys)
+{
+  const nlohmann::json no_node;
+  python_list list_handler(converter_, no_node);
+  return may_hold_other_number_key(key, keys)
+           ? list_handler.contains(key, keys)
+           : list_handler.contains_same_type(key, keys);
 }
 
 void python_dict_handler::refuse(
@@ -65,6 +119,33 @@ static exprt float_type_id_arg(const list_elem_info &info)
   if (is_floatbv_type(migrate_symbol_type(*info.elem_symbol)))
     return build_symbol(*info.elem_type_sym);
   return from_integer(BigInt(0), size_type());
+}
+
+exprt python_dict_handler::read_as_float(const exprt &obj) const
+{
+  const exprt value = build_member(obj, "value", pointer_typet(empty_typet()));
+  const exprt type_id = build_member(obj, "type_id", size_type());
+  const auto value_as = [&](const typet &type) {
+    exprt number =
+      build_dereference(build_typecast(value, pointer_typet(type)), type);
+    number.type() = type;
+    return number;
+  };
+  const auto holds = [&](const typet &type) {
+    return equality_exprt(type_id, type_handler_.tagged_scalar_type_id(type));
+  };
+  // The list model reads an int cell as int64_t (list.c), whatever the width
+  // of long is on the target.
+  const typet stored_int = long_long_int_type();
+  const typet stored_float = double_type();
+  if_exprt widened(
+    holds(bool_type()),
+    build_typecast(value_as(bool_type()), stored_float),
+    build_typecast(value_as(stored_int), stored_float));
+  widened.type() = stored_float;
+  if_exprt result(holds(stored_float), value_as(stored_float), widened);
+  result.type() = stored_float;
+  return result;
 }
 
 static char scalar_kind(const typet &t)
@@ -146,6 +227,108 @@ void python_dict_handler::refuse_untyped_aggregate_read(
         location);
 }
 
+/// The classes of the instances stored in the dict @p dict_id under @p key,
+/// or under any key when @p key is empty, as recorded where they were stored.
+std::map<std::string, typet> python_dict_handler::stored_instance_classes(
+  const std::string &dict_id,
+  const std::string &key)
+{
+  const std::string vals_id =
+    dict_id.empty() ? std::string() : get_internal_list_id(dict_id, false);
+  const element_type_registry::entries *entries =
+    vals_id.empty() ? nullptr
+                    : converter_.get_element_type_registry().find(
+                        vals_id, type_slot::dict_value_types);
+  std::map<std::string, typet> classes;
+  if (!entries)
+    return classes;
+  for (const element_type_registry::entry &e : *entries)
+  {
+    const typet &t = e.second.is_pointer() ? e.second.subtype() : e.second;
+    if (
+      (key.empty() || e.first.empty() || e.first == key) &&
+      converter_.is_user_class_struct_type(t))
+      classes.emplace(converter_.class_name_of(t), t);
+  }
+  return classes;
+}
+
+/// The type a read of @p dict_expr at @p slice_node resolved as @p read_type
+/// yields: the class of the instances it can see, or @p read_type when it
+/// sees none. A read that can see instances of two classes is refused: one C
+/// type would read the one's object as the other's.
+typet python_dict_handler::stored_instance_type(
+  const exprt &dict_expr,
+  const nlohmann::json &slice_node,
+  const typet &read_type,
+  const locationt &location)
+{
+  const std::map<std::string, typet> classes = stored_instance_classes(
+    dict_expr.is_symbol() ? dict_expr.identifier().as_string() : std::string(),
+    dict_key_id(slice_node, converter_.get_ast_json()));
+  if (classes.size() > 1)
+    refuse(
+      "Unsupported: a dict read of a value that may be an instance of more "
+      "than one class",
+      location);
+  return classes.empty() ? read_type : classes.begin()->second;
+}
+
+/// Whether @p node builds a dict from its own entries only, so that the types
+/// recorded for them cannot be stale. An unpacked dict is typed by its name.
+static bool builds_own_entries(const nlohmann::json &node)
+{
+  const std::string kind = node.value("_type", "");
+  if (kind != "Dict")
+    return kind == "DictComp";
+  const auto &keys = node["keys"];
+  return std::none_of(
+    keys.begin(), keys.end(), [](const auto &key) { return key.is_null(); });
+}
+
+bool python_dict_handler::type_unnamed_dict_read(
+  const exprt &dict_expr,
+  const nlohmann::json &subscript,
+  typet &type)
+{
+  const nlohmann::json *root = &subscript;
+  while (root->value("_type", "") == "Subscript")
+    root = &(*root)["value"];
+  const std::string kind = root->value("_type", "");
+  if (kind == "Name" || kind == "Attribute")
+    return false;
+
+  type = type_handler_.get_tagged_object_type();
+  const element_type_registry &registry =
+    converter_.get_element_type_registry();
+  const std::string &vals_id =
+    get_internal_list_id(dict_expr.identifier().as_string(), false);
+  // Typed as an int, a read of such a dict yields a float (see
+  // handle_dict_subscript).
+  if (registry.has_mixed_numeric(vals_id, type_slot::dict_value_types))
+    return true;
+
+  const std::string key =
+    dict_key_id(subscript["slice"], converter_.get_ast_json());
+  std::set<typet> types;
+  if (
+    const element_type_registry::entries *entries =
+      registry.find(vals_id, type_slot::dict_value_types))
+    for (const element_type_registry::entry &e : *entries)
+      if (key.empty() || e.first.empty() || e.first == key)
+        types.insert(e.second);
+  const typet literal = nested_literal_value_type(subscript);
+  // The caller checks the stored type against one that has a name.
+  if (
+    types.size() == 1 &&
+    (builds_own_entries(*root) ||
+     !type_handler_.type_to_string(*types.begin()).empty()))
+    type = *types.begin();
+  else if (!literal.is_empty())
+    type = literal;
+  return true;
+}
+
 /// Whether a read of @p dict_expr at @p slice_node, whose recorded values are
 /// @p entries, yields the stored item as a tagged scalar: every value is
 /// tagged, the values it can see are not all of @p read_type's kind, or the
@@ -195,6 +378,10 @@ exprt python_dict_handler::handle_dict_subscript(
   typet resolved_type = expected_type;
   if (resolved_type.is_nil() || resolved_type.is_empty())
     resolved_type = resolve_expected_type_for_dict_subscript(dict_expr);
+  // An instance is read as the class it was stored as, not the first value's.
+  // An int is read at the size of its cell, whatever it is compared with.
+  resolved_type = type_handler::int_storage_type(
+    stored_instance_type(dict_expr, slice_node, resolved_type, location));
 
   exprt key_expr = get_key_expr(slice_node);
 
@@ -247,7 +434,7 @@ exprt python_dict_handler::handle_dict_subscript(
   find_call.arguments().push_back(key_info.elem_size);
   find_call.type() = size_type();
   find_call.location() = location;
-  converter_.add_instruction(find_call);
+  converter_.add_instruction(key_lookup(find_call, key_expr, slice_node));
 
   // If index == SIZE_MAX the key was not found: throw KeyError so that
   // try/except KeyError handlers can catch it (instead of failing the
@@ -345,31 +532,23 @@ exprt python_dict_handler::handle_dict_subscript(
   exprt obj_value =
     build_member(deref_obj, "value", pointer_typet(empty_typet()));
 
-  check_value_type(check_type, deref_obj, resolved_type, location);
-
   // A tagged value is already a PyObject header, unlike other values whose
   // item->value points at a nested payload. resolved_type can't be trusted
   // here: it comes from static inference, which misses dynamic typing.
-  {
-    const std::string dict_id = dict_expr.is_symbol()
-                                  ? dict_expr.identifier().as_string()
-                                  : std::string();
-    const std::string vals_id =
-      dict_id.empty() ? std::string() : get_internal_list_id(dict_id, false);
-    if (!vals_id.empty())
-    {
-      const element_type_registry::entries *entries =
-        converter_.get_element_type_registry().find(
-          vals_id, type_slot::dict_value_types);
-      if (
-        entries && !entries->empty() &&
-        reads_value_as_tagged(dict_expr, slice_node, *entries, resolved_type))
-        // element_type was resolved to the struct above; is_tagged_scalar_type
-        // matches on the symbol_typet identity instead.
-        return build_dereference(
-          build_symbol(obj_var), type_handler_.get_tagged_object_type());
-    }
-  }
+  const element_type_registry::entries *entries =
+    converter_.get_element_type_registry().find(
+      get_internal_list_id(dict_expr.identifier().as_string(), false),
+      type_slot::dict_value_types);
+  // element_type was resolved to the struct above; is_tagged_scalar_type
+  // matches on the symbol_typet identity instead.
+  if (
+    type_handler_.is_tagged_scalar_type(resolved_type) ||
+    (entries &&
+     reads_value_as_tagged(dict_expr, slice_node, *entries, resolved_type)))
+    return build_dereference(
+      build_symbol(obj_var), type_handler_.get_tagged_object_type());
+
+  check_value_type(check_type, deref_obj, resolved_type, location);
 
   // Handle dict types
   if (!resolved_type.is_nil() && is_dict_type(resolved_type))
@@ -379,7 +558,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle list types
-  if (resolved_type == list_type)
+  if (type_handler::is_list_type(resolved_type))
   {
     exprt value_as_list_ptr_ptr =
       build_typecast(obj_value, pointer_typet(list_type));
@@ -478,18 +657,14 @@ exprt python_dict_handler::handle_dict_subscript(
   // A heterogeneous int/float dict stores each value inline with its own
   // type_id and native bit pattern (the float path is disabled for mixed
   // dicts — see dict_construction.cpp — so there is no float_buf indirection).
-  // A single static resolved_type misreads whichever value carries the other
-  // type: {0: 1, 1: 2.5} resolves to int and reads 2.5's bits through the int
-  // path, and symmetrically {0: 2.5, 1: 1} misreads the int. Read by the
-  // value's runtime type_id instead, yielding a double either way (int values
-  // widen; value equality still holds), mirroring how .values()/dict_eq read a
-  // mixed dict. Only literal-built dicts have a values-list in the map; a dict
-  // parameter returns an empty id and falls through to the static paths below.
+  // {0: 1, 1: 2.5} resolves to int and would read 2.5's bits through the int
+  // path; read as a float instead (int values widen; value equality still
+  // holds), mirroring how .values()/dict_eq read a mixed dict. Only
+  // literal-built dicts have a values-list in the map; a dict parameter returns
+  // an empty id and falls through to the static paths below.
   const type2tc resolved2 =
     resolved_type.is_nil() ? get_empty_type() : migrate_type(resolved_type);
-  if (
-    is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2) ||
-    is_floatbv_type(resolved2))
+  if (is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2))
   {
     const std::string dict_id = dict_expr.is_symbol()
                                   ? dict_expr.identifier().as_string()
@@ -500,45 +675,11 @@ exprt python_dict_handler::handle_dict_subscript(
       !vals_id.empty() &&
       converter_.get_element_type_registry().has_mixed_numeric(
         vals_id, type_slot::dict_value_types))
-    {
-      const size_t float_type_id =
-        std::hash<std::string>{}(type_handler_.type_to_string(
-          type_handler_.get_typet(std::string("float"))));
-      // Python int values are stored as long_long (64-bit) and read as int64_t
-      // by the model (list.c), so recover them at that width — not
-      // config.ansi_c.long_int_width, which is 32 under LLP64/ILP32. (Bignum
-      // --int-encoding stores ints wider than 8 bytes and is out of scope here,
-      // matching list.c's own size==8-gated numeric path.)
-      const typet long_t = long_long_int_type();
-
-      exprt tid = build_member(deref_obj, "type_id", size_type());
-      exprt is_float =
-        equality_exprt(tid, from_integer(float_type_id, size_type()));
-
-      exprt as_double = build_dereference(
-        build_typecast(obj_value, pointer_typet(double_type())), double_type());
-      as_double.type() = double_type();
-
-      exprt as_int = build_dereference(
-        build_typecast(obj_value, pointer_typet(long_t)), long_t);
-      as_int.type() = long_t;
-
-      exprt result =
-        if_exprt(is_float, as_double, build_typecast(as_int, double_type()));
-      result.type() = double_type();
-      return result;
-    }
+      return read_as_float(deref_obj);
   }
 
-  // Handle float types
   if (is_floatbv_type(resolved2))
-  {
-    exprt value_as_float_ptr =
-      build_typecast(obj_value, pointer_typet(resolved_type));
-    exprt result = build_dereference(value_as_float_ptr, resolved_type);
-    result.type() = resolved_type;
-    return result;
-  }
+    return read_as_float(deref_obj);
 
   // Handle integer types
   if (is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2))
@@ -565,7 +706,8 @@ exprt python_dict_handler::handle_dict_subscript(
   // item->value points to a buffer holding the T* bytes.
   // Dereference as T** to recover the stored T* value.
   if (
-    resolved_type.is_pointer() && resolved_type.subtype() != char_type() &&
+    resolved_type.is_pointer() &&
+    !type_utils::is_char_integer(resolved_type.subtype()) &&
     !resolved_type.is_nil())
   {
     exprt value_as_ptr_ptr =
@@ -577,7 +719,7 @@ exprt python_dict_handler::handle_dict_subscript(
 
   if (!is_dict_type(converter_.name_space().follow(resolved_type)))
   {
-    exprt struct_value = read_struct_value(obj_value, resolved_type);
+    exprt struct_value = read_struct_value(obj_value, resolved_type, true);
     if (!struct_value.is_nil())
       return struct_value;
   }
@@ -592,18 +734,22 @@ exprt python_dict_handler::handle_dict_subscript(
 
 exprt python_dict_handler::read_struct_value(
   const exprt &obj_value,
-  const typet &type)
+  const typet &type,
+  bool as_reference)
 {
   const typet underlying = converter_.name_space().follow(type);
   if (!underlying.is_struct())
     return nil_exprt();
 
   const pointer_typet ref_type(underlying);
+  const bool by_reference = converter_.is_heap_migrated_class_type(underlying);
   exprt object =
-    converter_.is_heap_migrated_class_type(underlying)
+    by_reference
       ? build_dereference(
           build_typecast(obj_value, gen_pointer_type(ref_type)), ref_type)
       : build_typecast(obj_value, ref_type);
+  if (by_reference && as_reference)
+    return object;
   exprt result = build_dereference(object, underlying);
   result.type() = underlying;
   return result;
@@ -634,11 +780,9 @@ void python_dict_handler::handle_dict_subscript_assign(
   exprt values_member = build_member(dict_expr, "values", list_type);
 
   // Check if key exists using membership test
-  nlohmann::json dummy_json;
-  python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists = list_handler_check.contains(key_expr, keys_member);
+  exprt key_exists = contains_key(key_expr, keys_member);
 
   // Create the "key exists" branch: update existing value
   code_blockt update_block;
@@ -715,7 +859,7 @@ void python_dict_handler::handle_dict_subscript_assign(
   find_call.arguments().push_back(key_info.elem_size);
   find_call.type() = size_type();
   find_call.location() = location;
-  update_block.copy_to_operands(find_call);
+  update_block.copy_to_operands(key_lookup(find_call, key_expr, node));
 
   // Update value at index using list_set_at
   list_elem_info value_info = list_handler.get_list_element_info(node, value);
@@ -816,12 +960,9 @@ exprt python_dict_handler::handle_dict_membership(
   typet list_type = type_handler_.get_list_type();
   exprt keys_member = build_member(dict_expr, "keys", list_type);
 
-  nlohmann::json dummy_json;
-  python_list list_handler(converter_, dummy_json);
-
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", key_expr.location());
-  exprt contains_result = list_handler.contains(key_expr, keys_member);
+  exprt contains_result = contains_key(key_expr, keys_member);
 
   if (negated)
   {
@@ -850,11 +991,9 @@ void python_dict_handler::handle_dict_delete(
 
   // First, check if key exists using membership test
   // This avoids calling __ESBMC_list_find_index on empty dict or missing key
-  nlohmann::json dummy_json;
-  python_list list_handler_check(converter_, dummy_json);
   converter_.refuse_skipped_hash(
     key_expr.type(), "set or dict hashing", location);
-  exprt key_exists = list_handler_check.contains(key_expr, keys_member);
+  exprt key_exists = contains_key(key_expr, keys_member);
 
   // Create KeyError exception for when key doesn't exist
   std::string exc_type_str = "KeyError";
@@ -943,7 +1082,7 @@ void python_dict_handler::handle_dict_delete(
   find_call.arguments().push_back(key_info.elem_size);
   find_call.type() = size_type();
   find_call.location() = location;
-  delete_block.copy_to_operands(find_call);
+  delete_block.copy_to_operands(key_lookup(find_call, key_expr, slice_node));
 
   // Call list_remove_at(keys, index) to remove the key
   code_function_callt remove_key_call;

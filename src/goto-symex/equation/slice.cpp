@@ -398,7 +398,8 @@ void symex_slicet::slice_assignment(Step &SSA_step)
       const std::string src_name = to_symbol2t(src).get_symbol_name();
       const size_t idx = to_constant_int2t(with.update_field).value.to_uint64();
 
-      const bool disq = array_disqualified.count(lhs_name) != 0;
+      const bool disq =
+        keep_dead_stores || array_disqualified.count(lhs_name) != 0;
       if (!disq && !index_reads[lhs_name].count(idx))
       {
         // Dead store: encode identity, but leave rhs as the original WITH for
@@ -658,9 +659,12 @@ bool claim_slicer::run_on(Steps &steps)
         claim_comment = id2string(it->comment);
         claim_location = it->source.pc->location;
         claim_cstr = claim_comment + " at " + claim_loc;
-        claim_key = is_goto_cov ? claim_cstr
-                                : property_key(*it->source.pc, claim_comment);
-        claim_ploc = property_location(*it->source.pc, claim_comment);
+        claim_key =
+          is_goto_cov
+            ? claim_cstr
+            : property_key(*it->source.pc, claim_comment, it->pointer);
+        claim_ploc =
+          property_location(*it->source.pc, claim_comment, it->pointer);
         claim_instruction = &*it->source.pc;
         claim_instance = it->instance;
         claim_after_invariant_havoc = seen_invariant_havoc;

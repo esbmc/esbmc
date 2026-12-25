@@ -247,6 +247,10 @@ smt_solver_baset::convert_typecast_to_ints_intmode(const typecast2t &cast)
     smt_astt value = convert_ast(cast.from);
     const unsigned width = cast.type->get_width();
 
+    // wrap_narrow_int() reduces it.
+    if (ir_ieee_api->has_ranged_values(cast.type))
+      return value;
+
     // signed char to unsigned char is the value modulo 256. Without this a
     // negative byte stays negative and the Python string models never see a
     // byte >= 0x80. Other widths keep the mathematical value: pointer offsets
@@ -509,7 +513,7 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     assert_ast(other_cap_ast->eq(this, output_cap));
   }
 
-  ast_vec guards;
+  ast_vec guards, names_none;
   for (i = 0; i < addr_space_data.back().size(); i++)
   {
     if (i == 1)
@@ -526,6 +530,7 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     smt_astt obj_eq = this_obj->eq(this, output_obj);
     smt_astt offs_eq = this_offs->eq(this, output_offs);
     smt_astt is_eq = mk_and(obj_eq, offs_eq);
+    names_none.push_back(mk_not(obj_eq));
 
     smt_astt in_range = is_in_range[i];
     guards.push_back(in_range);
@@ -544,42 +549,28 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     is_byte_update2t(cast.from) ||
     (is_extract2t(cast.from) && is_byte_update2t(to_extract2t(cast.from).from));
 
-  if (!options.get_bool_option("smt-during-symex"))
-    return name_object_by_value(
-      output_sym, cast_to_unsigned, not_matched, from_byte_update);
+  // The base version, which name_object_by_value() reads, has no range for
+  // these objects.
+  if (!from_byte_update)
+    assert_ast(mk_implies(not_matched, make_n_ary_and(names_none)));
 
-  if (from_byte_update)
-  {
-    assert_ast(mk_implies(
-      not_matched,
-      address_holds(output_sym, cur_addrspace(), cast_to_unsigned, false)));
-    return output;
-  }
-
-  // If none of the above, match invalid.
-  smt_astt id = convert_terminal(
-    constant_int2tc(int_type, pointer_logic.back().get_invalid_object()));
-  smt_astt one = convert_terminal(constant_int2tc(int_type, BigInt(1)));
-  smt_astt offs = int_encoding ? mk_sub(target, one) : mk_bvsub(target, one);
-  assert_ast(mk_implies(
-    not_matched,
-    mk_and(id->eq(this, output_obj), offs->eq(this, output_offs))));
-  return output;
+  return name_object_by_value(
+    output_sym, cast_to_unsigned, not_matched, from_byte_update);
 }
 
 /* An integer names one pointer wherever it is converted: its object is a
  * function of the integer (#7855). A conversion before an allocation must then
  * be free to name that object, so where no object registered so far holds the
- * integer the pointer is in any object whose range does -- INVALID's always
- * does -- read from the base address-space version, which every object's range
- * reaches; pre_solve() then closes it over the registered objects. */
+ * integer the pointer is in INVALID or a later object whose range does, read
+ * from the base address-space version, which both reach; pre_solve() then
+ * closes it over the registered objects. */
 smt_astt smt_solver_baset::name_object_by_value(
   const expr2tc &ptr,
   const expr2tc &target,
   smt_astt not_matched,
   bool from_byte_update)
 {
-  tie_base_addrspace_to_objects();
+  tie_base_addrspace_to_invalid();
   smt_astt pointer = convert_ast(ptr);
   smt_astt obj = pointer->project(this, 0);
   assert_ast(obj->eq(
@@ -596,8 +587,9 @@ smt_astt smt_solver_baset::name_object_by_value(
 
 /* A pointer made from an integer names INVALID or a registered object: ids are
  * handed out densely, so one below the largest registered. Sound only once
- * every object is registered, hence never under --smt-during-symex, where
- * conversion goes on after a solve (name_object_by_value is not used there). */
+ * every object is registered: a caller that converts more after a solve must
+ * solve in a pushed context, whose pop reopens what was closed here, as
+ * runtime_encoded_equationt does under --smt-during-symex (#12426). */
 void smt_solver_baset::close_int_to_ptr_objects()
 {
   type2tc int_type = ptraddr_type2();
@@ -827,7 +819,7 @@ smt_astt smt_solver_baset::convert_typecast(const expr2tc &expr)
     int_encoding && is_floatbv_type(cast.from->type) &&
     is_floatbv_type(cast.type))
   {
-    if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(cast))
+    if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(expr))
       return narrowed;
     return convert_ast(cast.from);
   }

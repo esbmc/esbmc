@@ -1,4 +1,7 @@
 #include <python-frontend/set/python_set.h>
+#include <python-frontend/converter/converter_internal.h>
+#include <python-frontend/function_call/expr.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python-list/python_list.h>
@@ -12,6 +15,7 @@
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
 #include <util/lang/c_typecast.h>
+#include <algorithm>
 
 using namespace python_expr;
 
@@ -58,6 +62,26 @@ symbolt &python_set::create_set_list()
   return list_symbol;
 }
 
+bool python_set::compares_by_value(const typet &type) const
+{
+  const auto is_scalar = [](const typet &t) {
+    return is_number(t) || t.is_bool();
+  };
+  if (type_utils::is_string_type(type))
+    return !type_utils::is_optional_str_pointer(type) &&
+           !converter_.may_hold_nul_str();
+  if (converter_.get_tuple_handler().is_tuple_type(type))
+  {
+    const auto &members = to_struct_type(type).components();
+    return std::all_of(members.begin(), members.end(), [&](const auto &m) {
+      return is_scalar(m.type());
+    });
+  }
+  // An array that is no str is a bytes.
+  return is_scalar(type) || type.is_array() || type_utils::is_none_type(type) ||
+         converter_.is_user_class_pointer(type);
+}
+
 exprt python_set::get()
 {
   symbolt &set_symbol = create_set_list();
@@ -66,25 +90,45 @@ exprt python_set::get()
   // Create a python_list helper to reuse push functionality
   python_list list_helper(converter_, set_value_);
 
-  // Track unique elements (sets don't allow duplicates)
-  std::set<exprt> elements;
+  // Literals are told apart here; any other element may equal an earlier one
+  // only at run time.
+  std::set<exprt> earlier;
+  bool only_literals = true;
+  bool comparable = true;
 
   for (auto &e : set_value_["elts"])
   {
-    exprt elem = converter_.get_expr(e);
-    converter_.refuse_skipped_hash(
-      elem.type(), "set or dict hashing", converter_.get_location_from_decl(e));
+    exprt elem = list_helper.as_object_reference(
+      set_value_,
+      to_value_expr(
+        converter_.get_expr_without_lhs(e), converter_.name_space()));
+    const locationt loc = converter_.get_location_from_decl(e);
+    converter_.refuse_skipped_hash(elem.type(), "set or dict hashing", loc);
 
-    // Skip duplicates
-    if (elements.count(elem))
+    only_literals = only_literals && (e["_type"] == "Constant" ||
+                                      python_frontend::literal_int_value(e));
+    comparable = comparable && compares_by_value(elem.type());
+    const bool repeated = !earlier.insert(elem).second;
+    if (repeated && (only_literals || !comparable))
       continue;
 
-    elements.insert(elem);
-
-    // Use list push functionality
-    exprt set_push_func_call =
-      list_helper.build_push_list_call(set_symbol, set_value_, elem);
-    converter_.add_instruction(set_push_func_call);
+    const exprt set_expr = build_symbol(set_symbol);
+    if (
+      !comparable || &e == &set_value_["elts"].front() ||
+      (only_literals &&
+       !list_helper.may_equal_other_number_type(elem, set_expr)))
+      converter_.add_instruction(
+        list_helper.build_push_list_call(set_symbol, set_value_, elem));
+    else
+    {
+      elem = converter_.hoist_side_effecting_operand(elem, e, "$set_elem$");
+      code_ifthenelset guard;
+      guard.location() = loc;
+      guard.cond() = not_exprt(list_helper.contains(elem, set_expr));
+      guard.then_case() =
+        to_code(list_helper.build_push_list_call(set_symbol, set_value_, elem));
+      converter_.add_instruction(guard);
+    }
 
     // Track type information
     converter_.get_element_type_registry().record(
@@ -114,7 +158,6 @@ exprt python_set::get_from_iterable(
 
   python_list list_helper(converter_, element);
   const type_handler &th = converter_.get_type_handler();
-  const typet list_type = th.get_list_type();
 
   // Fast path for concrete string literals to avoid symbolic loop expansion.
   if (iterable.id() == "string-constant")
@@ -144,7 +187,7 @@ exprt python_set::get_from_iterable(
 
   // Determine length expression for the iterable
   exprt length_expr;
-  if (iterable.type() == list_type)
+  if (type_handler::is_list_type(iterable.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -169,7 +212,8 @@ exprt python_set::get_from_iterable(
     length_expr = build_symbol(len_sym);
   }
   else if (
-    iterable.type().is_array() && iterable.type().subtype() == char_type())
+    iterable.type().is_array() &&
+    type_utils::is_char_integer(iterable.type().subtype()))
   {
     const array_typet &arr_type = to_array_type(iterable.type());
     // V.1k keystone (W): build `size - 1` in IREP2. The array dimension is not
@@ -187,7 +231,8 @@ exprt python_set::get_from_iterable(
     length_expr = migrate_expr_back(sub2tc(size2->type, size2, one2));
   }
   else if (
-    iterable.type().is_pointer() && iterable.type().subtype() == char_type())
+    iterable.type().is_pointer() &&
+    type_utils::is_char_integer(iterable.type().subtype()))
   {
     // Use bounded length from runtime to avoid unbounded strlen
     const symbolt *strlen_bounded =
@@ -282,7 +327,7 @@ exprt python_set::get_from_iterable(
     const symbolt *contains_func = nullptr;
     const symbolt *push_obj_func = nullptr;
     symbolt *elem_obj_sym = nullptr;
-    if (iterable.type() == list_type)
+    if (type_handler::is_list_type(iterable.type()))
     {
       // Build list_at call (cannot use python_list::build_list_at_call here)
       pointer_typet obj_type(th.get_list_element_type());
@@ -327,7 +372,7 @@ exprt python_set::get_from_iterable(
       list_at_call.location() = loc;
       loop_body.copy_to_operands(list_at_call);
 
-      if (elem_type == any_type())
+      if (python_expr::is_void_pointer(elem_type))
       {
         use_pyobject = true;
         contains_func =
@@ -356,7 +401,8 @@ exprt python_set::get_from_iterable(
       }
     }
     else if (
-      iterable.type().is_array() && iterable.type().subtype() == char_type())
+      iterable.type().is_array() &&
+      type_utils::is_char_integer(iterable.type().subtype()))
     {
       exprt array_index =
         build_index(iterable, build_symbol(idx_sym), char_type());
@@ -923,18 +969,20 @@ exprt python_set::handle_operations(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  const type_handler &type_handler = converter.get_type_handler();
-  typet list_type = type_handler.get_list_type();
+  const typet list_type = converter.get_type_handler().get_list_type();
 
   // Ensure both operands are lists (sets are represented as lists)
-  if (lhs.type() != list_type || rhs.type() != list_type)
+  if (
+    !type_handler::is_list_type(lhs.type()) ||
+    !type_handler::is_list_type(rhs.type()))
     return nil_exprt();
 
   // Resolve function calls to temporary variables
   auto resolve_list_call = [&](exprt &expr) -> bool {
     if (
       expr.id().as_string() != "sideeffect" ||
-      expr.get("statement") != "function_call" || expr.type() != list_type)
+      expr.get("statement") != "function_call" ||
+      !type_handler::is_list_type(expr.type()))
       return false;
 
     locationt location = converter.get_location_from_decl(element);

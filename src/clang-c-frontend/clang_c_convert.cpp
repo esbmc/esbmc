@@ -67,25 +67,6 @@ bool clang_c_convertert::convert()
   return false;
 }
 
-bool clang_c_convertert::convert_builtin_types()
-{
-  // Convert va_list_tag
-  const clang::Decl *q_va_list_decl = ASTContext->getVaListTagDecl();
-  if (q_va_list_decl)
-  {
-    exprt dummy;
-    if (get_decl(*q_va_list_decl, dummy))
-      return true;
-  }
-
-  // TODO: clang offers several informations from the target architecture,
-  // such as primitive type's size, much like our configt class. We could
-  // offer an option in the future to query them from the target system.
-  // See clang/Basic/TargetInfo.h for what clang has to offer
-
-  return false;
-}
-
 bool clang_c_convertert::convert_top_level_decl()
 {
   if (AST)
@@ -2418,6 +2399,32 @@ void clang_c_convertert::set_neon_compare_zero_lane_type(
   type_code = from_integer(code, type_code.type());
 }
 
+bool clang_c_convertert::get_scoped_body(
+  const clang::Stmt &body,
+  exprt &new_expr)
+{
+  if (llvm::isa<clang::CompoundStmt>(&body))
+    return get_expr(body, new_expr);
+
+  code_blockt block, *old_block = current_block;
+  current_block = &block;
+  const bool failed = get_expr(body, new_expr);
+  current_block = old_block;
+  if (failed)
+    return true;
+
+  if (block.operands().empty())
+    return false;
+
+  convert_expression_to_code(new_expr);
+  block.operands().push_back(new_expr);
+  locationt location_end;
+  get_final_location_from_stmt(body, location_end);
+  block.end_location(location_end);
+  new_expr = block;
+  return false;
+}
+
 bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -3703,7 +3710,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     exprt then;
-    if (get_expr(*ifstmt.getThen(), then))
+    if (get_scoped_body(*ifstmt.getThen(), then))
       return true;
 
     convert_expression_to_code(then);
@@ -3716,7 +3723,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (else_stmt)
     {
       exprt else_expr;
-      if (get_expr(*else_stmt, else_expr))
+      if (get_scoped_body(*else_stmt, else_expr))
         return true;
 
       convert_expression_to_code(else_expr);
@@ -3811,7 +3818,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     codet body = code_skipt();
-    if (get_expr(*while_stmt.getBody(), body))
+    if (get_scoped_body(*while_stmt.getBody(), body))
       return true;
 
     convert_expression_to_code(body);
@@ -3863,7 +3870,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     codet body = code_skipt();
-    if (get_expr(*do_stmt.getBody(), body))
+    if (get_scoped_body(*do_stmt.getBody(), body))
       return true;
 
     convert_expression_to_code(body);
@@ -3907,7 +3914,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     codet body = code_skipt();
     const clang::Stmt *body_stmt = for_stmt.getBody();
     if (body_stmt)
-      if (get_expr(*body_stmt, body))
+      if (get_scoped_body(*body_stmt, body))
         return true;
 
     convert_expression_to_code(body);
@@ -4091,10 +4098,13 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   // A NULL statement, we ignore it. An example is a lost semicolon on
   // the program
   case clang::Stmt::NullStmtClass:
+    new_expr = code_skipt();
+    break;
 
   // GCC or MS Assembly instruction. We ignore them
   case clang::Stmt::GCCAsmStmtClass:
   case clang::Stmt::MSAsmStmtClass:
+    config.ansi_c.has_hidden_writes = true;
     new_expr = code_skipt();
     break;
 
@@ -4487,6 +4497,15 @@ void clang_c_convertert::rewrite_builtin_ref(
       boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");
       boost::replace_all(id, "__builtin_neon_", "__ESBMC_neon_");
     }
+    // adcintrin.h's and adxintrin.h's carry arithmetic, modelled in the C
+    // library's x86.c.
+    static const llvm::Regex ia32_modelled(
+      "^__builtin_ia32_(addcarryx|subborrow)_u(32|64)$");
+    if (builtin_id && ia32_modelled.match(name))
+    {
+      boost::replace_all(name, "__builtin_ia32_", "__ESBMC_ia32_");
+      boost::replace_all(id, "__builtin_ia32_", "__ESBMC_ia32_");
+    }
   }
 }
 
@@ -4692,9 +4711,9 @@ bool clang_c_convertert::get_cast_expr(
   {
   case clang::CK_LValueToRValue:
   {
-    if (
-      config.options.get_bool_option("volatile-check") &&
-      cast.getSubExpr()->getType().isVolatileQualified())
+    const bool is_volatile = cast.getSubExpr()->getType().isVolatileQualified();
+    config.ansi_c.has_hidden_writes |= is_volatile;
+    if (config.options.get_bool_option("volatile-check") && is_volatile)
     {
       locationt location;
       get_start_location_from_stmt(cast, location);
@@ -6214,41 +6233,6 @@ void clang_c_convertert::set_location(
   last_loc_filename = filename;
   last_loc_function = function_name;
   last_loc_valid = true;
-}
-
-const clang::Decl *
-clang_c_convertert::get_DeclContext_from_Stmt(const clang::Stmt &stmt)
-{
-  auto parents = ASTContext->getParents(stmt);
-  auto it = parents.begin();
-  if (it == parents.end())
-    return nullptr;
-
-  const clang::Decl *aDecl = it->get<clang::Decl>();
-  if (aDecl)
-    return aDecl;
-
-  const clang::Stmt *aStmt = it->get<clang::Stmt>();
-  if (aStmt)
-    return get_DeclContext_from_Stmt(*aStmt);
-
-  return nullptr;
-}
-
-const clang::Decl *
-clang_c_convertert::get_top_FunctionDecl_from_Stmt(const clang::Stmt &stmt)
-{
-  const clang::Decl *decl = get_DeclContext_from_Stmt(stmt);
-  if (decl)
-  {
-    if (decl->isFunctionOrFunctionTemplate())
-      return decl;
-
-    if (decl->getNonClosureContext()->isFunctionOrFunctionTemplate())
-      return decl->getNonClosureContext();
-  }
-
-  return nullptr;
 }
 
 bool clang_c_convertert::process_record_layout_attributes(

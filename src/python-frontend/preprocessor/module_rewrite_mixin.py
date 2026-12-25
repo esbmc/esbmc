@@ -1,15 +1,15 @@
 import ast
-import builtins
 import copy
-import types
 from collections import Counter
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, has_yield
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
+from preprocessor.builtin_named_defs import rename_builtin_defs
 from preprocessor.check_type_lowering import lower_check_type
 from preprocessor.class_copies import copy_classes_per_argument_kinds
-from preprocessor.closure_copies import copy_closure_factories_per_call_site
+from preprocessor.closure_copies import (copy_closure_factories_per_call_site,
+                                         merge_applied_closure_factories)
 from preprocessor.dotted_imports import alias_dotted_imports
 from preprocessor.decorator_lowering import lower_user_decorators
 from preprocessor.dict_function_reads import lower_dict_function_reads
@@ -18,6 +18,7 @@ from preprocessor.itertools_lowering import lower_itertools
 from preprocessor.literal_eval_inlining import inline_literal_eval
 from preprocessor.coroutine_lowering import lower_coroutines
 from preprocessor.array_typecodes import route_array_typecodes
+from preprocessor.bytearray_lowering import lower_bytearray
 from preprocessor.match_lowering import lower_match_statements
 from preprocessor.namedtuple_lowering import lower_namedtuples
 from preprocessor.none_list_fill import fill_none_lists_by_comprehension
@@ -26,10 +27,12 @@ from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
 from preprocessor.unread_loop_targets import mark_unread_loop_targets
+from preprocessor.lenless_iterators import mark_lenless_len_calls
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
 from preprocessor.mixed_class_loops import unroll_mixed_class_loops
+from preprocessor.rebound_defs import rename_rebound_defs
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_value_calls import dispatch_class_value_calls
@@ -102,52 +105,6 @@ def _drop_none_slice_bounds(module):
                 bound = getattr(n, key)
                 if isinstance(bound, ast.Constant) and bound.value is None:
                     setattr(n, key, None)
-
-
-_BUILTIN_FUNCTIONS = {
-    name
-    for name, value in vars(builtins).items() if isinstance(value, types.BuiltinFunctionType)
-}
-
-
-def _has_star_import(module):
-    return any(
-        isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
-        for n in ast.walk(module))
-
-
-def _read_before_def(module, i):
-    """Whether `module.body[i]`'s name occurs in an earlier top-level
-    statement or in the def's own header, which runs before it binds."""
-    stmt = module.body[i]
-    header = [stmt.args, *stmt.decorator_list] + ([stmt.returns] if stmt.returns else [])
-    return any(
-        isinstance(n, ast.Name) and n.id == stmt.name for part in module.body[:i] + header
-        for n in ast.walk(part))
-
-
-def _rename_builtin_defs(module):
-    """Rename a module-level `def len(...)` and every read of `len`, so that
-    the converter calls it instead of the builtin (#10159). Only when the def
-    binds the name nowhere else and nothing reads the name before the def
-    runs: every read then means the def."""
-    if _has_star_import(module):
-        return  # a star import binds names that binding_sites cannot see
-    sites = binding_sites(module)
-    taken = set(sites) | {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
-    for i, stmt in enumerate(module.body):
-        if (not isinstance(stmt, ast.FunctionDef) or stmt.name not in _BUILTIN_FUNCTIONS
-                or sites[stmt.name] != 1 or _read_before_def(module, i)):
-            continue
-        name = stmt.name
-        renamed = f"{name}__esbmc_user"
-        while renamed in taken:
-            renamed += "_"
-        taken.add(renamed)
-        stmt.name = renamed
-        for n in ast.walk(module):
-            if isinstance(n, ast.Name) and n.id == name:
-                n.id = renamed
 
 
 def _referenced_names(module):
@@ -635,12 +592,15 @@ class ModuleRewriteMixin:
 
         `entry` marks the program itself, whose module-level names no other
         module imports."""
+        rename_rebound_defs(node, self.module_name)
         if entry:
-            _rename_builtin_defs(node)
+            rename_builtin_defs(node)
             mark_unread_loop_targets(node)
+            mark_lenless_len_calls(node)
             inline_def_aliases(node)
             raise_not_callable_arms(node)
             copy_classes_per_argument_kinds(node)
+            merge_applied_closure_factories(node)
             copy_closure_factories_per_call_site(node)
         else:
             apply_imported_tags(node, self.module_name)
@@ -649,6 +609,7 @@ class ModuleRewriteMixin:
         _drop_none_slice_bounds(node)
         lower_coroutines(node, self.module_name)
         route_array_typecodes(node, self.module_name)
+        lower_bytearray(node, self.module_name)
         lower_check_type(node, self.module_name)
         lower_builtin_open(node, self.module_name)
         _rename_shadowed_classes(node)
@@ -687,17 +648,7 @@ class ModuleRewriteMixin:
         self.hoist_nested_classes(node)
         self.copy_aliased_methods(node)
 
-        for n in ast.walk(node):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
-                self.called_names.add(n.func.id)
-        self.referenced_names = _referenced_names(node)
-        self.outer_stored_names = self._outer_stored_names(node)
-        self.rebindable_names = self._rebindable_names(node)
-        self._scan_fixed_receivers(node)
-        self._scan_subscript_stored_values(node)
-        self.variable_names = self._variable_names(node)
-        self.scope_binding_counts = self._scope_binding_counts(node)
-        self.unscoped_binding_names = self._unscoped_binding_names(node)
+        self._scan_names(node)
 
         self._scan_shadowed_nondet_collections(node)
         self._scan_imported_module_names(node)
@@ -727,21 +678,43 @@ class ModuleRewriteMixin:
         self.list_var_element_classes = self._scan_list_var_element_classes(node)
         self.module_dunder_all = self._capture_dunder_all(node)
         self._scan_sequence_iterators(node)
+        self._scan_functions(node)
+        self.apply_range_rewrites(node, alias_seed=alias_seed, wrapper_seed=wrapper_seed)
+
+    def _scan_names(self, node):
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                self.called_names.add(n.func.id)
+        self.referenced_names = _referenced_names(node)
+        self.outer_stored_names = self._outer_stored_names(node)
+        self.rebindable_names = self._rebindable_names(node)
+        self.rebindable_attributes = self._rebindable_attributes(node)
+        self._scan_fixed_receivers(node)
+        self._scan_subscript_stored_values(node)
+        self.variable_names = self._variable_names(node)
+        self.scope_binding_counts = self._scope_binding_counts(node)
+        self.unscoped_binding_names = self._unscoped_binding_names(node)
+
+    def _scan_functions(self, node):
         self._scan_starred_calls(node)
         self._scan_generator_consumers(node)
         self._scan_module_vararg_defs(node)
         self._single_return_funcs = self._collect_single_return_funcs(node)
         self._param_subscripting_funcs = self._collect_param_subscripting_funcs(node)
         self._plain_function_names = self._collect_plain_function_names(node)
-        self.apply_range_rewrites(node, alias_seed=alias_seed, wrapper_seed=wrapper_seed)
+
+    def rescan_renamed(self, node):
+        """Look up again what `prepare_module` keeps by the name of a function,
+        now that some of `node` are renamed."""
+        self._scan_names(node)
+        self._scan_functions(node)
 
     @staticmethod
     def _collect_plain_function_names(node):
         """Names of the functions defined in the module that are not generators."""
         return {
             f.name
-            for f in ast.walk(node) if isinstance(f, ast.FunctionDef) and not any(
-                isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(f))
+            for f in ast.walk(node) if isinstance(f, ast.FunctionDef) and not has_yield(f)
         }
 
     def _scan_iterator_classes(self, node):

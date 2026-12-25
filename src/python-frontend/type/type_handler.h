@@ -52,32 +52,51 @@ inline const struct_typet &get_complex64_struct_type()
   return instance;
 }
 
+inline bool is_complex64_struct(const type2tc &type)
+{
+  return is_struct_type(type) && to_struct_type(type).name == "complex64";
+}
+
+/// Whether @p type is a Python complex, which is a struct. IREP2's own
+/// is_complex_type asks for the C `_Complex` kind and never holds here.
+inline bool is_complex_struct(const type2tc &type)
+{
+  if (is_symbol_type(type))
+    return to_symbol_type(type).symbol_name == "tag-complex";
+  if (!is_struct_type(type))
+    return false;
+  const irep_idt &name = to_struct_type(type).name;
+  return name == "complex" || name == "tag-complex" || name == "complex64";
+}
+
+/// The IREP2 struct with the name of @p type and no members, for a test of the
+/// name: migrate_type crashes on a member that is an array without a size.
+inline type2tc migrate_struct_name(const struct_typet &type)
+{
+  struct_typet named;
+  named.tag(type.tag());
+  return migrate_type(named);
+}
+
 inline bool is_complex_type(const typet &type)
 {
-  if (type.id() == "symbol")
-    return to_symbol_type(type).get_identifier().as_string() == "tag-complex";
-
-  if (!type.is_struct())
-    return false;
-
-  const struct_typet &struct_type = to_struct_type(type);
-  const std::string tag = struct_type.tag().as_string();
-  return tag == "complex" || tag == "tag-complex" || tag == "complex64";
+  if (type.id() == typet::t_symbol)
+    return is_complex_struct(migrate_type(type));
+  return type.is_struct() &&
+         is_complex_struct(migrate_struct_name(to_struct_type(type)));
 }
 
 inline bool is_complex64_type(const typet &type)
 {
-  return type.is_struct() && to_struct_type(type).tag() == "complex64";
+  return type.is_struct() &&
+         is_complex64_struct(migrate_struct_name(to_struct_type(type)));
 }
 
 /// A component of the complex value @p value, as a double.
 inline expr2tc complex_part(const expr2tc &value, const irep_idt &component)
 {
   const type2tc wide = migrate_type(cached_double_type());
-  if (
-    is_struct_type(value->type) &&
-    to_struct_type(value->type).name.as_string().find("complex64") !=
-      std::string::npos)
+  if (is_complex64_struct(value->type))
     return typecast2tc(
       wide, member2tc(migrate_type(build_float_type(32)), value, component));
   return member2tc(wide, value, component);
@@ -99,7 +118,7 @@ complex_member(const exprt &base, const irep_idt &name, const typet &t)
 {
   expr2tc base2;
   migrate_expr(base, base2);
-  if (is_complex64_type(base.type()))
+  if (is_complex64_struct(base2->type))
     return migrate_expr_back(complex_part(base2, name));
   return migrate_expr_back(member2tc(migrate_type(t), base2, name));
 }
@@ -130,16 +149,17 @@ inline exprt
 complex_as_element(const exprt &real, const exprt &imag, const typet &type)
 {
   const type2tc dt = migrate_type(cached_double_type());
+  const type2tc element = migrate_type(type);
   const auto component = [&](const exprt &part) -> expr2tc {
     expr2tc value;
     migrate_expr(part, value);
-    if (!is_complex64_type(type))
+    if (!is_complex64_struct(element))
       return part.type() == cached_double_type() ? value
                                                  : typecast2tc(dt, value);
     return typecast2tc(migrate_type(build_float_type(32)), value);
   };
   std::vector<expr2tc> members{component(real), component(imag)};
-  return migrate_expr_back(constant_struct2tc(migrate_type(type), members));
+  return migrate_expr_back(constant_struct2tc(element, members));
 }
 
 inline exprt promote_to_complex(const exprt &value)
@@ -153,7 +173,7 @@ inline exprt promote_to_complex(const exprt &value)
   // Bool cannot be directly typecast to float64 in the SMT encoder.
   // Convert bool → int first; make_complex will then typecast int → double.
   exprt real = value;
-  if (real.type().is_bool())
+  if (is_bool_type(migrate_type(real.type())))
     real = typecast_exprt(real, long_long_int_type());
 
   return make_complex(real, from_double(0.0, cached_double_type()));
@@ -267,6 +287,7 @@ public:
   /// bound to one of several classes is: a struct holding the class's id, so
   /// two such values compare by id (#8390).
   static typet class_value_type();
+  static bool is_class_value_type(const type2tc &type);
   static bool is_class_value_type(const typet &type);
 
   /**
@@ -278,6 +299,11 @@ public:
    * intermediate values. See issue #4642.
    */
   static typet python_int_typet();
+
+  /// The type a container cell of type @p t has. The list model compares sizes
+  /// before values, so python_int_typet() is stored at the size of other ints;
+  /// under --ir the cast keeps the value.
+  static typet int_storage_type(const typet &t);
 
   /// Bit width of python_int_typet() — exposed for callsites that need to
   /// compute representable ranges (e.g. constant-fold exponent caps).
@@ -312,11 +338,19 @@ public:
 
   const typet get_list_type() const;
 
+  /// Whether @p t is get_list_type(), the pointer to the list model.
+  static bool is_list_type(const typet &t);
+
+  /// Whether @p t names the list model, or is a pointer to it.
+  static bool is_list_model(const typet &t);
+
   typet get_list_element_type() const;
 
   typet get_tagged_object_type() const;
 
-  bool is_tagged_scalar_type(const typet &t) const;
+  /// Whether @p t is get_tagged_object_type(), the symbol of the list item
+  /// model, which holds a value and its run-time type.
+  static bool is_tagged_scalar_type(const typet &t);
 
   exprt tagged_scalar_type_id(const typet &type) const;
 

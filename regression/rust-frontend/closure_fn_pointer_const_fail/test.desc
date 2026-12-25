@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: TABLE\[1\]\(x, 1\) == x$
+^VERIFICATION FAILED$

@@ -97,7 +97,7 @@ exprt python_converter::wrap_in_optional(
     value.type().is_struct() &&
     to_struct_type(value.type()).tag() == struct_type.tag())
     return value;
-  const bool is_none = value.type() == none_type();
+  const bool is_none = type_utils::is_none_type(value.type());
 
   // V.3: build the optional value { is_none, value } in IREP2, back-migrating
   // once. Both members are already-built value exprs (a bool literal and either
@@ -112,7 +112,9 @@ exprt python_converter::wrap_in_optional(
     if (component.get_name() == "is_none")
       member = is_none ? gen_true_expr() : gen_false_expr();
     else if (component.get_name() == "value" && !is_none)
-      migrate_expr(value, member);
+      // A call converts as a statement, which goto conversion does not hoist
+      // out of a struct: store the value it returns (#12776).
+      migrate_expr(to_value_expr(value, ns), member);
     else
       // Follow a class payload's symbol type: gen_zero has no zero for the
       // symbol itself, and a nil payload crashes symex (#12356).
@@ -134,7 +136,7 @@ exprt python_converter::wrap_stored_if_optional(
     return value;
   // None and a scalar read are wrapped too: retyping the variable to either
   // one drops the None flag on the other path (#8248).
-  if (value.type() == none_type())
+  if (type_utils::is_none_type(value.type()))
     return wrap_in_optional(value, type);
   const typet &value_type = to_struct_type(type).get_component("value").type();
   // A dict stored into its Optional<dict> is wrapped as a scalar is (#9081).
@@ -252,8 +254,13 @@ typet python_converter::get_callable_type(
     slice["elts"][0].value("_type", "") == "List")
   {
     for (const auto &arg : slice["elts"][0]["elts"])
+    {
+      // A str parameter is a char pointer, as a def's own is (#12998).
+      const typet type = get_type_from_annotation(arg, stmt);
       fn_type.arguments().push_back(
-        code_typet::argumentt(get_type_from_annotation(arg, stmt)));
+        code_typet::argumentt(
+          type.is_array() ? gen_pointer_type(type.subtype()) : type));
+    }
     fn_type.return_type() = get_type_from_annotation(slice["elts"][1], stmt);
   }
 
@@ -356,13 +363,11 @@ typet python_converter::narrow_union_to_member(const std::string &member_name)
 {
   typet base_type = type_handler_.get_typet(member_name);
 
-  if (
-    base_type == long_long_int_type() || base_type == long_long_uint_type() ||
-    base_type == double_type() || base_type == bool_type())
+  if (type_utils::is_optional_scalar(base_type))
     return type_handler_.build_optional_type(base_type);
 
   // List types are already pointers.
-  if (base_type == type_handler_.get_list_type())
+  if (type_handler::is_list_type(base_type))
     return base_type;
 
   return gen_pointer_type(base_type);
@@ -454,7 +459,7 @@ typet python_converter::get_optional_type(const nlohmann::json &slice)
     if (type_utils::is_optional_scalar(base_type))
       return type_handler_.build_optional_type(base_type);
     // A list is already a reference, NULL for None, as in Optional[List[T]].
-    if (base_type == type_handler_.get_list_type())
+    if (type_handler::is_list_type(base_type))
       return base_type;
     return gen_pointer_type(base_type);
   }
@@ -462,9 +467,12 @@ typet python_converter::get_optional_type(const nlohmann::json &slice)
   return optional_container_type(slice);
 }
 
+/// A set is held as a list, so set[T] and FrozenSet[T] take the list type.
 static bool names_list_annotation(const std::string &name)
 {
-  return name == "list" || name == "List" || name == "Sequence";
+  static const std::set<std::string> names = {
+    "list", "List", "Sequence", "set", "Set", "frozenset", "FrozenSet"};
+  return names.count(name) != 0;
 }
 
 /// The type an annotation spelling class \p name stands for. A class of a
@@ -623,15 +631,16 @@ typet python_converter::get_type_from_annotation(
                                  TypeFlags &flags,
                                  bool &has_string,
                                  bool &has_none) {
+        const type2tc kind = type_utils::scalar_kind(type);
         if (type == gen_pointer_type(char_type()))
           has_string = true;
-        else if (type == double_type())
+        else if (kind == double_type2())
           flags.has_float = true;
-        else if (type == long_long_int_type())
+        else if (kind == long_long_int_type2())
           flags.has_int = true;
-        else if (type == bool_type())
+        else if (is_bool_type(kind))
           flags.has_bool = true;
-        else if (type == none_type())
+        else if (type_utils::is_none_type(type))
           has_none = true;
         else if (type == pointer_type())
         {
@@ -874,7 +883,7 @@ typet python_converter::get_type_from_annotation(
         return type_handler_.build_optional_type(base_type);
       }
 
-      if (base_type == type_handler_.get_list_type())
+      if (type_handler::is_list_type(base_type))
         return base_type;
 
       if (contains_none)
@@ -940,6 +949,15 @@ typet python_converter::infer_tuple_struct_from_value(
   return tuple_handler_->create_tuple_struct_type(elem_types);
 }
 
+/// A str operand of any length decays to a char pointer, as in an IfExp.
+static bool decay_str_operand(typet &type)
+{
+  if (!type.is_array() || !type_utils::is_string_type(type))
+    return false;
+  type = pointer_typet(type.subtype());
+  return true;
+}
+
 /// The type of a tuple literal's element @p elt, or an empty typet when it is
 /// not known from the literal and @p param_annotations alone.
 typet python_converter::tuple_element_type(
@@ -963,9 +981,13 @@ typet python_converter::tuple_element_type(
   if (kind == "Name")
   {
     auto it = param_annotations.find(elt.value("id", ""));
-    return it == param_annotations.end()
-             ? typet()
-             : get_type_from_annotation(it->second, elt);
+    if (it == param_annotations.end())
+      return typet();
+    // A str parameter has the type of a str literal: its annotation names an
+    // array of no particular length.
+    typet type = get_type_from_annotation(it->second, elt);
+    decay_str_operand(type);
+    return type;
   }
   return kind == "BinOp" ? tuple_binop_type(elt, param_annotations) : typet();
 }
@@ -990,15 +1012,6 @@ typet python_converter::tuple_binop_type(
   if (op == "Div" || is_floatbv_type(l2) || is_floatbv_type(r2))
     return double_type();
   return l;
-}
-
-/// A str operand of any length decays to a char pointer, as in an IfExp.
-static bool decay_str_operand(typet &type)
-{
-  if (!type.is_array() || !type_utils::is_string_type(type))
-    return false;
-  type = pointer_typet(type.subtype());
-  return true;
 }
 
 exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)

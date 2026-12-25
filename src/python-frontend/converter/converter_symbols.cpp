@@ -1,6 +1,8 @@
 #include <python-frontend/model_path.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 #include <filesystem>
 #include <python-frontend/symbol_id.h>
 #include <util/arith/arith_tools.h>
@@ -83,7 +85,8 @@ void python_converter::update_symbol(const exprt &expr) const
         // Convert binary string to integer. binary2integer accepts any width,
         // so we don't lose precision on bignum constants emitted by the
         // --ir-gated ** widening for #1964 Part 2 / #4642.
-        const bool is_signed = expr_type.is_signedbv();
+        const bool is_signed =
+          is_signedbv_type(python_expr::scalar_probe_type(expr_type));
         const BigInt int_val = binary2integer(binary_value_str, is_signed);
 
         // Create a new constant expression with the converted value and type.
@@ -1173,8 +1176,8 @@ import_lookup_name(const std::string &id, const ::symbol_id &parsed)
   return parsed.get_object();
 }
 
-/// The imports of the module being converted, top-level ones first and then
-/// those directly inside its functions. `from pkg import mod` names pkg's own
+/// The imports of the module being converted, in json_utils::for_each_import's
+/// order. `from pkg import mod` names pkg's own
 /// file, so each submodule it binds follows it as an import of that
 /// submodule's file, held in @p submodules (#8375).
 std::vector<const nlohmann::json *>
@@ -1202,15 +1205,7 @@ python_converter::import_nodes(std::deque<nlohmann::json> &submodules) const
     }
   };
 
-  const nlohmann::json &body = (*ast_json)["body"];
-  for (const auto &node : body)
-    add(node);
-  for (const auto &node : body)
-    if (
-      node["_type"] == "FunctionDef" && node.contains("body") &&
-      node["body"].is_array())
-      for (const auto &stmt : node["body"])
-        add(stmt);
+  json_utils::for_each_import((*ast_json)["body"], add);
   return imports;
 }
 

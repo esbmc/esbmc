@@ -5,6 +5,8 @@
 #include <util/message/message.h>
 
 #include <algorithm>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -199,19 +201,11 @@ bool is_null(const expr2tc &e)
   return is_constant(v) && !is_constant_string2t(v);
 }
 
-expr2tc root_of_part(expr2tc e)
-{
-  while (is_index2t(e) || is_member2t(e))
-    e =
-      is_index2t(e) ? to_index2t(e).source_value : to_member2t(e).source_value;
-  return e;
-}
-
 bool is_global_address(const namespacet &ns, const expr2tc &e)
 {
   if (!is_address_of2t(e))
     return false;
-  const expr2tc obj = root_of_part(to_address_of2t(e).ptr_obj);
+  const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
   return is_symbol2t(obj) &&
          is_partial_order_global(ns, to_symbol2t(obj).thename);
 }
@@ -219,7 +213,7 @@ bool is_global_address(const namespacet &ns, const expr2tc &e)
 /// A shared global pointer, or a pointer element or field of a shared global.
 bool is_shared_pointer(const namespacet &ns, const expr2tc &e)
 {
-  const expr2tc root = root_of_part(e);
+  const expr2tc root = whole_object(e);
   return is_symbol2t(root) && is_pointer_type(e->type) &&
          is_partial_order_global(ns, to_symbol2t(root).thename);
 }
@@ -310,17 +304,21 @@ void each_pointer_assignment(
     }
 }
 
-/// A local or parameter whose address \p arg, a thread argument, is, or nil.
+/// A local, parameter or `__thread` global whose address \p arg, a thread
+/// argument, is, or nil. Symex names each by its level-1 instance, which
+/// holds the thread that owns it.
 expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
 {
   const expr2tc a = strip_typecasts(arg);
   if (!is_address_of2t(a))
     return expr2tc();
-  const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
+  const expr2tc obj = whole_object(to_address_of2t(a).ptr_obj);
   if (!is_symbol2t(obj) || !is_partial_order_global_type(obj->type))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
-  return symbol && !symbol->static_lifetime ? obj : expr2tc();
+  return symbol && (!symbol->static_lifetime || symbol->is_thread_local)
+           ? obj
+           : expr2tc();
 }
 
 /// Calls \p f on each pthread_create in \p goto_functions.
@@ -360,14 +358,16 @@ public:
         if (!is_nil_expr(value) && !is_code_function_call2t(value))
           reach(value);
       });
-    while (changed)
+    // A store through a pointer may land in a shared global, so a pass runs
+    // even when no thread argument or global pointer named a local.
+    do
     {
       changed = false;
       for (const auto &[name, fn] : goto_functions.function_map)
         if (is_partial_order_user_function(name, fn))
           for (const auto &instruction : fn.body.instructions)
             follow(instruction);
-    }
+    } while (changed);
     return shared;
   }
 
@@ -391,7 +391,7 @@ private:
     }
     if (is_address_of2t(e))
     {
-      const expr2tc obj = root_of_part(to_address_of2t(e).ptr_obj);
+      const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
       if (is_dereference2t(obj))
         reach(to_dereference2t(obj).value);
       return;
@@ -411,12 +411,15 @@ private:
     if (instruction.is_assign())
     {
       const code_assign2t &assign = to_code_assign2t(instruction.code);
-      const expr2tc root = root_of_part(assign.target);
+      const expr2tc target = strip_typecasts(assign.target);
+      const expr2tc root = whole_object(target);
       // A pointer stored in a shared local is read by the threads it is
-      // shared with, so the address it holds is shared too.
+      // shared with, so the address it holds is shared too. So is one stored
+      // through a pointer, which may point into a shared global.
       if (
-        is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
-                              shared.count(to_symbol2t(root).thename)))
+        (is_symbol2t(root) && (carriers.count(to_symbol2t(root).thename) ||
+                               shared.count(to_symbol2t(root).thename))) ||
+        (is_dereference2t(root) && is_pointer_type(target->type)))
         reach(assign.source);
       return;
     }
@@ -598,10 +601,6 @@ private:
     // thrd_create takes no attributes, so its argument comes one earlier.
     if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
-    // The model returns ESRCH for a thread that has ended, which it reads
-    // from bookkeeping that symex renames in its own thread order.
-    if (name == "pthread_detach" && !is_nil_expr(call.ret))
-      return reject("using the result of " + callee_name(call));
     // The model's key count, and the lock field its mutex destroy check
     // reads, are renamed in symex's thread order, so a thread that symex runs
     // first would not see another thread's change.
@@ -680,7 +679,7 @@ private:
       arg = to_typecast2t(arg).from;
     if (is_address_of2t(arg))
     {
-      const expr2tc obj = root_of_part(to_address_of2t(arg).ptr_obj);
+      const expr2tc obj = whole_object(to_address_of2t(arg).ptr_obj);
       if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
         return true;
       // A part of a pointer's target: symex checks the targets at the spawn.
@@ -745,7 +744,7 @@ private:
           continue;
         const code_assign2t &assign = to_code_assign2t(instruction.code);
         where = &instruction.location;
-        const expr2tc root = root_of_part(assign.target);
+        const expr2tc root = whole_object(assign.target);
         if (
           is_symbol2t(root) && is_shared(to_symbol2t(root)) &&
           !check_function_addresses(assign.source))
@@ -807,7 +806,7 @@ private:
 
   static expr2tc root_of(const expr2tc &address)
   {
-    return root_of_part(to_address_of2t(address).ptr_obj);
+    return whole_object(to_address_of2t(address).ptr_obj);
   }
 
   bool is_shared_address(const expr2tc &e) const
@@ -863,9 +862,7 @@ bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
            std::all_of(
              members.begin(),
              members.end(),
-             // Pointer fields are tracked by struct member names only.
-             [locks,
-              pointers = pointers && is_struct_type(t)](const type2tc &m) {
+             [locks, pointers](const type2tc &m) {
                return is_partial_order_type(m, locks, pointers) ||
                       (locks && is_lock_type(m));
              });
@@ -888,13 +885,14 @@ std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object)
     return partial_order_pointers_in(
       index2tc(to_array_type(object->type).subtype, object, gen_ulong(0)));
   std::vector<expr2tc> pointers;
-  if (!is_struct_type(object->type))
+  if (!is_structure_type(object->type))
     return pointers;
-  const struct_type2t &s = to_struct_type(object->type);
-  for (size_t i = 0; i < s.members.size(); ++i)
+  const std::vector<type2tc> members = struct_union_members(object->type);
+  const std::vector<irep_idt> names = struct_union_member_names(object->type);
+  for (size_t i = 0; i < members.size(); ++i)
   {
-    const std::vector<expr2tc> inner = partial_order_pointers_in(
-      member2tc(s.members[i], object, s.member_names[i]));
+    const std::vector<expr2tc> inner =
+      partial_order_pointers_in(member2tc(members[i], object, names[i]));
     pointers.insert(pointers.end(), inner.begin(), inner.end());
   }
   return pointers;
@@ -936,15 +934,58 @@ std::set<irep_idt> partial_order_shared_locals(
   return thread_arg_flowt(goto_functions, ns).locals();
 }
 
-bool partial_order_cancels(const goto_functionst &goto_functions)
+std::set<irep_idt> partial_order_constant_globals(
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
+{
+  std::set<irep_idt> read, changed;
+  std::function<void(const expr2tc &, bool)> walk =
+    [&](const expr2tc &e, bool address_taken) {
+      if (is_nil_expr(e))
+        return;
+      if (
+        is_symbol2t(e) && is_number_type(e->type) &&
+        is_partial_order_global(ns, to_symbol2t(e).thename))
+        (address_taken ? changed : read).insert(to_symbol2t(e).thename);
+      address_taken = address_taken || is_address_of2t(e);
+      e->foreach_operand([&](const expr2tc &op) { walk(op, address_taken); });
+    };
+  for (const auto &[name, fn] : goto_functions.function_map)
+    for (const auto &instruction : fn.body.instructions)
+    {
+      walk(instruction.guard, false);
+      walk(instruction.code, false);
+      expr2tc lhs;
+      if (instruction.is_assign())
+        lhs = to_code_assign2t(instruction.code).target;
+      else if (instruction.is_function_call())
+        lhs = to_code_function_call2t(instruction.code).ret;
+      // __ESBMC_main assigns the initialisers before it calls main.
+      if (
+        name != goto_functions.main_id() && !is_nil_expr(lhs) &&
+        is_symbol2t(strip_typecasts(lhs)))
+        changed.insert(to_symbol2t(strip_typecasts(lhs)).thename);
+    }
+  std::set<irep_idt> constants;
+  std::set_difference(
+    read.begin(),
+    read.end(),
+    changed.begin(),
+    changed.end(),
+    std::inserter(constants, constants.end()));
+  return constants;
+}
+
+bool partial_order_calls(
+  const goto_functionst &goto_functions,
+  const std::string &callee)
 {
   for (const auto &[name, fn] : goto_functions.function_map)
     if (is_partial_order_user_function(name, fn))
       for (const auto &instruction : fn.body.instructions)
         if (
           instruction.is_function_call() &&
-          callee_name(to_code_function_call2t(instruction.code)) ==
-            "pthread_cancel")
+          pthread_name(to_code_function_call2t(instruction.code)) == callee)
           return true;
   return false;
 }

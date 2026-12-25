@@ -1,0 +1,9 @@
+name = "goto2lean"
+defaultTargets = ["Goto"]
+
+[[lean_lib]]
+name = "Goto"
+
+[[lean_exe]]
+name = "conformance"
+root = "Conformance"

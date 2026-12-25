@@ -33,6 +33,7 @@ extern "C"
 #include <clang-c-frontend/clang_c_language.h>
 #include <util/config/config.h>
 #include <util/base/filesystem.h>
+#include <util/base/prefix.h>
 #include <csignal>
 #include <cstdlib>
 #include <limits>
@@ -104,8 +105,8 @@ extern "C"
 #define CLR_RESET "\033[0m"
 
 /// The forked k-induction processes each keep their own property table, and
-/// the one that concludes the run reports its base-case bound as PASSED (D4 of
-/// docs/roadmap/multi-property-strategy-plan.md). The other flags listed turn
+/// the one that concludes the run reports its base-case bound as PASSED
+/// (#7968). The other flags listed turn
 /// --multi-property on. The TS strategies never run under this driver, yet
 /// they drop the loop-entry flags its inductive step needs (#10154).
 /// --statistics would print once per forked process.
@@ -248,9 +249,10 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// --k-induction and --k-induction-parallel are accepted: a spawn disables
 /// their inductive step, as in the default mode, and the base case and forward
 /// condition remain.
-/// --slice-assumes would drop the memory model's constraints, which come first
-/// in the equation: the slicer's one reverse pass keeps an assumption only if
-/// a later step already reads one of its symbols.
+/// --slice-assumes would drop the
+/// memory model's constraints, which come first in the equation: the slicer's
+/// one reverse pass keeps an assumption only if a later step already reads one
+/// of its symbols.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
@@ -605,9 +607,12 @@ void esbmc_parseoptionst::imply_should_panic_report()
 // mode, or witness validation. The flags go on the command line, so the options
 // they imply and the checks that refuse them apply as usual. Unlimited k steps
 // keep a bug deeper than --max-k-step from ending UNKNOWN where plain BMC would
-// find it. A harness whose binary carries a loop contract instead cuts each
-// such loop at its invariant; k steps stay bounded there, because a claim past
-// a too-weak invariant stays UNKNOWN at every k.
+// find it. Each claim is solved on its own and the run ends at the first
+// violation: on verify-rust-std's slice::iter harnesses that takes 1.4 times
+// less solver time than one formula over all claims. A harness whose binary
+// carries a loop contract instead cuts each such loop at its invariant; k steps
+// stay bounded there, because a claim past a too-weak invariant stays UNKNOWN
+// at every k.
 void esbmc_parseoptionst::default_kani_strategy()
 {
   static const char *const chosen[] = {
@@ -664,6 +669,8 @@ void esbmc_parseoptionst::default_kani_strategy()
   {
     log_status("Kani goto-binary: verifying by k-induction");
     cmdline.set("k-induction", std::string(), {""});
+    cmdline.set("multi-property", std::string(), {""});
+    cmdline.set("multi-stop-at-violation", std::string(), {""});
     if (cmdline.vm["max-k-step"].defaulted())
       cmdline.set("unlimited-k-steps", std::string(), {""});
     if (cmdline.vm["max-inductive-step"].defaulted())
@@ -691,6 +698,15 @@ bool esbmc_parseoptionst::prepare_partial_order(
   // --partial-order explores none, so it runs the plain race check.
   if (options.get_bool_option("data-races-check-only"))
     options.set_option("data-races-check", true);
+  // The solver would answer questions asked during symex before the memory
+  // model rewrites the guards of the steps already encoded (#11196).
+  if (options.get_bool_option("smt-during-symex"))
+  {
+    log_error(
+      "--partial-order cannot be combined with --smt-during-symex, which "
+      "--smt-thread-guard and the --smt-symex-* flags turn on");
+    return true;
+  }
   if (!partial_order_in_scope(
         goto_functions,
         namespacet(context),
@@ -805,6 +821,19 @@ static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
 {
   return select_loop_synthesiser(cmdline, ts_strategy) ||
          incompatible_flags(cmdline);
+}
+
+// The Rust frontend assumes each allocation's result is not NULL; taking the
+// failure branch of malloc and realloc only adds dead paths whose loops symex
+// unwinds.
+static void default_rust_allocation(const cmdlinet &cmdline, optionst &options)
+{
+  if (!std::any_of(cmdline.args.begin(), cmdline.args.end(), [](const auto &a) {
+        return has_suffix(a, ".rs");
+      }))
+    return;
+  options.set_option("force-malloc-success", true);
+  options.set_option("force-realloc-success", true);
 }
 
 int esbmc_parseoptionst::doit()
@@ -935,6 +964,8 @@ int esbmc_parseoptionst::doit()
   optionst options;
   get_command_line_options(options);
   remove_stale_lean_output(cmdline, options);
+
+  default_rust_allocation(cmdline, options);
 
   // for solidity: detect .sol files in positional args or via --sol
   {

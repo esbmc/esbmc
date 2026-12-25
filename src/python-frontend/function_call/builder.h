@@ -196,6 +196,8 @@ private:
   std::string
   method_result_class(const std::string &cls, const std::string &method) const;
   bool list_holds_only(const std::string &name, const std::string &cls) const;
+  std::string dict_sole_class(const symbolt &dict) const;
+  std::string dict_value_class(const symbolt &dict) const;
   std::string stored_item_class(
     const nlohmann::json &value,
     const std::string &name,

@@ -29,8 +29,9 @@ import functools
 import itertools
 import re
 
+from preprocessor.binding_sites import parent_map
 from preprocessor.function_value_lift import lift_nested_defs
-from preprocessor.function_value_methods import lift_bound_methods
+from preprocessor.function_value_methods import _always_returns, lift_bound_methods
 from preprocessor.function_value_imports import copy_imported_functions
 from preprocessor.function_value_modules import DEFINED_NAME, lift_module_functions
 from preprocessor.function_value_params import (specialise_function_parameters,
@@ -287,7 +288,7 @@ def _lambda_args_as_defs(module, analysis, roots):
         for root in roots
         for member in analysis.members[root].values() if isinstance(member[0], ast.Lambda)
     }
-    parents, taken = _parents(module), _bound_names([module])
+    parents, taken = parent_map(module), _bound_names([module])
     defs, first = [], None
     for i, stmt in enumerate(module.body):
         if isinstance(stmt, _NESTED):
@@ -381,7 +382,7 @@ def _binds_elsewhere(module, name, target):
 
 def _only_called(module, name):
     """Every read of `name` in `module` is the callee of a call."""
-    parents = _parents(module)
+    parents = parent_map(module)
     return all(
         isinstance(parents[id(n)], ast.Call) and parents[id(n)].func is n for n in ast.walk(module)
         if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
@@ -452,14 +453,6 @@ def _nested_members(module, analysis, roots):
             for member in analysis.members[root].values()
             for outer in module.body
             if isinstance(outer, ast.FunctionDef) and any(member[0] is s for s in outer.body)}
-
-
-def _parents(module):
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
-    return parents
 
 
 def _rebinds(module, name):
@@ -639,16 +632,6 @@ def _is_pure_index(index):
 def _is_pure_slice(sl):
     return isinstance(sl, ast.Slice) and all(part is None or _is_pure_index(part)
                                              for part in (sl.lower, sl.upper, sl.step))
-
-
-def _always_returns(block):
-    """Whether every path through `block` ends in a `return` or a `raise`."""
-    if not block:
-        return False
-    last = block[-1]
-    if isinstance(last, (ast.Return, ast.Raise)):
-        return True
-    return isinstance(last, ast.If) and _always_returns(last.body) and _always_returns(last.orelse)
 
 
 def _fixed_arity(fn):
@@ -837,7 +820,7 @@ class _Plan:
 
     def __init__(self, module, analysis, roots, lifted=frozenset()):
         self.module = module
-        self.parents = _parents(module)
+        self.parents = parent_map(module)
         self.functions = {}
         self.groups = []
         self.holders = {}

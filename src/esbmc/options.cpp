@@ -507,6 +507,10 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Translate the GOTO program reachable from the entry function to Lean 4 "
      "(prototype; scalar fragment)"},
+    {"goto2lean-program",
+     NULL,
+     "With --goto2lean, print the entry function as data for the Lean "
+     "soundness proof in src/goto2lean/lean, with calls inlined"},
     {"generate-testcase",
      NULL,
      "If a solution is found, generates a testcase in XML"},
@@ -587,6 +591,20 @@ const struct group_opt_templ all_cmd_options[] = {
     {"multi-fail-fast",
      boost::program_options::value<int>()->value_name("n"),
      "Stop after first n VCC violations in multi-property mode"},
+    {"loop-write-check",
+     NULL,
+     "Check that a write through a pointer in a loop checked against its\n"
+     "invariant lands in storage the loop-head havoc covered (needs\n"
+     "--loop-invariant-check)"},
+    {"loop-declared-assigns",
+     NULL,
+     "Havoc only what a CBMC loop contract's assigns clause names (and the\n"
+     "loop's own variables), as CBMC does, and check the writes stay inside\n"
+     "(implies --loop-write-check; needs --loop-invariant-check)"},
+    {"multi-stop-at-violation",
+     NULL,
+     "End a k-step strategy at the first k with a violated property, after\n"
+     "reporting every property violated there (needs --multi-property)"},
     {"no-slice-name",
      boost::program_options::value<std::vector<std::string>>()->value_name(
        "name"),
@@ -1055,8 +1073,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "from a small integer never aliases one"},
     {"max-symbolic-realloc-copy",
      boost::program_options::value<int>()->default_value(128)->value_name("nr"),
-     "Set maximum number of elements to copy symbolically in realloc (default "
-     "is 128)"},
+     "Set maximum number of elements realloc copies when their count is not "
+     "a constant (default is 128)"},
     {"max-quantifier-summary-nodes",
      boost::program_options::value<int>()->value_name("nr"),
      "Set maximum expression size when summarizing a function called inside "

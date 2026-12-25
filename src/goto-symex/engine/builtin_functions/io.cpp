@@ -15,7 +15,6 @@
 #include <optional>
 #include <algorithm>
 #include <functional>
-#include <util/expr/array2string.h>
 
 static bool takes_va_list(printf_kindt kind)
 {
@@ -950,34 +949,37 @@ static bool printf_needs_formatter(
          (format_is_constant && fmt.as_string().find('n') != std::string::npos);
 }
 
-void goto_symext::fold_printf_char_arrays(std::list<expr2tc> &args)
+expr2tc goto_symext::fold_printf_char_array(const expr2tc &arg)
 {
-  for (auto &arg : args)
+  expr2tc array = get_base_object(arg);
+  const std::optional<uint64_t> start = constant_string_index(arg);
+  if (
+    !start || !is_symbol2t(array) || !is_array_type(array) ||
+    !is_byte_type(to_array_type(array->type).subtype))
+    return arg;
+  const array_type2t &type = to_array_type(array->type);
+  if (is_nil_expr(type.array_size) || !is_constant_int2t(type.array_size))
+    return arg;
+  const BigInt end = std::min(
+    to_constant_int2t(type.array_size).value,
+    BigInt(*start + max_stored_output));
+
+  cur_state->rename(array);
+  std::string text;
+  for (BigInt i = *start; i < end; ++i)
   {
-    const expr2tc &base_expr = get_base_object(arg);
-    if (!is_constant_string2t(base_expr) && is_array_type(base_expr))
-    {
-      if (!is_symbol2t(base_expr))
-      {
-        log_debug(
-          "printf",
-          "symex_printf: array base is not a symbol (id={}), skipping "
-          "array->string conversion",
-          get_expr_id(base_expr));
-        continue;
-      }
-      const symbolt &s = *ns.lookup(to_symbol2t(base_expr).thename);
-      // Only fold to a string constant when the array has compile-time
-      // content. A nondet / runtime-filled array has no static initializer;
-      // leaving it as an array lets the formatter apply a sound object-size
-      // length bound (strlen <= size-1) instead of under-approximating the
-      // %s contribution to "" (length 0).
-      expr2tc dest;
-      if (array2string(s, dest))
-        continue;
-      arg = dest;
-    }
+    expr2tc c = index2tc(type.subtype, array, constant_int2tc(size_type2(), i));
+    do_simplify(c);
+    if (!is_constant_int2t(c))
+      return arg;
+    if (to_constant_int2t(c).value.is_zero())
+      return constant_string2tc(
+        array_type2tc(type.subtype, gen_ulong(text.size() + 1), false),
+        text,
+        constant_string_kindt::DEFAULT);
+    text += static_cast<char>(to_constant_int2t(c).value.to_int64());
   }
+  return arg;
 }
 
 void goto_symext::assign_printf_percent_n(const printf_formattert &formatter)
@@ -1018,6 +1020,9 @@ void goto_symext::assign_printf_percent_n(const printf_formattert &formatter)
 void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 {
   assert(is_code_printf2t(rhs));
+
+  // A %n that symex cannot resolve writes with no assignment to show for it.
+  unresolved_reads.clear();
 
   expr2tc renamed_rhs = rhs;
   cur_state->rename(renamed_rhs);
@@ -1096,6 +1101,8 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     if (arg)
       cur_state->rename(arg);
 
+  // The arguments a narrow %s prints, by position.
+  std::vector<bool> prints_string(renamed_args.size(), false);
   if (args_known)
   {
     std::string format_str = fmt.as_string();
@@ -1144,9 +1151,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 
         // Skip length modifiers
         while (i < format_str.length() &&
-               (format_str[i] == 'h' || format_str[i] == 'l' ||
-                format_str[i] == 'L' || format_str[i] == 'z' ||
-                format_str[i] == 'j' || format_str[i] == 't'))
+               std::string("hlLzjt").find(format_str[i]) != std::string::npos)
         {
           reads_to_nul = false;
           i++;
@@ -1169,7 +1174,10 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
               "printf has more format specifiers than arguments");
         }
         else if (const expr2tc &arg = call_args[arg_idx])
+        {
           check_printf_pointer_arg(spec, reads_to_nul, arg);
+          prints_string[arg_idx] = spec == 's' && format_str[i - 1] != 'l';
+        }
         arg_idx++;
       }
     }
@@ -1229,22 +1237,28 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
   if (is_allocating && !new_rhs.operands.empty())
     strp = new_rhs.operands[0];
 
-  const expr2tc output_len =
-    printf_return_length(lhs, to_code_printf2t(rhs), fmt_idx);
-
+  // Read the strings before the call stores anything.
+  const bool needs_formatter =
+    printf_needs_formatter(lhs, format_is_constant, fmt);
   std::list<expr2tc> args;
-  for (expr2tc arg : renamed_args)
+  for (size_t i = 0; i < renamed_args.size(); i++)
   {
+    expr2tc arg = renamed_args[i];
     do_simplify(arg);
+    if (needs_formatter && prints_string[i])
+      arg = fold_printf_char_array(arg);
     args.push_back(arg);
   }
+
+  const expr2tc output_len =
+    printf_return_length(lhs, to_code_printf2t(rhs), fmt_idx);
 
   // The value assigned to the return lvalue, nil when the result is discarded.
   // Needed below to keep the asprintf/vasprintf *strp allocation off the
   // failure path.
   expr2tc retval;
 
-  if (printf_needs_formatter(lhs, format_is_constant, fmt))
+  if (needs_formatter)
   {
     // get the return value from code_printf2tc
     // 1. covert code_printf2tc back to sideeffect2tc
@@ -1260,10 +1274,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
       migrate_expr(printf_code, rhs);
     }
 
-    // 2 printf_formatter does not handle char arrays: fold them to strings.
-    fold_printf_char_arrays(args);
-
-    // 3 get the number of characters output (return value)
+    // 2. get the number of characters output (return value)
     printf_formattert printf_formatter;
     // Behind an unrecovered va_list the operand at a %s position is the
     // va_list itself: deriving an object-size bound from it is unsound.
@@ -1271,7 +1282,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     printf_formatter(fmt.as_string(), args);
     printf_formatter.as_string(); // populate min_outlen / max_outlen
 
-    // 4. do assign. The return value is the number of characters that would be
+    // 3. do assign. The return value is the number of characters that would be
     //    written. We can pin it to an exact constant only when the format
     //    string is a compile-time constant AND every conversion was soundly
     //    bounded; we can bound it to [min,max] when those hold but some

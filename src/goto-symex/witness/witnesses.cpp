@@ -110,13 +110,16 @@ void yamlt::generate_yaml(
   YAML::Emitter yaml_emitter;
   /* An absent thread_id means thread 0, so the two racing targets would both
      claim the main thread. Format 2.4 is the first to allow `thread_id: any`
-     on a target (#10747); 2.1 has no thread_id at all. */
+     on a target (#10747), 2.2 the first to allow a number, and 2.1 has no
+     thread_id at all. CPAchecker parses no version above 2.2 (#12413). */
   if (this->witness_type == yamlt::VIOLATION)
     create_violation_yaml_emitter(
       this->verified_file,
       options,
       yaml_emitter,
-      racing_target || thread_ids ? "2.4" : "2.1");
+      racing_target ? "2.4"
+      : thread_ids  ? "2.2"
+                    : "2.1");
   else
     create_correctness_yaml_emitter(this->verified_file, options, yaml_emitter);
 
@@ -1001,8 +1004,9 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step)
   std::string assignment = "";
   if (
     !is_nil_expr(step.value) && is_constant_expr(step.value) &&
-    !is_constant_array2t(step.value) && !is_constant_struct2t(step.value) &&
-    !is_constant_union2t(step.value) && is_valid_witness_step(ns, step))
+    !is_constant_array2t(step.value) && !is_constant_array_of2t(step.value) &&
+    !is_constant_struct2t(step.value) && !is_constant_union2t(step.value) &&
+    is_valid_witness_step(ns, step))
   {
     assignment += from_expr(ns, "", step.lhs, presentationt::WITNESS);
     assignment += " == ";
@@ -1026,17 +1030,6 @@ bool is_valid_witness_step(const namespacet &ns, const goto_trace_stept &step)
     (location.find("built-in") & location.find("library") &
      lhsexpr.find("__ESBMC") & lhsexpr.find("stdin") & lhsexpr.find("stdout") &
      lhsexpr.find("stderr") & lhsexpr.find("sys_")) == std::string::npos);
-}
-
-bool is_valid_witness_expr(
-  const namespacet &ns,
-  const irep_container<expr2t> &exp)
-{
-  languagest languages(ns, configured_language());
-  std::string value;
-  languages.from_expr(migrate_expr_back(exp), value, presentationt::WITNESS);
-  return (value.find("__ESBMC") & value.find("stdin") & value.find("stdout") &
-          value.find("stderr") & value.find("sys_")) == std::string::npos;
 }
 
 BigInt get_line_number(
@@ -1418,6 +1411,8 @@ bool find_nondet_in_expr(const expr2tc &expr)
 #include <algorithm>
 #include <climits>
 #include <optional>
+#include <set>
+#include <unordered_set>
 #include <boost/property_tree/detail/xml_parser_writer_settings.hpp>
 #include <cassert>
 #include <goto-symex/equation/slice.h>
@@ -1427,6 +1422,7 @@ static expr2tc zero_fill_aggregate(
   const type2tc &expected_type,
   const expr2tc &value,
   const expr2tc &root_expr,
+  const symex_target_equationt &target,
   smt_convt &smt_conv);
 
 /// row_stride if it is a constant, 0 otherwise.
@@ -1497,13 +1493,90 @@ static std::vector<expr2tc> read_flattened_elements(
   return elems;
 }
 
+/// Whether an array has too many elements to read them all from the model, let
+/// alone to print or block them: each costs several KB.
+static bool is_large_array(const type2tc &type)
+{
+  if (!is_array_type(type))
+    return false;
+  const array_type2t &at = to_array_type(type);
+  return !at.size_is_infinite && is_constant_int2t(at.array_size) &&
+         to_constant_int2t(at.array_size).value > (1 << 17);
+}
+
+/// Adds to `reads` the model's value of each index at which `expr` reads an
+/// array of type `array_type`.
+static void collect_read_indices(
+  const expr2tc &expr,
+  const type2tc &array_type,
+  smt_convt &smt_conv,
+  std::unordered_set<expr2tc, irep2_hash> &visited,
+  std::set<BigInt> &reads)
+{
+  if (!expr || !visited.insert(expr).second)
+    return;
+  if (is_index2t(expr) && to_index2t(expr).source_value->type == array_type)
+  {
+    const expr2tc index = smt_conv.get(to_index2t(expr).index);
+    if (index && is_constant_int2t(index))
+      reads.insert(to_constant_int2t(index).value);
+  }
+  expr->foreach_operand([&](const expr2tc &e) {
+    collect_read_indices(e, array_type, smt_conv, visited, reads);
+  });
+}
+
+/// The value of a large array: zero, updated with the elements the trace
+/// reads. The program runs the same way whatever the others hold.
+static expr2tc read_large_array(
+  const type2tc &type,
+  const expr2tc &root_expr,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  const array_type2t &at = to_array_type(type);
+  std::set<BigInt> reads;
+  std::unordered_set<expr2tc, irep2_hash> visited;
+  for (const auto &step : target.SSA_steps)
+  {
+    if (step.ignore || !smt_conv.l_get(step.guard).is_true())
+      continue;
+    collect_read_indices(
+      step.is_assignment() ? step.rhs : step.cond,
+      type,
+      smt_conv,
+      visited,
+      reads);
+  }
+
+  expr2tc value = gen_zero(type, true);
+  for (const BigInt &i : reads)
+  {
+    if (i.is_negative() || i >= to_constant_int2t(at.array_size).value)
+      continue;
+    const expr2tc index = constant_int2tc(index_type2(), i);
+    const expr2tc elem = index2tc(at.subtype, root_expr, index);
+    value = with2tc(
+      type,
+      value,
+      index,
+      zero_fill_aggregate(
+        at.subtype, smt_conv.get(elem), elem, target, smt_conv));
+  }
+  return value;
+}
+
 /// zero_fill_aggregate for an array; nil if the solver gives no value for it.
 static expr2tc zero_fill_array(
   const type2tc &expected_type,
   const expr2tc &value,
   const expr2tc &root_expr,
+  const symex_target_equationt &target,
   smt_convt &smt_conv)
 {
+  if (is_large_array(expected_type))
+    return read_large_array(expected_type, root_expr, target, smt_conv);
+
   const array_type2t &at = to_array_type(expected_type);
   std::vector<expr2tc> elems;
   // An array that is an element of another is a row of a flattened array.
@@ -1521,26 +1594,19 @@ static expr2tc zero_fill_array(
     if (!effective || !is_constant_array2t(effective))
       return expr2tc();
     elems = to_constant_array2t(effective).datatype_members;
-    // For concrete-size arrays the SMT layer (smt_convt::get_array) and
-    // frontend migrators populate one element per declared index, so
-    // datatype_members.size() must match array_size. A shortfall is an
-    // upstream invariant violation and would silently truncate the
-    // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
-    // arrays) cannot be checked here.
-    if (is_constant_int2t(at.array_size))
-    {
-      [[maybe_unused]] const BigInt &n = to_constant_int2t(at.array_size).value;
-      assert(
-        n == BigInt(elems.size()) &&
-        "constant_array2t element count != array_type2t::array_size");
-    }
+    // smt_convt::get_array cuts a large array short.
+    if (
+      is_constant_int2t(at.array_size) &&
+      to_constant_int2t(at.array_size).value > elems.size())
+      elems = read_flattened_elements(at, effective, root_expr, 1, smt_conv);
   }
 
   for (size_t i = 0; i < elems.size(); ++i)
   {
     expr2tc idx_root =
       index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i));
-    elems[i] = zero_fill_aggregate(at.subtype, elems[i], idx_root, smt_conv);
+    elems[i] =
+      zero_fill_aggregate(at.subtype, elems[i], idx_root, target, smt_conv);
   }
   return constant_array2tc(expected_type, elems);
 }
@@ -1573,6 +1639,7 @@ static expr2tc zero_fill_aggregate(
   const type2tc &expected_type,
   const expr2tc &value,
   const expr2tc &root_expr,
+  const symex_target_equationt &target,
   smt_convt &smt_conv)
 {
   if (is_struct_type(expected_type))
@@ -1593,8 +1660,8 @@ static expr2tc zero_fill_aggregate(
       expr2tc field_val = (cs && i < cs->datatype_members.size())
                             ? cs->datatype_members[i]
                             : expr2tc();
-      members.push_back(
-        zero_fill_aggregate(st.members[i], field_val, field_root, smt_conv));
+      members.push_back(zero_fill_aggregate(
+        st.members[i], field_val, field_root, target, smt_conv));
     }
     return constant_struct2tc(expected_type, members);
   }
@@ -1620,14 +1687,15 @@ static expr2tc zero_fill_aggregate(
         "constant_union2t::init_field not in union_type2t::member_names");
       expr2tc field_root = member2tc(ut.members[idx], root_expr, cu.init_field);
       std::vector<expr2tc> ops = {zero_fill_aggregate(
-        ut.members[idx], cu.datatype_members[0], field_root, smt_conv)};
+        ut.members[idx], cu.datatype_members[0], field_root, target, smt_conv)};
       return constant_union2tc(expected_type, cu.init_field, ops);
     }
   }
 
   if (is_array_type(expected_type))
   {
-    expr2tc filled = zero_fill_array(expected_type, value, root_expr, smt_conv);
+    expr2tc filled =
+      zero_fill_array(expected_type, value, root_expr, target, smt_conv);
     if (filled)
       return filled;
   }
@@ -1675,6 +1743,8 @@ static bool has_known_byte_layout(const type2tc &type)
     return false;
   }
 }
+
+static std::optional<BigInt> little_endian_array_bits(const expr2tc &value);
 
 // The bits of constant `value` in memory order on a little-endian target,
 // lowest address first; nullopt for a shape it cannot lay out. A pointer is
@@ -1739,6 +1809,34 @@ static std::optional<BigInt> little_endian_bits(const expr2tc &value)
     return widest ? little_endian_bits(*widest) : std::nullopt;
   }
 
+  if (is_array_type(value))
+    return little_endian_array_bits(value);
+
+  return std::nullopt;
+}
+
+// little_endian_bits for an array.
+static std::optional<BigInt> little_endian_array_bits(const expr2tc &value)
+{
+  if (is_large_array(value->type))
+  {
+    const uint64_t width =
+      type_byte_size_bits(to_array_type(value->type).subtype).to_uint64();
+    BigInt bits = 0;
+    for (expr2tc v = value; is_with2t(v); v = to_with2t(v).source_value)
+    {
+      const with2t &with = to_with2t(v);
+      const std::optional<BigInt> element =
+        little_endian_bits(with.update_value);
+      if (!element)
+        return std::nullopt;
+      bits += *element *
+              BigInt::power2(
+                to_constant_int2t(with.update_field).value.to_uint64() * width);
+    }
+    return bits;
+  }
+
   if (is_constant_array2t(value))
   {
     const type2tc &element_type = to_array_type(value->type).subtype;
@@ -1766,6 +1864,7 @@ static std::optional<BigInt> little_endian_bits(const expr2tc &value)
 // Leaves `results` unchanged for an object it cannot lay out.
 static void collect_nondet_bytes(
   const expr2tc &nondet,
+  const symex_target_equationt &target,
   smt_convt &smt_conv,
   std::vector<collected_nondet_value> &results)
 {
@@ -1784,8 +1883,8 @@ static void collect_nondet_bytes(
     return;
   }
 
-  std::optional<BigInt> bits = little_endian_bits(
-    zero_fill_aggregate(nondet->type, smt_conv.get(nondet), nondet, smt_conv));
+  std::optional<BigInt> bits = little_endian_bits(zero_fill_aggregate(
+    nondet->type, smt_conv.get(nondet), nondet, target, smt_conv));
   if (!bits || !size.is_uint64())
     return;
 
@@ -1834,8 +1933,10 @@ static bool track_on_trace(
   return on_trace;
 }
 
-static collected_nondet_value
-model_value(const expr2tc &nondet_expr, smt_convt &smt_conv)
+static collected_nondet_value model_value(
+  const expr2tc &nondet_expr,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
 {
   // Get concrete value, model-completing unconstrained aggregate
   // components to zero so witnesses render with all fields present
@@ -1847,7 +1948,11 @@ model_value(const expr2tc &nondet_expr, smt_convt &smt_conv)
   val.symbol_name = to_symbol2t(nondet_expr).thename.as_string();
   val.symbol_expr = nondet_expr;
   val.value_expr = zero_fill_aggregate(
-    nondet_expr->type, smt_conv.get(nondet_expr), nondet_expr, smt_conv);
+    nondet_expr->type,
+    smt_conv.get(nondet_expr),
+    nondet_expr,
+    target,
+    smt_conv);
   val.type = val.value_expr->type;
   return val;
 }
@@ -1898,7 +2003,7 @@ static std::vector<collected_nondet_value> collect_trace_nondets(
         {
           const std::string name = to_symbol2t(nondet_expr).thename.as_string();
           if (seen_nondets.insert(name).second)
-            collect_nondet_bytes(nondet_expr, smt_conv, results);
+            collect_nondet_bytes(nondet_expr, target, smt_conv, results);
         }
         continue;
       }
@@ -1927,7 +2032,7 @@ static std::vector<collected_nondet_value> collect_trace_nondets(
         if (!seen_nondets.insert(name).second)
           continue;
 
-        results.push_back(model_value(nondet_expr, smt_conv));
+        results.push_back(model_value(nondet_expr, target, smt_conv));
       }
     }
   }
@@ -1989,7 +2094,7 @@ std::vector<collected_nondet_value> collect_enumeration_inputs(
   {
     const std::string &name = to_symbol2t(sym).thename.as_string();
     if (has_prefix(name, "nondet$") && seen.insert(name).second)
-      results.push_back(model_value(sym, smt_conv));
+      results.push_back(model_value(sym, target, smt_conv));
   }
   std::stable_sort(
     results.begin(),
@@ -2009,6 +2114,20 @@ static expr2tc same_value(const expr2tc &sym, const expr2tc &value)
       return isnan2tc(sym);
     type2tc bv_type = get_uint_type(sym->type->get_width());
     return equality2tc(bitcast2tc(bv_type, sym), bitcast2tc(bv_type, value));
+  }
+
+  // read_large_array: two inputs that agree on the elements read are the same.
+  if (is_large_array(sym->type))
+  {
+    const type2tc &subtype = to_array_type(sym->type).subtype;
+    expr2tc conj = gen_true_expr();
+    for (expr2tc v = value; is_with2t(v); v = to_with2t(v).source_value)
+      conj = and2tc(
+        conj,
+        same_value(
+          index2tc(subtype, sym, to_with2t(v).update_field),
+          to_with2t(v).update_value));
+    return conj;
   }
 
   // An SMT array has more indices than the C array, so a whole-array

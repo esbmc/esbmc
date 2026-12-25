@@ -1135,8 +1135,13 @@ smt_sortt z3_convt::mk_struct_sort(const type2tc &type)
     member_sorts[i] = to_solver_smt_sort<z3::sort>(convert_sort(members[i]))->s;
   }
 
-  z3::symbol tuple_name =
-    z3_ctx.str_symbol(std::string("struct_type_" + name.as_string()).c_str());
+  // Z3 identifies a datatype by name, so anonymous structs need distinct names
+  // or a struct holding another anonymous struct reads as self-recursive. So do
+  // complex types, which are all named alike whatever their element type.
+  const std::string suffix = name.empty() || is_complex_type(t)
+                               ? "anon" + std::to_string(t->crc())
+                               : name.as_string();
+  z3::symbol tuple_name = z3_ctx.str_symbol(("struct_type_" + suffix).c_str());
 
   Z3_func_decl mk_tuple_decl;
   z3::array<Z3_func_decl> proj_decls(num_members);
@@ -1398,6 +1403,12 @@ tvt z3_convt::get_bool(smt_astt a)
     log_debug("solver", "Z3 returned no boolean value; term is unevaluatable");
     return tvt(tvt::TV_UNKNOWN);
   }
+}
+
+bool z3_convt::has_bv_value(smt_astt a)
+{
+  const z3_smt_ast *za = to_solver_smt_ast<z3_smt_ast>(a);
+  return solver.get_model().eval(za->a, true).is_numeral();
 }
 
 BigInt z3_convt::get_bv(smt_astt a, bool is_signed)
@@ -1741,11 +1752,16 @@ smt_astt z3_convt::mk_from_fp_to_bv(smt_astt op)
 {
   smt_sortt to = mk_bvfp_sort(
     op->sort->get_exponent_width(), op->sort->get_significand_width() - 1);
-  return new_ast(
+  /* Z3's fp.to_ieee_bv gives every NaN the same bits, so two NaNs would always
+   * compare equal as integers. A converted NaN gets bits of its own instead. */
+  smt_astt nan = mk_smt_symbol(mk_fresh_name("z3_convt::nan_bits"), to);
+  assert_ast(mk_smt_fpbv_is_nan(mk_from_bv_to_fp(nan, op->sort)));
+  smt_astt bits = new_ast(
     z3::to_expr(
       z3_ctx,
       Z3_mk_fpa_to_ieee_bv(z3_ctx, to_solver_smt_ast<z3_smt_ast>(op)->a)),
     to);
+  return mk_ite(mk_smt_fpbv_is_nan(op), nan, bits);
 }
 
 smt_astt

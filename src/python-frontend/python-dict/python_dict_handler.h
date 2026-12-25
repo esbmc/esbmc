@@ -74,6 +74,7 @@
 #ifndef PYTHON_DICT_HANDLER_H
 #define PYTHON_DICT_HANDLER_H
 
+#include <irep2/irep2_type.h>
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/element_type_registry.h>
 
@@ -82,6 +83,7 @@
 #include <util/irep/expr.h>
 #include <nlohmann/json.hpp>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -244,6 +246,20 @@ public:
   /// Stop a lookup with a key of unknown type, which would never match.
   void refuse_untyped_key(const typet &key_type, const locationt &location);
 
+  /// Whether the dict whose keys member is @p keys may hold @p key's number
+  /// under another type: 1, 1.0 and True are one key. With no key type
+  /// recorded, as for a returned or nondet dict, only a float or bool key may.
+  bool may_hold_other_number_key(const exprt &key, const exprt &keys) const;
+
+  /// @p find_call, or a search of the same keys for @p key by value.
+  codet key_lookup(
+    const code_function_callt &find_call,
+    const exprt &key,
+    const nlohmann::json &node);
+
+  /// Whether @p key is one of @p keys.
+  exprt contains_key(const exprt &key, const exprt &keys);
+
   /// Stop a read of unknown type that can see a value other than a scalar.
   void refuse_untyped_aggregate_read(
     const exprt &dict_expr,
@@ -253,6 +269,20 @@ public:
 
   /// Report @p message as unsupported where the read runs and end the path.
   void refuse(const std::string &message, const locationt &location);
+
+  /// The classes, by name, of the instances stored in the dict @p dict_id
+  /// under @p key, or under any key when @p key is empty.
+  std::map<std::string, typet>
+  stored_instance_classes(const std::string &dict_id, const std::string &key);
+
+  /// The class of the instances a read of @p dict_expr at @p slice_node can
+  /// see, or @p read_type when it sees none. Refuses a read that can see two
+  /// classes.
+  typet stored_instance_type(
+    const exprt &dict_expr,
+    const nlohmann::json &slice_node,
+    const typet &read_type,
+    const locationt &location);
 
   /**
    * @brief Handles dictionary subscript assignment (e.g., `dict['key'] =
@@ -332,7 +362,8 @@ public:
    * @param type The type to check.
    * @return true if the type is the dictionary struct type, false otherwise.
    */
-  bool is_dict_type(const typet &type) const;
+  static bool is_dict_type(const type2tc &type);
+  static bool is_dict_type(const typet &type);
 
   /// True when a dict value of \p type holds a dict's list pointers, which a
   /// byte copy into the values list does not preserve: a dict or an
@@ -425,13 +456,31 @@ public:
 
   typet nested_literal_value_type(const nlohmann::json &subscript);
 
+  /// Set @p type to what @p subscript reads from @p dict_expr,
+  /// if that is a dict no name holds, as in `{1: x}[1]` or `(d | e)[k]`: the
+  /// one type of the values built at its key, or else the tagged object, which
+  /// carries its own type. Return whether it was set.
+  bool type_unnamed_dict_read(
+    const exprt &dict_expr,
+    const nlohmann::json &subscript,
+    typet &type);
+
   /**
    * @brief Read a struct value of type @p type from a dict item's value
    * pointer @p obj_value. A class instance is stored by reference, as a list
-   * stores it (#7685); any other struct is stored by value.
+   * stores it (#7685); any other struct is stored by value. With
+   * @p as_reference, an instance is read as that reference, as a list read
+   * gives it, so a name bound to it shares the instance.
    * @return The value, or nil when @p type is not a struct
    */
-  exprt read_struct_value(const exprt &obj_value, const typet &type);
+  exprt read_struct_value(
+    const exprt &obj_value,
+    const typet &type,
+    bool as_reference = false);
+
+  /// The number the PyObject @p obj holds, as a float. A `dict[K, float]` may
+  /// hold an int or a bool, which keeps its own type_id and bytes.
+  exprt read_as_float(const exprt &obj) const;
 
   /// The value type a dict literal not bound to an annotated name takes, such
   /// as one passed straight to an annotated parameter (#8016).

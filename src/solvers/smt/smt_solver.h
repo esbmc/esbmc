@@ -299,6 +299,10 @@ public:
   }
 
   void pre_solve();
+  /** Closes the pointers made from integers over the objects registered so
+   *  far. pre_solve() does it; doing it once ahead of several solves in nested
+   *  contexts lets them share the constraints. */
+  void close_int_to_ptr();
 
   /** Convert @p expr, laying out the objects it first registers lazily:
    *  their non-overlap constraints wait for assert_overlapping_layouts(). An
@@ -306,8 +310,9 @@ public:
    *  int-to-pointer casts, so a model rarely overlaps it and most of those
    *  quadratic constraints are never asserted (#10796). */
   void convert_laid_out_lazily(const expr2tc &expr);
-  /** Assert the deferred non-overlap constraints the current model violates.
-   *  @return Whether any was asserted, i.e. whether the model is spurious. */
+  /** Assert the deferred non-overlap constraints the current model violates
+   *  and every range held back.
+   *  @return Whether any was asserted, i.e. whether to solve again. */
   bool assert_overlapping_layouts();
 
   /** Get the satisfying assignment using the type.
@@ -684,6 +689,13 @@ public:
    *  @return Expression representation of a's value */
   virtual BigInt get_bv(smt_astt a, bool is_signed) = 0;
 
+  /** Whether the model reduces a bitvector AST to a numeral. A term that still
+   *  contains a quantifier does not (see #12547). */
+  virtual bool has_bv_value(smt_astt)
+  {
+    return true;
+  }
+
   /** Reduction or: equals bit0 iff all bits are 0
    * @param op the expr to be reduced
    * @return reduced op
@@ -955,6 +967,11 @@ public:
   convert_int_mode_bitcast_to_bv(const expr2tc &from, const type2tc &to_type);
   smt_astt int_mode_fp_bits(const expr2tc &from);
   smt_astt int_mode_fp_from_bits(expr2tc from, const floatbv_type2t &type);
+
+  /** Under --ir-ieee, record the float constant `c` (not -0.0, NaN or
+   *  infinite), converted to `value`, so that bits equal to its bits read as
+   *  `value`. */
+  void int_mode_note_fp_constant(smt_astt value, const ieee_floatt &c);
   smt_astt
   int_mode_fresh_fp_bits(smt_astt fp, smt_astt nan, const floatbv_type2t &type);
   /** The boolean that the unsigned integer `bits` of a float of `type` is the
@@ -1032,14 +1049,26 @@ public:
   /** init_addr_space_array() starts the version count here; every other
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
-  void tie_base_addrspace(unsigned int idx, const expr2tc &val);
-  /** Gives the base version every object's range, now and on registration,
-   *  for convert_typecast_to_ptr(), the only reader of a slot before it is
-   *  stored. */
-  void tie_base_addrspace_to_objects();
-  /** The context level the base version was tied at; empty when no cast to a
-   *  pointer needed it. */
-  std::optional<unsigned int> base_addrspace_tied;
+  void tie_base_addrspace(unsigned int idx, const expr2tc &val, bool lazily);
+  /** A range tie_base_addrspace() holds back until a model is found or a
+   *  context is pushed: asserted at once, they slow Z3 down (#13449). */
+  struct lazy_tiet
+  {
+    expr2tc tie;
+    unsigned int level;
+    std::optional<unsigned int> asserted_at;
+  };
+  std::vector<lazy_tiet> lazy_ties;
+  /** @return Whether any was still held back. */
+  bool assert_lazy_ties();
+  /** The context level of the first live read. It finds an object registered
+   *  later only in the base version, which is therefore given that object's
+   *  range. */
+  std::optional<unsigned int> base_addrspace_read_at;
+  /** Gives the base version INVALID's range, for a cast from an integer to
+   *  name it; done at the context level invalid_tied_at. */
+  void tie_base_addrspace_to_invalid();
+  std::optional<unsigned int> invalid_tied_at;
   /** The object of a pointer convert_typecast_to_ptr() made, the context
    *  level it was made at, and the one close_int_to_ptr_objects() closed it
    *  at. */
@@ -1106,6 +1135,11 @@ public:
   std::optional<provenance_tagt>
   struct_provenance_tag(const expr2tc &x, provenance_memot &memo);
   void track_pointer_provenance();
+  /** The symbols symbol_provenance holds, in the order recorded, each with the
+   *  context level it was recorded at. Another interleaving may define the
+   *  same name differently, so a pop forgets them. */
+  std::vector<std::pair<irep_idt, unsigned int>> provenance_levels;
+  void pop_pointer_provenance();
   void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
   struct operand_pair_hash
@@ -1166,6 +1200,9 @@ public:
     std::optional<unsigned int> asserted_at;
   };
   std::vector<lazy_layoutt> lazy_layouts;
+  /** Whether the solver can be asked again after a model, and no formula is
+   *  dumped that would lack the constraints held back. */
+  bool may_assert_lazily() const;
   bool registering_lazily = false;
 
   /** Typecast data to bools */
@@ -1425,13 +1462,26 @@ public:
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned int>> fp_bits;
   /** fp_bits for a float stored into an array symbol: the bits behind
    *  `symbol[index]` once `symbol` is assigned `with(..., index, float)`.
-   *  The read is a select, not the float itself, so fp_bits misses it. */
+   *  The read is a select, not the float itself, so fp_bits misses it.
+   *  The first entry is kept, as in ptr_flow. */
   std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
     stored_fp_bits;
   /** fp_bits under --ir, keyed by the float's real and its width: a widening
    *  cast keeps the real, but not the bits. Pruned on pop_ctx like fp_bits. */
   std::map<std::pair<smt_astt, unsigned int>, std::pair<smt_astt, unsigned int>>
     int_mode_fp_bits_of;
+  /** Each finite float constant converted under --ir-ieee: its real, its
+   *  bits, its width and the context level it was made at. Bits equal to a
+   *  constant's are that constant, see int_mode_fp_from_bits. Pruned on
+   *  pop_ctx. */
+  struct int_mode_fp_constant
+  {
+    smt_astt value;
+    smt_astt bits;
+    unsigned int width;
+    unsigned int level;
+  };
+  std::vector<int_mode_fp_constant> int_mode_fp_constants;
   /** The most flattens one rebuilt pointer is defined over; see
    *  decode_pointer_repr(). */
   static constexpr size_t max_rebuild_sources = 32;
@@ -1468,7 +1518,9 @@ public:
   std::unordered_map<smt_astt, pointer_address_bytest> pointer_address_bytes;
   size_t flatten_count = 0;
   /** The flattens each SSA symbol's value may hold, and the context level it
-   *  was recorded at. */
+   *  was recorded at. The first entry is kept: with --smt-during-symex,
+   *  --multi-property encodes a step again in a context it then pops, while
+   *  the first encoding stays asserted (#13327). */
   std::unordered_map<std::string, std::pair<unsigned int, std::set<size_t>>>
     ptr_flow;
   void begin_step(const expr2tc &guard, const expr2tc &cond);
@@ -1506,6 +1558,9 @@ public:
   /** Holds the `__ESBMC_alloc` symbol convert_terminal() was last invoked with.
    */
   expr2tc current_valid_objects_sym;
+  /** Its value at each open push_ctx(), restored by pop_ctx(): a version from
+   *  the popped context has lost its definition. */
+  std::vector<expr2tc> valid_objects_sym_stack;
 
   // XXX - push-pop will break here.
   typedef std::map<std::string, smt_astt> renumber_mapt;
@@ -1530,6 +1585,16 @@ public:
   smt_astt int_shift_op_array;
   /** 2^count under integer encoding, for the shift operators. */
   smt_astt int_shift_power(const expr2tc &count);
+
+  /** a & mask in two's complement over unbounded integers, or nullptr when the
+   *  mask has too many runs of ones for a sum of remainders to pay off. */
+  smt_astt int_and_constant(smt_astt a, const BigInt &mask);
+  /** The bitand, bitor or bitxor `expr` under integer encoding if an operand is
+   *  a constant int_and_constant() takes, else nullptr. */
+  smt_astt
+  int_constant_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
+  smt_astt
+  convert_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
 
 private:
   // A solver's native interface is the solver itself, so only these are freed.

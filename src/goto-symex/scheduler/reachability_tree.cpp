@@ -1010,20 +1010,13 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
       if (tid == 0)
       {
         ex_state.record_heap_initial_writes();
-        ex_state.clear_cancel_request(0);
+        ex_state.clear_thread_flags(0);
       }
       while (ex_state.can_execution_continue())
         ex_state.symex_step(*this);
     }
     if (!partial_order_pointers.stale)
       break;
-    if (smt_during_symex)
-    {
-      log_error(
-        "--partial-order --smt-during-symex does not support a global pointer "
-        "that a thread reads before another thread assigns it a new target");
-      abort();
-    }
     // Each pass must give a heap object the name its targets record.
     execution_statet::reset_dynamic_counter(first_dynamic);
     setup_for_new_explore();

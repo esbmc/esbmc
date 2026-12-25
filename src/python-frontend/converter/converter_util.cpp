@@ -257,3 +257,85 @@ bool python_converter::has_non_ascii_str_literal() const
          extra_asts_->begin(), extra_asts_->end(), holds_non_ascii_str));
   return *non_ascii_str_literal_;
 }
+
+// Whether `text`, read as a printf-style format, has a `%c` conversion, which
+// may carry a key, flags, a width and a precision: `%(k)-1.1c`.
+static bool has_char_conversion(const std::string &text)
+{
+  size_t at = text.find('%');
+  while (at != std::string::npos)
+  {
+    const size_t spec =
+      text.compare(at, 2, "%(") == 0 ? text.find(')', at) : at + 1;
+    const size_t conversion = text.find_first_not_of(")-+ .0123456789", spec);
+    if (conversion == std::string::npos)
+      return false;
+    if (text[conversion] == 'c')
+      return true;
+    at = text.find('%', conversion + 1);
+  }
+  return false;
+}
+
+// Whether the module `node` spells a NUL, or names a way to build one: chr(0),
+// bytes.decode() and `%c`.
+static bool may_build_nul(const nlohmann::json &node)
+{
+  if (node.is_string())
+  {
+    const std::string &text = node.get_ref<const std::string &>();
+    return text == "chr" || text == "decode" || has_char_conversion(text) ||
+           text.find('\0') != std::string::npos;
+  }
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), may_build_nul);
+}
+
+bool python_converter::any_program_ast(
+  bool (*holds)(const nlohmann::json &)) const
+{
+  return holds(*entry_ast_) ||
+         std::any_of(
+           module_ast_pool_.begin(),
+           module_ast_pool_.end(),
+           [&](const auto &module) {
+             return !model_path::in_models(
+                      module.second.value("filename", "")) &&
+                    holds(module.second);
+           }) ||
+         (extra_asts_ != nullptr &&
+          std::any_of(extra_asts_->begin(), extra_asts_->end(), holds));
+}
+
+bool python_converter::may_hold_nul_str() const
+{
+  if (!nul_str_)
+    nul_str_ = any_program_ast(may_build_nul);
+  return *nul_str_;
+}
+
+/// Whether code under \p node may tell two equal strings apart by identity.
+static bool may_observe_identity(const nlohmann::json &node)
+{
+  const auto is_constant = [](const nlohmann::json &operand) {
+    return operand.value("_type", "") == "Constant";
+  };
+  const std::string type = node.is_object() ? node.value("_type", "") : "";
+  if (type == "Name" && node["id"] == "id")
+    return true;
+  if (type == "Compare" && !is_constant(node["left"]))
+    for (size_t i = 0; i < node["ops"].size(); ++i)
+      if (
+        node["ops"][i]["_type"].get<std::string>().starts_with("Is") &&
+        !is_constant(node["comparators"][i]))
+        return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), may_observe_identity);
+}
+
+bool python_converter::program_observes_identity() const
+{
+  if (!observes_identity_)
+    observes_identity_ = any_program_ast(may_observe_identity);
+  return *observes_identity_;
+}

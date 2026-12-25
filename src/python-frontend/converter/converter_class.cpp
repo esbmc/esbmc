@@ -2,6 +2,7 @@
 #include <python-frontend/json_utils.h>
 #include <python-frontend/model_path.h>
 #include <python-frontend/class/python_class_builder.h>
+#include <python-frontend/dynamic_type/literal_divergence.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/symbol_id.h>
@@ -45,14 +46,17 @@ exprt python_converter::make_enum_member_struct_expr(
   }
 
   // Create (or reuse) a static char-array symbol for the member name string.
+  // An alias names the member it is, so the two compare equal (#13045).
+  const std::string name =
+    python_frontend::enum_canonical_member(class_name, member_name, *ast_json);
   const std::string str_id =
-    "py:" + current_python_file + "@C@" + class_name + "@_name_" + member_name;
+    "py:" + current_python_file + "@C@" + class_name + "@_name_" + name;
   if (!symbol_table_.find_symbol(str_id))
   {
-    exprt str_val = string_builder_->build_string_literal(member_name);
+    exprt str_val = string_builder_->build_string_literal(name);
     symbolt str_sym;
     str_sym.id = str_id;
-    str_sym.name = "_name_" + member_name;
+    str_sym.name = "_name_" + name;
     str_sym.set_type(migrate_type(str_val.type()));
     str_sym.set_value(migrate_expr(str_val));
     str_sym.static_lifetime = true;
@@ -879,23 +883,6 @@ typet python_converter::ctor_param_attr_type(
            : self_ctor_arg_type(module_bodies, class_name, param_idx);
 }
 
-/// Normalise Assign / AnnAssign into a (target, value) pair. Returns
-/// nullptrs for stmts we don't handle.
-static std::pair<const nlohmann::json *, const nlohmann::json *>
-tgt_val(const nlohmann::json &stmt)
-{
-  if (!stmt.is_object() || !stmt.contains("value"))
-    return {nullptr, nullptr};
-  const std::string &k = stmt.value("_type", "");
-  if (
-    k == "Assign" && stmt.contains("targets") && stmt["targets"].is_array() &&
-    !stmt["targets"].empty())
-    return {&stmt["targets"][0], &stmt["value"]};
-  if (k == "AnnAssign" && stmt.contains("target"))
-    return {&stmt["target"], &stmt["value"]};
-  return {nullptr, nullptr};
-}
-
 typet python_converter::infer_attr_type_from_usage(
   const std::string &class_name,
   const std::string &attr_name)
@@ -938,7 +925,7 @@ typet python_converter::infer_attr_type_from_usage(
     conflicted_vars.clear();
     for (const auto &stmt : body)
     {
-      auto [t, v] = tgt_val(stmt);
+      auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
       if (
         !t || !v || !t->is_object() || t->value("_type", "") != "Name" ||
         !t->contains("id") || !v->is_object())
@@ -1001,7 +988,7 @@ typet python_converter::infer_attr_type_from_usage(
     typet first;
     for (const auto &stmt : stmts)
     {
-      auto [t, v] = tgt_val(stmt);
+      auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
       if (
         !t || !v || !json_utils::is_attribute_named(*t, attr_name) ||
         !json_utils::is_name((*t)["value"]) ||
@@ -1135,7 +1122,7 @@ typet python_converter::infer_attr_type_from_usage(
       std::string param_name;
       for (const auto &stmt : *init_body)
       {
-        auto [t, v] = tgt_val(stmt);
+        auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
         if (
           !t || !v || !json_utils::is_attribute_named(*t, attr_name) ||
           !json_utils::is_name((*t)["value"], "self"))
@@ -1181,7 +1168,7 @@ typet python_converter::infer_attr_type_from_usage(
           populate_var_map(*b);
           for (const auto &stmt : *b)
           {
-            auto [t, v] = tgt_val(stmt);
+            auto [t, v] = dynamic_type_detail::assign_target_value(stmt);
             if (!v || !v->is_object() || v->value("_type", "") != "Call")
               continue;
             const auto &f = (*v)["func"];
@@ -1575,7 +1562,9 @@ void python_converter::tag_none_flagged_attributes(
   for (auto &component : clazz.components())
   {
     const std::string attr = component.get_name().as_string();
-    if (!none_flagged_attributes_.count(attr) || component.type() != any_type())
+    if (
+      !none_flagged_attributes_.count(attr) ||
+      !python_expr::is_void_pointer(component.type()))
       continue;
     attribute_writest all;
     for (const nlohmann::json *body : reachable_module_bodies())
@@ -1632,7 +1621,8 @@ typet python_converter::unannotated_attribute_type(
   const struct_typet &clazz,
   const typet &fallback) const
 {
-  return fallback == any_type() && is_tagged_value_expr(value, func_node, clazz)
+  return python_expr::is_void_pointer(fallback) &&
+             is_tagged_value_expr(value, func_node, clazz)
            ? type_handler_.get_tagged_object_type()
            : fallback;
 }
@@ -1660,13 +1650,23 @@ typet python_converter::numpy_self_store_type(
   const nlohmann::json &stmt,
   std::string &attr)
 {
-  const auto [target, value] = tgt_val(stmt);
+  const auto [target, value] = dynamic_type_detail::assign_target_value(stmt);
   if (
     !target || target->value("_type", "") != "Attribute" ||
     !json_utils::is_name((*target)["value"], "self"))
     return typet();
   attr = target->value("attr", "");
   return numpy_call_type(*value);
+}
+
+/// The member type of an attribute typed \p type. A bytes of unknown length,
+/// as `self.v = v` stores from a bytes parameter, is a pointer to its
+/// elements, as the parameter is; an empty array would hold none (#13016).
+static typet attribute_member_type(const typet &type)
+{
+  if (type_utils::is_bytes_array(type) && to_array_type(type).size().is_zero())
+    return gen_pointer_type(type.subtype());
+  return type;
 }
 
 void python_converter::get_attributes_from_self(
@@ -1893,7 +1893,8 @@ void python_converter::get_attributes_from_self(
       }
       else
       {
-        type = named_annotation_type(stmt["annotation"], annotated_type);
+        type = attribute_member_type(
+          named_annotation_type(stmt["annotation"], annotated_type));
         // Python class instances have reference semantics. When the
         // attribute holds an *aliased* class-instance reference — i.e. the
         // RHS is a Name referring to another variable (typically a method

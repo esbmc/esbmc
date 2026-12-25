@@ -38,6 +38,8 @@ ignored_dirs=(
   "bytes_param_harness_backing_fail"
   # --function harness: CPython never calls f, so the _fail half exits 0.
   "harness_bytes_param_len_bound_fail"
+  "github_12387_fail"
+  "github_12388_fail"
   # CPython rejects chr() of a float; the frontend truncates it.
   "irep2_chr_operand"
   # `import importlib` exposes importlib.machinery only when something, such

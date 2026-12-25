@@ -359,7 +359,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (str.empty())
   {
     log_error("Empty memlimit value");
-    abort();
+    exit(1);
   }
   uint64_t mult = 1024ULL * 1024ULL;
   size_t digits = str.size();
@@ -381,7 +381,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
       break;
     default:
       log_error("Unrecognized memlimit suffix");
-      abort();
+      exit(1);
     }
     --digits;
   }
@@ -390,7 +390,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (ec != std::errc() || ptr != str.data() + digits)
   {
     log_error("Invalid memlimit value '{}'", std::string(str));
-    abort();
+    exit(1);
   }
   size *= mult;
   return size;
@@ -463,6 +463,16 @@ set_loop_invariant_options(const cmdlinet &cmdline, optionst &options)
   {
     options.set_option("multi-property", true);
     options.set_option("base-case", true);
+  }
+
+  if (cmdline.isset("loop-declared-assigns"))
+  {
+    if (cmdline.isset("loop-frame-rule"))
+    {
+      log_error("--loop-declared-assigns does not support --loop-frame-rule");
+      exit(1);
+    }
+    options.set_option("loop-write-check", true);
   }
 
   if (cmdline.isset("no-vacuity-check"))
@@ -861,7 +871,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   {
 #ifdef _WIN32
     log_error("Can't memlimit on Windows, sorry");
-    abort();
+    exit(1);
 #else
     uint64_t size = read_mem_spec(cmdline.getval("memlimit"));
 
@@ -871,7 +881,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     if (setrlimit(RLIMIT_DATA, &lim) != 0)
     {
       perror("Couldn't set memory limit");
-      abort();
+      exit(1);
     }
 #endif
   }

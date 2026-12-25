@@ -123,7 +123,7 @@ static bool extract_constant_bytes(
   if (recv.is_symbol())
     return false;
   const typet &rt = recv.type();
-  if (!rt.is_array() || rt.subtype() == char_type())
+  if (!rt.is_array() || type_utils::is_char_integer(rt.subtype()))
     return false;
   out.clear();
   for (const exprt &op : recv.operands())
@@ -537,7 +537,8 @@ static std::optional<exprt> fold_constant_replace(
   // bytes are modelled as an int array; folding one through the char-array
   // string builder would retype it.
   const typet &recv_type = recv.type();
-  if (!recv_type.is_array() || recv_type.subtype() != char_type())
+  if (
+    !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
     return std::nullopt;
 
   std::string folded;
@@ -633,6 +634,18 @@ std::optional<exprt> dispatch_replace_method(
     get_location());
 }
 
+static bool is_none_literal_json(const nlohmann::json &node);
+
+/// A count() bound as an expression: nil when it is omitted or None, which
+/// CPython treats alike.
+static exprt
+count_bound(python_converter &converter, const nlohmann::json *node)
+{
+  if (node == nullptr || is_none_literal_json(*node))
+    return nil_exprt();
+  return converter.get_expr(*node);
+}
+
 std::optional<exprt> dispatch_count_method(
   string_handler &self,
   const std::string &method_name,
@@ -661,10 +674,8 @@ std::optional<exprt> dispatch_count_method(
   const nlohmann::json *end_node = resolve_positional_or_keyword_arg(
     method_name, args, keyword_values, "end", 2, false);
 
-  exprt start_arg =
-    start_node != nullptr ? converter.get_expr(*start_node) : nil_exprt();
-  exprt end_arg =
-    end_node != nullptr ? converter.get_expr(*end_node) : nil_exprt();
+  exprt start_arg = count_bound(converter, start_node);
+  exprt end_arg = count_bound(converter, end_node);
 
   return self.handle_string_count(
     get_receiver_expr(),
@@ -729,8 +740,6 @@ struct split_method_argst
   std::string separator;
   long long maxsplit = -1;
 };
-
-static bool is_none_literal_json(const nlohmann::json &node);
 
 /// Reads the constant sep of split()/rsplit() into \p separator, "" when it is
 /// omitted or None. An explicit empty sep yields the ValueError CPython raises.
@@ -851,21 +860,27 @@ std::optional<exprt> dispatch_split_method(
     }
   }
 
+  const exprt obj_expr = get_receiver_expr();
+  const bool bytes = type_utils::is_bytes_value(obj_expr.type());
   std::string input;
   if (!string_handler::extract_constant_string(receiver_json, converter, input))
-  {
-    exprt obj_expr = get_receiver_expr();
     return python_list::build_split_list(
       converter,
       call_json,
       obj_expr,
       parsed.separator,
       parsed.maxsplit,
-      from_right);
-  }
+      from_right,
+      bytes);
 
   return python_list::build_split_list(
-    converter, call_json, input, parsed.separator, parsed.maxsplit, from_right);
+    converter,
+    call_json,
+    input,
+    parsed.separator,
+    parsed.maxsplit,
+    from_right,
+    bytes);
 }
 
 std::optional<exprt> dispatch_no_arg_string_methods(
@@ -1055,7 +1070,8 @@ static std::optional<exprt> fold_constant_search(
 
   // bytes are an int array and carry their own literal fold; only str here.
   const typet &recv_type = recv.type();
-  if (!recv_type.is_array() || recv_type.subtype() != char_type())
+  if (
+    !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
     return std::nullopt;
 
   std::string haystack, needle;
@@ -1615,7 +1631,7 @@ exprt string_handler::build_affix_tuple_match(
     }
     if (
       !v.is_constant() || !v.type().is_array() ||
-      v.type().subtype() != char_type())
+      !type_utils::is_char_integer(v.type().subtype()))
       return false;
     out.clear();
     forall_operands (it, v)
@@ -1925,7 +1941,9 @@ exprt string_handler::handle_string_isspace(
   exprt str_null = ensure_null_terminated_string(string_copy);
   exprt str_addr = get_array_base_address(str_null);
 
-  const char *isspace_str_symbol_id = "c:@F@__python_str_isspace";
+  const char *isspace_str_symbol_id =
+    type_utils::is_bytes_value(str_expr.type()) ? "c:@F@__python_bytes_isspace"
+                                                : "c:@F@__python_str_isspace";
   symbolt *isspace_str_symbol =
     find_cached_c_function_symbol(isspace_str_symbol_id);
   if (!isspace_str_symbol)
@@ -1948,7 +1966,7 @@ exprt string_handler::handle_char_isspace(
 
   // Convert char to int for isspace
   exprt char_as_int = char_expr;
-  if (char_expr.type() != int_type())
+  if (type_utils::scalar_kind(char_expr.type()) != int_type2())
   {
     char_as_int = build_typecast(char_expr, int_type());
   }
@@ -1959,11 +1977,16 @@ exprt string_handler::handle_char_isspace(
 
   // V.3: convert the C isspace() result to a boolean in IREP2 (isspace
   // returns non-zero for whitespace), back-migrating once. Operand order
-  // (call != 0) and the bool result type match the legacy node.
-  expr2tc call2, zero2;
+  // (call != 0) and the bool result type match the legacy node. str also
+  // counts \x1c-\x1f, which C isspace() does not.
+  expr2tc call2, zero2, c2;
   migrate_expr(call, call2);
   migrate_expr(from_integer(0, int_type()), zero2);
-  return migrate_expr_back(notequal2tc(call2, zero2));
+  migrate_expr(char_as_int, c2);
+  const expr2tc separator = and2tc(
+    greaterthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1c))),
+    lessthanequal2tc(c2, constant_int2tc(c2->type, BigInt(0x1f))));
+  return migrate_expr_back(or2tc(notequal2tc(call2, zero2), separator));
 }
 
 exprt string_handler::handle_string_lstrip(
@@ -2005,11 +2028,11 @@ exprt string_handler::handle_string_lstrip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
           BigInt char_val = constant_int_value(ch);
-          char c = static_cast<char>(char_val.to_int64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.front()))
@@ -2103,8 +2126,9 @@ exprt string_handler::handle_string_lstrip(
   else
   {
     // Without chars argument: __python_str_lstrip(str) - default whitespace
-    std::string func_symbol_id =
-      ensure_string_function_symbol("__python_str_lstrip");
+    std::string func_symbol_id = ensure_string_function_symbol(
+      type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_lstrip"
+                                                  : "__python_str_lstrip");
 
     // Get the string pointer
     exprt str_ptr = str_expr;
@@ -2177,11 +2201,11 @@ exprt string_handler::handle_string_strip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
           BigInt char_val = constant_int_value(ch);
-          char c = static_cast<char>(char_val.to_int64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.front()))
@@ -2265,8 +2289,9 @@ exprt string_handler::handle_string_strip(
   }
 
   // Default behavior: strip whitespace
-  std::string func_symbol_id =
-    ensure_string_function_symbol("__python_str_strip");
+  std::string func_symbol_id = ensure_string_function_symbol(
+    type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_strip"
+                                                : "__python_str_strip");
 
   exprt str_ptr = str_expr;
 
@@ -2331,11 +2356,11 @@ exprt string_handler::handle_string_rstrip(
     {
       if (chars_arg.is_nil())
       {
-        auto is_whitespace = [](const exprt &ch) -> bool {
+        const bool str_ws = !type_utils::is_bytes_value(str_expr.type());
+        auto is_whitespace = [str_ws](const exprt &ch) -> bool {
           BigInt char_val = constant_int_value(ch);
-          char c = static_cast<char>(char_val.to_int64());
-          return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
-                 c == '\r';
+          return python_char_utils::is_space(
+            static_cast<unsigned char>(char_val.to_int64()), str_ws);
         };
 
         while (!chars.empty() && is_whitespace(chars.back()))
@@ -2412,8 +2437,9 @@ exprt string_handler::handle_string_rstrip(
     return call;
   }
 
-  std::string func_symbol_id =
-    ensure_string_function_symbol("__python_str_rstrip");
+  std::string func_symbol_id = ensure_string_function_symbol(
+    type_utils::is_bytes_value(str_expr.type()) ? "__python_bytes_rstrip"
+                                                : "__python_str_rstrip");
 
   exprt str_ptr = str_expr;
 
@@ -2581,6 +2607,24 @@ exprt string_handler::handle_string_find(
   return find_call;
 }
 
+// The search models take C int bounds, and INT_MIN for an omitted end. A wider
+// bound is clamped rather than truncated: past either end of the string it
+// selects the same slice.
+static exprt search_bound(const exprt &bound)
+{
+  if (type_utils::scalar_kind(bound.type()) == int_type2())
+    return bound;
+  const typet wide = long_long_int_type();
+  const exprt n = typecast_exprt(bound, wide);
+  return if_exprt(
+    binary_relation_exprt(n, ">", from_integer(INT_MAX, wide)),
+    from_integer(INT_MAX, int_type()),
+    if_exprt(
+      binary_relation_exprt(n, "<=", from_integer(INT_MIN, wide)),
+      from_integer(INT_MIN + 1, int_type()),
+      typecast_exprt(n, int_type())));
+}
+
 exprt string_handler::handle_string_find_range(
   const exprt &string_obj,
   const exprt &find_arg,
@@ -2596,13 +2640,8 @@ exprt string_handler::handle_string_find_range(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  exprt start_expr = start_arg;
-  if (start_expr.type() != int_type())
-    start_expr = build_typecast(start_expr, int_type());
-
-  exprt end_expr = end_arg;
-  if (end_expr.type() != int_type())
-    end_expr = build_typecast(end_expr, int_type());
+  const exprt start_expr = search_bound(start_arg);
+  const exprt end_expr = search_bound(end_arg);
 
   symbolt *find_range_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_find_range");
@@ -2716,13 +2755,8 @@ exprt string_handler::handle_string_rfind_range(
   exprt arg_expr = ensure_null_terminated_string(arg_copy);
   exprt arg_addr = get_array_base_address(arg_expr);
 
-  exprt start_expr = start_arg;
-  if (start_expr.type() != int_type())
-    start_expr = build_typecast(start_expr, int_type());
-
-  exprt end_expr = end_arg;
-  if (end_expr.type() != int_type())
-    end_expr = build_typecast(end_expr, int_type());
+  const exprt start_expr = search_bound(start_arg);
+  const exprt end_expr = search_bound(end_arg);
 
   symbolt *rfind_range_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_rfind_range");
@@ -3052,6 +3086,20 @@ exprt string_handler::handle_string_casefold(
   return result;
 }
 
+/// Reads an optional str.count bound into \p out, which keeps its default when
+/// the bound is omitted. False when the bound is not a constant.
+static bool read_count_bound(const exprt &arg, long long &out)
+{
+  return arg.is_nil() || get_constant_int(arg, out);
+}
+
+static exprt nondet_count(const locationt &location)
+{
+  side_effect_expr_nondett nondet(long_long_int_type());
+  nondet.location() = location;
+  return nondet;
+}
+
 exprt string_handler::handle_string_count(
   const exprt &string_obj,
   const exprt &sub_arg,
@@ -3103,18 +3151,15 @@ exprt string_handler::handle_string_count(
     }
     log_debug(
       "python-string", "count() on non-constant receiver/needle: nondet int");
-    side_effect_expr_nondett nondet(long_long_int_type());
-    nondet.location() = location;
-    return nondet;
+    return nondet_count(location);
   }
 
+  // A bound that is not a constant cannot be folded: counting over the whole
+  // string would ignore it.
   long long start = 0;
   long long end = static_cast<long long>(input.size());
-  long long tmp = 0;
-  if (get_constant_int(start_arg, tmp))
-    start = tmp;
-  if (get_constant_int(end_arg, tmp))
-    end = tmp;
+  if (!read_count_bound(start_arg, start) || !read_count_bound(end_arg, end))
+    return nondet_count(location);
 
   if (start < 0)
     start = static_cast<long long>(input.size()) + start;
@@ -3125,17 +3170,15 @@ exprt string_handler::handle_string_count(
     start = 0;
   if (end < 0)
     end = 0;
-  if (start > static_cast<long long>(input.size()))
-    start = static_cast<long long>(input.size());
   if (end > static_cast<long long>(input.size()))
     end = static_cast<long long>(input.size());
-  if (end < start)
-    end = start;
 
+  // As in CPython, start is not clamped to the length, and a range that ends
+  // before it holds no match, not even ''.
   long long count = 0;
   if (sub.empty())
   {
-    count = (end - start) + 1;
+    count = start <= end ? (end - start) + 1 : 0;
   }
   else
   {
@@ -3216,6 +3259,13 @@ exprt string_handler::handle_string_removesuffix(
   return result;
 }
 
+// The ASCII line boundaries of str.splitlines(); bytes take only \n and \r.
+static bool is_line_boundary(char c, bool bytes)
+{
+  return c == '\n' || c == '\r' ||
+         (!bytes && (c == '\v' || c == '\f' || (c >= 0x1c && c <= 0x1e)));
+}
+
 exprt string_handler::handle_string_splitlines(
   const nlohmann::json &call,
   const exprt &string_obj,
@@ -3245,11 +3295,12 @@ exprt string_handler::handle_string_splitlines(
     return result;
   }
 
+  const bool bytes = type_utils::is_bytes_value(string_obj.type());
   std::vector<std::string> parts;
   size_t start = 0;
   for (size_t i = 0; i < input.size(); ++i)
   {
-    if (input[i] == '\n' || input[i] == '\r')
+    if (is_line_boundary(input[i], bytes))
     {
       size_t term_len = 1;
       if (input[i] == '\r' && (i + 1) < input.size() && input[i + 1] == '\n')

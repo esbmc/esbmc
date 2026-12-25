@@ -1293,7 +1293,8 @@ TEST_CASE("a claim holds until the events it needs have happened", "[po]")
     {},
     source,
     0,
-    "");
+    "",
+    expr2tc());
   memory_model_sct model(true, true);
   model.run(eq.SSA_steps);
   CHECK(model.claims_added() == 2);
@@ -1332,7 +1333,8 @@ TEST_CASE("a claim waits for its own thread's earlier events", "[po]")
     {},
     source,
     0,
-    "");
+    "",
+    expr2tc());
   memory_model_sct(false, true).run(eq.SSA_steps);
 
   for (const auto &step : eq.SSA_steps)
@@ -1371,7 +1373,8 @@ struct halted_joint
       {},
       source,
       0,
-      "");
+      "",
+      expr2tc());
   }
 
   halted_joint()
@@ -1462,7 +1465,15 @@ TEST_CASE("a join on a thread that ends returns", "[po]")
   add_event(eq, 0, symex_targett::SHARED_READ, x(2));
   symex_targett::sourcet source;
   eq.assertion(
-    gen_true_expr(), gen_false_expr(), gen_true_expr(), "", {}, source, 0, "");
+    gen_true_expr(),
+    gen_false_expr(),
+    gen_true_expr(),
+    "",
+    {},
+    source,
+    0,
+    "",
+    expr2tc());
   eq.event(h, symex_targett::HALT, expr2tc(), source);
   add_event(eq, 1, symex_targett::SHARED_WRITE, x(1));
   memory_model_sct().run(eq.SSA_steps);
@@ -1597,6 +1608,71 @@ TEST_CASE("accesses to distinct fields do not race", "[po]")
   CHECK(race_claims_between(same, g, a, a).size() == 1);
   symex_target_equationt whole(ns);
   CHECK(race_claims_between(whole, g, a, expr2tc()).size() == 1);
+}
+
+TEST_CASE("accesses to distinct members of a union race", "[po]")
+{
+  const type2tc u = union_type2tc(
+    std::vector<type2tc>{get_int32_type(), get_int32_type()},
+    std::vector<irep_idt>{"a", "b"},
+    std::vector<irep_idt>{"a", "b"},
+    "tag-u");
+  const expr2tc g = symbol2tc(u, "c:@g");
+  const expr2tc a = member2tc(get_int32_type(), g, "a");
+  const expr2tc b = member2tc(get_int32_type(), g, "b");
+
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  CHECK(race_claims_between(eq, g, a, b).size() == 1);
+}
+
+TEST_CASE("accesses to an _Atomic union member do not race", "[po]")
+{
+  typet atomic_int = signedbv_typet(32);
+  atomic_int.set("#atomic", true);
+  union_typet type;
+  type.components().emplace_back("f", atomic_int);
+  type.components().emplace_back("g", signedbv_typet(64));
+  contextt ctx;
+  symbolt u;
+  u.id = "c:@u";
+  u.set_type(type);
+  ctx.add(u);
+  namespacet ns(ctx);
+
+  const type2tc u2 = union_type2tc(
+    std::vector<type2tc>{get_int32_type(), get_int64_type()},
+    std::vector<irep_idt>{"f", "g"},
+    std::vector<irep_idt>{"f", "g"},
+    "tag-u");
+  const expr2tc object = symbol2tc(u2, "c:@u");
+  const expr2tc f = member2tc(get_int32_type(), object, "f");
+  const expr2tc g = member2tc(get_int64_type(), object, "g");
+  const auto claims = [&ns,
+                       &object](const expr2tc &write, const expr2tc &read) {
+    symex_target_equationt eq(ns);
+    symex_targett::sourcet source;
+    eq.event(
+      gen_true_expr(),
+      symex_targett::SHARED_WRITE,
+      object,
+      source,
+      expr2tc(),
+      write);
+    source.thread_nr = 1;
+    eq.event(
+      gen_true_expr(),
+      symex_targett::SHARED_READ,
+      object,
+      source,
+      expr2tc(),
+      read);
+    memory_model_sct(true, false, &ns).run(eq.SSA_steps);
+    return race_claims(eq).size();
+  };
+  CHECK(claims(f, f) == 0);
+  CHECK(claims(f, g) == 1);
 }
 
 TEST_CASE("accesses to elements race only at the same index", "[po]")

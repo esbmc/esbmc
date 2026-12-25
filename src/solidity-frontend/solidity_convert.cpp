@@ -134,11 +134,25 @@ solidity_convertert::solidity_convertert(
   set_sol_type(byte_static_t, SolidityGrammar::SolType::BYTES_STATIC);
 }
 
+bool solidity_convertert::passes_mapping(const nlohmann::json &node)
+{
+  if (node.is_object() && node.value("nodeType", "") == "ParameterList")
+    for (const auto &param : node["parameters"])
+      if (
+        param.contains("typeName") &&
+        param["typeName"].value("nodeType", "") == "Mapping")
+        return true;
+
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), passes_mapping);
+}
+
 // Convert smart contracts into symbol tables
 bool solidity_convertert::convert()
 {
   // merge the input files
   merge_multi_files();
+  passes_mappings = passes_mapping(src_ast_json);
 
   // By now the context should have the symbols of all ESBMC's intrinsics and
   // the dummy main We need to convert Solidity AST nodes to thstructe
@@ -242,6 +256,18 @@ bool solidity_convertert::convert()
   };
   add_unique(absolute_path);
 
+  // An enum may be used before the contract or library that declares it is
+  // converted.
+  for (auto &node : nodes)
+  {
+    if (node["nodeType"] == "EnumDefinition")
+      add_enum_member_val(node);
+    else if (node["nodeType"] == "ContractDefinition")
+      for (auto &member : node["nodes"])
+        if (member["nodeType"] == "EnumDefinition")
+          add_enum_member_val(member);
+  }
+
   std::string old_path = absolute_path;
   // first round: handle definitions that can be outside of the contract
   // including struct, enum, interface, event, error, library, constant...
@@ -290,6 +316,9 @@ bool solidity_convertert::convert()
     // reset
     reset_auxiliary_vars();
   }
+
+  if (convert_super_functions())
+    return true;
 
   // add static instance
   // note that we populate the static instance in the end
@@ -572,6 +601,7 @@ bool solidity_convertert::check_sol_ver()
   };
 
   bool found_pragma = false;
+  bool has_alternatives = false;
   std::optional<versiont> lower_bound;
   std::optional<versiont> upper_bound;
 
@@ -612,6 +642,10 @@ bool solidity_convertert::check_sol_ver()
             literals.push_back(lit.get<std::string>());
           }
         }
+
+        // `^0.7.0 || ^0.8.0` admits a compiler below the highest bound.
+        if (std::find(literals.begin(), literals.end(), "||") != literals.end())
+          has_alternatives = true;
 
         std::string current_op;
 
@@ -680,6 +714,8 @@ bool solidity_convertert::check_sol_ver()
   versiont min_version = lower_bound.value();
   versiont v050 = {0, 5, 0};
   versiont v070 = {0, 7, 0};
+  has_checked_arithmetic =
+    !has_alternatives && min_version >= versiont{0, 8, 0};
 
   if (min_version < v050)
   {

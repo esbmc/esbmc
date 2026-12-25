@@ -69,7 +69,9 @@ static size_t str_buffer_width(const type2tc &type)
 // when \p key has no such condition.
 static exprt any_element_object(const exprt &key)
 {
-  if (key.type() != any_type() || key.id() != "if" || key.op0().id() != "=")
+  if (
+    !python_expr::is_void_pointer(key.type()) || key.id() != "if" ||
+    key.op0().id() != "=")
     return nil_exprt();
   const exprt &type_id = key.op0().op0();
   if (
@@ -133,10 +135,14 @@ list_elem_info python_list::get_list_element_info(
   // A function is stored by its address; storing the code symbol itself
   // aborts with "got invalid code for function" (#6640, #8371). A call comes
   // back as a call statement, which the temp cannot hold (#4699, #8891).
-  const exprt elem =
+  exprt elem =
     decay_function_to_pointer(to_value_expr(raw_elem, converter_.name_space()));
+  // Indexing a str gives a char here, but in Python it is a one-character str.
+  if (type_utils::is_char_integer(elem.type()))
+    elem = converter_.get_string_handler().char_to_string(elem);
   const type_handler type_handler_ = converter_.get_type_handler();
   reject_tagged_element(type_handler_, elem);
+  elem = cast_to(elem, type_handler::int_storage_type(elem.type()));
   locationt location = converter_.get_location_from_decl(op);
 
   const std::string elem_type_name = type_handler_.type_to_string(elem.type());
@@ -174,7 +180,6 @@ list_elem_info python_list::get_list_element_info(
   // Calculate element size in bytes
   exprt elem_size;
 
-  typet list_type = converter_.get_type_handler().get_list_type();
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
   if (const type2tc sym_type = migrate_symbol_type(elem_symbol);
@@ -182,13 +187,6 @@ list_elem_info python_list::get_list_element_info(
       to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
   {
     elem_size = from_integer(BigInt(0), size_type());
-  }
-  // For list pointers (PyListObj*), use pointer size
-  else if (migrate_symbol_type(elem_symbol) == migrate_type(list_type))
-  {
-    // This is a pointer to PyListObj: use pointer size
-    const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
-    elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
   }
   // Handle struct types (such as dictionaries and user-defined classes).
   // The element type may be a symbol_typet reference (e.g. "tag-A") rather
@@ -216,19 +214,23 @@ list_elem_info python_list::get_list_element_info(
     {
       total_size = config.ansi_c.pointer_width() / 8;
     }
-    if (total_size == 0)
+    // The empty tuple has no bytes; copying a pointer's width out of it reads
+    // past its end.
+    if (
+      total_size == 0 &&
+      !converter_.get_tuple_handler().is_tuple_type(elem_symbol.get_type()))
       total_size = config.ansi_c.pointer_width() / 8;
 
     elem_size = from_integer(total_size, size_type());
   }
-  // For non-char, non-bool pointer types (e.g., Optional[T] stored as T*):
+  // For non-char, non-bool pointer types (e.g., a list held as PyListObj*, or
+  // Optional[T] stored as T*):
   // pointer_typet has no width() attribute, so we must use pointer_width here
   // rather than falling to the generic else branch which calls width().
   else if (
     const type2tc sym_type = migrate_symbol_type(elem_symbol);
     is_pointer_type(sym_type) &&
-    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype) &&
-    to_pointer_type(sym_type).subtype != migrate_type(bool_type()))
+    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
   {
     const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
     elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
@@ -352,7 +354,7 @@ list_elem_info python_list::get_list_element_info(
   // failed. Normalizing here, the single point every storage and lookup path
   // funnels through, keeps the two sides consistent. The type hash stays the
   // bool hash computed above, so only the stored representation/size widens.
-  if (elem.type() == bool_type())
+  if (is_bool_type(type_utils::scalar_kind(elem.type())))
   {
     symbolt &bool_as_long = converter_.create_tmp_symbol(
       op,
@@ -548,7 +550,7 @@ static exprt tagged_element_source(const type_handler &th, const exprt &elem)
 {
   if (th.is_tagged_scalar_type(elem.type()))
     return elem;
-  if (elem.type() != any_type() || elem.id() != "dereference")
+  if (!python_expr::is_void_pointer(elem.type()) || elem.id() != "dereference")
     return nil_exprt();
   const exprt &cast = elem.op0();
   if (cast.id() != "typecast" || cast.op0().id() != "member")
@@ -770,7 +772,7 @@ enum class store_kind
 store_kind kind_of(const typet &type, python_converter &converter)
 {
   // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
-  if (type == none_type())
+  if (type_utils::is_none_type(type))
     return store_kind::none;
   const type2tc type2 = scalar_probe_type(type);
   if (is_bool_type(type2))
@@ -787,7 +789,7 @@ store_kind kind_of(const typet &type, python_converter &converter)
     return store_kind::tuple;
   if (type.is_code() || (type.is_pointer() && type.subtype().is_code()))
     return store_kind::function;
-  if (type == converter.get_type_handler().get_list_type())
+  if (type_handler::is_list_type(type))
     return store_kind::list;
   return store_kind::other;
 }
@@ -824,7 +826,7 @@ bool python_list::store_replaces_element(
   // A list or instance reference may sit in a cell a shallow copy of the list
   // shares, so a store of one replaces the cell rather than writing into it.
   const auto is_shared_reference = [this](const typet &type) {
-    return type == converter_.get_type_handler().get_list_type() ||
+    return type_handler::is_list_type(type) ||
            converter_.is_user_class_pointer(type);
   };
   const bool old_is_reference = is_shared_reference(old_type);
@@ -860,8 +862,9 @@ std::optional<exprt> python_list::build_element_replacement(
 {
   // An instance built apart for a None slot is a stack value; the slot keeps
   // a reference to it, so it lives on the heap as a list literal's does.
-  const exprt rhs =
-    lhs.type() == none_type() ? as_object_reference(op, value) : value;
+  const exprt rhs = type_utils::is_none_type(lhs.type())
+                      ? as_object_reference(op, value)
+                      : value;
   if (!store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
@@ -1011,6 +1014,33 @@ void python_list::emit_list_copy(
   converter_.add_instruction(loop);
 }
 
+exprt python_list::build_add_list_call(
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  if (element.value("_type", "") != "AugAssign")
+    return build_concat_list_call(lhs, rhs, element);
+  // An attribute target is held in a temp that points at the same list, as a
+  // method called on it is.
+  const symbolt *target =
+    lhs.is_symbol() ? converter_.symbol_table().find_symbol(lhs.identifier())
+    : lhs.id() == "member"
+      ? &converter_.create_tmp_symbol(element, "$attr_list$", lhs.type(), lhs)
+      : nullptr;
+  if (!target)
+    return build_concat_list_call(lhs, rhs, element);
+  if (!lhs.is_symbol())
+  {
+    code_declt decl(build_symbol(*target));
+    decl.copy_to_operands(lhs);
+    decl.location() = converter_.get_location_from_decl(element);
+    converter_.add_instruction(decl);
+  }
+  converter_.add_instruction(build_extend_list_call(*target, element, rhs));
+  return lhs;
+}
+
 exprt python_list::build_concat_list_call(
   const exprt &lhs,
   const exprt &rhs,
@@ -1105,9 +1135,8 @@ std::optional<exprt> python_list::repeat_variable_list(
   const exprt &lhs,
   const exprt &rhs)
 {
-  const typet list_type = converter_.get_type_handler().get_list_type();
-  const bool count_on_left = lhs.type() != list_type;
-  if (count_on_left == (rhs.type() != list_type))
+  const bool count_on_left = !type_handler::is_list_type(lhs.type());
+  if (count_on_left != type_handler::is_list_type(rhs.type()))
     return std::nullopt;
   const exprt &source = count_on_left ? rhs : lhs;
   const exprt &count = count_on_left ? lhs : rhs;
@@ -1173,8 +1202,6 @@ exprt python_list::list_repetition(
   const exprt &lhs,
   const exprt &rhs)
 {
-  typet list_type = converter_.get_type_handler().get_list_type();
-
   BigInt list_size;
   exprt list_elem;
   symbolt *list_symbol = nullptr;
@@ -1185,7 +1212,7 @@ exprt python_list::list_repetition(
   bool is_variable_list = false;
 
   [[maybe_unused]] auto is_integer_type = [](const typet &type) {
-    return type.is_signedbv() || type.is_unsignedbv();
+    return is_bv_type(scalar_probe_type(type));
   };
 
   auto parse_size_from_symbol = [&](symbolt *size_var, BigInt &out) -> bool {
@@ -1224,13 +1251,17 @@ exprt python_list::list_repetition(
     const auto runtime = repeat_variable_list(left_node, right_node, lhs, rhs))
     return *runtime;
 
-  if (lhs.type() == list_type && rhs.type() != list_type)
+  if (
+    type_handler::is_list_type(lhs.type()) &&
+    !type_handler::is_list_type(rhs.type()))
   {
     source_list = lhs;
     repeat_expr = rhs;
     source_node = &left_node;
   }
-  else if (rhs.type() == list_type && lhs.type() != list_type)
+  else if (
+    type_handler::is_list_type(rhs.type()) &&
+    !type_handler::is_list_type(lhs.type()))
   {
     source_list = rhs;
     repeat_expr = lhs;
@@ -1350,7 +1381,7 @@ exprt python_list::list_repetition(
   };
 
   // Count on the lhs (e.g.: 3 * [1] or n * lst). The list operand is the rhs.
-  if (lhs.type() != list_type)
+  if (!type_handler::is_list_type(lhs.type()))
   {
     // For literal `elts`, defer the elts[0] extraction to the constant-count
     // branch the VLA path re-extracts every element via collect_vla_elems.
@@ -1378,7 +1409,7 @@ exprt python_list::list_repetition(
   }
 
   // Count on the rhs (e.g.: [1] * 3 or lst * n). The list operand is the lhs.
-  if (rhs.type() != list_type)
+  if (!type_handler::is_list_type(rhs.type()))
   {
     const bool from_elts = left_node.contains("elts");
     if (!from_elts)
@@ -1412,9 +1443,9 @@ exprt python_list::list_repetition(
   }
   else if (!list_symbol)
   {
-    if (lhs.type() == list_type && lhs.is_symbol())
+    if (type_handler::is_list_type(lhs.type()) && lhs.is_symbol())
       list_symbol = converter_.find_symbol(lhs.identifier().as_string());
-    else if (rhs.type() == list_type && rhs.is_symbol())
+    else if (type_handler::is_list_type(rhs.type()) && rhs.is_symbol())
       list_symbol = converter_.find_symbol(rhs.identifier().as_string());
   }
   assert(list_symbol);
@@ -1443,7 +1474,7 @@ exprt python_list::list_repetition(
   // to preserve every element value (symbol && literal).
   if (is_variable_list)
   {
-    const exprt &src = (lhs.type() == list_type) ? lhs : rhs;
+    const exprt &src = type_handler::is_list_type(lhs.type()) ? lhs : rhs;
     const int64_t repeat_count = list_size.to_int64();
 
     for (int64_t i = 0; i < repeat_count; ++i)
@@ -1775,15 +1806,32 @@ exprt python_list::build_extend_list_call(
   return extend_func_call;
 }
 
-void python_list::guard_pop_index(
+exprt python_list::guard_pop_index(
   const symbolt &list,
   const exprt &index,
+  const nlohmann::json &element,
   const locationt &location)
 {
-  if (
-    !converter_.can_emit_catchable_guard() ||
-    !(index.is_constant() || index.is_symbol()))
-    return;
+  if (!converter_.can_emit_catchable_guard())
+    return index;
+
+  // The guard and the call both read the index, so one with a side effect,
+  // such as len(l), is evaluated once into a temporary.
+  exprt index_value = index;
+  if (has_side_effect(index))
+  {
+    if (index.type().is_empty())
+      return index;
+    symbolt &tmp = converter_.create_tmp_symbol(
+      element, "$pop_index$", index.type(), exprt());
+    code_declt decl(build_symbol(tmp));
+    decl.location() = location;
+    converter_.add_instruction(decl);
+    code_assignt assign(build_symbol(tmp), index);
+    assign.location() = location;
+    converter_.add_instruction(assign);
+    index_value = build_symbol(tmp);
+  }
 
   const signedbv_typet ll_type(64);
   const exprt list_expr = build_symbol(list);
@@ -1797,7 +1845,7 @@ void python_list::guard_pop_index(
     "pop from empty list",
     location);
 
-  const exprt idx = build_typecast(index, ll_type);
+  const exprt idx = build_typecast(index_value, ll_type);
   const exprt out_of_range = build_if(
     build_less_than(idx, zero),
     build_less_than(build_add(size, idx, ll_type), zero),
@@ -1807,6 +1855,24 @@ void python_list::guard_pop_index(
     "IndexError",
     "pop index out of range",
     location);
+  return index_value;
+}
+
+// The entry pop(index) takes from @p size recorded ones: the one a constant
+// index names, counting from the end when it is negative, else the last.
+static size_t pop_position(const exprt &index, size_t size)
+{
+  // A negative literal such as -2 is a unary minus over a constant.
+  const bool negated = index.id() == "unary-" && index.operands().size() == 1;
+  const exprt &value = negated ? index.op0() : index;
+  BigInt k;
+  if (!value.is_constant() || to_integer(value, k))
+    return size - 1;
+  if (negated)
+    k.negate();
+  if (k < 0)
+    k += size;
+  return k >= 0 && k < size ? k.to_uint64() : size - 1;
 }
 
 exprt python_list::build_pop_list_call(
@@ -1825,9 +1891,9 @@ exprt python_list::build_pop_list_call(
   const typet pyobject_ptr_type =
     pointer_typet(converter_.get_type_handler().get_list_element_type());
 
-  guard_pop_index(list, index, location);
+  const exprt idx = guard_pop_index(list, index, element, location);
   exprt pop_call =
-    build_call_expr(*pop_func, pyobject_ptr_type, {build_symbol(list), index});
+    build_call_expr(*pop_func, pyobject_ptr_type, {build_symbol(list), idx});
   pop_call.location() = location;
 
   // Determine the element type from the list's type map
@@ -1841,14 +1907,15 @@ exprt python_list::build_pop_list_call(
                            ":" + location.get_column().as_string();
   elem_type = elem_types().memoized_pop_type(site);
 
-  // Default pop() takes from the end, so use the last recorded element and
-  // drop it to keep the recorded sequence aligned with the runtime list.
+  // Take the recorded entry the index names and drop it, keeping the recorded
+  // sequence aligned with the runtime list.
   if (elem_type == typet())
   {
-    if (elem_types().find(list_id))
+    if (const auto *entries = elem_types().find(list_id))
     {
-      elem_type = elem_types().last_element_type(list_id);
-      elem_types().pop_last(list_id);
+      const size_t pos = pop_position(index, entries->size());
+      elem_type = elem_types().element_type(list_id, pos);
+      elem_types().erase_at(list_id, pos);
       elem_types().memoize_pop_type(site, elem_type);
     }
   }
@@ -1925,6 +1992,55 @@ exprt python_list::build_is_tuple_call(const exprt &list)
     list_model_function(converter_, "__ESBMC_list_is_tuple"),
     bool_type(),
     {list});
+}
+
+bool python_list::may_be_str(const exprt &seq)
+{
+  return type_utils::is_string_type(seq.type()) ||
+         (seq.id() == "if" && (may_be_str(seq.op1()) || may_be_str(seq.op2())));
+}
+
+exprt python_list::build_reversed_str_call(const exprt &value)
+{
+  const locationt location = converter_.get_location_from_decl(list_value_);
+  const type_handler &th = converter_.get_type_handler();
+  symbolt &reversed = converter_.create_tmp_symbol(
+    list_value_, "$reversed_str$", th.get_list_type(), exprt());
+  code_declt decl(build_symbol(reversed));
+  decl.location() = location;
+
+  // `xs or 's'`: reverse each arm with its own model.
+  if (value.id() == "if")
+  {
+    decl.copy_to_operands(if_exprt(
+      value.op0(),
+      build_reversed_str_call(value.op1()),
+      build_reversed_str_call(value.op2())));
+    converter_.add_instruction(decl);
+    return build_symbol(reversed);
+  }
+  if (!type_utils::is_string_type(value.type()))
+    return build_shallow_copy_call(value, list_value_, "__ESBMC_list_reversed");
+
+  converter_.add_instruction(decl);
+  const symbolt *func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_reversed_str");
+  assert(func);
+  // Each item is a one-character str, stored as a literal's char[2] is.
+  const typet char_str = th.build_array(char_type(), 2);
+  code_function_callt call;
+  call.function() = build_symbol(*func);
+  call.lhs() = build_symbol(reversed);
+  call.arguments() = {
+    value.type().is_array()
+      ? converter_.get_string_handler().get_array_base_address(value)
+      : value,
+    th.tagged_scalar_type_id(char_str)};
+  call.type() = th.get_list_type();
+  call.location() = location;
+  converter_.add_instruction(call);
+  elem_types().record(reversed.id.as_string(), "", char_str);
+  return build_symbol(reversed);
 }
 
 exprt python_list::build_shallow_copy_call(
@@ -2044,6 +2160,37 @@ exprt python_list::build_remove_list_call(
   const nlohmann::json &op,
   const exprt &elem)
 {
+  exprt raise = list.is_set
+                  ? converter_.get_exception_handler().gen_exception_raise(
+                      "KeyError", "set.remove(x): x not in set")
+                  : converter_.get_exception_handler().gen_exception_raise(
+                      "ValueError", "list.remove(x): x not in list");
+  codet throw_code("expression");
+  throw_code.operands().push_back(raise);
+
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+  {
+    const symbolt *remove_at =
+      converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove_at");
+    assert(remove_at);
+    const locationt loc = converter_.get_location_from_decl(op);
+    const exprt index =
+      find_number(elem, build_symbol(list), "list.remove()", loc);
+    code_function_callt remove_call;
+    remove_call.function() = build_symbol(*remove_at);
+    remove_call.arguments() = {build_symbol(list), index};
+    remove_call.type() = bool_type();
+    remove_call.location() = loc;
+
+    code_ifthenelset guard;
+    guard.cond() = is_absent(index);
+    guard.then_case() = throw_code;
+    guard.else_case() = remove_call;
+    guard.location() = loc;
+    guard.location().property("skipped");
+    return guard;
+  }
+
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.remove()", elem_info.location);
@@ -2083,11 +2230,6 @@ exprt python_list::build_remove_list_call(
   remove_call.type() = bool_type();
   remove_call.location() = elem_info.location;
   converter_.add_instruction(remove_call);
-
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "ValueError", "list.remove(x): x not in list");
-  codet throw_code("expression");
-  throw_code.operands().push_back(raise);
 
   code_ifthenelset guard;
   // V.3: build the "not removed" guard (x not in list) in IREP2.

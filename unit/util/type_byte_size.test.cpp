@@ -394,6 +394,13 @@ TEST_CASE(
   const array_typet arr(packed, from_integer(4, size_type()));
   REQUIRE(object_base_alignment(arr, gen_ulong(36), ns) == 1);
 
+  // #13032: Rust aligns a [u8; 16] to its element, not to its size.
+  array_typet bytes(
+    migrate_type_back(unsignedbv_type2tc(8)), from_integer(16, size_type()));
+  REQUIRE(object_base_alignment(bytes, gen_ulong(16), ns) == 16);
+  bytes.set("#exact_alignment", true);
+  REQUIRE(object_base_alignment(bytes, gen_ulong(16), ns) == 1);
+
   // An explicit alignas on a packed struct still constrains the base, so the
   // check must consult alignment() rather than assume "packed is unaligned".
   struct_typet overaligned = char_u64_struct();

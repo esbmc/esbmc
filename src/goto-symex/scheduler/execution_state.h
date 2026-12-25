@@ -578,10 +578,11 @@ public:
 
   void write_nondet(const expr2tc &object);
 
-  /** --partial-order, if the program calls pthread_cancel: clear the
-   *  cancellation request of thread \p tid, at main's start or at its spawn,
-   *  so that its reads have a write to read from. */
-  void clear_cancel_request(unsigned int tid);
+  /** --partial-order: clear thread \p tid's cancellation request, if the
+   *  program calls pthread_cancel, and its ended flag, if it calls
+   *  pthread_detach, at main's start or at its spawn, so that their reads
+   *  have a write to read from. */
+  void clear_thread_flags(unsigned int tid);
 
   /** --partial-order: make \p heap an event object, and run symex again if
    *  it was not one. */
@@ -719,6 +720,13 @@ public:
     const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
     bool checked);
 
+  /** --partial-order: under \p when, claim that each of \p mutexes is held,
+   *  or is not if \p held_expected is false, and release none of them. */
+  void claim_without_release(
+    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    const expr2tc &when,
+    bool held_expected);
+
   /** --partial-order: claim that a mutex is held at the unlock about to be
    *  recorded under \p cond, as the operational model of
    *  --lock-order-check and --deadlock-check asserts, or with
@@ -758,11 +766,11 @@ public:
 
   /** --partial-order: a lock of a recursive mutex its owner already holds,
    *  and an unlock that leaves it held, nest instead of recording an event;
-   *  an error-checking mutex refuses a lock by its owner and an unlock by
-   *  another thread, which record none either. Narrows each condition in
-   *  \p mutexes to the calls that do record one, updates the active
-   *  thread's depth on each mutex, sets \p refused to the condition under
-   *  which the call is refused, and returns the one under which it nests.
+   *  an error-checking mutex refuses a lock by its owner, and either kind an
+   *  unlock by another thread, which record none either. Narrows each
+   *  condition in \p mutexes to the calls that do record one, updates the
+   *  active thread's depth on each mutex, sets \p refused to the condition
+   *  under which the call is refused, and returns the one under which it nests.
    *  A trylock that is not nested takes its mutex if \p taken holds. */
   expr2tc track_owner(
     std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
@@ -785,7 +793,7 @@ public:
   bool partial_order_exit(const goto_programt::instructiont &instruction);
 
   /** --partial-order: a cancellation request is a write to a hidden flag of
-   *  the cancelled thread, which pthread_testcancel reads.
+   *  the cancelled thread, which pthread_testcancel and sem_wait read.
    *  @return Whether \p instruction calls pthread_cancel or
    *  pthread_testcancel under --partial-order */
   bool partial_order_cancel(const goto_programt::instructiont &instruction);
@@ -798,6 +806,18 @@ public:
    *  PTHREAD_CANCELED if a request is pending and its cancel state enables
    *  it, as the operational model's pthread_testcancel does. */
   void cancel_point();
+
+  /** --partial-order: the hidden flag that says thread \p tid has ended. */
+  expr2tc ended_object(unsigned int tid) const;
+
+  /** --partial-order, if the program calls pthread_detach: set the active
+   *  thread's ended flag. */
+  void record_thread_ended();
+
+  /** --partial-order: before a pthread_detach model call, set the model's
+   *  ended entry of each thread it may name to that thread's ended flag, read
+   *  as an event, so the model returns ESRCH as the interleaving decides. */
+  void read_ended_at_detach(const goto_programt::instructiont &instruction);
 
   /** --partial-order: the value thread \p tid ends with, as a hidden
    *  object that only that thread writes, so a join reads it as an event. */
@@ -1126,8 +1146,12 @@ protected:
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
+  /** --partial-order: the globals no code changes after initialisation. */
+  std::set<irep_idt> constant_globals;
   /** --partial-order: whether the program calls pthread_cancel. */
   bool cancels = false;
+  /** --partial-order: whether the program calls pthread_detach. */
+  bool detaches = false;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
@@ -1137,7 +1161,8 @@ protected:
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
   /** --partial-order: per thread and recursive or error-checking mutex, how
-   *  many times the thread holds it. */
+   *  many times the thread holds it; for a heap object, an array of those
+   *  depths indexed by offset. */
   std::map<std::pair<unsigned int, expr2tc>, expr2tc> lock_depths;
 
   /** Copy execution_statet's own scheduling fields from `ex`. The base

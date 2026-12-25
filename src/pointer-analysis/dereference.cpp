@@ -121,14 +121,14 @@ static inline expr2tc replace_dyn_offset_with_zero(const expr2tc &e)
   return gen_long(e->type, 0);
 }
 
-bool dereferencet::has_dereference(const expr2tc &expr) const
+bool dereferencet::has_dereference(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
     return false;
 
   // Check over each operand,
   bool result = false;
-  expr->foreach_operand([this, &result](const expr2tc &e) {
+  expr->foreach_operand([&result](const expr2tc &e) {
     if (has_dereference(e))
       result = true;
   });
@@ -254,9 +254,11 @@ void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
      * result in 'expr'. */
     assert(is_dereference2t(expr));
     dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     expr2tc tmp_obj = deref.value;
     expr2tc result = dereference(tmp_obj, deref.type, guard, mode, expr2tc());
     expr = result;
@@ -393,6 +395,37 @@ byte_address(const expr2tc &ptr_obj, const expr2tc &base, const type2tc &type)
   return typecast2tc(type, output);
 }
 
+/* Turn each `.*` step of an address over a dereference into the member it
+ * selects, so that `&(p->*pm).f` is pointer arithmetic on p as `&p->m.f` is.
+ * Dereferencing p in place would put a conditional over its targets under the
+ * address (#13328). `p->*pm` still requires an object at p, so the dereference
+ * is made for its claims. Returns whether \p expr has such a step. */
+bool dereferencet::resolve_ptr_mem_steps(
+  expr2tc &expr,
+  guard2tc &guard,
+  modet mode)
+{
+  if (!has_dereference(expr))
+    return false;
+
+  if (is_member2t(expr))
+    return resolve_ptr_mem_steps(to_member2t(expr).source_value, guard, mode);
+  if (is_index2t(expr))
+    return resolve_ptr_mem_steps(to_index2t(expr).source_value, guard, mode);
+  if (!is_ptr_mem2t(expr))
+    return false;
+
+  ptr_mem2t &ptr_mem = to_ptr_mem2t(expr);
+  if (!resolve_ptr_mem_steps(ptr_mem.source_value, guard, mode))
+  {
+    expr2tc object = ptr_mem.source_value;
+    dereference_expr(object, guard, mode);
+  }
+  dereference_expr(ptr_mem.member_pointer, guard, dereferencet::READ);
+  dereference_callback.resolve_ptr_mem(expr);
+  return true;
+}
+
 void dereferencet::dereference_addrof_expr(
   expr2tc &expr,
   guard2tc &guard,
@@ -419,6 +452,7 @@ void dereferencet::dereference_addrof_expr(
     // This might, alternately, be a chain of member and indexes applied to
     // a dereference. In which case what we're actually doing is computing
     // some pointer arith, manually.
+    resolve_ptr_mem_steps(addrof.ptr_obj, guard, mode);
     expr2tc base = get_base_dereference(addrof.ptr_obj);
     if (!is_nil_expr(base))
     {
@@ -645,6 +679,9 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     /* The first expression we're called with is index2t or member2t.
      * Thus, expr differs from base. */
     assert(expr != base);
+    dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
+    source_pointer = pointer;
 
     // Check that either the base type that these steps are applied to matches
     // the type of the object we're wrapping in these steps. It's a type error
@@ -662,10 +699,10 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     expr2tc offset_to_scalar = compute_pointer_offset_bits(base, &ns);
     simplify(offset_to_scalar);
 
-    dereference2t &deref = to_dereference2t(expr);
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     return dereference(deref.value, base->type, guard, mode, offset_to_scalar);
   }
 
@@ -725,6 +762,16 @@ expr2tc dereferencet::dereference_expr_nonscalar(
       return expr2tc();
     return dereference_expr_nonscalar(
       u.datatype_members.front(), guard, mode, base);
+  }
+
+  case expr2t::ptr_mem_id:
+  {
+    // Which member this selects, and so its offset, is only known once symex
+    // resolves it: dereference the object in place, not through the chain.
+    ptr_mem2t &ptr_mem = to_ptr_mem2t(expr);
+    dereference_expr(ptr_mem.source_value, guard, mode);
+    dereference_expr(ptr_mem.member_pointer, guard, dereferencet::READ);
+    return expr2tc();
   }
 
   default:
@@ -795,7 +842,9 @@ expr2tc dereferencet::dereference(
 
   expr2tc value;
   if (!known_exhaustive)
-    value = make_failed_symbol(type);
+    value = unresolved_value(src, lexical_offset, type, mode);
+
+  const bool weak_target = has_weak_target(points_to_set, type);
 
   // Where p can land: every target build_reference_to() produced a guard for.
   expr2tc resolved = gen_false_expr();
@@ -805,7 +854,14 @@ expr2tc dereferencet::dereference(
     expr2tc new_value, pointer_guard;
 
     new_value = build_reference_to(
-      target, mode, src, type, guard, lexical_offset, pointer_guard);
+      target,
+      mode,
+      src,
+      type,
+      guard,
+      lexical_offset,
+      weak_target,
+      pointer_guard);
     resolved = or2tc(resolved, pointer_guard);
 
     if (is_nil_expr(new_value))
@@ -844,10 +900,35 @@ expr2tc dereferencet::dereference(
     /* Fallback if dereference failes entirely: to make this a valid formula,
      * return a failed symbol, so that this assignment gets a well typed free
      * value. */
-    value = make_failed_symbol(type);
+    value = unresolved_value(src, lexical_offset, type, mode);
   }
 
   return value;
+}
+
+expr2tc dereferencet::unresolved_value(
+  const expr2tc &src,
+  const expr2tc &lexical_offset,
+  const type2tc &type,
+  modet mode)
+{
+  if (
+    !is_read(mode) || !is_scalar_type(type) || !may_fold_index(src) ||
+    !may_fold_index(lexical_offset) || contains_sideeffect(src) ||
+    contains_sideeffect(lexical_offset))
+    return make_failed_symbol(type);
+
+  dereference_callbackt::read_locationt location{src, lexical_offset, type};
+  dereference_callback.rename(location.pointer);
+  if (!is_nil_expr(location.offset))
+    dereference_callback.rename(location.offset);
+
+  expr2tc *value = dereference_callback.unresolved_read(location);
+  if (!value)
+    return make_failed_symbol(type);
+  if (is_nil_expr(*value))
+    *value = make_failed_symbol(type);
+  return *value;
 }
 
 expr2tc dereferencet::make_failed_symbol(const type2tc &out_type)
@@ -941,7 +1022,8 @@ static bool struct_has_field_at(
   const type2tc &target,
   const namespacet &ns)
 {
-  const struct_type2t &st = to_struct_type(t);
+  const type2tc layout = struct_layout(t);
+  const struct_type2t &st = to_struct_type(layout);
   for (size_t i = 0; i < st.members.size(); i++)
   {
     const BigInt m_offs = member_offset_bits(t, st.member_names[i], &ns);
@@ -978,7 +1060,7 @@ static bool has_field_at(
 {
   if (offs_bits == 0 && base_type_eq(t, target, ns))
     return true;
-  if (is_struct_type(t))
+  if (has_struct_layout(t))
     return struct_has_field_at(t, offs_bits, target, ns);
   if (is_union_type(t))
     return union_has_field_at(t, offs_bits, target, ns);
@@ -1078,6 +1160,8 @@ static BigInt checked_access_bits(const type2tc &type, const namespacet &ns)
 {
   if (is_code_type(type) || is_pointer_type(type))
     return 0;
+  if (is_complex_type(type))
+    return checked_access_bits(to_complex_type(type).subtype, ns);
   if (is_struct_type(type) || is_union_type(type))
   {
     /* The symbol's type, as in object_base_alignment(): a union's `packed`
@@ -1098,7 +1182,8 @@ void dereferencet::check_pointer_alignment(
   const type2tc &type,
   const expr2tc &deref_expr,
   const guard2tc &guard,
-  const expr2tc &what)
+  const expr2tc &what,
+  bool weak_target)
 {
   // Caller has already declared the access is known-unaligned (e.g.
   // member of a __attribute__((packed)) struct accessed through a
@@ -1124,12 +1209,65 @@ void dereferencet::check_pointer_alignment(
       return;
   }
 
+  /* This claim is not limited to `what`, so when p may point into an object
+   * whose base is less aligned than the access, only its address decides. */
+  if (weak_target)
+  {
+    check_alignment(
+      access_size_bits,
+      mul2tc(
+        bitsize_type2(),
+        typecast2tc(bitsize_type2(), typecast2tc(ptraddr_type2(), deref_expr)),
+        gen_long(bitsize_type2(), 8)),
+      guard,
+      expr2tc());
+    return;
+  }
+
   expr2tc ptr_offset_bits = create_pointer_offset_bits(deref_expr);
   simplify(ptr_offset_bits);
   /* The object is not known here -- build_reference_to() has yet to unpack the
    * descriptor -- so this pre-check keeps assuming the base carries the width.
    * The object-aware sites below make the claim that actually bites. */
   check_alignment(access_size_bits, ptr_offset_bits, guard, expr2tc());
+}
+
+/// Whether an object of @p type has room for @p bits; true when its size is
+/// not a constant. A smaller one fails the bounds check instead.
+static bool fits(const type2tc &type, const BigInt &bits, const namespacet &ns)
+{
+  try
+  {
+    return type_byte_size_bits(type, &ns) >= bits;
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return true;
+  }
+}
+
+bool dereferencet::has_weak_target(
+  const value_setst::valuest &points_to_set,
+  const type2tc &type) const
+{
+  // The object-aware checks claim a lone target on its own base.
+  if (points_to_set.size() < 2)
+    return false;
+
+  const BigInt access_bits = checked_access_bits(type, ns);
+  return access_bits != 0 &&
+         std::any_of(
+           points_to_set.begin(),
+           points_to_set.end(),
+           [&](const expr2tc &target) {
+             if (!is_object_descriptor2t(target))
+               return false;
+             const expr2tc &object = to_object_descriptor2t(target).object;
+             const expr2tc &base = get_base_object(object);
+             return !is_null_object2t(base) &&
+                    object_base_alignment(object) * 8 < access_bits &&
+                    fits(base->type, access_bits, ns);
+           });
 }
 
 expr2tc dereferencet::create_pointer_offset_bits(const expr2tc &deref_expr)
@@ -1200,13 +1338,14 @@ expr2tc dereferencet::build_reference_to(
   const type2tc &type,
   const guard2tc &guard,
   const expr2tc &lexical_offset,
+  bool weak_target,
   expr2tc &pointer_guard)
 {
   expr2tc value;
   pointer_guard = gen_false_expr();
 
   // Perform alignment checking for applicable access patterns
-  check_pointer_alignment(mode, type, deref_expr, guard, what);
+  check_pointer_alignment(mode, type, deref_expr, guard, what, weak_target);
 
   if (is_unknown2t(what) || is_invalid2t(what))
   {
@@ -1497,6 +1636,20 @@ reinterpret_scalar(expr2tc &value, const type2tc &type, const namespacet &ns)
 {
   if (base_type_eq(value->type, type, ns))
     return;
+  // A pointer read as a one-field struct is that field: under a bitcast the
+  // value set would lose what a pointer written through the struct points to.
+  if (
+    is_pointer_type(value->type) && is_struct_type(type) &&
+    to_struct_type(type).members.size() == 1)
+  {
+    const type2tc &member = to_struct_type(type).members.front();
+    if (is_scalar_type(member) || is_struct_type(member))
+    {
+      reinterpret_scalar(value, member, ns);
+      value = constant_struct2tc(type, std::vector<expr2tc>{value});
+      return;
+    }
+  }
   if (is_floatbv_type(value->type))
     value = bitcast2tc(get_uint_type(value->type->get_width()), value);
   value = bitcast2tc(type, value);
@@ -1516,10 +1669,10 @@ reinterpret_scalar(expr2tc &value, const type2tc &type, const namespacet &ns)
  *
  * src and dst categories:
  * - s: scalar
- * - S: struct
+ * - S: struct; as a source, also a complex
  * - U: union
  * - A: array or string; as a source, also a vector
- * - V: vector, as a destination
+ * - V: vector or complex, as a destination
  * - c: code
  *
  *   src | dst | off | method                                         | note
@@ -1528,7 +1681,7 @@ reinterpret_scalar(expr2tc &value, const type2tc &type, const namespacet &ns)
  *    *  |  c  |  *  | <none>                                         |
  *  -----+-----+-----+------------------------------------------------+---------
  *    *  |  A  |  *  | construct_array_ref                            | rec
- *    *  |  V  |  *  | construct_vector_ref                           | rec
+ *    *  |  V  |  *  | construct_lanes_ref                            | rec
  *  -----+-----+-----+------------------------------------------------+---------
  *    s  |  s  |  c  | construct_from_const_offset                    | st
  *    S  |  s  |  c  | construct_from_const_struct_offset             | rec
@@ -1577,7 +1730,7 @@ static int dst_flag_of(const type2tc &type)
 /// Which column the source value selects.
 static int src_flag_of(const expr2tc &value)
 {
-  if (is_struct_type(value))
+  if (has_struct_layout(value))
     return flag_src_struct;
   if (is_union_type(value))
     return flag_src_union;
@@ -1622,8 +1775,8 @@ void dereferencet::build_reference_rec(
     return;
   }
 
-  /* A vector or array destination is a value, built whole or element by
-   * element, so it needs no row in the table below (#7907). */
+  /* A vector, complex or array destination is a value, built whole or element
+   * by element, so it needs no row in the table below (#7907). */
   if (construct_value_ref(value, offset, type, guard, mode, alignment))
     return;
 
@@ -1819,11 +1972,16 @@ void dereferencet::construct_from_array(
 
   // If an array contains structs, the dereferencing process
   // accesses the indexed structure and resolves nested fields.
-  if (is_structure_type(arr_subtype))
+  switch (arr_subtype->type_id)
   {
+  case type2t::struct_id:
+  case type2t::union_id:
+  case type2t::complex_id:
     construct_from_struct_array(
       value, offset, div, mod, type, guard, mode, alignment);
     return;
+  default:
+    break;
   }
   // prevent unexpected behaviors when handling non-structure
   // and non-scalar types
@@ -1886,15 +2044,18 @@ void dereferencet::construct_from_array(
   // No alignment guarantee: assert that it's correct. A packed access type has
   // alignment 1, whether it is the member being read or the whole struct.
   const bool packed_type = is_structure_type(type) && struct_union_packed(type);
-  if (!is_correctly_aligned && !mode.unaligned && !packed_type)
+  if (!mode.unaligned && !packed_type)
   {
     /* An array access is as aligned as its element, not as wide as its whole
      * extent (#12133). */
+    const BigInt own_bits = checked_access_bits(
+      is_array_type(type) ? get_base_array_subtype(type) : type, ns);
     const BigInt access_bits =
-      is_array_type(type)
-        ? checked_access_bits(get_base_array_subtype(type), ns)
-        : BigInt(deref_size);
-    if (access_bits != 0)
+      is_array_type(type) ? own_bits : BigInt(deref_size);
+    // The elements may promise less than the access needs (#13032).
+    if (object_base_alignment(value) * 8 < own_bits)
+      check_alignment(own_bits, offset, guard, value, whole_element);
+    else if (!is_correctly_aligned && access_bits != 0)
       check_alignment(access_bits, std::move(mod), guard, value, whole_element);
   }
 
@@ -1978,9 +2139,9 @@ void dereferencet::construct_from_struct_array(
       value, array, index, elem_offset, type, alignment, mode);
 }
 
-/* Vectors (#7907) and arrays are built as values. An array destination is a
- * whole array read through a pointer: a Rust `let a: [u8; N] = *p;` in a CBMC
- * goto-binary, or a C union whose first member is an array. */
+/* Vectors (#7907), complexes and arrays are built as values. An array
+ * destination is a whole array read through a pointer: a Rust `let a: [u8; N] =
+ * *p;` in a CBMC goto-binary, or a C union whose first member is an array. */
 bool dereferencet::construct_value_ref(
   expr2tc &value,
   const expr2tc &offset,
@@ -1989,8 +2150,8 @@ bool dereferencet::construct_value_ref(
   modet mode,
   unsigned long alignment)
 {
-  if (is_vector_type(type))
-    construct_vector_ref(value, offset, type, guard, mode, alignment);
+  if (is_vector_type(type) || is_complex_type(type))
+    construct_lanes_ref(value, offset, type, guard, mode, alignment);
   else if (is_array_type(type))
     construct_array_ref(value, offset, type, guard, mode, alignment);
   else
@@ -1998,11 +2159,12 @@ bool dereferencet::construct_value_ref(
   return true;
 }
 
-/* Unlike an array, a vector is a value, read and written whole. Unless the
- * object already is one of this type, each lane is a scalar access at its own
- * offset, so every object shape the scalar paths handle is handled here, and a
- * write goes through the lanes too (#7907). */
-void dereferencet::construct_vector_ref(
+/* Unlike an array, a vector is a value, read and written whole. So is a
+ * complex, whose lanes are its real and imaginary parts (C17 6.2.5p13). Unless
+ * the object already is one of this type, each lane is a scalar access at its
+ * own offset, so every object shape the scalar paths handle is handled here,
+ * and a write goes through the lanes too (#7907). */
+void dereferencet::construct_lanes_ref(
   expr2tc &value,
   const expr2tc &offset,
   const type2tc &type,
@@ -2028,14 +2190,15 @@ void dereferencet::construct_vector_ref(
     return;
   }
 
-  const vector_type2t &vec_type = to_vector_type(type);
-  const BigInt lane_bits = type_byte_size_bits(vec_type.subtype);
+  const bool is_complex = is_complex_type(type);
+  const type2tc &lane_type =
+    is_complex ? to_complex_type(type).subtype : to_vector_type(type).subtype;
+  const BigInt lane_bits = type_byte_size_bits(lane_type);
   // Each lane sits at a multiple of its power-of-two width from the start.
   const unsigned long lane_alignment =
     std::min<unsigned long>(alignment, lane_bits.to_uint64());
 
-  const uint64_t num_lanes =
-    to_constant_int2t(vec_type.array_size).value.to_uint64();
+  const uint64_t num_lanes = (vec_bits / lane_bits).to_uint64();
   std::vector<expr2tc> lanes;
   lanes.reserve(num_lanes);
   for (uint64_t i = 0; i < num_lanes; i++)
@@ -2045,13 +2208,13 @@ void dereferencet::construct_vector_ref(
       offset->type, offset, constant_int2tc(offset->type, lane_bits * i));
     simplify(lane_offset);
     build_reference_rec(
-      lane, lane_offset, vec_type.subtype, guard, mode, lane_alignment);
+      lane, lane_offset, lane_type, guard, mode, lane_alignment);
     // As for a scalar access there: a free value, and a write goes nowhere.
-    lanes.push_back(
-      is_nil_expr(lane) ? make_failed_symbol(vec_type.subtype) : lane);
+    lanes.push_back(is_nil_expr(lane) ? make_failed_symbol(lane_type) : lane);
   }
 
-  value = constant_vector2tc(type, std::move(lanes));
+  value = is_complex ? expr2tc(constant_struct2tc(type, std::move(lanes)))
+                     : expr2tc(constant_vector2tc(type, std::move(lanes)));
 }
 
 /// The most elements construct_array_ref builds one by one. A 2^18-element
@@ -2125,7 +2288,7 @@ void dereferencet::construct_array_ref(
     expr2tc element = source;
     build_reference_rec(
       element, elem_offset, arr_type.subtype, guard, mode, elem_alignment);
-    // As in construct_vector_ref: a failed read was already recorded, and a
+    // As in construct_lanes_ref: a failed read was already recorded, and a
     // write there goes nowhere.
     elements.push_back(
       is_nil_expr(element) ? make_failed_symbol(arr_type.subtype) : element);
@@ -2169,9 +2332,8 @@ void dereferencet::construct_from_const_offset(
          type_byte_size_bits(value->type, &ns) < offs + access_bits)
   {
     const member2t &themember = to_member2t(value);
-    if (is_struct_type(themember.source_value))
-      offs +=
-        member_offset_bits(themember.source_value->type, themember.member, &ns);
+    offs +=
+      member_offset_bits(themember.source_value->type, themember.member, &ns);
     value = themember.source_value;
   }
   construct_from_bytes(value, constant_int2tc(offset->type, offs), type);
@@ -2211,8 +2373,8 @@ void dereferencet::construct_from_const_struct_offset(
   const guard2tc &guard,
   modet mode)
 {
-  assert(is_struct_type(value->type));
-  const struct_type2t &struct_type = to_struct_type(value->type);
+  const type2tc layout = struct_layout(value->type);
+  const struct_type2t &struct_type = to_struct_type(layout);
   const BigInt int_offset = to_constant_int2t(offset).value;
   BigInt access_size = type_byte_size_bits(type);
 
@@ -2361,6 +2523,68 @@ bool dereferencet::skips_member(
   return true;
 }
 
+/* Whether every scalar in \p type is an integer of whole bytes, so that each
+ * byte of \p type can be reached through its members alone. */
+static bool is_whole_byte_integers(const type2tc &type, const namespacet &ns)
+{
+  const type2tc t = ns.follow(type);
+  if (is_array_type(t))
+  {
+    const array_type2t &arr = to_array_type(t);
+    return !is_nil_expr(arr.array_size) && is_constant_int2t(arr.array_size) &&
+           !to_constant_int2t(arr.array_size).value.is_zero() &&
+           is_whole_byte_integers(arr.subtype, ns);
+  }
+  if (is_struct_type(t))
+  {
+    const std::vector<type2tc> &members = to_struct_type(t).members;
+    return std::all_of(members.begin(), members.end(), [&ns](const type2tc &m) {
+      return is_whole_byte_integers(m, ns);
+    });
+  }
+  return is_bv_type(t) && t->get_width() % config.ansi_c.char_width == 0;
+}
+
+/* The size in bytes from which a byte access to \p type is solved faster
+ * through its members than as a shift of its bits, 0 for never. An array of
+ * structs adds a second offset to resolve, which several writes to a small
+ * struct do not pay back. */
+static unsigned int member_walk_bytes(const type2tc &type, const namespacet &ns)
+{
+  if (is_complex_type(type))
+    return 0;
+  unsigned int bytes = 0;
+  for (const type2tc &m : to_struct_type(type).members)
+  {
+    const type2tc t = ns.follow(m);
+    if (is_struct_type(t))
+      bytes = std::max(bytes, member_walk_bytes(t, ns));
+    else if (is_array_type(t))
+    {
+      const bool of_structs =
+        is_struct_type(ns.follow(get_base_array_subtype(t)));
+      bytes = std::max(bytes, of_structs ? 1024u : 128u);
+    }
+  }
+  return bytes;
+}
+
+/* A byte access satisfies every alignment rule, so it can go to the struct's
+ * bits instead of its members, but not under --ir, where a struct has no
+ * bits. */
+bool dereferencet::byte_access_reads_struct_bits(
+  const type2tc &struct_type,
+  unsigned int access_sz) const
+{
+  if (
+    access_sz != config.ansi_c.char_width ||
+    options.get_bool_option("int-encoding"))
+    return false;
+  const unsigned int walk_from = member_walk_bytes(struct_type, ns);
+  return walk_from == 0 || type_byte_size(struct_type, &ns) < walk_from ||
+         !is_whole_byte_integers(struct_type, ns);
+}
+
 void dereferencet::construct_from_dyn_struct_offset(
   expr2tc &value,
   const expr2tc &offset,
@@ -2372,17 +2596,7 @@ void dereferencet::construct_from_dyn_struct_offset(
 {
   unsigned int access_sz = type_byte_size_bits(type).to_uint64();
 
-  // if we are accessing the struct using a byte, we can ignore alignment
-  // rules, so convert the struct to bv and dispatch it to
-  // construct_from_dyn_offset.
-  //
-  // Not under integer/real encoding (--ir): there a struct has no bit-vector
-  // representation, and the extract/concat needed to reinterpret one aborts
-  // the solver with a sort mismatch. Fall through to the member-wise path
-  // below, which addresses each field directly. A byte access satisfies every
-  // alignment constraint anyway, so nothing is lost by taking the slow path.
-  const bool int_encoding = options.get_bool_option("int-encoding");
-  if (access_sz == config.ansi_c.char_width && !int_encoding)
+  if (byte_access_reads_struct_bits(value->type, access_sz))
   {
     uint64_t struct_bits = type_byte_size_bits(value->type, &ns).to_uint64();
     value = bitcast2tc(get_uint_type(struct_bits), value);
@@ -2391,8 +2605,8 @@ void dereferencet::construct_from_dyn_struct_offset(
 
   // For each element of the struct, look at the alignment, and produce an
   // appropriate access (that we'll switch on).
-  assert(is_struct_type(value->type));
-  const struct_type2t &struct_type = to_struct_type(value->type);
+  const type2tc layout = struct_layout(value->type);
+  const struct_type2t &struct_type = to_struct_type(layout);
   expr2tc bits_offset = offset;
 
   expr2tc failed_container;
@@ -2594,7 +2808,8 @@ expr2tc dereferencet::stitch_across_members(
 
 expr2tc dereferencet::byte_of_struct(const expr2tc &value, const BigInt &pos)
 {
-  const struct_type2t &struct_type = to_struct_type(value->type);
+  const type2tc layout = struct_layout(value->type);
+  const struct_type2t &struct_type = to_struct_type(layout);
   const unsigned int width = config.ansi_c.char_width;
   for (unsigned int i = 0; i < struct_type.members.size(); i++)
   {
@@ -2676,7 +2891,7 @@ expr2tc dereferencet::stitch_across_elements(
   const BigInt elem_bits = type_byte_size_bits(elem_type, &ns);
   const BigInt access_bits = type_byte_size_bits(type, &ns);
   if (
-    !(is_struct_type(elem_type) || is_union_type(elem_type)) ||
+    !(has_struct_layout(elem_type) || is_union_type(elem_type)) ||
     !is_scalar_type(type) || start + access_bits <= elem_bits ||
     options.get_bool_option("int-encoding"))
     return expr2tc();
@@ -2944,7 +3159,7 @@ void dereferencet::construct_struct_ref_from_const_offset(
   const constant_int2t &intref = to_constant_int2t(offs);
   BigInt type_size = type_byte_size_bits(type);
 
-  if (is_struct_type(value->type) || is_union_type(value->type))
+  if (has_struct_layout(value) || is_union_type(value))
   {
     // Right. In this situation, there are several possibilities. First, if the
     // offset is zero, and the struct type is compatible, we've succeeded.
@@ -3176,7 +3391,8 @@ void dereferencet::construct_struct_ref_from_dyn_offs_members(
   modet mode,
   std::list<std::pair<expr2tc, expr2tc>> &output)
 {
-  const struct_type2t &struct_type = to_struct_type(value->type);
+  const type2tc layout = struct_layout(value->type);
+  const struct_type2t &struct_type = to_struct_type(layout);
   unsigned int i = 0;
   for (auto const &it : struct_type.members)
   {
@@ -3214,10 +3430,26 @@ static expr2tc at_offset_zero(const expr2tc &offs, const expr2tc &accuml_guard)
   return and2tc(accuml_guard, equality2tc(offs, gen_long(offs->type, 0)));
 }
 
+/// The pointer @p value as the equally wide one-field struct @p type, possibly
+/// nested, or nil for any other type. Building the struct around the pointer
+/// keeps the object it points to when the struct is written. Unions, arrays and
+/// split fields are refused.
+static expr2tc wrap_pointer(const expr2tc &value, const type2tc &type)
+{
+  if (is_pointer_type(type) || is_bv_type(type))
+    return bitcast2tc(type, value);
+  if (!is_struct_type(type) || to_struct_type(type).members.size() != 1)
+    return expr2tc();
+  expr2tc field = wrap_pointer(value, to_struct_type(type).members[0]);
+  if (is_nil_expr(field))
+    return expr2tc();
+  return constant_struct2tc(type, std::vector<expr2tc>{field});
+}
+
 /// An element of a scalar array is a legal struct/union access at offset 0
 /// when the sizes match, as in build_reference_rec's constant-offset scalar
-/// case (#10891). A pointer is left out: the solver cannot bitcast it to a
-/// struct.
+/// case (#10891). The solver cannot bitcast a pointer to a struct, so a pointer
+/// is only accessed as a struct that wraps it (#12810).
 static void add_scalar_element_candidate(
   const expr2tc &value,
   const expr2tc &offs,
@@ -3226,11 +3458,13 @@ static void add_scalar_element_candidate(
   std::list<std::pair<expr2tc, expr2tc>> &output)
 {
   if (
-    !is_scalar_type(value->type) || is_pointer_type(value->type) ||
+    !is_scalar_type(value->type) ||
     value->type->get_width() != type->get_width())
     return;
-  expr2tc offs_is_zero = at_offset_zero(offs, accuml_guard);
-  output.emplace_back(offs_is_zero, bitcast2tc(type, value));
+  expr2tc element = is_pointer_type(value->type) ? wrap_pointer(value, type)
+                                                 : bitcast2tc(type, value);
+  if (!is_nil_expr(element))
+    output.emplace_back(at_offset_zero(offs, accuml_guard), element);
 }
 
 void dereferencet::add_rebuilt_struct_candidate(
@@ -3363,7 +3597,7 @@ void dereferencet::construct_struct_ref_from_dyn_offs_rec(
     return;
   }
 
-  if (is_struct_type(value->type))
+  if (has_struct_layout(value))
   {
     // OK. If this type is compatible and matches, we're good. There can't
     // be any subtypes in this struct that match because then it'd be defined
@@ -3520,7 +3754,8 @@ void dereferencet::dereference_failure(
     if (options.get_bool_option("conv-assert-to-assume"))
       dereference_callback.dereference_assume(guard);
     else
-      dereference_callback.dereference_failure(error_class, error_name, guard);
+      dereference_callback.dereference_failure(
+        error_class, error_name, guard, source_pointer);
   }
 }
 
@@ -3795,14 +4030,16 @@ void dereferencet::valid_check(
   }
 }
 
-bool dereferencet::is_read_only(const expr2tc &object, const namespacet &ns)
+bool dereferencet::is_read_only(const expr2tc &object) const
 {
   const expr2tc &symbol = get_symbol(object);
   if (is_constant_string2t(symbol))
     return true;
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
-  return sym != nullptr && is_const_static(*sym);
+  return sym != nullptr && (is_const_static(*sym) ||
+                            (sym->get_type().get_bool("#immutable_binding") &&
+                             dereference_callback.is_immutable_now(symbol)));
 }
 
 void dereferencet::read_only_write_check(
@@ -3815,7 +4052,7 @@ void dereferencet::read_only_write_check(
       "Code separation", "Program code accessed in write or free mode", guard);
     return;
   }
-  if (!is_read_only(object, ns))
+  if (!is_read_only(object))
     return;
   const expr2tc &symbol = get_symbol(object);
   dereference_failure(
@@ -4093,8 +4330,12 @@ void dereferencet::check_data_obj_access(
   /* Also, if if it's a scalar and the access is not performed in an unaligned
    * manner (e.g. for __attribute__((packed)) structures),
    * check that the access being made is aligned. */
-  if (is_scalar_type(type) && !mode.unaligned)
-    check_alignment(access_sz, std::move(offset), guard, value);
+  if (is_complex_type(type))
+    access_sz = checked_access_bits(type, ns);
+  else if (!is_scalar_type(type))
+    return;
+  if (!mode.unaligned)
+    check_alignment(access_sz, offset, guard, value);
 }
 
 BigInt dereferencet::object_base_alignment(const expr2tc &object) const

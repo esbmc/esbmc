@@ -54,27 +54,41 @@ public:
 private:
     const Key* data_;
     const unsigned long long* dead_;
+    const size_t* rehashes_;
     size_t pos_;
     size_t size_;
+    size_t made_at_;
 
 public:
     // Constructors
     esbmc_unordered_set_iterator()
-        : data_(nullptr), dead_(nullptr), pos_(0), size_(0) {}
+        : data_(nullptr), dead_(nullptr), rehashes_(nullptr), pos_(0), size_(0),
+          made_at_(0) {}
 
     esbmc_unordered_set_iterator(const Key* data, const unsigned long long* dead,
-                                 size_t position, size_t size)
-        : data_(data), dead_(dead), pos_(position), size_(size) {}
+                                 const size_t* rehashes, size_t position,
+                                 size_t size)
+        : data_(data), dead_(dead), rehashes_(rehashes), pos_(position),
+          size_(size), made_at_(*rehashes) {}
+
+    bool is_valid() const {
+        return pos_ < size_ && !((*dead_ >> pos_) & 1) && made_at_ == *rehashes_;
+    }
+
+    // Valid, or past the end: what either end of a range may be.
+    bool is_valid_bound() const {
+        return is_valid() || (pos_ >= size_ && made_at_ == *rehashes_);
+    }
 
     // Dereference operators
     reference operator*() const {
-        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+        __ESBMC_assert(is_valid(),
                        "dereference of an invalidated unordered_set iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
-        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+        __ESBMC_assert(is_valid(),
                        "dereference of an invalidated unordered_set iterator");
         return &data_[pos_];
     }
@@ -142,6 +156,9 @@ private:
     size_type size_;
     size_type erased_;
     unsigned long long dead_;
+    // [unord.req.general]: rehashing invalidates iterators, not references, so
+    // the elements stay put and each iterator records the count it was made at.
+    size_type rehashes_ = 0;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -186,7 +203,7 @@ private:
     }
 
     iterator make_iterator(size_type idx) const {
-        return iterator(data_, &dead_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, idx, size_);
     }
 
     void copy_elements(const unordered_set& other) {
@@ -343,15 +360,10 @@ public:
     
     // Erase by iterator
     iterator erase(const_iterator position) {
-        if (position == end()) {
-            return end();
-        }
-        
+        // [unord.req.general]: position is a dereferenceable iterator of *this.
+        __ESBMC_assert(position.data_ == data_ && position.is_valid(),
+                       "erase of an invalid unordered_set iterator");
         size_type idx = position.pos_;
-        if (idx >= size_ || !is_live(idx)) {
-            return end();
-        }
-        
         dead_ |= 1ULL << idx;
         ++erased_;
         return make_iterator(first_live(idx + 1));
@@ -359,6 +371,10 @@ public:
     
     // Erase range
     iterator erase(const_iterator first, const_iterator last) {
+        __ESBMC_assert(first.data_ == data_ && last.data_ == data_ &&
+                           first.is_valid_bound() && last.is_valid_bound() &&
+                           first.pos_ <= last.pos_,
+                       "erase of an invalid unordered_set range");
         size_type end_idx = last.pos_ < size_ ? last.pos_ : size_;
         for (size_type i = first.pos_; i < end_idx; ++i) {
             if (is_live(i)) {
@@ -427,12 +443,12 @@ public:
         return 1.0;
     }
     
-    void reserve(size_type /*count*/) {
-        // No-op for fixed-size array
+    void reserve(size_type count) {
+        rehash(count);
     }
 
     void rehash(size_type /*count*/) {
-        // No-op for fixed-size array; iterators are indices, so none moves
+        ++rehashes_;
     }
 
     // Observers
@@ -496,6 +512,9 @@ private:
     size_type size_;
     size_type erased_;
     unsigned long long dead_;
+    // [unord.req.general]: rehashing invalidates iterators, not references, so
+    // the elements stay put and each iterator records the count it was made at.
+    size_type rehashes_ = 0;
     hasher hash_function_;
     key_equal equal_function_;
 
@@ -539,7 +558,7 @@ private:
     }
 
     iterator make_iterator(size_type idx) const {
-        return iterator(data_, &dead_, idx, size_);
+        return iterator(data_, &dead_, &rehashes_, idx, size_);
     }
 
     void copy_elements(const unordered_multiset& other) {
@@ -657,9 +676,11 @@ public:
     }
 
     void rehash(size_type /*count*/) {
+        ++rehashes_;
     }
 
-    void reserve(size_type /*count*/) {
+    void reserve(size_type count) {
+        rehash(count);
     }
 
     void swap(unordered_multiset& other) {

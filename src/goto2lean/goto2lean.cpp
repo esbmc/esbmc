@@ -1,4 +1,5 @@
 #include <goto2lean/goto2lean.h>
+#include <goto2lean/goto2lean_helpers.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/mp_arith.h>
 
@@ -112,12 +113,6 @@ std::string unique_ident(const std::string &base, std::set<std::string> &pool)
   }
 }
 
-std::string shorthand(const std::string &id)
-{
-  std::string::size_type pos = id.rfind('@');
-  return pos == std::string::npos ? id : id.substr(pos + 1);
-}
-
 std::string negate(const std::string &p)
 {
   return p.rfind("¬", 0) == 0 ? p.substr(std::string("¬").size()) : "¬" + p;
@@ -126,16 +121,6 @@ std::string negate(const std::string &p)
 std::string pad(unsigned ind)
 {
   return std::string(2 * ind, ' ');
-}
-
-bool is_bitvector(const type2tc &t)
-{
-  return is_unsignedbv_type(t) || is_signedbv_type(t);
-}
-
-const expr2tc &operand(const expr2tc &e, unsigned k)
-{
-  return *e->get_sub_expr(k);
 }
 
 // ESBMC wraps C conditions in casts through an integer type, e.g.
@@ -187,20 +172,6 @@ expr2tc quantifier_binder(expr2tc e)
   if (is_address_of2t(e))
     e = to_address_of2t(e).ptr_obj;
   return e;
-}
-
-// `a < b`, `a <= b`, `a > b` or `a >= b`, read as `l < r` or `l ≤ r`.
-struct comparisont
-{
-  const expr2tc &l, &r;
-  bool strict;
-};
-
-comparisont ordered(const expr2tc &e)
-{
-  const expr2tc &a = operand(e, 0), &b = operand(e, 1);
-  bool swap = is_greaterthan2t(e) || is_greaterthanequal2t(e);
-  return {swap ? b : a, swap ? a : b, is_lessthan2t(e) || is_greaterthan2t(e)};
 }
 
 enum class effectt
@@ -360,6 +331,8 @@ void goto2leant::reject_under_ir(const expr2tc &e) const
 
 std::string goto2leant::value(const expr2tc &e)
 {
+  if (!int_mode && mixes_widths(e))
+    unsupported(get_expr_id(e) + " with an operand of another width");
   switch (e->expr_id)
   {
   case expr2t::symbol_id:
@@ -816,8 +789,8 @@ std::string goto2leant::trans(
   case ASSERT:
   {
     std::string g = asserted(scope, I.guard);
-    return p + "-- " + I.location.comment().as_string() + "\n" + p + g +
-           " ∧ (\n" + next() + ")";
+    return p + "-- " + comment_text(I.location) + "\n" + p + g + " ∧ (\n" +
+           next() + ")";
   }
 
   case FUNCTION_CALL:
@@ -884,9 +857,7 @@ std::string goto2leant::trans_assign(
   const code_assign2t &a = to_code_assign2t(I.code);
   if (!is_symbol2t(a.target))
     unsupported("assignment to " + get_expr_id(a.target), I.location);
-  bool nondet = is_sideeffect2t(a.source) &&
-                to_sideeffect2t(a.source).kind == sideeffect_allockind::nondet;
-  if (!nondet)
+  if (!is_nondet(a.source))
   {
     std::string rhs = value_in(scope, a.source);
     std::string x = bind(scope, a.target);
@@ -1120,36 +1091,67 @@ std::string goto2leant::translate_function(const std::string &id)
   return out + header + body + "\n";
 }
 
-// ESBMC runs start-up code before the entry (C++ static constructors, Python
-// module code); its assertions are not part of this translation.
+// ESBMC runs start-up code around the entry (C++ static constructors and
+// destructors, Python module code), which this translation leaves out. Accept
+// only statements on which neither ESBMC nor symbolic execution puts a check.
 void goto2leant::check_startup_code() const
 {
   std::vector<std::string> todo = {"__ESBMC_main"};
-  std::set<std::string> seen;
+  std::set<std::string> seen = {entry_id};
   while (!todo.empty())
   {
     std::string id = todo.back();
     todo.pop_back();
-    auto it = goto_functions.function_map.find(id);
-    // ESBMC's own runtime hooks (e.g. thread counters) are part of its
-    // trusted model; __ESBMC_main itself can hold checks on the program.
-    bool runtime =
-      id != "__ESBMC_main" && source_name(id).rfind("__ESBMC_", 0) == 0;
+    // The thread hooks are part of ESBMC's trusted model.
     if (
-      id == entry_id || runtime || !seen.insert(id).second ||
-      it == goto_functions.function_map.end())
+      !seen.insert(id).second ||
+      source_name(id).rfind("__ESBMC_pthread_", 0) == 0)
       continue;
-    for (const auto &i : it->second.body.instructions)
-      if (i.is_assert())
+    for (const auto &i : goto_functions.function_map.at(id).body.instructions)
+    {
+      const char *kind = has_dereference(i.guard) || has_dereference(i.code)
+                           ? "dereference"
+                           : nullptr;
+      switch (i.type)
+      {
+      case ASSERT:
+        kind = "assertion";
+        break;
+      case OTHER:
+        if (!is_code_expression2t(i.code))
+          kind = "statement";
+        break;
+      case ASSIGN:
+      {
+        const expr2tc &value = to_code_assign2t(i.code).source;
+        if (is_sideeffect2t(value) && !is_nondet(value))
+          kind = "memory operation";
+        break;
+      }
+      case FUNCTION_CALL:
+      {
+        const expr2tc &f = to_code_function_call2t(i.code).function;
+        auto callee =
+          is_symbol2t(f)
+            ? goto_functions.function_map.find(to_symbol2t(f).thename)
+            : goto_functions.function_map.end();
+        if (
+          callee != goto_functions.function_map.end() &&
+          callee->second.body_available)
+          todo.push_back(callee->first.as_string());
+        else
+          kind = "call without a body";
+        break;
+      }
+      default:
+        break;
+      }
+      if (kind)
         unsupported(
-          "assertion in start-up code " + source_name(id) +
-            " (static constructor or module code)",
+          std::string(kind) + " in start-up code " + source_name(id) +
+            " (static constructor, destructor or module code)",
           i.location);
-      else if (
-        i.is_function_call() &&
-        is_symbol2t(to_code_function_call2t(i.code).function))
-        todo.push_back(to_symbol2t(to_code_function_call2t(i.code).function)
-                         .thename.as_string());
+    }
   }
 }
 
@@ -1189,7 +1191,7 @@ std::string goto2leant::proof_script() const
   return out.str();
 }
 
-std::string goto2leant::translate()
+void goto2leant::collect_entry()
 {
   for (const auto &[id, fn] : goto_functions.function_map)
     if (fn.body_available && source_name(id) == entry && entry_id.empty())
@@ -1202,6 +1204,11 @@ std::string goto2leant::translate()
 
   std::set<std::string> on_stack;
   collect(entry_id, on_stack);
+}
+
+std::string goto2leant::translate()
+{
+  collect_entry();
 
   std::string defs;
   for (const std::string &id : order)

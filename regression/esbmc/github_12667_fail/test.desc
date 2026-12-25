@@ -1,0 +1,4 @@
+CORE
+main.c
+--check-vacuity --smt-during-symex --smt-symex-assert
+^VERIFICATION FAILED$

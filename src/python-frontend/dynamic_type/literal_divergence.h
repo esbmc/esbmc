@@ -927,8 +927,33 @@ inline std::string kind_after_statement(
   return count_bindings(stmt, name) == 0 ? prior : "";
 }
 
-// True if some top-level `If` in `scope_body`, or a conditional expression
-// bound to `name`, assigns `name` genuinely incompatible literal kinds. An
+// Whether `name` is bound once, in `scope_body`, to an element of a list or
+// tuple literal of incompatible kinds, as the lowering of a `for` loop or a
+// comprehension over such a literal binds its target.
+inline bool name_reads_divergent_literal(
+  const std::string &name,
+  const nlohmann::json &scope_body)
+{
+  const nlohmann::json *element = single_assigned_value(scope_body, name);
+  if (
+    element == nullptr || element->value("_type", "") != "Subscript" ||
+    (*element)["value"].value("_type", "") != "Name")
+    return false;
+  const nlohmann::json *list =
+    single_assigned_value(scope_body, (*element)["value"].value("id", ""));
+  if (
+    list == nullptr ||
+    (list->value("_type", "") != "List" && list->value("_type", "") != "Tuple"))
+    return false;
+  std::unordered_set<std::string> kinds;
+  for (const auto &elt : (*list)["elts"])
+    kinds.insert(classify_literal_value_kind(elt, scope_body));
+  return !kinds.count("") && kinds_diverge(kinds);
+}
+
+// True if some top-level `If` in `scope_body`, a conditional expression bound
+// to `name`, or the literal list `name` reads an element of, gives `name`
+// genuinely incompatible literal kinds. An
 // `If` whose branches do not all assign `name` joins them with the kind
 // bound before it.
 inline bool scope_assigns_divergent_literal_types(
@@ -938,6 +963,8 @@ inline bool scope_assigns_divergent_literal_types(
 {
   if (!scope_body.is_array())
     return false;
+  if (name_reads_divergent_literal(name, scope_body))
+    return true;
 
   std::string prior_kind;
   for (const auto &stmt : scope_body)
@@ -984,7 +1011,8 @@ struct numeric_bindingt
   bool in_block;
 };
 
-// The kind of number a call returns: "int", "float" or "" when not known.
+// The kind of number a call returns or an augmented assignment stores: "int",
+// "float" or "" when not known.
 using call_kindt = std::function<std::string(const nlohmann::json &)>;
 
 // The kind of number a binding of `name` stores: "int" (bool included),
@@ -1077,7 +1105,13 @@ inline void collect_number_leaves(
       std::vector<nlohmann::json> returns;
       json_utils::collect_return_values((*def)["body"], returns);
       for (const nlohmann::json &ret : returns)
-        collect_number_leaves(ret, module_body, expanding, leaves);
+      {
+        const auto param = parameter_kind(*def, ret);
+        if (param && (*param == "num" || *param == "float"))
+          leaves.push_back({*param == "num" ? "int" : *param, ret, true});
+        else
+          collect_number_leaves(ret, module_body, expanding, leaves);
+      }
       expanding.pop_back();
       return;
     }
@@ -1125,6 +1159,31 @@ inline void record_numeric_binding(
     bindings.push_back({number, stmt["value"], nested});
 }
 
+// Records the number an augmented assignment stores in `name`, as
+// record_numeric_binding does. Its operand is not the value it stores, so the
+// statement itself stands for that value.
+inline void record_augmented_binding(
+  const nlohmann::json &stmt,
+  const std::string &name,
+  bool nested,
+  int before,
+  std::vector<numeric_bindingt> &bindings,
+  const call_kindt &call_kind)
+{
+  if (
+    stmt.value("_type", "") != "AugAssign" ||
+    stmt["target"].value("_type", "") != "Name" ||
+    stmt["target"].value("id", "") != name)
+    return;
+  const std::string number = call_kind(stmt);
+  if (number.empty())
+    return;
+  const int line = line_field(stmt, "lineno");
+  if (!nested && line >= 0 && line < before)
+    bindings.clear();
+  bindings.push_back({number, stmt, nested});
+}
+
 // The number bindings of `name` in `body`, outside nested scopes, that are
 // live at line `before`. With `include_later`, those starting after it count
 // too, as they do inside a loop that spans it.
@@ -1147,6 +1206,7 @@ inline void collect_numeric_bindings(
       continue;
     record_numeric_binding(
       stmt, name, nested, before, bindings, call_kind, module_body);
+    record_augmented_binding(stmt, name, nested, before, bindings, call_kind);
     const bool later = include_later || loop_spans(stmt, before);
     for (const char *key : {"body", "orelse", "finalbody", "handlers", "cases"})
       if (stmt.contains(key) && stmt[key].is_array())

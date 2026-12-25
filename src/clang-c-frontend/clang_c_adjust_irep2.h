@@ -2,6 +2,7 @@
 
 #include <util/symtab/context.h>
 #include <util/symtab/namespace.h>
+#include <util/symtab/symbol_generator.h>
 #include <irep2/irep2.h>
 #include <cstddef>
 #include <vector>
@@ -178,6 +179,19 @@ protected:
   {
   }
 
+  /// IREP2 form of clang_c_adjust::bind_sideeffect_operands for one operand:
+  /// complex unary and equality lowering read it once per component, so one
+  /// that performs a side effect is declared as a temporary in `block` and read
+  /// from there.
+  void bind_sideeffect_operand(expr2tc &op, std::vector<expr2tc> &block);
+
+  /// Replace `expr` by `result`, wrapped with the declarations in `block` in a
+  /// statement expression when there are any.
+  void finish_complex_lowering(
+    expr2tc &expr,
+    const expr2tc &result,
+    std::vector<expr2tc> &block);
+
   /// IREP2 form of clang_c_adjust::adjust_expr_binary_arithmetic's complex
   /// branch: decompose `a op b` over a complex operand into per-component
   /// arithmetic and rebuild a (real, imag) pair. Unported, a complex `/`
@@ -240,6 +254,7 @@ protected:
   void adjust_expression_statement(expr2tc &expr);
   void promote_unary_bool_operand(expr2tc &expr);
   void adjust_struct(expr2tc &expr);
+  void adjust_union(expr2tc &expr);
   void adjust_array_subtype(expr2tc &expr);
   void adjust_decl_init(expr2tc &expr);
   void adjust_dereference(expr2tc &expr);
@@ -343,6 +358,7 @@ protected:
   /// none of their own.
   locationt enclosing_location;
   namespacet ns{context};
+  symbol_generator tmp_symbol{"clang_c_adjust::"};
 };
 
 /// Shape-2 probe (scope-clang-c-irep2.md §57): run the IREP2 comma rewrite at

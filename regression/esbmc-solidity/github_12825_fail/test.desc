@@ -1,0 +1,7 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 2 --no-unwinding-assertions --multi-property
+^  FAILED .* line +9  .*$
+^  FAILED .* line +10  .*$
+^  FAILED .* line +14  .*$
+^VERIFICATION FAILED$

@@ -198,8 +198,8 @@ nlohmann::json element_annotation(
 
 /// A `tuple[T0, ...]` annotation for a tuple literal of elements
 /// element_annotation types, so that the parameter is typed by the very code
-/// path a hand-written annotation takes. Null for a tuple this pass cannot
-/// type (empty, or an element element_annotation cannot type).
+/// path a hand-written annotation takes; `tuple[()]` for an empty tuple. Null
+/// for a tuple holding an element element_annotation cannot type.
 nlohmann::json tuple_annotation_of(
   const nlohmann::json &tuple_literal,
   const nlohmann::json *scope = nullptr)
@@ -212,9 +212,6 @@ nlohmann::json tuple_annotation_of(
       return nlohmann::json();
     elts.push_back(std::move(annotation));
   }
-
-  if (elts.empty())
-    return nlohmann::json();
 
   // A 1-tuple annotation carries the lone element node directly as its slice.
   nlohmann::json slice = elts.size() == 1
@@ -267,10 +264,7 @@ list_annotation_of(const nlohmann::json &elem, const nlohmann::json &origin)
     {"value", {{"_type", "Name"}, {"id", "list"}}},
     {"slice", elem}};
 
-  for (const char *field :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (origin.contains(field))
-      annotation[field] = origin[field];
+  json_utils::copy_location(origin, annotation);
 
   return annotation;
 }
@@ -344,6 +338,7 @@ protected:
   {
     for (const auto &module : modules_)
       collect_shadowing_names(module.read->at("body"), true);
+    index_imports();
   }
 
   const std::vector<python_param_annotations::module_ast> &modules_;
@@ -410,27 +405,99 @@ protected:
     return id;
   }
 
-  /// The name @p caller imports as @p id: `f` after `from m import f as id`,
-  /// or @p id itself.
-  std::string imported_as(const std::string &id, size_t caller) const
+  struct imported_name
   {
-    const nlohmann::json &ast = *modules_[caller].read;
+    std::string module;
+    std::string name;
+
+    bool operator==(const imported_name &) const = default;
+  };
+  using import_map = std::map<std::string, std::vector<imported_name>>;
+
+  /// What `from m import f as g` in any scope binds each name to, per module.
+  std::vector<import_map> imports_;
+
+  static void collect_imports(const nlohmann::json &node, import_map &imports)
+  {
+    if (is_node(node, "ImportFrom"))
+    {
+      const nlohmann::json &module = node["module"];
+      for (const auto &alias : node["names"])
+        imports[alias[alias["asname"].is_null() ? "name" : "asname"]].push_back(
+          {module.is_null() ? "" : module.get<std::string>(), alias["name"]});
+    }
+    for (const auto &child : node)
+      if (child.is_structured())
+        collect_imports(child, imports);
+  }
+
+  void index_imports()
+  {
+    imports_.assign(modules_.size(), {});
+    for (size_t i = 0; i < modules_.size(); ++i)
+      collect_imports(modules_[i].read->at("body"), imports_[i]);
+  }
+
+  /// What @p id is in @p caller after `from module import name as id`, or none
+  /// when the caller does not import it so or also binds @p id otherwise.
+  std::optional<imported_name>
+  import_of(const std::string &id, size_t caller) const
+  {
+    const auto it = imports_[caller].find(id);
+    if (it == imports_[caller].end())
+      return std::nullopt;
+    const std::vector<imported_name> &found = it->second;
+    if (
+      std::count(found.begin(), found.end(), found[0]) !=
+      static_cast<ptrdiff_t>(
+        json_utils::count_name_bindings(*modules_[caller].read, id)))
+      return std::nullopt;
+    return found[0];
+  }
+
+  /// The module imported as @p name, when it defines @p func itself. The entry
+  /// module's name is empty, as is that of `from . import f`.
+  std::optional<size_t>
+  module_defining(const std::string &name, const std::string &func) const
+  {
+    for (size_t i = 0; i < modules_.size(); ++i)
+      if (!name.empty() && modules_[i].name == name && defines(i, func))
+        return i;
+    return std::nullopt;
+  }
+
+  static bool imports_name(const nlohmann::json &ast, const std::string &name)
+  {
     for (const auto &stmt : ast["body"])
       if (is_node(stmt, "ImportFrom"))
         for (const auto &alias : stmt["names"])
-          if (alias["asname"] == id)
-            return json_utils::count_name_bindings(ast, id) == 1
-                     ? alias["name"].get<std::string>()
-                     : id;
-    return id;
+          if (alias["name"] == name && alias["asname"].is_null())
+            return true;
+    return false;
+  }
+
+  /// Whether the module imported as @p name binds @p func itself, if only on
+  /// some path, rather than passing on one it imports.
+  bool binds_itself(const std::string &name, const std::string &func) const
+  {
+    for (size_t i = 0; i < modules_.size(); ++i)
+      if (
+        modules_[i].name == name &&
+        (find_function(modules_[i].read->at("body"), func) ||
+         (json_utils::count_name_bindings(*modules_[i].read, func) &&
+          !imports_name(*modules_[i].read, func))))
+        return true;
+    return false;
   }
 
   /// The name of the function a call to @p func in @p caller reaches, seen
   /// through an import alias (#10454).
   std::string callee_key(const nlohmann::json &func, size_t caller) const
   {
-    return is_node(func, "Name") ? imported_as(func["id"], caller)
-                                 : callee_name(func);
+    if (is_node(func, "Name"))
+      if (const auto import = import_of(func["id"], caller))
+        return import->name;
+    return callee_name(func);
   }
 
   /// The module defining @p func, or none when it is unknown or ambiguous.
@@ -448,22 +515,20 @@ protected:
         return std::nullopt;
       const std::optional<std::string> module =
         module_named_by(func["value"]["id"].get<std::string>(), caller);
-      if (!module)
-        return std::nullopt;
-      for (size_t i = 0; i < modules_.size(); ++i)
-        if (modules_[i].name == *module && defines(i, name))
-          return i;
-      return std::nullopt;
+      return module_defining(module.value_or(""), name);
     }
 
-    if (defines(caller, name))
-      return caller;
+    // `from m import f as g` names m's f, whatever the caller or another
+    // module calls f (#12898).
+    const std::optional<imported_name> import = import_of(func["id"], caller);
+    if (import ? binds_itself(import->module, name) : defines(caller, name))
+      return import ? module_defining(import->module, name) : caller;
 
-    // `from m import f`: the callee lives in exactly one other module.
+    // m passes on a function that exactly one other module defines.
     std::optional<size_t> found;
     for (size_t i = 0; i < modules_.size(); ++i)
     {
-      if (!defines(i, name))
+      if ((import && i == caller) || !defines(i, name))
         continue;
       if (found)
         return std::nullopt;
@@ -990,6 +1055,7 @@ public:
       bound_.clear();
       poisoned_.clear();
       calls_.clear();
+      index_imports();
       for (size_t module = 0; module < modules_.size(); ++module)
         visit(modules_[module].read->at("body"), module, nullptr, false);
     } while (apply());
@@ -1041,16 +1107,6 @@ private:
     const nlohmann::json *ctor;
     size_t module;
   };
-
-  static bool imports_name(const nlohmann::json &ast, const std::string &name)
-  {
-    for (const auto &stmt : ast["body"])
-      if (is_node(stmt, "ImportFrom"))
-        for (const auto &alias : stmt["names"])
-          if (alias["name"] == name && alias["asname"].is_null())
-            return true;
-    return false;
-  }
 
   /// The `Cls(...)` a method receiver is: the call itself, or a name one module
   /// binds once, at top level, to it that the caller is or imports.
@@ -1108,7 +1164,7 @@ private:
     if (!receiver || !is_node((*receiver->ctor)["func"], "Name"))
       return std::nullopt;
     const nlohmann::json &ctor_func = (*receiver->ctor)["func"];
-    const std::string cls = ctor_func["id"];
+    const std::string cls = callee_key(ctor_func, receiver->module);
     const std::optional<size_t> cls_module =
       resolve_callee(ctor_func, receiver->module);
     if (
@@ -1133,7 +1189,7 @@ private:
     const std::string name = callee_key(func, caller);
     const std::optional<size_t> callee = resolve_callee(func, caller);
     if (
-      !callee || (is_node(func, "Name") &&
+      !callee || (is_node(func, "Name") && !import_of(func["id"], caller) &&
                   json_utils::count_name_bindings(
                     *modules_[caller].read, func["id"].get<std::string>()) > 1))
       return std::nullopt;
@@ -1266,6 +1322,20 @@ private:
            is_none_constant(defaults[i - required]);
   }
 
+  /// Whether @p func names an import whose module only binds it where this pass
+  /// types no def, as under an `if`: no def of that name elsewhere is called.
+  bool reaches_untyped_def(const nlohmann::json &func, size_t caller) const
+  {
+    const std::optional<imported_name> import =
+      is_node(func, "Name") ? import_of(func["id"], caller) : std::nullopt;
+    for (size_t i = 0; import && i < modules_.size(); ++i)
+      if (modules_[i].name == import->module)
+        return !defines(i, import->name) && !imports_[i].count(import->name) &&
+               !has_star_import(modules_[i].read->at("body")) &&
+               json_utils::count_name_bindings(*modules_[i].read, import->name);
+    return false;
+  }
+
   /// @p scope is the function or lambda the call is made in, or null.
   void visit_call(
     const nlohmann::json &call,
@@ -1277,7 +1347,8 @@ private:
       resolve_target(call["func"], caller);
     if (!target)
     {
-      poison(name);
+      if (!reaches_untyped_def(call["func"], caller))
+        poison(name);
       return;
     }
     if (modules_[target->module].name.empty() || !target->def)
@@ -1447,10 +1518,7 @@ private:
   static void annotate(nlohmann::json &arg, const std::string &type)
   {
     nlohmann::json annotation{{"_type", "Name"}, {"id", type}};
-    for (const char *field :
-         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-      if (arg.contains(field))
-        annotation[field] = arg[field];
+    json_utils::copy_location(arg, annotation);
     arg["annotation"] = annotation;
   }
 
@@ -1542,9 +1610,9 @@ private:
 
   /// Whether each call of @p entry can be pointed at its type's copy in
   /// @p names: a call this pass typed, to a copy @p module does not define yet,
-  /// that is a bare name made in @p module or in one that imports @p name by
-  /// name, or `m.name` with `m` a module name, which the resolver has already
-  /// tied to @p module.
+  /// that is a bare name made in @p module or in one that imports its @p name
+  /// by name, or `m.name` with `m` a module name, which the resolver has
+  /// already tied to @p module.
   bool redirectable(
     const binding &entry,
     size_t module,
@@ -1552,12 +1620,14 @@ private:
     const std::map<std::string, std::string> &names) const
   {
     const nlohmann::json &body = modules_[module].read->at("body");
+    const nlohmann::json bare_name{{"_type", "Name"}, {"id", name}};
     return std::all_of(
       entry.sites.begin(), entry.sites.end(), [&](const site &at) {
         const nlohmann::json &func = (*at.call)["func"];
         const bool by_name = is_node(func, "Name") &&
                              (at.caller == module ||
-                              imports_name(*modules_[at.caller].read, name));
+                              (imports_name(*modules_[at.caller].read, name) &&
+                               resolve_callee(bare_name, at.caller) == module));
         const bool by_module =
           is_node(func, "Attribute") && is_node(func["value"], "Name");
         const nlohmann::json &caller = *modules_[at.caller].read;

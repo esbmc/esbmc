@@ -14,6 +14,25 @@ bool is_range_call(const nlohmann::json &node)
          node["func"]["_type"] == "Name" && node["func"].contains("id") &&
          node["func"]["id"] == "range" && node.contains("args");
 }
+
+// Whether the constant keys @p a and @p b, as dict_key_id spells them, are one
+// key: 1, 1.0 and True compare equal and hash alike.
+bool same_constant_key(const std::string &a, const std::string &b)
+{
+  if (a.empty() || b.empty())
+    return false;
+  const nlohmann::json x = nlohmann::json::parse(a);
+  const nlohmann::json y = nlohmann::json::parse(b);
+  const auto number = [](const nlohmann::json &v) {
+    return v.is_boolean() ? double(v.get<bool>()) : v.get<double>();
+  };
+  const auto numeric = [](const nlohmann::json &v) {
+    return v.is_number() || v.is_boolean();
+  };
+  if (numeric(x) && numeric(y))
+    return number(x) == number(y);
+  return x == y;
+}
 } // namespace
 
 exprt python_dict_handler::get_dict_literal(const nlohmann::json &element)
@@ -132,7 +151,8 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   if (
     iterable_expr.is_code() &&
     iterable_expr.get("statement") == "function_call" &&
-    to_code_function_call(to_code(iterable_expr)).type() == list_type)
+    type_handler::is_list_type(
+      to_code_function_call(to_code(iterable_expr)).type()))
   {
     const code_function_callt &call =
       to_code_function_call(to_code(iterable_expr));
@@ -247,7 +267,7 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   converter_.add_instruction(index_init);
 
   exprt length_expr;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -302,19 +322,20 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
       element, target, tuple_value, loop_body);
   }
 
-  // Keep current_block redirected to loop_body across the whole pair build:
+  // Keep current_block redirected to pair_block, which runs in the loop where
+  // the filter lets the pair through, across the whole pair build:
   // get_expr, contains(), get_list_element_info() and other helpers used by
   // handle_dict_subscript_assign emit DECL/ASSIGN side effects via
   // add_instruction(), which targets current_block. Restoring too early would
   // hoist the contains check and the key/value temporaries out of the loop,
   // freezing them at their pre-loop values and leaving the dict empty.
   code_blockt *saved_block = converter_.current_block;
-  converter_.current_block = &loop_body;
+  code_blockt pair_block;
+  converter_.current_block = &pair_block;
   exprt key_expr = converter_.get_expr(element["key"]);
   exprt value_expr = converter_.get_expr(element["value"]);
 
   // Reuse the normal dict assignment path for each generated pair
-  code_blockt pair_block;
   store_comprehension_pair(
     build_symbol(dict_sym),
     key_expr,
@@ -546,9 +567,6 @@ exprt python_dict_handler::create_dict_from_literal(
 
   locationt location = converter_.get_location_from_decl(element);
 
-  // Generate unique name based on location
-  std::string dict_name = generate_unique_dict_name(element, location);
-
   struct_typet dict_type = get_dict_struct_type();
   typet list_type = type_handler_.get_list_type();
 
@@ -556,46 +574,13 @@ exprt python_dict_handler::create_dict_from_literal(
   // accesses remain valid even if the frontend later mutates the symbol type.
   exprt dict_target = build_typecast(target_symbol, dict_type);
 
-  // Create keys list
-  symbolt &keys_list = converter_.create_tmp_symbol(
-    element, dict_name + "_keys", list_type, exprt());
-
-  code_declt keys_decl(build_symbol(keys_list));
-  keys_decl.location() = location;
-  converter_.add_instruction(keys_decl);
-
-  const symbolt *create_func =
-    symbol_table_.find_symbol("c:@F@__ESBMC_list_create");
-  if (!create_func)
-    throw std::runtime_error("__ESBMC_list_create not found");
-
-  code_function_callt keys_create;
-  keys_create.function() = build_symbol(*create_func);
-  keys_create.lhs() = build_symbol(keys_list);
-  keys_create.type() = list_type;
-  keys_create.location() = location;
-  converter_.add_instruction(keys_create);
-
-  // Create values list
-  symbolt &values_list = converter_.create_tmp_symbol(
-    element, dict_name + "_values", list_type, exprt());
-
-  code_declt values_decl(build_symbol(values_list));
-  values_decl.location() = location;
-  converter_.add_instruction(values_decl);
-
-  code_function_callt values_create;
-  values_create.function() = build_symbol(*create_func);
-  values_create.lhs() = build_symbol(values_list);
-  values_create.type() = list_type;
-  values_create.location() = location;
-  converter_.add_instruction(values_create);
+  python_list list_handler(converter_, element);
+  symbolt &keys_list = list_handler.create_list();
+  symbolt &values_list = list_handler.create_list();
 
   // Push initial key-value pairs
   const auto &keys = element["keys"];
   const auto &values = element["values"];
-
-  python_list list_handler(converter_, element);
 
   // Enable the float storage path only when *every* value is statically float
   // (a homogeneous-float dict). Then the read site also knows the element type
@@ -641,11 +626,42 @@ exprt python_dict_handler::create_dict_from_literal(
   // The hint is for this literal only, not for a dict literal among its values.
   literal_value_type_hint = typet();
 
+  // The lists are shared, so a pair stored below is seen through the dict.
+  exprt keys_member = build_member(dict_target, "keys", list_type);
+  code_assignt keys_assign(keys_member, build_symbol(keys_list));
+  keys_assign.location() = location;
+  converter_.add_instruction(keys_assign);
+
+  exprt values_member = build_member(dict_target, "values", list_type);
+  code_assignt values_assign(values_member, build_symbol(values_list));
+  values_assign.location() = location;
+  converter_.add_instruction(values_assign);
+
+  std::vector<std::pair<std::string, exprt>> stored_keys;
   for (size_t i = 0; i < keys.size(); ++i)
   {
+    const std::string key_id = dict_key_id(keys[i], converter_.get_ast_json());
     exprt key_expr = converter_.get_expr(keys[i]);
     converter_.refuse_skipped_hash(
       key_expr.type(), "set or dict hashing", location);
+
+    // A repeated key keeps its first key and position and takes the last
+    // value; the first key's type finds it in the keys list.
+    const auto first = std::find_if(
+      stored_keys.begin(), stored_keys.end(), [&](const auto &stored) {
+        return same_constant_key(stored.first, key_id);
+      });
+    if (first != stored_keys.end())
+    {
+      const exprt value_expr = converter_.wrap_if_optional(
+        converter_.get_expr(values[i]), expected_value);
+      code_blockt update;
+      handle_dict_subscript_assign(
+        dict_target, first->second, value_expr, location, element, update);
+      converter_.add_instructions(update);
+      continue;
+    }
+    stored_keys.emplace_back(key_id, key_expr);
 
     const std::string key_elem_id = materialize_tuple_key(key_expr, element);
 
@@ -693,14 +709,15 @@ exprt python_dict_handler::create_dict_from_literal(
       // (github_3719_4).
       converter_.get_element_type_registry().record(
         values_list.id.as_string(),
-        dict_key_id(keys[i], converter_.get_ast_json()),
+        key_id,
         value_expr.type(),
         type_slot::dict_value_types);
 
       // A list value: record its uniform element type so a later d[k] list
       // read can type the inner elements (e.g. a list-of-tuples value, which
       // otherwise dereferences to void and aborts the dereference layer).
-      if (value_expr.type() == list_type && value_expr.is_symbol())
+      if (
+        type_handler::is_list_type(value_expr.type()) && value_expr.is_symbol())
       {
         element_type_registry &registry =
           converter_.get_element_type_registry();
@@ -715,17 +732,6 @@ exprt python_dict_handler::create_dict_from_literal(
       }
     }
   }
-
-  // Assign keys and values to target dict struct members
-  exprt keys_member = build_member(dict_target, "keys", list_type);
-  code_assignt keys_assign(keys_member, build_symbol(keys_list));
-  keys_assign.location() = location;
-  converter_.add_instruction(keys_assign);
-
-  exprt values_member = build_member(dict_target, "values", list_type);
-  code_assignt values_assign(values_member, build_symbol(values_list));
-  values_assign.location() = location;
-  converter_.add_instruction(values_assign);
 
   // Record the dict symbol → internal list symbol mapping so that
   // converter_stmt can propagate recorded element types when it sees

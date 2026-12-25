@@ -39,8 +39,19 @@ std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
 
-/// Whether user code in \p goto_functions calls pthread_cancel.
-bool partial_order_cancels(const goto_functionst &goto_functions);
+/// The user globals of number type that no code changes after __ESBMC_main
+/// assigns their initialisers: none assigns them elsewhere or takes their
+/// address. Every thread reads the initial value, so they are not events and
+/// symex propagates them, as a loop bound needs.
+std::set<irep_idt> partial_order_constant_globals(
+  const goto_functionst &goto_functions,
+  const namespacet &ns);
+
+/// Whether user code in \p goto_functions calls \p callee, or a C11 call
+/// whose model calls it.
+bool partial_order_calls(
+  const goto_functionst &goto_functions,
+  const std::string &callee);
 
 /// Whether \p t is a mutex, spinlock or rwlock, whose state the operational
 /// model keeps and LOCK and UNLOCK events order.
@@ -62,8 +73,9 @@ bool is_partial_order_type(
 bool is_partial_order_global_type(const type2tc &t);
 
 /// The pointers \p object holds: itself if it is a pointer, else its pointer
-/// fields and elements, those of its nested structs and arrays included, as
-/// members of it and as element 0 of each array, which stands for them all.
+/// fields and elements, those of its nested structs, unions and arrays
+/// included, as members of it and as element 0 of each array, which stands
+/// for them all.
 std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object);
 
 /// The name of \p pointer, a global pointer or a pointer field or element

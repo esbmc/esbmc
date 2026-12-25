@@ -19,6 +19,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.binding_sites import classes_by_name, has_yield, parent_map
 from preprocessor.function_value_types import _Analysis
 
 _KNOWN_RETURNS = {"int", "str", "float", "bool"}
@@ -28,7 +29,7 @@ def _plain_method(method):
     args = method.args
     return (isinstance(method, ast.FunctionDef) and not method.decorator_list and args.args and
             not (args.posonlyargs or args.vararg or args.kwarg or args.kwonlyargs or args.defaults)
-            and not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(method)))
+            and not has_yield(method))
 
 
 def constructions(stmt):
@@ -55,7 +56,7 @@ def constructions_in(body):
 def _receivers(module, fixed_receivers):
     """For each `o` of `fixed_receivers`, the index of the statement that builds
     it and the plain methods of its class that `o.m` may name."""
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     found = {}
     for index, stmt in enumerate(module.body):
         for name, cls in constructions(stmt):
@@ -66,10 +67,6 @@ def _receivers(module, fixed_receivers):
                     and m.name in fixed_receivers[name] and _plain_method(m)
                 })
     return found
-
-
-def _parents(module):
-    return {id(c): n for n in ast.walk(module) for c in ast.iter_child_nodes(n)}
 
 
 def _passed_on(node, parents, functions):
@@ -195,7 +192,7 @@ def _read_above(module, receivers):
 
 
 def _read_sites(module, receivers):
-    parents = _parents(module)
+    parents = parent_map(module)
     functions = _functions(module)
     return [
         n for n in ast.walk(module)

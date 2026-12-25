@@ -58,7 +58,7 @@ covers only executions within the bound.
 | `--generate-pytest-testcase` | Generate pytest test cases from counterexamples (see [Pytest Test Generation](/docs/python/pytest-testgen)) |
 | `--python <path>` | Python interpreter binary to use (searched in `$PATH`; by default the first of `python3` and `python` found there). It must be Python 3 — ESBMC errors out on a Python 2 interpreter. |
 | `--no-python-typed-lists` | Keep every list in one untyped cell per element. By default (`--python-typed-lists`), a list whose every element is an `int` is stored in an `int64` array ([#10611](https://github.com/esbmc/esbmc/pull/10611)) |
-| `--function <name>` | Verify a single function instead of the entire file. Module-level and function-local imports are processed, so calls through imported modules resolve as they do at module scope |
+| `--function <name>` | Verify a single function instead of the entire file. Module-level and function-local imports are processed, so calls through imported modules resolve as they do at module scope. An unannotated function it calls takes its parameter types from the calls, with one copy per combination of argument types ([#12490](https://github.com/esbmc/esbmc/pull/12490), [#12566](https://github.com/esbmc/esbmc/pull/12566)) |
 | `--ir`, `--ir-ieee` | Encode `int` as an unbounded integer instead of a 64-bit bit-vector, and `float` as a real (see [Integer and float semantics](#integer-and-float-semantics)) |
 | `--nondet-str-length N` | Maximum length of a nondeterministic string (default 16) |
 | `--nondet-collection-size N` | Size bound of a `nondet_list()` / `nondet_dict()` call that gives none (default 8; see below) |
@@ -79,6 +79,8 @@ assert divide(10, b) >= 0
 ```
 
 `nondet_int()` and `__VERIFIER_nondet_int()` model Python's unbounded `int` as a 64-bit value and leave out `-2**63`, so they return a value in `[-(2**63 - 1), 2**63 - 1]` and `abs()` of one is always representable. A property that fails only outside that range is reported `VERIFICATION SUCCESSFUL`. Under `--ir` and `--ir-ieee` the value is an unbounded integer, so `-2**63` and values beyond the 64-bit range are included ([#9923](https://github.com/esbmc/esbmc/pull/9923)).
+
+`nondet_bool()` is `True` or `False`. In the default mode `nondet_float()` is any IEEE 754 double, NaN and the infinities included, so `x == x` can fail. `nondet_str()` returns a string of 0 to `--nondet-str-length` characters (default 16), each of them printable ASCII (`0x20` to `0x7E`) or ASCII whitespace (`0x09` to `0x0D`) ([#12327](https://github.com/esbmc/esbmc/pull/12327)). A property that fails only on a longer string or on other characters, such as non-ASCII text, is therefore reported `VERIFICATION SUCCESSFUL`.
 
 `nondet_list()` and `nondet_dict()` return a collection of 0 to 8 elements. `--nondet-collection-size N` changes that bound for every call that does not give its own size (`nondet_list(5)` or `max_size=5`), in imported modules too, so the bound can stay out of the program under test; a negative `N` is an error. A list's first 8 elements come from a fully unrolled loop and the rest from an ordinary loop, so a list of more than 8 elements needs an `--unwind` bound that covers the `N - 8` further iterations, and that loop counts toward k under `--k-induction`. A dict is always built in an ordinary loop, so `nondet_dict()` needs an `--unwind` bound whatever its size. A dict with `str` keys holds at most 8 entries, and ESBMC warns when `N` is larger.
 
@@ -114,7 +116,13 @@ conversion with `ERROR: Python int overflow: ... does not fit in 64-bit int`
 ints). Under `--ir` and `--ir-ieee` both are accepted up to 512 bits, so
 `x = 18446744073709551616` and `x: int = 2**64` verify as in CPython
 ([#12000](https://github.com/esbmc/esbmc/pull/12000)); a wider value, such as
-`2**1000`, is refused with the same error.
+`2**1000`, is refused with the same error. Such a value stays exact through
+`&`, `|` and `^`, `str()`, and storage in a list or dict, and true division
+(`10**20 / 10**19`) rounds it to a `float`
+([#12050](https://github.com/esbmc/esbmc/pull/12050),
+[#12126](https://github.com/esbmc/esbmc/pull/12126),
+[#12424](https://github.com/esbmc/esbmc/pull/12424),
+[#12934](https://github.com/esbmc/esbmc/pull/12934)).
 
 **What each mode gets wrong.** Constant float expressions are folded with IEEE
 754 double semantics in all three modes, so `0.1 + 0.2 == 0.30000000000000004`
@@ -128,7 +136,7 @@ this release (default mode with Bitwuzla and Z3, the other modes with Z3):
 | `x > 0` assumed; `x + x > 0` | holds | FAILED (wraps) | SUCCESSFUL | SUCCESSFUL |
 | `0.25 <= a <= 0.75`, `1e15 <= b <= 1e16` assumed; `(a + b) - b == a` | can fail | FAILED | SUCCESSFUL | FAILED |
 | `a * 0.0 == 0.0` for any float `a` | can fail (`inf`, NaN) | FAILED | SUCCESSFUL | FAILED |
-| `1.0 <= a, b <= 2.0` assumed; `d = a - b`; `d + b == a` | holds (exact subtraction) | SUCCESSFUL | FAILED | FAILED |
+| `1.0 <= a, b <= 2.0` assumed; `d = a - b`; `d + b == a` | holds (exact subtraction) | SUCCESSFUL | FAILED | SUCCESSFUL |
 | `0.1 <= a <= 0.1`, `0.2 <= b <= 0.2` assumed; `a + b == 0.30000000000000004` | holds | SUCCESSFUL | FAILED | FAILED |
 
 In short:
@@ -136,7 +144,10 @@ In short:
 - The default mode is exact for floats, but its integers are not Python's: a
   program whose integers leave the 64-bit range can get a spurious
   counterexample or a `VERIFICATION SUCCESSFUL` for a property that fails in
-  CPython.
+  CPython. `--overflow-check` reports each arithmetic overflow of the 64-bit
+  range as a violated property (`arithmetic overflow on mul`), which shows
+  where the 64-bit model departs from CPython; CPython itself raises no error
+  there.
 - `--ir` is exact for integers, but its floats ignore rounding, NaN and
   infinities, so it can prove float properties that fail in CPython and report
   counterexamples that CPython cannot produce.
@@ -225,7 +236,7 @@ State 5 file main.py line 5 column 15 function div1 thread 0
 Violated property:
   file main.py line 5 column 15 function div1
   uncaught exception: ZeroDivisionError
-  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 28)
+  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 30)
 
 VERIFICATION FAILED
 ```
@@ -372,7 +383,7 @@ esbmc main.py --multi-property
 Violated property:
   file main.py line 3 column 11 function access_list_element
   uncaught exception: IndexError
-  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 26)
+  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 28)
 
 VERIFICATION FAILED
 ```

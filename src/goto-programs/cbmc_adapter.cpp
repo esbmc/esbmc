@@ -1787,19 +1787,24 @@ bool fix_builtin_call(irept &code)
   // nil (the return value is often discarded). The instruction stays a
   // FUNCTION_CALL, so return false: the caller then keeps CBMC's original
   // FUNCTION_CALL instruction type rather than forcing it to ASSIGN.
-  static const std::unordered_map<std::string, const char *> mem_intrinsics = {
-    {"memcpy", "c:@F@__ESBMC_memcpy"},
-    {"memset", "c:@F@__ESBMC_memset"},
-    {"memmove", "c:@F@__ESBMC_memmove"},
-    {"memcmp", "c:@F@__ESBMC_memcmp"}};
+  //
+  // goto-instrument --dfcc passes the caller's write set as an extra last
+  // argument, which the intrinsic does not check. A call that writes keeps
+  // CBMC's body then, which checks each write against the set before its
+  // ARRAY_* instruction (#12638); memcmp writes nothing, so it drops the set.
+  // The second field is the most arguments a retargeted call may carry.
+  static const std::unordered_map<std::string, std::pair<const char *, size_t>>
+    mem_intrinsics = {
+      {"memcpy", {"c:@F@__ESBMC_memcpy", 3}},
+      {"memset", {"c:@F@__ESBMC_memset", 3}},
+      {"memmove", {"c:@F@__ESBMC_memmove", 3}},
+      {"memcmp", {"c:@F@__ESBMC_memcmp", 4}}};
   auto mem_it = mem_intrinsics.find(callee);
-  if (mem_it != mem_intrinsics.end())
+  const size_t nargs = sub[2].get_sub().size();
+  if (mem_it != mem_intrinsics.end() && nargs <= mem_it->second.second)
   {
-    code.get_sub()[1].set("identifier", mem_it->second);
-    // goto-instrument --dfcc passes the caller's write set as an extra last
-    // argument; the intrinsic takes three and does not check write sets.
-    if (sub[2].get_sub().size() > 3)
-      code.get_sub()[2].get_sub().resize(3);
+    code.get_sub()[1].set("identifier", mem_it->second.first);
+    code.get_sub()[2].get_sub().resize(std::min<size_t>(nargs, 3));
     return false;
   }
 
@@ -1875,7 +1880,8 @@ irept symbol_to_esbmc_irep(const cbmc_symbolt &sym)
     result.add("static_lifetime") = mk("1");
   if (sym.is_file_local)
     result.add("file_local") = mk("1");
-  if (sym.is_extern)
+  // An initialised extern declaration is a definition (C11 6.9.2p1).
+  if (sym.is_extern && sym.value.is_nil())
     result.add("is_extern") = mk("1");
 
   // thread_local translates directly: symbolt::is_thread_local is honoured by
@@ -2233,10 +2239,10 @@ const char *rewrite_contract_havoc(irept &code)
 // numbering, see map_cbmc_instruction_type), or null when `code` is not one of
 // them. The rest are declined by throwing, which create_goto_program's handler
 // turns into a graceful error exit (roadmap §4.7): migrate would otherwise
-// abort() on them (SIGABRT). These reach the adapter only from an explicit
-// __CPROVER_array_set / _array_equal -- CBMC's own memset lowering is
-// retargeted to __ESBMC_memset in fix_builtin_call before its ARRAY_SET body
-// runs (§4.8).
+// abort() on them (SIGABRT). These reach the adapter from an explicit
+// __CPROVER_array_set / _array_equal, and from CBMC's own memset body only
+// when --dfcc gave the call a write set: fix_builtin_call retargets any other
+// memset to __ESBMC_memset before its ARRAY_SET body runs (§4.8).
 const char *rewrite_whole_object_codet(
   irept &code,
   const std::unordered_map<std::string, irept> &payload_extent)
@@ -2295,6 +2301,21 @@ bool uses_history_variable(const irept &i)
   return false;
 }
 
+// __CPROVER_object_upto(ptr, size): the storage from ptr up to size bytes, how
+// a Kani loop contract names a slice it may write.
+static bool is_object_upto(const irept &target)
+{
+  if (
+    target.id() != "side_effect" ||
+    target.find("statement").id() != "function_call" ||
+    target.get_sub().size() != 2)
+    return false;
+  const irept &function = target.get_sub()[0];
+  return function.id() == "symbol" &&
+         function.get("identifier") == "__CPROVER_object_upto" &&
+         target.get_sub()[1].get_sub().size() == 2;
+}
+
 // goto-cc and Kani keep a loop's invariant as a comment on its back edge's
 // guard, which fix_expression does not visit. Only the loop-invariant modes
 // read it, so leave it alone otherwise. Dropping an invariant is sound: the
@@ -2329,10 +2350,15 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
   }
   instruction.add("loop_invariant") = fixed;
 
-  // A loop's assigns clause drives the frame rule only. A target ESBMC cannot
-  // express, such as a __CPROVER_object_upto range, drops the whole clause.
+  // A loop's assigns clause drives the frame rule and, under
+  // --loop-declared-assigns, the havoc. A target ESBMC cannot express drops the
+  // whole clause; a __CPROVER_object_upto range is expressible only for the
+  // havoc.
   const irept &assigns = guard.find("#spec_assigns");
-  if (assigns.is_nil() || !config.options.get_bool_option("loop-frame-rule"))
+  const bool declared = config.options.get_bool_option("loop-declared-assigns");
+  if (
+    assigns.is_nil() ||
+    !(declared || config.options.get_bool_option("loop-frame-rule")))
     return;
 
   irept targets;
@@ -2340,7 +2366,9 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
   {
     for (irept target : assigns.get_sub())
     {
-      if (!is_lvalue(static_cast<const exprt &>(target)))
+      if (
+        !is_lvalue(static_cast<const exprt &>(target)) &&
+        !(declared && is_object_upto(target)))
       {
         log_warning(
           "CBMC adapter: ignoring a loop assigns clause: a target is not an "

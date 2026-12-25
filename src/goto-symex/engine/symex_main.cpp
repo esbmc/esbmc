@@ -29,6 +29,14 @@
 
 bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 {
+  if (!options.get_bool_option("smt-symex-assert"))
+    return false;
+
+  // A claim proved here becomes an assumption, so --check-vacuity would see
+  // only its instances on dead paths and call it vacuous (#12667).
+  if (check_vacuity)
+    return false;
+
   auto rte = std::dynamic_pointer_cast<runtime_encoded_equationt>(target);
   expr2tc question = equality2tc(gen_true_expr(), expr);
   try
@@ -66,13 +74,38 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   return false;
 }
 
+bool goto_symext::is_settled_violation(const std::string &msg) const
+{
+  if (
+    base_case || !options.get_bool_option("k-step-property-table") ||
+    options.get_bool_option("keep-verified-claims"))
+    return false;
+
+  std::lock_guard lock(goto_functionst::reached_claims_mutex);
+  return !goto_functionst::reached_claims.empty() &&
+         goto_functionst::reached_claims.count(
+           property_key(*cur_state->source.pc, msg, claim_pointer));
+}
+
+bool goto_symext::diagnosed_unproved(const std::string &msg) const
+{
+  if (!options.get_bool_option("diagnose-unknown-properties"))
+    return false;
+  const goto_programt::instructiont &pc = *cur_state->source.pc;
+  return verdict_table(classified_location(options, pc, msg))
+    .is_unproved(property_key(pc, msg));
+}
+
 void goto_symext::claim(
   const expr2tc &claim_expr,
   const std::string &msg,
   bool user_assertion)
 {
   // Can happen when evaluating certain special intrinsics. Gulp.
-  if (cur_state->guard.is_false())
+  if (cur_state->guard.is_false() || diagnosed_unproved(msg))
+    return;
+
+  if (is_settled_violation(msg))
     return;
 
   ++total_claims;
@@ -105,11 +138,11 @@ void goto_symext::claim(
   // pre-rename expression (the domain keys on original names). Skip when the
   // domain is bottom — empty intervals vacuously don't contain 0, which would
   // let every query succeed. Only prune on TRUE: a FALSE verdict still needs
-  // the solver to produce a counterexample.
+  // the solver to produce a counterexample. A claim still true here is one
+  // --check-vacuity probes, so it must reach the solver.
   if (
-    options.get_bool_option("interval-symex-assert") &&
-    !(claim_probes_vacuity && is_true(new_expr)) && interval_domain_state &&
-    !interval_domain_state->is_bottom() &&
+    options.get_bool_option("interval-symex-assert") && !is_true(new_expr) &&
+    interval_domain_state && !interval_domain_state->is_bottom() &&
     interval_domaint::eval_boolean_expression(
       claim_expr, *interval_domain_state)
       .is_true())
@@ -125,17 +158,17 @@ void goto_symext::claim(
 
   flush_deferred_assumptions();
 
-  // Perform incremental SMT-based verification if enabled
-  if (
-    options.get_bool_option("smt-symex-assert") &&
-    check_incremental(new_expr, msg))
-    return; // claim fully resolved by incremental solving
-
+  // A hypothesis is assumed, never asked: asking it would make the step
+  // assert a copy the solver can refute (#12666).
   if (claim_is_induction_hypothesis())
   {
     assume(claim_expr);
     return;
   }
+
+  // Perform incremental SMT-based verification if enabled
+  if (check_incremental(new_expr, msg))
+    return; // claim fully resolved by incremental solving
 
   symex_witness_assert(new_expr, msg, user_assertion);
 
@@ -151,10 +184,7 @@ void goto_symext::record_property_verdict(
   property_verdictt verdict,
   const std::string &note)
 {
-  // The simplifier's discharge is withheld exactly where the solver's UNSAT
-  // is: it saw the paths this unwinding reached and no others. The claim keeps
-  // its row and stays undecided.
-  if (verdict == property_verdictt::Passed && withholds_proofs(options))
+  if (verdict == property_verdictt::Passed && withholds_symex_proofs(options))
     verdict = property_verdictt::NotChecked;
 
   const goto_programt::instructiont &pc = *cur_state->source.pc;
@@ -162,9 +192,11 @@ void goto_symext::record_property_verdict(
   // position.
   const bool coverage = options.get_bool_option("coverage-measurement") ||
                         options.get_bool_option("dead-code-check");
-  const property_locationt loc = classified_location(options, pc, msg);
+  const property_locationt loc =
+    classified_location(options, pc, msg, claim_pointer);
   verdict_table(loc).record(
-    coverage ? msg + " at " + pc.location.as_string() : property_key(pc, msg),
+    coverage ? msg + " at " + pc.location.as_string()
+             : property_key(pc, msg, claim_pointer),
     verdict,
     loc,
     note);
@@ -197,7 +229,8 @@ void goto_symext::assertion(
     first_loop,
     // A claim kept on a dead path has no instance: no execution reaches it.
     check_vacuity && !cur_state->guard.is_false() ? cur_state->instance_key()
-                                                  : "");
+                                                  : "",
+    claim_pointer);
 }
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
@@ -300,10 +333,28 @@ void goto_symext::propagate_assume_equality(const expr2tc &the_assumption)
              to_constant_floatbv2t(e).value.is_zero());
   };
 
-  if (is_symbol2t(lhs) && is_liftable(rhs))
+  // phi_function() skips a failed dereference's symbol, so a value lifted onto
+  // one would outlive the path that assumed it (#5369).
+  auto takes_value = [](const expr2tc &e) {
+    return is_symbol2t(e) &&
+           !has_prefix(
+             to_symbol2t(e).thename.as_string(), "symex::invalid_object");
+  };
+
+  if (takes_value(lhs) && is_liftable(rhs))
     cur_state->assignment(lhs, rhs);
-  else if (is_symbol2t(rhs) && is_liftable(lhs))
+  else if (takes_value(rhs) && is_liftable(lhs))
     cur_state->assignment(rhs, lhs);
+}
+
+void goto_symext::record_assumed_condition(const expr2tc &condition)
+{
+  // Only the newest few are read, and each is compared against the guard.
+  constexpr size_t max_recorded = 8;
+  auto &recorded = cur_state->assumed_conditions;
+  if (recorded.size() >= max_recorded)
+    recorded.erase(recorded.begin());
+  recorded.push_back({cur_state->guard.guard_list, condition});
 }
 
 void goto_symext::assume(const expr2tc &the_assumption)
@@ -330,6 +381,7 @@ void goto_symext::assume(const expr2tc &the_assumption)
     return;
   }
 
+  record_assumed_condition(assumption);
   cur_state->guard.guard_expr(assumption);
   guard_by_interleaving(assumption);
 
@@ -512,6 +564,17 @@ void goto_symext::symex_step(reachability_treet &art)
 
   case FUNCTION_CALL:
   {
+    // A function without a body, or one symex models, may write memory with no
+    // assignment to show for it.
+    struct forget_readst
+    {
+      goto_symext &symex;
+      ~forget_readst()
+      {
+        symex.unresolved_reads.clear();
+      }
+    } forget_reads{*this};
+
     expr2tc deref_code = instruction.code;
     replace_nondet(deref_code);
 
@@ -670,7 +733,8 @@ std::string goto_symext::assertion_message(
   const std::string comment = i.location.comment().as_string();
   if (!comment.empty())
     return comment;
-  return "assertion " + from_expr(ns, "", migrate_expr_back(i.guard));
+  return uncommented_assertion_prefix +
+         from_expr(ns, "", migrate_expr_back(i.guard));
 }
 
 void goto_symext::symex_assert()
@@ -1100,11 +1164,23 @@ void goto_symext::run_intrinsic(
     return;
   }
 
+  if (symname == "c:@F@__ESBMC_loop_region_begin")
+  {
+    intrinsic_loop_region_begin(func_call);
+    return;
+  }
+
+  if (symname == "c:@F@__ESBMC_loop_region_end")
+    return;
+
   // Also __ESBMC_havoc_object_unchecked and __ESBMC_havoc_target, which only
   // the CBMC reader emits.
   if (has_prefix(symname, "c:@F@__ESBMC_havoc_"))
   {
+    // The pc has stepped past the call that carries the flag.
+    in_loop_havoc_call = std::prev(cur_state->source.pc)->loop_invariant_havoc;
     intrinsic_havoc(func_call, symname);
+    in_loop_havoc_call = false;
     return;
   }
 

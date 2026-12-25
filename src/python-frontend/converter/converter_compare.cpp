@@ -10,7 +10,6 @@
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
 #include <util/irep/migrate.h>
-#include <util/lang/python_types.h>
 #include <algorithm>
 #include <set>
 
@@ -330,7 +329,8 @@ static exprt char_pointer_of(const exprt &expr)
 {
   exprt ptr = expr.type().is_pointer() ? expr : address_of_exprt(expr);
   // An Optional[str] points to a char array; index its chars, not arrays.
-  if (ptr.type().subtype().is_empty() || ptr.type().subtype().is_array())
+  if (
+    python_expr::is_void_pointer(ptr.type()) || ptr.type().subtype().is_array())
     ptr = typecast_exprt(ptr, gen_pointer_type(char_type()));
   return ptr;
 }
@@ -512,9 +512,9 @@ exprt python_converter::try_lower_slice_member_is_none(
   // One operand must be the None literal; the other must be a member access
   // on a __ESBMC_PySliceObj struct.
   const exprt *member_side = nullptr;
-  if (lhs.type() == none_type() && rhs.id() == "member")
+  if (type_utils::is_none_type(lhs.type()) && rhs.id() == "member")
     member_side = &rhs;
-  else if (rhs.type() == none_type() && lhs.id() == "member")
+  else if (type_utils::is_none_type(rhs.type()) && lhs.id() == "member")
     member_side = &lhs;
   else
     return nil_exprt();
@@ -746,8 +746,8 @@ exprt python_converter::handle_none_comparison(
   const exprt &rhs)
 {
   const bool is_eq = (op == "Eq" || op == "Is");
-  const bool lhs_is_none = (lhs.type() == none_type());
-  const bool rhs_is_none = (rhs.type() == none_type());
+  const bool lhs_is_none = type_utils::is_none_type(lhs.type());
+  const bool rhs_is_none = type_utils::is_none_type(rhs.type());
 
   // Only handle actual None comparisons
   if (!lhs_is_none && !rhs_is_none)
@@ -785,7 +785,7 @@ exprt python_converter::handle_none_comparison(
     if (
       non_none.is_constant() && (!non_none.type().is_pointer() ||
                                  (non_none.type().is_pointer() &&
-                                  non_none.type().subtype() != bool_type() &&
+                                  !type_utils::is_none_type(non_none.type()) &&
                                   non_none.type().subtype() != empty_typet() &&
                                   !non_none.type().subtype().is_array())))
     {
@@ -887,44 +887,79 @@ static bool has_starred(const nlohmann::json &elts)
   });
 }
 
-/// The list and element index that an `x, y = list` under @p node binds to
-/// @p name when no other statement binds it, or {"", -1}. Function and class
-/// definitions (kinds ending in "Def") are skipped: their names are scoped
-/// separately.
-static std::pair<std::string, long long> unpacked_element(
-  const nlohmann::json &module,
+/// The index of @p name among @p elts when it is there once, before any
+/// starred element. -1 otherwise.
+static long long
+index_before_star(const nlohmann::json &elts, const std::string &name)
+{
+  long long index = -1;
+  bool starred = false;
+  for (std::size_t i = 0; i < elts.size(); ++i)
+  {
+    starred |= elts[i].value("_type", "") == "Starred";
+    if (json_utils::count_name_bindings(elts[i], name) == 0)
+      continue;
+    if (starred || index >= 0)
+      return -1;
+    index = static_cast<long long>(i);
+  }
+  return index;
+}
+
+/// The list and element index of each `x, y = list` under @p node that binds
+/// @p name, adding to @p bindings how many times it does. The index is -1 when
+/// @p name is not one plain target before any starred one. Function and
+/// class definitions (kinds ending in "Def") are skipped: their names are
+/// scoped separately.
+static void unpackings_of(
   const nlohmann::json &node,
-  const std::string &name)
+  const std::string &name,
+  std::vector<std::pair<std::string, long long>> &sites,
+  std::size_t &bindings)
 {
   const std::string kind = node.is_object() ? node.value("_type", "") : "";
   if (kind.ends_with("Def"))
-    return {"", -1};
+    return;
   if (kind == "Assign" && node["value"].value("_type", "") == "Name")
   {
     const std::string list = node["value"]["id"].get<std::string>();
-    if (unpacks_name(node, list))
+    const std::size_t here = json_utils::count_name_bindings(node, name);
+    if (unpacks_name(node, list) && here > 0)
     {
-      const nlohmann::json &elts = node["targets"][0]["elts"];
-      const bool bound_here_only =
-        json_utils::count_name_bindings(node, name) ==
-        json_utils::count_name_bindings(module, name);
-      for (std::size_t i = 0;
-           bound_here_only && !has_starred(elts) && i < elts.size();
-           ++i)
-        if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
-          return {list, static_cast<long long>(i)};
+      sites.emplace_back(
+        list, index_before_star(node["targets"][0]["elts"], name));
+      bindings += here;
+      return;
     }
   }
   for (const auto &child : node)
     if (child.is_structured())
-      if (auto found = unpacked_element(module, child, name); found.second >= 0)
-        return found;
-  return {"", -1};
+      unpackings_of(child, name, sites, bindings);
+}
+
+/// The list and element index that @p name holds when every binding of it is
+/// an `x, y = list`, or `x, *rest = list` with @p name before the star, and
+/// all of them unpack the same list at the same index, or {"", -1}. The
+/// index is -1 when @p name is not one plain target before any star.
+static std::pair<std::string, long long>
+unpacked_element(const nlohmann::json &module, const std::string &name)
+{
+  std::vector<std::pair<std::string, long long>> sites;
+  std::size_t bindings = 0;
+  unpackings_of(module["body"], name, sites, bindings);
+  if (
+    sites.empty() ||
+    bindings != json_utils::count_name_bindings(module, name) ||
+    std::any_of(sites.begin(), sites.end(), [&](const auto &site) {
+      return site != sites.front();
+    }))
+    return {"", -1};
+  return sites.front();
 }
 
 /// "list[i]" when @p node reads element i of a module-level list literal whose
-/// elements are never replaced: `list[i]` with a constant i, or a name bound
-/// only by one `x, y = list`. "" otherwise.
+/// elements are never replaced: `list[i]` with a constant i, or a name every
+/// binding of which unpacks the list at that index. "" otherwise.
 static std::string
 list_element_read(const nlohmann::json &module, const nlohmann::json &node)
 {
@@ -938,8 +973,7 @@ list_element_read(const nlohmann::json &module, const nlohmann::json &node)
       node["value"]["id"].get<std::string>(),
       node["slice"]["value"].get<long long>()};
   else if (node.value("_type", "") == "Name")
-    element =
-      unpacked_element(module, module["body"], node["id"].get<std::string>());
+    element = unpacked_element(module, node["id"].get<std::string>());
   const auto &[list, index] = element;
   const nlohmann::json *value =
     list.empty() ? nullptr : json_utils::top_level_value(module, list);
@@ -1231,10 +1265,9 @@ exprt python_converter::handle_string_type_mismatch(
   // Bail out on void* vs string;
   // the caller's strcmp path handles it instead of folding to a static False
   // (the void* may hold a string).
-  auto is_void_ptr = [](const typet &t) {
-    return t.is_pointer() && t.subtype().id() == "empty";
-  };
-  if (is_void_ptr(lhs.type()) || is_void_ptr(rhs.type()))
+  if (
+    python_expr::is_void_pointer(lhs.type()) ||
+    python_expr::is_void_pointer(rhs.type()))
     return nil_exprt();
 
   exprt lhs_char_value = python_char_utils::get_char_value_as_int(lhs, false);
@@ -1270,8 +1303,7 @@ exprt python_converter::erased_type_argument(const nlohmann::json &node)
     return nil_exprt();
 
   exprt value = get_expr(node["args"][0]);
-  const bool erased =
-    value.type().is_pointer() && value.type().subtype().id() == "empty";
+  const bool erased = python_expr::is_void_pointer(value.type());
   if (!erased && !type_handler_.is_tagged_scalar_type(value.type()))
     return nil_exprt();
   return value;

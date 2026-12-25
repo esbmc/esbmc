@@ -2451,6 +2451,8 @@ regression/esbmc-unix/partial_order_atomic_object_race
 regression/esbmc-unix/partial_order_atomic_object_race_fail
 regression/esbmc-unix/partial_order_atomic_rmw
 regression/esbmc-unix/partial_order_atomic_rmw_fail
+regression/esbmc-unix/partial_order_atomic_rmw_deref
+regression/esbmc-unix/partial_order_atomic_rmw_deref_fail
 regression/esbmc-unix/partial_order_atomic_rmw_lvalue
 regression/esbmc-unix/partial_order_atomic_rmw_lvalue_fail
 regression/esbmc-unix/partial_order_events_halt
@@ -3183,7 +3185,7 @@ regression/python/github_8389_validator_fail
 regression/python/github_8389_rebound_class_unsupported
 regression/python/github_8389_local_rebound
 regression/python/github_8389_decorated_unsupported
-regression/python/github_8389_redefined_unsupported
+regression/python/github_8389_redefined
 regression/python/github_8389_param_value
 regression/python/github_8389_param_value_fail
 regression/python/github_8670_forwarded

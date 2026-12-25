@@ -16,6 +16,7 @@
 //
 // As a result, this particular class is due for some serious maintenance.
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -195,13 +196,6 @@ public:
   void join_array_indexes();
   void record_index(unsigned int arrid, const expr2tc &idx);
   void add_array_equalities();
-  void add_array_equality(
-    unsigned int arr1_id,
-    unsigned int arr2_id,
-    unsigned int arr1_update,
-    unsigned int arr2_update,
-    smt_astt &result,
-    unsigned int start_pos = 0);
   void execute_array_trans(
     array_update_vect &data,
     unsigned int arr,
@@ -337,9 +331,9 @@ public:
     unsigned int arr1_update_num;
     unsigned int arr2_update_num;
 
-    // Mutable to allow the creation of an equality without a symbol, then
-    // reading that from this structure.
-    mutable smt_astt result;
+    // Implies equality at every index in [0, bound_indexes).
+    smt_astt result;
+    unsigned int bound_indexes;
   };
 
   std::multimap<unsigned int, struct array_equality> array_equalities;
@@ -434,7 +428,8 @@ public:
 
   // Index map, between index expressions, and where the value for that index
   // actually sits in ast vectors.
-  std::vector<index_map_containert> expr_index_map;
+  // A deque, as converting an element may add an array while another is walked.
+  std::deque<index_map_containert> expr_index_map;
 
   // Storage of the sets of arrays that other arrays interact with.
   struct touched_array

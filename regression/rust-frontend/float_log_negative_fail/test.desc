@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x == 0\.0 \|\| !x\.ln\(\)\.is_nan\(\)
+^VERIFICATION FAILED$

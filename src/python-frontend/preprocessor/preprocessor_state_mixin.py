@@ -18,6 +18,7 @@ class PreprocessorStateMixin:
         self.iterator_classes = set()
         self.iterator_params = set()
         self.helper_functions_added = False
+        self.range_getitem_helper_added = False
         self.functionKwonlyParams = {}
         self.static_methods = set()
         self.is_entry_module = False
@@ -58,6 +59,7 @@ class PreprocessorStateMixin:
         self.comprehension_targets = set()
         self.outer_stored_names = set()
         self.rebindable_names = None
+        self.rebindable_attributes = set()
         self.functools_reduce_names = set()
         self.functools_module_names = set()
         self.minmax_key_counter = 0

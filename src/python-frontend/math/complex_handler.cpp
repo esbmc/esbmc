@@ -3,6 +3,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/math/python_math.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_expr_builder.h>
 
 #include <irep2/irep2_utils.h>
@@ -229,12 +230,6 @@ exprt complex_handler::complex_exp(
 // Numeric normalisation helpers
 // -----------------------------------------------------------------------
 
-static bool is_real_numeric_type(const type2tc &t)
-{
-  return is_floatbv_type(t) || is_signedbv_type(t) || is_unsignedbv_type(t) ||
-         is_bool_type(t);
-}
-
 exprt complex_handler::promote_int_arith_to_double(
   const exprt &input_expr,
   std::size_t depth) const
@@ -284,7 +279,7 @@ exprt complex_handler::promote_int_arith_to_double(
     return input_expr;
 
   const typet &expr_type = input_expr.type();
-  if (!is_real_numeric_type(python_expr::scalar_probe_type(expr_type)))
+  if (!type_utils::is_number_type(python_expr::scalar_probe_type(expr_type)))
     return input_expr;
 
   return python_expr::build_plain_typecast(input_expr, dt);
@@ -398,7 +393,7 @@ exprt complex_handler::handle_binary_op(
       return "float";
     if (is_signedbv_type(t2) || is_unsignedbv_type(t2))
       return "int";
-    if (t.is_array() && t.subtype() == char_type())
+    if (t.is_array() && type_utils::is_char_integer(t.subtype()))
       return "str";
     if (t.is_array())
       return "bytes";
@@ -411,7 +406,7 @@ exprt complex_handler::handle_binary_op(
   };
 
   auto is_real_numeric = [](const typet &t) -> bool {
-    return is_real_numeric_type(python_expr::scalar_probe_type(t));
+    return type_utils::is_number_type(python_expr::scalar_probe_type(t));
   };
 
   auto is_compatible_numeric = [&](const exprt &e) -> bool {

@@ -156,9 +156,10 @@ static expr2tc flatten_to_bitvector(const expr2tc &new_expr)
 
   // If it is a struct, concat all members into a big bitvector
   // TODO: this is similar to concat array elements, should we merge them?
-  if (is_struct_type(new_expr))
+  if (has_struct_layout(new_expr))
   {
-    const struct_type2t &structtype = to_struct_type(new_expr->type);
+    const type2tc layout = struct_layout(new_expr->type);
+    const struct_type2t &structtype = to_struct_type(layout);
 
     // Zero-width members (e.g. empty C++ class fields) contribute no bits
     // and must be excluded: SMT backends reject width-0 bit-vector sorts
@@ -377,7 +378,7 @@ void smt_solver_baset::end_step()
 {
   step_sources.insert(step_flattens.begin(), step_flattens.end());
   if (!step_assigned.empty() && !step_sources.empty())
-    ptr_flow[step_assigned] = {ctx_level, step_sources};
+    ptr_flow.try_emplace(step_assigned, ctx_level, step_sources);
   step_guard = nullptr;
   step_sources.clear();
   step_flattens.clear();
@@ -622,7 +623,9 @@ smt_astt smt_solver_baset::convert_pointer_bitcast(
     pointer_repr_applies(to_type, from->type))
     return decode_pointer_repr(from, to_type);
 
-  if (is_pointer_type(to_type) && (is_struct_type(from) || is_array_type(from)))
+  if (
+    is_pointer_type(to_type) &&
+    (has_struct_layout(from) || is_array_type(from)))
     return convert_ast(bitcast2tc(to_type, flatten_to_bitvector(from)));
 
   return nullptr;
@@ -638,7 +641,7 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
 
   // Converting from struct/array to fp, we simply convert it to bv and use
   // the bv to fp method to do the job for us
-  if (is_struct_type(new_from) || is_array_type(new_from))
+  if (has_struct_layout(new_from) || is_array_type(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   // A pointer's bits read as a double, e.g. a list cell holding an object
@@ -687,20 +690,21 @@ smt_astt smt_solver_baset::convert_bitcast_to_struct(
 {
   expr2tc new_from = from;
 
-  // Converting from fp to struct, we simply convert the fp to bv and use
-  // the bv to struct method to do the job for us
-  if (is_floatbv_type(new_from))
+  // Converting from fp or a pointer to struct, we simply convert it to bv and
+  // use the bv to struct method to do the job for us
+  if (is_floatbv_type(new_from) || is_pointer_type(new_from))
     new_from = bitcast2tc(get_uint_type(new_from->type->get_width()), new_from);
 
   // Converting from an array or another struct, we convert it to bv and use
   // the bv to struct method to do the job for us
-  if (is_array_type(new_from) || is_struct_type(new_from))
+  if (is_array_type(new_from) || has_struct_layout(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   if (!is_bv_type(new_from) && !is_union_type(new_from))
     return nullptr;
 
-  const struct_type2t &structtype = to_struct_type(to_type);
+  const type2tc layout = struct_layout(to_type);
+  const struct_type2t &structtype = to_struct_type(layout);
 
   // We have to reconstruct the struct from the bitvector, so do it
   // by extracting the offsets+size of each member from the bitvector.
@@ -828,7 +832,9 @@ smt_astt smt_solver_baset::int_mode_fresh_fp_bits(
   assert_ast(mk_lt(bits, mk_smt_int(BigInt::power2(width))));
 
   // Unless the float is a NaN, its sign and whether it is zero still show in
-  // the bits: the sign bit, and a zero magnitude (#2579).
+  // the bits: the sign bit, and a zero magnitude (#2579). Under --ir a
+  // nondet float may be a NaN without a predicate, so only --ir-ieee can tell
+  // that the bits are no NaN pattern.
   smt_astt sign_bit = mk_smt_int(BigInt::power2(width - 1));
   smt_astt negative = ir_ieee_api->is_negative(fp);
   smt_astt sign_set = mk_le(sign_bit, bits);
@@ -839,10 +845,11 @@ smt_astt smt_solver_baset::int_mode_fresh_fp_bits(
     mk_and(
       mk_implies(is_zero, zero_magnitude),
       mk_implies(zero_magnitude, is_zero)));
+  smt_astt nan_bits = int_mode_bits_are_nan(bits, type);
+  if (ir_ieee)
+    facts = mk_and(facts, mk_not(nan_bits));
   if (nan)
-    facts = mk_and(
-      mk_implies(mk_not(nan), facts),
-      mk_implies(nan, int_mode_bits_are_nan(bits, type)));
+    facts = mk_ite(nan, nan_bits, facts);
   assert_ast(facts);
   return bits;
 }
@@ -931,8 +938,29 @@ smt_astt smt_solver_baset::int_mode_fp_from_bits(
     ir_ieee_api->merge_preds(chosen, same, key.first, value);
     value = chosen;
   }
+  for (const auto &c : int_mode_fp_constants)
+    if (c.width == width)
+      assert_ast(mk_implies(mk_eq(bits, c.bits), mk_eq(value, c.value)));
   int_mode_fp_bits_of.insert({{value, width}, {bits, ctx_level}});
   return value;
+}
+
+void smt_solver_baset::int_mode_note_fp_constant(
+  smt_astt value,
+  const ieee_floatt &c)
+{
+  // Bounded so a program with many literals pays a fixed cost per float.
+  constexpr size_t max_constants = 64;
+  if (
+    !ir_ieee || int_mode_fp_constants.size() >= max_constants ||
+    (c.is_zero() && c.get_sign()))
+    return;
+  const unsigned width = c.spec.width();
+  smt_astt bits = mk_smt_int(c.pack());
+  for (const auto &[key, entry] : int_mode_fp_bits_of)
+    if (key.second == width)
+      assert_ast(mk_implies(mk_eq(entry.first, bits), mk_eq(key.first, value)));
+  int_mode_fp_constants.push_back({value, bits, width, ctx_level});
 }
 
 /** The --ir leg of convert_bitcast to an integer type. Null when bits need
@@ -1014,13 +1042,13 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
     if (is_fixedbv_type(from))
       return convert_ast(from);
 
-    if (is_struct_type(from) || is_array_type(from))
+    if (has_struct_layout(from) || is_array_type(from))
       return convert_ast(flatten_to_bitvector(from));
 
     if (is_union_type(from))
       return convert_ast(from);
   }
-  else if (is_struct_type(to_type))
+  else if (has_struct_layout(to_type))
   {
     if (smt_astt structure = convert_bitcast_to_struct(from, to_type))
       return structure;
@@ -1040,7 +1068,7 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
 
     // Converting from struct to array, we convert it to bv and use the bv to
     // struct method to do the job for us
-    if (is_struct_type(new_from))
+    if (has_struct_layout(new_from))
       new_from = flatten_to_bitvector(new_from);
 
     if (is_bv_type(new_from) || is_union_type(new_from))

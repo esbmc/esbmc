@@ -70,7 +70,8 @@ public:
 
   // Entry points exercised by callers outside python_annotation.h.
   bool preprocess_constructor_calls(Json &node);
-  void preprocess_method_calls(const Json &node);
+  void preprocess_method_calls(const Json &node, bool in_class = false);
+  bool preprocess_def_method_calls(const Json &node, bool in_class);
   std::vector<std::pair<std::string, std::string>>
   preprocess_receiver_method_calls(bool inside_functions = false);
   void retype_methods_called_on_receivers();
@@ -100,8 +101,7 @@ public:
   }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
-  std::string
-  promote_to_float_operand(const Json &stmt, const std::string &type);
+  std::string arithmetic_result_type(const Json &stmt, const std::string &type);
   bool annotate_from_call_sites(
     Json &root,
     Json &param,
@@ -246,10 +246,20 @@ private:
   std::string get_argument_type(const Json &arg);
   std::string get_dict_literal_type(const Json &dict_value);
   std::string get_call_type(const Json &arg);
+  /// Whether a call of @p name in this module reaches the builtin: no def
+  /// of the module shadows it.
+  bool reaches_builtin(const std::string &name) const
+  {
+    return json_utils::try_find_function(ast_["body"], name).empty();
+  }
   std::string module_call_type(const Json &call);
   std::string
   specialised_call_type(const std::string &func_name, const Json &call);
   std::string user_method_call_type(const Json &call);
+  std::string
+  user_method_type(const std::string &receiver, const std::string &method);
+  std::string
+  operator_result_type(const Json &binop, const std::string &left_type);
   std::string get_attribute_type(const Json &arg);
   std::string class_attribute_type(
     const std::string &cls,
@@ -288,6 +298,7 @@ private:
   std::string imported_call_type(const Json &call);
   std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);
+  bool is_function_arm(const Json &arm);
   InferResult infer_type_from_ifexp(
     const Json &ifexp_node,
     const Json &body,
@@ -500,6 +511,8 @@ private:
   bool is_missing_method_call(const Json &value);
   bool stores_call_on_unannotated_param(const Json &element);
   std::string returned_optional_scalar(const Json &function, const Json &body);
+  bool returns_name_stored_none(const Json &function, const Json &body);
+  bool may_return_none(const Json &function);
   void collect_name_stores(
     const std::string &name,
     const Json &body,

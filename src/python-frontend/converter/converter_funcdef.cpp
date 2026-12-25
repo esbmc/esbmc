@@ -257,11 +257,12 @@ bool only_called_in_frame(
 /// such as a decorator's (#8419); it carries no such metadata.
 bool is_cell_type(const typet &type)
 {
-  return type.is_bool() || type.is_signedbv() || type.is_unsignedbv() ||
-         type.is_floatbv() || type.is_fixedbv() ||
-         (type.is_pointer() &&
-          (type.subtype().is_code() || type.subtype().is_empty())) ||
-         type_utils::is_string_type(type);
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_bool_type(probe) || is_signedbv_type(probe) ||
+         is_unsignedbv_type(probe) || is_floatbv_type(probe) ||
+         is_fixedbv_type(probe) ||
+         (type.is_pointer() && type.subtype().is_code()) ||
+         python_expr::is_void_pointer(type) || type_utils::is_string_type(type);
 }
 
 /// Whether @p node, outside any nested scope, holds `return <lambda>`.
@@ -1627,22 +1628,6 @@ find_function_def(const nlohmann::json &module_body, const std::string &name)
   return nullptr;
 }
 
-// True when `param_name` is ever the *base* or the (bare-variable) *index*
-// of a Subscript node anywhere in `node` -- i.e. it plays either role in an
-// `a[mask]` pattern (fancy/boolean-mask indexing).
-// Ordinary C-style array-to-pointer decay (pointer-to-element, or
-// pointer-to-row for a 2-D array) erases enough shape information that a
-// mask array is indistinguishable from a scalar pointer, so a parameter
-// flagged here decays to pointer-to-*whole-array* instead (see
-// register_function_argument), preserving its length/rank for the
-// SUBSCRIPT converter to recognize.
-static bool
-is_name_target(const nlohmann::json &target, const std::string &name)
-{
-  return target.is_object() && target.value("_type", "") == "Name" &&
-         target.value("id", "") == name;
-}
-
 static bool is_integer_valued(const nlohmann::json &value)
 {
   if (!value.is_object())
@@ -1668,16 +1653,16 @@ statement_binds_integer(const std::string &name, const nlohmann::json &node)
            node["annotation"].is_object() &&
            node["annotation"].value("id", "") == "int";
   if (type == "AnnAssign")
-    return is_name_target(node["target"], name) &&
+    return is_name(node["target"], name) &&
            node["annotation"].value("id", "") == "int";
   if (type == "For")
-    return is_name_target(node["target"], name) &&
+    return is_name(node["target"], name) &&
            node["iter"].value("_type", "") == "Call" &&
            node["iter"]["func"].value("id", "") == "range";
   if (type != "Assign" || !node.contains("targets"))
     return false;
   for (const auto &target : node["targets"])
-    if (is_name_target(target, name) && is_integer_valued(node["value"]))
+    if (is_name(target, name) && is_integer_valued(node["value"]))
       return true;
   return false;
 }
@@ -1714,6 +1699,15 @@ static bool is_variable_index_subscript_of(
          !binds_integer_index(index, function);
 }
 
+// True when `param_name` is ever the *base* or the (bare-variable) *index*
+// of a Subscript node anywhere in `node` -- i.e. it plays either role in an
+// `a[mask]` pattern (fancy/boolean-mask indexing).
+// Ordinary C-style array-to-pointer decay (pointer-to-element, or
+// pointer-to-row for a 2-D array) erases enough shape information that a
+// mask array is indistinguishable from a scalar pointer, so a parameter
+// flagged here decays to pointer-to-*whole-array* instead (see
+// register_function_argument), preserving its length/rank for the
+// SUBSCRIPT converter to recognize.
 static bool param_used_in_variable_index_subscript(
   const std::string &param_name,
   const nlohmann::json &node,
@@ -1808,7 +1802,7 @@ void python_converter::refine_any_param_to_list(
   const std::string param_name = param_arg.get_base_name().as_string();
   if (param_name == "self" || param_name == "cls" || param_name.empty())
     return;
-  if (param_arg.type() != any_type())
+  if (!python_expr::is_void_pointer(param_arg.type()))
     return;
 
   const std::string param_id = param_arg.cmt_identifier().as_string();
@@ -2221,7 +2215,7 @@ void python_converter::refine_any_param_from_elements(
   size_t param_index)
 {
   if (
-    param_arg.type() != any_type() ||
+    !python_expr::is_void_pointer(param_arg.type()) ||
     !only_called_directly(*ast_json, func_name))
     return;
   std::vector<numpy_param_call_site> call_sites;
@@ -2312,13 +2306,13 @@ bool python_converter::record_literal_positions(
   const std::vector<nlohmann::json> &literals,
   const std::vector<typet> &kinds)
 {
-  const typet list_type = type_handler_.get_list_type();
   auto elem_id = [&](size_t i) {
-    return kinds[i] == list_type ? id + "$" + std::to_string(i) : "";
+    return type_handler::is_list_type(kinds[i]) ? id + "$" + std::to_string(i)
+                                                : "";
   };
   for (size_t i = 0; i < kinds.size(); ++i)
     if (
-      kinds[i] == list_type &&
+      type_handler::is_list_type(kinds[i]) &&
       !record_literal_elements(elem_id(i), nested_lists(literals, i), false))
       return false;
   for (size_t i = 0; i < kinds.size(); ++i)
@@ -2350,7 +2344,7 @@ bool python_converter::record_literal_elements(
       }))
   {
     const std::string elem_id =
-      pooled[0] == type_handler_.get_list_type() ? id + "$elem" : "";
+      type_handler::is_list_type(pooled[0]) ? id + "$elem" : "";
     if (
       !elem_id.empty() &&
       !record_literal_elements(elem_id, nested_lists(literals, {}), false))
@@ -2379,9 +2373,7 @@ bool python_converter::mixes_str_and_number(
   const std::vector<typet> &kinds) const
 {
   return element_type_registry::mixes_str_and_number(kinds) &&
-         std::none_of(kinds.begin(), kinds.end(), [this](const typet &t) {
-           return t == type_handler_.get_list_type();
-         });
+         std::none_of(kinds.begin(), kinds.end(), type_handler::is_list_type);
 }
 
 /// When every call site passes parameter \p param_index of \p func_name a
@@ -2405,7 +2397,7 @@ bool python_converter::seed_mixed_call_site_elements(
     return false;
   const std::vector<typet> pooled = pooled_kinds(kinds);
   const auto lists =
-    std::count(pooled.begin(), pooled.end(), type_handler_.get_list_type());
+    std::count_if(pooled.begin(), pooled.end(), type_handler::is_list_type);
   if (lists != 0 && lists != (std::ptrdiff_t)pooled.size())
   {
     const bool positional =
@@ -2753,7 +2745,8 @@ narrow_element_at_depth(const typet &array, std::size_t depth)
     element = element.subtype();
   }
   const bool python_integer_width =
-    element.is_signedbv() && to_signedbv_type(element).get_width() == 64;
+    is_signedbv_type(python_expr::scalar_probe_type(element)) &&
+    to_signedbv_type(element).get_width() == 64;
   if (
     element.is_array() || !type_utils::is_numpy_scalar_type(element) ||
     python_integer_width)
@@ -2978,23 +2971,6 @@ std::optional<typet> python_converter::try_infer_numpy_array_arg_type(
   return literal_numpy_array_type(literal_call);
 }
 
-// True when `node` (or, recursively, any of its descendants) reads one of
-// the numpy metadata/methods that need a statically known shape --
-// `.shape`/`.ndim`/`.size`/`.T` on `param_name`, or `numpy.transpose`/
-// `numpy.sort`/`numpy.argsort` (module or method form) applied to it.
-// Deliberately excludes `len()`: unlike the others, len(a) on a symbolic-
-// shape parameter is already handled soundly elsewhere (it resolves to the
-// dynamic list-size runtime call, not a static shape read), so rejecting it
-// here would be a regression, not a fix -- see array_param_shape_symbolic_
-// len_success.
-static bool is_numpy_static_shape_name(
-  const nlohmann::json &node,
-  const std::string &param_name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == param_name;
-}
-
 // `param_name.shape`/`.ndim`/`.size`/`.T`. Split out of
 // uses_numpy_static_shape_op to keep its own decision count down.
 static bool is_numpy_static_shape_attribute_of(
@@ -3003,7 +2979,7 @@ static bool is_numpy_static_shape_attribute_of(
 {
   if (
     node.value("_type", "") != "Attribute" || !node.contains("value") ||
-    !is_numpy_static_shape_name(node["value"], param_name))
+    !is_name(node["value"], param_name))
     return false;
 
   static const std::set<std::string> shape_attrs = {
@@ -3033,10 +3009,9 @@ static bool is_numpy_static_shape_call_on(
 
   if (
     node.contains("args") && !node["args"].empty() &&
-    is_numpy_static_shape_name(node["args"][0], param_name))
+    is_name(node["args"][0], param_name))
     return true;
-  return func.contains("value") &&
-         is_numpy_static_shape_name(func["value"], param_name);
+  return func.contains("value") && is_name(func["value"], param_name);
 }
 
 // True when `node` (or, recursively, any of its descendants) reads one of
@@ -3188,7 +3163,8 @@ void python_converter::reject_if_symbolic_shape_param(
 {
   if (
     numpy_array_param || arg_name == "self" || arg_name == "cls" ||
-    (arg_type != any_type() && arg_type != type_handler_.get_list_type()))
+    (!python_expr::is_void_pointer(arg_type) &&
+     !type_handler::is_list_type(arg_type)))
     return;
 
   if (
@@ -3270,7 +3246,7 @@ sole_local_numpy_literal(const nlohmann::json &def, const std::string &name)
       target = &stmt["target"];
     const nlohmann::json value = stmt.value("value", nlohmann::json());
     if (
-      target != nullptr && is_name_target(*target, name) &&
+      target != nullptr && is_name(*target, name) &&
       (is_numpy_array_literal_call(value) ||
        is_numpy_literal_constructor(value)))
       return &stmt["value"];
@@ -5680,7 +5656,8 @@ python_converter::infer_numpy_view_param_type(
 {
   if (
     numpy_array_param || arg_name == "self" || arg_name == "cls" ||
-    (arg_type != any_type() && arg_type != type_handler_.get_list_type()))
+    (!python_expr::is_void_pointer(arg_type) &&
+     !type_handler::is_list_type(arg_type)))
     return std::nullopt;
   typet elem_type;
   numpy_scalar_pointer_view_infot info;
@@ -5935,6 +5912,24 @@ void python_converter::prepend_runtime_numpy_view_prologue(
     function_body.operands().begin(), prologue.begin(), prologue.end());
 }
 
+// Declares each walrus target local to the function at the top of its body.
+// A walrus binds through a plain assignment, which declares nothing, so a
+// recursive call shared the caller's binding (#12986).
+void python_converter::declare_walrus_locals(
+  const std::string &function_id,
+  exprt &function_body)
+{
+  exprt::operandst declarations;
+  for (const std::string &local : walrus_locals_)
+  {
+    const symbolt *symbol = symbol_table_.find_symbol(local);
+    if (symbol && !symbol->is_parameter && is_local_of(local, function_id))
+      declarations.push_back(code_declt(symbol_expr(*symbol)));
+  }
+  function_body.operands().insert(
+    function_body.operands().begin(), declarations.begin(), declarations.end());
+}
+
 static const char *const runtime_view_call_error =
   "TypeError: passing a numpy view whose layout is read at run time to a "
   "function is supported only where the call is what its statement "
@@ -6135,7 +6130,8 @@ size_t python_converter::register_function_argument(
   bool numpy_array_param = false;
   if (
     arg_name != "self" && arg_name != "cls" &&
-    (arg_type == any_type() || arg_type == type_handler_.get_list_type()))
+    (python_expr::is_void_pointer(arg_type) ||
+     type_handler::is_list_type(arg_type)))
   {
     typet inferred_array_type;
     std::set<std::string> visiting;
@@ -6171,7 +6167,7 @@ size_t python_converter::register_function_argument(
   // Same idea, but for a parameter fed a dynamically-typed local variable.
   if (
     !numpy_array_param && arg_name != "self" && arg_name != "cls" &&
-    arg_type == any_type() &&
+    python_expr::is_void_pointer(arg_type) &&
     try_infer_dynamic_param_type(callee, arg_name, type.arguments().size()))
   {
     arg_type = type_handler_.get_tagged_object_type();
@@ -6271,6 +6267,7 @@ size_t python_converter::register_function_argument(
   {
     get_typechecker().cache_annotation_types(
       *stored_param, element["annotation"]);
+    stored_param->is_set = type_utils::is_set_annotation(element["annotation"]);
 
     seed_list_param_element_type(element, id, arg_id, inserted_index);
   }
@@ -6481,7 +6478,7 @@ void python_converter::validate_return_paths(
   if (
     type.return_type().is_empty() ||
     type.return_type().id() == typet::t_empty ||
-    type.return_type() == none_type() ||
+    type_utils::is_none_type(type.return_type()) ||
     type.return_type().id() == "constructor" ||
     !function_has_missing_return_paths(function_node))
   {
@@ -6636,13 +6633,13 @@ void python_converter::upgrade_param_type_from_default(
   code_typet::argumentt &param_arg,
   const exprt &default_expr)
 {
-  if (param_arg.type() != any_type())
+  if (!python_expr::is_void_pointer(param_arg.type()))
     return;
 
   const typet &default_type = default_expr.type();
   const bool is_function_pointer =
     default_type.is_pointer() && default_type.subtype().is_code();
-  if (!is_function_pointer && default_type != type_handler_.get_list_type())
+  if (!is_function_pointer && !type_handler::is_list_type(default_type))
     return;
 
   param_arg.type() = default_type;
@@ -7147,7 +7144,7 @@ typet python_converter::optional_return_type(
     !type_utils::annotation_admits_none(returns))
     return typet();
   // A list is a pointer, NULL for None, as Optional[list] declares it.
-  if (declared == type_handler_.get_list_type())
+  if (type_handler::is_list_type(declared))
     return declared;
   if (!unannotated)
     return type_handler_.build_optional_type(declared);
@@ -7409,20 +7406,24 @@ void python_converter::note_guessed_return(const nlohmann::json &function_node)
     guessed_return_functions_.insert(function_node["name"].get<std::string>());
 }
 
-// Some `return` in `body` adds two parameters that are both tagged, which
-// gives a tagged value whatever the return annotation was inferred as (#10343).
+// Some `return` in `body` adds a tagged parameter and one that is tagged or a
+// str, which gives a tagged value whatever the return annotation was inferred
+// as (#10343).
 static bool returns_sum_of_tagged_params(
   const nlohmann::json &body,
   const code_typet &type,
   const type_handler &types)
 {
-  auto tagged_param = [&](const nlohmann::json &node) {
+  // 2 for a tagged parameter, 1 for a str one, 0 for anything else, so that a
+  // product of 2 or more is a tagged value added to a tagged value or a str.
+  auto rank = [&](const nlohmann::json &node) {
     for (const auto &arg : type.arguments())
       if (
         node.value("_type", std::string()) == "Name" &&
         node.value("id", std::string()) == arg.get_base_name().as_string())
-        return types.is_tagged_scalar_type(arg.type());
-    return false;
+        return 2 * types.is_tagged_scalar_type(arg.type()) +
+               types.is_string_type(arg.type());
+    return 0;
   };
   for (const auto &stmt : body)
   {
@@ -7431,7 +7432,7 @@ static bool returns_sum_of_tagged_params(
       stmt.value("_type", std::string()) == "Return" && value.is_object() &&
       value.value("_type", std::string()) == "BinOp" &&
       value["op"].value("_type", std::string()) == "Add" &&
-      tagged_param(value["left"]) && tagged_param(value["right"]))
+      rank(value["left"]) * rank(value["right"]) >= 2)
       return true;
     for (const char *key : {"body", "orelse"})
       if (
@@ -7781,6 +7782,7 @@ void python_converter::get_function_definition(
     // own unconditional statements — see the retype gate in get_var_assign.
     function_body = get_function_body_or_unsupported(function_node);
     prepend_runtime_numpy_view_prologue(id.to_string(), function_body);
+    declare_walrus_locals(id.to_string(), function_body);
     clear_presence_flags(type, function_body);
   }
 

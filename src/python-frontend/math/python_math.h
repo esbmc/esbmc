@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 class python_converter;
 class type_handler;
@@ -63,6 +64,11 @@ private:
   /// symbol-table lookups in hot math call paths.
   const symbolt &
   get_c_math_symbol_cached(const char *symbol_id, const char *display_name);
+
+  /// {lhs // rhs, lhs % rhs} as CPython computes them for float operands, when
+  /// both are constants, possibly negated, and rhs is nonzero.
+  std::optional<std::pair<double, double>>
+  try_fold_float_divmod(const exprt &lhs, const exprt &rhs) const;
 
 public:
   /// Resolve a constant-like expression (constant or constant-valued symbol)
@@ -254,13 +260,20 @@ public:
    *
    * Python 3's / operator always performs floating-point division,
    * even with integer operands. This function promotes operands to float
-   * and sets up IEEE floating-point division.
+   * and sets up IEEE floating-point division. With @p round_once, two ints
+   * under --ir-ieee are divided in a wider format, and the caller casts the
+   * result to double.
    *
    * @param lhs Left operand (modified to float if needed)
    * @param rhs Right operand (modified to float if needed)
    * @param bin_expr Binary expression (modified to ieee_div)
+   * @param round_once Whether an int operand is a Python int
    */
-  void handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr) const;
+  void handle_float_division(
+    exprt &lhs,
+    exprt &rhs,
+    exprt &bin_expr,
+    bool round_once) const;
 
   /**
    * @brief Promote integer expression to floating-point type

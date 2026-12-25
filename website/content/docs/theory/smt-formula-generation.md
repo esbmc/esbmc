@@ -14,6 +14,65 @@ to a file, which is useful for:
 - Feeding the formula to an external SMT solver or analysis tool
 - Debugging unexpected verification results
 
+## From program to formula {#ssa}
+
+Symbolic execution walks the GOTO program, inlining calls and unrolling loops
+up to the bound, and renames every assignment to a fresh version of its
+variable, so the result is in **static single assignment** (SSA) form. After a
+branch, a guarded choice (`guard ? x#2 : x#4`) picks the version that reaches
+the join point. Each assertion becomes a **verification condition**: the
+assignments and assumptions on the paths to it (*C*) and the claim (*P*),
+guarded by the condition under which execution reaches it. ESBMC asks the
+solver whether *C* ∧ ¬(*P*₁ ∧ … ∧ *P*ₙ) is satisfiable; a model is a
+counterexample, and unsatisfiability means no claim fails within the explored
+bound. Before encoding, ESBMC simplifies the equation and slices away
+assignments the claims do not depend on.
+
+`--show-vcc` prints the result. For
+
+```c
+int nondet_int();
+struct pt { int x, y; };
+int main()
+{
+  int a = nondet_int();
+  struct pt p = {0, 0};
+  if (a > 0)
+    p.x = a;
+  else
+    p.x = -a;
+  assert(p.x >= 0);
+  return 0;
+}
+```
+
+ESBMC prints (Bitwuzla and Z3 give the same VCCs):
+
+```
+assertion p.x >= 0
+{-1} main::$tmp::return_value$_nondet_int$1?1!0&0#1 == nondet_symbol(symex::nondet0)
+{-2} a?1!0&0#1 == main::$tmp::return_value$_nondet_int$1?1!0&0#1
+{-3} goto_symex::guard?0!0&0#1 == a?1!0&0#1 > 0
+{-4} p::0?1!0&0#2 == a?1!0&0#1
+{-5} p::0?1!0&0#4 == -a?1!0&0#1
+{-6} p::0?1!0&0#5 == (goto_symex::guard?0!0&0#1 ? p::0?1!0&0#2 : p::0?1!0&0#4)
+|--------------------------
+{1} execution_statet::\guard_exec?0!0 => p::0?1!0&0#5 >= 0
+```
+
+Lines `{-N}` are the constraints and `{1}` is the claim; `#N` is the SSA
+version. The claim fails for `a = -2147483648`, where `-a` overflows.
+
+`p::0` is field `x` of `p` as a variable of its own. By default, symbolic
+execution gives each field of a struct object its own SSA name when pointers
+reach the object only as a whole or through one member (**field-sensitive
+SSA**, [#11957](https://github.com/esbmc/esbmc/pull/11957)), so an update of
+one field does not copy the whole struct. It is skipped for programs that may
+create threads. With `--no-field-sensitive-ssa`, `p` stays one SSA variable and
+each update assigns a whole struct value
+(`p?1!0&0#4 == { .x=-a?1!0&0#1, .y=0 }`); the verdict is the same. See the
+[usage guide](/docs/usage) for the other cases in which the split is not made.
+
 ## Generating a Formula
 
 Use `--smtlib --smt-formula-only --output` to dump the formula in
@@ -105,20 +164,43 @@ SUCCESSFUL` under `--ir`:
 - `double x > 1e300`, `assert(!isinf(x * 1e10))` (overflow);
 - `a[0] = -0.0; assert(!signbit(a[0]))` (signed zero).
 
+Nondeterministic inputs still start in range: a nondeterministic unsigned
+value lies in `[0, 2^width)`, and each element of a nondeterministic array of
+at most 1024 integers narrower than 32 bits lies in its type's range
+([#12015](https://github.com/esbmc/esbmc/pull/12015),
+[#12216](https://github.com/esbmc/esbmc/pull/12216)). Arithmetic results are
+not reduced to their width.
+
 A `VERIFICATION SUCCESSFUL` under `--ir` is therefore not a proof for the C
 program. `--overflow-check` still adds its claims under `--ir`, so a signed
 overflow is reported as a property violation.
 
-**`--ir-ieee`.** Integers are encoded as under `--ir`. Floating-point results
+**`--ir-ieee`.** Integers of 32 bits or more are unbounded as under `--ir`.
+Integers narrower than 32 bits are kept in their type's range: a cast or an
+arithmetic result that leaves it is reduced modulo 2^width, while
+`--overflow-check` still reads the unreduced value
+([#12747](https://github.com/esbmc/esbmc/pull/12747)). Floating-point results
 stay `Real` values but follow IEEE 754 more closely
 (`src/solvers/smt/fp/ir_ieee_conv.h`):
 
 - each arithmetic result (and `sqrt`, `fma`, and narrowing or int-to-float
-  casts) is a fresh real inside a rounding enclosure of the exact result, of the
-  same sign, and equal to it only when it is provably representable
+  casts, including casts to `_Float16` and `__bf16` and from `long double`) is
+  a real inside a rounding enclosure of the exact result, of the same sign, and
+  equal to it only when it is provably representable
   ([#11841](https://github.com/esbmc/esbmc/pull/11841),
   [#11846](https://github.com/esbmc/esbmc/pull/11846),
-  [#11888](https://github.com/esbmc/esbmc/pull/11888)). Single and double
+  [#11888](https://github.com/esbmc/esbmc/pull/11888),
+  [#12768](https://github.com/esbmc/esbmc/pull/12768)). The rounded value is a
+  function of the exact one, so two operations with the same exact result round
+  the same way ([#12095](https://github.com/esbmc/esbmc/pull/12095)). Results
+  ESBMC treats as representable include integer products and quotients within
+  the significand range, `x + x`, scaling by a constant power of two, and sums
+  of multiples of 2^-10
+  ([#12338](https://github.com/esbmc/esbmc/pull/12338),
+  [#12643](https://github.com/esbmc/esbmc/pull/12643),
+  [#12372](https://github.com/esbmc/esbmc/pull/12372),
+  [#12303](https://github.com/esbmc/esbmc/pull/12303),
+  [#12088](https://github.com/esbmc/esbmc/pull/12088)). Single and double
   precision use a per-mode enclosure under a constant rounding mode, and under a
   symbolic one (`fesetround` on some paths) the hull of the round-down and
   round-up enclosures, with overflow and underflow allowed to go either way
@@ -127,7 +209,11 @@ stay `Real` values but follow IEEE 754 more closely
   ([#11969](https://github.com/esbmc/esbmc/pull/11969));
 - an exact zero sum or difference gets the sign IEEE 754-2019 6.3 gives it: `-0`
   under round-toward-negative and `+0` otherwise, except that `x + x` keeps the
-  sign of a zero `x` ([#11992](https://github.com/esbmc/esbmc/pull/11992));
+  sign of a zero `x` ([#11992](https://github.com/esbmc/esbmc/pull/11992)).
+  Unary operations, `/`, `sqrt` and `remainder` also give a zero result its
+  IEEE 754 sign for `float` and `double`
+  ([#12023](https://github.com/esbmc/esbmc/pull/12023),
+  [#12745](https://github.com/esbmc/esbmc/pull/12745));
 - a result past the largest finite value saturates to an infinity, represented
   by a sentinel magnitude above every finite value, and an infinite operand
   propagates ([#11953](https://github.com/esbmc/esbmc/pull/11953));
@@ -138,13 +224,16 @@ stay `Real` values but follow IEEE 754 more closely
   [#11965](https://github.com/esbmc/esbmc/pull/11965)).
 
 The three floating-point examples above give `VERIFICATION FAILED` under
-`--ir-ieee`, as in the default encoding; the unsigned one still gives
-`VERIFICATION SUCCESSFUL`, because integers keep the `--ir` semantics and
-wrap-around is not modelled. The floating-point model is not bit-exact either: a
-store to heap memory, a union or through `memcpy` goes through bytes and loses
-NaN and the sign of zero (the `regression/ir-ra/ra-nan-through-heap` and
-`ra-neg-zero-through-heap` tests are marked `KNOWNBUG`). A `VERIFICATION
-SUCCESSFUL` under `--ir-ieee` is therefore not a proof for the C program either.
+`--ir-ieee`, as in the default encoding. The 32-bit `unsigned` one still gives
+`VERIFICATION SUCCESSFUL`, because 32-bit and wider integers do not wrap; the
+same check on an `unsigned char` (`c == 255`, `c = c + 1`, `assert(c != 0)`)
+gives `VERIFICATION FAILED`, as in the default encoding. NaN and the sign of
+zero are kept through heap stores, unions and `memcpy` (the
+`regression/ir-ra/ra-nan-through-heap` and `ra-neg-zero-through-heap` tests
+pass). The floating-point model is still not bit-exact: it is an enclosure of
+the IEEE 754 result. A `VERIFICATION SUCCESSFUL` under `--ir-ieee` is therefore
+not a proof for a C program that relies on wrap-around of integers 32 bits or
+wider.
 
 ## References
 
