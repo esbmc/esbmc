@@ -1,3 +1,4 @@
 regression/python/set_number_elements
 regression/python/set_number_literal_fail
 regression/python/set_number_difference_fail
+regression/python/set_number_eq_fail
