@@ -264,6 +264,9 @@ exprt python_list::compare(
       typet list_ptr = converter_.get_type_handler().get_list_type();
       func_type.arguments().push_back(code_typet::argumentt(list_ptr));
       func_type.arguments().push_back(code_typet::argumentt(list_ptr));
+      // The int, float and bool type ids.
+      func_type.arguments().insert(
+        func_type.arguments().end(), 3, code_typet::argumentt(size_type()));
       new_symbol.set_type(migrate_type(func_type));
 
       converter_.symbol_table().add(new_symbol);
@@ -291,6 +294,11 @@ exprt python_list::compare(
       is_pointer_type(migrate_symbol_type(*rhs_symbol))
         ? build_symbol(*rhs_symbol)
         : build_address_of(build_symbol(*rhs_symbol)));
+    const type_handler &th = converter_.get_type_handler();
+    set_eq_call.arguments().push_back(
+      th.tagged_scalar_type_id(long_long_int_type()));
+    set_eq_call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
+    set_eq_call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
     set_eq_call.type() = bool_type();
     set_eq_call.location() = loc;
     converter_.add_instruction(set_eq_call);
