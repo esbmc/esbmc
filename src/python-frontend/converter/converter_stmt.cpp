@@ -1598,10 +1598,7 @@ void python_converter::handle_assignment_type_adjustments(
     lhs_symbol && is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
     rhs.type().id() == "struct")
   {
-    const struct_typet &rhs_struct = to_struct_type(rhs.type());
-
-    // Check if RHS is a tuple (has tuple tag pattern)
-    if (rhs_struct.tag().as_string().find("tag-tuple") == 0)
+    if (tuple_handler::is_tuple_type(rhs.type()))
     {
       // Update symbol type from empty to concrete tuple type.
       lhs_symbol->set_type(migrate_type(rhs.type()));

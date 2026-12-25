@@ -2681,15 +2681,7 @@ bool function_call_expr::is_min_max_call() const
   if (args.size() == 1)
   {
     exprt arg = converter_.probe_expr(args[0]);
-    const typet &arg_type = converter_.ns.follow(arg.type());
-
-    // Check if it's a tuple (struct with tag-tuple prefix)
-    if (arg_type.id() == "struct")
-    {
-      const struct_typet &struct_type = to_struct_type(arg_type);
-      std::string tag = struct_type.tag().as_string();
-      return tag.starts_with("tag-tuple");
-    }
+    return tuple_handler::is_tuple_type(converter_.ns.follow(arg.type()));
   }
 
   // Single argument that's not a tuple falls through to general handler (for
@@ -3295,9 +3287,7 @@ bool function_call_expr::refuse_skipped_ordering(const typet &t) const
 {
   // A tuple orders by its items.
   const typet &followed = converter_.ns.follow(t);
-  if (
-    followed.is_struct() &&
-    to_struct_type(followed).tag().as_string().starts_with("tag-tuple"))
+  if (tuple_handler::is_tuple_type(followed))
   {
     const auto &items = to_struct_type(followed).components();
     return std::any_of(items.begin(), items.end(), [this](const auto &item) {
@@ -7246,13 +7236,6 @@ exprt array_argument_address(const exprt &arg)
   return build_address_of(build_index(arg, from_integer(0, size_type())));
 }
 
-// A Python tuple is lowered to a struct tagged "tag-tuple...".
-static bool is_tuple_struct(const typet &type)
-{
-  return type.is_struct() &&
-         to_struct_type(type).tag().as_string().starts_with("tag-tuple");
-}
-
 // Suffix naming the models/random.py variant for an element type, matching the
 // min/max/sorted convention in models/builtins.py: integers keep the base name.
 static std::string random_element_suffix(const typet &elem_type)
@@ -7268,7 +7251,7 @@ std::optional<exprt>
 function_call_expr::fold_random_choice_over_tuple(const exprt &seq)
 {
   const typet &seq_type = converter_.ns.follow(seq.type());
-  if (!is_tuple_struct(seq_type))
+  if (!tuple_handler::is_tuple_type(seq_type))
     return std::nullopt;
 
   tuple_handler &tuples = converter_.get_tuple_handler();
@@ -7333,7 +7316,7 @@ std::string function_call_expr::random_sequence_suffix(
   // A tuple reaching here is a sample() call: no model parameter can name one
   // arity and one member type, and the list model would raise a spurious
   // memory-safety claim on it, so report it.
-  if (is_tuple_struct(converter_.ns.follow(seq.type())))
+  if (tuple_handler::is_tuple_type(converter_.ns.follow(seq.type())))
     throw std::runtime_error(
       "random." + func_name + "(): unsupported sequence type 'tuple'");
 
@@ -7382,7 +7365,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
 
   exprt arg = converter_.get_expr(call_["args"][0]);
   const typet &arg_type = converter_.ns.follow(arg.type());
-  if (!is_tuple_struct(arg_type))
+  if (!tuple_handler::is_tuple_type(arg_type))
     return std::nullopt;
 
   const struct_typet::componentst &members =
