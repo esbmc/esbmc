@@ -519,6 +519,43 @@ void clang_c_adjust::adjust_member(member_exprt &expr)
   }
 }
 
+/// C23 6.3.1.1p2: the integer promotions do not apply to a bit-precise
+/// integer.
+static bool is_bit_precise(const typet &type, const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  return (t.is_signedbv() || t.is_unsignedbv()) && t.get_bool("#extint");
+}
+
+/// An operation clang typed as _BitInt(N) on _BitInt(N) operands runs at N
+/// bits. Promoting it to int moves the boundary --overflow-check tests (#7363).
+static bool is_bit_precise_operation(
+  const typet &type,
+  const exprt &op0,
+  const exprt &op1,
+  const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  return is_bit_precise(t, ns) && ns.follow(op0.type()) == t &&
+         ns.follow(op1.type()) == t;
+}
+
+/// C11 6.5.7p3: each operand is promoted on its own (#9436). The count of a
+/// bit-precise shift is still promoted: that keeps its value, and a narrow
+/// _BitInt count could not hold the width the shift checks compare it with.
+/// `type` is the type clang gave the shift: folding a constant cast drops
+/// #extint from the operand itself.
+static void promote_shift_operands(
+  const namespacet &ns,
+  const typet &type,
+  exprt &value,
+  exprt &count)
+{
+  if (!is_bit_precise(type, ns))
+    gen_typecast_arithmetic(ns, value);
+  gen_typecast_arithmetic(ns, count);
+}
+
 void clang_c_adjust::adjust_expr_shifts(exprt &expr)
 {
   assert(is_shift_id(expr.id()));
@@ -531,8 +568,7 @@ void clang_c_adjust::adjust_expr_shifts(exprt &expr)
   const typet type0 = ns.follow(op0.type());
   const typet type1 = ns.follow(op1.type());
 
-  gen_typecast_arithmetic(ns, op0);
-  gen_typecast_arithmetic(ns, op1);
+  promote_shift_operands(ns, expr.type(), op0, op1);
 
   if (is_number(op0.type()) && is_number(op1.type()))
   {
@@ -869,21 +905,6 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
   result.operands().push_back(parts.second);
   finish_complex_lowering(expr, result, bind_block);
   return true;
-}
-
-/// C23 6.3.1.1p2: the integer promotions do not apply to a bit-precise
-/// integer, so an operation clang typed as _BitInt(N) on _BitInt(N) operands
-/// runs at N bits. Promoting it to int moves the boundary --overflow-check
-/// tests (#7363).
-static bool is_bit_precise_operation(
-  const typet &type,
-  const exprt &op0,
-  const exprt &op1,
-  const namespacet &ns)
-{
-  const typet &t = ns.follow(type);
-  return (t.is_signedbv() || t.is_unsignedbv()) && t.get_bool("#extint") &&
-         ns.follow(op0.type()) == t && ns.follow(op1.type()) == t;
 }
 
 /// adjust_address_of rewrites &a to &a[0], so a pointer-to-array operand has
@@ -1449,9 +1470,7 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
     statement == "assign_shl" || statement == "assign_shr" ||
     statement == "assign_lshr" || statement == "assign_ashr")
   {
-    // C11 6.5.7p3: each operand is promoted on its own (#9436).
-    gen_typecast_arithmetic(ns, op0);
-    gen_typecast_arithmetic(ns, op1);
+    promote_shift_operands(ns, type0, op0, op1);
 
     if (is_number(op1.type()))
     {

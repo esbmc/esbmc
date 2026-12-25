@@ -12,7 +12,7 @@
 #include <util/base/prefix.h>
 #include <util/irep/std_expr.h>
 
-/// A (possibly typecast) SSA symbol, or a pure bit operation over such
+/// A (possibly typecast) SSA symbol, or pure arithmetic over such
 /// leaves: neither changes meaning after its operands' assignments, so
 /// a copy chain built from one is a stable renaming of the same value.
 /// The computation form covers the operand-split idiom
@@ -44,6 +44,9 @@ static bool is_stable_value(const expr2tc &expr)
   case expr2t::ashr_id:
   case expr2t::add_id:
   case expr2t::sub_id:
+  case expr2t::mul_id:
+  case expr2t::div_id:
+  case expr2t::modulus_id:
   {
     bool ok = true;
     (*b)->foreach_operand([&ok](const expr2tc &e) {
