@@ -1539,6 +1539,9 @@ public:
   /** Holds the `__ESBMC_alloc` symbol convert_terminal() was last invoked with.
    */
   expr2tc current_valid_objects_sym;
+  /** Its value at each open push_ctx(), restored by pop_ctx(): a version from
+   *  the popped context has lost its definition. */
+  std::vector<expr2tc> valid_objects_sym_stack;
 
   // XXX - push-pop will break here.
   typedef std::map<std::string, smt_astt> renumber_mapt;
