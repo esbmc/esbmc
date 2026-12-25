@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust call at .*main\.rs:3:14: 3:25
+unsupported Rust raw pointer cast of a type that holds a \(\)
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

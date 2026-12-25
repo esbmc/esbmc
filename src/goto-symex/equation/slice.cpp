@@ -398,7 +398,8 @@ void symex_slicet::slice_assignment(Step &SSA_step)
       const std::string src_name = to_symbol2t(src).get_symbol_name();
       const size_t idx = to_constant_int2t(with.update_field).value.to_uint64();
 
-      const bool disq = array_disqualified.count(lhs_name) != 0;
+      const bool disq =
+        keep_dead_stores || array_disqualified.count(lhs_name) != 0;
       if (!disq && !index_reads[lhs_name].count(idx))
       {
         // Dead store: encode identity, but leave rhs as the original WITH for
