@@ -3127,6 +3127,7 @@ private:
     codet &target_block);
   void
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
+  void reject_bytes_resize(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
@@ -3143,6 +3144,12 @@ private:
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id) const;
+  bool may_have_retype_slot(const exprt &lhs) const;
+  bool is_bytes_resize_rebind(
+    const exprt &lhs,
+    const exprt &rhs,
+    const std::string &lhs_id,
+    const symbol_id &sid) const;
   bool passes_numpy_view_anywhere(const nlohmann::json &call);
   bool is_handled_numpy_view_call(const nlohmann::json &call);
   bool is_attribute_store_of_numpy_view(
