@@ -1330,6 +1330,9 @@ protected:
   void replace_valid_object(expr2tc &expr);
   void replace_dynamic_size(expr2tc &expr);
   void default_replace_dynamic_allocation(expr2tc &expr);
+  /** Turn `obj.*pm` into the member access it selects.
+   *  @return False, leaving \p expr as it was, if `pm` has no known value. */
+  bool resolve_ptr_mem(expr2tc &expr);
 
   /**
    *  Decide if symbol is valid or not.
@@ -2380,6 +2383,8 @@ protected:
   bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
 
   void rename(expr2tc &expr) override;
+
+  bool resolve_ptr_mem(expr2tc &expr) override;
 
   expr2tc *unresolved_read(const read_locationt &location) override;
 
