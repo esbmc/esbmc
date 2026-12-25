@@ -680,6 +680,12 @@ impl<'tcx> Types<'tcx> {
                 return Some(TypeInfo {
                     kind: Type::Reference,
                     pointee: self.pointee_entry(tcx, t)?,
+                    validity: t
+                        .is_ref()
+                        .then(|| scalar_range(tcx, t))
+                        .flatten()
+                        .into_iter()
+                        .collect(),
                     ..Default::default()
                 })
             }
@@ -876,11 +882,10 @@ impl<'tcx> Types<'tcx> {
         Some(info)
     }
 }
-// Whether some bit pattern of a value of type `t`, pointers aside, may be
-// invalid.
+// Whether some bit pattern of a value of type `t` may be invalid.
 fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     match t.kind() {
-        ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Ref(..) | ty::RawPtr(..) => false,
+        ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::RawPtr(..) => false,
         ty::Array(element, _) => restricted(tcx, *element, depth + 1),
         ty::Tuple(ts) => ts.iter().any(|t| restricted(tcx, t, depth + 1)),
         ty::Adt(..) if maybe_uninit(tcx, t) => false,
@@ -888,6 +893,17 @@ fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
             .all_fields()
             .any(|f| restricted(tcx, f.ty(tcx, args), depth + 1)),
         _ => true,
+    }
+}
+// The valid bits of a scalar of type `t`, or of the address in a wide pointer.
+fn scalar_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Validity> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    match tcx.layout_of(env.as_query_input(t)).ok()?.backend_repr {
+        rustc_abi::BackendRepr::Scalar(s) | rustc_abi::BackendRepr::ScalarPair(s, _) => {
+            let valid = s.valid_range(&tcx);
+            Some(Validity::new(ValidityKind::Range, valid.start, valid.end))
+        }
+        _ => None,
     }
 }
 // What the fields of the struct `t` may hold where their entries do not say it:
@@ -901,16 +917,8 @@ fn field_validity<'tcx>(
     if maybe_uninit(tcx, t) {
         return vec![Validity::new(ValidityKind::Any, 0, 0)];
     }
-    let env = ty::TypingEnv::fully_monomorphized();
     let range = |t: Ty<'tcx>| match t.kind() {
-        ty::Pat(base, _) if base.is_integral() || base.is_char() => {
-            let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-            let rustc_abi::BackendRepr::Scalar(scalar) = layout.backend_repr else {
-                return None;
-            };
-            let valid = scalar.valid_range(&tcx);
-            Some(Validity::new(ValidityKind::Range, valid.start, valid.end))
-        }
+        ty::Pat(..) => scalar_range(tcx, t),
         _ => None,
     };
     let ranges: Vec<_> = fields.iter().map(|(_, t)| range(*t)).collect();
