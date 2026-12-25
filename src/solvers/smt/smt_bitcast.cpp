@@ -206,7 +206,7 @@ static expr2tc flatten_to_bitvector(const expr2tc &new_expr)
  *
  * Flattened pointers sharing an address are tied: two values with the same
  * object representation compare equal (C17 6.2.6.1p4). Exempt are two that
- * each point into an object: live objects lie apart already, and an allocation
+ * each point into a heap object: live ones lie apart already, and an allocation
  * may reuse the address of a freed one (#13402). A rebuilt pointer is
  * not tied but defined: it is the flattened pointer its bits came from, or the
  * address-space reconstruction when none matches. Tying the reconstruction
@@ -271,44 +271,48 @@ smt_astt smt_solver_baset::encode_pointer_repr(
   if (ptr == step_overwritten)
     return address;
   smt_astt pointer = convert_ast(ptr);
-  smt_astt in_object = points_into_object(ptr);
+  smt_astt in_heap = points_into_heap(ptr);
   flattened.emplace(
     bitcast2tc(to_type, ptr),
-    ptr_flatten_entry{address, pointer, nullptr, in_object, ctx_level, 0});
-  record_flattened_pointer(address, pointer, in_object);
+    ptr_flatten_entry{address, pointer, nullptr, in_heap, ctx_level, 0});
+  record_flattened_pointer(address, pointer, in_heap);
   // A symbol reaches a later step through ptr_flow instead.
   if (expr2tc value = folded_pointer(ptr); !is_symbol2t(value))
     flattened_values[value].emplace_back(ctx_level, flatten_count - 1);
   return address;
 }
 
-smt_astt smt_solver_baset::points_into_object(const expr2tc &ptr)
+smt_astt smt_solver_baset::points_into_heap(const expr2tc &ptr)
 {
   const type2tc type = ptraddr_type2();
   const expr2tc object = pointer_object2tc(type, ptr);
   const expr2tc address = typecast2tc(type, ptr);
-  // An uninitialised pointer can name an id no object has.
-  const expr2tc registered = and2tc(
-    greaterthan2tc(
-      object, constant_int2tc(type, pointer_logic.back().get_invalid_object())),
-    lessthanequal2tc(
-      object, constant_int2tc(type, addr_space_data.back().rbegin()->first)));
-  const expr2tc in_range = and2tc(
-    lessthanequal2tc(addrspace_read(cur_addrspace(), 0, object), address),
-    lessthanequal2tc(address, addrspace_read(cur_addrspace(), 1, object)));
-  return convert_ast(and2tc(registered, in_range));
+  auto bound = [&type](const char *which, unsigned id) {
+    return symbol2tc(type, fmt::format("__ESBMC_ptr_obj_{}_{}", which, id));
+  };
+  smt_astt inside = mk_smt_bool(false);
+  for (const auto &[id, may_be_freed] : addr_space_data.back())
+    if (may_be_freed)
+      inside = mk_or(
+        inside,
+        convert_ast(and2tc(
+          equality2tc(object, constant_int2tc(type, BigInt(id))),
+          and2tc(
+            lessthanequal2tc(bound("start", id), address),
+            lessthanequal2tc(address, bound("end", id))))));
+  return inside;
 }
 
 void smt_solver_baset::record_flattened_pointer(
   smt_astt address,
   smt_astt pointer,
-  smt_astt in_object)
+  smt_astt in_heap)
 {
   const ptr_flatten_entry flat{
     address,
     pointer,
     step_guard ? step_guard : mk_smt_bool(true),
-    in_object,
+    in_heap,
     ctx_level,
     flatten_count++};
   step_flattens.insert(flat.id);
@@ -317,8 +321,7 @@ void smt_solver_baset::record_flattened_pointer(
     assert_ast(mk_implies(
       mk_and(mk_and(flat.guard, prev.guard), mk_eq(address, prev.address)),
       mk_or(
-        pointer->eq(this, prev.pointer),
-        mk_and(flat.in_object, prev.in_object))));
+        pointer->eq(this, prev.pointer), mk_and(flat.in_heap, prev.in_heap))));
 
   ptr_flatten_history.push_back(flat);
 }
@@ -369,7 +372,7 @@ void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
 
   step_guard = convert_ast(guard);
   for (const ptr_flatten_entry &flat : reused)
-    record_flattened_pointer(flat.address, flat.pointer, flat.in_object);
+    record_flattened_pointer(flat.address, flat.pointer, flat.in_heap);
 }
 
 void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)

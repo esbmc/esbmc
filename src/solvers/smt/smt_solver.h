@@ -1432,8 +1432,8 @@ public:
     /** The flattening step's guard: an unexecuted step can flatten any
      *  pointer. */
     smt_astt guard;
-    /** points_into_object() of the pointer. */
-    smt_astt in_object;
+    /** points_into_heap() of the pointer. */
+    smt_astt in_heap;
     unsigned int level;
     size_t id;
   };
@@ -1485,10 +1485,10 @@ public:
   void record_flattened_pointer(
     smt_astt address,
     smt_astt pointer,
-    smt_astt in_object);
-  /** Whether @p ptr's address lies in the range of the registered object it
-   *  names, one past the end included; NULL and INVALID are no objects. */
-  smt_astt points_into_object(const expr2tc &ptr);
+    smt_astt in_heap);
+  /** Whether @p ptr names a heap object and its address lies in that object's
+   *  range, one past the end included. */
+  smt_astt points_into_heap(const expr2tc &ptr);
 
   /** The SSA step being converted: its guard, the flattens its operands may
    *  hold (all a rebuild in it reads), those it makes, and the symbol it
