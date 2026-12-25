@@ -1464,6 +1464,43 @@ bool python_converter::call_lambda_copy(
   return true;
 }
 
+/// Fills in \p call, whose type is known, as the call \p element of the
+/// function
+/// \p callee holds. Python reads the callee before the arguments run (#12995).
+void python_converter::convert_held_call(
+  const nlohmann::json &element,
+  exprt callee,
+  side_effect_expr_function_callt &call)
+{
+  const bool is_function_pointer =
+    callee.type().is_pointer() && callee.type().subtype().is_code();
+  if (is_function_pointer)
+  {
+    // A dict holds its functions by a pointer with no return type.
+    code_typet signature = to_code_type(callee.type().subtype());
+    signature.return_type() = call.type();
+    if (callee.type().subtype() != signature)
+      callee = typecast_exprt(callee, pointer_typet(signature));
+  }
+
+  exprt::operandst operands{callee};
+  for (const auto &arg : element["args"])
+    operands.push_back(to_value_expr(
+      call_as_value(convert_argument(element, arg, operands, operands.size())),
+      ns));
+
+  // A function-typed callee: a statement made of this call, as a list
+  // append inside a comprehension makes it, is not dereferenced for it
+  // (#13017). A call that may return different types keeps the pointer,
+  // which guard_tagged_callee checks ahead of the call.
+  call.function() = callee;
+  if (is_function_pointer)
+    call.function() = element.contains("esbmc_tagged_call")
+                        ? operands.front()
+                        : dereference_exprt(operands.front(), callee.type());
+  call.arguments().assign(operands.begin() + 1, operands.end());
+}
+
 std::optional<exprt>
 python_converter::call_returned_function(const nlohmann::json &element)
 {
@@ -1487,19 +1524,8 @@ python_converter::call_returned_function(const nlohmann::json &element)
     const typet callee_pointer = pointer_typet(*callee_type);
     if (callee.type() != callee_pointer)
       callee = typecast_exprt(callee, callee_pointer);
-    // The call that returns the callee runs ahead of the arguments.
-    exprt::operandst operands{callee};
-    for (const auto &arg : element["args"])
-      operands.push_back(call_as_value(
-        convert_argument(element, arg, operands, operands.size())));
-    // A function-typed callee: a statement made of this call, as a list
-    // append inside a comprehension makes it, is not dereferenced for it
-    // (#13017). A call that may return different types keeps the pointer,
-    // which guard_tagged_callee checks ahead of the call.
-    call.function() = operands.front();
-    if (!element.contains("esbmc_tagged_call"))
-      call.function() = dereference_exprt(operands.front(), callee_pointer);
-    call.arguments().assign(operands.begin() + 1, operands.end());
+    call.type() = callee_type->return_type();
+    convert_held_call(element, callee, call);
   }
   refuse_unbound_parameters(call, *callee_type, is_lambda);
   call.type() = callee_type->return_type();
@@ -2448,21 +2474,13 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
 
     side_effect_expr_function_callt call;
     call.location() = get_location_from_decl(element);
-    call.function() = func_ptr;
     call.type() = subscript_call_return_type(func_ptr, element);
     refuse_subscript_keywords(element);
-    if (element.contains("args"))
-      for (const auto &arg : element["args"])
-      {
-        exprt arg_expr = to_value_expr(
-          convert_argument(
-            element, arg, call.arguments(), call.arguments().size()),
-          ns);
-        // No parameter types to check against here, so refuse cleanly.
-        if (type_handler_.is_tagged_scalar_type(arg_expr.type()))
-          dynamic_type_handler_.refuse_tagged_argument();
-        call.arguments().push_back(arg_expr);
-      }
+    convert_held_call(element, func_ptr, call);
+    // No parameter types to check against here, so refuse cleanly.
+    for (const exprt &arg : call.arguments())
+      if (type_handler_.is_tagged_scalar_type(arg.type()))
+        dynamic_type_handler_.refuse_tagged_argument();
 
     return call;
   }

@@ -3923,3 +3923,77 @@ element is valid Rust but fails as `incompatible base type` (esbmc#13242): the t
 No challenge is solved. Next: esbmc#13201 (`offset_from` outside the allocation, Ch3 and Ch6)
 and esbmc#13180 (a write to an immutable static), both false proofs, and initialisation
 tracking (esbmc#12850); then, by the ranking, `split_off`, `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: distances after a wrapping offset (esbmc#13253)
+
+Status: done in this PR (`vrs/fix-13253-wrapping-distance`, esbmc#13302). Chosen by the rule
+that a wrong verdict outranks a missing feature: `offset_from` is a target of Ch3 and Ch6. The
+other open false proofs are claimed (esbmc#13180, esbmc#13280), depend on esbmc#13275
+(esbmc#13276) or are larger (esbmc#12850).
+
+Cause: the simplifier's folds for the distance between two addresses keep a constant step as
+the distance, also when the step scales past 2^64 bytes. A pointer plus such a step is now
+rewritten to the signed step that moves it by as many bytes. The code is shared with C, where
+`int *q = p + (size_t)-1` gave `p - q != 1`. A step that is not constant is still kept as the
+distance if symex sees `(p + k) - p` as one expression; the frontend's one statement per
+operation does not produce that (24 programs with nondeterministic values, no wrong verdict).
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `acfbfff2b` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; nothing is copied from
+verify-rust-std (`04af9455373`, unchanged). "Expected" is the contract's verdict; CBMC was not
+run on these crates.
+
+`scripts/vrs/ch3_harnesses.py` gains 22 crates, `offset_from_wrap_*`: one pointer moves by
+2^64 bytes and three elements, over the 11 pointees larger than a byte. Plain `esbmc main.rs`,
+60 s, the same under Bitwuzla and Z3:
+
+| Result | Master, 22 new crates | This PR, 22 new crates | This PR, all 284 crates |
+|---|---|---|---|
+| expected verdict | 0 | 22 (100%) | 281 (98.9%) |
+| SUCCESSFUL, expected FAILED | 11 (50%) | 0 | 0 |
+| FAILED, expected SUCCESSFUL | 11 (50%) | 0 | 0 |
+| rejected (`byte_add`, `byte_sub`, `byte_offset` on `()`) | 0 | 0 | 3 (1.1%) |
+
+All 1691 Rust fixtures pass under both solvers; the four new ones agree with native runs and
+with Kani 0.69.0. Each of them, and the C pair `regression/esbmc/github_13253_*`, gives the
+opposite verdict on master.
+
+Bounded evidence (8-element arrays, one constant count per pointee); no challenge is solved.
+
+Next: esbmc#13276 (a write through a pointer to an immutable binding) once esbmc#13275 is
+merged, and initialisation tracking (esbmc#12850), both false proofs; then esbmc#13242, and by
+the ranking `split_off`, `Vec::from_raw_parts` and `drain`.
+### Native frontend: writes to immutable statics (esbmc#13180)
+
+Status: done in this PR (`vrs/fix-13180-immutable-static-write`, esbmc#13275). Chosen by
+the rule that a wrong verdict outranks a missing feature: 24 of the 31 files in
+`doc/src/challenges` list "Mutating immutable bytes" among the behaviours a proof must
+exclude, and master proves programs that do it.
+
+Measured 2026-12-24 on ESBMC 8.9.0, master `3e4b997e68` with and without this PR, Linux
+x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; core's MIR runs,
+nothing is copied from verify-rust-std (read at `583ec8f9c776`, for the challenge texts
+only). "Expected" is Miri's result at one input per crate; CBMC was not run.
+
+`scripts/vrs/immutable_static_harnesses.py` writes 168 crates: 12 functions that write
+through a pointer (targets of Ch2, 3 and 6) over 7 integer types, on a nondeterministic
+element of a 4-element static, once `static mut` (valid) and once immutable (undefined).
+Plain `esbmc main.rs`, 60 s:
+
+| Result (168 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
+
+All 1700 Rust fixtures pass under both solvers after merging master `7dde347850`. Kani 0.69.0
+has no check for these writes: it reads the 10 new `_fail` fixtures SUCCESSFUL, where Miri
+reports undefined behaviour and the native program ends with SIGSEGV. A Kani or CBMC verdict
+is therefore no reference for this behaviour. Bounded evidence; no challenge is solved.
+
+**Found on the way, not fixed.** A write through a pointer to an immutable `let` binding
+reads SUCCESSFUL (esbmc#13276). An assignment `*p = []` through a misaligned pointer is
+valid in Miri and reads FAILED, also on master.
+
+Next: initialisation tracking (esbmc#12850) and esbmc#13253 (a wrong `offset_from` distance in
+the simplifier), both false proofs on challenge targets; then, by the ranking, `split_off`,
+`Vec::from_raw_parts` and `drain`.

@@ -602,12 +602,20 @@ static bool skips_operand_conversion(expr2t::expr_ids id)
   }
 }
 
+// An --ir-ieee quotient of two ints is encoded whole, without its rounding in
+// the wide format.
+static bool converts_operands(const expr2tc &expr, bool ir_ieee)
+{
+  return !skips_operand_conversion(expr->expr_id) &&
+         !(ir_ieee && ir_ieee_convt::int_quotient(expr));
+}
+
 // Returns true when convert_ast_node() would recurse into expr's operands
 // via the default operand walk. Vector-typed nodes take dedicated rewrite
 // paths.
-static bool walks_operands(const expr2tc &expr)
+static bool walks_operands(const expr2tc &expr, bool ir_ieee)
 {
-  return !is_vector_type(expr) && !skips_operand_conversion(expr->expr_id);
+  return !is_vector_type(expr) && converts_operands(expr, ir_ieee);
 }
 
 smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
@@ -644,7 +652,7 @@ smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
       continue;
     }
 
-    if (!expanded && walks_operands(node))
+    if (!expanded && walks_operands(node, ir_ieee))
     {
       stack.back().second = true;
       // Push operands in reverse so they pop (and convert) left-to-right,
@@ -841,7 +849,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
   std::vector<smt_astt> args;
 
-  if (!skips_operand_conversion(expr->expr_id))
+  if (converts_operands(expr, ir_ieee))
   {
     // Convert all the arguments and store them in 'args'.
     args.reserve(expr->get_num_sub_exprs());

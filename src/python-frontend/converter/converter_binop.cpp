@@ -3287,6 +3287,57 @@ void python_converter::fold_class_subscript(
   operand = chosen;
 }
 
+void python_converter::record_int_read(
+  const nlohmann::json &element,
+  const exprt &read)
+{
+  const type2tc type = scalar_probe_type(read.type());
+  if (
+    !is_store_target(element) && read.is_symbol() &&
+    (is_bv_type(type) || is_bool_type(type)))
+    ++int_reads_[read.identifier().as_string()];
+}
+
+// Whether converting `other` to a double keeps its value.
+static bool is_exact_as_double(const exprt &other)
+{
+  const type2tc type = scalar_probe_type(other.type());
+  if (is_floatbv_type(type))
+    return true;
+  if (!other.is_constant() || !is_bv_type(type))
+    return false;
+  const BigInt value(python_expr::constant_int_value(other));
+  const BigInt limit = BigInt::power2(53);
+  return -limit <= value && value <= limit;
+}
+
+// python_adjust builds a comparison, and the arithmetic of `n += 1` that stores
+// back into `n`, from the final type of the symbols they read, so these reads
+// follow a later promotion to float of an int that a double stores exactly.
+void python_converter::forgive_retypable_int_read(
+  const nlohmann::json &element,
+  const nlohmann::json &operand,
+  const exprt &read,
+  const exprt &other,
+  const std::string &op)
+{
+  static const std::set<std::string> comparisons = {
+    "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE"};
+  static const std::set<std::string> arithmetic = {"Add", "Sub", "Mult", "Div"};
+  const bool own_target = element.value("_type", "") == "AugAssign" &&
+                          operand == element["target"] &&
+                          arithmetic.count(op) != 0;
+  const bool compared =
+    operand.value("_type", "") == "Name" && comparisons.count(op) != 0;
+  if (
+    !read.is_symbol() || !(own_target || compared) ||
+    !(op == "Div" || is_exact_as_double(other)))
+    return;
+  const auto reads = int_reads_.find(read.identifier().as_string());
+  if (reads != int_reads_.end() && reads->second > 0)
+    --reads->second;
+}
+
 exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
 {
   if (std::optional<exprt> bound = try_lowered_compare(element))
@@ -3348,6 +3399,9 @@ exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
     op = element["ops"][0]["_type"].get<std::string>();
   assert(!op.empty());
   guard_none_attribute_operands(op, left, right, lhs, rhs, element);
+
+  forgive_retypable_int_read(element, left, lhs, rhs, op);
+  forgive_retypable_int_read(element, right, rhs, lhs, op);
 
   const exprt result =
     get_binary_operator_expr(element, left, right, op, lhs, rhs);
@@ -6945,12 +6999,19 @@ exprt python_converter::build_binary_expression(
     is_signedbv_type(scalar_probe_type(rhs.type())))
     rhs.make_typecast(lhs.type());
 
-  // Handle division promotion
+  // Handle division promotion. A NumPy integer is converted to double before
+  // it is divided, and with numpy imported any int here may be one.
   if (op == "Div" || op == "div")
-    math_handler_.handle_float_division(lhs, rhs, bin_expr);
+    math_handler_.handle_float_division(
+      lhs,
+      rhs,
+      bin_expr,
+      std::ranges::none_of(module_ast_pool_, [](const auto &module) {
+        return module.first.starts_with("numpy");
+      }));
 
   // Add operands
   bin_expr.copy_to_operands(lhs, rhs);
 
-  return bin_expr;
+  return python_expr::cast_to(bin_expr, type);
 }
