@@ -1741,7 +1741,8 @@ class PointerArithCheckTest(unittest.TestCase):
 
 
 class OverflowFallbackTest(unittest.TestCase):
-    """A no-overflow task runs k-induction first, then incremental BMC."""
+    """A no-overflow task runs k-induction, k-induction with bounded loops
+    unrolled, then incremental BMC."""
 
     OVERFLOW = """
 Violated property:
@@ -1753,10 +1754,12 @@ VERIFICATION FAILED
     SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
     UNKNOWN = "VERIFICATION UNKNOWN\n"
 
-    def run_wrapper(self, kind_output, incr_output):
+    def run_wrapper(self, kind_output, incr_output, unrolled_output="VERIFICATION UNKNOWN\n",
+                    options=(), witness=""):
         """Run the wrapper on a stand-in esbmc that answers by strategy."""
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("kind.out", kind_output), ("incr.out", incr_output),
+                               ("unrolled.out", unrolled_output), ("witness.yml", witness),
                                ("no-overflow.prp", "CHECK( init(main()), LTL(G ! overflow) )\n"),
                                ("task.c", "int main() { return 0; }\n")):
                 with open(os.path.join(d, name), "w", encoding="utf-8") as f:
@@ -1764,11 +1767,13 @@ VERIFICATION FAILED
             esbmc = os.path.join(d, "esbmc")
             with open(esbmc, "w", encoding="utf-8") as f:
                 f.write('#!/bin/sh\necho "$@" >> calls.log\n'
-                        'case "$*" in *--k-induction*) cat kind.out ;; *) cat incr.out ;; esac\n')
+                        'case "$*" in *--k-induction*--goto-unwind*) cat unrolled.out ;;\n'
+                        '*--k-induction*) cat kind.out ;; *) cat incr.out ;; esac\n')
             os.chmod(esbmc, 0o755)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
             out = subprocess.run(
-                [sys.executable, script, "-p", "no-overflow.prp", "-s", "kinduction", "task.c"],
+                [sys.executable, script, "-p", "no-overflow.prp", "-s", "kinduction", *options,
+                 "task.c"],
                 capture_output=True, text=True, check=True, cwd=d).stdout
             with open(os.path.join(d, "calls.log"), encoding="utf-8") as f:
                 calls = f.read().splitlines()
@@ -1786,19 +1791,36 @@ VERIFICATION FAILED
         self.assertEqual(verdict, "FALSE_OVERFLOW")
         self.assertEqual(len(calls), 1)
 
+    def test_a_proof_with_loops_unrolled_is_kept(self):
+        verdict, calls = self.run_wrapper("ERROR: Timed out\n", self.OVERFLOW, self.SUCCESSFUL)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--goto-unwind", calls[0])
+        self.assertIn(wrapper.GOTO_UNWIND.strip(), calls[1])
+        self.assertIn("--memlimit " + wrapper.KIND_OVERFLOW_MEMLIMIT, calls[1])
+
+    def test_a_witness_with_invariants_keeps_its_loops(self):
+        options = ("--witness", "witness.yml", "--validate-correctness-witness")
+        verdict, calls = self.run_wrapper(self.UNKNOWN, self.UNKNOWN, self.SUCCESSFUL,
+                                          options, "- invariant:\n")
+        self.assertEqual(verdict, "Unknown")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--goto-unwind", "".join(calls))
+
     def test_a_timed_out_k_induction_falls_back_to_incremental_bmc(self):
         verdict, calls = self.run_wrapper("ERROR: Timed out\n", self.SUCCESSFUL)
         self.assertEqual(verdict, "TRUE")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
 
     def test_an_inconclusive_k_induction_falls_back_to_incremental_bmc(self):
         verdict, calls = self.run_wrapper(self.UNKNOWN, self.OVERFLOW)
         self.assertEqual(verdict, "FALSE_OVERFLOW")
-        self.assertEqual(len(calls), 2)
-        self.assertIn("--incremental-bmc", calls[1])
-        self.assertNotIn("--k-induction", calls[1])
-        self.assertNotIn("--memlimit", calls[1])
-        self.assertNotIn("--interval-analysis", calls[1])
+        self.assertEqual(len(calls), 3)
+        self.assertIn("--incremental-bmc", calls[2])
+        self.assertNotIn("--k-induction", calls[2])
+        self.assertNotIn("--goto-unwind", calls[2])
+        self.assertNotIn("--memlimit", calls[2])
+        self.assertNotIn("--interval-analysis", calls[2])
 
 
 class StaticRaceCheckTest(unittest.TestCase):

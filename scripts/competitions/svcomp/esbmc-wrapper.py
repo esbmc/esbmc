@@ -476,6 +476,9 @@ esbmc_dargs += "--no-vla-size-check "
 # k-induction needs no unwinding of them (#10563).
 esbmc_dargs += "--summarize-array-loops "
 
+# Unrolls every loop with a constant bound in the GOTO program.
+GOTO_UNWIND = "--goto-unwind --unlimited-goto-unwind "
+
 
 def check_if_benchmark_contains_pthread(benchmark):
   # A call, not a declaration: goblint-coreutils declare pthread_create
@@ -619,7 +622,7 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     command_line += ("--interval-analysis-arithmetic --interval-analysis-extrapolate "
                      "--interval-analysis-extrapolate-under-approximate ")
     if not keep_loops:
-      command_line += "--goto-unwind --unlimited-goto-unwind "
+      command_line += GOTO_UNWIND
   elif prop == Property.datarace:
     command_line += "--no-pointer-check --no-bounds-check --data-races-check-only --no-assertions "
   else:
@@ -644,7 +647,7 @@ MIN_RERUN_BUDGET = 30
 # back there.
 PARTIAL_ORDER_TIMEOUT = TOTAL_BUDGET // 2
 PARTIAL_ORDER_MEMLIMIT = "4g"
-# Wall-clock seconds and memory cap for the k-induction round of a no-overflow
+# Wall-clock seconds and memory cap for each k-induction round of a no-overflow
 # task.
 KIND_OVERFLOW_TIMEOUT = 60
 KIND_OVERFLOW_MEMLIMIT = "2500m"
@@ -1164,6 +1167,27 @@ def statically_race_free(prop, arch, benchmark, witness_path):
   return STATIC_RACE_FREE.search(output) is not None
 
 
+def verify_overflow_by_k_induction(command_line, keep_loops):
+  """The verdict of the k-induction rounds of a no-overflow task, or None.
+
+  The inductive step proves most no-overflow loops in seconds, but on
+  nonlinear arithmetic its solve can stall, and on goto-heavy code it can
+  path-explode; those runs fall back to incremental BMC. The memory cap stops
+  a run before it reaches the competition's limit, which would end the task
+  instead.
+
+  The second round unrolls the loops with a constant bound, so the inductive
+  step does not havoc what they write. It comes second because unrolling a
+  loop over a large array costs more than the step it replaces."""
+  command_line += "--memlimit " + KIND_OVERFLOW_MEMLIMIT + " " + KIND_OVERFLOW_INTERVALS
+  for unroll in ("",) if keep_loops else ("", GOTO_UNWIND):
+    result = parse_result(run(command_line + unroll, KIND_OVERFLOW_TIMEOUT).decode(),
+                          Property.overflow)
+    if result in (Result.success, Result.fail_overflow):
+      return result
+  return None
+
+
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
            partial_order=False):
   if statically_race_free(prop, arch, benchmark, witness_path):
@@ -1190,16 +1214,9 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   if result:
     return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:
-    # The inductive step proves most no-overflow loops in seconds, but on
-    # nonlinear arithmetic its solve can stall, and on goto-heavy code it can
-    # path-explode; those runs fall back to incremental BMC. The memory cap
-    # stops this run before it reaches the competition's limit, which would
-    # end the task instead.
-    memlimit = "--memlimit " + KIND_OVERFLOW_MEMLIMIT + " "
-    output = run(esbmc_command_line + memlimit + KIND_OVERFLOW_INTERVALS, KIND_OVERFLOW_TIMEOUT)
-    res = parse_result(output.decode(), prop)
-    if res in (Result.success, Result.fail_overflow):
-      return res
+    result = verify_overflow_by_k_induction(esbmc_command_line, keep_loops)
+    if result:
+      return result
     esbmc_command_line = esbmc_command_line.replace(strategy_flags(strat), "--incremental-bmc ")
   if prop in PYTHON_EXCEPTION_FAMILIES and not witness_path:
     return verify_python(esbmc_command_line, prop, benchmark, started, python_search_flags(strat))
