@@ -22,6 +22,7 @@
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #if BOOST_VERSION >= 108800
 #  include <boost/process/v1/child.hpp>
+#  include <boost/process/v1/env.hpp>
 #  include <boost/process/v1/group.hpp>
 #  include <boost/process/v1/io.hpp>
 #  include <boost/process/v1/pipe.hpp>

@@ -1,7 +1,7 @@
 #![feature(rustc_private)]
 
-// Build with ESBMC_RUST_SYSROOT set and
-// -C link-arg=-Wl,-rpath,$ESBMC_RUST_SYSROOT/lib.
+// Build with ESBMC_RUST_RUNTIME set to the path of libesbmc.rlib. Running it
+// needs the toolchain's lib directory on the library path.
 
 extern crate rustc_abi;
 extern crate rustc_driver;
@@ -8172,12 +8172,15 @@ impl Encode for Function {
     }
 }
 
-fn compile(source: String, runtime: String, output: String) -> Result<(), String> {
-    let sysroot =
-        option_env!("ESBMC_RUST_SYSROOT").ok_or("ESBMC_RUST_SYSROOT must be set at build time")?;
+fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
+    let write = |name: &str, contents: &[u8]| {
+        let path = format!("{dir}/{name}");
+        std::fs::write(&path, contents).map_err(|e| format!("cannot write {path}: {e}"))
+    };
+    write("libesbmc.rlib", include_bytes!(env!("ESBMC_RUST_RUNTIME")))?;
     let rustc_args = vec![
         "rustc".into(),
-        source,
+        source.into(),
         "--sysroot".into(),
         sysroot.into(),
         "--edition=2021".into(),
@@ -8187,7 +8190,7 @@ fn compile(source: String, runtime: String, output: String) -> Result<(), String
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
         "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
         "--extern".into(),
-        format!("esbmc={runtime}"),
+        format!("esbmc={dir}/libesbmc.rlib"),
     ];
     let mut driver = Driver { result: None };
     rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
@@ -8196,18 +8199,18 @@ fn compile(source: String, runtime: String, output: String) -> Result<(), String
     let mut out = b"ESBMCMIR".to_vec();
     functions.encode(&mut out);
     types.encode(&mut out);
-    std::fs::write(&output, out).map_err(|e| format!("cannot write {output}: {e}"))
+    write("mir", &out)
 }
 
-// Usage: esbmc-rust-driver <source.rs> <libesbmc.rlib> <output>
+// Usage: esbmc-rust-driver <sysroot> <source.rs> <dir>, which writes <dir>/mir.
 fn main() -> ExitCode {
     let args: Result<Vec<_>, _> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string())
         .collect();
     let result = match args.as_deref() {
-        Ok([source, runtime, output]) => compile(source.clone(), runtime.clone(), output.clone()),
-        Ok(_) => Err("expected a source, a runtime and an output path".into()),
+        Ok([sysroot, source, dir]) => compile(sysroot, source, dir),
+        Ok(_) => Err("expected a sysroot, a source and an output directory".into()),
         Err(arg) => Err(format!("invalid UTF-8 path {arg:?}")),
     };
     match result {
