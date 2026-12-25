@@ -7926,28 +7926,22 @@ exprt function_call_expr::call_field(
 {
   side_effect_expr_function_callt call;
   call.location() = converter_.get_location_from_decl(call_);
-  call.function() = member;
+  exprt callee = member;
   if (held)
   {
     const code_typet signature = held_signature(*held, class_name);
-    call.function() = typecast_exprt(member, gen_pointer_type(signature));
+    callee = typecast_exprt(member, gen_pointer_type(signature));
     if (held->bound)
       call.arguments().push_back(typecast_exprt(
         recv.type().is_pointer() ? recv : build_address_of(recv),
         signature.arguments()[0].type()));
   }
-  call.type() = to_code_type(call.function().type().subtype()).return_type();
+  call.type() = to_code_type(callee.type().subtype()).return_type();
 
-  for (const auto &arg_node : call_["args"])
-  {
-    exprt arg = to_value_expr(
-      converter_.convert_argument(
-        call_, arg_node, call.arguments(), call.arguments().size()),
-      converter_.ns);
+  converter_.convert_held_call(call_, callee, call);
+  for (exprt &arg : call.arguments())
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
-    call.arguments().push_back(arg);
-  }
   return call;
 }
 
