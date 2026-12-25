@@ -689,6 +689,11 @@ private:
   void store(const expr2tc &dst, const expr2tc &value, const locationt &loc);
   void float_enclosure(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
+  void check_aligned(
+    const expr2tc &pointer,
+    size_t align,
+    const char *message,
+    const locationt &loc);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void union_aggregate(
     const rust_statementt &object,
@@ -2427,11 +2432,20 @@ void convertert::statement(const rust_statementt &object)
   {
     const auto [pointer, pointer_kind] = operand(object.lhs);
     auto check = location(object.line);
-    check.comment("null reference or box");
+    constexpr std::array what = {
+      "null reference or box", "swap of a null pointer"};
+    check.comment(what.at(object.variant));
     body.push_back(
       code_assert2tc(notequal2tc(pointer, gen_zero(pointer->type)), check));
     return;
   }
+  case rust_opt::aligned:
+    check_aligned(
+      operand(object.lhs).first,
+      object.variant,
+      "zero-sized access through a misaligned pointer",
+      location(object.line));
+    return;
   case rust_opt::pointer_to_fn:
     pointer_to_fn(object);
     return;
@@ -3953,6 +3967,26 @@ void convertert::write_bytes(const rust_statementt &object)
     loc));
 }
 
+// Asserts that `pointer` is a multiple of `align`, a power of two.
+void convertert::check_aligned(
+  const expr2tc &pointer,
+  size_t align,
+  const char *message,
+  const locationt &loc)
+{
+  if (align <= 1)
+    return;
+  body.push_back(assertion(
+    equality2tc(
+      bitand2tc(
+        size_type2(),
+        typecast2tc(size_type2(), pointer),
+        constant_int2tc(size_type2(), BigInt(align - 1))),
+      gen_zero(size_type2())),
+    message,
+    loc));
+}
+
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
 // unsafe code: undefined behaviour unless both ranges are valid for `count`
 // elements of `T`; `copy_nonoverlapping` also requires that they do not
@@ -3980,16 +4014,7 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     count,
     constant_int2tc(size_type2(), type_byte_size(element)));
   for (const expr2tc &pointer : {source, target})
-    if (object.variant > 1)
-      body.push_back(assertion(
-        equality2tc(
-          bitand2tc(
-            size_type2(),
-            typecast2tc(size_type2(), pointer),
-            constant_int2tc(size_type2(), BigInt(object.variant - 1))),
-          gen_zero(size_type2())),
-        "copy of a misaligned pointer",
-        loc));
+    check_aligned(pointer, object.variant, "copy of a misaligned pointer", loc);
   if (!overlapping)
   {
     const expr2tc from =
