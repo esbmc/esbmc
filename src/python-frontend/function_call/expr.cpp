@@ -1440,6 +1440,14 @@ static bool is_stringifiable_type(const type_handler &th, const typet &t)
          type_handler::is_list_type(t);
 }
 
+exprt function_call_expr::build_constructor_without_args(
+  const std::string &func_name) const
+{
+  if (func_name == "str")
+    return converter_.get_string_builder().build_string_literal("");
+  return exprt("constant", type_handler_.get_typet(func_name, 0));
+}
+
 exprt function_call_expr::build_constant_from_arg() const
 {
   const std::string &func_name = function_id_.get_function();
@@ -1447,16 +1455,8 @@ exprt function_call_expr::build_constant_from_arg() const
   if (func_name == "complex")
     return handle_complex();
 
-  // Check if there are no arguments
   if (call_["args"].empty())
-  {
-    // Special handling for str() with no arguments: return empty string
-    if (func_name == "str")
-      return converter_.get_string_builder().build_string_literal("");
-
-    typet t = type_handler_.get_typet(func_name, 0);
-    return exprt("constant", t);
-  }
+    return build_constructor_without_args(func_name);
 
   auto arg = call_["args"][0];
 

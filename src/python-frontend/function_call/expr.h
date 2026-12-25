@@ -197,6 +197,10 @@ private:
    */
   exprt build_constant_from_arg() const;
 
+  /// The value of a builtin constructor called with no argument: "" for
+  /// str(), else a constant of the named type.
+  exprt build_constructor_without_args(const std::string &func_name) const;
+
   /// str() of @p value, converted from @p arg, when it is a class object or
   /// has a __str__; nil otherwise.
   exprt str_of_object(exprt &value, const nlohmann::json &arg) const;
