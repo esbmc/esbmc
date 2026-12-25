@@ -7,11 +7,12 @@ SMT backend.
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
 **Status (body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as
-milestones (§10). Record later results only as dated entries in §15 and §16: a
-list of them here made every open PR that added one conflict.
-"§15 M9 (…)" has since become the running defect log: every soundness fix adds
-a §9.2 row and a §15 entry under that heading, and the register now runs to
-R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
+milestones (§10). **Results after 2026-12-25 are in
+[`goto-symex-verification-log/`](goto-symex-verification-log/README.md)**, one
+file per entry: add yours there, not here, so that open PRs do not conflict.
+"§15 M9 (…)" was the running defect log until then: every soundness fix added
+a §9.2 row and a §15 entry under that heading. §6.4 records the tier-ordering
+rule M1 produced. Except where §15 records a discharged
 result, every harness below is a *proposal* and nothing here asserts a proof.
 Findings not marked discharged in §9.2 remain *hypotheses with cited evidence*,
 not confirmed end-to-end bugs.
@@ -1579,9 +1580,11 @@ Stated plainly, to avoid over-claiming:
 
 ## 15. Verdict log (D11)
 
-Append-only. One row per discharged (or attempted) harness run, with the exact
-artefact it was run against. A row here is the *only* place this document claims
-a result; §7's harness descriptions remain proposals until they appear below.
+Closed to new entries: add them to
+[`goto-symex-verification-log/`](goto-symex-verification-log/README.md), which
+continues this log. One row per discharged (or attempted) harness run, with the
+exact artefact it was run against. A row here is the *only* place this document claims
+a result; §7's harness descriptions remain proposals until they appear in either.
 
 **Environment.** ESBMC 8.4.0, tree at `ecf26b5312`, `RelWithDebInfo` (`-DNDEBUG`
 present — see R1), Bitwuzla 0.9.0, Z3 4.13.3, Linux x86_64.
@@ -14732,6 +14735,9 @@ embedded NUL (R162). Next run: those three, then the `level1t` driver,
 which has not been measured since the encoding wall was removed.
 
 ## 16. Scale: the quadratic costs
+
+New results go to
+[`goto-symex-verification-log/`](goto-symex-verification-log/README.md).
 
 The plan so far is about wrong verdicts. This section is about time and
 memory. Mikhail Ramalho's LLVM-IR verifier plan (`mikhailramalho/vereda`,
