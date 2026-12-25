@@ -256,11 +256,17 @@ public:
            kind == double_type2() || is_bool_type(kind) || is_complex_type(t);
   }
 
-  // The Optional<T> struct type_handler::build_optional_type makes.
+  // The Optional<T> struct type_handler::build_optional_type makes. A struct is
+  // migrated whole, so none of its members may be an array without a size.
+  static bool is_optional_struct(const type2tc &t)
+  {
+    return is_struct_type(t) &&
+           to_struct_type(t).name.as_string().starts_with("tag-Optional_");
+  }
+
   static bool is_optional_struct(const typet &t)
   {
-    return t.is_struct() &&
-           to_struct_type(t).tag().as_string().starts_with("tag-Optional_");
+    return t.is_struct() && is_optional_struct(migrate_type(t));
   }
 
   // Optional[str]: a pointer to an unsized char array, NULL for None.
