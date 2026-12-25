@@ -24,6 +24,10 @@ def binding_sites(module_node, nodes=None):
     return sites
 
 
+def is_name(node, name):
+    return isinstance(node, ast.Name) and node.id == name
+
+
 def has_star_import(module):
     return any(
         isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)

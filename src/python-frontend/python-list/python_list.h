@@ -924,7 +924,7 @@ public:
     const nlohmann::json &element);
 
   /**
-   * @brief Emit a __ESBMC_list_copy_shallow call producing a shallow copy of
+   * @brief Emit a __ESBMC_list_copy_shallow_sz call producing a shallow copy of
    * src_list (Python copy semantics: scalar elements get independent buffers,
    * nested containers stay shared). Used by tuple(list), which must snapshot
    * the source so later list mutations do not show through the tuple.
