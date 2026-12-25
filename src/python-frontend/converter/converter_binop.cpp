@@ -942,9 +942,15 @@ exprt python_converter::hoist_side_effecting_operand(
   const nlohmann::json &element,
   const std::string &prefix)
 {
-  if (!has_side_effect(operand))
-    return operand;
+  return has_side_effect(operand) ? store_operand(operand, element, prefix)
+                                  : operand;
+}
 
+exprt python_converter::store_operand(
+  const exprt &operand,
+  const nlohmann::json &element,
+  const std::string &prefix)
+{
   const locationt loc = get_location_from_decl(element);
   symbolt &tmp = create_tmp_symbol(element, prefix, operand.type(), exprt());
   code_declt decl(symbol_expr(tmp));
@@ -1097,21 +1103,31 @@ exprt python_converter::guard_nonfinite_float_to_int(
     });
 }
 
-// float(n) rounds to nearest, so it overflows from halfway between the largest
-// double and 2 ** 1024 on.
-static expr2tc overflows_double(const expr2tc &n)
+// float(n), or n / divisor if there is one, rounds to nearest, so it overflows
+// from halfway between the largest double and 2 ** 1024 on.
+static expr2tc overflows_double(const exprt &n, const exprt &divisor)
 {
-  const type2tc wide = signedbv_type2tc(1088);
-  const BigInt limit = BigInt::power2(1024) - BigInt::power2(970);
-  const expr2tc value = typecast2tc(wide, n);
+  expr2tc value, by = gen_one(int_type2());
+  migrate_expr(n, value);
+  if (divisor.is_not_nil())
+    migrate_expr(divisor, by);
+  // Folding wraps a constant to its type, so the type holds both sides.
+  const type2tc wide =
+    signedbv_type2tc(1088 + value->type->get_width() + by->type->get_width());
+  const BigInt max = BigInt::power2(1024) - BigInt::power2(970);
+  value = typecast2tc(wide, value);
+  const expr2tc limit = mul2tc(
+    wide, abs2tc(wide, typecast2tc(wide, by)), constant_int2tc(wide, max));
   expr2tc raises = or2tc(
-    greaterthanequal2tc(value, constant_int2tc(wide, limit)),
-    lessthanequal2tc(value, constant_int2tc(wide, -limit)));
+    greaterthanequal2tc(value, limit),
+    lessthanequal2tc(value, neg2tc(wide, limit)));
   simplify(raises);
   return raises;
 }
 
-bool python_converter::may_overflow_float(const exprt &operand) const
+bool python_converter::may_overflow_float(
+  const exprt &operand,
+  const exprt &divisor) const
 {
   // Elsewhere an int has at most 64 bits, as a NumPy one always does.
   if (
@@ -1119,23 +1135,21 @@ bool python_converter::may_overflow_float(const exprt &operand) const
     in_contract_clause_ || !is_bv_type(scalar_probe_type(operand.type())) ||
     type_utils::is_numpy_numeric_element(operand.type()))
     return false;
-  expr2tc n;
-  migrate_expr(operand, n);
-  return !is_false(overflows_double(n));
+  return !is_false(overflows_double(operand, divisor));
 }
 
 void python_converter::raise_if_overflows_float(
   const exprt &operand,
-  const locationt &location)
+  const locationt &location,
+  const exprt &divisor)
 {
-  if (!may_overflow_float(operand))
+  if (!may_overflow_float(operand, divisor))
     return;
-  expr2tc n;
-  migrate_expr(operand, n);
   emit_guarded_raise(
-    migrate_expr_back(overflows_double(n)),
+    migrate_expr_back(overflows_double(operand, divisor)),
     "OverflowError",
-    "int too large to convert to float",
+    divisor.is_nil() ? "int too large to convert to float"
+                     : "integer division result too large for a float",
     location);
 }
 
@@ -1155,6 +1169,40 @@ exprt python_converter::guard_int_to_float(
     [this](const expr2tc &value, const locationt &loc) {
       raise_if_overflows_float(migrate_expr_back(value), loc);
     });
+}
+
+void python_converter::guard_ints_to_float(
+  exprt::operandst &args,
+  const std::vector<bool> &converted,
+  const nlohmann::json &element)
+{
+  bool overflows = false;
+  bool effects = false;
+  for (size_t i = 0; i < args.size(); ++i)
+  {
+    overflows |= converted[i] && may_overflow_float(args[i]);
+    effects |= args.size() > 1 &&
+               (args[i].is_function_call() || has_side_effect(args[i]));
+  }
+  if (!overflows)
+    return;
+
+  // Python evaluates every argument before it converts the first.
+  if (effects)
+  {
+    // Nothing can be stored ahead of an operand evaluated conditionally, so an
+    // overflow is missed there.
+    if (!can_emit_runtime_guard())
+      return;
+    const locationt loc = get_location_from_decl(element);
+    for (exprt &arg : args)
+      if (!arg.is_constant())
+        arg = store_operand(
+          store_call_result(arg, loc, "float_arg"), element, "$float_arg$");
+  }
+  for (size_t i = 0; i < args.size(); ++i)
+    if (converted[i])
+      args[i] = guard_int_to_float(args[i], element);
 }
 
 exprt python_converter::guard_none_conversion(
@@ -4667,6 +4715,33 @@ promoted_int_operand(const std::string &op, const exprt &lhs, const exprt &rhs)
   return nullptr;
 }
 
+// Raises OverflowError where the quotient of two ints is too large for a float.
+// Checked in place: an operand on the left may still rebind lhs or raise.
+exprt python_converter::guard_int_quotient(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  exprt result,
+  const nlohmann::json &element)
+{
+  if (
+    op != "Div" || !is_integer_operand(lhs) || is_float_operand(rhs) ||
+    !may_overflow_float(lhs, rhs) || !safe_to_emit_side_effecting_statement())
+    return result;
+
+  const bool saved_lazy = in_lazy_operand_;
+  in_lazy_operand_ = true;
+  exprt guarded = guard_operand(
+    std::move(result),
+    element,
+    "int_div",
+    [&](const expr2tc &, const locationt &loc) {
+      raise_if_overflows_float(lhs, loc, rhs);
+    });
+  in_lazy_operand_ = saved_lazy;
+  return guarded;
+}
+
 exprt python_converter::build_guarded_binop(
   const std::string &op,
   exprt lhs,
@@ -4743,8 +4818,11 @@ exprt python_converter::build_guarded_binop(
   }
   current_block = saved_block;
 
-  exprt result = op == "Pow" ? math_handler_.handle_power(lhs, rhs)
-                             : build_arithmetic_binop(op, lhs, rhs, element);
+  exprt result =
+    op == "Pow"
+      ? math_handler_.handle_power(lhs, rhs)
+      : guard_int_quotient(
+          op, lhs, rhs, build_arithmetic_binop(op, lhs, rhs, element), element);
   if (!lazy)
     return result;
 

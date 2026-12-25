@@ -536,6 +536,11 @@ public:
     const std::string &lambda_id,
     const locationt &location);
 
+  exprt store_operand(
+    const exprt &operand,
+    const nlohmann::json &element,
+    const std::string &prefix);
+
   // Hoists @p operand into a temporary when it carries a side effect, so a
   // guard and its use evaluate it once.
   exprt hoist_side_effecting_operand(
@@ -611,14 +616,24 @@ public:
     const nlohmann::json &element,
     bool reject_none = false);
 
-  /// Whether the int @p operand may be too large to convert to a float, which
-  /// only the unbounded ints of --ir can be.
-  bool may_overflow_float(const exprt &operand) const;
-  void
-  raise_if_overflows_float(const exprt &operand, const locationt &location);
+  /// Whether the int @p operand, divided by the int @p divisor, may be too
+  /// large for a float, which only the unbounded ints of --ir can be.
+  bool may_overflow_float(
+    const exprt &operand,
+    const exprt &divisor = nil_exprt()) const;
+  void raise_if_overflows_float(
+    const exprt &operand,
+    const locationt &location,
+    const exprt &divisor = nil_exprt());
   /// Raises OverflowError before float() converts an int @p operand that is
   /// too large; returns the operand to convert.
   exprt guard_int_to_float(exprt operand, const nlohmann::json &element);
+  /// The same for each of @p args that a call has @p converted to a float,
+  /// after all of them are evaluated.
+  void guard_ints_to_float(
+    exprt::operandst &args,
+    const std::vector<bool> &converted,
+    const nlohmann::json &element);
 
   // Raises TypeError with @p message before a None-typed @p operand of
   // float() is converted, when it holds None.
@@ -1107,6 +1122,12 @@ private:
     exprt power,
     const exprt &base,
     const exprt &exponent,
+    const nlohmann::json &element);
+  exprt guard_int_quotient(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    exprt result,
     const nlohmann::json &element);
   exprt build_guarded_binop(
     const std::string &op,
