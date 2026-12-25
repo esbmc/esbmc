@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+main.py line 5 column 0$
+^  assertion 

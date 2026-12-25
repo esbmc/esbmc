@@ -825,6 +825,7 @@ def process_collected_imports(output_dir: str,
 
     if entry_tree is not None and entry_preprocessor is not None:
         _rename_builtin_defs(parsed_trees, entry_tree, entry_preprocessor)
+        _hold_rebound_values(parsed_trees, entry_tree, entry_preprocessor)
     _finalize_parsed_trees(parsed_trees, entry_tree)
 
     # Each module was preprocessed in isolation, so it only knows its own call
@@ -994,6 +995,24 @@ def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
                     pending.append((importer, name, renamed))
     for importer in changed:
         importers[importer][1].rescan_renamed(importers[importer][0])
+
+
+def _hold_rebound_values(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
+                         entry_preprocessor: object) -> None:
+    """Keep each value a `from` import binds apart from a later rebinding in its module."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.rebound_imports import hold_rebound_values
+    modules = {
+        name: tree
+        for name, (tree, _filename, _pp) in parsed_trees.items()
+        if not is_imported_model(_base_module_name(name))
+    }
+    preprocessors = [parsed_trees[name][2] for name in modules] + [entry_preprocessor]
+    trees = [*modules.values(), entry_tree]
+    held = hold_rebound_values(modules, trees)
+    for tree, preprocessor, holds in zip(trees, preprocessors, held):
+        if holds:
+            preprocessor.rescan_renamed(tree)
 
 
 def _finalize_parsed_trees(parsed_trees: ParsedTreeState, entry_tree: ast.Module | None) -> None:

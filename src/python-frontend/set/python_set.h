@@ -158,6 +158,11 @@ private:
    */
   symbolt &create_set_list();
 
+  /// Whether python_list::contains tells elements of @p type apart by value.
+  /// It cannot for a function, a value of erased or tagged type, a None held
+  /// as a str, a str holding a NUL (#12762), or a tuple holding a str.
+  bool compares_by_value(const typet &type) const;
+
   /**
    * @brief Walk @p source list, push every element into @p sink whose
    *        membership in @p ref matches @p want_in_ref. Used by

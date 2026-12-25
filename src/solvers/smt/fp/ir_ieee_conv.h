@@ -226,12 +226,16 @@ public:
 
   /** Rounding is monotone and an operand is representable, so adding a
    *  non-negative value never lowers `result` = a + b (a - b if `negate_b`)
-   *  below the other operand, and a non-positive one never raises it. */
+   *  below the other operand, and a non-positive one never raises it. Doubling
+   *  is exact, so `result` lies between twice either addend unless the exact
+   *  sum is past the largest finite value. */
   void assert_sum_monotone(
     smt_astt result,
+    smt_astt exact,
     smt_astt a,
     smt_astt b,
     bool negate_b,
+    const floatbv_type2t &fbv_type,
     smt_astt guard);
 
   /** Record on `result` the sign of an exact zero sum of addends whose signs
