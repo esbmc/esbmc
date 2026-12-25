@@ -17478,7 +17478,52 @@ building the chain: `j = i * 2`, `i / 2`, `i % 16` and `uintptr_t o = 4 * i`,
 because `is_stable_value` admits no `*`, `/` or `%`; `i--` (#12797); and the
 second and later iterations of `while (i < 15) { i++; ... }`. Next run:
 `is_stable_value`, which also feeds the path-guard subsumption, so it needs its
-own verdict check.
+own verdict check (done 2026-12-25, below).
+
+**The fold, bounded through a scaled copy (2026-12-25, Linux x86-64, Release,
+Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`0dd950108`).** `j = i * 2`, `i / 2`, `i % 16` and `uintptr_t o = 4 * i` still
+built the chain when the offset used the copy. `is_stable_value` now admits `*`,
+`/` and `%`. Alone, that lost folds master has: a condition on `j` then names
+`i * 2`, which the search for a bound looked up only for a symbol, so `if (j <
+15)` no longer bounded `4 * (j + 1)`. `non_negative_bound` now looks up a
+computed operand as well, which also folds `j = i + 2` in that place and the
+later iterations of `while (i < 15) { i++; ... }`. All 18 shapes probed fold;
+master folds six. Probe: C blocks of `uintptr_t o = 4 * i;
+if (i < 16) s += *(int *)((uintptr_t)g_k + o)`, or `j = i % 16` with `4 * j`,
+each over its own `int g_k[16]`, `s != 123456789 || nondet_int()` asserted,
+`--no-pointer-check --no-bounds-check --no-align-check --no-slice`, "Runtime
+decision procedure", one run each, master / change, C = 4 / 8 / 16;
+`VERIFICATION SUCCESSFUL` all 24:
+
+| Probe | Z3 (s) | Bitwuzla (s) |
+|---|---|---|
+| `o = 4 * i` | 1.115 / 0.011, 9.775 / 0.021, 58.3 / 0.034 | 0.608 / 0.002, 3.385 / 0.002, 17.6 / 0.003 |
+| `j = i % 16` | 0.409 / 0.005, 1.948 / 0.009, 20.0 / 0.011 | 0.428 / 0.001, 2.203 / 0.002, 11.2 / 0.004 |
+
+The cost where nothing folds, symex time, two runs each: 30 casts under all 435
+`x_a <= x_b` of 30 variables `x = y * 3 + 1` take 2.6 to 3.8 s against 1.2 to
+1.7 s, and 20 casts of a sum of 30 products of such variables 0.9 to 1.3 s
+against 0.1 s.
+
+`q6_scaled_copy_bound_formula`, `q6_loop_increment_bound_formula` and
+`path_guard_subsumption_scaled` fail on master; `q6_computed_condition_formula` passes there and fails if only
+`is_stable_value` is changed. `q6_scaled_copy_bound{,_fail}` and
+`path_guard_subsumption_scaled_fail` pin the verdicts, and
+`q6_{scaled_copy_bound,computed_condition}_outside_fail` turn `SUCCESSFUL` when
+the bound of a product drops its second factor. All give the same results under
+both solvers, as do the other `q5_`, `q6_` and `path_guard_` tests. 420 random
+programs over such copies (150 with each solver, 120 under `--ir`) keep master's
+verdict, also with `--check-guard-subsumption`, which claims each decision of
+the path guard. The 1,098 unit tests pass, and so does the related `ctest`
+subset (1,075, 5 skipped). The `cuda` suites and parts of `esbmc/` and
+`python/`, in random order with a 45 to 60 s per-test cap and cut at 10 minutes
+(2,424 and 1,554 passes), have 15 failures: ten are on master too, eight of
+those for want of Boolector, and five exceed the cap, in the same time as master.
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. No shape
+listed in this section is left that no open PR covers. Next run: probe new
+shapes once #13193, #13303, #13340 and #13367 merge; until then, a residual of
+WI-5 (`++` of an invalidated `unordered_*` iterator).
 
 **The fold, bounded by `!=` (2026-12-23, Linux x86-64, Release, Bitwuzla 0.9.0
 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master `eb17802bb`).** `(int

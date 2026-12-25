@@ -4556,8 +4556,13 @@ static void collect_excluded(
     excluded.insert(to_constant_int2t(k).value);
 }
 
-/// Bounds on the symbol \p e from its type, whose largest value is \p max, the
-/// value it copies and the conditions the simplifier may assume.
+static bool
+operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi);
+
+/// Bounds on \p e from its type, whose largest value is \p max, its operator,
+/// or that of the value it copies when a symbol, and the conditions the
+/// simplifier may assume. A condition on a computed copy names the computation,
+/// so one is looked up as well.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
@@ -4565,9 +4570,10 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   lo = 0;
   hi = max;
   expr2tc key = e;
-  simplify_assumptions::canonicalise(key);
+  if (is_symbol2t(e))
+    simplify_assumptions::canonicalise(key);
   BigInt vlo, vhi;
-  if (!is_symbol2t(key) && non_negative_bound(key, vlo, vhi))
+  if (!is_symbol2t(key) && operator_bound(key, max, vlo, vhi))
   {
     lo = vlo;
     hi = vhi;
@@ -4708,25 +4714,13 @@ static bool bitor_bound(
   return true;
 }
 
-/// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
-/// in them without wrapping: built from non-negative constants, booleans,
-/// symbols the simplify_assumptions or an unsigned type bound, `&` by a
-/// constant, `?:` of two so bounded values (the true one under its condition),
-/// and `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `|`, `^` and casts of operands so
-/// bounded. False when no such bounds are known.
-static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
+/// non_negative_bound of \p e from its operator and the bounds of its operands.
+static bool
+operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  lo = 0;
-  hi = 1;
-  if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
-    return is_bool_type(e);
-  const unsigned width = e->type->get_width();
-  const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
   BigInt alo, ahi, blo, bhi;
   switch (e->expr_id)
   {
-  case expr2t::symbol_id:
-    return assumed_bound(e, max, lo, hi);
   case expr2t::constant_int_id:
     lo = hi = to_constant_int2t(e).value;
     return hi >= 0 && hi <= max;
@@ -4778,6 +4772,25 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
   default:
     return false;
   }
+}
+
+/// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
+/// in them: built from non-negative constants, booleans, symbols the
+/// simplify_assumptions or an unsigned type bound, `&` by a constant, `?:` of
+/// two so bounded values (the true one under its condition), and `+`, `-`, `*`,
+/// `/`, `%`, `<<`, `>>`, `|`, `^` and casts of operands so bounded. False when
+/// no such bounds are known.
+static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
+{
+  lo = 0;
+  hi = 1;
+  if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
+    return is_bool_type(e);
+  const unsigned width = e->type->get_width();
+  const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
+  if (is_constant_int2t(e) || is_typecast2t(e))
+    return operator_bound(e, max, lo, hi);
+  return assumed_bound(e, max, lo, hi);
 }
 
 /// The byte position, inside the object \p size bytes long, of the address
