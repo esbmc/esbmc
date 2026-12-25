@@ -1786,7 +1786,7 @@ void python_converter::unwrap_subscript_base_types(
   if (array_type_for_dict.is_pointer())
   {
     typet pointed = ns.follow(array_type_for_dict.subtype());
-    if (pointed.is_struct() && dict_handler_->is_dict_type(pointed))
+    if (dict_handler_->is_dict_type(pointed))
     {
       array_type_for_dict = pointed;
       array_is_dict_pointer = true;
@@ -1840,9 +1840,7 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   const nlohmann::json &element)
 {
   // Handle dictionary subscript with type inference from annotations
-  if (
-    !array_type_for_dict.is_struct() ||
-    !dict_handler_->is_dict_type(array_type_for_dict))
+  if (!dict_handler_->is_dict_type(array_type_for_dict))
     return std::nullopt;
 
   // Dereference once so the handler operates on the dict struct.

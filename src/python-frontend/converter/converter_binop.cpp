@@ -3757,7 +3757,6 @@ exprt python_converter::handle_dict_bitwise(
 {
   if (
     (op != "BitOr" && op != "BitAnd" && op != "BitXor") ||
-    !lhs.type().is_struct() || !rhs.type().is_struct() ||
     !dict_handler_->is_dict_type(lhs.type()) ||
     !dict_handler_->is_dict_type(rhs.type()))
     return nil_exprt();
@@ -4233,7 +4232,6 @@ exprt python_converter::get_binary_operator_expr(
 
   // Handle dictionary comparison
   if (
-    lhs.type().is_struct() && rhs.type().is_struct() &&
     dict_handler_->is_dict_type(lhs.type()) &&
     dict_handler_->is_dict_type(rhs.type()) && (op == "Eq" || op == "NotEq"))
   {
