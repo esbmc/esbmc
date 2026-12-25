@@ -310,7 +310,7 @@ public:
    *  @param expr The expression to check for existence of a dereference.
    *  @return True when the given expression does have a dereference.
    */
-  bool has_dereference(const expr2tc &expr) const;
+  static bool has_dereference(const expr2tc &expr);
 
   /** Zero the failed-symbol counter. Called once per exploration from
    *  reachability_treet::setup_for_new_explore, so the equation is a function
@@ -855,8 +855,9 @@ public:
     return sym.static_lifetime && sym.get_type().cmt_constant();
   }
 
-  /** Whether @p object lies in a string literal (C11 6.4.5p7) or a const
-   *  static object. */
+  /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static
+   *  object or an immutable Rust binding, which only assignments by name
+   *  initialise. */
   static bool is_read_only(const expr2tc &object, const namespacet &ns);
 
   /** Fail a write to @p object under @p guard when it is read-only. */

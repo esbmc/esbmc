@@ -1736,6 +1736,7 @@ void python_converter::handle_assignment_type_adjustments(
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
             reject_number_to_list_retype(*lhs_symbol, rhs.type());
+            reject_list_to_str_retype(*lhs_symbol, rhs.type());
             adopt_array_type(*lhs_symbol, lhs, rhs);
           }
         }
@@ -7574,6 +7575,22 @@ bool python_converter::is_local_number_to_list_rebind(
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
 
+// A list rebound to a str: retyping its one symbol in place would retype the
+// list stores before the rebind as stores to a char array, and len() and the
+// other operations chosen by the name's annotation would still read a list
+// (#13324).
+void python_converter::reject_list_to_str_retype(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (
+    (symbol.is_parameter || symbol.get_value().is_not_nil()) &&
+    type_handler::is_list_type(symbol.get_type()) && type.is_array() &&
+    type_utils::is_string_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding a list to a str is not supported");
+}
+
 // A NumPy array rebound to another shape or dtype where it cannot get its own
 // symbol (in a branch or loop, or read by another function): retyping the
 // symbol in place would retype every read of the earlier binding.
@@ -11828,15 +11845,11 @@ void python_converter::get_return_statements(
         "is not yet supported");
 
     // If the function returns Optional, wrap None in Optional struct
-    if (current_func_return_type_.is_struct())
+    if (type_utils::is_optional_struct(current_func_return_type_))
     {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-      {
-        constant_exprt none_expr(none_type());
-        return_code.return_value() =
-          wrap_in_optional(none_expr, current_func_return_type_);
-      }
+      constant_exprt none_expr(none_type());
+      return_code.return_value() =
+        wrap_in_optional(none_expr, current_func_return_type_);
     }
     // A bare `return` yields None. When the function returns None — either
     // already typed none_type(), or still an empty placeholder that the funcdef
@@ -11991,12 +12004,8 @@ void python_converter::get_return_statements(
       is_user_class_struct_type(temp_var_expr.type()))
       ret_expr = box_value_on_heap(temp_var_expr, location, target_block);
     // Wrap in Optional if the function returns Optional
-    else if (current_func_return_type_.is_struct())
-    {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-        ret_expr = wrap_in_optional(ret_expr, current_func_return_type_);
-    }
+    else
+      ret_expr = wrap_if_optional(ret_expr, current_func_return_type_);
 
     coerce_not_callable_return(ret_expr, location, target_block);
     coerce_to_tagged_return(ret_expr);

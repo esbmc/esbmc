@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: m\.is_sign_positive\(\)$
+^VERIFICATION FAILED$
