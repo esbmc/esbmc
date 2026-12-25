@@ -7847,3 +7847,30 @@ receiver of `pop` in `is_dict_method_call`, both tests of `numpy.fmod`, and a po
 Unit tests 1093/1093. Of the 607 tests with a true answer, the new ones included, 19 are KNOWNBUG or FUTURE and still fail. The other 588
 pass under Bitwuzla or the solver their flags name, and 580 under Z3; the remaining eight give no verdict in 60 s, on master either. Not
 run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 258. The tuple type test reads the IREP2 type (2026-12-25)
+
+Entries 256 and 257 are #13308 and #13317. A Python tuple is a struct whose tag starts with `tag-tuple`. `tuple_handler::is_tuple_type`
+read that tag from the legacy type, and nine places in the assignment, `len`, `min`/`max`, `sorted`, `random`, `sum`, `math.dist` and
+lambda code repeated the test. `is_tuple_type` now reads the name of the IREP2 struct, is static, and also takes a `type2tc`; the nine
+places call it. No refusal changed. Still legacy: the code that reads the components after the test, and the tests for the `Optional`,
+dict and class structs.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1639 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, chosen by a grep for tuple constructs and lambdas, and a sample of the rest; none of
+142781 calls disagrees. The `--goto-functions-only` output of the 487 programs with a true answer is identical to master's, apart from
+timings, temporary paths, `__file__`, `unpack` and `compvar` names. The test now migrates the members of every struct it is asked about,
+and `migrate_type` crashes on an array without a size; no program gave the frontend such a struct.
+
+Each of the replaced tests was then made to answer false on its own, in up to 14 of the tests where it answers true. Existing tests
+change verdict for all but two (for example `github_9790_len` for `len`, `github_3589` for `math.dist`, `github_12913` for a lambda). The
+new `irep2_tuple_of_class_sort_unsupported` pins one of them, the refusal to sort tuples that hold a class with its own `__lt__`. The other
+is not pinned: when the test of a name passed to `len` answers false, `len` asks again after converting its argument.
+`irep2_class_named_like_tuple{,_fail}` fail if a class called `tuple_pair` is taken for a tuple, `irep2_tuple_of_int_sort` fails if no
+struct is, and a unit test covers the predicate. `irep2_tuple_of_int_sort_fail` fails to verify either way.
+
+The 487 tests with a true answer and the five new ones give their expected result under Bitwuzla or the solver their flags name; five of
+them are KNOWNBUG or FUTURE. Under Z3 490 do, and `irep2_binop_float_erased_unsupported` and
+`github_10234_conflicting_member_lists_unsupported` give no verdict in 60 s, on master either. Unit tests 1094/1095: `the scalar type
+tests name exactly one Python type` crashes, on master too, and #13308 fixes it. Not run: the full python and numpy labels, SV-COMP, an
+instrumented coverage build.

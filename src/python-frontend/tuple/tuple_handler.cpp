@@ -265,13 +265,15 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   return tuple_expr;
 }
 
-bool tuple_handler::is_tuple_type(const typet &type) const
+bool tuple_handler::is_tuple_type(const type2tc &type)
 {
-  if (!type.is_struct())
-    return false;
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().starts_with("tag-tuple");
+}
 
-  const struct_typet &struct_type = to_struct_type(type);
-  return struct_type.tag().as_string().find("tag-tuple") == 0;
+bool tuple_handler::is_tuple_type(const typet &type)
+{
+  return type.is_struct() && is_tuple_type(migrate_type(type));
 }
 
 exprt tuple_handler::get_tuple_element(
