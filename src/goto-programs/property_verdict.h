@@ -134,11 +134,12 @@ public:
   /// disarming proofs until the next round completes.
   void note_incomplete();
 
-  /// Starts the round of a k-step strategy's next base case, incomplete until
-  /// complete_round(). A row this round never records is not promoted.
+  /// Starts the round of a k-step strategy's next base case or diagnostic
+  /// pass, incomplete until complete_round(). A row this round never records is
+  /// not promoted.
   void begin_round();
 
-  /// Records that the round's base case solved every claim it raised.
+  /// Records that the round solved every claim it raised.
   void complete_round()
   {
     incomplete = false;
@@ -155,6 +156,12 @@ public:
   /// verdict follows its table, so a row it could not
   /// settle, or settled only vacuously, is not a proof of the program.
   bool all_passed() const;
+
+  /// Whether \p property reached a verdict that rules out a proof of it.
+  bool is_unproved(const std::string &property) const;
+
+  /// How many properties is_unproved() holds for.
+  std::size_t unproved_count() const;
 
   /// How many distinct properties have been checked.
   std::size_t size() const;
