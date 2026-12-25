@@ -855,8 +855,9 @@ public:
     return sym.static_lifetime && sym.get_type().cmt_constant();
   }
 
-  /** Whether @p object lies in a string literal (C11 6.4.5p7) or a const
-   *  static object. */
+  /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static
+   *  object or an immutable Rust binding, which only assignments by name
+   *  initialise. */
   static bool is_read_only(const expr2tc &object, const namespacet &ns);
 
   /** Fail a write to @p object under @p guard when it is read-only. */
