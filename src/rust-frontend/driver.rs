@@ -1395,12 +1395,44 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
     }
     borrowed
 }
-// Whether the bytes of a local are immutable once assigned: a binding without
-// `mut`, unless its type has interior mutability. Drop glue takes `&mut` to a
-// binding, so one of a type with a destructor is not covered.
-fn immutable_binding<'tcx>(tcx: TyCtxt<'tcx>, decl: &rustc_middle::mir::LocalDecl<'tcx>) -> bool {
+// Whether the bytes of a local of this type can be immutable once assigned: not
+// with interior mutability. Drop glue takes `&mut` to a local, so one of a type
+// with a destructor is not covered.
+fn immutable_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
-    decl.mutability.is_not() && decl.ty.is_freeze(tcx, env) && !decl.ty.needs_drop(tcx, env)
+    t.is_freeze(tcx, env) && !t.needs_drop(tcx, env)
+}
+// Whether a local is the environment of a closure whose captured variables are
+// all immutable. A capture by reference is not writable itself. An environment
+// the body borrows mutably may be overwritten as a whole.
+fn immutable_captures<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    local: rustc_middle::mir::Local,
+) -> bool {
+    let ty::Closure(id, _) = body.local_decls[local].ty.kind() else {
+        return false;
+    };
+    let Some(id) = id.as_local() else {
+        return false;
+    };
+    let mutably_borrowed =
+        body.basic_blocks
+            .iter()
+            .flat_map(|bb| &bb.statements)
+            .any(|s| match &s.kind {
+                StatementKind::Assign(pair) => match &pair.1 {
+                    Rvalue::Ref(_, BorrowKind::Mut { .. }, p)
+                    | Rvalue::RawPtr(RawPtrKind::Mut, p) => p.local == local && !p.is_indirect(),
+                    _ => false,
+                },
+                _ => false,
+            });
+    !mutably_borrowed
+        && tcx.closure_captures(id).iter().all(|capture| {
+            capture.mutability.is_not()
+                || matches!(capture.info.capture_kind, ty::UpvarCapture::ByRef(_))
+        })
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -5804,7 +5836,9 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
-            read_only: entry.is_none() && names[i].is_some() && immutable_binding(tcx, decl),
+            read_only: immutable_bytes(tcx, decl.ty)
+                && (entry.is_none() && names[i].is_some() && decl.mutability.is_not()
+                    || immutable_captures(tcx, body, i.into())),
             ..Default::default()
         });
         let overflow = if split {
