@@ -4069,11 +4069,19 @@ void convertert::copy_loop(
 {
   const type2tc element = pointee_of(target->type);
   const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
+  // An element without bytes is not written: the target may be immutable.
+  const bool empty_element = type_byte_size(element).is_zero();
   const auto copy_element = [&](const expr2tc &i) {
-    store(
-      dereference2tc(element, add2tc(target->type, target, i)),
-      dereference2tc(element, add2tc(source->type, source, i)),
-      loc);
+    const expr2tc to = dereference2tc(element, add2tc(target->type, target, i));
+    const expr2tc from =
+      dereference2tc(element, add2tc(source->type, source, i));
+    if (!empty_element)
+    {
+      store(to, from, loc);
+      return;
+    }
+    body.push_back(code_expression2tc(from, loc));
+    body.push_back(code_expression2tc(to, loc));
   };
   if (overlapping)
     body.push_back(code_ifthenelse2tc(
@@ -4997,7 +5005,9 @@ void convertert::function(size_t which)
     symbol.is_parameter = i >= 1 && i <= input.arg_count;
     // Assigned the borrowed constant before each borrow.
     symbol.static_lifetime = local.is_static != 0;
-    symbol.set_type(object_type(type));
+    typet symbol_type = object_type(type);
+    symbol_type.cmt_constant(local.read_only != 0);
+    symbol.set_type(symbol_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
     if (context.move(symbol) && !global)

@@ -4447,6 +4447,22 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
 
 void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
 {
+  // Of a k-step strategy's phases, only the base case follows real paths to
+  // the user's assertions: the forward condition skips them, and the inductive
+  // step starts from arbitrary loop states.
+  if (
+    options.get_bool_option("forward-condition") ||
+    options.get_bool_option("inductive-step"))
+    return;
+
+  // A strategy's next k may still reach what this phase does not. base-case
+  // does not tell: a single --multi-property run sets it too.
+  const bool has_larger_k = options.get_bool_option("k-induction") ||
+                            options.get_bool_option("k-induction-parallel") ||
+                            options.get_bool_option("incremental-bmc") ||
+                            options.get_bool_option("falsification");
+  const property_verdictt verdict =
+    has_larger_k ? property_verdictt::NotChecked : property_verdictt::Passed;
   const bool every_claim = options.get_bool_option("report-unreached-claims");
   std::unordered_set<const goto_programt::instructiont *> reached;
   for (const auto &step : eq.SSA_steps)
@@ -4463,9 +4479,9 @@ void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
           classified_location(options, instruction, description);
         if (loc.property_class.empty() && !every_claim)
           continue;
-        verdict_table(loc).record(
+        verdict_table(loc).record_unreached(
           property_key(instruction, description),
-          property_verdictt::Passed,
+          verdict,
           loc,
           unreached_claim_note);
       }
