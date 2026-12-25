@@ -1142,7 +1142,7 @@ expr2tc tuple_handler::member_equality(
   // non-tuple.
   if (lhs_is_string != comp_is_string || lhs_is_tuple != member_is_tuple)
     return gen_false_expr();
-  return equality2tc(l2, m2);
+  return converter_.member_equal(l2, m2);
 }
 
 exprt tuple_handler::handle_tuple_membership(

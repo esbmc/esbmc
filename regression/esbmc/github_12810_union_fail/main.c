@@ -1,4 +1,4 @@
-/* A write through a union would lose the pointee (#12813), so it is refused. */
+/* A write through a union at a symbolic index is refused. */
 #include <assert.h>
 
 struct wrapper

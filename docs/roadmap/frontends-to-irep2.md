@@ -7954,3 +7954,52 @@ effect.
 Of the 257 tests with a true answer, three are KNOWNBUG and still fail. The other 254 and the six new ones pass under Bitwuzla or the
 solver their flags name, and under Z3. Unit tests 1098/1098. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage
 build.
+
+## 260. The complex type tests read the IREP2 type (2026-12-25)
+
+A Python `complex` is a struct named `complex`, or `complex64` for the NumPy scalar. `is_complex_type` and `is_complex64_type`, which entry
+247 left, compared the tag of the legacy struct. They now ask `is_complex_struct` and `is_complex64_struct`, which take a `type2tc`, and
+`complex_part`, `complex_member` and `complex_as_element` ask those directly. The new names are needed: IREP2 generates an
+`is_complex_type(const type2tc &)` for the C `_Complex` kind, which is false for a Python `complex`. `complex_part` searched the name for
+`complex64` and now compares all of it. No refusal changed. Still legacy: the callers, which hold a `typet`, and the dict struct test.
+
+Evidence: an instrumented build compared the old and new answer at each call over 769 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 269 a grep for `complex`, `cmath` and imaginary literals selects, and 500 of the
+rest. None of 179024 calls disagrees; 15267 answer true. The `--goto-functions-only` output of all of them is identical to master's, apart
+from timings, temporary paths, `__file__`, `unpack` and `compvar` names. That build migrated the whole struct, which crashed the unit test
+of `is_numpy_scalar_type` on a struct holding an array without a size. `migrate_struct_name` now migrates the name alone, and the output
+of the 769 programs is the same again. `is_optional_struct` (entry 259) still has that limit and could use it.
+
+The answers were then broken one at a time. `irep2_numpy_complex64_scalar{,_fail}` change verdict when `complex64` is not recognised,
+`irep2_numpy_complex64_conjugate_unsupported` when the refusal is lost, and `irep2_class_named_like_complex64{,_fail}` when a class is
+matched by a prefix of its name. The unit test pins each answer and the two widths.
+
+Two defects, both on master too, are not fixed here. `complex(z)` of a `complex64` is not widened, so `complex(z) == 0.1 + 0.2j` verifies
+although it is false in NumPy. A user class named exactly `complex64` is taken for the NumPy scalar.
+
+Unit tests 1102/1102. Of the tests the grep selects, the new ones included, 224 give their expected result under Bitwuzla or the solver
+they pin. Under Z3 210 do; the other 14 (complex powers, eigenvalues and nondeterministic complex values) give none within 100 s and
+15 GB, as on master. Not run: the 46 THOROUGH `cmath` tests on the final code, the full python and numpy labels, SV-COMP, an instrumented
+coverage build.
+
+## 261. The dict type test reads the IREP2 type (2026-12-25)
+
+A Python `dict` is a struct named `__python_dict__`. `python_dict_handler::is_dict_type`, which entry 260 left, compared the
+tag of the legacy struct. It now reads the name of the IREP2 struct through `migrate_struct_name` (entry 260), is static, and also takes a
+`type2tc`. `receiver_is_non_dict_object`, which repeated the test, calls it, and ten places drop a struct check that it already makes. No
+refusal changed. Still legacy: the callers, which hold a `typet`, and the code that reads the tag of a class struct.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1825 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 1425 a grep for dict displays, annotations and methods selects, and 400 of the rest.
+None of 78314 calls disagrees; 4493, in 924 programs, answer true. The `--goto-functions-only` output of all of them is identical to master's,
+apart from timings, temporary paths, `__file__`, `unpack` and `compvar` names and a temporary named after an address.
+
+The answers were then broken one at a time. `irep2_class_named_like_dict` changes verdict when a class is matched by a prefix of its name,
+`irep2_dict_receiver_get` when no struct is a dict or every struct receiver is taken for an instance, and
+`irep2_dict_update_class_unsupported` loses its refusal in the last two cases. The two `_fail` tests fail to verify either way. No test was
+found that changes when `receiver_is_non_dict_object` takes every named receiver for a dict: `receiver_class_defines_method`, asked next,
+answers for the classes tried.
+
+Unit tests 1103/1103. The 924 programs with a true answer and the five new tests: seven are KNOWNBUG or FUTURE and still fail. Under Bitwuzla or
+the solver their flags name the other 922 pass, `github_11484` in more than 100 s. Under Z3 904 do; the other 18 give no verdict in 100 s, on
+master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
