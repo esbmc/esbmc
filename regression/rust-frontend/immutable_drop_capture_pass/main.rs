@@ -9,8 +9,8 @@ impl Drop for Count {
 fn main() {
     let x = Count(1);
     let read = move || {
-        let p = &raw const x.0;
-        unsafe { *p }
+        let p = &raw const x;
+        unsafe { (*p).0 }
     };
     assert!(read() == 1);
 }

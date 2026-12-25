@@ -9,7 +9,7 @@ impl Drop for Count {
 fn main() {
     let x = Count(1);
     let read = move || {
-        let p = &raw const x.0 as *mut u32;
+        let p = &raw const x as *mut u32;
         unsafe { *p = 2 };
         x.0
     };

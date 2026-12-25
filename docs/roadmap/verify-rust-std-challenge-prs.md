@@ -4237,6 +4237,36 @@ proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
 
 ### Native frontend: writes to immutable bindings with a destructor (esbmc#13374)
 
-Status: in progress (this PR, `vrs/fix-13374-immutable-binding-drop`). Chosen by the rule that a wrong
-verdict outranks a missing feature. Of the other open false proofs, esbmc#13430 is claimed (esbmc#13440),
-esbmc#13446 depends on it and esbmc#12850 is larger.
+Status: done in this PR (`vrs/fix-13374-immutable-binding-drop`, esbmc#13452). Chosen by the rule that a
+wrong verdict outranks a missing feature: "Mutating immutable bytes" is among the behaviours 24 of the
+31 files in `doc/src/challenges` exclude, and `Vec`, `Box`, `Rc` and `Arc` (Ch23, 24, 26, 27 and 29) all
+have destructors. Of the other open false proofs, esbmc#13430 is claimed (esbmc#13440), esbmc#13446
+depends on it and esbmc#12850 is larger.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `c2b22196c`, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged) except the Ch8 crates' sorting code. The "Master" column is master's driver
+under this PR's binary: without the driver's marker the shared code behaves as before. CBMC was not run.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 168 crates (`drop_*`): the 12 writing functions over 7
+integer types, on a nondeterministic element of a 4-element array in a struct whose destructor writes
+the array, with and without `mut`. Miri agrees with the expected verdict of the 24 `u16` ones. Plain
+`esbmc main.rs`, 30 s:
+
+| Result (168 new crates) | Master, Bitwuzla | This PR, Bitwuzla | Master, Z3 | This PR, Z3 |
+|---|---|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) | 82 (48.8%) | 166 (98.8%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 | 82 (48.8%) | 0 |
+| timeout (`swap` and `write` of `u128`) | 0 | 0 | 4 (2.4%) | 2 (1.2%) |
+
+False alarms: none found. Of 2133 other crates (the older ones of this script and those of the other
+generators with `unsafe`), 52 of Ch8, 23, 26, 27 and 29 are lowered differently. They keep their
+verdicts under both solvers, 20 s: 38 as expected, 14 without a verdict before and after.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, false proofs.** A type with an `UnsafeCell` in it, and the two `KNOWNBUG` closures of
+esbmc#13373.
+
+Next: esbmc#13446 once esbmc#13440 is merged, initialisation tracking (esbmc#12850) and esbmc#13361, all
+false proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
