@@ -4124,3 +4124,7 @@ IREP2's `bool` keeps one bit.
 Next: esbmc#13276 (a write through a pointer to an immutable binding), initialisation tracking
 (esbmc#12850) and esbmc#13361, all false proofs; then `MaybeUninit::assume_init`, `split_off`,
 `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: writes to immutable captured variables (esbmc#13373)
+
+Status: in progress (this PR, `vrs/fix-13373-captured-binding-write`).
