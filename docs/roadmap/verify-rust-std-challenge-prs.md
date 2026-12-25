@@ -4183,7 +4183,8 @@ Plain `esbmc main.rs`, 20 s:
 False alarms: none found. Of the 1448 crates of the generators with `unsafe` (without
 `immutable_static_harnesses.py`), 183 gain or change an assertion: these 42, and 141 of Ch6, 8, 17, 23,
 26 and 27. These 141 keep their
-verdicts under both solvers, 20 s each. All 1816 Rust fixtures pass under both.
+verdicts under both solvers, 20 s each. After merging master
+`b8ba68da8`, all 1863 Rust fixtures pass under both.
 
 Bounded evidence; no challenge is solved.
 
