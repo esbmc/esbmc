@@ -7902,6 +7902,32 @@ Under Z3 4.8.12, before the merge of #13133, 331 of 337 passed, two of them give
 in 60 s on master either, and `github_12978` failed until #13291. After it, only 18 of them were run again under Z3, and pass. Not run: the
 full python and numpy labels, SV-COMP, an instrumented coverage build.
 
+## 258. The tuple type test reads the IREP2 type (2026-12-25)
+
+A Python tuple is a struct whose tag starts with `tag-tuple`. `tuple_handler::is_tuple_type`
+read that tag from the legacy type, and nine places in the assignment, `len`, `min`/`max`, `sorted`, `random`, `sum`, `math.dist` and
+lambda code repeated the test. `is_tuple_type` now reads the name of the IREP2 struct, is static, and also takes a `type2tc`; the nine
+places call it. No refusal changed. Still legacy: the code that reads the components after the test, and the tests for the `Optional`,
+dict and class structs.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1639 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, chosen by a grep for tuple constructs and lambdas, and a sample of the rest; none of
+142781 calls disagrees. The `--goto-functions-only` output of the 487 programs with a true answer is identical to master's, apart from
+timings, temporary paths, `__file__`, `unpack` and `compvar` names. The test now migrates the members of every struct it is asked about,
+and `migrate_type` crashes on an array without a size; no program gave the frontend such a struct.
+
+Each of the replaced tests was then made to answer false on its own, in up to 14 of the tests where it answers true. Existing tests
+change verdict for all but two (for example `github_9790_len` for `len`, `github_3589` for `math.dist`, `github_12913` for a lambda). The
+new `irep2_tuple_of_class_sort_unsupported` pins one of them, the refusal to sort tuples that hold a class with its own `__lt__`. The other
+is not pinned: when the test of a name passed to `len` answers false, `len` asks again after converting its argument.
+`irep2_class_named_like_tuple{,_fail}` fail if a class called `tuple_pair` is taken for a tuple, `irep2_tuple_of_int_sort` fails if no
+struct is, and a unit test covers the predicate. `irep2_tuple_of_int_sort_fail` fails to verify either way.
+
+After a merge of the master that holds entries 256 and 257, the 487 tests with a true answer and the five new ones give their expected
+result under Bitwuzla or the solver their flags name; five of them are KNOWNBUG or FUTURE. Under Z3 491 do;
+`github_10234_conflicting_member_lists_unsupported` gives no verdict in 60 s, on master either. Unit tests 1098/1098. The comparison of
+answers and of GOTO output is from before that merge. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
 ## 259. The Optional struct test reads the IREP2 type (2026-12-25)
 
 An `Optional` of a scalar or a tuple is a struct whose tag starts with `tag-Optional_`. `type_utils::is_optional_struct`, which most of the
@@ -7928,3 +7954,30 @@ effect.
 Of the 257 tests with a true answer, three are KNOWNBUG and still fail. The other 254 and the six new ones pass under Bitwuzla or the
 solver their flags name, and under Z3. Unit tests 1098/1098. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage
 build.
+
+## 260. The complex type tests read the IREP2 type (2026-12-25)
+
+A Python `complex` is a struct named `complex`, or `complex64` for the NumPy scalar. `is_complex_type` and `is_complex64_type`, which entry
+247 left, compared the tag of the legacy struct. They now ask `is_complex_struct` and `is_complex64_struct`, which take a `type2tc`, and
+`complex_part`, `complex_member` and `complex_as_element` ask those directly. The new names are needed: IREP2 generates an
+`is_complex_type(const type2tc &)` for the C `_Complex` kind, which is false for a Python `complex`. `complex_part` searched the name for
+`complex64` and now compares all of it. No refusal changed. Still legacy: the callers, which hold a `typet`, and the dict struct test.
+
+Evidence: an instrumented build compared the old and new answer at each call over 769 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 269 a grep for `complex`, `cmath` and imaginary literals selects, and 500 of the
+rest. None of 179024 calls disagrees; 15267 answer true. The `--goto-functions-only` output of all of them is identical to master's, apart
+from timings, temporary paths, `__file__`, `unpack` and `compvar` names. That build migrated the whole struct, which crashed the unit test
+of `is_numpy_scalar_type` on a struct holding an array without a size. `migrate_struct_name` now migrates the name alone, and the output
+of the 769 programs is the same again. `is_optional_struct` (entry 259) still has that limit and could use it.
+
+The answers were then broken one at a time. `irep2_numpy_complex64_scalar{,_fail}` change verdict when `complex64` is not recognised,
+`irep2_numpy_complex64_conjugate_unsupported` when the refusal is lost, and `irep2_class_named_like_complex64{,_fail}` when a class is
+matched by a prefix of its name. The unit test pins each answer and the two widths.
+
+Two defects, both on master too, are not fixed here. `complex(z)` of a `complex64` is not widened, so `complex(z) == 0.1 + 0.2j` verifies
+although it is false in NumPy. A user class named exactly `complex64` is taken for the NumPy scalar.
+
+Unit tests 1102/1102. Of the tests the grep selects, the new ones included, 224 give their expected result under Bitwuzla or the solver
+they pin. Under Z3 210 do; the other 14 (complex powers, eigenvalues and nondeterministic complex values) give none within 100 s and
+15 GB, as on master. Not run: the 46 THOROUGH `cmath` tests on the final code, the full python and numpy labels, SV-COMP, an instrumented
+coverage build.

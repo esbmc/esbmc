@@ -1446,7 +1446,8 @@ public:
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned int>> fp_bits;
   /** fp_bits for a float stored into an array symbol: the bits behind
    *  `symbol[index]` once `symbol` is assigned `with(..., index, float)`.
-   *  The read is a select, not the float itself, so fp_bits misses it. */
+   *  The read is a select, not the float itself, so fp_bits misses it.
+   *  The first entry is kept, as in ptr_flow. */
   std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
     stored_fp_bits;
   /** fp_bits under --ir, keyed by the float's real and its width: a widening
@@ -1501,7 +1502,9 @@ public:
   std::unordered_map<smt_astt, pointer_address_bytest> pointer_address_bytes;
   size_t flatten_count = 0;
   /** The flattens each SSA symbol's value may hold, and the context level it
-   *  was recorded at. */
+   *  was recorded at. The first entry is kept: with --smt-during-symex,
+   *  --multi-property encodes a step again in a context it then pops, while
+   *  the first encoding stays asserted (#13327). */
   std::unordered_map<std::string, std::pair<unsigned int, std::set<size_t>>>
     ptr_flow;
   void begin_step(const expr2tc &guard, const expr2tc &cond);
@@ -1539,6 +1542,9 @@ public:
   /** Holds the `__ESBMC_alloc` symbol convert_terminal() was last invoked with.
    */
   expr2tc current_valid_objects_sym;
+  /** Its value at each open push_ctx(), restored by pop_ctx(): a version from
+   *  the popped context has lost its definition. */
+  std::vector<expr2tc> valid_objects_sym_stack;
 
   // XXX - push-pop will break here.
   typedef std::map<std::string, smt_astt> renumber_mapt;
@@ -1563,6 +1569,16 @@ public:
   smt_astt int_shift_op_array;
   /** 2^count under integer encoding, for the shift operators. */
   smt_astt int_shift_power(const expr2tc &count);
+
+  /** a & mask in two's complement over unbounded integers, or nullptr when the
+   *  mask has too many runs of ones for a sum of remainders to pay off. */
+  smt_astt int_and_constant(smt_astt a, const BigInt &mask);
+  /** The bitand, bitor or bitxor `expr` under integer encoding if an operand is
+   *  a constant int_and_constant() takes, else nullptr. */
+  smt_astt
+  int_constant_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
+  smt_astt
+  convert_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
 
 private:
   // A solver's native interface is the solver itself, so only these are freed.

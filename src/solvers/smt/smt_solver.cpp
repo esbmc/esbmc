@@ -196,6 +196,69 @@ smt_astt smt_solver_baset::int_shift_power(const expr2tc &count)
   return int_shift_op_array->select(this, count);
 }
 
+/// The largest power of two that divides the nonzero integer @p v.
+static BigInt lowest_set_bit(const BigInt &v)
+{
+  BigInt bit = 1;
+  while (v % (bit * 2) == 0)
+    bit *= 2;
+  return bit;
+}
+
+smt_astt smt_solver_baset::int_and_constant(smt_astt a, const BigInt &mask)
+{
+  constexpr unsigned max_runs = 8;
+  smt_astt result = mk_smt_int(BigInt(0));
+  BigInt rest = mask;
+  for (unsigned runs = 0; rest != 0; ++runs)
+  {
+    if (runs == max_runs)
+      return nullptr;
+    // A run of ones 2^hi - 2^lo selects a mod 2^hi - a mod 2^lo. Adding 2^lo
+    // carries the run into 2^hi, or into 0 for the sign bits of a negative.
+    const BigInt low = lowest_set_bit(rest);
+    result = mk_sub(result, mk_mod(a, mk_smt_int(low)));
+    rest += low;
+    if (rest == 0)
+      return mk_add(result, a);
+    const BigInt high = lowest_set_bit(rest);
+    result = mk_add(result, mk_mod(a, mk_smt_int(high)));
+    rest -= high;
+  }
+  return result;
+}
+
+smt_astt smt_solver_baset::int_constant_bitop(
+  const expr2tc &expr,
+  const std::vector<smt_astt> &args)
+{
+  const unsigned constant = is_constant_int2t(*expr->get_sub_expr(0)) ? 0 : 1;
+  const expr2tc &mask = *expr->get_sub_expr(constant);
+  if (!is_constant_int2t(mask))
+    return nullptr;
+
+  smt_astt a = args[1 - constant], m = args[constant];
+  smt_astt both = int_and_constant(a, to_constant_int2t(mask).value);
+  if (!both || is_bitand2t(expr))
+    return both;
+  // a + m counts the common bits twice: | keeps them once, ^ drops them.
+  smt_astt either = mk_sub(mk_add(a, m), both);
+  return is_bitor2t(expr) ? either : mk_sub(either, both);
+}
+
+smt_astt smt_solver_baset::convert_bitop(
+  const expr2tc &expr,
+  const std::vector<smt_astt> &args)
+{
+  if (int_encoding)
+    if (smt_astt a = int_constant_bitop(expr, args))
+      return a;
+  if (is_bitand2t(expr))
+    return mk_bvand(args[0], args[1]);
+  return is_bitor2t(expr) ? mk_bvor(args[0], args[1])
+                          : mk_bvxor(args[0], args[1]);
+}
+
 void smt_solver_baset::smt_post_init()
 {
   boolean_sort = mk_bool_sort();
@@ -234,6 +297,7 @@ void smt_solver_baset::push_ctx()
   addr_space_sym_num.push_back(addr_space_sym_num.back());
   pointer_logic.push_back(pointer_logic.back());
   renumber_map.push_back(renumber_map.back());
+  valid_objects_sym_stack.push_back(current_valid_objects_sym);
 
   live_asts_sizes.push_back(live_asts.size());
 
@@ -384,6 +448,8 @@ void smt_solver_baset::pop_ctx()
   addr_space_sym_num.pop_back();
   addr_space_data.pop_back();
   renumber_map.pop_back();
+  current_valid_objects_sym = valid_objects_sym_stack.back();
+  valid_objects_sym_stack.pop_back();
 
   ctx_level--;
 
@@ -552,8 +618,10 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
       if (
         auto it = fp_bits.find(convert_ast(with.update_value));
         it != fp_bits.end())
-        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
-          it->second.first, ctx_level};
+        stored_fp_bits.try_emplace(
+          index2tc(subtype, eq.side_1, with.update_field),
+          it->second.first,
+          ctx_level);
   }
 
   // Put that into the smt cache, thus preserving the value of the assigned
@@ -1808,18 +1876,10 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
      in a way that aligns with arithmetic constraints.
   */
   case expr2t::bitand_id:
-  {
-    a = mk_bvand(args[0], args[1]);
-    break;
-  }
   case expr2t::bitor_id:
-  {
-    a = mk_bvor(args[0], args[1]);
-    break;
-  }
   case expr2t::bitxor_id:
   {
-    a = mk_bvxor(args[0], args[1]);
+    a = convert_bitop(expr, args);
     break;
   }
   case expr2t::bitnot_id:

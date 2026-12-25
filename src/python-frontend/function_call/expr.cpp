@@ -2681,15 +2681,7 @@ bool function_call_expr::is_min_max_call() const
   if (args.size() == 1)
   {
     exprt arg = converter_.probe_expr(args[0]);
-    const typet &arg_type = converter_.ns.follow(arg.type());
-
-    // Check if it's a tuple (struct with tag-tuple prefix)
-    if (arg_type.id() == "struct")
-    {
-      const struct_typet &struct_type = to_struct_type(arg_type);
-      std::string tag = struct_type.tag().as_string();
-      return tag.starts_with("tag-tuple");
-    }
+    return tuple_handler::is_tuple_type(converter_.ns.follow(arg.type()));
   }
 
   // Single argument that's not a tuple falls through to general handler (for
@@ -2930,7 +2922,7 @@ exprt function_call_expr::handle_tuple_method() const
         build_member(receiver, comp.get_name(), comp.type()), member2);
       expr2tc sel = if2tc(
         result_type,
-        equality2tc(member2, elem2),
+        converter_.member_equal(member2, elem2),
         gen_one(result_type),
         gen_zero(result_type));
       total = add2tc(result_type, total, sel);
@@ -2952,7 +2944,7 @@ exprt function_call_expr::handle_tuple_method() const
   {
     expr2tc member2;
     migrate_expr(build_member(receiver, comp.get_name(), comp.type()), member2);
-    any_match = or2tc(any_match, equality2tc(member2, elem2));
+    any_match = or2tc(any_match, converter_.member_equal(member2, elem2));
   }
   code_assertt found_assert(migrate_expr_back(any_match));
   found_assert.location() = converter_.get_location_from_decl(call_);
@@ -2971,7 +2963,7 @@ exprt function_call_expr::handle_tuple_method() const
       member2);
     result = if2tc(
       result_type,
-      equality2tc(member2, elem2),
+      converter_.member_equal(member2, elem2),
       from_integer(BigInt(k), result_type),
       result);
   }
@@ -3173,7 +3165,7 @@ exprt function_call_expr::handle_list_remove() const
     throw std::runtime_error("remove() takes exactly one argument");
 
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
@@ -3195,12 +3187,13 @@ const symbolt *function_call_expr::resolve_list_receiver_symbol(
     return named;
 
   const nlohmann::json &receiver = call_["func"]["value"];
-  if (receiver.value("_type", "") != "List")
+  const std::string kind = receiver.value("_type", "");
+  if (kind != "List" && kind != "Set")
     return nullptr;
 
   // Converting the literal emits its list_create/list_push instructions and
-  // yields the temporary symbol that holds the list.
-  display_name = "[list literal]";
+  // yields the temporary symbol that holds the list (a set is one too).
+  display_name = "[" + kind + " literal]";
   const exprt list = converter_.get_expr(receiver);
   if (!list.is_symbol())
     return nullptr;
@@ -3294,9 +3287,7 @@ bool function_call_expr::refuse_skipped_ordering(const typet &t) const
 {
   // A tuple orders by its items.
   const typet &followed = converter_.ns.follow(t);
-  if (
-    followed.is_struct() &&
-    to_struct_type(followed).tag().as_string().starts_with("tag-tuple"))
+  if (tuple_handler::is_tuple_type(followed))
   {
     const auto &items = to_struct_type(followed).components();
     return std::any_of(items.begin(), items.end(), [this](const auto &item) {
@@ -3695,7 +3686,7 @@ exprt function_call_expr::handle_set_method() const
   }
 
   std::string set_display_name;
-  const symbolt *set_symbol = get_object_list_symbol(set_display_name);
+  const symbolt *set_symbol = resolve_list_receiver_symbol(set_display_name);
   materialize_list_symbol(set_symbol);
   if (!set_symbol)
     throw std::runtime_error("Set variable not found: " + set_display_name);
@@ -5168,8 +5159,10 @@ function_call_expr::try_bounded_math_call(const std::string &func_name)
       return std::nullopt;
     return converter_.get_math_handler().handle(func_name, x, call_);
   }
+  exprt::operandst operand = {x};
+  guard_math_arguments(function, operand, {true});
   return bounded_math(converter_, call_)
-    .runtime(function, x, math_module::math);
+    .runtime(function, operand[0], math_module::math);
 }
 
 std::optional<exprt>
@@ -5185,8 +5178,11 @@ function_call_expr::bounded_binary_math_call(const std::string &function)
     // The arguments are converted, so falling back would convert them again.
     if (!type_utils::is_number_type(x.type()))
       throw std::runtime_error("TypeError: must be real number");
-    args.push_back(model.capture(x));
+    args.push_back(x);
   }
+  guard_math_arguments(function, args, std::vector<bool>(args.size(), true));
+  for (exprt &arg : args)
+    arg = model.capture(arg);
   if (function == "hypot")
     return model.hypot_of(args);
   return model.binary(function, args[0], args[1], math_module::math);
@@ -5377,8 +5373,7 @@ exprt function_call_expr::handle_math_function_dispatch()
 
       return *type_error;
 
-    exprt dispatched =
-      converter_.get_math_handler().handle(func_name, arg_expr, call_);
+    exprt dispatched = dispatch_math(func_name, {arg_expr});
     if (!dispatched.is_nil())
       return dispatched;
   }
@@ -5392,8 +5387,7 @@ exprt function_call_expr::handle_math_function_dispatch()
 
       return *type_error;
 
-    exprt dispatched = converter_.get_math_handler().handle(
-      func_name, lhs_expr, rhs_expr, call_);
+    exprt dispatched = dispatch_math(func_name, {lhs_expr, rhs_expr});
     if (!dispatched.is_nil())
       return dispatched;
   }
@@ -5460,6 +5454,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       type_error.has_value())
 
       return *type_error;
+    arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for sqrt: operand must be >= 0.
     exprt domain_check;
     if (arg_expr.type().is_pointer())
@@ -5525,6 +5520,7 @@ exprt function_call_expr::handle_math_function_dispatch()
       type_error.has_value())
 
       return *type_error;
+    arg_expr = converter_.guard_int_to_float(arg_expr, call_);
     // Domain check for acos: operand must be in [-1.0, 1.0]
     // (V.3: built in IREP2).
     const type2tc float_type2 =
@@ -6718,6 +6714,32 @@ std::optional<exprt> function_call_expr::try_fold_sorted()
   return fold_sorted_symbolic_tuples(list_id, map_size, fast_path_reverse);
 }
 
+/// The parser's literal for @p value, which --ir does not limit to 64 bits: a
+/// negative int is UnaryOp(USub, Constant(|v|)), since a bare negative Constant
+/// nested in a tuple takes a slow conversion path. -2**63 stays one Constant,
+/// as its magnitude does not fit 64 bits.
+static nlohmann::json int_literal_node(
+  const python_converter &converter,
+  const nlohmann::json &call,
+  const BigInt &value)
+{
+  nlohmann::json node = {{"_type", "Constant"}, {"kind", nullptr}};
+  if (value < 0 && value != -BigInt::power2(63))
+    node = {
+      {"_type", "UnaryOp"},
+      {"op", {{"_type", "USub"}}},
+      {"operand", int_literal_node(converter, call, -value)}};
+  else if (value.is_int64())
+    node["value"] = value.to_int64();
+  else
+  {
+    node["value"] = nullptr;
+    node["_bigint"] = integer2string(value);
+  }
+  converter.copy_location_fields_from_decl(call, node);
+  return node;
+}
+
 /// The internal keys-list symbol of the dict `<name>.keys()` reads, or empty
 /// when the argument is not that shape or the dict has no literal keys list.
 std::string
@@ -6797,14 +6819,8 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
     sorted_list["elts"] = nlohmann::json::array();
     converter_.copy_location_fields_from_decl(call_, sorted_list);
     for (const auto &elem : elems)
-    {
-      nlohmann::json cst;
-      cst["_type"] = "Constant";
-      cst["value"] = elem.key.to_int64();
-      cst["kind"] = nullptr;
-      converter_.copy_location_fields_from_decl(call_, cst);
-      sorted_list["elts"].push_back(cst);
-    }
+      sorted_list["elts"].push_back(
+        int_literal_node(converter_, call_, elem.key));
 
     python_list sorted_list_expr(converter_, sorted_list);
     return sorted_list_expr.get();
@@ -7013,27 +7029,7 @@ std::optional<exprt> function_call_expr::fold_sorted_constant_tuples(
           tup["elts"].push_back(scst);
           continue;
         }
-        const BigInt &v = ck.i;
-        // Mirror the parser's literal shape: a negative integer is
-        // UnaryOp(USub, Constant(|v|)), not Constant(-v). A bare
-        // negative Constant nested in a tuple takes a slow conversion
-        // path, so emit the UnaryOp form for negatives.
-        nlohmann::json cst;
-        cst["_type"] = "Constant";
-        cst["value"] = (v < 0 ? -v : v).to_int64();
-        cst["kind"] = nullptr;
-        converter_.copy_location_fields_from_decl(call_, cst);
-        if (v < 0)
-        {
-          nlohmann::json neg;
-          neg["_type"] = "UnaryOp";
-          neg["op"] = {{"_type", "USub"}};
-          neg["operand"] = cst;
-          converter_.copy_location_fields_from_decl(call_, neg);
-          tup["elts"].push_back(neg);
-        }
-        else
-          tup["elts"].push_back(cst);
+        tup["elts"].push_back(int_literal_node(converter_, call_, ck.i));
       }
       sorted_list["elts"].push_back(tup);
     }
@@ -7240,13 +7236,6 @@ exprt array_argument_address(const exprt &arg)
   return build_address_of(build_index(arg, from_integer(0, size_type())));
 }
 
-// A Python tuple is lowered to a struct tagged "tag-tuple...".
-static bool is_tuple_struct(const typet &type)
-{
-  return type.is_struct() &&
-         to_struct_type(type).tag().as_string().starts_with("tag-tuple");
-}
-
 // Suffix naming the models/random.py variant for an element type, matching the
 // min/max/sorted convention in models/builtins.py: integers keep the base name.
 static std::string random_element_suffix(const typet &elem_type)
@@ -7262,7 +7251,7 @@ std::optional<exprt>
 function_call_expr::fold_random_choice_over_tuple(const exprt &seq)
 {
   const typet &seq_type = converter_.ns.follow(seq.type());
-  if (!is_tuple_struct(seq_type))
+  if (!tuple_handler::is_tuple_type(seq_type))
     return std::nullopt;
 
   tuple_handler &tuples = converter_.get_tuple_handler();
@@ -7327,7 +7316,7 @@ std::string function_call_expr::random_sequence_suffix(
   // A tuple reaching here is a sample() call: no model parameter can name one
   // arity and one member type, and the list model would raise a spurious
   // memory-safety claim on it, so report it.
-  if (is_tuple_struct(converter_.ns.follow(seq.type())))
+  if (tuple_handler::is_tuple_type(converter_.ns.follow(seq.type())))
     throw std::runtime_error(
       "random." + func_name + "(): unsupported sequence type 'tuple'");
 
@@ -7376,7 +7365,7 @@ std::optional<exprt> function_call_expr::fold_sum_over_tuple(
 
   exprt arg = converter_.get_expr(call_["args"][0]);
   const typet &arg_type = converter_.ns.follow(arg.type());
-  if (!is_tuple_struct(arg_type))
+  if (!tuple_handler::is_tuple_type(arg_type))
     return std::nullopt;
 
   const struct_typet::componentst &members =
@@ -8782,6 +8771,52 @@ exprt function_call_expr::real_to_complex_argument(
   return promote_to_complex(arg);
 }
 
+/// Raises OverflowError before the math function \p function converts an int
+/// among \p args that is too large to a float.
+void function_call_expr::guard_math_arguments(
+  const std::string &function,
+  exprt::operandst &args,
+  const std::vector<bool> &converted) const
+{
+  // CPython computes these on the int itself.
+  static const std::set<std::string> exact = {
+    "ceil", "floor", "log", "log10", "log2", "trunc"};
+  if (exact.count(function) == 0)
+    converter_.guard_ints_to_float(args, converted, call_);
+}
+
+exprt function_call_expr::dispatch_math(
+  const std::string &function,
+  exprt::operandst args) const
+{
+  python_math &math = converter_.get_math_handler();
+  if (
+    math.is_unary_dispatch_function(function) ||
+    math.is_binary_dispatch_function(function))
+    guard_math_arguments(function, args, std::vector<bool>(args.size(), true));
+  return args.size() == 1 ? math.handle(function, args[0], call_)
+                          : math.handle(function, args[0], args[1], call_);
+}
+
+/// The same for a call of a function of models/math.py, of which only the
+/// parameters typed float convert.
+void function_call_expr::guard_math_model_arguments(
+  exprt::operandst &args,
+  const symbolt &callee) const
+{
+  const symbol_id id = symbol_id::from_string(callee.id.as_string());
+  const std::string file = id.get_filename();
+  if (
+    !boost::algorithm::ends_with(file, "/math.py") ||
+    converter_.is_program_file(file))
+    return;
+  std::vector<bool> converted(args.size(), false);
+  const auto &params = to_code_type(callee.get_type()).arguments();
+  for (size_t i = 0; i < std::min(args.size(), params.size()); ++i)
+    converted[i] = is_floatbv_type(scalar_probe_type(params[i].type()));
+  guard_math_arguments(id.get_function(), args, converted);
+}
+
 // `2 ** e` with a non-constant int `e` is lowered to an exact double by
 // power_of_two, so it can be passed to an int parameter where it is an int in
 // CPython. A negative `e` gives a float and a large one does not fit the
@@ -9444,6 +9479,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     else
       slot = arg;
   }
+  guard_math_model_arguments(call.arguments(), *func_symbol);
   return raise_positional_oversupply(*func_symbol);
 }
 
@@ -9545,13 +9581,14 @@ void function_call_expr::forward_keyword_arguments(
       {
         if (params[i].get_base_name().as_string() == kw_name)
         {
-          exprt kw_val = converter_.get_expr(kw["value"]);
+          if (call.arguments().size() <= i)
+            call.arguments().resize(i + 1);
+          exprt kw_val = converter_.convert_argument(
+            call_, kw["value"], call.arguments(), i);
           kw_val =
             int_power_of_two_argument(kw["value"], kw_val, params[i].type());
           refuse_float_to_int_argument(kw_val, params[i].type(), func_symbol);
           kw_val = coerce_tagged_argument(kw_val, params[i].type(), location);
-          if (call.arguments().size() <= i)
-            call.arguments().resize(i + 1);
           call.arguments()[i] = kw_val;
           break;
         }

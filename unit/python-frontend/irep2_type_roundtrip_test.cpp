@@ -5,6 +5,7 @@
 #include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/module/global_scope.h>
 #include <util/config/config.h>
 #include <util/symtab/context.h>
@@ -796,6 +797,61 @@ TEST_CASE(
   }
 
   config.options.set_option("int-encoding", false);
+}
+
+TEST_CASE(
+  "is_tuple_type accepts only a struct tagged as a tuple",
+  "[python-frontend][irep2][tuple-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.components().push_back(
+      struct_typet::componentt("element_0", "element_0", long_long_int_type()));
+    t.tag(tag);
+    return t;
+  };
+
+  for (const typet &t :
+       std::vector<typet>{tagged("tag-tuple"), tagged("tag-tuple_signedbv_64")})
+  {
+    INFO(t.pretty());
+    REQUIRE(tuple_handler::is_tuple_type(t));
+    REQUIRE(tuple_handler::is_tuple_type(migrate_type(t)));
+  }
+
+  // A Python class is tagged with its bare name, which may start with "tuple".
+  for (const typet &t : std::vector<typet>{
+         tagged("tuple"),
+         tagged("tuple_pair"),
+         tagged("tag-Optional_signedbv_64"),
+         tagged("__python_dict__"),
+         struct_typet(),
+         symbol_typet("tag-tuple"),
+         pointer_typet(tagged("tag-tuple")),
+         array_typet(tagged("tag-tuple"), from_integer(4, size_type())),
+         any_type(),
+         long_long_int_type()})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(tuple_handler::is_tuple_type(t));
+    REQUIRE_FALSE(tuple_handler::is_tuple_type(migrate_type(t)));
+  }
+
+  // migrate_type crashes on an array without a size and on a nil type.
+  union_typet union_type;
+  union_type.tag("tag-tuple");
+  for (const typet &t : std::vector<typet>{
+         union_type,
+         array_typet(tagged("tag-tuple"), nil_exprt()),
+         typet(),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(tuple_handler::is_tuple_type(t));
+  }
 }
 
 TEST_CASE(
