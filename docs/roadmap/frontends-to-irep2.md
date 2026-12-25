@@ -7954,3 +7954,30 @@ effect.
 Of the 257 tests with a true answer, three are KNOWNBUG and still fail. The other 254 and the six new ones pass under Bitwuzla or the
 solver their flags name, and under Z3. Unit tests 1098/1098. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage
 build.
+
+## 260. The complex type tests read the IREP2 type (2026-12-25)
+
+A Python `complex` is a struct named `complex`, or `complex64` for the NumPy scalar. `is_complex_type` and `is_complex64_type`, which entry
+247 left, compared the tag of the legacy struct. They now ask `is_complex_struct` and `is_complex64_struct`, which take a `type2tc`, and
+`complex_part`, `complex_member` and `complex_as_element` ask those directly. The new names are needed: IREP2 generates an
+`is_complex_type(const type2tc &)` for the C `_Complex` kind, which is false for a Python `complex`. `complex_part` searched the name for
+`complex64` and now compares all of it. No refusal changed. Still legacy: the callers, which hold a `typet`, and the dict struct test.
+
+Evidence: an instrumented build compared the old and new answer at each call over 769 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 269 a grep for `complex`, `cmath` and imaginary literals selects, and 500 of the
+rest. None of 179024 calls disagrees; 15267 answer true. The `--goto-functions-only` output of all of them is identical to master's, apart
+from timings, temporary paths, `__file__`, `unpack` and `compvar` names. That build migrated the whole struct, which crashed the unit test
+of `is_numpy_scalar_type` on a struct holding an array without a size. `migrate_struct_name` now migrates the name alone, and the output
+of the 769 programs is the same again. `is_optional_struct` (entry 259) still has that limit and could use it.
+
+The answers were then broken one at a time. `irep2_numpy_complex64_scalar{,_fail}` change verdict when `complex64` is not recognised,
+`irep2_numpy_complex64_conjugate_unsupported` when the refusal is lost, and `irep2_class_named_like_complex64{,_fail}` when a class is
+matched by a prefix of its name. The unit test pins each answer and the two widths.
+
+Two defects, both on master too, are not fixed here. `complex(z)` of a `complex64` is not widened, so `complex(z) == 0.1 + 0.2j` verifies
+although it is false in NumPy. A user class named exactly `complex64` is taken for the NumPy scalar.
+
+Unit tests 1102/1102. Of the tests the grep selects, the new ones included, 224 give their expected result under Bitwuzla or the solver
+they pin. Under Z3 210 do; the other 14 (complex powers, eigenvalues and nondeterministic complex values) give none within 100 s and
+15 GB, as on master. Not run: the 46 THOROUGH `cmath` tests on the final code, the full python and numpy labels, SV-COMP, an instrumented
+coverage build.

@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^\s+FAILED\s+\[main\.[a-z.-]+\d+\]\s+line\s+20\s+dereference failure: NULL pointer
+^VERIFICATION FAILED$
