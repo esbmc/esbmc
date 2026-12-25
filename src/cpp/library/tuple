@@ -39,7 +39,25 @@ public:
   {
   }
 
+  // Forward each element, so an rvalue argument is moved into the tuple
+  // ([tuple.cnstr]); make_tuple reaches this through std::forward (#13289).
+  template <
+    typename UHead,
+    typename... UTail,
+    typename = std::enable_if_t<
+      sizeof...(UTail) == sizeof...(Tail) &&
+      std::is_constructible<Head, UHead &&>::value>>
+  constexpr tuple(UHead &&h, UTail &&...t)
+    : head(std::forward<UHead>(h)), tail(std::forward<UTail>(t)...)
+  {
+  }
+
   constexpr tuple(const tuple &other) : head(other.head), tail(other.tail)
+  {
+  }
+
+  constexpr tuple(tuple &&other)
+    : head(std::forward<Head>(other.head)), tail(std::move(other.tail))
   {
   }
 
@@ -58,6 +76,13 @@ public:
   {
     head = other.head;
     tail = other.tail;
+    return *this;
+  }
+
+  tuple &operator=(tuple &&other)
+  {
+    head = std::forward<Head>(other.head);
+    tail = std::move(other.tail);
     return *this;
   }
 
