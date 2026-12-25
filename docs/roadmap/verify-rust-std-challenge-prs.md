@@ -4156,3 +4156,9 @@ a `mut` variable by value (both `KNOWNBUG` fixtures); esbmc#13374.
 
 Next: esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
 `MaybeUninit::assume_init`, `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: null and misaligned references and null `NonNull`s (esbmc#13387)
+
+Status: in progress (this PR, `vrs/fix-13387-null-reference`). Chosen by the rule that a wrong
+verdict outranks a missing feature: "Producing an invalid value" is excluded by most files in
+`doc/src/challenges`, and Challenge 6 is about `NonNull`.
