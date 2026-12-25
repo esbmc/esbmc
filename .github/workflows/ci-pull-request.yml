@@ -121,7 +121,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/rustup/toolchains"
         mv "$toolchain" "$RUNNER_TEMP/rustup/toolchains/"
         cd regression/rust-frontend/github_13430_pass
-        RUSTUP_HOME="$RUNNER_TEMP/rustup" "$RUNNER_TEMP/esbmc/bin/esbmc" main.rs |
+        RUSTUP_HOME="$RUNNER_TEMP/rustup" "$RUNNER_TEMP/esbmc/bin/esbmc" main.rs 2>&1 |
           tee /dev/stderr | grep '^VERIFICATION SUCCESSFUL$'
 
   linux-test-summary:

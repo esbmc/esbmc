@@ -424,8 +424,9 @@ smt_astt array_convt::unbounded_array_ite(
   // Add storage for the eventual collation of all these values
   array_valuation[new_arr_id].emplace_back();
 
-  add_new_indexes();
+  // add_new_indexes re-executes this ite, so the arrays must be joined first.
   join_array_indexes();
+  add_new_indexes();
   execute_new_updates();
   add_array_equalities();
 
@@ -1059,9 +1060,14 @@ void array_convt::add_array_equalities()
 #endif
     const ast_vect &a1 = array_valuation[e.arr1_id][e.arr1_update_num];
     const ast_vect &a2 = array_valuation[e.arr2_id][e.arr2_update_num];
-    for (; e.bound_indexes < a1.size(); e.bound_indexes++)
-      ctx->assert_ast(ctx->mk_implies(
-        e.result, a1[e.bound_indexes]->eq(ctx, a2[e.bound_indexes])));
+    // The arrays may have numbered their shared indexes in different orders.
+    const index_map_containert &idx_map2 = expr_index_map[e.arr2_id];
+    for (auto const &rec : expr_index_map[e.arr1_id])
+      if (rec.vec_idx >= e.bound_indexes)
+        ctx->assert_ast(ctx->mk_implies(
+          e.result,
+          a1[rec.vec_idx]->eq(ctx, a2[idx_map2.find(rec.idx)->vec_idx])));
+    e.bound_indexes = a1.size();
   }
 }
 
@@ -1214,8 +1220,7 @@ void array_convt::execute_array_joining_ite(
     remote_ast = true_arr_ast;
   }
 
-  ast_vect selects;
-  selects.reserve(array_indexes[cur_id].size());
+  ast_vect selects(idx_map.size());
 #ifndef NDEBUG
   assert(array_indexes_are_same(
     array_indexes[cur_id], array_indexes[remote_ast->base_array_id]));
@@ -1223,7 +1228,8 @@ void array_convt::execute_array_joining_ite(
 
   for (auto const &elem : array_indexes[remote_ast->base_array_id])
   {
-    selects.push_back(mk_unbounded_select(remote_ast, elem.idx, subtype));
+    const unsigned int vec_idx = idx_map.find(elem.idx)->vec_idx;
+    selects[vec_idx] = mk_unbounded_select(remote_ast, elem.idx, subtype);
   }
 
   // Now select which values are true or false
