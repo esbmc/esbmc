@@ -3433,7 +3433,7 @@ static expr2tc at_offset_zero(const expr2tc &offs, const expr2tc &accuml_guard)
 /// The pointer @p value as the equally wide one-field struct @p type, possibly
 /// nested, or nil for any other type. Building the struct around the pointer
 /// keeps the object it points to when the struct is written. Unions, arrays and
-/// split fields would lose that object (#12813), so they are refused.
+/// split fields are refused.
 static expr2tc wrap_pointer(const expr2tc &value, const type2tc &type)
 {
   if (is_pointer_type(type) || is_bv_type(type))
