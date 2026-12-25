@@ -286,6 +286,9 @@ void smt_solver_baset::smt_post_init()
 
 void smt_solver_baset::push_ctx()
 {
+  // Asserted here, they are shared by every solve in a nested context.
+  assert_lazy_ties();
+
   // Any context change can change the model; drop memoised l_get values.
   l_get_cache.clear();
   get_ast_cache.clear();
@@ -433,14 +436,15 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(pointer_address_bytes, [this](const auto &kv) {
     return kv.second.level >= ctx_level;
   });
-  if (base_addrspace_tied && *base_addrspace_tied >= ctx_level)
-    base_addrspace_tied.reset();
-  if (oldest_addrspace_read && oldest_addrspace_read->level >= ctx_level)
-    oldest_addrspace_read.reset();
+  if (invalid_tied_at && *invalid_tied_at >= ctx_level)
+    invalid_tied_at.reset();
+  if (base_addrspace_read_at && *base_addrspace_read_at >= ctx_level)
+    base_addrspace_read_at.reset();
   pop_entries(addrspace_stores, ctx_level, &addrspace_storet::asserted_at);
   pop_entries(int_to_ptr_objects, ctx_level, &int_to_ptr_objectt::closed_at);
   pop_entries(object_layouts, ctx_level, &object_layoutt::laid_out_at);
   pop_entries(lazy_layouts, ctx_level, &lazy_layoutt::asserted_at);
+  pop_entries(lazy_ties, ctx_level, &lazy_tiet::asserted_at);
   if (layout_needed_at && *layout_needed_at >= ctx_level)
     layout_needed_at.reset();
   pop_entries(ptr_eq_sites, ctx_level, &ptr_eq_sitet::closed_at);

@@ -1259,7 +1259,7 @@ bool goto_symext::memcpy_dynamic(
     simplify(items[i].offset);
   }
   const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
-  if (dereferencet::is_read_only(dst.object, ns))
+  if (is_read_only(dst.object))
     return false;
 
   const array_type2t &dst_arr = to_array_type(dst.object->type);
@@ -2128,7 +2128,7 @@ void goto_symext::intrinsic_memset(
   // dereferences and reports the proper violation via valid_check() in
   // dereference.cpp.
   for (const auto &item : internal_deref_items)
-    if (dereferencet::is_read_only(item.object, ns))
+    if (is_read_only(item.object))
     {
       bump_call(func_call, "c:@F@__memset_impl");
       return;
@@ -2273,7 +2273,7 @@ bool goto_symext::memset_symbolic(
   const uint64_t size = integer_object_size(object->type);
   if (size == 0)
     return memset_dynamic(item, value, n);
-  if (size > cap || dereferencet::is_read_only(object, ns))
+  if (size > cap || is_read_only(object))
     return false;
 
   guard2tc guard = cur_state->guard;
@@ -2339,7 +2339,7 @@ bool goto_symext::memset_dynamic(
   const expr2tc &n)
 {
   const expr2tc &object = item.object;
-  if (!is_sized_byte_array(object) || dereferencet::is_read_only(object, ns))
+  if (!is_sized_byte_array(object) || is_read_only(object))
     return false;
   const array_type2t &arr = to_array_type(object->type);
 
