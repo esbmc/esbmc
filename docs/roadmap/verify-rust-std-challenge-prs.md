@@ -4343,3 +4343,8 @@ FAILED (`invalid pointer freed`), also on master: a false alarm. `*b` of a `Box<
 
 Next: initialisation tracking (esbmc#12850) and esbmc#13361, both false proofs; then
 `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: invalid values in `bool` objects (esbmc#13361)
+
+Status: in progress (this PR, `vrs/fix-13361-invalid-bool`). Chosen by the rule that a wrong verdict
+outranks a missing feature; esbmc#12850 is claimed (esbmc#13497).
