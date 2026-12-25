@@ -51,7 +51,7 @@ SCENARIO(
 }
 
 SCENARIO(
-  "the base address space is tied only to objects an older read may find",
+  "a model ties the base address space only to objects an older read may find",
   "[solvers][bitwuzla]")
 {
   config.ansi_c.set_data_model(configt::LP64);
@@ -65,12 +65,13 @@ SCENARIO(
   const expr2tc g =
     address_of2tc(get_int32_type(), symbol2tc(get_int32_type(), "g"));
   const expr2tc p = symbol2tc(int_ptr, "p");
-  const auto ties_g = [&] {
-    // g is object 2, after NULL and INVALID.
+  const auto ties = [&](const std::string &obj) {
     return solver->dump_smt().find(
              "(select __ESBMC_addrspace_start_1 #b" + std::string(62, '0') +
-             "10)") != std::string::npos;
+             obj + ")") != std::string::npos;
   };
+  // g is object 2, after NULL and INVALID.
+  const auto ties_g = [&] { return ties("10"); };
   const auto cast = [&] {
     solver->assert_expr(
       equality2tc(typecast2tc(int_ptr, symbol2tc(uintptr, "u")), p));
@@ -82,10 +83,23 @@ SCENARIO(
     notequal2tc(typecast2tc(uintptr, p), symbol2tc(uintptr, "v")));
   solver->assert_expr(notequal2tc(g, gen_zero(int_ptr)));
   cast();
+  REQUIRE_FALSE(ties_g());
+  REQUIRE(solver->dec_solve() == smt_resultt::P_SATISFIABLE);
   REQUIRE(ties_g());
   solver->pop_ctx();
 
   solver->assert_expr(notequal2tc(g, gen_zero(int_ptr)));
   cast();
+  REQUIRE(solver->dec_solve() == smt_resultt::P_SATISFIABLE);
   REQUIRE_FALSE(ties_g());
+
+  // h, object 3, is registered after that read; a push asserts its range.
+  const expr2tc h =
+    address_of2tc(get_int32_type(), symbol2tc(get_int32_type(), "h"));
+  solver->assert_expr(notequal2tc(h, gen_zero(int_ptr)));
+  REQUIRE_FALSE(ties("11"));
+  solver->push_ctx();
+  REQUIRE(ties("11"));
+  solver->pop_ctx();
+  REQUIRE(ties("11"));
 }
