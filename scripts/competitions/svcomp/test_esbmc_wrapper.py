@@ -1866,6 +1866,7 @@ VERIFICATION FAILED
             self.assertIn("--memlimit " + wrapper.LEAK_FREE_MEMLIMIT, calls[0])
             self.assertNotIn("memory-leak-check", calls[0])
             self.assertNotIn("--no-assertions", calls[0])
+            self.assertIn("--no-summarize-array-loops", calls[0])
             self.assertNotIn("call(", witness)
             self.assertEqual(witness.count("G valid-free|valid-deref|valid-memtrack"), 2)
 

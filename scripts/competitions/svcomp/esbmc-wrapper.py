@@ -698,12 +698,13 @@ def verify_without_leak_check(command_line, prop, witness, witness_path):
 
   Only the leak check makes --no-assertions end a path at a failed assert, so
   the assertions stay on: a violation after a failed assert then reports the
-  assert first, which decides nothing here."""
+  assert first, which decides nothing here. A summarised loop checks its assert
+  at one index only, so it would let such a path go on unreported (#13379)."""
   if prop != Property.memory or witness_path:
     return None
   command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
                   .replace("--k-step 2 ", "--k-step 1 ")
-                  + "--memlimit " + LEAK_FREE_MEMLIMIT + " ")
+                  + "--no-summarize-array-loops --memlimit " + LEAK_FREE_MEMLIMIT + " ")
   output = run(command_line, LEAK_FREE_TIMEOUT).decode()
   res = parse_result(output, prop)
   # An assert's comment quotes its source, which may spell a dereference failure.
