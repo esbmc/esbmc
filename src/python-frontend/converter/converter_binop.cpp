@@ -3757,7 +3757,6 @@ exprt python_converter::handle_dict_bitwise(
 {
   if (
     (op != "BitOr" && op != "BitAnd" && op != "BitXor") ||
-    !lhs.type().is_struct() || !rhs.type().is_struct() ||
     !dict_handler_->is_dict_type(lhs.type()) ||
     !dict_handler_->is_dict_type(rhs.type()))
     return nil_exprt();
@@ -4233,7 +4232,6 @@ exprt python_converter::get_binary_operator_expr(
 
   // Handle dictionary comparison
   if (
-    lhs.type().is_struct() && rhs.type().is_struct() &&
     dict_handler_->is_dict_type(lhs.type()) &&
     dict_handler_->is_dict_type(rhs.type()) && (op == "Eq" || op == "NotEq"))
   {
@@ -6136,6 +6134,31 @@ exprt python_converter::handle_array_operations(
   return nil_exprt();
 }
 
+/// Equality of two container members, which CPython takes as `a is b or
+/// a == b`. A NaN equals itself; whether two variables hold one NaN object is
+/// not tracked, so the model leaves that open.
+expr2tc python_converter::member_equal(const expr2tc &a, const expr2tc &b) const
+{
+  const expr2tc equal = equality2tc(a, b);
+  if (!is_floatbv_type(a->type) || !is_floatbv_type(b->type))
+    return equal;
+  if (a == b && (is_symbol2t(a) || is_member2t(a)))
+    return or2tc(equal, isnan2tc(a));
+
+  const symbolt *model =
+    symbol_table_.find_symbol("c:@F@__ESBMC_float_is_or_eq");
+  assert(model);
+  expr2tc result;
+  migrate_expr(
+    python_expr::build_call(
+      python_expr::build_symbol(*model),
+      bool_type(),
+      {python_expr::build_typecast(migrate_expr_back(a), double_type()),
+       python_expr::build_typecast(migrate_expr_back(b), double_type())}),
+    result);
+  return result;
+}
+
 /// The strict order and equality of two tuple components that are numbers (a
 /// mixed int/float pair by exact value) or strs (by content). False for any
 /// other pair.
@@ -6162,17 +6185,7 @@ bool python_converter::scalar_order(
     migrate_expr(a, a2);
     migrate_expr(b, b2);
     lt = lessthan2tc(a2, b2);
-    eq = equality2tc(a2, b2);
-    if (is_floatbv_type(a2->type))
-    {
-      // CPython takes two members that are the same object as equal, a NaN
-      // included. Whether two variables hold one NaN object is not tracked.
-      const bool same_object = a2 == b2 && (is_symbol2t(a2) || is_member2t(a2));
-      const expr2tc both_nan = and2tc(isnan2tc(a2), isnan2tc(b2));
-      eq = or2tc(
-        eq,
-        same_object ? both_nan : and2tc(both_nan, gen_nondet(get_bool_type())));
-    }
+    eq = member_equal(a2, b2);
     return true;
   }
   if (

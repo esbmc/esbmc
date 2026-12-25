@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: log.get\(\) != 32$
+^VERIFICATION FAILED$

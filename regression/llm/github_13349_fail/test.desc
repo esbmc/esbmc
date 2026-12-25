@@ -1,0 +1,7 @@
+CORE
+main.c
+--llm-invariants --llm-command model.py
+REQUIRES posix_host
+^LLM loop invariants: 1 of 1 candidate conjunct\(s\) are inductive$
+FAILED.*dereference failure: NULL pointer
+^VERIFICATION FAILED$

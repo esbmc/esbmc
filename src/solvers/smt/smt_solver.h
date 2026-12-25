@@ -1583,6 +1583,16 @@ public:
   /** 2^count under integer encoding, for the shift operators. */
   smt_astt int_shift_power(const expr2tc &count);
 
+  /** a & mask in two's complement over unbounded integers, or nullptr when the
+   *  mask has too many runs of ones for a sum of remainders to pay off. */
+  smt_astt int_and_constant(smt_astt a, const BigInt &mask);
+  /** The bitand, bitor or bitxor `expr` under integer encoding if an operand is
+   *  a constant int_and_constant() takes, else nullptr. */
+  smt_astt
+  int_constant_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
+  smt_astt
+  convert_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
+
 private:
   // A solver's native interface is the solver itself, so only these are freed.
   std::unique_ptr<tuple_iface> owned_tuple_api;

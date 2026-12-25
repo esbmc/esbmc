@@ -73,6 +73,14 @@ expr2tc alignment_value(expr2tc align)
   return align;
 }
 
+// The pointer in a wide pointer; any other value is returned unchanged.
+expr2tc thin_pointer(const expr2tc &value)
+{
+  if (!is_struct_type(value))
+    return value;
+  return member2tc(to_struct_type(value->type).members[0], value, "data");
+}
+
 // Natural alignment in bytes of a lowered type, as alignment() in
 // type_byte_size.cpp gives it for the same types.
 BigInt alignment_of(const type2tc &type)
@@ -716,6 +724,7 @@ private:
     size_t type,
     const expr2tc &index,
     unsigned used) const;
+  expr2tc valid_reference(const expr2tc &value, size_t type) const;
   expr2tc valid_fields(
     const expr2tc &value,
     size_t type,
@@ -1435,9 +1444,7 @@ expr2tc convertert::discriminant(
     tag = field(tag, at, number);
     at = step.fields.data[number];
   }
-  // A wide pointer's address.
-  if (is_struct_type(tag))
-    tag = member2tc(to_struct_type(tag->type).members[0], tag, "data");
+  tag = thin_pointer(tag);
   const auto number = [&](size_t v) {
     return cast(
       result,
@@ -3999,6 +4006,17 @@ void convertert::write_bytes(const rust_statementt &object)
     loc));
 }
 
+// Whether an address is a multiple of `align`, a power of two.
+expr2tc is_aligned(const expr2tc &address, uint64_t align)
+{
+  return equality2tc(
+    bitand2tc(
+      address->type,
+      address,
+      constant_int2tc(address->type, BigInt(align - 1))),
+    gen_zero(address->type));
+}
+
 // Asserts that `pointer` is a multiple of `align`, a power of two.
 void convertert::check_aligned(
   const expr2tc &pointer,
@@ -4008,15 +4026,7 @@ void convertert::check_aligned(
 {
   if (align <= 1)
     return;
-  body.push_back(assertion(
-    equality2tc(
-      bitand2tc(
-        size_type2(),
-        address(pointer),
-        constant_int2tc(size_type2(), BigInt(align - 1))),
-      gen_zero(size_type2())),
-    message,
-    loc));
+  body.push_back(assertion(is_aligned(address(pointer), align), message, loc));
 }
 
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
@@ -4287,11 +4297,9 @@ expr2tc conjoin(const expr2tc &a, const expr2tc &b)
   return is_nil_expr(a) ? b : is_nil_expr(b) ? a : expr2tc(and2tc(a, b));
 }
 
-// Whether an integer lies in the range of a rustc pattern type.
-expr2tc
-in_range(const expr2tc &value, rust_typet kind, const rust_validityt &valid)
+// Whether unsigned bits lie in the range of a rustc pattern type.
+expr2tc in_range(const expr2tc &bits, const rust_validityt &valid)
 {
-  const expr2tc bits = bit_pattern(value, kind);
   const auto bound = [&](uint64_t low, uint64_t high) {
     return constant_int2tc(
       bits->type, BigInt(high) * BigInt::power2(64) + BigInt(low));
@@ -4396,6 +4404,28 @@ expr2tc convertert::valid_array(
     valid);
 }
 
+// A reference is not null and is aligned for its pointee. An alignment that
+// `repr(align)` raises is not required: a field of such a type may be placed at
+// less (see object_type). Whether the reference dangles is not checked, nor is
+// the alignment of a pointee with a `dyn` or slice tail.
+expr2tc convertert::valid_reference(const expr2tc &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  validate_slice(info.validity);
+  if (!info.validity.size)
+    return expr2tc();
+  const expr2tc bits = address(thin_pointer(value));
+  const expr2tc non_null = in_range(bits, info.validity.data[0]);
+  const bool slice = kind(info.pointee) == rust_typet::slice;
+  const size_t pointee =
+    slice ? mir.types.data[info.pointee].pointee : info.pointee;
+  const uint64_t align = mir.types.data[pointee].align;
+  if (align <= 1)
+    return non_null;
+  const uint64_t placed = alignment_of(types[pointee]).to_uint64();
+  return and2tc(non_null, is_aligned(bits, std::min(align, placed)));
+}
+
 expr2tc convertert::valid_fields(
   const expr2tc &value,
   size_t type,
@@ -4417,15 +4447,20 @@ expr2tc convertert::valid_fields(
     const expr2tc member = field(value, type, i);
     valid = conjoin(valid, valid_value(member, member_type, index, used));
     if (rule == rust_validity_kindt::range)
-      valid = conjoin(
-        valid, in_range(member, kind(member_type), info.validity.data[i]));
+    {
+      const rust_typet k = kind(member_type);
+      const expr2tc bits = k == rust_typet::reference
+                             ? address(thin_pointer(member))
+                             : bit_pattern(member, k);
+      valid = conjoin(valid, in_range(bits, info.validity.data[i]));
+    }
   }
   return valid;
 }
 
 // Whether the place `value` holds a valid value of its type, or nil if every
-// bit pattern is one. A pointer is not checked. A bool has no third value in
-// IREP2, so its byte is read. The low `used` bits of `index` are taken.
+// bit pattern is one. A bool has no third value in IREP2, so its byte is read.
+// The low `used` bits of `index` are taken.
 expr2tc convertert::valid_value(
   const expr2tc &value,
   size_t type,
@@ -4452,6 +4487,8 @@ expr2tc convertert::valid_value(
   case rust_typet::tuple:
   case rust_typet::struct_:
     return valid_fields(value, type, index, used);
+  case rust_typet::reference:
+    return valid_reference(value, type);
   default:
     return expr2tc();
   }
