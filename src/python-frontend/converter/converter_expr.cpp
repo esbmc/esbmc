@@ -103,7 +103,7 @@ static bool is_python_list_model_type(
 {
   if (type.id() == "symbol")
     type = ns.follow(type);
-  if (type == list_type)
+  if (type_handler::is_list_type(type))
     return true;
 
   typet list_object_type = list_type;
@@ -118,7 +118,7 @@ static bool is_python_list_model_type(
   typet subtype = type.subtype();
   if (subtype.id() == "symbol")
     subtype = ns.follow(subtype);
-  return subtype == list_type || subtype == list_object_type;
+  return type_handler::is_list_type(subtype) || subtype == list_object_type;
 }
 
 static nlohmann::json normalize_bool_index_node(const nlohmann::json &node)
@@ -591,7 +591,12 @@ exprt python_converter::get_named_expr(const nlohmann::json &element)
   lhs_store_target_ = saved_store_target;
   current_element_type = saved_elem_type;
 
-  return get_expr(target);
+  // The assignment declares nothing; declare_walrus_locals declares a target
+  // local to a function, so each call has its own (#12986).
+  exprt bound = get_expr(target);
+  if (bound.is_symbol())
+    walrus_locals_.insert(bound.identifier().as_string());
+  return bound;
 }
 /// Whether an attribute access reads off the value \p node produces: an
 /// expression, or a name read through that is bound to an Optional struct, as
@@ -2087,8 +2092,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_axes(
 std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
   const exprt &array,
   const nlohmann::json &element,
-  const std::vector<nlohmann::json> &idx_nodes,
-  const typet &list_type)
+  const std::vector<nlohmann::json> &idx_nodes)
 {
   python_list list(*this, element);
   exprt current = array;
@@ -2097,10 +2101,7 @@ std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
     if (axis > 0)
     {
       const typet current_type = ns.follow(current.type());
-      const bool current_is_list_like = current_type.is_array() ||
-                                        current_type.is_pointer() ||
-                                        current_type == list_type;
-      if (!current_is_list_like)
+      if (!current_type.is_array() && !current_type.is_pointer())
         throw_numpy_too_many_indices_error(*this, element, idx_nodes.size());
     }
 
@@ -2117,15 +2118,15 @@ std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
 }
 
 bool python_converter::subscript_targets_list_model(
-  const typet &array_type,
-  const typet &list_type) const
+  const typet &array_type) const
 {
   // A parameter used in an `a[mask]` pattern decays to pointer-to-whole-
   // array (see register_function_argument), so recognizing it here needs
   // the same pointer unwrap already used for the dict/tuple cases above.
   const bool array_is_runtime_list =
-    array_type == list_type ||
-    (array_type.is_pointer() && ns.follow(array_type.subtype()) == list_type);
+    type_handler::is_list_type(array_type) ||
+    (array_type.is_pointer() &&
+     type_handler::is_list_type(ns.follow(array_type.subtype())));
   const bool array_is_builtin_array =
     array_type.is_array() ||
     (array_type.is_pointer() && ns.follow(array_type.subtype()).is_array());
@@ -2137,8 +2138,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_index(
   const typet &,
   const nlohmann::json &slice,
   const nlohmann::json &element,
-  bool tuple_index_targets_list_model,
-  const typet &list_type)
+  bool tuple_index_targets_list_model)
 {
   // Multi-dimensional indexing ``a[i, j, k, ...]`` for list/array-backed
   // models: lower to chained single-axis indexing `a[i][j][k]...`, one
@@ -2168,7 +2168,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_index(
   if (has_slice_dim)
     return try_dispatch_multidim_tuple_axes(array, element, idx_nodes);
 
-  return try_dispatch_chained_axis_index(array, element, idx_nodes, list_type);
+  return try_dispatch_chained_axis_index(array, element, idx_nodes);
 }
 
 std::optional<exprt> python_converter::try_dispatch_fancy_list_index(
@@ -2314,7 +2314,7 @@ std::optional<exprt> python_converter::try_dispatch_bool_mask_variable_index(
 
   // Fancy indexing through a variable holding a concrete literal
   // list of integers, e.g. `idx = [0, 2]; a[idx]`.
-  if (mask_type == type_handler_.get_list_type())
+  if (type_handler::is_list_type(mask_type))
     return try_dispatch_fancy_index_via_list_variable(array, slice, element);
 
   return std::nullopt;
@@ -2565,18 +2565,12 @@ exprt python_converter::handle_subscript_expr(const nlohmann::json &element)
       array, array_type_for_dict, array_is_dict_pointer, element))
     return *dict_result;
 
-  const typet list_type = type_handler_.get_list_type();
   const bool tuple_index_targets_list_model =
-    subscript_targets_list_model(array_type, list_type);
+    subscript_targets_list_model(array_type);
 
   if (
     std::optional<exprt> multidim_result = try_dispatch_multidim_tuple_index(
-      array,
-      array_type,
-      slice,
-      element,
-      tuple_index_targets_list_model,
-      list_type))
+      array, array_type, slice, element, tuple_index_targets_list_model))
     return *multidim_result;
 
   if (
@@ -2711,12 +2705,108 @@ static void collect_self_stores(
     collect_self_stores(child, at_top && !block, top, nested);
 }
 
+// Whether @p node reads `self.<attr>`: loads it, or is an augmented assignment
+// to it, which reads it before the store.
+static bool
+reads_self_attribute(const nlohmann::json &node, const std::string &attr)
+{
+  if (!node.is_structured())
+    return false;
+  const auto is_self_attr = [&attr](const nlohmann::json &e) {
+    return e.is_object() && e.value("_type", "") == "Attribute" &&
+           e.value("attr", "") == attr && e["value"].value("id", "") == "self";
+  };
+  if (
+    node.is_object() &&
+    ((node.value("_type", "") == "AugAssign" && is_self_attr(node["target"])) ||
+     (is_self_attr(node) &&
+      node.value("ctx", nlohmann::json()).value("_type", "") == "Load")))
+    return true;
+  for (const auto &child : node)
+    if (reads_self_attribute(child, attr))
+      return true;
+  return false;
+}
+
+// The int, float and bool class attributes the body of @p class_node binds
+// before its `__init__`, each with its annotation, that the `__init__` reads
+// through `self` before a statement at the top of its body stores them. Such a
+// read finds the class attribute, as the instance has none of its own yet
+// (#13049).
+static std::vector<std::pair<std::string, std::string>>
+class_attrs_read_in_init(const nlohmann::json &class_node)
+{
+  std::vector<std::pair<std::string, std::string>> attrs;
+  const nlohmann::json &body = class_node["body"];
+  const auto init =
+    std::find_if(body.begin(), body.end(), [](const nlohmann::json &stmt) {
+      return stmt.value("_type", "") == "FunctionDef" &&
+             stmt.value("name", "") == "__init__";
+    });
+  if (init == body.end())
+    return attrs;
+  for (auto stmt = body.begin(); stmt != init; ++stmt)
+  {
+    if (stmt->value("_type", "") != "AnnAssign")
+      continue;
+    const std::string attr = (*stmt)["target"].value("id", "");
+    const std::string type = (*stmt)["annotation"].value("id", "");
+    if (type != "int" && type != "float" && type != "bool")
+      continue;
+    for (const auto &init_stmt : (*init)["body"])
+    {
+      if (reads_self_attribute(init_stmt, attr))
+      {
+        attrs.emplace_back(attr, type);
+        break;
+      }
+      std::set<std::string> top, nested;
+      collect_self_stores(init_stmt, true, top, nested);
+      if (top.count(attr))
+        break;
+    }
+  }
+  return attrs;
+}
+
+// Adds to @p clazz, the class @p class_name, the presence flag `<attr>$set`.
+static void add_presence_flag(
+  struct_typet &clazz,
+  const std::string &class_name,
+  const std::string &attr)
+{
+  const std::string flag = attr + "$set";
+  if (!clazz.has_component(flag))
+    clazz.components().push_back(
+      python_frontend::build_component(class_name, flag, bool_type()));
+}
+
+// Gives each class attribute that `__init__` of @p class_node reads before it
+// stores it a presence flag, so that the read finds the class attribute, and
+// the field the flag guards where only an augmented assignment stores it
+// (#13049).
+void python_converter::flag_class_attrs_read_in_init(
+  const nlohmann::json &class_node,
+  struct_typet &clazz)
+{
+  const std::string class_name = class_node.value("name", "");
+  for (const auto &[attr, type] : class_attrs_read_in_init(class_node))
+  {
+    if (!clazz.has_component(attr))
+      clazz.components().push_back(
+        python_frontend::build_component(
+          class_name, attr, type_handler_.get_typet(type)));
+    add_presence_flag(clazz, class_name, attr);
+  }
+}
+
 // Adds to @p clazz a presence flag `<attr>$set` for each attribute that
 // `__init__` of @p class_node stores on `self` only inside a block and that
 // nothing else binds: no other method and no base. An instance whose
 // constructor took no such path lacks the attribute, and a read of it raises
 // AttributeError (#10587), or reads the class attribute it would have
-// shadowed (#10588).
+// shadowed (#10588). A class attribute `__init__` reads through `self` before
+// storing it gets one too (#13049).
 void python_converter::add_presence_flags(
   const nlohmann::json &class_node,
   struct_typet &clazz)
@@ -2734,11 +2824,9 @@ void python_converter::add_presence_flags(
   }
   const std::string class_name = class_node.value("name", "");
   auto add_flag = [&](const std::string &attr) {
-    const std::string flag = attr + "$set";
-    if (!clazz.has_component(flag))
-      clazz.components().push_back(
-        python_frontend::build_component(class_name, flag, bool_type()));
+    add_presence_flag(clazz, class_name, attr);
   };
+  flag_class_attrs_read_in_init(class_node, clazz);
   // A subclass that skips this class's __init__ lacks these (#11152).
   for (const std::string &attr :
        class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))
@@ -3488,7 +3576,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             {
               // Return a constant char-array so that string comparisons can be
               // resolved at compile time via compare_constants_internal.
-              expr = string_builder_->build_string_literal(member_name);
+              expr = string_builder_->build_string_literal(
+                python_frontend::enum_canonical_member(
+                  class_name, member_name, *ast_json));
               break;
             }
           }

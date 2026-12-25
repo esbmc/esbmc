@@ -1145,9 +1145,11 @@ smt_sortt z3_convt::mk_struct_sort(const type2tc &type)
   }
 
   // Z3 identifies a datatype by name, so anonymous structs need distinct names
-  // or a struct holding another anonymous struct reads as self-recursive.
-  const std::string suffix =
-    name.empty() ? "anon" + std::to_string(t->crc()) : name.as_string();
+  // or a struct holding another anonymous struct reads as self-recursive. So do
+  // complex types, which are all named alike whatever their element type.
+  const std::string suffix = name.empty() || is_complex_type(t)
+                               ? "anon" + std::to_string(t->crc())
+                               : name.as_string();
   z3::symbol tuple_name = z3_ctx.str_symbol(("struct_type_" + suffix).c_str());
 
   Z3_func_decl mk_tuple_decl;

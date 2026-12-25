@@ -282,6 +282,12 @@ public:
              : python_expr::scalar_probe_type(t);
   }
 
+  /// Whether @p t is `none_type()`, the `bool *` that stands for None.
+  static bool is_none_type(const typet &t)
+  {
+    return t.is_pointer() && is_bool_type(scalar_kind(t.subtype()));
+  }
+
   /// The `#cpp_type` of an integer type; empty for any other type.
   static irep_idt integer_spelling(const type2tc &t)
   {
@@ -408,6 +414,19 @@ public:
     }
 
     return flags;
+  }
+
+  /// Whether @p annotation names a set type: `set`, `Set`, `frozenset`, or one
+  /// of them subscripted.
+  static bool is_set_annotation(const nlohmann::json &annotation)
+  {
+    if (!annotation.is_object())
+      return false;
+    const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
+                                   ? annotation["value"]
+                                   : annotation;
+    const std::string name = base.value("id", "");
+    return name == "set" || name == "Set" || name == "frozenset";
   }
 
   // Whether an annotation spells a union with None (`T | None`,

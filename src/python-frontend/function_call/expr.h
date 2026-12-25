@@ -376,6 +376,7 @@ private:
   exprt bind_isinstance_call(exprt &obj_expr) const;
   std::optional<exprt>
   list_isinstance(const exprt &obj, const std::string &type_name) const;
+  std::optional<exprt> isinstance_list_item(const exprt &obj) const;
   std::optional<exprt> str_isinstance(
     const exprt &obj,
     const typet &expected_type,
@@ -442,6 +443,8 @@ private:
   exprt tagged_scalar_class(const exprt &tagged) const;
   bool is_str_of_type_call() const;
   bool is_typing_introspection_call() const;
+  // "get_origin" or "get_args" for a call of typing's, else empty.
+  std::string typing_introspection_name() const;
   exprt handle_str_of_type_call() const;
   std::string
   exact_instance_class(const nlohmann::json &arg, const exprt &expr) const;
@@ -645,7 +648,10 @@ private:
   // Set method detection and handling
   bool is_set_method_call() const;
   bool is_unknown_method_on_list_attribute() const;
-  exprt raise_list_has_no_method() const;
+  // The type of a list, tuple, dict or set display the call is on, when that
+  // type lacks the method called; empty otherwise.
+  std::string display_missing_method_type() const;
+  exprt raise_has_no_method(const std::string &type) const;
   exprt handle_set_method() const;
 
   // List method detection and handling
@@ -1192,7 +1198,6 @@ private:
 
   typet dict_param_value_type(const symbolt *func, size_t idx) const;
   bool is_size_builtin() const;
-  bool is_list_typed(const typet &type) const;
   exprt build_dict_size_call(const exprt &dict);
   exprt len_of_instance(exprt object, const locationt &location);
   exprt size_of_aggregate(const exprt &arg, const locationt &location);

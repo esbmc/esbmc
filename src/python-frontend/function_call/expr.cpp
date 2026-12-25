@@ -1263,7 +1263,7 @@ exprt function_call_expr::repr_of_object(exprt &value) const
   const bool one_arg =
     call_["args"].size() == 1 &&
     (!call_.contains("keywords") || call_["keywords"].empty());
-  if (one_arg && value.is_symbol() && value.type() == none_type())
+  if (one_arg && value.is_symbol() && type_utils::is_none_type(value.type()))
     return none_or(
       value,
       converter_.get_string_handler().build_nondet_string_fallback(location));
@@ -1437,7 +1437,7 @@ static bool is_stringifiable_type(const type_handler &th, const typet &t)
 {
   return type_utils::is_number_type(scalar_probe_type(t)) ||
          type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
-         t == th.get_list_type();
+         type_handler::is_list_type(t);
 }
 
 exprt function_call_expr::build_constant_from_arg() const
@@ -1526,20 +1526,8 @@ exprt function_call_expr::build_constant_from_arg() const
       return converter_.get_string_builder().build_string_literal(
         format_complex_string(real_val, imag_val));
     }
-
-    // Fall back: check if the expression has complex type.
-    bool is_simple_literal =
-      arg.contains("value") &&
-      (arg["value"].is_number_integer() || arg["value"].is_number_float() ||
-       arg["value"].is_string());
-    if (!is_simple_literal)
-    {
-      exprt value_expr = converter_.get_expr(arg);
-      if (
-        !value_expr.is_nil() && value_expr.statement() != "cpp-throw" &&
-        is_complex_type(value_expr.type()))
-        return handle_complex_to_str();
-    }
+    // A value typed complex is found by the str branch's own conversion, so
+    // the argument, a walrus say, is converted and run once (#12985).
   }
 
   // Handle str(): convert int to str
@@ -1825,6 +1813,8 @@ exprt function_call_expr::build_constant_from_arg() const
     converter_.convert_function_call_to_side_effect(value_expr);
     if (!value_expr.is_nil() && value_expr.statement() != "cpp-throw")
     {
+      if (is_complex_type(value_expr.type()))
+        return handle_complex_to_str();
       exprt dunder_result = str_of_object(value_expr, arg);
       if (!dunder_result.is_nil())
         return dunder_result;
@@ -1835,7 +1825,7 @@ exprt function_call_expr::build_constant_from_arg() const
       const typet &vt = value_expr.type();
       if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
-      if (value_expr.is_symbol() && vt == any_type())
+      if (value_expr.is_symbol() && python_expr::is_void_pointer(vt))
         return converter_.get_string_handler().untyped_to_string(
           value_expr, converter_.get_location_from_decl(call_));
     }
@@ -2272,19 +2262,6 @@ struct store_scope
   std::string cls;
 };
 
-/// Whether @p annotation names a set type: `set`, `Set`, `frozenset`, or one
-/// of them subscripted.
-static bool is_set_annotation(const nlohmann::json &annotation)
-{
-  if (!annotation.is_object())
-    return false;
-  const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
-                                 ? annotation["value"]
-                                 : annotation;
-  const std::string name = base.value("id", "");
-  return name == "set" || name == "Set" || name == "frozenset";
-}
-
 /// The index of parameter @p name among the parameters of @p function after
 /// `self`, or -1.
 static int
@@ -2356,7 +2333,8 @@ static bool is_set_parameter(
     position < 0 || json_utils::count_name_bindings(*scope.function, name) != 1)
     return false;
   const auto &param = (*scope.function)["args"]["args"][position + 1];
-  if (is_set_annotation(param.value("annotation", nlohmann::json())))
+  if (
+    type_utils::is_set_annotation(param.value("annotation", nlohmann::json())))
     return true;
   size_t calls = 0;
   size_t set_calls = 0;
@@ -2493,7 +2471,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     // Lists are reference-typed (PyListObject *), so a method called through
     // a temp holding the element mutates the element itself.
     auto hold_in_temp = [&](const exprt &element) -> const symbolt * {
-      if (element.type() != list_type)
+      if (!type_handler::is_list_type(element.type()))
         return nullptr;
       symbolt &tmp =
         converter_.create_tmp_symbol(call_, "$dict_list$", list_type, element);
@@ -2526,7 +2504,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     // a list, since the registry keys list-of-list types.  For non-list bases
     // (e.g. dicts whose value is a list) we fall through to the get_expr
     // dispatch below, which can also resolve dict-subscript receivers.
-    if (base_sym->get_type() == list_type)
+    if (type_handler::is_list_type(base_sym->get_type()))
     {
       // The inner list is read at runtime: the symbol the registry recorded
       // for the element may since have been rebound, as the one created in a
@@ -2537,7 +2515,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
       {
         const symbolt *sym =
           converter_.find_symbol(subscript_expr.identifier().as_string());
-        if (sym && sym->get_type() == list_type)
+        if (sym && type_handler::is_list_type(sym->get_type()))
         {
           std::string idx_str = "(expr)";
           if (slice_node.contains("id"))
@@ -2594,7 +2572,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     {
       const symbolt *sym =
         converter_.find_symbol(attr_expr.identifier().as_string());
-      if (sym && sym->get_type() == list_type)
+      if (sym && type_handler::is_list_type(sym->get_type()))
         return sym;
     }
 
@@ -2606,7 +2584,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
     // The temp symbol stores attr_expr as its value so that
     // materialize_list_symbol() can emit the declaration lazily — only in
     // handler methods, never inside discriminators (is_list_method_call, etc.).
-    if (attr_expr.type() == list_type)
+    if (type_handler::is_list_type(attr_expr.type()))
     {
       symbolt &tmp = converter_.create_tmp_symbol(
         call_, "$attr_list$", list_type, attr_expr);
@@ -2627,7 +2605,7 @@ function_call_expr::get_object_list_symbol(std::string &display_name) const
   {
     const exprt call_expr = converter_.get_expr(func_value);
     const typet list_type = converter_.get_type_handler().get_list_type();
-    if (call_expr.type() == list_type)
+    if (type_handler::is_list_type(call_expr.type()))
     {
       symbolt &tmp = converter_.create_tmp_symbol(
         call_,
@@ -3033,8 +3011,7 @@ bool function_call_expr::is_dict_method_call() const
   {
     std::string dummy;
     const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym == nullptr || sym->get_type() != list_type;
+    return sym == nullptr || !type_handler::is_list_type(sym->get_type());
   }
 
   return true;
@@ -3576,17 +3553,69 @@ bool function_call_expr::is_unknown_method_on_list_attribute() const
   // an attribute of a module or an unknown object.
   return attribute_only_stores(
            converter_.ast(), func["value"].value("attr", ""), stores_list) &&
-         converter_.get_expr(func["value"]).type() ==
-           type_handler_.get_list_type();
+         type_handler::is_list_type(converter_.get_expr(func["value"]).type());
 }
 
-exprt function_call_expr::raise_list_has_no_method() const
+exprt function_call_expr::raise_has_no_method(const std::string &type) const
 {
   exprt raise = converter_.get_exception_handler().gen_exception_raise(
     "AttributeError",
-    "'list' object has no attribute '" + function_id_.get_function() + "'");
+    "'" + type + "' object has no attribute '" + function_id_.get_function() +
+      "'");
   raise.location() = converter_.get_location_from_decl(call_);
   return raise;
+}
+
+std::string function_call_expr::display_missing_method_type() const
+{
+  // The methods of a tuple, dict and set, as CPython 3.12 defines them.
+  static const std::map<std::string, std::set<std::string>> methods = {
+    {"tuple", {"count", "index"}},
+    {"dict",
+     {"clear",
+      "copy",
+      "fromkeys",
+      "get",
+      "items",
+      "keys",
+      "pop",
+      "popitem",
+      "setdefault",
+      "update",
+      "values"}},
+    {"set",
+     {"add",
+      "clear",
+      "copy",
+      "difference",
+      "difference_update",
+      "discard",
+      "intersection",
+      "intersection_update",
+      "isdisjoint",
+      "issubset",
+      "issuperset",
+      "pop",
+      "remove",
+      "symmetric_difference",
+      "symmetric_difference_update",
+      "union",
+      "update"}}};
+  const auto &func = call_["func"];
+  if (func["_type"] != "Attribute")
+    return "";
+  // A display's node type names its type: List, Tuple, Dict or Set.
+  std::string type = func["value"].value("_type", "");
+  std::transform(type.begin(), type.end(), type.begin(), ::tolower);
+  const std::string &name = function_id_.get_function();
+  if (type == "list")
+    return is_list_method(name) ? "" : type;
+  const auto display = methods.find(type);
+  if (
+    display == methods.end() || name.rfind("__", 0) == 0 ||
+    display->second.count(name))
+    return "";
+  return type;
 }
 
 bool function_call_expr::is_set_method_call() const
@@ -3660,7 +3689,7 @@ exprt function_call_expr::handle_set_method() const
     {
       exprt iterable =
         converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
-      if (iterable.type() == type_handler_.get_list_type())
+      if (type_handler::is_list_type(iterable.type()))
       {
         exprt other = converter_.get_expr(args[0]);
         python_set set_helper(converter_, call_);
@@ -3751,7 +3780,7 @@ bool function_call_expr::receiver_is_binop_or_list_symbol() const
 
   std::string dummy;
   const symbolt *sym = get_object_list_symbol(dummy);
-  return sym != nullptr && sym->get_type() == type_handler_.get_list_type();
+  return sym != nullptr && type_handler::is_list_type(sym->get_type());
 }
 
 const symbolt *
@@ -3921,8 +3950,7 @@ bool function_call_expr::is_list_method_call() const
 
     std::string dummy;
     const symbolt *sym = get_object_list_symbol(dummy);
-    const typet list_type = type_handler_.get_list_type();
-    return sym != nullptr && sym->get_type() == list_type;
+    return sym != nullptr && type_handler::is_list_type(sym->get_type());
   }
 
   // "pop"/"copy"/"clear" are each shared between list and dict; a BinOp
@@ -4682,12 +4710,20 @@ bool function_call_expr::is_builtin_name_call(const std::string &name) const
          function_id_.get_prefix() == "py:" && call_["func"]["_type"] == "Name";
 }
 
+std::string function_call_expr::typing_introspection_name() const
+{
+  // Through the module's imports, so `typing.get_origin` after `import
+  // typing` is found as well as a `from typing import` of the name (#13063).
+  const std::string callee = json_utils::resolve_import(
+    converter_.ast(), json_utils::dotted_name(call_["func"]));
+  if (callee == "typing.get_origin" || callee == "typing.get_args")
+    return callee.substr(sizeof("typing.") - 1);
+  return "";
+}
+
 bool function_call_expr::is_typing_introspection_call() const
 {
-  const std::string &f = function_id_.get_function();
-  return (f == "get_origin" || f == "get_args") &&
-         call_["func"]["_type"] == "Name" &&
-         json_utils::is_imported_from(converter_.ast(), "typing", f);
+  return !typing_introspection_name().empty();
 }
 
 bool function_call_expr::is_iter_on_builtin_call() const
@@ -5742,6 +5778,12 @@ function_call_expr::get_dispatch_table()
      [this]() { return handle_str_on_builtin_scalar(); },
      "__str__ on builtin scalars"},
 
+    // A method a list, tuple, dict or set display lacks: such a receiver
+    // resolves to no class, so the call would read as a null (#13062).
+    {[this]() { return !display_missing_method_type().empty(); },
+     [this]() { return raise_has_no_method(display_missing_method_type()); },
+     "unknown method on a container display"},
+
     // Tuple methods (count, index) — matched before list/dict so a tuple
     // receiver doesn't fall through to either.
     {[this]() { return is_tuple_method_call(); },
@@ -5756,7 +5798,7 @@ function_call_expr::get_dispatch_table()
 
     // A method a list lacks, on an attribute that only ever holds a list.
     {[this]() { return is_unknown_method_on_list_attribute(); },
-     [this]() { return raise_list_has_no_method(); },
+     [this]() { return raise_has_no_method("list"); },
      "unknown method on a list attribute"},
 
     // List methods
@@ -7820,7 +7862,8 @@ void function_call_expr::refuse_untyped_attribute(
   const std::string &attr,
   const typet &field_type) const
 {
-  if (field_type == any_type() && !mro_may_bind(class_name, attr))
+  if (
+    python_expr::is_void_pointer(field_type) && !mro_may_bind(class_name, attr))
     throw std::runtime_error(
       "calling attribute '" + attr +
       "', whose value is not known, is not supported");
@@ -7831,7 +7874,8 @@ const python_converter::attribute_functions *function_call_expr::held_functions(
   const std::string &attr,
   const typet &field_type) const
 {
-  if (field_type != any_type() || mro_may_bind(class_name, attr))
+  if (
+    !python_expr::is_void_pointer(field_type) || mro_may_bind(class_name, attr))
     return nullptr;
   return converter_.function_attribute(attr);
 }
@@ -7900,8 +7944,10 @@ exprt function_call_expr::call_field(
 
   for (const auto &arg_node : call_["args"])
   {
-    exprt arg = converter_.convert_argument(
-      call_, arg_node, call.arguments(), call.arguments().size());
+    exprt arg = to_value_expr(
+      converter_.convert_argument(
+        call_, arg_node, call.arguments(), call.arguments().size()),
+      converter_.ns);
     if (arg.type().is_code() && arg.is_symbol())
       arg = build_address_of(arg);
     call.arguments().push_back(arg);
@@ -8480,7 +8526,7 @@ size_t function_call_expr::bind_call_receiver(
         converter_.current_lhs->type().is_pointer() &&
         (python_expr::is_void_pointer(converter_.current_lhs->type()) ||
          converter_.current_lhs->type().subtype().id().empty() ||
-         converter_.current_lhs->type() == none_type()))
+         type_utils::is_none_type(converter_.current_lhs->type())))
       {
         const typet class_ptr = gen_pointer_type(call.type());
         converter_.current_lhs->type() = class_ptr;
@@ -8829,13 +8875,6 @@ bool function_call_expr::is_size_builtin() const
 {
   return function_id_.get_function() == "__ESBMC_get_object_size" ||
          function_id_.get_function() == "strlen";
-}
-
-bool function_call_expr::is_list_typed(const typet &type) const
-{
-  const typet &list_type = type_handler_.get_list_type();
-  return type == list_type ||
-         (type.is_pointer() && type.subtype() == list_type && type.is_symbol());
 }
 
 exprt function_call_expr::build_dict_size_call(const exprt &dict)
@@ -9213,7 +9252,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     arg = fold_from_bytes_byteorder(
       arg, arg_node, *func_symbol, params, param_idx, converter_.ast());
 
-    if (is_size_builtin() && is_list_typed(arg.type()))
+    if (is_size_builtin() && type_handler::is_list_type(arg.type()))
     {
       symbolt *list_symbol = nullptr;
 
@@ -9337,7 +9376,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
       arg = func_call;
     }
 
-    if (arg.type() == type_handler_.get_list_type())
+    if (type_handler::is_list_type(arg.type()))
     {
       // Update list element type mapping for function parameters
       const code_typet &type =
@@ -10162,7 +10201,7 @@ bool function_call_expr::argument_matches_parameter(
 
   // Only an opaque parameter can hold every member of its annotation; a typed
   // one would reinterpret a member it cannot represent.
-  if (param.type() != any_type())
+  if (!python_expr::is_void_pointer(param.type()))
     return false;
 
   // A C-declared or frontend-built callee, such as len's object-size

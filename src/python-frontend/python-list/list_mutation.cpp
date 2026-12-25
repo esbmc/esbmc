@@ -69,7 +69,9 @@ static size_t str_buffer_width(const type2tc &type)
 // when \p key has no such condition.
 static exprt any_element_object(const exprt &key)
 {
-  if (key.type() != any_type() || key.id() != "if" || key.op0().id() != "=")
+  if (
+    !python_expr::is_void_pointer(key.type()) || key.id() != "if" ||
+    key.op0().id() != "=")
     return nil_exprt();
   const exprt &type_id = key.op0().op0();
   if (
@@ -548,7 +550,7 @@ static exprt tagged_element_source(const type_handler &th, const exprt &elem)
 {
   if (th.is_tagged_scalar_type(elem.type()))
     return elem;
-  if (elem.type() != any_type() || elem.id() != "dereference")
+  if (!python_expr::is_void_pointer(elem.type()) || elem.id() != "dereference")
     return nil_exprt();
   const exprt &cast = elem.op0();
   if (cast.id() != "typecast" || cast.op0().id() != "member")
@@ -770,7 +772,7 @@ enum class store_kind
 store_kind kind_of(const typet &type, python_converter &converter)
 {
   // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
-  if (type == none_type())
+  if (type_utils::is_none_type(type))
     return store_kind::none;
   const type2tc type2 = scalar_probe_type(type);
   if (is_bool_type(type2))
@@ -860,8 +862,9 @@ std::optional<exprt> python_list::build_element_replacement(
 {
   // An instance built apart for a None slot is a stack value; the slot keeps
   // a reference to it, so it lives on the heap as a list literal's does.
-  const exprt rhs =
-    lhs.type() == none_type() ? as_object_reference(op, value) : value;
+  const exprt rhs = type_utils::is_none_type(lhs.type())
+                      ? as_object_reference(op, value)
+                      : value;
   if (!store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
@@ -1009,6 +1012,21 @@ void python_list::emit_list_copy(
   loop.set_statement("while");
   loop.copy_to_operands(cond, body);
   converter_.add_instruction(loop);
+}
+
+exprt python_list::build_add_list_call(
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  const symbolt *target =
+    element.value("_type", "") == "AugAssign" && lhs.is_symbol()
+      ? converter_.symbol_table().find_symbol(lhs.identifier())
+      : nullptr;
+  if (!target)
+    return build_concat_list_call(lhs, rhs, element);
+  converter_.add_instruction(build_extend_list_call(*target, element, rhs));
+  return lhs;
 }
 
 exprt python_list::build_concat_list_call(
@@ -2130,8 +2148,11 @@ exprt python_list::build_remove_list_call(
   const nlohmann::json &op,
   const exprt &elem)
 {
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "ValueError", "list.remove(x): x not in list");
+  exprt raise = list.is_set
+                  ? converter_.get_exception_handler().gen_exception_raise(
+                      "KeyError", "set.remove(x): x not in set")
+                  : converter_.get_exception_handler().gen_exception_raise(
+                      "ValueError", "list.remove(x): x not in list");
   codet throw_code("expression");
   throw_code.operands().push_back(raise);
 

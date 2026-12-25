@@ -169,9 +169,11 @@ void goto_symext::record_property_verdict(
   // position.
   const bool coverage = options.get_bool_option("coverage-measurement") ||
                         options.get_bool_option("dead-code-check");
-  const property_locationt loc = classified_location(options, pc, msg);
+  const property_locationt loc =
+    classified_location(options, pc, msg, claim_pointer);
   verdict_table(loc).record(
-    coverage ? msg + " at " + pc.location.as_string() : property_key(pc, msg),
+    coverage ? msg + " at " + pc.location.as_string()
+             : property_key(pc, msg, claim_pointer),
     verdict,
     loc,
     note);
@@ -204,7 +206,8 @@ void goto_symext::assertion(
     first_loop,
     // A claim kept on a dead path has no instance: no execution reaches it.
     check_vacuity && !cur_state->guard.is_false() ? cur_state->instance_key()
-                                                  : "");
+                                                  : "",
+    claim_pointer);
 }
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
@@ -707,7 +710,8 @@ std::string goto_symext::assertion_message(
   const std::string comment = i.location.comment().as_string();
   if (!comment.empty())
     return comment;
-  return "assertion " + from_expr(ns, "", migrate_expr_back(i.guard));
+  return uncommented_assertion_prefix +
+         from_expr(ns, "", migrate_expr_back(i.guard));
 }
 
 void goto_symext::symex_assert()

@@ -253,6 +253,12 @@ protected:
   void convert_block(const codet &code, goto_programt &dest);
   void convert_controlled(const codet &code, goto_programt &dest);
   void convert_decl(const codet &code, goto_programt &dest);
+  /// Schedules the 'dead' of a declared symbol for the end of the enclosing
+  /// block. A declaration marked "#unscoped" comes from a flow graph (Rust
+  /// MIR), whose blocks are not scopes: the body has its own 'dead' statements.
+  void end_lifetime_with_scope(
+    const symbol_exprt &symbol,
+    const locationt &decl_location);
   void discard_comma_operands(exprt &initializer, goto_programt &dest);
   void remove_comma_operand(exprt &operand, goto_programt &dest);
   void destroy_comma_operand_temporaries(

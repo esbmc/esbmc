@@ -820,14 +820,14 @@ bool python_list::holds_list_lookalike(
   if (!recorded || depth <= 0)
     return if_unrecorded;
   const type_handler &th = converter_.get_type_handler();
-  // None is stored with size 0, which the model already skips.
-  const typet none_type = pointer_typet(bool_type());
   return std::any_of(recorded->begin(), recorded->end(), [&](const auto &e) {
     if (type_handler::is_list_type(e.second))
       return e.first.empty()
                ? if_unrecorded
                : holds_list_lookalike(e.first, if_unrecorded, depth - 1);
-    return e.second != none_type && th.type_to_string(e.second).empty();
+    // None is stored with size 0, which the model already skips.
+    return !type_utils::is_none_type(e.second) &&
+           th.type_to_string(e.second).empty();
   });
 }
 
@@ -1081,7 +1081,7 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
   // width of that slot, so it takes the address too unless the registry below
   // recovers it as a string (#4780).
   const typet &item_type = item_info.elem_symbol->get_type();
-  const bool erased_item = item_type == pointer_typet(empty_typet());
+  const bool erased_item = python_expr::is_void_pointer(item_type);
   bool item_by_value = item_type.is_pointer() && !erased_item &&
                        !converter_.is_user_class_pointer(item_type);
 

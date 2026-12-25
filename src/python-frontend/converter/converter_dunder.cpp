@@ -34,6 +34,7 @@ std::string python_converter::op_to_dunder(const std::string &op)
     {"Div", "__truediv__"},
     {"FloorDiv", "__floordiv__"},
     {"Mod", "__mod__"},
+    {"Pow", "__pow__"},
   };
   auto it = dunder_map.find(op);
   return it != dunder_map.end() ? it->second : "";
@@ -56,6 +57,7 @@ std::string python_converter::op_to_rdunder(const std::string &op)
     {"Div", "__rtruediv__"},
     {"FloorDiv", "__rfloordiv__"},
     {"Mod", "__rmod__"},
+    {"Pow", "__rpow__"},
   };
   auto it = rdunder_map.find(op);
   return it != rdunder_map.end() ? it->second : "";
@@ -400,7 +402,9 @@ dunder_other_arg(const exprt &operand, const code_typet &method_type)
     return typecast_exprt(operand, param_type);
   // An unannotated parameter is `Any`; a plain method call passes an int to it
   // by value too. A float would be truncated, so it is not passed this way.
-  if (param_type == any_type() && is_bv_type(migrate_type(operand.type())))
+  if (
+    python_expr::is_void_pointer(param_type) &&
+    is_bv_type(migrate_type(operand.type())))
     return typecast_exprt(operand, param_type);
   return dunder_ref_arg(operand);
 }
@@ -607,9 +611,10 @@ void python_converter::retype_placeholder_to_class(
   const typet &existing = sym.get_type();
   const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
-    existing == none_type() || python_expr::is_void_pointer(existing) ||
-    is_signedbv_type(existing2) || is_unsignedbv_type(existing2) ||
-    is_floatbv_type(existing2) || is_bool_type(existing2);
+    type_utils::is_none_type(existing) ||
+    python_expr::is_void_pointer(existing) || is_signedbv_type(existing2) ||
+    is_unsignedbv_type(existing2) || is_floatbv_type(existing2) ||
+    is_bool_type(existing2);
 
   if (
     is_user_class_pointer(new_type) && existing_is_safe_placeholder &&
@@ -764,7 +769,8 @@ exprt python_converter::dispatch_dunder_operator(
     {"Mult", "*"},
     {"Div", "/"},
     {"FloorDiv", "//"},
-    {"Mod", "%"}};
+    {"Mod", "%"},
+    {"Pow", "**"}};
   return get_exception_handler().gen_exception_raise(
     "TypeError",
     "unsupported operand type(s) for " + symbols.at(op) + ": '" +
@@ -776,8 +782,8 @@ exprt python_converter::dispatch_dunder_operator(
 static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
 {
   const bool to_number =
-    is_number(param_type) ||
-    (param_type == any_type() && is_bv_type(migrate_type(arg.type())));
+    is_number(param_type) || (python_expr::is_void_pointer(param_type) &&
+                              is_bv_type(migrate_type(arg.type())));
   return is_number(arg.type()) && to_number ? typecast_exprt(arg, param_type)
                                             : arg;
 }

@@ -524,7 +524,7 @@ void function_call_builder::check_clause_name(
   }
 
   const symbolt *sym = clause_name_symbol(name);
-  if (sym && migrate_symbol_type(*sym) == migrate_type(any_type()))
+  if (sym && python_expr::is_void_pointer(migrate_symbol_type(*sym)))
     throw std::runtime_error(
       fmt::format(
         "{} clause at line {} references '{}', whose type could not be "
@@ -1022,7 +1022,7 @@ std::string function_call_builder::subscript_receiver_class(
   const symbolt *base_sym = converter_.find_symbol(base_sid.to_string());
   if (!base_sym)
     return "str";
-  if (base_sym->get_type() != converter_.get_type_handler().get_list_type())
+  if (!type_handler::is_list_type(base_sym->get_type()))
   {
     const std::string cls = dict_sole_class(*base_sym);
     return cls.empty() ? "str" : cls;
@@ -2166,7 +2166,7 @@ bool function_call_builder::receiver_is_untyped_name() const
     converter_.current_function_name());
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  return symbol && migrate_symbol_type(*symbol) == migrate_type(any_type());
+  return symbol && python_expr::is_void_pointer(migrate_symbol_type(*symbol));
 }
 
 exprt function_call_builder::build_method_call_on_receiver() const

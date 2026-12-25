@@ -1,6 +1,7 @@
 #include <goto-programs/goto_functions.h>
 #include <goto-programs/property_verdict.h>
 #include <util/config/options.h>
+#include <util/base/prefix.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -28,15 +29,22 @@ property_location(const locationt &location, const std::string &description)
 static bool
 is_own_assertion(const goto_programt::instructiont &pc, const std::string &desc)
 {
-  return (pc.is_assert() || pc.is_skip()) &&
-         desc == id2string(pc.location.comment());
+  if (!pc.is_assert() && !pc.is_skip())
+    return false;
+  const std::string comment = id2string(pc.location.comment());
+  // The SKIP has lost the guard an uncommented assertion is described by, so
+  // match the prefix. No other claim symex raises starts with it.
+  return desc == comment ||
+         (comment.empty() && has_prefix(desc, uncommented_assertion_prefix));
 }
 
 property_locationt property_location(
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
   property_locationt loc = property_location(pc.location, description);
+  loc.pointer = pointer;
   if (is_own_assertion(pc, description))
   {
     loc.instruction = pc.location_number;
@@ -48,9 +56,12 @@ property_locationt property_location(
 
 std::string property_key(
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
   const std::string key = description + " at " + pc.location.as_string();
+  if (!is_nil_expr(pointer))
+    return key + "\t*" + std::to_string(pointer->crc());
   // The node's address, not its location_number: --bidirectional inserts an
   // ASSERT mid-run and renumbers the program, but no instruction moves.
   const auto *own = pc.restates ? pc.restates : &pc;
@@ -123,9 +134,10 @@ reported_property_class(const optionst &options, const locationt &location)
 property_locationt classified_location(
   const optionst &options,
   const goto_programt::instructiont &pc,
-  const std::string &description)
+  const std::string &description,
+  const expr2tc &pointer)
 {
-  property_locationt loc = property_location(pc, description);
+  property_locationt loc = property_location(pc, description, pointer);
   loc.property_class = reported_property_class(options, pc.location);
   return loc;
 }

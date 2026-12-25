@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+offset_from: distance is not a multiple of the element size
+^VERIFICATION FAILED$

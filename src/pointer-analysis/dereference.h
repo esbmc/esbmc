@@ -104,11 +104,14 @@ public:
    *  @param msg Description of the reason for this assertion.
    *  @param guard Guard for this assertion -- evaluates to true whe this
    *         assertion has been violated.
+   *  @param pointer The dereferenced pointer as the program states it, before
+   *         any dereference in it is resolved; nil if there is none.
    */
   virtual void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) = 0;
+    const guard2tc &guard,
+    const expr2tc &pointer) = 0;
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
@@ -338,6 +341,8 @@ private:
   std::list<dereference_callbackt::internal_item> internal_items;
   /** Flag for discarding all assertions encoded. */
   bool block_assertions;
+  /** The pointer being dereferenced, as dereference_failure() reports it. */
+  expr2tc source_pointer;
 
   /** Interpret an expression that modifies the guard. i.e., an 'if' or a
    *  piece of logic that can be short-circuited.
@@ -413,13 +418,22 @@ private:
    *         under which the dereference occurs; violations are only triggered
    *         when the guard holds.
    *  @param what The points-to target being dereferenced.
+   *  @param weak_target Whether the pointer may point into an object whose
+   *         base is less aligned than the access; see has_weak_target().
    */
   void check_pointer_alignment(
     modet mode,
     const type2tc &type,
     const expr2tc &deref_expr,
     const guard2tc &guard,
-    const expr2tc &what);
+    const expr2tc &what,
+    bool weak_target);
+
+  /** Whether an object in \p points_to_set has a base less aligned than an
+   *  access of \p type needs, so that an offset alone decides nothing. */
+  bool has_weak_target(
+    const value_setst::valuest &points_to_set,
+    const type2tc &type) const;
 
   /** Construct an expression representing the pointer's offset, in bits, from
    *  the base of the containing object. This is used for alignment checking
@@ -496,6 +510,7 @@ private:
     const type2tc &type,
     const guard2tc &guard,
     const expr2tc &lexical_offset,
+    bool weak_target,
     expr2tc &pointer_guard);
 
   void deref_invalid_ptr(
@@ -803,7 +818,7 @@ private:
     const guard2tc &guard,
     modet mode,
     unsigned long alignment);
-  void construct_vector_ref(
+  void construct_lanes_ref(
     expr2tc &value,
     const expr2tc &offset,
     const type2tc &type,

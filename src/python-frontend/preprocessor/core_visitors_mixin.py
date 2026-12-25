@@ -518,11 +518,11 @@ class CoreVisitorsMixin:
     def _annotated_assign_for_value(self, target_id, node, was_defaultdict_call):
         """The AnnAssign this assignment's value implies, or None for no annotation.
 
-        Two values imply one: a `defaultdict(...)` call, whose value type the
-        empty Dict literal replacing it no longer carries, and a rewritten
-        nondet builder, whose element types live in its name and which would
-        otherwise leave the converter no return type to infer from
-        (esbmc/esbmc#7575).
+        Three values imply one: a `defaultdict(...)` call, whose value type the
+        empty Dict literal replacing it no longer carries, a rewritten nondet
+        builder, whose element types live in its name and which would otherwise
+        leave the converter no return type to infer from (esbmc/esbmc#7575),
+        and the name of a typed dict (#13047).
 
         The two cannot both apply -- by the time this runs a defaultdict call
         has become an `ast.Dict` -- but the nondet arm is still guarded on the
@@ -537,6 +537,8 @@ class CoreVisitorsMixin:
                 and isinstance(node.value.func, ast.Name)):
             annotation = self._nondet_builder_annotation(node.value.func.id)
             known_type = self._infer_type_from_call(node.value)
+        if annotation is None and isinstance(node.value, ast.Name):
+            annotation = self._aliased_dict_annotation(node.value)
 
         if annotation is None:
             return None
@@ -640,6 +642,16 @@ class CoreVisitorsMixin:
 
         if isinstance(node.value, ast.Call):
             self._track_call_result_bindings(target_id, node)
+        self._alias_defaultdict(target_id, node.value)
+
+    def _alias_defaultdict(self, target_id, value):
+        """`target = d` names the defaultdict `d`, so a read through `target`
+        fills a missing key from the same factory (#13048)."""
+        name = getattr(value, "id", None)
+        if name in self._defaultdict_factory:
+            self._defaultdict_factory[target_id] = self._defaultdict_factory[name]
+            self._defaultdict_initialized_keys[target_id] = (
+                self._defaultdict_initialized_keys.setdefault(name, set()))
 
     def _track_call_result_bindings(self, target_id, node):
         if isinstance(node.value.func, ast.Name):
@@ -703,31 +715,28 @@ class CoreVisitorsMixin:
             tmp_name = f"ESBMC_chain_{self.listcomp_counter}"
             self.listcomp_counter += 1
             tmp_store = ast.Name(id=tmp_name, ctx=ast.Store())
-            assignments = [self._create_individual_assignment(tmp_store, node.value, node)]
+            tmp_assign = self._create_individual_assignment(tmp_store, node.value, node)
+            was_defaultdict_call = self._is_defaultdict_call(node.value)
+            self._update_name_target_assignment_metadata(tmp_name, tmp_assign)
+            assignments = [
+                self._annotated_assign_for_value(tmp_name, tmp_assign, was_defaultdict_call)
+                or tmp_assign
+            ]
             value = self._copy_location_info(node, ast.Name(id=tmp_name, ctx=ast.Load()))
         for target in node.targets:
             assignment = self._create_individual_assignment(target, value, node)
             self._update_variable_types_simple(target, node.value)
             if value is not node.value and isinstance(target, ast.Name):
+                self._alias_defaultdict(target.id, value)
                 assignment = self._annotate_dict_alias(assignment, node.value)
             assignments.append(assignment)
         return assignments
 
     def _keeps_chained_value(self, node):
         """Whether each target of `node` is assigned the value itself: one built
-        from constants, or one the converter reads wrongly through a second name.
-        That is a dict display (#13047), kept only if evaluating it again has no
-        effect, and a str in a class body (#13050), where only an unpacking is
-        staged."""
-        parts = list(ast.walk(node.value))
-        if isinstance(node.value, ast.Dict):
-            bound = {n.id for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name)}
-            effects = (ast.Call, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)
-            return not any(isinstance(n, effects) or getattr(n, "id", None) in bound for n in parts)
-        if self._in_class_body():
-            return not any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
+        from constants, which evaluates the same each time (#13052)."""
         constant = (ast.Constant, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop)
-        return all(isinstance(n, constant) for n in parts)
+        return all(isinstance(n, constant) for n in ast.walk(node.value))
 
     def _annotate_dict_alias(self, assignment, value):
         """Annotate `name = alias` with the type of the dict `value` that `alias`
@@ -1736,7 +1745,7 @@ class CoreVisitorsMixin:
         split = self._split_linspace_retstep(node)
         if split is not None:
             return [self.visit(statement) for statement in split]
-        bound = self._bind_reordered_call_arg(node)
+        bound = self._bind_reordered_call_arg(node) or self._bind_whole_walrus(node)
         if bound is None:
             return None
         statements = []
@@ -1763,6 +1772,21 @@ class CoreVisitorsMixin:
         bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=arg)
         ast.copy_location(bind, node)
         value.args[0] = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), arg)
+        ast.fix_missing_locations(bind)
+        return bind
+
+    @staticmethod
+    def _bind_whole_walrus(node):
+        """Split `x = (t := v)` into `t = v` and `x = t`, the order CPython runs it in.
+        Each is then typed as a plain assignment: a new attribute target had no type
+        (#12980), and an instance was copied into x rather than shared (#12979)."""
+        value = node.value
+        if not isinstance(value, ast.NamedExpr):
+            return None
+        name = value.target.id
+        bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value.value)
+        ast.copy_location(bind, node)
+        node.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), value)
         ast.fix_missing_locations(bind)
         return bind
 
@@ -2008,6 +2032,19 @@ class CoreVisitorsMixin:
             return isinstance(node.value, bytes)
         return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "bytes"
 
+    def _is_str_name(self, node):
+        return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "str"
+
+    def _unwrap_list_of_str(self, iterable):
+        """`s` for the loop iterable `list(s)` with s a str: both yield its
+        characters, and the comprehension list(s) is rewritten to is not a loop
+        iterable the converter supports."""
+        if (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Name)
+                and iterable.func.id == "list" and len(iterable.args) == 1 and not iterable.keywords
+                and self._is_str_name(iterable.args[0])):
+            return iterable.args[0]
+        return iterable
+
     def _maybe_rewrite_list_over_instance(self, node):
         """list(x) of a user-class instance or of bytes -> [v for v in x].
 
@@ -2015,13 +2052,15 @@ class CoreVisitorsMixin:
         so list() of a non-iterable instance verified where CPython raises
         TypeError. The comprehension iterates through the class's own protocol.
         It also reads a bytes object as the list of its integer elements, where
-        the generic builder got the length and element layout wrong (#11172).
+        the generic builder got the length and element layout wrong (#11172),
+        and a str variable as the list of its characters, where the builder
+        returned the str itself.
         """
         if not (isinstance(node.func, ast.Name) and node.func.id == "list" and len(node.args) == 1
                 and not node.keywords):
             return None
         plain_classes = getattr(self, "plain_user_classes", ())
-        if not (self._is_bytes_operand(node.args[0])
+        if not (self._is_bytes_operand(node.args[0]) or self._is_str_name(node.args[0])
                 or self._element_instance_class(node.args[0]) in plain_classes):
             return None
         elem = f"__esbmc_list_elem_{node.lineno}_{node.col_offset}"

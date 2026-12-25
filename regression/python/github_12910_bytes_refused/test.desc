@@ -1,4 +1,4 @@
 CORE
 main.py
 --unwind 8
-^ERROR: Unsupported: a str or bytes argument read before a later argument.s walrus binds a value of another length$
+^ERROR: Unsupported: a value read before a later walrus binds one of another type or length$

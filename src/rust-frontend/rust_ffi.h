@@ -144,7 +144,9 @@ enum class rust_opt : uint32_t
   rotate_left = 71,
   rotate_right = 72,
   // copy_nonoverlapping from the crate's unsafe code: args are the count and a
-  // loop index; lhs is the source pointer and rhs the destination.
+  // loop index; lhs is the source pointer and rhs the destination; variant is
+  // the alignment of the element type, or 0 in core's and alloc's own copies,
+  // which core's precondition checks.
   copy_checked = 73,
   // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
   // overlap.
@@ -239,7 +241,20 @@ enum class rust_opt : uint32_t
   non_null = 107,
   // dst, a thin pointer, is valid for no access, not null and aligned to lhs,
   // core's `Alignment`.
-  dangling = 108
+  dangling = 108,
+  // Asserts that the place lhs, reached through a pointer, holds a valid value
+  // of its type or, with variant 1, that its enum tag is one of a variant.
+  // rhs is a usize local that nothing assigns.
+  valid_value = 109,
+  // No other live object is in the first `variant` bytes of the object that
+  // holds the place lhs. With 0, one may be: a constant that codegen may
+  // merge, a zero-sized object, or a local moved out of.
+  extent = 110,
+  // dst, a thin raw pointer or a usize, is the fn pointer lhs.
+  fn_to_pointer = 111,
+  // dst, a fn pointer, is the thin raw pointer lhs. Asserted: lhs is the
+  // address of a function taken as a fn pointer of dst's type.
+  pointer_to_fn = 112
 };
 
 template <typename T>
@@ -250,6 +265,27 @@ struct rust_slicet
 };
 
 using rust_textt = rust_slicet<char>;
+
+enum class rust_validity_kindt : uint32_t
+{
+  // The field is valid if its type says so.
+  by_type = 0,
+  // Every bit pattern is valid.
+  any = 1,
+  // An integer or char is also restricted to a range (a rustc pattern type).
+  range = 2
+};
+
+// The values start to end of the field's unsigned bits, wrapping around if
+// start is greater than end. Each bound is two words, as a discriminant.
+struct rust_validityt
+{
+  rust_validity_kindt kind;
+  uint64_t start;
+  uint64_t start_high;
+  uint64_t end;
+  uint64_t end_high;
+};
 
 // A reference has a pointee; an array has its element type in pointee and a
 // length; a slice has its element type in pointee; a tuple or struct has
@@ -266,6 +302,7 @@ using rust_textt = rust_slicet<char>;
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 // align is rustc's alignment in bytes, or 0 for an unsized type.
+// validity, if not empty, restricts each field of a struct.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -280,6 +317,7 @@ struct rust_type_infot
   size_t untagged;
   rust_slicet<uint64_t> niche_values;
   rust_slicet<size_t> niche_path;
+  rust_slicet<rust_validityt> validity;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -333,6 +371,8 @@ struct rust_statementt
   rust_opt op;
   size_t line;
   rust_operandt dst;
+  // The local that receives a checked operation's flag, or the type index of
+  // a function_address.
   size_t overflow;
   rust_operandt lhs;
   rust_operandt rhs;
@@ -392,7 +432,7 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 152 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 168 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
@@ -402,7 +442,13 @@ static_assert(
   offsetof(rust_type_infot, align) == 104 &&
   offsetof(rust_type_infot, untagged) == 112 &&
   offsetof(rust_type_infot, niche_values) == 120 &&
-  offsetof(rust_type_infot, niche_path) == 136);
+  offsetof(rust_type_infot, niche_path) == 136 &&
+  offsetof(rust_type_infot, validity) == 152);
+static_assert(
+  sizeof(rust_validityt) == 40 && offsetof(rust_validityt, start) == 8 &&
+  offsetof(rust_validityt, start_high) == 16 &&
+  offsetof(rust_validityt, end) == 24 &&
+  offsetof(rust_validityt, end_high) == 32);
 static_assert(
   sizeof(rust_projectiont) == 16 && offsetof(rust_projectiont, value) == 4 &&
   offsetof(rust_projectiont, to) == 8 &&

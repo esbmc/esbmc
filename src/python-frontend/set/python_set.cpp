@@ -328,7 +328,7 @@ exprt python_set::get_from_iterable(
       list_at_call.location() = loc;
       loop_body.copy_to_operands(list_at_call);
 
-      if (elem_type == any_type())
+      if (python_expr::is_void_pointer(elem_type))
       {
         use_pyobject = true;
         contains_func =
