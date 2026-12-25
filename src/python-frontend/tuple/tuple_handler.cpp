@@ -709,6 +709,12 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
 
     symbol_id temp_sid = converter_.create_symbol_id();
     temp_sid.set_object(temp_name);
+    // Both operands of one node may need a temporary (#13324).
+    while (converter_.symbol_table().find_symbol(temp_sid.to_string()))
+    {
+      temp_name += "$";
+      temp_sid.set_object(temp_name);
+    }
 
     symbolt temp_symbol = converter_.create_symbol(
       loc.get_file().as_string(),
