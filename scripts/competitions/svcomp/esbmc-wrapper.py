@@ -1227,15 +1227,16 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   if statically_race_free(prop, arch, benchmark, witness_path):
     return Result.success
 
-  if witness_path and validate_mode == "violation":
-    strat = "incr"
-
   # Unrolling a loop moves the waypoints placed on it, and an invariant on a
   # loop --goto-unwind removes is never checked. Without it a bounded loop is
   # proved one k-step at a time, so a correctness witness with no invariants,
   # such as the ones ESBMC writes, is validated with it.
-  keep_loops = bool(witness_path) and (
-    validate_mode == "violation" or has_invariants(witness_path))
+  keep_loops = False
+  if witness_path:
+    violation = validate_mode == "violation"
+    keep_loops = violation or has_invariants(witness_path)
+    if violation:
+      strat = "incr"
   esbmc_command_line = get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops)
 
   if witness_path:
