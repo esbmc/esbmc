@@ -1826,6 +1826,36 @@ size_t __ESBMC_list_find_number(
   return SIZE_MAX;
 }
 
+// `o in s` for an element o read from another set: 1, 1.0 and True are one
+// element. One loop for both kinds, as o's type is often symbolic.
+bool __ESBMC_set_contains_obj(
+  const PyListObject *s,
+  const PyObject *o,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id)
+{
+  if (!s)
+    return false;
+  const bool is_float = o->type_id == float_id;
+  const bool is_number =
+    o->size == 8 && (is_float || o->type_id == int_id || o->type_id == bool_id);
+  size_t i = 0;
+  while (i < s->size)
+  {
+    const PyObject *e = &s->items[i];
+    // A NULL value is None, stored with size 0.
+    if (
+      is_number
+        ? __ESBMC_number_eq(e, o->value, is_float, int_id, float_id, bool_id)
+        : e->type_id == o->type_id && e->size == o->size &&
+            (!o->value || __ESBMC_values_equal(e->value, o->value, o->size)))
+      return true;
+    ++i;
+  }
+  return false;
+}
+
 // How many elements of l equal an int, bool or float item.
 size_t __ESBMC_list_count_number(
   const PyListObject *l,
