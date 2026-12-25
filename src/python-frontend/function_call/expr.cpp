@@ -8752,6 +8752,19 @@ void function_call_expr::refuse_float_to_int_argument(
       "passing a float to an int parameter is not supported");
 }
 
+// An unannotated parameter called with a number and with a list is typed as a
+// list, so the number would be read as a list pointer.
+void function_call_expr::refuse_number_to_list_argument(
+  const exprt &arg,
+  const typet &param_type) const
+{
+  if (
+    type_handler_.is_numeric_scalar_type(arg.type()) &&
+    type_handler::is_list_type(param_type))
+    throw std::runtime_error(
+      "passing a number to a list parameter is not supported");
+}
+
 // An operational model's complex parameter, such as cmath.sqrt's, takes an
 // int, float or bool as complex(x), as the C module converts it in CPython. A
 // program's own function sees the argument unconverted, so it is left alone.
@@ -9104,6 +9117,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     {
       arg = int_power_of_two_argument(arg_node, arg, params[param_idx].type());
       refuse_float_to_int_argument(arg, params[param_idx].type(), *func_symbol);
+      refuse_number_to_list_argument(arg, params[param_idx].type());
       converter_.reject_retyped_argument(arg, params[param_idx].type());
       arg = coerce_tagged_argument(arg, params[param_idx].type(), location);
     }
@@ -9586,6 +9600,7 @@ void function_call_expr::forward_keyword_arguments(
           kw_val =
             int_power_of_two_argument(kw["value"], kw_val, params[i].type());
           refuse_float_to_int_argument(kw_val, params[i].type(), func_symbol);
+          refuse_number_to_list_argument(kw_val, params[i].type());
           kw_val = coerce_tagged_argument(kw_val, params[i].type(), location);
           call.arguments()[i] = kw_val;
           break;

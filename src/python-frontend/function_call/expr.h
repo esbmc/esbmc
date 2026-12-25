@@ -1194,6 +1194,9 @@ private:
     const typet &param_type,
     const symbolt &callee) const;
 
+  void refuse_number_to_list_argument(const exprt &arg, const typet &param_type)
+    const;
+
   void guard_math_arguments(
     const std::string &function,
     exprt::operandst &args,
