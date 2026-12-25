@@ -12,10 +12,16 @@ from collections import Counter
 import sys
 
 from preprocessor.binding_sites import has_yield
+from preprocessor.receiver_classes import _assign as store
 from preprocessor.rejection import attach_location
 from preprocessor.unread_loop_targets import keeps_target
 
 CONTRACT_CLAUSES = ("__ESBMC_requires", "__ESBMC_ensures")
+
+
+def load(name):
+    """A read of the variable `name`."""
+    return ast.Name(id=name, ctx=ast.Load())
 
 
 def _is_contract_clause_call(expr):
@@ -1782,12 +1788,6 @@ class GeneratorMixin:
         keys = f"ESBMC_srtk_{n}"
         rev = f"ESBMC_srtr_{n}"
 
-        def store(name, value):
-            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
-
-        def load(name):
-            return ast.Name(id=name, ctx=ast.Load())
-
         def num(value):
             return ast.Constant(value=value)
 
@@ -1932,12 +1932,6 @@ class GeneratorMixin:
         cur = f"ESBMC_mmcur_{n}"
         cur_key = f"ESBMC_mmcurk_{n}"
         default_name = f"ESBMC_mmdef_{n}"
-
-        def store(name, value):
-            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
-
-        def load(name):
-            return ast.Name(id=name, ctx=ast.Load())
 
         bind_key = self._binds_key(key_kw.value)
 

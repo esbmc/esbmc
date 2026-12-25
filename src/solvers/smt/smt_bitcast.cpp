@@ -378,7 +378,7 @@ void smt_solver_baset::end_step()
 {
   step_sources.insert(step_flattens.begin(), step_flattens.end());
   if (!step_assigned.empty() && !step_sources.empty())
-    ptr_flow[step_assigned] = {ctx_level, step_sources};
+    ptr_flow.try_emplace(step_assigned, ctx_level, step_sources);
   step_guard = nullptr;
   step_sources.clear();
   step_flattens.clear();
