@@ -30,6 +30,11 @@ def has_star_import(module):
         for n in ast.walk(module))
 
 
+def has_yield(tree):
+    """Whether `tree` holds a yield, nested functions included."""
+    return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(tree))
+
+
 def classes_by_name(module):
     """The classes `module` defines at top level, by name."""
     return {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}

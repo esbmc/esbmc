@@ -83,6 +83,8 @@ struct property_resultt
   property_verdictt verdict;
   std::string note;
   property_locationt loc;
+  /// Seeded by record_unreached(), and no record() has replaced it.
+  bool unreached = false;
 };
 
 /// One verdict per property for a whole verification run.
@@ -109,6 +111,15 @@ public:
     const property_locationt &loc,
     const std::string &note = "");
 
+  /// Records \p verdict for a property no path has reached. It never displaces
+  /// a row, and the first record() of the property replaces it whatever the
+  /// verdicts, since that phase did reach it.
+  void record_unreached(
+    const std::string &property,
+    property_verdictt verdict,
+    const property_locationt &loc,
+    const std::string &note);
+
   /// Raises every NotChecked entry recorded since the last begin_round() or
   /// clear() to Passed. Call only once the run has established that *all*
   /// properties hold -- a monolithic UNSAT refutes the disjunction of every
@@ -123,11 +134,12 @@ public:
   /// disarming proofs until the next round completes.
   void note_incomplete();
 
-  /// Starts the round of a k-step strategy's next base case, incomplete until
-  /// complete_round(). A row this round never records is not promoted.
+  /// Starts the round of a k-step strategy's next base case or diagnostic
+  /// pass, incomplete until complete_round(). A row this round never records is
+  /// not promoted.
   void begin_round();
 
-  /// Records that the round's base case solved every claim it raised.
+  /// Records that the round solved every claim it raised.
   void complete_round()
   {
     incomplete = false;
@@ -144,6 +156,12 @@ public:
   /// verdict follows its table, so a row it could not
   /// settle, or settled only vacuously, is not a proof of the program.
   bool all_passed() const;
+
+  /// Whether \p property reached a verdict that rules out a proof of it.
+  bool is_unproved(const std::string &property) const;
+
+  /// How many properties is_unproved() holds for.
+  std::size_t unproved_count() const;
 
   /// How many distinct properties have been checked.
   std::size_t size() const;
@@ -190,6 +208,12 @@ property_verdict_tablet &verdict_table(const property_locationt &loc);
 /// Passed: under a k-step strategy, a base case always, and any other phase
 /// while its round is incomplete.
 bool withholds_proofs(const optionst &options);
+
+/// withholds_proofs() for one instance of a claim that symex discharges. A k
+/// step that fails to prove the program says nothing of the other instances, so
+/// the claim is Passed only once a step closes and promotes it. The diagnostic
+/// pass, which nothing follows, records its own.
+bool withholds_symex_proofs(const optionst &options);
 
 /// Whether --check-vacuity probes a claim of this property class.
 bool is_vacuity_probe_candidate(const std::string &claim_property);

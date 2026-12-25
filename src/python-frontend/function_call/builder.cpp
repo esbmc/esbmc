@@ -12,7 +12,6 @@
 #include <python-frontend/type/type_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
-#include <util/lang/python_types.h>
 #include <util/message/message.h>
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
@@ -43,33 +42,12 @@ tagged_scalar_method_class()
 
 using json_utils::is_full_slice_node;
 
-static typet normalize_pylist_candidate_type(typet type, const namespacet &ns)
-{
-  if (type.is_pointer())
-    type = type.subtype();
-  if (type.id() == "symbol")
-    type = ns.follow(type);
-  return type;
-}
-
 static std::optional<struct_typet>
 try_get_pylist_struct_type(const typet &type, const namespacet &ns)
 {
-  typet actual_type = normalize_pylist_candidate_type(type, ns);
-  if (!actual_type.is_struct())
+  if (!type_handler::is_list_model(type))
     return std::nullopt;
-
-  const struct_typet &struct_type = to_struct_type(actual_type);
-  const std::string tag = struct_type.tag().as_string();
-  if (tag.find("__ESBMC_PyListObj") == std::string::npos)
-    return std::nullopt;
-
-  return struct_type;
-}
-
-static bool is_pylist_object_type(const typet &type, const namespacet &ns)
-{
-  return try_get_pylist_struct_type(type, ns).has_value();
+  return to_struct_type(ns.follow(type.is_pointer() ? type.subtype() : type));
 }
 
 /// `len(list)`. A contract clause cannot name the result of a call, so there it
@@ -493,7 +471,7 @@ bool function_call_builder::is_pure_list_query(const nlohmann::json &node) const
   if (base == nullptr || base->value("_type", "") != "Name")
     return false;
   const symbolt *sym = clause_name_symbol(base->value("id", ""));
-  return sym && is_pylist_object_type(sym->get_type(), converter_.ns);
+  return sym && type_handler::is_list_model(sym->get_type());
 }
 
 void function_call_builder::check_clause_name(
@@ -513,7 +491,7 @@ void function_call_builder::check_clause_name(
           node.value("lineno", 0),
           kEsbmcReturnValue));
 
-    if (returns_no_value(enclosing_return_type()))
+    if (type_utils::returns_no_value(enclosing_return_type()))
       throw std::runtime_error(
         fmt::format(
           "{} clause at line {} references {}, but '{}' returns None",
@@ -1263,8 +1241,7 @@ function_call_builder::called_name_receiver(const std::string &name) const
     symbol_id(converter_.python_file(), "", name).to_string());
   const bool returns_list =
     fn && is_code_type(migrate_symbol_type(*fn)) &&
-    is_pylist_object_type(
-      to_code_type(fn->get_type()).return_type(), converter_.ns);
+    type_handler::is_list_model(to_code_type(fn->get_type()).return_type());
   return returns_list ? "list" : name;
 }
 
@@ -1409,7 +1386,7 @@ symbol_id function_call_builder::build_function_id() const
 
         // If the resolved type is a list (e.g. class-level mutable_attr = []),
         // map directly to the "list" builtin name.
-        if (is_pylist_object_type(obj_type, converter_.ns))
+        if (type_handler::is_list_model(obj_type))
         {
           obj_name = "list";
         }
@@ -1651,7 +1628,7 @@ symbol_id function_call_builder::build_function_id() const
       symbolt *var_symbol = converter_.find_symbol(var_sid.to_string());
 
       auto symbol_points_to_list = [&](const symbolt *sym) -> bool {
-        return sym && is_pylist_object_type(sym->get_type(), converter_.ns);
+        return sym && type_handler::is_list_model(sym->get_type());
       };
 
       const bool var_symbol_is_list = symbol_points_to_list(var_symbol);

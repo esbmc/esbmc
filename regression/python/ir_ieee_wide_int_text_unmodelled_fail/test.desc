@@ -1,0 +1,5 @@
+CORE
+main.py
+--ir-ieee --z3
+text of this int beyond 64 bits is not modelled
+^VERIFICATION FAILED$
