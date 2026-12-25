@@ -168,10 +168,7 @@ void goto_symext::record_property_verdict(
   property_verdictt verdict,
   const std::string &note)
 {
-  // The simplifier's discharge is withheld exactly where the solver's UNSAT
-  // is: it saw the paths this unwinding reached and no others. The claim keeps
-  // its row and stays undecided.
-  if (verdict == property_verdictt::Passed && withholds_proofs(options))
+  if (verdict == property_verdictt::Passed && withholds_symex_proofs(options))
     verdict = property_verdictt::NotChecked;
 
   const goto_programt::instructiont &pc = *cur_state->source.pc;

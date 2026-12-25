@@ -209,6 +209,12 @@ property_verdict_tablet &verdict_table(const property_locationt &loc);
 /// while its round is incomplete.
 bool withholds_proofs(const optionst &options);
 
+/// withholds_proofs() for one instance of a claim that symex discharges. A k
+/// step that fails to prove the program says nothing of the other instances, so
+/// the claim is Passed only once a step closes and promotes it. The diagnostic
+/// pass, which nothing follows, records its own.
+bool withholds_symex_proofs(const optionst &options);
+
 /// Whether --check-vacuity probes a claim of this property class.
 bool is_vacuity_probe_candidate(const std::string &claim_property);
 
