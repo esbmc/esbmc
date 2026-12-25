@@ -1108,53 +1108,67 @@ void python_converter::keep_argument(
     is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
-/// Whether \p body binds \p name more than once in its own scope, or in a loop.
-static bool is_rebound(const nlohmann::json &body, const std::string &name)
+/// How often \p body binds \p name in its own scope in a statement that ends at
+/// \p line or later, a loop counting twice since it may bind it again.
+static size_t
+bindings_from(const nlohmann::json &body, const std::string &name, int line)
 {
   size_t bindings = 0;
   for (const auto &stmt : body)
   {
-    // A def or a class is a scope of its own.
-    if (stmt.contains("name"))
+    // A def or a class is a scope of its own. A lowered loop has no position.
+    const nlohmann::json end = stmt.value("end_lineno", nlohmann::json());
+    if (stmt.contains("name") || (end.is_number() && end < line))
       continue;
     const std::string kind = stmt["_type"];
     const size_t bound = json_utils::count_name_bindings(stmt, name);
     bindings += kind == "For" || kind == "While" ? 2 * bound : bound;
   }
-  return bindings > 1;
+  return bindings;
 }
 
-/// \p arg, or a copy of it if it is a str or bytes variable the program
-/// rebinds: a parameter points at its argument's elements, and rebinding the
-/// variable overwrites them (#13012). The callee may store or return the
-/// parameter, so the copy is on the heap.
+/// Whether the variable \p id may be bound again once \p call has read it.
+bool python_converter::may_be_rebound(
+  const nlohmann::json &call,
+  const irep_idt &id)
+{
+  const symbolt *variable = ns.lookup(id);
+  if (!variable)
+    return false;
+  const std::string name = variable->name.as_string();
+  const nlohmann::json at = call.value("lineno", nlohmann::json());
+  const int line = at.is_number() ? at.get<int>() : 0;
+  if (!variable->file_local)
+  {
+    const nlohmann::json &body = (*ast_json)["body"];
+    // A function may run between any two of the module's bindings.
+    return module_bindings(name).declared_outer ||
+           (enclosing_function_node_ ? bindings_from(body, name, 0) > 1
+                                     : bindings_from(body, name, line) > 0);
+  }
+  return nonlocal_targets_.contains(id.as_string()) ||
+         (enclosing_function_node_ &&
+          bindings_from((*enclosing_function_node_)["body"], name, line) > 0);
+}
+
+/// \p arg, or a copy of it if it is a str or bytes variable that may be bound
+/// again: a parameter points at its argument's elements, which the binding
+/// overwrites (#13012). The callee may store or return the parameter, so the
+/// copy is on the heap.
 exprt python_converter::detach_argument(
   const nlohmann::json &call,
   const exprt &arg)
 {
-  const symbolt *variable =
-    arg.is_symbol() && is_immutable_array(arg.type()) &&
-        to_array_type(arg.type()).size().is_constant() &&
-        can_emit_operand_statement()
-      ? ns.lookup(arg.identifier())
-      : nullptr;
-  if (!variable)
-    return arg;
-  const std::string name = variable->name.as_string();
-  const bool rebound =
-    variable->file_local
-      ? nonlocal_targets_.contains(variable->id.as_string()) ||
-          (enclosing_function_node_ &&
-           is_rebound((*enclosing_function_node_)["body"], name))
-      : module_bindings(name).declared_outer ||
-          is_rebound((*ast_json)["body"], name);
-  if (!rebound)
+  if (
+    !arg.is_symbol() || !is_immutable_array(arg.type()) ||
+    !to_array_type(arg.type()).size().is_constant() ||
+    !may_be_rebound(call, arg.identifier()))
     return arg;
   const typet pointer = gen_pointer_type(arg.type());
-  return dereference_exprt(
-    box_value_on_heap(
-      arg, get_location_from_decl(call), *current_block, pointer),
-    pointer);
+  code_blockt binding;
+  const exprt copy =
+    box_value_on_heap(arg, get_location_from_decl(call), binding, pointer);
+  return dereference_exprt(with_binding(binding, copy), pointer);
 }
 
 /// Converts \p node, the argument of \p call for \p slot of \p args. Python

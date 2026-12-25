@@ -1455,6 +1455,7 @@ private:
     bool hoist,
     code_blockt &planted,
     code_blockt *before_next);
+  bool may_be_rebound(const nlohmann::json &call, const irep_idt &id);
   exprt detach_argument(const nlohmann::json &call, const exprt &arg);
   exprt convert_argument(
     const nlohmann::json &call,

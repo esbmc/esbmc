@@ -3,6 +3,7 @@ b = b"abc"
 s = "abc"
 t = "abc"
 u = "abc"
+v = "abc"
 
 
 def first(x: bytes) -> int:
@@ -30,6 +31,10 @@ def pass_global() -> str:
     return identity(u)
 
 
+def pass_rebound() -> str:
+    return identity(v)
+
+
 def rebind() -> None:
     global u
     u = "xyz"
@@ -47,3 +52,8 @@ assert s == "xyz"
 r = pass_global()
 rebind()
 assert r == "abc"
+
+q = pass_rebound()
+v = "xyz"
+assert v == "xyz"
+assert q == "abc"
