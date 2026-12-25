@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+swap of a null pointer
+^VERIFICATION FAILED$
