@@ -36,8 +36,8 @@ def _rebound_through_module(tree, module_name):
     """The attributes that `tree` assigns to the module `module_name`."""
     aliases = {
         a.asname or a.name
-        for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
-        if a.name == module_name
+        for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+        if module_name == (a.name if isinstance(n, ast.Import) else f"{n.module}.{a.name}")
     }
     return {
         n.attr
@@ -56,9 +56,14 @@ def _hold(stmt, rebound):
     held = {name: a for name, a in held.items() if _is_value(_imported_object(stmt, name))}
     if not held:
         return [stmt]
-    module = "__esbmc_" + stmt.module.replace(".", "_")
+    # `a.b` and `a_b` need aliases of their own.
+    module = "__esbmc_" + stmt.module.replace("_", "_u").replace(".", "_d")
     source = [f"import {stmt.module} as {module}"]
-    source += [f"{name} = {module}.{a.name}" for name, a in held.items()]
+    # The converter cannot type a global that a function assigns from a module.
+    source += [
+        f"{module}_{a.name} = {module}.{a.name}; {name} = {module}_{a.name}"
+        for name, a in held.items()
+    ]
     added = ast.increment_lineno(ast.parse("; ".join(source)), stmt.lineno - 1).body
     stmt.names = [a for a in stmt.names if a not in held.values()]
     return [stmt, *added] if stmt.names else added
