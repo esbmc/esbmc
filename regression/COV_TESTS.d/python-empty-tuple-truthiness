@@ -1,1 +1,2 @@
 regression/python/tuple_literal_truthiness
+regression/python/tuple_literal_not_fail
