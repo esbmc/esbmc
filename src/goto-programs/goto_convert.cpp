@@ -187,7 +187,7 @@ void goto_convertt::convert_label(const code_labelt &code, goto_programt &dest)
   const irep_idt &label = code.get_label();
   goto_programt tmp;
 
-  convert(to_code(code.op0()), tmp);
+  convert_full_expression(to_code(code.op0()), tmp);
 
   // magic ERROR label?
 
@@ -229,7 +229,7 @@ void goto_convertt::convert_switch_case(
 
   const destructor_stackt stack = targets.destructor_stack;
   goto_programt tmp;
-  convert(code.code(), tmp);
+  convert_full_expression(code.code(), tmp);
 
   goto_programt::targett target = tmp.insert(tmp.instructions.begin());
   target->make_skip();
@@ -700,11 +700,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
       abort();
     }
 
-    const codet &code_it = to_code(it);
-    if (code_it.get_statement() == "expression")
-      convert_full_expression(code_it, dest);
-    else
-      convert(code_it, dest);
+    convert_full_expression(to_code(it), dest);
   }
 
   // see if we need to do any destructors -- may have been processed
@@ -812,7 +808,8 @@ void goto_convertt::convert_full_expression(
 {
   const std::size_t stack_size = targets.destructor_stack.size();
   convert(code, dest);
-  destroy_full_expression_temporaries(stack_size, code.location(), dest);
+  if (code.get_statement() == "expression")
+    destroy_full_expression_temporaries(stack_size, code.location(), dest);
 }
 
 bool goto_convertt::rewrite_vla_decl_size(exprt &size, goto_programt &dest)

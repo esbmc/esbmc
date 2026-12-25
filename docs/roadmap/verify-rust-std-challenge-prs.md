@@ -4055,3 +4055,104 @@ open.
 
 Next: the above; the open false proofs esbmc#13180 (esbmc#13275), esbmc#13276, esbmc#13253 and
 esbmc#12850 keep their priority over missing features.
+
+### Native frontend: writes to immutable bindings (esbmc#13276)
+
+Status: done in this PR (`vrs/fix-13276-immutable-binding-write`, esbmc#13371). Chosen by the rule
+that a wrong verdict outranks a missing feature: "Mutating immutable bytes" is among the behaviours
+24 of the 31 files in `doc/src/challenges` exclude, and the bytes of a binding without `mut` are
+immutable. Of the other open false proofs, esbmc#13323 and esbmc#13310 are claimed and esbmc#12850
+is larger.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `647855411` with and without this PR, Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla and Z3 4.13.3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged). CBMC was not run on these crates: Kani 0.69.0 has no check for such
+writes, so it is no reference here. "Expected" was checked with Miri on the 48 new `u16` crates.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 336 crates: the 12 writing functions over 7 integer
+types, on a nondeterministic element of a 4-element array held by a `let` binding (`let_*`) or a
+parameter (`param_*`), with and without `mut`. Plain `esbmc main.rs`, 30 s:
+
+| Result (336 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 168 (50%) | 336 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 168 (50%) | 0 |
+
+The 168 crates on statics keep their verdicts. False alarms: none found. The new failure appears in
+none of the 1301 crates of the other generators that contain `unsafe`, 8 s, under either solver. All
+1730 `CORE` Rust fixtures pass under both.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, both false proofs.** A variable captured by value in a closure (esbmc#13373) and a
+binding of a type with a destructor (esbmc#13374). A type with an `UnsafeCell` in it is skipped as a
+whole.
+
+Next: esbmc#13373 and esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false
+proofs; then `MaybeUninit::assume_init`, `split_off`, `Vec::from_raw_parts` and `drain`.
+
+### Native frontend: reads of locals that hold an invalid value (esbmc#13323)
+
+Status: done in this PR (`vrs/fix-13323-invalid-local-read`, esbmc#13359). Chosen by the rule that a
+wrong verdict outranks a missing feature: 28 of the 31 files in `doc/src/challenges` list "Producing
+an invalid value" among the behaviours a proof must exclude. The other open false proofs are claimed
+(esbmc#13310) or larger (esbmc#12850, esbmc#13276).
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `647855411` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla and Z3; nothing is copied from verify-rust-std (read
+at `583ec8f9c776`). "Expected" follows from the bits rustc accepts for the type; CBMC was not run.
+
+`scripts/vrs/invalid_local_harnesses.py` writes 112 crates: 7 types (`char`, an enum,
+`Option<char>`, three `NonZero`s, a struct) whose bits are written through a pointer, read in 8 ways.
+Plain `esbmc main.rs`, 60 s:
+
+| Result (112 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 56 (50%) | 98 (87.5%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 42 (37.5%) | 0 |
+| rejected (`MaybeUninit::assume_init`) | 14 (12.5%) | 14 (12.5%) |
+
+False alarms: none found. 1301 crates of the other generators contain `unsafe`; 12 of them (Ch6, 7, 13
+and 23) gain the assertion, and all 12 give the expected verdict with and without this PR, 20 s,
+under each solver. All 1732 Rust fixtures pass under both solvers.
+
+Bounded evidence (arrays of 3 elements); no challenge is solved.
+
+**Found on the way, not fixed.** A `bool` object that holds a 2 reads SUCCESSFUL (esbmc#13361):
+IREP2's `bool` keeps one bit.
+
+Next: esbmc#13276 (a write through a pointer to an immutable binding), initialisation tracking
+(esbmc#12850) and esbmc#13361, all false proofs; then `MaybeUninit::assume_init`, `split_off`,
+`Vec::from_raw_parts` and `drain`.
+
+### Native frontend: writes to immutable captured variables (esbmc#13373)
+
+Status: done in this PR (`vrs/fix-13373-captured-binding-write`, esbmc#13405). Chosen by the rule
+that a wrong verdict outranks a missing feature; it is the first entry of the ledger's previous
+"Next". It completes "Mutating immutable bytes" for closures, not for destructors (esbmc#13374).
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `a046a722c` with and without this PR, Linux x86_64,
+LLVM 22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged). CBMC was not run: Kani has no check for such writes.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 168 crates (`capture_*`): the 12 writing functions
+over 7 integer types, on a nondeterministic element of a 4-element array that a `move` closure
+captures, with and without `mut`. Plain `esbmc main.rs`, 30 s:
+
+| Result (168 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
+
+The 504 crates on statics, bindings and parameters keep the expected verdicts. False alarms: none
+found. The new failure appears in none of the 98 crates of the other generators with `unsafe` and a
+closure, 20 s, under either solver; 58 of them reached a verdict under Bitwuzla and 53 under Z3. All
+1794 `CORE` Rust fixtures pass under both.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, false proofs.** An environment in a `Box` or another value, and one that also captures
+a `mut` variable by value (both `KNOWNBUG` fixtures); esbmc#13374.
+
+Next: esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
+`MaybeUninit::assume_init`, `Vec::from_raw_parts` and `drain`.

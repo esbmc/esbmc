@@ -268,6 +268,11 @@ void symex_dereference_statet::rename(expr2tc &expr)
   goto_symex.cur_state->rename(expr);
 }
 
+bool symex_dereference_statet::resolve_ptr_mem(expr2tc &expr)
+{
+  return goto_symex.resolve_ptr_mem(expr);
+}
+
 expr2tc *
 symex_dereference_statet::unresolved_read(const read_locationt &location)
 {
