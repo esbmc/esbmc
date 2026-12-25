@@ -25,13 +25,9 @@ bool is_empty_user_class_object_type(const typet &type, const namespacet &ns)
   if (!resolved.is_struct())
     return false;
 
-  const std::string tag = to_struct_type(resolved).tag().as_string();
-  if (tag.empty())
-    return false;
-
-  if (
-    tag.find("__ESBMC_") != std::string::npos ||
-    tag.rfind("tag-struct __ESBMC_", 0) == 0)
+  const irep_idt name =
+    to_struct_type(migrate_struct_name(to_struct_type(resolved))).name;
+  if (name.empty() || name.as_string().contains("__ESBMC_"))
     return false;
 
   if (is_excluded_struct_tag_for_object_ref(to_struct_type(resolved)))

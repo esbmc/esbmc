@@ -287,6 +287,7 @@ public:
   /// bound to one of several classes is: a struct holding the class's id, so
   /// two such values compare by id (#8390).
   static typet class_value_type();
+  static bool is_class_value_type(const type2tc &type);
   static bool is_class_value_type(const typet &type);
 
   /**
