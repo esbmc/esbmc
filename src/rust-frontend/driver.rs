@@ -1432,6 +1432,10 @@ fn box_forwarding_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // intrinsics have none, or a fallback body a backend may replace. std's
 // inherent `f32`/`f64` methods forward to core or to an intrinsic.
 fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
+    // `Clone` of a tuple, closure, fn item or fn pointer: rustc builds the MIR.
+    if matches!(def, ty::InstanceKind::CloneShim(..)) {
+        return true;
+    }
     let ty::InstanceKind::Item(def) = def else {
         return false;
     };
