@@ -1,5 +1,7 @@
 #include <python-frontend/set/python_set.h>
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/function_call/expr.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python-list/python_list.h>
@@ -13,6 +15,7 @@
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
 #include <util/lang/c_typecast.h>
+#include <algorithm>
 
 using namespace python_expr;
 
@@ -59,6 +62,26 @@ symbolt &python_set::create_set_list()
   return list_symbol;
 }
 
+bool python_set::compares_by_value(const typet &type) const
+{
+  const auto is_scalar = [](const typet &t) {
+    return is_number(t) || t.is_bool();
+  };
+  if (type_utils::is_string_type(type))
+    return !type_utils::is_optional_str_pointer(type) &&
+           !converter_.may_hold_nul_str();
+  if (converter_.get_tuple_handler().is_tuple_type(type))
+  {
+    const auto &members = to_struct_type(type).components();
+    return std::all_of(members.begin(), members.end(), [&](const auto &m) {
+      return is_scalar(m.type());
+    });
+  }
+  // An array that is no str is a bytes.
+  return is_scalar(type) || type.is_array() || type_utils::is_none_type(type) ||
+         converter_.is_user_class_pointer(type);
+}
+
 exprt python_set::get()
 {
   symbolt &set_symbol = create_set_list();
@@ -69,8 +92,9 @@ exprt python_set::get()
 
   // Literals are told apart here; any other element may equal an earlier one
   // only at run time.
-  std::set<exprt> literals;
+  std::set<exprt> earlier;
   bool only_literals = true;
+  bool comparable = true;
 
   for (auto &e : set_value_["elts"])
   {
@@ -81,13 +105,16 @@ exprt python_set::get()
     const locationt loc = converter_.get_location_from_decl(e);
     converter_.refuse_skipped_hash(elem.type(), "set or dict hashing", loc);
 
-    only_literals &= e["_type"] == "Constant";
-    if (only_literals && !literals.insert(elem).second)
+    only_literals = only_literals && (e["_type"] == "Constant" ||
+                                      python_frontend::literal_int_value(e));
+    comparable = comparable && compares_by_value(elem.type());
+    const bool repeated = !earlier.insert(elem).second;
+    if (repeated && (only_literals || !comparable))
       continue;
 
     const exprt set_expr = build_symbol(set_symbol);
     if (
-      &e == &set_value_["elts"].front() ||
+      !comparable || &e == &set_value_["elts"].front() ||
       (only_literals &&
        !list_helper.may_equal_other_number_type(elem, set_expr)))
       converter_.add_instruction(
