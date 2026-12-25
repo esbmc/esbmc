@@ -607,6 +607,17 @@ exprt python_dict_handler::create_dict_from_literal(
   // The hint is for this literal only, not for a dict literal among its values.
   literal_value_type_hint = typet();
 
+  // The lists are shared, so a pair stored below is seen through the dict.
+  exprt keys_member = build_member(dict_target, "keys", list_type);
+  code_assignt keys_assign(keys_member, build_symbol(keys_list));
+  keys_assign.location() = location;
+  converter_.add_instruction(keys_assign);
+
+  exprt values_member = build_member(dict_target, "values", list_type);
+  code_assignt values_assign(values_member, build_symbol(values_list));
+  values_assign.location() = location;
+  converter_.add_instruction(values_assign);
+
   for (size_t i = 0; i < keys.size(); ++i)
   {
     exprt key_expr = converter_.get_expr(keys[i]);
@@ -682,17 +693,6 @@ exprt python_dict_handler::create_dict_from_literal(
       }
     }
   }
-
-  // Assign keys and values to target dict struct members
-  exprt keys_member = build_member(dict_target, "keys", list_type);
-  code_assignt keys_assign(keys_member, build_symbol(keys_list));
-  keys_assign.location() = location;
-  converter_.add_instruction(keys_assign);
-
-  exprt values_member = build_member(dict_target, "values", list_type);
-  code_assignt values_assign(values_member, build_symbol(values_list));
-  values_assign.location() = location;
-  converter_.add_instruction(values_assign);
 
   // Record the dict symbol → internal list symbol mapping so that
   // converter_stmt can propagate recorded element types when it sees
