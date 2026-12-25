@@ -18,6 +18,8 @@ not flagged (esbmc#12258).
 requires a multiple of the element size (esbmc#13178). `offset_from_bounds`
 moves one with `wrapping_add`, whose result may lie outside the array:
 `offset_from` requires both pointers in bounds (esbmc#13201).
+`offset_from_wrap` moves one by 2^64 bytes and three elements, which is three
+elements (esbmc#13253); its `_fail` crate asserts another distance.
 
 usage: ch3_harnesses.py OUT
 """
@@ -122,6 +124,18 @@ def bounds(ty, fail):
     return ("" if ty != "composite" else STRUCT) + "fn main() {\n" + body + "}\n"
 
 
+def wrap(ty, fail):
+    t = POINTEE.get(ty, ty)
+    body = f"""    let buf = [{TYPES[ty]}; {N}];
+    let base = &raw const buf as *const {t};
+    let k = usize::MAX / core::mem::size_of::<{t}>() + 4;
+    let p = base.wrapping_add(k);
+    let d = unsafe {{ p.offset_from(base) }};
+    assert!(d {"!=" if fail else "=="} 3);
+"""
+    return ("" if ty != "composite" else STRUCT) + "fn main() {\n" + body + "}\n"
+
+
 def main():
     out = sys.argv[1]
     n = 0
@@ -141,6 +155,8 @@ def main():
         if ty not in ("unit", "u8", "i8"):
             crates[f"offset_from_bytes_{ty}"] = partial(ty, False)
             crates[f"offset_from_bytes_{ty}_fail"] = partial(ty, True)
+            crates[f"offset_from_wrap_{ty}"] = wrap(ty, False)
+            crates[f"offset_from_wrap_{ty}_fail"] = wrap(ty, True)
         for name, src in crates.items():
             os.makedirs(os.path.join(out, name), exist_ok=True)
             with open(os.path.join(out, name, "main.rs"), "w") as f:

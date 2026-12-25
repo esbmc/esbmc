@@ -179,6 +179,13 @@ public:
   void record_guard_definition(const expr2tc &guard_expr, const expr2tc &rhs);
 
   /**
+   *  \p cond with the guard symbols its connectives join replaced by what
+   *  they stand for. Paths merged at a label leave such a disjunction. At most
+   *  \p budget nodes are visited; the rest keep their symbols.
+   */
+  expr2tc expand_guard_symbols(const expr2tc &cond, size_t &budget) const;
+
+  /**
    *  Pass \p visit each branch condition among the latest conjuncts of the
    *  path guard, with guard symbols replaced by what they stand for.
    */
@@ -567,6 +574,10 @@ protected:
   /// Whether the inductive step assumes the claim at the current pc after
   /// asserting it.
   bool claim_strengthens_inductive_step();
+  /// Whether an earlier diagnostic pass of the inductive step failed to prove
+  /// the claim \p msg at the current pc. Later passes neither check nor assume
+  /// it.
+  bool diagnosed_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
 
