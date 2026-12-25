@@ -308,12 +308,10 @@ void clang_c_languaget::build_compiler_args(
   // typecast logic, so downgrading the diagnostic does not affect semantics.
   compiler_args.emplace_back("-Wno-int-conversion");
 
-#if CLANG_VERSION_MAJOR >= 15
   // AArch64 caps _BitInt at 128 bits; lift it to x86-64's limit, which the
   // Python models need (#13297).
   compiler_args.emplace_back("-Xclang");
   compiler_args.emplace_back("-fexperimental-max-bitint-width=8388608");
-#endif
 
   /* put custom options at the end of the cmdline such that they can override
    * whatever defaults we put in before. */
