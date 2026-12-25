@@ -856,8 +856,9 @@ TEST_CASE(
   }
 
   // migrate_type crashes on an array without a size.
-  REQUIRE_FALSE(type_utils::is_optional_struct(
-    array_typet(tagged("tag-Optional_signedbv_64"), nil_exprt())));
+  REQUIRE_FALSE(
+    type_utils::is_optional_struct(
+      array_typet(tagged("tag-Optional_signedbv_64"), nil_exprt())));
 }
 
 TEST_CASE(
