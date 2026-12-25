@@ -993,20 +993,27 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
     break;
 
   case P_SATISFIABLE:
-    // A verdict can be reached without a solver having been kept — no model to
-    // read, so there is no trace to build and dereferencing it would crash.
-    if (!runtime_solver)
-      break;
+  {
     // An inductive-step or forward-condition model starts from a havoc'd
     // state, so it witnesses no violation of the program and must not reach a
     // verdict (multi_property_check draws the same line at its
     // `is ? Unknown : Failed`). Printing that trace under --show-cex is a
     // separate decision from recording it, so the two conditions are separate.
-    if (!is && !fc)
+    const bool is_violation = !is && !fc;
+    // A violation ends the run at this k. Where the bound cut a loop short, a
+    // claim symex discharged may still fail at a larger k (#13298).
+    if (is_violation && saw_bounded_loop_truncation && has_larger_k(options))
+      goto_functionst::property_verdicts.withdraw_passed();
+    // A verdict can be reached without a solver having been kept — no model to
+    // read, so there is no trace to build and dereferencing it would crash.
+    if (!runtime_solver)
+      break;
+    if (is_violation)
       record_violated_properties(*runtime_solver, eq);
-    if ((!bs && show_cex) || (!is && !fc))
+    if ((!bs && show_cex) || is_violation)
       error_trace(*runtime_solver, eq);
     break;
+  }
 
   default:
     break;
@@ -2666,14 +2673,6 @@ smt_resultt bmct::start_bmc()
     goto_functionst::property_verdicts.promote_unchecked_to_passed(
       strategy_owns_property_table(options) &&
       !goto_functionst::property_verdicts.has_violation());
-
-  // A violation ends the run at this k. Where the bound cut a loop short, a
-  // claim symex discharged may still fail at a larger k (#13298).
-  if (
-    res == P_SATISFIABLE && reports_final_verdict(res) &&
-    saw_bounded_loop_truncation && has_larger_k(options) &&
-    !options.get_bool_option("multi-property"))
-    goto_functionst::property_verdicts.withdraw_passed();
 
   // The report describes the whole run, so an iterative strategy prints it
   // with its final verdict rather than once per k. --multi-property has
