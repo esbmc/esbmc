@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--goto2lean
+^ERROR: goto2lean: unsupported dereference in start-up code S .*
