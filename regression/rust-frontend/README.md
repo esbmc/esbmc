@@ -51,8 +51,8 @@ slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code 
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. In a crate with
 `unsafe` code, reading an invalid `bool`, `char`, enum or `NonZero` through a pointer or reference, or from a local whose address was taken, fails the
 verification (`read of an invalid value`), except where the object read is itself a `bool`; so does reading
-a dangling reference (`dereference failure`) and heap memory that was never written
-(`read of uninitialised memory`). `COVERAGE.md`
+a dangling reference or `Box` of a sized value or slice (`dereference failure`) and heap memory
+that was never written (`read of uninitialised memory`). `COVERAGE.md`
 records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:

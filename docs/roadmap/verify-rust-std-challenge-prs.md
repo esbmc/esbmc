@@ -1873,6 +1873,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#13483 | `vrs/fix-13446-dangling-box` | this PR (fixes esbmc#13446): a read of a dangling or misaligned `Box` fails; 24 of 28 new crates with the expected verdict under both solvers (12 on master, which proves 12 wrongly). 16 fixtures |
 | esbmc#13342 | `vrs/fix-13310-stale-pointer-havoc` | this PR (fixes esbmc#13310, esbmc#13349): the loop-invariant havoc follows the pointers a loop assigns, and `--llm-invariants` reports the violations its own check finds; `for` over an integer range proved for any length with a stand-in model. 16 fixtures in `loop-invariants` and `llm` |
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | merged 2026-12-24 (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
 | esbmc#13161 | `vrs/fix-13054-element-copies` | this PR (fixes esbmc#13054): `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of elements that are not integers; the 24 rejected crates of `niche_element_harnesses.py` give the expected verdict under Bitwuzla and Z3, and 4 of the 6 rejected `aligned` ones of Ch23. 14 fixtures |
@@ -4305,11 +4306,49 @@ esbmc#13373.
 Next: esbmc#13446, initialisation tracking (esbmc#12850) and esbmc#13361, all
 false proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
 
+### Native frontend: dangling and misaligned `Box`es (esbmc#13446)
+
+Status: done in this PR (`vrs/fix-13446-dangling-box`, esbmc#13483). Chosen by the rule that a wrong
+verdict outranks a missing feature; it is the first open entry of the ledger's "Next". 28 of the
+31 files in `doc/src/challenges` exclude "Producing an invalid value".
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `abf0997e9` with and without this PR, Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged). CBMC is no reference here: Kani 0.69.0 has no check for a
+dangling `Box` and reports SUCCESSFUL for the 8 `_fail` fixtures.
+
+`scripts/vrs/invalid_local_harnesses.py` gains 28 crates: `Box<u32>` and `Option<Box<u32>>`, whose
+bits are the address of a heap `u32` or, in the `_fail` ones, possibly 8, read in 7 ways and then
+forgotten. Miri agrees with the 28 expected verdicts. Plain `esbmc main.rs`, 20 s:
+
+| Result (28 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 12 (42.9%) | 24 (85.7%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 12 (42.9%) | 0 |
+| rejected (`MaybeUninit::assume_init`, esbmc#13400) | 4 (14.3%) | 4 (14.3%) |
+
+False alarms: none found. Of the 1493 other crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), none is lowered differently, so none reads a `Box` where the check
+applies. The 192 older crates of this script keep their results under both solvers (168 expected,
+24 rejected).
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, false proofs.** A dangling `Box<dyn Trait>`, and a `Box` of or a reference to an
+uninhabited type (Miri reports both).
+
+**Found on the way, not fixed.** Dropping a `Box` of a zero-sized value made from an address reads
+FAILED (`invalid pointer freed`), also on master: a false alarm. `*b` of a `Box<[T]>` or
+`Box<dyn Trait>` is rejected in a function with `unsafe` code.
+
+Next: initialisation tracking (esbmc#12850) and esbmc#13361, both false proofs; then
+`MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
 ### Native frontend: reads of uninitialised heap memory (esbmc#12850)
 
 Status: done in this PR (`vrs/fix-12850-uninit-heap-read`, esbmc#13497). Chosen by the rule that a wrong
 verdict outranks a missing feature: Challenge 23 requires that no uninitialised memory is read, and its
-entry above says that no SUCCESSFUL there excludes it. esbmc#13446 is claimed (esbmc#13483).
+entry above says that no SUCCESSFUL there excludes it.
 
 The lowering follows one arbitrary heap byte, as Kani's `-Z uninit-checks` does, and asserts at each read
 through a pointer that it is not an uninitialised byte of the value read.
@@ -4338,5 +4377,5 @@ Bounded evidence (3 elements); no challenge is solved.
 **Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
 (esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum.
 
-Next: esbmc#13501, which `MaybeUninit::assume_init` (esbmc#13400) needs, and esbmc#13361, both false
-proofs; then esbmc#13400 and `Vec::from_raw_parts`.
+Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
+esbmc#13400 and `Vec::from_raw_parts`. esbmc#13361 is claimed (esbmc#13503).
