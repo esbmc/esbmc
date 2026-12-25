@@ -3065,9 +3065,7 @@ bool function_call_expr::receiver_is_non_dict_object() const
   // their dict-overlapping methods (pop/copy/update) are claimed by the
   // list/set discriminators earlier in the dispatch table, so they never reach
   // this.
-  if (!t.is_struct())
-    return false;
-  return to_struct_type(t).tag().as_string() != "__python_dict__";
+  return t.is_struct() && !python_dict_handler::is_dict_type(t);
 }
 
 exprt function_call_expr::handle_dict_method() const

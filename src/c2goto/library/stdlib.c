@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdint.h> /* uintptr_t */
 #include <math.h>
 #include <stdbool.h>
@@ -268,6 +269,20 @@ STRTOUL_DEF(strtoul, unsigned long int, ULONG)
 STRTOUL_DEF(strtoull, unsigned long long int, ULLONG)
 
 #undef STRTOUL_DEF
+
+/* C11 7.8.2.3: equivalent to strtoll and strtoull except for the type.
+ * intmax_t is 64 bits wide, like long long, on every supported target. */
+intmax_t strtoimax(const char *nptr, char **endptr, int base)
+{
+__ESBMC_HIDE:;
+  return strtoll(nptr, endptr, base);
+}
+
+uintmax_t strtoumax(const char *nptr, char **endptr, int base)
+{
+__ESBMC_HIDE:;
+  return strtoull(nptr, endptr, base);
+}
 
 /* Digits accumulate into an integer significand and a decimal exponent. When
  * both the significand and the power of ten are exact in the result type, one

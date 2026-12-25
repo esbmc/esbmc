@@ -1880,7 +1880,8 @@ irept symbol_to_esbmc_irep(const cbmc_symbolt &sym)
     result.add("static_lifetime") = mk("1");
   if (sym.is_file_local)
     result.add("file_local") = mk("1");
-  if (sym.is_extern)
+  // An initialised extern declaration is a definition (C11 6.9.2p1).
+  if (sym.is_extern && sym.value.is_nil())
     result.add("is_extern") = mk("1");
 
   // thread_local translates directly: symbolt::is_thread_local is honoured by
