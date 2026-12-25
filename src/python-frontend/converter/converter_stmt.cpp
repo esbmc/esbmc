@@ -1736,6 +1736,7 @@ void python_converter::handle_assignment_type_adjustments(
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
             reject_number_to_list_retype(*lhs_symbol, rhs.type());
+            reject_list_to_str_retype(*lhs_symbol, rhs.type());
             adopt_array_type(*lhs_symbol, lhs, rhs);
           }
         }
@@ -7572,6 +7573,22 @@ bool python_converter::is_local_number_to_list_rebind(
   return block &&
          (block == &body || python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
+}
+
+// A list rebound to a str: retyping its one symbol in place would retype the
+// list stores before the rebind as stores to a char array, and len() and the
+// other operations chosen by the name's annotation would still read a list
+// (#13324).
+void python_converter::reject_list_to_str_retype(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (
+    (symbol.is_parameter || symbol.get_value().is_not_nil()) &&
+    type_handler::is_list_type(symbol.get_type()) && type.is_array() &&
+    type_utils::is_string_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding a list to a str is not supported");
 }
 
 // A NumPy array rebound to another shape or dtype where it cannot get its own

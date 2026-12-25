@@ -7748,10 +7748,10 @@ master's, apart from timings, temporary paths, `unpack` and `compvar` names.
 
 Each of the 24 calls was then made to answer false, one at a time, in up to 14 of the tests where it answers true. Existing tests change
 verdict for 17 (for example `del_list_element` for `del a[i]`, `dict44_fail` for `assert` of a list, `number_to_list_rebind_branch_refused`
-for the refusal of a number rebound to a list in a branch). The new `irep2_list_name_to_str{,_fail}`, `irep2_list_from_untyped_dict{,_fail}`
+for the refusal of a number rebound to a list in a branch). The new `irep2_list_name_to_str_unsupported`, `irep2_list_from_untyped_dict{,_fail}`
 and `irep2_nested_unpack_tuple_param{,_fail}` pin four more: a string stored into a list name, the first of the two target tests in
-`get_rhs_with_dict_resolution`, `record_param_tuple_member` and `hold_param_tuple_member_list`. `irep2_list_name_to_str_fail` fails either
-way.
+`get_rhs_with_dict_resolution`, `record_param_tuple_member` and `hold_param_tuple_member_list`. A list rebound to a str is refused
+since #13324.
 
 Three are not pinned. Two answer true without a test changing its verdict: the list target of an untyped value in
 `handle_assignment_type_adjustments`, and the second target test in `get_rhs_with_dict_resolution`. The pointer to a list in an `assert`
