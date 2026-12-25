@@ -4372,6 +4372,11 @@ differently, all of Ch23 (`set_len`, `spare_capacity_mut` and those of zero-size
 verdicts under both solvers: 22 as expected, 6 (`append`, `insert` and `split_off` of `aligned` elements)
 without a verdict in 20 s before and after. The time for all 252 crates is the same within 7%.
 
+51 new fixtures, two of them `KNOWNBUG`: Miri agrees with the 51 expected verdicts on the inputs tried.
+Kani 0.69.0 with `-Z uninit-checks` agrees on 37; it alarms on 10 programs that Miri accepts, stops at an
+unsupported construct in 3 and gives no verdict on one in 100 s. After merging master `bc108fd23`, the 252
+crates keep these verdicts and all 2015 Rust fixtures pass under both solvers.
+
 Bounded evidence (3 elements); no challenge is solved.
 
 **Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
