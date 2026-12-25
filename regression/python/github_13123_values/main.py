@@ -11,6 +11,7 @@ b = a
 assert len({a, b, C(1)}) == 2
 assert len({C(1), C(1)}) == 2
 
+assert len({1, 2, 2}) == 2
 assert len({1, True, 1.0}) == 1
 
 s = "ab"
