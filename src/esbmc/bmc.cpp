@@ -165,6 +165,16 @@ static bool reports_multi_property_verdict(const optionst &options)
          !strategy_owns_property_table(options);
 }
 
+/// Whether a strategy that raises the unwind bound k runs, so a later step may
+/// reach what this one does not.
+static bool has_larger_k(const optionst &options)
+{
+  return options.get_bool_option("k-induction") ||
+         options.get_bool_option("k-induction-parallel") ||
+         options.get_bool_option("incremental-bmc") ||
+         options.get_bool_option("falsification");
+}
+
 /// Record the proof a solver's UNSAT earned \p property, unless
 /// withholds_proofs() says the phase cannot make one, in which case the claim
 /// stays undecided.
@@ -2657,6 +2667,14 @@ smt_resultt bmct::start_bmc()
       strategy_owns_property_table(options) &&
       !goto_functionst::property_verdicts.has_violation());
 
+  // A violation ends the run at this k. Where the bound cut a loop short, a
+  // claim symex discharged may still fail at a larger k (#13298).
+  if (
+    res == P_SATISFIABLE && reports_final_verdict(res) &&
+    saw_bounded_loop_truncation && has_larger_k(options) &&
+    !options.get_bool_option("multi-property"))
+    goto_functionst::property_verdicts.withdraw_passed();
+
   // The report describes the whole run, so an iterative strategy prints it
   // with its final verdict rather than once per k. --multi-property has
   // always reported per phase, and keeps doing so where a phase decided
@@ -4428,6 +4446,13 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
     strategy_owns_property_table(options) &&
     options.get_bool_option("forward-condition");
 
+  // A violation then leaves every other instance undecided. --multi-property
+  // solves each on its own, and the other two phases only report proofs.
+  const bool one_violation_ends_run =
+    !options.get_bool_option("multi-property") &&
+    !options.get_bool_option("forward-condition") &&
+    !options.get_bool_option("inductive-step");
+
   for (const auto &step : eq.SSA_steps)
   {
     if (!step.is_assert())
@@ -4441,10 +4466,16 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
     const std::string description = id2string(step.comment);
     const property_locationt loc =
       classified_location(options, *step.source.pc, description, step.pointer);
-    verdict_table(loc).record(
-      property_key(*step.source.pc, description, step.pointer),
-      property_verdictt::NotChecked,
-      loc);
+    const std::string key =
+      property_key(*step.source.pc, description, step.pointer);
+    // --check-vacuity keeps the instances symex discharged.
+    expr2tc cond = step.cond;
+    if (one_violation_ends_run)
+      simplify(cond);
+    if (one_violation_ends_run && !is_true(cond))
+      verdict_table(loc).record_undecided(key, loc);
+    else
+      verdict_table(loc).record(key, property_verdictt::NotChecked, loc);
   }
 
   // A reported check symex never raised is unreachable, which is the answer
@@ -4467,12 +4498,9 @@ void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
 
   // A strategy's next k may still reach what this phase does not. base-case
   // does not tell: a single --multi-property run sets it too.
-  const bool has_larger_k = options.get_bool_option("k-induction") ||
-                            options.get_bool_option("k-induction-parallel") ||
-                            options.get_bool_option("incremental-bmc") ||
-                            options.get_bool_option("falsification");
-  const property_verdictt verdict =
-    has_larger_k ? property_verdictt::NotChecked : property_verdictt::Passed;
+  const property_verdictt verdict = has_larger_k(options)
+                                      ? property_verdictt::NotChecked
+                                      : property_verdictt::Passed;
   const bool every_claim = options.get_bool_option("report-unreached-claims");
   std::unordered_set<const goto_programt::instructiont *> reached;
   for (const auto &step : eq.SSA_steps)
