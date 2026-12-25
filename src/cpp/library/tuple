@@ -106,6 +106,13 @@ public:
   }
 };
 
+#if __cplusplus >= 201703L
+// Implicit guides come only from the primary template, which declares no
+// constructor, so `std::tuple t(1, 2L)` needs this one ([tuple.syn]).
+template <typename... UTypes>
+tuple(UTypes...) -> tuple<UTypes...>;
+#endif
+
 template <std::size_t I, typename Tuple>
 struct tuple_element;
 
