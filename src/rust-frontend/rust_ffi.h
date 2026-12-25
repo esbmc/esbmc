@@ -237,7 +237,8 @@ enum class rust_opt : uint32_t
   // lhs, a pointer: asserted to point to the start of a heap object of
   // `overflow` bytes, allocated with alignment rhs (`Box::from_raw`).
   box_raw = 106,
-  // Asserts that the pointer lhs, of a reference or a box, is not null.
+  // Asserts that the pointer lhs, of a reference or a box or, with variant 1,
+  // an argument of ptr::swap, is not null.
   non_null = 107,
   // dst, a thin pointer, is valid for no access, not null and aligned to lhs,
   // core's `Alignment`.
@@ -255,10 +256,13 @@ enum class rust_opt : uint32_t
   // dst, a fn pointer, is the thin raw pointer lhs. Asserted: lhs is the
   // address of a function taken as a fn pointer of dst's type.
   pointer_to_fn = 112,
+  // Asserts that the raw pointer lhs, accessed for a zero-sized pointee, is a
+  // multiple of `variant`, the pointee's alignment.
+  aligned = 113,
   // f32::min and f64::min, or max, of lhs and rhs: the other operand if one is
   // NaN, and either one if they are equal (-0.0 and 0.0).
-  float_min = 113,
-  float_max = 114
+  float_min = 114,
+  float_max = 115
 };
 
 template <typename T>
@@ -362,12 +366,14 @@ struct rust_operandt
 
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
 // borrowed constant and outlives the function; is_static 2 is the static
-// item named `name`, one global shared by every function.
+// item named `name`, one global shared by every function. read_only (0 or 1)
+// says that the bytes of a static are immutable.
 struct rust_localt
 {
   size_t type;
   rust_textt name;
   uint64_t is_static;
+  uint64_t read_only;
 };
 
 struct rust_statementt
@@ -463,8 +469,9 @@ static_assert(
   offsetof(rust_operandt, projection) == 16 &&
   offsetof(rust_operandt, high) == 32);
 static_assert(
-  sizeof(rust_localt) == 32 && offsetof(rust_localt, name) == 8 &&
-  offsetof(rust_localt, is_static) == 24);
+  sizeof(rust_localt) == 40 && offsetof(rust_localt, name) == 8 &&
+  offsetof(rust_localt, is_static) == 24 &&
+  offsetof(rust_localt, read_only) == 32);
 static_assert(
   sizeof(rust_statementt) == 168 && offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&
