@@ -246,8 +246,8 @@ public:
   void refuse_untyped_key(const typet &key_type, const locationt &location);
 
   /// Whether the dict whose keys member is @p keys may hold @p key's number
-  /// under another type: 1, 1.0 and True are one key. False when no key type
-  /// is recorded, as for a nondet dict or a parameter.
+  /// under another type: 1, 1.0 and True are one key. With no key type
+  /// recorded, as for a returned or nondet dict, only a float or bool key may.
   bool may_hold_other_number_key(const exprt &key, const exprt &keys) const;
 
   /// @p find_call, or a search of the same keys for @p key by value.
