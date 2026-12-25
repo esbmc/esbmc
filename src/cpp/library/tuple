@@ -28,7 +28,11 @@ public:
   Head head;
   tuple<Tail...> tail;
 
-  constexpr tuple() = default;
+  // Value-initialize each element ([tuple.cnstr]); `= default` would leave a
+  // scalar element uninitialized (#13290).
+  constexpr tuple() : head(), tail()
+  {
+  }
 
   constexpr tuple(const Head &head, const Tail &...tail)
     : head(head), tail(tail...)
