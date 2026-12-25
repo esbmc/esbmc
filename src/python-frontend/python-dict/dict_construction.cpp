@@ -548,9 +548,6 @@ exprt python_dict_handler::create_dict_from_literal(
 
   locationt location = converter_.get_location_from_decl(element);
 
-  // Generate unique name based on location
-  std::string dict_name = generate_unique_dict_name(element, location);
-
   struct_typet dict_type = get_dict_struct_type();
   typet list_type = type_handler_.get_list_type();
 
@@ -558,46 +555,13 @@ exprt python_dict_handler::create_dict_from_literal(
   // accesses remain valid even if the frontend later mutates the symbol type.
   exprt dict_target = build_typecast(target_symbol, dict_type);
 
-  // Create keys list
-  symbolt &keys_list = converter_.create_tmp_symbol(
-    element, dict_name + "_keys", list_type, exprt());
-
-  code_declt keys_decl(build_symbol(keys_list));
-  keys_decl.location() = location;
-  converter_.add_instruction(keys_decl);
-
-  const symbolt *create_func =
-    symbol_table_.find_symbol("c:@F@__ESBMC_list_create");
-  if (!create_func)
-    throw std::runtime_error("__ESBMC_list_create not found");
-
-  code_function_callt keys_create;
-  keys_create.function() = build_symbol(*create_func);
-  keys_create.lhs() = build_symbol(keys_list);
-  keys_create.type() = list_type;
-  keys_create.location() = location;
-  converter_.add_instruction(keys_create);
-
-  // Create values list
-  symbolt &values_list = converter_.create_tmp_symbol(
-    element, dict_name + "_values", list_type, exprt());
-
-  code_declt values_decl(build_symbol(values_list));
-  values_decl.location() = location;
-  converter_.add_instruction(values_decl);
-
-  code_function_callt values_create;
-  values_create.function() = build_symbol(*create_func);
-  values_create.lhs() = build_symbol(values_list);
-  values_create.type() = list_type;
-  values_create.location() = location;
-  converter_.add_instruction(values_create);
+  python_list list_handler(converter_, element);
+  symbolt &keys_list = list_handler.create_list();
+  symbolt &values_list = list_handler.create_list();
 
   // Push initial key-value pairs
   const auto &keys = element["keys"];
   const auto &values = element["values"];
-
-  python_list list_handler(converter_, element);
 
   // Enable the float storage path only when *every* value is statically float
   // (a homogeneous-float dict). Then the read site also knows the element type
