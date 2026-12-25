@@ -844,6 +844,8 @@ public:
     exprt &rhs,
     const nlohmann::json &element);
 
+  expr2tc member_equal(const expr2tc &a, const expr2tc &b) const;
+
   bool scalar_order(
     exprt a,
     exprt b,

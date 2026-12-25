@@ -106,7 +106,7 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   expr2tc lhs_val2, rhs_val2;
   migrate_expr(lhs_val, lhs_val2);
   migrate_expr(rhs_val, rhs_val2);
-  return equality2tc(lhs_val2, rhs_val2);
+  return converter_.member_equal(lhs_val2, rhs_val2);
 }
 
 void python_list::require_stored_types(
@@ -579,7 +579,7 @@ exprt python_list::compare(
           expr2tc lhs_value2, rhs_value2;
           migrate_expr(lhs_value, lhs_value2);
           migrate_expr(rhs_value, rhs_value2);
-          elem_equal = equality2tc(lhs_value2, rhs_value2);
+          elem_equal = converter_.member_equal(lhs_value2, rhs_value2);
         }
 
         result = and2tc(result, elem_equal);
