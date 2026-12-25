@@ -103,8 +103,8 @@ limitations.
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `cmp` and `partial_cmp` of `Box<T>`, also for slices and `dyn`, in derives and in `sort` | alloc's own MIR, which calls `T`'s method on `&**self` and `&**other` | supported (this PR) | `box_eq_*`, `box_order_*`, `unsupported_box_hash` | contents are compared, not addresses, and always by `T`'s own method: a NaN differs from itself in the same box (`box_eq_nan_fail`), a user `ne` that is not `!eq` is called (`box_eq_user_pass`). `Hash` of `Box<T>` is rejected |
 | `Box<dyn Trait>` on crate-local traits: `Box<T>` to `Box<dyn Trait>` coercion (also in generic code), dynamic calls through the box (`&`/`&mut` receivers, supertrait and default methods, generic impls), `&*b`, boxes as parameters, results, in `match` arms and loops, drop, also by the drop glue of an `Option` or struct holding the box (`box_dyn_nested_*`) | the raw `*const dyn Trait` a box holds is the existing dyn `struct_type2t` `{void *data; u64 vtable}`; the coercion projects both boxes to that pointer and assigns `constant_struct2t`(`typecast2t` of the `*const T`, the tag), as `&dyn` coercions do; calls reuse the dyn dispatcher; a drop runs the concrete type's drop glue (next row), then `code_free2t` of `data` | supported | `box_dyn_*` | a dispatch that ignored the tag fails `box_dyn_dispatch_fail`, a missing free fails `box_dyn_leak_pass` under `--memory-leak-check` |
 | drop of a `dyn` value: `Box<dyn Trait>` of a type with a `Drop` impl or fields that need dropping (boxes, `String`, `Vec`, other `Box<dyn>`), after an upcast, held by structs, `Option`s and arrays, reassigned, passed to `mem::drop`; `Box<dyn Fn*>` of closures that own such values | the drop is a `code_function_call2t` of rustc's `drop_in_place::<Box<dyn Trait>>` shim, which calls `drop_in_place::<dyn Trait>`, then `code_free2t` of `data`. The body of `drop_in_place::<dyn Trait>` is built like a dyn call: a switch on the tag, each case calling the drop glue of its concrete type on `typecast2t` of `data`, or a `code_goto2t` for a type without glue | supported (this PR) | `box_dyn_drop_*`, `box_dyn_fn_once_glue_call_pass`, `unsupported_box_dyn_fn_once_shim_glue` | a tag no coercion produced asserts false; skipping the glue, running another type's glue and skipping the free each fail fixtures (mutation). A closure of kind `Fn` or `FnMut` with drop glue called as `FnOnce` goes through rustc's shim and is rejected (`unsupported Rust dyn call`). The dispatcher covers every type coerced to the trait, also through `&dyn`: a type that is only borrowed as `&dyn Trait` and whose glue is not lowered (`Vec<Box<u8>>`) now rejects a program that drops a `Box<dyn Trait>`, even if that type is never dropped |
-| `From` for `Box<dyn Error>` and `Box<dyn Error + Send + Sync>`, from an error type (`?`), a `String` and a `&str` | alloc's own MIR | in progress (this PR) | | |
-| `From<E>` for `Box<dyn Error>` (`?` into it), `Box<dyn>` of `core::fmt` traits, `Box<[T]>` from anything but an array coercion (`into_boxed_slice`, `Box::from`) | none | rejected | `unsupported_dyn_core_trait`, `unsupported_box_slice` | `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
+| `From` for `Box<dyn Error>` and `Box<dyn Error + Send + Sync>`, from an error type (`?`, `into`), a `String` and a `&str` | alloc's own MIR (`Box::new`, then the `dyn` coercion). rustc exports none for `String` and `&str` into `Box<dyn Error>`, so the driver builds alloc's bodies with `BodyBuilder` | supported (#13502) | `box_error_from_*`, `unsupported_box_error_*` | not from a `Cow`; `to_string` and formatting of a `dyn Error` are rejected |
+| `From<Cow<str>>` for `Box<dyn Error>`, `Box<dyn>` of `core::fmt` traits, `Box<[T]>` from anything but an array coercion (`into_boxed_slice`, `Box::from`) | none | rejected | `unsupported_box_error_from_cow`, `unsupported_dyn_core_trait`, `unsupported_box_slice` | `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
 | slice sorting: `sort`, `sort_by`, `sort_by_key`, `sort_unstable`, `sort_unstable_by`, `sort_unstable_by_key` on arrays, slices and `Vec`, of any lowered sized element, also with drop glue | alloc's and core's own MIR (insertion sort up to 20 elements, then driftsort or ipnsort). The copies in `core::slice::sort` are the checked copy of `ptr::copy` in the crate. `panic_on_ord_violation` (no exported MIR) is `Op::Panic` with its message; `drift::sqrt_approx` (no exported MIR) is its closed form over `bitor2t`, `shl2t`, `lshr2t`, `add2t` and the `ctlz` lowering | supported | `slice_sort_*`, `vec_sort_*`, `unsupported_sort_long_tuple`, `unsupported_sort_by_cached_key` | a stable sort of more than 20 elements that are not scalars fails with `stable sort of more than 20 non-scalar elements is not modelled`: driftsort's scratch space is a byte buffer, where symex rejects a struct access at a symbolic offset. Unsorted input needs `--incremental-bmc` (the insertion loop ends on a pointer comparison symex does not fold). Sorting more than 20 elements that are not one ascending or descending run gives a proof in few cases: on `u8` violations are found but correct programs time out, and on wider scalars there is no verdict. `sort_by_cached_key` is rejected |
 | other `Vec` methods, `vec![x; n]` whose `Clone` is not lowered, drops whose glue reaches std code that is not lowered | none | rejected | | rejected before any drop |
 | drops of values with drop glue: `Option<Box<T>>`, `Box<Box<T>>`, tuples, structs, enums and arrays holding boxes, user `Drop` impls (also through generic code and `mem::drop`), drops on reassignment and of partly moved values | a `Drop` terminator on a type with drop glue is a `code_function_call2t` of rustc's `drop_in_place::<T>` shim (`InstanceKind::DropGlue`, lowered from `instance_mir` like any instance) on a fresh `*mut T` built with `address_of2t`; inside it, `<Box<T> as Drop>::drop` is `code_free2t` of the box's pointer after the shim has dropped the contents, and an array's glue unsizes `*mut [T; N]` to `*mut [T]` (the existing `{data, len}` struct) and loops over it | supported | `drop_glue_leak_*`, `drop_impl_*`, `drop_order_fail` | the shims come from rustc's drop elaboration, so drop order (locals in reverse, fields in declaration order), drop flags and enum variants follow rustc (`drop_order_fail`); every box is freed exactly once (`drop_glue_leak_pass` under `--memory-leak-check`, `drop_glue_leak_fail`); a destructor's assertions are checked (`drop_impl_fail`); a shim is core code, lowered once per crate drop site and reporting that line, while a crate `Drop::drop` reports its own lines |
@@ -5889,3 +5889,40 @@ extension and no shared code. The FFI's field validity gains a kind for the poin
   `_zero_sized_pass`. The read of the first byte is shared with references and pinned by
   `dangling_reference_before_start_fail`.
 - Coverage: unmeasured.
+
+## `From` for `Box<dyn Error>` increment
+
+Named next by the `LinkedList` increment (#13450): `?` into a `Box<dyn Error>` was rejected. No irep2
+extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 16): `box_error_from_*` (14), `unsupported_box_error_from_cow`,
+  `unsupported_box_error_to_string`. Removed: `unsupported_box_dyn_error_from`, which now verifies
+  (`box_error_from_question_pass`).
+- GOTO (`box_error_from_str_fail`), `From<&str>`: `_2=<String as From<&str>>::from(_1)`,
+  `_0=<Box<dyn Error> as From<String>>::from(_2)`; `From<String>`:
+  `_2=<Box<dyn Error + Send + Sync> as From<String>>::from(_1)`,
+  `ASSIGN _0.0.pointer.pointer={ .data=(void *)_2.0.pointer.pointer.data, .vtable=_2.0.pointer.pointer.vtable }`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1979/1979, Z3 4.13.3 1979/1979,
+  `KNOWNBUG` ones included. `memrchr_rfind_pass` exceeded 120 s under both while other jobs ran and passed
+  when run again. The driver was simplified after that run; the `--goto-functions-only` output of all 1979
+  is unchanged by it. Unit tests: 994/994. Built with LLVM 22.
+- Native oracle: 14/14 agree, and the 7 `_fail` ones also with Z3's counterexamples. Kani 0.69.0: 13/13
+  agree, the `send_sync` ones with `unwind(3)`; it has no leak check for `box_error_from_leak_fail`.
+- Mutation, under both solvers: master fails 15 of the 16; the other pins a rejection. Without
+  `box_error_from` in `lowerable` all 14 `box_error_from_*` fail; without the built bodies the `str`, `string`,
+  `free` and `leak` ones and `unsupported_box_error_to_string`; with a second `String::from` in the body
+  for `&str`, `box_error_from_free_pass`.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `c6112f7`, 807 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none converts into a `Box<dyn Error>`.
+
+| Outcome (per harness) | master `bc108fd23` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.3%) | 317 (39.3%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.3%) | 43 (5.3%) |
+| rejected by rustc | 432 (53.5%) | 432 (53.5%) |
+
+- Limitations: those in the matrix row.
+- Next run: `Clone` of tuples (esbmc#13464), then `Vec::into_boxed_slice` and `ManuallyDrop::drop`.
