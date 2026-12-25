@@ -831,6 +831,15 @@ private:
   bool is_float_hex_literal_call() const;
   // __iter__ on a builtin iterable (range/list/tuple/str/set/...).
   bool is_builtin_name_call(const std::string &name) const;
+
+  /// Whether this call builds a builtin exception from arguments other than
+  /// none or one str, which the model's constructor cannot take (#12711).
+  bool builds_exception_from_non_str() const;
+
+  /// This call with its arguments replaced by the one str the exception's
+  /// message is, so `str(ValueError(5))` is "5" (#12711).
+  exprt build_exception_from_message();
+
   bool is_iter_on_builtin_call() const;
   // x.__str__() with no args on a builtin scalar (int/float/bool/str).
   bool is_str_on_builtin_scalar_call() const;
