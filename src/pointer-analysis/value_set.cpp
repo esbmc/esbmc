@@ -722,8 +722,12 @@ static bool mask_keeps_address(
   const uint64_t offset = object.offset.is_negative()
                             ? (-object.offset).to_uint64()
                             : object.offset.to_uint64();
+  // The address is only known to be aligned to the largest power of two that
+  // divides both, so take the lowest set bit of the gcd (gcd(6, x) is 2, not 6).
+  const uint64_t known = std::gcd(natural_align, offset);
+  const uint64_t alignment = known & (~known + 1);
   const BigInt cleared = pointer_range - 1 - mask;
-  return cleared < BigInt(std::gcd(natural_align, offset));
+  return cleared < BigInt(alignment);
 }
 
 void value_sett::offset_pointer_arith_objects(
