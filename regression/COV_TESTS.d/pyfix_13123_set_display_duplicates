@@ -1,2 +1,4 @@
 regression/python/github_13123
 regression/python/github_13123_fail
+regression/python/github_13123_values
+regression/python/github_13123_values_fail
