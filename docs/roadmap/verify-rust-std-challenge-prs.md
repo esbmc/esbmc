@@ -4055,3 +4055,7 @@ open.
 
 Next: the above; the open false proofs esbmc#13180 (esbmc#13275), esbmc#13276, esbmc#13253 and
 esbmc#12850 keep their priority over missing features.
+
+### Native frontend: reads of locals that hold an invalid value (esbmc#13323)
+
+Status: in progress (this PR, `vrs/fix-13323-invalid-local-read`).
