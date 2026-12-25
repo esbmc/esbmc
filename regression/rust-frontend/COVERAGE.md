@@ -135,6 +135,7 @@ limitations.
 | `Vec` from iterators: `collect::<Vec<_>>()` and `extend` of ranges, slice iterators, `from_fn` and their adapters; `collect` of a `vec::IntoIter` (reused allocation, partly consumed) and of its adapters (`map`, `filter`, `enumerate`, `skip`, `take`: in place when the element types have the same alignment, shrinking the buffer when needed); `extract_if` of integer elements | alloc's own MIR for `spec_from_iter`, `in_place_collect` and `extract_if`; their `ptr::copy` and `copy_nonoverlapping` of integers are one `memmove` or `memcpy` as in core (`core_integer_copy`) | supported (this PR) | `vec_collect_*`, `vec_extend_map_*`, `vec_extract_if_*`, `vec_into_iter_collect_pass`, `unsupported_vec_extract_if_struct` | a copy of non-integer elements (`extract_if` or a partly consumed `collect` of structs or `char`) and elements with drop glue are rejected. A loop over a `vec::IntoIter` does not terminate under plain BMC (see the increment note), so those fixtures use `--incremental-bmc`. `Vec<()>` is supported (`vec_unit_collect_*`) |
 | `Vec::spare_capacity_mut`, `Vec::extend_from_within`, `Vec::retain`, `retain_mut`, `dedup`, `dedup_by`, `dedup_by_key` | alloc's own MIR. A slice raw-pointer aggregate accepts a data pointer of any thin pointee, retyped by `typecast2t` (rustc's GVN drops the cast to `*mut MaybeUninit<T>`). The `copy_nonoverlapping` of `spec_extend_from_within`, `retain_mut` and `dedup_by` is the checked copy of `append_elements`: non-overlap asserted, bounds and validity from symex | supported (this PR) | `vec_spare_capacity_*`, `vec_extend_from_within_*`, `vec_retain_*`, `vec_dedup_*` | `retain` and `dedup` loops, and `extend_from_within` of a nondeterministic range, need `--incremental-bmc`. Elements with drop glue are dropped once each since #12806 (`vec_retain_drop_*`) |
 | `Vec::remove`, `Vec::swap_remove` on integer elements | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*` | other elements: the `slice::swap` row |
+| `Vec::split_off` of sized elements, `String::split_off` | alloc's MIR; the copy of the tail is the checked copy of the `slice::swap` row (`memcpy` for integers), the bounds helper is `Op::Panic` with its message, placeholders as `{}` | supported (#13383) | `vec_split_off_*`, `string_split_off_*` | the tail gets its own buffer (`vec_split_off_separate_pass`) and each element is dropped once (`vec_split_off_drop_*`); a symbolic index needs `--incremental-bmc` |
 | `Vec::insert` on integer elements | alloc's MIR; the `ptr::copy` inside `insert_mut` is one memmove (`core_integer_copy`), as for `Vec::remove` | supported (this PR) | `vec_insert_*`, `vec_remove_wide_*` | an `insert` after a `remove` with a symbolic index needs `--incremental-bmc` (see the increment note) |
 | `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of sized elements that are not integers (tuples, structs, enums, `Option`, `Box`, `String`, user `Drop`) | core's and alloc's MIR; the copies inside `ptr::swap`, `insert_mut`, `try_remove` and `swap_remove` are the checked copy of `ptr::copy` in the crate: non-overlap asserted for `copy_nonoverlapping`, then one `code_assign2t` per element between two `dereference2t`, backward when the destination lies above the source | supported (esbmc#13054) | `slice_swap_*`, `vec_remove_struct_*`, `vec_remove_tuple_oob_fail`, `vec_insert_option_*`, `vec_swap_remove_enum_*`, `vec_shift_*` | `insert` and `remove` at a symbolic index need `--incremental-bmc`; at an arbitrary length they read UNKNOWN |
 | `String::insert`, `insert_str`, `remove`, `remove_matches` | alloc's MIR; the byte copies inside are one `memmove` or `memcpy` (`core_integer_copy`), as for `Vec::insert`; the crate may enable `string_remove_matches` | supported (this PR) | `string_insert_*`, `string_remove_*` | `insert_str` and `remove_matches` need `--incremental-bmc`; a string built by `push` of nondeterministic chars gives no verdict in 60 s |
@@ -5511,3 +5512,41 @@ are of a float.
 - Limitations: copies of a NaN and constant NaNs, see Open limitations.
 - Next run: `Vec::split_off` and `append` (alloc's `append_elements`), then `PartialOrd` and `Ord`
   of `Box<T>`.
+## `Vec::split_off` increment
+
+Named next by the previous increment, together with `append`. `append` already verified on master,
+for integers, structs, `Box`, `String` and elements with a `Drop`. `split_off` needed its bounds
+panic, which has no exported MIR, and its copy admitted. No irep2 extension, no C++ change, no
+shared code.
+
+- Fixtures (new, 12): `vec_split_off_{pass,fail,oob_fail,drop_pass,drop_fail,separate_pass}`,
+  `vec_split_off_{struct_fail,unit_pass,symbolic_pass,symbolic_fail}`,
+  `string_split_off_{pass,boundary_fail}`.
+- GOTO (`vec_split_off_fail`), in `Vec::<u8>::split_off`: `ASSIGN _3=count > _4`, `ASSERT 0` with
+  the bounds message under it, `ASSIGN src=self + count`, the `ASSERT` that the ranges do not overlap,
+  then `FUNCTION_CALL: memcpy((void *)dst, (void *)src, count * 1)`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1760/1760, Z3 4.13.3 1760/1760, and
+  the two `KNOWNBUG` ones still fail as recorded. Unit tests: 989/989. Built with LLVM 18.
+- Native oracle: 12/12 agree, and the 6 `_fail` ones also with Z3's counterexamples.
+- Kani 0.69.0: 10/12 agree. `vec_split_off_oob_fail` and `string_split_off_boundary_fail` fail the
+  same check, but Kani names the library's line, and for the first replaces the message.
+- Mutation, under both solvers: master fails all 12. Without the copy 9 fail, without the bounds
+  message all 12, with `<` for `<=` in it `vec_split_off_oob_fail`.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none calls `split_off`.
+
+| Outcome (per harness) | master `0dd950108` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- The 43 rejections by first diagnostic: calls 11, local types 11 (7 of them unions with padded
+  structs), `extern` functions 8, transmutes in the crate 4, unsafe calls 3, `fn` pointer
+  comparisons 2, expressions 2, unsize coercions 1, constants 1.
+- Limitations: those in the matrix row. `v.sort()` followed by `v.dedup()` runs out of memory at 3 GB,
+  also under `--incremental-bmc`.
+- Next run: `PartialEq`, `PartialOrd` and `Ord` of `Box<T>`, then `Vec::drain`.
