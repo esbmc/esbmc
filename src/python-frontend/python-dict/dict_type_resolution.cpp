@@ -43,7 +43,7 @@ void python_dict_handler::resolve_dict_subscript_types(
   if (lhs_is_dict_subscript && lhs_is_ptr && rhs_is_primitive)
   {
     exprt dict_expr = converter_.get_expr(left["value"]);
-    if (dict_expr.type().is_struct() && is_dict_type(dict_expr.type()))
+    if (is_dict_type(dict_expr.type()))
     {
       lhs = handle_dict_subscript(dict_expr, left["slice"], rhs.type());
       // Dereference the pointer to get the actual value
@@ -56,7 +56,7 @@ void python_dict_handler::resolve_dict_subscript_types(
   if (rhs_is_dict_subscript && rhs_is_ptr && lhs_is_primitive)
   {
     exprt dict_expr = converter_.get_expr(right["value"]);
-    if (dict_expr.type().is_struct() && is_dict_type(dict_expr.type()))
+    if (is_dict_type(dict_expr.type()))
     {
       rhs = handle_dict_subscript(dict_expr, right["slice"], lhs.type());
       // Dereference the pointer to get the actual value
@@ -74,7 +74,7 @@ void python_dict_handler::resolve_dict_subscript_types(
     typet default_type = long_int_type();
 
     exprt lhs_dict = converter_.get_expr(left["value"]);
-    if (lhs_dict.type().is_struct() && is_dict_type(lhs_dict.type()))
+    if (is_dict_type(lhs_dict.type()))
     {
       lhs = handle_dict_subscript(lhs_dict, left["slice"], default_type);
       // Dereference the pointer to get the actual value
@@ -83,7 +83,7 @@ void python_dict_handler::resolve_dict_subscript_types(
     }
 
     exprt rhs_dict = converter_.get_expr(right["value"]);
-    if (rhs_dict.type().is_struct() && is_dict_type(rhs_dict.type()))
+    if (is_dict_type(rhs_dict.type()))
     {
       rhs = handle_dict_subscript(rhs_dict, right["slice"], default_type);
       // Dereference the pointer to get the actual value
