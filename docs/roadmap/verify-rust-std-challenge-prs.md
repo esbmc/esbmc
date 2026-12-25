@@ -4256,13 +4256,14 @@ agrees with the 28 that are not rejected. Plain `esbmc main.rs`, 20 s:
 | rejected (`MaybeUninit::assume_init`, esbmc#13400) | 4 (12.5%) | 4 (12.5%) |
 
 False alarms: none found. Of the 1461 crates of the generators with `unsafe` (without
-`immutable_static_harnesses.py`), 67 are lowered
-differently: 28 of this script's older ones and 39 of Ch8, 17, 23 and 26. Measured before the last
-change to the slice stride, 20 s each, none of the 67 changes its verdict under either solver.
+`immutable_static_harnesses.py`), 67 are lowered differently: 28 of this script's older ones and 39
+of Ch8, 17, 23 and 26. None of the 67 changes its verdict under either solver, 20 s each; 4 have none
+under Bitwuzla and 7 none under Z3, with and without this PR.
 
 Bounded evidence; no challenge is solved.
 
-**Not covered, false proofs.** A dangling `Box`, and the two smaller gaps in the `COVERAGE.md` row.
+**Not covered, false proofs.** A dangling `Box` (esbmc#13446), and the two smaller gaps in the `COVERAGE.md`
+row.
 
-Next: esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
+Next: esbmc#13446, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
 `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
