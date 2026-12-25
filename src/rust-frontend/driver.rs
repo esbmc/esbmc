@@ -1018,8 +1018,8 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
 }
 // The entries of `TypeInfo::fields` that lead from the fields of `layout` to
 // the scalar or pointer at `offset`; a wide pointer ends the path, as its
-// address is its niche. None for a `bool`, which holds no third value in IREP2,
-// and where the frontend keeps no such field.
+// address is its niche. None for a `bool` (esbmc#13508) and where the frontend
+// keeps no such field.
 fn niche_field<'tcx>(
     tcx: TyCtxt<'tcx>,
     layout: ty::layout::TyAndLayout<'tcx>,
