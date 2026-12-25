@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^.*Unsupported: list.sort\(\) does not call __lt__ of class 'Key'$
+^VERIFICATION FAILED$

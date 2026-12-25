@@ -29,6 +29,9 @@
 
 bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 {
+  if (!options.get_bool_option("smt-symex-assert"))
+    return false;
+
   // A claim proved here becomes an assumption, so --check-vacuity would see
   // only its instances on dead paths and call it vacuous (#12667).
   if (check_vacuity)
@@ -71,13 +74,38 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   return false;
 }
 
+bool goto_symext::is_settled_violation(const std::string &msg) const
+{
+  if (
+    base_case || !options.get_bool_option("k-step-property-table") ||
+    options.get_bool_option("keep-verified-claims"))
+    return false;
+
+  std::lock_guard lock(goto_functionst::reached_claims_mutex);
+  return !goto_functionst::reached_claims.empty() &&
+         goto_functionst::reached_claims.count(
+           property_key(*cur_state->source.pc, msg, claim_pointer));
+}
+
+bool goto_symext::diagnosed_unproved(const std::string &msg) const
+{
+  if (!options.get_bool_option("diagnose-unknown-properties"))
+    return false;
+  const goto_programt::instructiont &pc = *cur_state->source.pc;
+  return verdict_table(classified_location(options, pc, msg))
+    .is_unproved(property_key(pc, msg));
+}
+
 void goto_symext::claim(
   const expr2tc &claim_expr,
   const std::string &msg,
   bool user_assertion)
 {
   // Can happen when evaluating certain special intrinsics. Gulp.
-  if (cur_state->guard.is_false())
+  if (cur_state->guard.is_false() || diagnosed_unproved(msg))
+    return;
+
+  if (is_settled_violation(msg))
     return;
 
   ++total_claims;
@@ -110,11 +138,11 @@ void goto_symext::claim(
   // pre-rename expression (the domain keys on original names). Skip when the
   // domain is bottom — empty intervals vacuously don't contain 0, which would
   // let every query succeed. Only prune on TRUE: a FALSE verdict still needs
-  // the solver to produce a counterexample.
+  // the solver to produce a counterexample. A claim still true here is one
+  // --check-vacuity probes, so it must reach the solver.
   if (
-    options.get_bool_option("interval-symex-assert") &&
-    !(claim_probes_vacuity && is_true(new_expr)) && interval_domain_state &&
-    !interval_domain_state->is_bottom() &&
+    options.get_bool_option("interval-symex-assert") && !is_true(new_expr) &&
+    interval_domain_state && !interval_domain_state->is_bottom() &&
     interval_domaint::eval_boolean_expression(
       claim_expr, *interval_domain_state)
       .is_true())
@@ -139,9 +167,7 @@ void goto_symext::claim(
   }
 
   // Perform incremental SMT-based verification if enabled
-  if (
-    options.get_bool_option("smt-symex-assert") &&
-    check_incremental(new_expr, msg))
+  if (check_incremental(new_expr, msg))
     return; // claim fully resolved by incremental solving
 
   symex_witness_assert(new_expr, msg, user_assertion);
@@ -158,10 +184,7 @@ void goto_symext::record_property_verdict(
   property_verdictt verdict,
   const std::string &note)
 {
-  // The simplifier's discharge is withheld exactly where the solver's UNSAT
-  // is: it saw the paths this unwinding reached and no others. The claim keeps
-  // its row and stays undecided.
-  if (verdict == property_verdictt::Passed && withholds_proofs(options))
+  if (verdict == property_verdictt::Passed && withholds_symex_proofs(options))
     verdict = property_verdictt::NotChecked;
 
   const goto_programt::instructiont &pc = *cur_state->source.pc;

@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --multi-property --max-k-step 4
+^\s+UNKNOWN\s+\[rd\.array-bounds-violated\.2\]\s+line 8\s
+^VERIFICATION UNKNOWN$

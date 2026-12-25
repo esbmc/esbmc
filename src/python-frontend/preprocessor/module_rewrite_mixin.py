@@ -2,7 +2,7 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, has_yield
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
 from preprocessor.builtin_named_defs import rename_builtin_defs
@@ -713,8 +713,7 @@ class ModuleRewriteMixin:
         """Names of the functions defined in the module that are not generators."""
         return {
             f.name
-            for f in ast.walk(node) if isinstance(f, ast.FunctionDef) and not any(
-                isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(f))
+            for f in ast.walk(node) if isinstance(f, ast.FunctionDef) and not has_yield(f)
         }
 
     def _scan_iterator_classes(self, node):

@@ -416,10 +416,6 @@ private:
    *  preventing duplicate constraints for the same SSA variable. */
   std::unordered_set<std::string> ir_ieee_ranged_syms;
 
-  /** Store combine_nan_preds(get_nan_pred(s1), get_nan_pred(s2)) on result.
-   *  No-op if neither operand has a known NaN predicate. */
-  void store_combined_nan_pred(smt_astt result, smt_astt s1, smt_astt s2);
-
   /** |x|. */
   smt_astt abs_real(smt_astt x) const;
 
