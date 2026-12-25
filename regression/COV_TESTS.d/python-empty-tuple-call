@@ -1,2 +1,3 @@
 regression/python/tuple_call_empty
 regression/python/tuple_call_empty_len_fail
+regression/python/tuple_call_empty_concat_fail
