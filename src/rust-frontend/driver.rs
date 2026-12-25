@@ -1551,6 +1551,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
     };
     def.is_local()
         || string_clone_method(tcx, def)
+        || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1570,6 +1571,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || vec_macro_helper(tcx, def)
                         || vec_iterator_item(tcx, def)
                         || vec_drain_item(tcx, def)
+                        || string_drain_method(tcx, def, &["next", "next_back", "last"])
                         || string_helper(tcx, def)
                         || slice_sort_item(tcx, def)
                         || global_allocator_function(tcx, def)
@@ -1605,7 +1607,15 @@ fn instance_body<'tcx>(
 ) -> rustc_middle::mir::Body<'tcx> {
     match def {
         ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
-        ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => string_clone_body(tcx, id),
+        ty::InstanceKind::Item(id) if string_clone_method(tcx, id) => {
+            forwarding_body(tcx, id, "vec")
+        }
+        ty::InstanceKind::Item(id) if string_drain_method(tcx, id, &["drop"]) => {
+            string_drain_drop_body(tcx, id)
+        }
+        ty::InstanceKind::Item(id) if string_drain_method(tcx, id, &["size_hint", "as_str"]) => {
+            forwarding_body(tcx, id, "iter")
+        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -1620,85 +1630,262 @@ fn string_clone_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         .trait_item_of(def)
         .is_some_and(|m| tcx.is_lang_item(tcx.parent(m), LangItem::Clone))
 }
-// The body alloc gives them: the same method of `vec`, the only field, on each
-// parameter's field and, for `clone`, into the result's.
-fn string_clone_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
-    use rustc_middle::mir::Local;
-    let span = tcx.def_span(def);
-    let source_info = SourceInfo::outermost(span);
-    let sig = tcx.instantiate_bound_regions_with_erased(
-        tcx.fn_sig(def).instantiate_identity().skip_normalization(),
-    );
-    let vec = components(tcx, sig.inputs()[0].peel_refs())[0];
-    let vec_of =
-        |place: Place<'tcx>| place.project_deeper(&[PlaceElem::Field(0u32.into(), vec)], tcx);
-    let erased = tcx.lifetimes.re_erased;
-    let mut locals = vec![sig.output()];
-    locals.extend(sig.inputs());
-    let mut statements = Vec::new();
-    let mut args = Vec::new();
-    for (i, input) in sig.inputs().iter().enumerate() {
-        let mutability = input.ref_mutability().unwrap_or(Mutability::Not);
+// The methods called `names` of `string::Drain`, `String::drain`'s iterator. rustc
+// exports no MIR for `drop`, `size_hint` and `as_str`.
+fn string_drain_method(tcx: TyCtxt<'_>, def: DefId, names: &[&str]) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            matches!(
+                tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                ty::Adt(adt, _)
+                    if tcx.def_path(adt.did()).to_string_no_crate_verbose() == "::string::Drain"
+            )
+        })
+        && names.contains(&tcx.item_name(def).as_str())
+}
+fn field_named<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, name: &str) -> (PlaceElem<'tcx>, Ty<'tcx>) {
+    let index = t
+        .ty_adt_def()
+        .and_then(|adt| {
+            let mut fields = adt.non_enum_variant().fields.iter();
+            fields.position(|f| f.name.as_str() == name)
+        })
+        .unwrap();
+    let field = components(tcx, t)[index];
+    (PlaceElem::Field(index.into(), field), field)
+}
+fn inherent_method<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, name: &str) -> DefId {
+    let impls = tcx.inherent_impls(t.ty_adt_def().unwrap().did());
+    let mut items = impls
+        .iter()
+        .flat_map(|&i| tcx.associated_items(i).in_definition_order());
+    items
+        .find(|item| item.name().as_str() == name)
+        .unwrap()
+        .def_id
+}
+// The MIR of a function without exported MIR, under construction.
+struct BodyBuilder<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    source_info: SourceInfo,
+    sig: ty::FnSig<'tcx>,
+    locals: Vec<Ty<'tcx>>,
+    blocks: Vec<BasicBlockData<'tcx>>,
+    statements: Vec<rustc_middle::mir::Statement<'tcx>>,
+}
+impl<'tcx> BodyBuilder<'tcx> {
+    fn new(tcx: TyCtxt<'tcx>, def: DefId) -> Self {
+        let sig = tcx.instantiate_bound_regions_with_erased(
+            tcx.fn_sig(def).instantiate_identity().skip_normalization(),
+        );
+        let sig = tcx.erase_and_anonymize_regions(sig);
+        let mut locals = vec![sig.output()];
+        locals.extend(sig.inputs());
+        BodyBuilder {
+            tcx,
+            def,
+            source_info: SourceInfo::outermost(tcx.def_span(def)),
+            sig,
+            locals,
+            blocks: vec![],
+            statements: vec![],
+        }
+    }
+    fn local(&mut self, t: Ty<'tcx>) -> Place<'tcx> {
+        self.locals.push(t);
+        rustc_middle::mir::Local::from_usize(self.locals.len() - 1).into()
+    }
+    // A new local of type `t` holding `value`.
+    fn assign(&mut self, t: Ty<'tcx>, value: Rvalue<'tcx>) -> Place<'tcx> {
+        let place = self.local(t);
+        self.statements.push(rustc_middle::mir::Statement::new(
+            self.source_info,
+            StatementKind::Assign(Box::new((place, value))),
+        ));
+        place
+    }
+    fn borrow(&mut self, t: Ty<'tcx>, mutability: Mutability, place: Place<'tcx>) -> Place<'tcx> {
         let kind = match mutability {
             Mutability::Not => BorrowKind::Shared,
             Mutability::Mut => BorrowKind::Mut {
                 kind: MutBorrowKind::Default,
             },
         };
-        let reference = Place::from(Local::from_usize(locals.len()));
-        locals.push(Ty::new_ref(tcx, erased, vec, mutability));
-        let field = vec_of(tcx.mk_place_deref(Local::from_usize(i + 1).into()));
-        let borrow = Rvalue::Ref(erased, kind, field);
-        statements.push(rustc_middle::mir::Statement::new(
-            source_info,
-            StatementKind::Assign(Box::new((reference, borrow))),
+        let erased = self.tcx.lifetimes.re_erased;
+        self.assign(
+            Ty::new_ref(self.tcx, erased, t, mutability),
+            Rvalue::Ref(erased, kind, place),
+        )
+    }
+    // Ends the current block.
+    fn terminate(&mut self, kind: TerminatorKind<'tcx>) {
+        self.blocks.push(BasicBlockData::new_stmts(
+            std::mem::take(&mut self.statements),
+            Some(rustc_middle::mir::Terminator {
+                source_info: self.source_info,
+                kind,
+            }),
+            false,
         ));
-        args.push(rustc_span::Spanned {
-            node: Operand::Move(reference),
+    }
+    // Ends the current block with a call that returns to the next one.
+    fn call(
+        &mut self,
+        callee: DefId,
+        generics: impl IntoIterator<Item = ty::GenericArg<'tcx>>,
+        args: Vec<Place<'tcx>>,
+        destination: Place<'tcx>,
+    ) {
+        let span = self.source_info.span;
+        let args = args.into_iter().map(|place| rustc_span::Spanned {
+            node: Operand::Move(place),
             span,
         });
+        self.terminate(TerminatorKind::Call {
+            func: Operand::function_handle(self.tcx, callee, generics, span),
+            args: args.collect(),
+            destination,
+            target: Some(BasicBlock::from_usize(self.blocks.len() + 1)),
+            unwind: UnwindAction::Continue,
+            call_source: CallSource::Normal,
+            fn_span: span,
+        });
+    }
+    // Ends the current block with a jump to `end` unless `low <= high`.
+    fn skip_unless_le(&mut self, low: Place<'tcx>, high: Place<'tcx>, end: BasicBlock) {
+        let operands = Box::new((Operand::Copy(low), Operand::Copy(high)));
+        let in_order = Rvalue::BinaryOp(BinOp::Le, operands);
+        let in_order = self.assign(self.tcx.types.bool, in_order);
+        let next = BasicBlock::from_usize(self.blocks.len() + 1);
+        self.terminate(TerminatorKind::SwitchInt {
+            discr: Operand::Move(in_order),
+            targets: SwitchTargets::static_if(0, end, next),
+        });
+    }
+    fn finish(mut self) -> Body<'tcx> {
+        self.terminate(TerminatorKind::Return);
+        let source_info = self.source_info;
+        Body::new(
+            MirSource::item(self.def),
+            self.blocks.into_iter().collect(),
+            Default::default(),
+            self.locals
+                .into_iter()
+                .map(|t| LocalDecl::with_source_info(t, source_info))
+                .collect(),
+            Default::default(),
+            self.sig.inputs().len(),
+            vec![],
+            source_info.span,
+            None,
+            None,
+        )
+    }
+}
+// A body that calls the method of `def`'s name on the field `name` of each parameter. A result of
+// the parameters' own type (`String::clone`) is built from that field.
+fn forwarding_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, name: &str) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let owner = body.sig.inputs()[0].peel_refs();
+    let (projection, field) = field_named(tcx, owner, name);
+    let mut args = Vec::new();
+    for (i, input) in body.sig.inputs().iter().enumerate() {
+        let parameter = tcx.mk_place_deref(rustc_middle::mir::Local::from_usize(i + 1).into());
+        let mutability = input.ref_mutability().unwrap_or(Mutability::Not);
+        args.push(body.borrow(
+            field,
+            mutability,
+            parameter.project_deeper(&[projection], tcx),
+        ));
     }
     let result = Place::from(RETURN_PLACE);
-    let call = TerminatorKind::Call {
-        func: Operand::function_handle(tcx, tcx.trait_item_of(def).unwrap(), [vec.into()], span),
-        args: args.into(),
-        destination: if sig.output().is_unit() {
-            result
-        } else {
-            vec_of(result)
-        },
-        target: Some(BasicBlock::from_usize(1)),
-        unwind: UnwindAction::Continue,
-        call_source: CallSource::Normal,
-        fn_span: span,
+    let destination = if body.sig.output() == owner {
+        result.project_deeper(&[projection], tcx)
+    } else {
+        result
     };
-    let block = |statements, kind| {
-        BasicBlockData::new_stmts(
-            statements,
-            Some(rustc_middle::mir::Terminator { source_info, kind }),
-            false,
-        )
+    let (callee, generics) = match tcx.trait_item_of(def) {
+        Some(method) => (method, vec![field.into()]),
+        // Its generics are those of the impl, all lifetimes here.
+        None => {
+            let method = inherent_method(tcx, field, tcx.item_name(def).as_str());
+            let count = tcx.generics_of(method).count();
+            (method, vec![tcx.lifetimes.re_erased.into(); count])
+        }
     };
-    Body::new(
-        MirSource::item(def),
-        [
-            block(statements, call),
-            block(vec![], TerminatorKind::Return),
-        ]
-        .into_iter()
-        .collect(),
-        Default::default(),
-        locals
+    body.call(callee, generics, args, destination);
+    body.finish()
+}
+// The body alloc gives `string::Drain::drop`: with `vec` the string's bytes,
+//   if self.start <= self.end && self.end <= vec.len() {
+//       vec.drain(self.start..self.end);
+//   }
+fn string_drain_drop_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let usize_type = tcx.types.usize;
+    let drain = body.sig.inputs()[0].peel_refs();
+    let this = tcx.mk_place_deref(rustc_middle::mir::Local::from_usize(1).into());
+    let mut read = |name| {
+        let (projection, field) = field_named(tcx, drain, name);
+        let place = this.project_deeper(&[projection], tcx);
+        (body.assign(field, Rvalue::Use(Operand::Copy(place))), field)
+    };
+    let ((string, pointer), (start, _), (end, _)) = (read("string"), read("start"), read("end"));
+    let (projection, vec) = field_named(tcx, pointee(pointer).unwrap(), "vec");
+    let vec_place = tcx
+        .mk_place_deref(string)
+        .project_deeper(&[projection], tcx);
+    let ty::Adt(_, vec_args) = vec.kind() else {
+        unreachable!()
+    };
+    let end_block = BasicBlock::from_usize(5);
+    body.skip_unless_le(start, end, end_block);
+    let shared = body.borrow(vec, Mutability::Not, vec_place);
+    let len = body.local(usize_type);
+    body.call(
+        inherent_method(tcx, vec, "len"),
+        vec_args.iter(),
+        vec![shared],
+        len,
+    );
+    body.skip_unless_le(end, len, end_block);
+    let bounds = tcx.require_lang_item(LangItem::Range, body.source_info.span);
+    let range_args = tcx.mk_args(&[usize_type.into()]);
+    let range = Ty::new_adt(tcx, tcx.adt_def(bounds), range_args);
+    let range_value = Rvalue::Aggregate(
+        Box::new(AggregateKind::Adt(
+            bounds,
+            0u32.into(),
+            range_args,
+            None,
+            None,
+        )),
+        [Operand::Copy(start), Operand::Copy(end)]
             .into_iter()
-            .map(|t| LocalDecl::with_source_info(t, source_info))
             .collect(),
-        Default::default(),
-        sig.inputs().len(),
-        vec![],
-        span,
-        None,
-        None,
-    )
+    );
+    let range_place = body.assign(range, range_value);
+    let exclusive = body.borrow(vec, Mutability::Mut, vec_place);
+    let vec_drain = inherent_method(tcx, vec, "drain");
+    let generics = tcx.mk_args_from_iter(vec_args.iter().chain([range.into()]));
+    let guard_type = tcx
+        .fn_sig(vec_drain)
+        .instantiate(tcx, generics)
+        .skip_normalization()
+        .output();
+    let guard_type = tcx.instantiate_bound_regions_with_erased(guard_type);
+    let guard = body.local(tcx.erase_and_anonymize_regions(guard_type));
+    body.call(vec_drain, generics, vec![exclusive, range_place], guard);
+    body.terminate(TerminatorKind::Drop {
+        place: guard,
+        target: end_block,
+        unwind: UnwindAction::Continue,
+        replace: false,
+        drop: None,
+        async_fut: None,
+    });
+    body.finish()
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
