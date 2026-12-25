@@ -41,6 +41,10 @@ def g(a: float, b: int) -> float:
 p = P()
 assert g(p.v, sum([p.bump() for i in range(1)])) == 2.5
 
-# Reading a missing key of a defaultdict inserts it.
-d = defaultdict(int)
-assert f(d["k"], len([t() for i in range(1)])) == 1
+
+def missing_key() -> int:
+    d = defaultdict(int)
+    return f(d["k"], len([t() for i in range(1)]))
+
+
+assert missing_key() == 1

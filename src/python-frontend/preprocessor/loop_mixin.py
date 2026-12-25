@@ -2802,6 +2802,20 @@ class LoopMixin:
                 return None
         return names
 
+    @staticmethod
+    def _rebindable_attributes(module):
+        """The attributes @p module stores outside a constructor."""
+        in_init = {
+            id(n)
+            for f in ast.walk(module) if isinstance(f, ast.FunctionDef) and f.name == "__init__"
+            for n in ast.walk(f)
+        }
+        return {
+            n.attr
+            for n in ast.walk(module) if isinstance(n, ast.Attribute)
+            and not isinstance(n.ctx, ast.Load) and id(n) not in in_init
+        }
+
     def _create_iteration_bound(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self, node, loop_id, iter_var_name, index_var, length_var, element_type,
             full_element_ann, fresh_list):
