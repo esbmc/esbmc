@@ -2,7 +2,7 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import is_name, parent_map
 # pylint: disable=protected-access,too-many-locals,too-many-boolean-expressions,too-many-statements
 
 
@@ -107,19 +107,15 @@ class ExpressionRewriteMixin:
         return (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], (ast.Tuple, ast.List)))
 
-    @staticmethod
-    def _names(node, name):
-        return isinstance(node, ast.Name) and node.id == name
-
     def _map_consumer_slot(self, stmt, name, call):
         """A setter that puts @p call where @p stmt consumes the iterator
         @p name whole, once and in a form lowered here or in visit_Call;
         None when @p stmt does not."""
         if isinstance(stmt, ast.For):
-            if self._names(stmt.iter, name) and self._map_for_lowerable(stmt, call):
+            if is_name(stmt.iter, name) and self._map_for_lowerable(stmt, call):
                 return lambda: setattr(stmt, "iter", call)
             return None
-        if self._is_unpacking(stmt) and self._names(stmt.value, name):
+        if self._is_unpacking(stmt) and is_name(stmt.value, name):
             return lambda: setattr(stmt, "value", call)
         call_site = self._list_call_on(stmt, name)
         if call_site is None:
@@ -135,8 +131,8 @@ class ExpressionRewriteMixin:
         stack = [stmt]
         while stack:
             n = stack.pop()
-            if (isinstance(n, ast.Call) and self._names(n.func, "list") and len(n.args) == 1
-                    and not n.keywords and self._names(n.args[0], name)):
+            if (isinstance(n, ast.Call) and is_name(n.func, "list") and len(n.args) == 1
+                    and not n.keywords and is_name(n.args[0], name)):
                 return n
             if not isinstance(n, nested):
                 stack.extend(ast.iter_child_nodes(n))

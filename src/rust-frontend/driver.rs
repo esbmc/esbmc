@@ -188,6 +188,8 @@ enum Op {
     FnToPointer = 111,
     PointerToFn = 112,
     Aligned = 113,
+    FloatMin = 114,
+    FloatMax = 115,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -406,7 +408,8 @@ struct Local {
     // 1: holds a borrowed constant, which outlives the function; 2: the
     // static item named `name`, one object shared by every function.
     is_static: u64,
-    // A static whose bytes are immutable: writing them is undefined behaviour.
+    // A static or a binding whose bytes are immutable: writing them through a
+    // pointer is undefined behaviour.
     read_only: bool,
 }
 struct Block {
@@ -1391,6 +1394,13 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
         }
     }
     borrowed
+}
+// Whether the bytes of a local are immutable once assigned: a binding without
+// `mut`, unless its type has interior mutability. Drop glue takes `&mut` to a
+// binding, so one of a type with a destructor is not covered.
+fn immutable_binding<'tcx>(tcx: TyCtxt<'tcx>, decl: &rustc_middle::mir::LocalDecl<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    decl.mutability.is_not() && decl.ty.is_freeze(tcx, env) && !decl.ty.needs_drop(tcx, env)
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -2455,7 +2465,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove` and core's sorts are modelled for every sized element: a loop if it is not an integer.
+// `swap_remove`, `split_off` and core's sorts are modelled for every sized element: a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
@@ -2473,6 +2483,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::insert_mut"
             | "std::vec::Vec::<T, A>::try_remove"
             | "std::vec::Vec::<T, A>::swap_remove"
+            | "std::vec::Vec::<T, A>::split_off"
     ) || core_sort_item(tcx, owner)
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
@@ -2849,11 +2860,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can make a pointer or a reference to one. A type that is not
-    // laid out as in rustc is skipped: the crate cannot cast a pointer to it.
+    // `unsafe` code can write one through a pointer. A type that is not laid out
+    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        if p.projection.contains(&ProjectionElem::Deref) {
-            let t = p.ty(self.body, self.tcx).ty;
+        let t = p.ty(self.body, self.tcx).ty;
+        let checked = if p.is_indirect() {
+            rust_layout(self.tcx, t, 0)
+        } else {
+            self.borrowed[p.local.as_usize()]
+        };
+        if checked {
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -2864,7 +2880,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             && restricted(self.tcx, t, 0)
             && t.is_sized(self.tcx, env)
             && !byteless(self.tcx, t)
-            && rust_layout(self.tcx, t, 0)
         {
             let index = self
                 .temp(self.tcx.types.usize, 0)
@@ -3566,6 +3581,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         ids[caller].2.is_none()
             || named(self.index, &["ptr_eq", "addr_eq"])
             || self.tcx.def_path_str(self.body.source.def_id()) == "std::ptr::eq"
+    }
+    // Whether core's sorts called this `wrapping_*` method. They step at most one
+    // element out of the slice, and symex folds their pointers only if it sees
+    // whole addresses.
+    fn offset_in_sort(&self) -> bool {
+        let ids = self.ids.borrow();
+        let mut caller = self.index;
+        while ids[caller].2.is_some()
+            && self
+                .tcx
+                .opt_item_name(ids[caller].0.def_id())
+                .is_some_and(|name| name.as_str().starts_with("wrapping_"))
+        {
+            caller = ids[caller].1;
+        }
+        core_sort_item(self.tcx, ids[caller].0.def_id())
     }
     // A static is one object, whose address every borrow shares: a global
     // assigned its immutable initializer before each borrow.
@@ -4938,7 +4969,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 } else {
                     s.op = Op::Offset;
                     // In-bounds arithmetic: the C++ side asserts its safety
-                    // condition. `arith_offset` leaves the variant at 0.
+                    // condition. `arith_offset` has variant 0 or 2.
                     s.variant = 1;
                     s.rhs = self.operand(&pair.1)?;
                 }
@@ -5773,6 +5804,7 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
+            read_only: entry.is_none() && names[i].is_some() && immutable_binding(tcx, decl),
             ..Default::default()
         });
         let overflow = if split {
@@ -6864,9 +6896,9 @@ fn lower<'tcx>(
                         let (local, mut projection) = ctx.operand_place(&pointer.node)?;
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
-                        if rest.is_empty() {
-                            let t = destination.ty(&body.local_decls, tcx).ty;
-                            ctx.push_validity(place, t, false)?;
+                        let read = destination.ty(&body.local_decls, tcx).ty;
+                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                            ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
                             [value] => Statement {
@@ -7347,6 +7379,12 @@ fn lower<'tcx>(
                             ("copysignf32" | "copysignf64", [x, y]) => {
                                 (Op::CopySign, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
+                            ("minimum_number_nsz_f32" | "minimum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMin, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            ("maximum_number_nsz_f32" | "maximum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMax, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
                             (
                                 "floorf32"
                                 | "floorf64"
@@ -7371,6 +7409,7 @@ fn lower<'tcx>(
                         };
                         // The ieee_floatt::rounding_modet of a rounding intrinsic.
                         let variant = match name.as_str() {
+                            "arith_offset" if ctx.offset_in_sort() => 2,
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
                             // FloatEnclosure: numbered as in rust_ffi.h.
@@ -7624,6 +7663,7 @@ fn lower<'tcx>(
                             "insert_mut" => "insertion index (is {}) should be <= len (is {})",
                             "remove" => "removal index (is {}) should be < len (is {})",
                             "swap_remove" => "swap_remove index (is {}) should be < len (is {})",
+                            "split_off" => "`at` split index (is {}) should be <= len (is {})",
                             _ => return ctx.fail(term.source_info.span, "call"),
                         }
                         .into();

@@ -9,6 +9,7 @@
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/symbol_id.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/type/type_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
@@ -1689,21 +1690,16 @@ symbol_id function_call_builder::build_function_id() const
       // Check if this is a tuple by looking up the variable's type
       if (var_type == "tuple" || var_type.empty())
       {
-        if (var_symbol && is_struct_type(migrate_symbol_type(*var_symbol)))
+        if (
+          var_symbol &&
+          tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol)))
         {
-          const struct_typet &struct_type =
-            to_struct_type(var_symbol->get_type());
-
-          // Check if this is a tuple by examining the tag
-          if (struct_type.tag().as_string().find("tag-tuple") == 0)
-          {
-            // Mark this as a tuple len() call
-            func_name = "__ESBMC_len_tuple";
-            function_id.clear();
-            function_id.set_prefix("esbmc:");
-            function_id.set_function(func_name);
-            return function_id;
-          }
+          // Mark this as a tuple len() call
+          func_name = "__ESBMC_len_tuple";
+          function_id.clear();
+          function_id.set_prefix("esbmc:");
+          function_id.set_function(func_name);
+          return function_id;
         }
       }
       if (var_type == "dict" || var_symbol_is_dict)
@@ -2326,12 +2322,9 @@ exprt function_call_builder::build() const
     // that is not bound to a Name, so the __ESBMC_len_tuple routing above never
     // fires) is the number of components. Without this the call falls through
     // to strlen() and reports the wrong length (#5114).
-    if (arg_expr.type().id() == "struct")
-    {
-      const struct_typet &struct_type = to_struct_type(arg_expr.type());
-      if (struct_type.tag().as_string().find("tag-tuple") == 0)
-        return from_integer(struct_type.components().size(), size_type());
-    }
+    if (tuple_handler::is_tuple_type(arg_expr.type()))
+      return from_integer(
+        to_struct_type(arg_expr.type()).components().size(), size_type());
 
     exprt len_string_fast_path =
       converter_.get_string_handler().try_handle_len_string_fast_path(
