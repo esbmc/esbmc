@@ -22,5 +22,8 @@ assert n == 5 and held[4] == 101
 assert c[0] == 98 and len(c) == 2
 c = c + b"xy"
 assert c[1] == 99 and c[3] == 121
+z = c[3]
+c += b"!"
+assert z == 121 and c[4] == 33 and len(c) == 5
 
 assert local() == 97 + 116
