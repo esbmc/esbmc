@@ -10,13 +10,13 @@ import sys
 
 _DOCS = re.compile(r"^(docs|website)/|\.md$")
 _NOT_RUST = re.compile(r"^(src/(python-frontend|solidity-frontend|jimple-frontend|"
-                       r"clang-cpp-frontend|cpp|goto2lean)/|unit/|"
+                       r"clang-cpp-frontend|cpp|goto2lean)/|unit/(?!rust-frontend/)|"
                        r"regression/(?!rust-frontend/|testing_tool\.py$))")
 _PYTHON = re.compile(r"^(src/python-frontend|unit/python-frontend|"
                      r"regression/(python|python-intensive|python-coverage|python-contracts|"
                      r"numpy|quixbugs|humaneval|mopsa|consensus|ai-generated-code|typeevalpy))/")
 # Only the Rust job builds this frontend.
-_RUST_ONLY = re.compile(r"^(src|regression)/rust-frontend/")
+_RUST_ONLY = re.compile(r"^(src|regression|unit)/rust-frontend/")
 
 
 def affected(paths):

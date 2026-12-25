@@ -4354,6 +4354,34 @@ static void narrow_by_relation(
   bool &have_lo,
   bool &have_hi);
 
+static void narrow_by_condition(
+  const expr2tc &cond,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations);
+
+/// narrow_by_condition for one \p arm of a disjunction. A relation in it may
+/// use what the arm says of the other side. Only a conjunction says more than
+/// the relation, and assuming the rest of a long disjunction in each of its
+/// arms would make the scans quadratic.
+static void narrow_by_arm(
+  const expr2tc &arm,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations)
+{
+  std::optional<simplify_assumptions> holds;
+  if (relations && is_and2t(arm))
+    holds.emplace(arm);
+  narrow_by_condition(arm, e, lo, hi, have_lo, have_hi, relations);
+}
+
 /// Tighten [\p lo, \p hi] by \p cond: a comparison; a conjunction, by both its
 /// arms; or a disjunction, by the range covering both, since either arm may be
 /// the true one. Comparisons with a non-constant count only if \p relations.
@@ -4385,10 +4413,10 @@ static void narrow_by_condition(
   }
   BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
   bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
-  narrow_by_condition(side_1, e, alo, ahi, have_alo, have_ahi, relations);
+  narrow_by_arm(side_1, e, alo, ahi, have_alo, have_ahi, relations);
   if (!have_alo && !have_ahi)
     return;
-  narrow_by_condition(side_2, e, blo, bhi, have_blo, have_bhi, relations);
+  narrow_by_arm(side_2, e, blo, bhi, have_blo, have_bhi, relations);
   if (have_ahi && have_bhi)
     cut_upper(std::max(ahi, bhi), hi, have_hi);
   if (have_alo && have_blo)

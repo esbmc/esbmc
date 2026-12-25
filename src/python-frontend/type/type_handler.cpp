@@ -1783,7 +1783,13 @@ typet type_handler::class_value_type()
   return type;
 }
 
+bool type_handler::is_class_value_type(const type2tc &type)
+{
+  return is_struct_type(type) && to_struct_type(type).name == "__ESBMC_PyClass";
+}
+
 bool type_handler::is_class_value_type(const typet &type)
 {
-  return type.is_struct() && to_struct_type(type).tag() == "__ESBMC_PyClass";
+  return type.is_struct() &&
+         is_class_value_type(migrate_struct_name(to_struct_type(type)));
 }
