@@ -100,8 +100,6 @@ jobs:
     timeout-minutes: 120
     steps:
     - uses: actions/checkout@v6
-    - name: Install the pinned Rust toolchain
-      run: rustup toolchain install nightly-2026-05-01 --profile minimal -c rustc-dev -c llvm-tools
     - name: Install LLVM 22
       run: |
         wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
@@ -109,34 +107,22 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y llvm-22 clang-22 libclang-22-dev libclang-cpp22-dev
     - name: Install dependencies and configure a shared build
-      run: ./scripts/build.sh -b Release -S OFF -c 22 -e OFF deps
+      run: ./scripts/build.sh -b Release -S OFF -c 22 -e OFF -R ON deps
     - name: Build ESBMC with the Rust frontend
-      run: |
-        cmake -S . -B build -DENABLE_RUST_FRONTEND=ON \
-          -DRUSTC="$(rustup which --toolchain nightly-2026-05-01 rustc)"
-        cmake --build build --target esbmc
+      run: cmake --build build --target esbmc rust_mir_file_test
+    - name: Run the Rust unit test
+      run: build/unit/rust-frontend/rust_mir_file_test
     - name: Run the Rust regressions under Bitwuzla and Z3
+      run: scripts/ci/rust_regressions.sh build/src/esbmc/esbmc
+    - name: Run an installed ESBMC with the toolchain in another folder
       run: |
-        esbmc="$PWD/build/src/esbmc/esbmc"
-        check() {
-          local name status=0 output
-          name=$(basename "$(dirname "$2")")
-          output=$(python3 regression/testing_tool.py --tool="$1" \
-            --regression=rust-frontend --file="$name" \
-            --modes CORE KNOWNBUG --timeout 120 2>&1) || status=1
-          (( status == 0 )) || output+=$'\n'"::error::$name failed with $1"
-          printf '%s\n' "$output"
-          return "$status"
-        }
-        export -f check
-        status=0
-        # Bitwuzla is the default solver; an explicit --bitwuzla would reject
-        # --ir before the Rust option guard runs.
-        for tool in "$esbmc" "$esbmc --z3"; do
-          printf '%s\n' regression/rust-frontend/*/test.desc |
-            xargs -P "$(nproc)" -I{} bash -c 'check "$@"' _ "$tool" {} || status=1
-        done
-        exit $status
+        cmake --install build --prefix "$RUNNER_TEMP/esbmc"
+        toolchain=$(rustc +nightly-2026-05-01 --print sysroot)
+        mkdir -p "$RUNNER_TEMP/rustup/toolchains"
+        mv "$toolchain" "$RUNNER_TEMP/rustup/toolchains/"
+        cd regression/rust-frontend/github_13430_pass
+        RUSTUP_HOME="$RUNNER_TEMP/rustup" "$RUNNER_TEMP/esbmc/bin/esbmc" main.rs |
+          tee /dev/stderr | grep '^VERIFICATION SUCCESSFUL$'
 
   linux-test-summary:
     name: Linux / Regression summary

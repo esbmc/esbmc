@@ -340,16 +340,18 @@ converted to JSON; see [Java and Kotlin](/docs/jimple) for producing the input.
 
 {{% details title="Rust (experimental)" closed="true" %}} Add
 `-DENABLE_RUST_FRONTEND=On -DRUSTC=<absolute path to rustc>` to the configure
-step ([#12025](https://github.com/esbmc/esbmc/pull/12025)). The configure step
+step ([#12025](https://github.com/esbmc/esbmc/pull/12025)), or pass `-R ON` to
+`scripts/build.sh`, which also installs the toolchain through `rustup`. The configure step
 (`src/rust-frontend/CMakeLists.txt`) stops with an error unless:
 
-- the host is Linux x86_64 or macOS arm64, and the build is not static
-  (`-DBUILD_STATIC=On` is rejected);
+- the host is Linux x86_64 or macOS arm64;
 - `RUSTC` is the pinned nightly toolchain, `nightly-2026-05-01` (rustc commit
   `f53b654a8`), with its `rustc-dev` component installed.
 
-The frontend runs only from the build tree: `ninja install` fails while it is
-enabled. {{% /details %}}
+`ninja install` puts `esbmc-rust-driver` next to `esbmc`. Keep the two together.
+The helper links glibc dynamically even with `-DBUILD_STATIC=On`, so it needs a
+glibc at least as new as the build machine's.
+{{% /details %}}
 
 {{% details title="IBEX (interval constraint solving)" closed="true" %}} Enables
 `--goto-contractor`. Install IBEX following its

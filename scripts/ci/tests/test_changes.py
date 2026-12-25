@@ -42,7 +42,8 @@ class ChangesTest(unittest.TestCase):
             self.check([f"regression/{suite}a/main.py"], True, False, "python")
 
     def test_only_rust_paths_skip_the_build(self):
-        rust = ["src/rust-frontend/driver.rs", "regression/rust-frontend/a/main.rs"]
+        rust = ["src/rust-frontend/driver.rs", "regression/rust-frontend/a/main.rs",
+                "unit/rust-frontend/a.test.cpp"]
         self.check(rust + ["docs/a.md"], True, True, "rust")
         for other in ("src/irep2/a.cpp", "src/python-frontend/a.cpp", "regression/CMakeLists.txt",
                       ".github/workflows/ci-pull-request.yml"):

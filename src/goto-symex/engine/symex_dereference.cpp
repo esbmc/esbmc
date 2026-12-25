@@ -352,8 +352,17 @@ bool symex_dereference_statet::is_live_variable(const expr2tc &symbol)
   const execution_statet &ex_state = goto_symex.art1->get_cur_state();
   if (ex_state.is_foreign_shared_local(sym))
     return true;
+
+  // There may be no stack frame where that variable existed and had the correct
+  // level1 num: it's dead Jim.
+  return live_frame(sym) != nullptr;
+}
+
+const goto_symex_statet::framet *
+symex_dereference_statet::live_frame(const expr2tc &sym) const
+{
   const goto_symex_statet &state =
-    ex_state.threads_state[to_symbol2t(sym).thread_num];
+    goto_symex.art1->get_cur_state().threads_state[to_symbol2t(sym).thread_num];
 
   // Level one names represent the storage for a variable, and this symbol
   // may have entered pointer tracking at any time the variable had its address
@@ -368,12 +377,24 @@ bool symex_dereference_statet::is_live_variable(const expr2tc &symbol)
     auto const &name = renaming::level2t::name_record(to_symbol2t(sym));
     auto const &local_vars = it->local_variables;
     if (local_vars.count(name))
-      return true;
+      return &*it;
   }
+  return nullptr;
+}
 
-  // There were no stack frames where that variable existed and had the correct
-  // level1 num: it's dead Jim.
-  return false;
+bool symex_dereference_statet::is_immutable_now(const expr2tc &symbol)
+{
+  const symbolt *base = goto_symex.ns.lookup(to_symbol2t(symbol).thename);
+  const irep_idt marker = base->get_type().get("#immutable_while");
+  if (marker.empty())
+    return true;
+  const goto_symex_statet::framet *frame = live_frame(symbol);
+  if (!frame)
+    return true;
+  expr2tc l1_marker = symbol2tc(get_bool_type(), marker);
+  frame->level1.get_ident_name(l1_marker);
+  return frame->local_variables.count(
+    renaming::level2t::name_record(to_symbol2t(l1_marker)));
 }
 
 void goto_symext::dereference(
@@ -430,6 +451,13 @@ void goto_symext::check_read_only_write(
   symex_dereference_statet symex_dereference_state(*this, *cur_state);
   dereferencet(ns, new_context, options, symex_dereference_state)
     .read_only_write_check(object, guard);
+}
+
+bool goto_symext::is_read_only(const expr2tc &object)
+{
+  symex_dereference_statet symex_dereference_state(*this, *cur_state);
+  return dereferencet(ns, new_context, options, symex_dereference_state)
+    .is_read_only(object);
 }
 
 void goto_symext::collect_write_targets(
