@@ -2306,13 +2306,13 @@ bool python_converter::record_literal_positions(
   const std::vector<nlohmann::json> &literals,
   const std::vector<typet> &kinds)
 {
-  const typet list_type = type_handler_.get_list_type();
   auto elem_id = [&](size_t i) {
-    return kinds[i] == list_type ? id + "$" + std::to_string(i) : "";
+    return type_handler::is_list_type(kinds[i]) ? id + "$" + std::to_string(i)
+                                                : "";
   };
   for (size_t i = 0; i < kinds.size(); ++i)
     if (
-      kinds[i] == list_type &&
+      type_handler::is_list_type(kinds[i]) &&
       !record_literal_elements(elem_id(i), nested_lists(literals, i), false))
       return false;
   for (size_t i = 0; i < kinds.size(); ++i)
@@ -2344,7 +2344,7 @@ bool python_converter::record_literal_elements(
       }))
   {
     const std::string elem_id =
-      pooled[0] == type_handler_.get_list_type() ? id + "$elem" : "";
+      type_handler::is_list_type(pooled[0]) ? id + "$elem" : "";
     if (
       !elem_id.empty() &&
       !record_literal_elements(elem_id, nested_lists(literals, {}), false))
@@ -2373,9 +2373,7 @@ bool python_converter::mixes_str_and_number(
   const std::vector<typet> &kinds) const
 {
   return element_type_registry::mixes_str_and_number(kinds) &&
-         std::none_of(kinds.begin(), kinds.end(), [this](const typet &t) {
-           return t == type_handler_.get_list_type();
-         });
+         std::none_of(kinds.begin(), kinds.end(), type_handler::is_list_type);
 }
 
 /// When every call site passes parameter \p param_index of \p func_name a
@@ -2399,7 +2397,7 @@ bool python_converter::seed_mixed_call_site_elements(
     return false;
   const std::vector<typet> pooled = pooled_kinds(kinds);
   const auto lists =
-    std::count(pooled.begin(), pooled.end(), type_handler_.get_list_type());
+    std::count_if(pooled.begin(), pooled.end(), type_handler::is_list_type);
   if (lists != 0 && lists != (std::ptrdiff_t)pooled.size())
   {
     const bool positional =
@@ -3166,7 +3164,7 @@ void python_converter::reject_if_symbolic_shape_param(
   if (
     numpy_array_param || arg_name == "self" || arg_name == "cls" ||
     (!python_expr::is_void_pointer(arg_type) &&
-     arg_type != type_handler_.get_list_type()))
+     !type_handler::is_list_type(arg_type)))
     return;
 
   if (
@@ -5659,7 +5657,7 @@ python_converter::infer_numpy_view_param_type(
   if (
     numpy_array_param || arg_name == "self" || arg_name == "cls" ||
     (!python_expr::is_void_pointer(arg_type) &&
-     arg_type != type_handler_.get_list_type()))
+     !type_handler::is_list_type(arg_type)))
     return std::nullopt;
   typet elem_type;
   numpy_scalar_pointer_view_infot info;
@@ -6133,7 +6131,7 @@ size_t python_converter::register_function_argument(
   if (
     arg_name != "self" && arg_name != "cls" &&
     (python_expr::is_void_pointer(arg_type) ||
-     arg_type == type_handler_.get_list_type()))
+     type_handler::is_list_type(arg_type)))
   {
     typet inferred_array_type;
     std::set<std::string> visiting;
@@ -6269,6 +6267,7 @@ size_t python_converter::register_function_argument(
   {
     get_typechecker().cache_annotation_types(
       *stored_param, element["annotation"]);
+    stored_param->is_set = type_utils::is_set_annotation(element["annotation"]);
 
     seed_list_param_element_type(element, id, arg_id, inserted_index);
   }
@@ -6640,7 +6639,7 @@ void python_converter::upgrade_param_type_from_default(
   const typet &default_type = default_expr.type();
   const bool is_function_pointer =
     default_type.is_pointer() && default_type.subtype().is_code();
-  if (!is_function_pointer && default_type != type_handler_.get_list_type())
+  if (!is_function_pointer && !type_handler::is_list_type(default_type))
     return;
 
   param_arg.type() = default_type;
@@ -7145,7 +7144,7 @@ typet python_converter::optional_return_type(
     !type_utils::annotation_admits_none(returns))
     return typet();
   // A list is a pointer, NULL for None, as Optional[list] declares it.
-  if (declared == type_handler_.get_list_type())
+  if (type_handler::is_list_type(declared))
     return declared;
   if (!unannotated)
     return type_handler_.build_optional_type(declared);

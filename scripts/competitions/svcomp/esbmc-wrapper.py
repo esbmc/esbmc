@@ -496,6 +496,43 @@ def strategy_flags(strat):
   exit(1)
 
 
+# Not no-data-race: a 900 s run found false races on heap objects (#11730), and
+# no-data-race has not been re-measured since the fixes that followed.
+PARTIAL_ORDER_PROPERTIES = (Property.reach,)
+
+
+def partial_order_command_line(command_line, strat):
+  """--partial-order needs no context bound but rejects k-induction and state
+  hashing, so it runs as incremental BMC. None when the strategy's flags are
+  not in the command line to replace."""
+  if strategy_flags(strat) not in command_line:
+    return None
+  return (command_line.replace(strategy_flags(strat), "--incremental-bmc ")
+          .replace("--state-hashing ", "")
+          + "--partial-order --memlimit " + PARTIAL_ORDER_MEMLIMIT + " ")
+
+
+def partial_order_verdict(output, prop):
+  """A TRUE or FALSE verdict from the --partial-order run, or None for anything
+  else (a rejected task, a timeout, running out of memory or a crash)."""
+  res = parse_result(output, prop)
+  return res if res == Result.success or Result.is_fail(res) else None
+
+
+def verify_partial_order(requested, command_line, strat, prop, benchmark, witness_path):
+  """The verdict under --partial-order, or None when it was not requested, the
+  task is not a threaded one it covers, is a witness validation, or the run
+  reaches no verdict."""
+  if (not requested or witness_path or prop not in PARTIAL_ORDER_PROPERTIES
+      or not check_if_benchmark_contains_pthread(benchmark)):
+    return None
+  po_command_line = partial_order_command_line(command_line, strat)
+  if po_command_line is None:
+    return None
+  output = run(po_command_line, PARTIAL_ORDER_TIMEOUT)
+  return partial_order_verdict(output.decode(), prop)
+
+
 def python_exception_flags(prop):
   """Report only the property's own exception family. Any other uncaught
   exception ends its path unreported, as CPython stops there, and the
@@ -506,6 +543,11 @@ def python_exception_flags(prop):
 
 def python_search_flags(strat):
   return strategy_flags(strat) + "--k-step 2 --unlimited-k-steps "
+
+
+def witness_name(benchmark, esbmc_ci):
+  """The witness files' name, without the extension ESBMC adds."""
+  return os.path.basename(benchmark) if esbmc_ci else "witness"
 
 
 def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=False):
@@ -540,8 +582,7 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     command_line += "--64 "
 
   # Add witness arg
-  witness_name = os.path.basename(benchmark) if esbmc_ci else "witness"
-  command_line += "--witness-output " + witness_name + " "
+  command_line += "--witness-output " + witness_name(benchmark, esbmc_ci) + " "
 
   # Special case for termination, it runs regardless of the strategy
   if prop == Property.termination:
@@ -563,7 +604,7 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     # holds for floating-point arithmetic overflow (esbmc #10173).
     command_line += "--no-pointer-check --no-bounds-check --overflow-check --no-assertions --no-fp-conversion-check --no-fp-overflow-check "
   elif prop == Property.memory:
-    command_line += "--memory-leak-check --no-reachable-memory-leak --no-assertions "
+    command_line += LEAK_CHECK_FLAGS + "--no-assertions "
     # Forming an out-of-range &a[i] is undefined but dereferences nothing, so
     # it is not a valid-deref violation (#10787).
     command_line += "--no-pointer-arith-check "
@@ -601,6 +642,12 @@ IR_RERUN_TIMEOUT = 120
 # Keep both runs together under the competition's 900 s limit.
 TOTAL_BUDGET = 870
 MIN_RERUN_BUDGET = 30
+# The --partial-order attempt leaves the default command at least half the
+# budget. Its cap sits below benchexec's 6 GB, so running out falls back
+# instead of ending the task; on macOS --memlimit aborts, so it always falls
+# back there.
+PARTIAL_ORDER_TIMEOUT = TOTAL_BUDGET // 2
+PARTIAL_ORDER_MEMLIMIT = "4g"
 # Wall-clock seconds and memory cap for the k-induction round of a no-overflow
 # task.
 KIND_OVERFLOW_TIMEOUT = 60
@@ -611,6 +658,60 @@ KIND_OVERFLOW_INTERVALS = ("--interval-analysis --interval-analysis-arithmetic "
                            "--interval-analysis-extrapolate "
                            "--interval-analysis-extrapolate-under-approximate "
                            "--interval-analysis-assume-asserts ")
+
+
+# valid-memsafety first runs without the leak check, whose reachability walk
+# enlarges every formula (#9693) and can hide an invalid dereference on the same
+# path (#9967). Wall-clock seconds and memory cap for that round.
+LEAK_CHECK_FLAGS = "--memory-leak-check --no-reachable-memory-leak "
+LEAK_FREE_TIMEOUT = 60
+LEAK_FREE_MEMLIMIT = "4g"
+
+# Without --memory-leak-check ESBMC labels a memory-safety witness as a
+# reach_error one (#13363).
+WITNESS_SPECIFICATIONS = (
+  (".yml", 'specification: "G ! call(reach_error())"',
+   'specification: "G valid-free|valid-deref|valid-memtrack"'),
+  (".graphml", "LTL(G ! call(__VERIFIER_error()))",
+   "LTL(G valid-free|valid-deref|valid-memtrack)"),
+)
+
+
+def settle_memory_witness(name, keep):
+  """Name valid-memsafety as the property of the witness ESBMC just wrote, or
+  delete a witness for a verdict that is not kept."""
+  for extension, written, expected in WITNESS_SPECIFICATIONS:
+    path = name + extension
+    if not os.path.isfile(path):
+      continue
+    if keep:
+      with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        text = f.read()
+      with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text.replace(written, expected, 1))
+    else:
+      os.remove(path)
+
+
+def verify_without_leak_check(command_line, prop, witness, witness_path):
+  """An invalid dereference or free found without the leak check, or None.
+
+  Only the leak check makes --no-assertions end a path at a failed assert, so
+  the assertions stay on: a violation after a failed assert then reports the
+  assert first, which decides nothing here. A summarised loop checks its assert
+  at one index only, so it would let such a path go on unreported (#13379)."""
+  if prop != Property.memory or witness_path:
+    return None
+  command_line = (command_line.replace(LEAK_CHECK_FLAGS + "--no-assertions ", "")
+                  .replace("--k-step 2 ", "--k-step 1 ")
+                  + "--no-summarize-array-loops --memlimit " + LEAK_FREE_MEMLIMIT + " ")
+  output = run(command_line, LEAK_FREE_TIMEOUT).decode()
+  res = parse_result(output, prop)
+  # An assert's comment quotes its source, which may spell a dereference failure.
+  keep = (res in (Result.fail_deref, Result.fail_free)
+          and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
+  settle_memory_witness(witness, keep)
+  return res if keep else None
 
 
 def confirmed_by_integer_encoding(esbmc_command_line, the_output, prop, elapsed):
@@ -1121,19 +1222,21 @@ def statically_race_free(prop, arch, benchmark, witness_path):
   return STATIC_RACE_FREE.search(output) is not None
 
 
-def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode):
+def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
+           partial_order=False):
   if statically_race_free(prop, arch, benchmark, witness_path):
     return Result.success
-
-  if witness_path and validate_mode == "violation":
-    strat = "incr"
 
   # Unrolling a loop moves the waypoints placed on it, and an invariant on a
   # loop --goto-unwind removes is never checked. Without it a bounded loop is
   # proved one k-step at a time, so a correctness witness with no invariants,
   # such as the ones ESBMC writes, is validated with it.
-  keep_loops = bool(witness_path) and (
-    validate_mode == "violation" or has_invariants(witness_path))
+  keep_loops = False
+  if witness_path:
+    violation = validate_mode == "violation"
+    keep_loops = violation or has_invariants(witness_path)
+    if violation:
+      strat = "incr"
   esbmc_command_line = get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops)
 
   if witness_path:
@@ -1141,6 +1244,14 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
     esbmc_command_line += "--witness " + witness_path + " "
 
   started = time.monotonic()
+  result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,
+                                witness_path)
+  if result:
+    return result
+  result = verify_without_leak_check(esbmc_command_line, prop, witness_name(benchmark, esbmc_ci),
+                                     witness_path)
+  if result:
+    return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:
     # The inductive step proves most no-overflow loops in seconds, but on
     # nonlinear arithmetic its solve can stall, and on goto-heavy code it can
@@ -1413,6 +1524,10 @@ if __name__ == "__main__":
                       help="Validate a correctness witness (use with --witness)")
   parser.add_argument("-o", "--coverage", help="Test-Comp: coverage criterion for the generated tests",
                       choices=["branch", "branch-function", "condition"])
+  parser.add_argument("--partial-order", action='store_true',
+                      help="verify a threaded unreach-call task with ESBMC's "
+                      "--partial-order, falling back to the default when it reaches no verdict "
+                      "within half of a 900 s time limit")
 
   args = parser.parse_args()
 
@@ -1472,6 +1587,7 @@ if __name__ == "__main__":
   if category_property in PYTHON_EXCEPTION_FAMILIES:
     add_python_module_path(benchmark)
 
-  result = verify(strategy, category_property, arch, benchmark, esbmc_dargs, esbmc_ci, witness_path, validate_mode)
+  result = verify(strategy, category_property, arch, benchmark, esbmc_dargs, esbmc_ci, witness_path, validate_mode,
+                  args.partial_order)
 
   print(get_result_string(result))

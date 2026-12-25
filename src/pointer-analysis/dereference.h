@@ -104,11 +104,14 @@ public:
    *  @param msg Description of the reason for this assertion.
    *  @param guard Guard for this assertion -- evaluates to true whe this
    *         assertion has been violated.
+   *  @param pointer The dereferenced pointer as the program states it, before
+   *         any dereference in it is resolved; nil if there is none.
    */
   virtual void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) = 0;
+    const guard2tc &guard,
+    const expr2tc &pointer) = 0;
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
@@ -144,6 +147,13 @@ public:
    */
   virtual void rename(expr2tc &expr [[maybe_unused]])
   {
+  }
+
+  /** Turn the ptr_mem2t \p expr into the member access it selects.
+   *  @return False, leaving \p expr as it was, if the member is not known. */
+  virtual bool resolve_ptr_mem(expr2tc &expr [[maybe_unused]])
+  {
+    return false;
   }
 
   /** A scalar read through a pointer, with its operands renamed to their
@@ -307,7 +317,7 @@ public:
    *  @param expr The expression to check for existence of a dereference.
    *  @return True when the given expression does have a dereference.
    */
-  bool has_dereference(const expr2tc &expr) const;
+  static bool has_dereference(const expr2tc &expr);
 
   /** Zero the failed-symbol counter. Called once per exploration from
    *  reachability_treet::setup_for_new_explore, so the equation is a function
@@ -338,6 +348,8 @@ private:
   std::list<dereference_callbackt::internal_item> internal_items;
   /** Flag for discarding all assertions encoded. */
   bool block_assertions;
+  /** The pointer being dereferenced, as dereference_failure() reports it. */
+  expr2tc source_pointer;
 
   /** Interpret an expression that modifies the guard. i.e., an 'if' or a
    *  piece of logic that can be short-circuited.
@@ -358,6 +370,7 @@ private:
   virtual void
   dereference_addrof_expr(expr2tc &expr, guard2tc &guard, modet mode);
   bool address_in_one_object(expr2tc &expr, const expr2tc &base);
+  bool resolve_ptr_mem_steps(expr2tc &expr, guard2tc &guard, modet mode);
 
   /** Interpret an expression that accesses a nonscalar type. This means that
    *  it's an index or member (or some other glue expr) on top of a dereference
@@ -843,15 +856,18 @@ private:
   bool may_fold_index(const expr2tc &index) const;
 
 public:
-  /** A static object of const-qualified type; writing it is UB (C11 6.7.3p6).
-   */
+  /** A static object defined with a const-qualified type; writing it is UB
+   *  (C11 6.7.3p6). An extern declaration alone does not say how the object is
+   *  defined. */
   static bool is_const_static(const symbolt &sym)
   {
-    return sym.static_lifetime && sym.get_type().cmt_constant();
+    return sym.static_lifetime && !sym.is_extern &&
+           sym.get_type().cmt_constant();
   }
 
-  /** Whether @p object lies in a string literal (C11 6.4.5p7) or a const
-   *  static object. */
+  /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static
+   *  object or an immutable Rust binding, which only assignments by name
+   *  initialise. */
   static bool is_read_only(const expr2tc &object, const namespacet &ns);
 
   /** Fail a write to @p object under @p guard when it is read-only. */

@@ -1,0 +1,6 @@
+CORE
+main.py
+--multi-property
+^\s+FAILED\s+\[global\.assertion\.[0-9]+\]\s+line\s+9\s+assertion
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

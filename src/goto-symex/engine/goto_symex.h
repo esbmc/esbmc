@@ -179,6 +179,13 @@ public:
   void record_guard_definition(const expr2tc &guard_expr, const expr2tc &rhs);
 
   /**
+   *  \p cond with the guard symbols its connectives join replaced by what
+   *  they stand for. Paths merged at a label leave such a disjunction. At most
+   *  \p budget nodes are visited; the rest keep their symbols.
+   */
+  expr2tc expand_guard_symbols(const expr2tc &cond, size_t &budget) const;
+
+  /**
    *  Pass \p visit each branch condition among the latest conjuncts of the
    *  path guard, with guard symbols replaced by what they stand for.
    */
@@ -440,6 +447,14 @@ protected:
     bool user_assertion = false);
 
   /**
+   *  Whether an earlier base case of this k-step run already violated the claim
+   *  \p msg of the current instruction. The closing phases then neither assert
+   *  it, which would keep them from ever holding, nor assume it, as it is
+   * false.
+   */
+  bool is_settled_violation(const std::string &msg) const;
+
+  /**
    *  Record a verdict for the claim being symbolically executed.
    *  Used for claims symex discharges itself, so that they are reported once
    *  per run alongside the ones the solver discharges, rather than once per
@@ -567,6 +582,10 @@ protected:
   /// Whether the inductive step assumes the claim at the current pc after
   /// asserting it.
   bool claim_strengthens_inductive_step();
+  /// Whether an earlier diagnostic pass of the inductive step failed to prove
+  /// the claim \p msg at the current pc. Later passes neither check nor assume
+  /// it.
+  bool diagnosed_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
 
@@ -1319,6 +1338,9 @@ protected:
   void replace_valid_object(expr2tc &expr);
   void replace_dynamic_size(expr2tc &expr);
   void default_replace_dynamic_allocation(expr2tc &expr);
+  /** Turn `obj.*pm` into the member access it selects.
+   *  @return False, leaving \p expr as it was, if `pm` has no known value. */
+  bool resolve_ptr_mem(expr2tc &expr);
 
   /**
    *  Decide if symbol is valid or not.
@@ -1908,9 +1930,10 @@ protected:
   /** Write through each %n operand `formatter` recorded the number of
    *  characters output before it (C11 7.21.6.1p8). */
   void assign_printf_percent_n(const printf_formattert &formatter);
-  /** Fold each char-array argument with a static initializer to a string
-   *  constant, which printf_formattert can measure. */
-  void fold_printf_char_arrays(std::list<expr2tc> &args);
+  /** The string the renamed `arg` points to, as a constant, when it points
+   *  into a char array whose current elements are constant up to a NUL;
+   *  otherwise `arg` itself. */
+  expr2tc fold_printf_char_array(const expr2tc &arg);
   /** Run `formatter` over an unrenamed printf-family call; false when the
    *  format is not a constant. `constant_args` is set when every argument
    *  is a constant. */
@@ -2119,6 +2142,9 @@ protected:
   bool claim_skips_deferred = false;
   /** Set while claim() handles a user claim --check-vacuity probes. */
   bool claim_probes_vacuity = false;
+  /// The source-level pointer the dereference check being claimed is about;
+  /// nil for any other claim.
+  expr2tc claim_pointer;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -2345,10 +2371,15 @@ protected:
   goto_symext &goto_symex;
   goto_symext::statet &state;
 
+  /// The pointer that \p expr, a part of the current instruction, dereferences
+  /// and symex evaluates as \p pointer; nil if it dereferences no such pointer.
+  expr2tc source_pointer(const expr2tc &expr, const expr2tc &pointer) const;
+
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 
@@ -2360,6 +2391,8 @@ protected:
   bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
 
   void rename(expr2tc &expr) override;
+
+  bool resolve_ptr_mem(expr2tc &expr) override;
 
   expr2tc *unresolved_read(const read_locationt &location) override;
 

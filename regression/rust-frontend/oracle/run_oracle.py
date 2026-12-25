@@ -30,7 +30,8 @@ for FAILED the check ESBMC reported (same line and message).
 A FAILED fixture whose source contains `esbmc-oracle: enclosure draws` may
 have extra values after its inputs in ESBMC's counterexample: the nondet
 results ESBMC draws for enclosures such as `powi`, which natively the library
-computes.
+computes, and for the bits of a NaN stored in a union, which natively the
+hardware picks.
 
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
@@ -50,7 +51,10 @@ from pathlib import Path
 
 ORACLE_DIR = Path(__file__).resolve().parent
 SUITE_DIR = ORACLE_DIR.parent
-RUSTFLAGS = ["--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on"]
+RUSTFLAGS = [
+    "--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on",
+    "-Cdebuginfo=line-tables-only"
+]
 NEED = re.compile(r"^esbmc-oracle: need (\w+)$", re.M)
 PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.*)")
 # Rust integer literals: decimal, 0x/0o/0b, `_` separators, type suffix.
@@ -74,6 +78,32 @@ PROPERTY = re.compile(
 
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "slice_sort_runs_fail": 4098,
+    "slice_sort_pass": 4,
+    "slice_sort_fail": 4,
+    "slice_sort_unstable_pass": 4,
+    "slice_sort_unstable_fail": 4,
+    "slice_sort_by_key_pass": 4,
+    "slice_sort_by_key_fail": 3,
+    "slice_sort_by_float_pass": 3,
+    "slice_sort_by_nan_fail": 3,
+    "slice_sort_unstable_by_pass": 4,
+    "slice_sort_unstable_by_fail": 3,
+    "slice_sort_unstable_by_key_pass": 4,
+    "slice_sort_unstable_by_key_fail": 3,
+    "slice_sort_short_pass": 4,
+    "vec_sort_by_pass": 3,
+    "vec_sort_by_fail": 3,
+    "vec_sort_boxes_pass": 3,
+    "vec_sort_boxes_fail": 3,
+    "slice_sort_long_pass": 22,
+    "slice_sort_long_fail": 22,
+    "slice_sort_unstable_long_pass": 22,
+    "slice_sort_unstable_long_fail": 22,
+    "slice_sort_merge_fail": 22,
+    "slice_sort_unstable_merge_fail": 22,
+    "slice_sort_total_order_fail": 22,
+    "string_clone_containers_pass": 4,
     "scalar_loop_pass": 101,
     "scalar_loop_fail": 101,
     "ref_loop_kinduction_pass": 11,
@@ -85,6 +115,12 @@ KANI_UNWIND = {
     "generic_bound_pass": 10,
     "generic_bound_fail": 10,
     "box_recursion_pass": 5,
+    "box_eq_list_pass": 4,
+    "box_eq_list_fail": 4,
+    "box_eq_unsized_pass": 4,
+    "box_eq_unsized_fail": 4,
+    "box_order_sort_pass": 4,
+    "box_order_sort_fail": 3,
     "string_from_pass": 8,
     "str_from_utf8_pass": 12,
     "str_eq_fail": 7,
@@ -132,6 +168,23 @@ KANI_UNWIND = {
     "binary_heap_for_ref_fail": 4,
     "str_string_pattern_pass": 6,
     "str_string_pattern_fail": 6,
+    "string_drain_collect_fail": 8,
+    "string_drain_collect_pass": 10,
+    "string_drain_drop_fail": 8,
+    "string_drain_drop_pass": 8,
+    "string_drain_fail": 8,
+    "string_drain_forget_fail": 8,
+    "string_drain_forget_pass": 8,
+    "string_drain_last_pass": 8,
+    "string_drain_pass": 8,
+    "string_drain_push_fail": 8,
+    "string_drain_push_pass": 8,
+    "string_drain_size_hint_fail": 8,
+    "string_drain_size_hint_pass": 8,
+    "string_drain_symbolic_fail": 8,
+    "string_drain_symbolic_pass": 8,
+    "string_drain_utf8_fail": 8,
+    "string_drain_utf8_pass": 8,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -282,8 +335,8 @@ def parse_desc(path):
     return lines[1], shlex.split(lines[2]), verdict
 
 
-def run(binary, inputs, seed=None, timeout=20):
-    env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE="0")
+def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
+    env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE=backtrace)
     env.pop("ESBMC_ORACLE_SEED", None)
     if seed is not None:
         env["ESBMC_ORACLE_SEED"] = str(seed)
@@ -406,8 +459,9 @@ class Fixture:
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
         # A fixture marked `esbmc-oracle: enclosure draws` calls library
-        # functions the frontend models as an enclosure; ESBMC draws their
-        # results after the inputs, and natively the library computes them.
+        # functions the frontend models as an enclosure, or stores a float in a
+        # union; ESBMC draws the results, or the bits of a NaN, after the
+        # inputs, and natively the library or the hardware computes them.
         if ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
             values = values[:len(used)]
         if len(used) != len(values) or not all(
@@ -418,6 +472,14 @@ class Fixture:
             return True, f"inputs {values} leak: {LEAK}"
         if segfault:
             return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
+        # A library panic without #[track_caller] names a line of the library;
+        # ESBMC reports the crate's line that called it, the backtrace's
+        # innermost frame in the fixture.
+        if panic["file"].startswith("/rustc/"):
+            _, trace = run(binary, values, backtrace="1")
+            frame = re.search(rf"/{re.escape(self.source)}:(\d+):\d+$", trace, re.M)
+            if frame and int(frame[1]) == line and same_property(panic["msg"], msg):
+                return True, f"inputs {values} panic in a call at line {line}: {msg}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")

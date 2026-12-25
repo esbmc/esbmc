@@ -3,5 +3,5 @@ main.rs
 
 ^Violated property:$
   file .*main\.rs line 5 function .*
-  dereference failure: Incorrect alignment when accessing data object
+  copy of a misaligned pointer
 ^VERIFICATION FAILED$

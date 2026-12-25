@@ -164,6 +164,17 @@ void python_converter::load_c_intrisics(code_blockt &)
   if (int_type_id && config.options.get_bool_option("int-encoding"))
     int_type_id->set_value(
       type_handler_.tagged_scalar_type_id(long_long_int_type()));
+
+  symbolt *ptr_type_id = symbol_table_.find_symbol("c:@__ESBMC_ptr_type_id");
+  if (ptr_type_id)
+    ptr_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(pointer_typet(empty_typet())));
+
+  symbolt *float_type_id =
+    symbol_table_.find_symbol("c:@__ESBMC_float_type_id");
+  if (float_type_id)
+    float_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(double_type()));
 }
 
 ///  Creates ``__name__`` and ``__file__``; ``__doc__`` / ``__package__``

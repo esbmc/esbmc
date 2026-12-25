@@ -133,24 +133,89 @@ static expr2tc array_member_at(expr2tc obj, BigInt begin, BigInt end)
   return expr2tc();
 }
 
+/// Whether @p to is a pointer, or an integer as wide as one, that reinterprets
+/// the bytes of an aggregate @p from.
+static bool is_aggregate_address(const type2tc &from, const type2tc &to)
+{
+  return !is_scalar_type(from) &&
+         (is_pointer_type(to) ||
+          (is_bv_type(to) && to->get_width() == config.ansi_c.pointer_width()));
+}
+
+/// The paths of the members at the start of @p from that can hold an address.
+static std::vector<std::string>
+leading_address_paths(const type2tc &from, const namespacet &ns)
+{
+  const unsigned width = config.ansi_c.pointer_width();
+  std::vector<std::string> paths;
+  for (const type2tc &target :
+       {pointer_type2tc(get_empty_type()),
+        get_uint_type(width),
+        get_int_type(width)})
+    for (std::string &path : member_paths_at_offset(from, 0, target, ns, true))
+      paths.push_back(std::move(path));
+  return paths;
+}
+
 void value_sett::get_cast_value_set(
   const expr2tc &expr,
   object_mapt &dest,
   const std::string &suffix,
-  const type2tc &original_type) const
+  const type2tc &original_type,
+  bool under_deref) const
 {
   // Push straight through casts. A cast pointer may walk the whole object,
   // as a char pointer does, so it no longer stays in an array member.
   const expr2tc &from =
     is_typecast2t(expr) ? to_typecast2t(expr).from : to_bitcast2t(expr).from;
+  // Only a cast between integers can still be the offset of an enclosing sum.
+  if (!is_bv_type(expr) || !is_bv_type(from))
+    under_deref = true;
   object_mapt cast_set;
-  get_value_set_rec_cached(from, cast_set, suffix, original_type);
+  const bool from_aggregate = is_aggregate_address(from->type, expr->type);
+  std::vector<std::string> paths;
+  if (from_aggregate && suffix.empty())
+    paths = leading_address_paths(from->type, ns);
+  if (paths.empty())
+    paths.push_back(suffix);
+  for (const std::string &path : paths)
+    get_value_set_rec_cached(from, cast_set, path, original_type, under_deref);
+  // The address may also have been stored in pieces, which no member's set
+  // records. Unknown keeps a write through this cast from being dropped.
+  if (from_aggregate)
+    insert(cast_set, unknown2tc(original_type), BigInt(0));
   for (const auto &[n, object] : cast_set)
   {
     objectt o = object;
     o.member_begin = o.member_end = 0;
     insert(dest, n, o);
   }
+}
+
+void value_sett::get_if_value_set(
+  const if2t &ifval,
+  object_mapt &dest,
+  const std::string &suffix,
+  const type2tc &original_type,
+  bool under_deref) const
+{
+  // This expression might evaluate to either side of this if (assuming that
+  // the simplifier couldn't simplify it away. Grab the value set from either
+  // side.
+  object_mapt true_set, false_set;
+  get_value_set_rec_cached(
+    ifval.true_value, true_set, suffix, original_type, under_deref);
+  get_value_set_rec_cached(
+    ifval.false_value, false_set, suffix, original_type, under_deref);
+
+  /* A constant arm is an offset the walk does not follow, so it may take the
+   * address out of the object it is added to: unknown, as a nondet one is.
+   * See docs/design/pointer-integer-provenance.md. */
+  if (!under_deref && (true_set.empty() || false_set.empty()))
+    insert(dest, unknown2tc(original_type), BigInt(0));
+
+  make_union(dest, true_set);
+  make_union(dest, false_set);
 }
 
 void value_sett::record_array_member(
@@ -898,13 +963,7 @@ void value_sett::get_value_set_rec(
 
   if (is_if2t(expr))
   {
-    // This expression might evaluate to either side of this if (assuming that
-    // the simplifier couldn't simplify it away. Grab the value set from either
-    // side.
-    const if2t &ifval = to_if2t(expr);
-
-    get_value_set_rec_cached(ifval.true_value, dest, suffix, original_type);
-    get_value_set_rec_cached(ifval.false_value, dest, suffix, original_type);
+    get_if_value_set(to_if2t(expr), dest, suffix, original_type, under_deref);
     return;
   }
 
@@ -985,7 +1044,7 @@ void value_sett::get_value_set_rec(
 
   if (is_typecast2t(expr) || is_bitcast2t(expr))
   {
-    get_cast_value_set(expr, dest, suffix, original_type);
+    get_cast_value_set(expr, dest, suffix, original_type, under_deref);
     return;
   }
 

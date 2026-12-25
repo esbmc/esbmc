@@ -1,4 +1,0 @@
-CORE
-main.py
---unwind 8
-^ERROR: Unsupported: a str or bytes value read before a later walrus binds one of another length$

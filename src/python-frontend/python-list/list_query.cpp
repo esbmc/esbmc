@@ -106,7 +106,7 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   expr2tc lhs_val2, rhs_val2;
   migrate_expr(lhs_val, lhs_val2);
   migrate_expr(rhs_val, rhs_val2);
-  return equality2tc(lhs_val2, rhs_val2);
+  return converter_.member_equal(lhs_val2, rhs_val2);
 }
 
 void python_list::require_stored_types(
@@ -579,7 +579,7 @@ exprt python_list::compare(
           expr2tc lhs_value2, rhs_value2;
           migrate_expr(lhs_value, lhs_value2);
           migrate_expr(rhs_value, rhs_value2);
-          elem_equal = equality2tc(lhs_value2, rhs_value2);
+          elem_equal = converter_.member_equal(lhs_value2, rhs_value2);
         }
 
         result = and2tc(result, elem_equal);
@@ -1290,9 +1290,9 @@ exprt python_list::build_index_list_call(
 
   // list.index(x): locate x with the non-asserting try_find_index (returns
   // SIZE_MAX when absent) and raise a ValueError from the frontend on the
-  // not-found path, so `try/except ValueError` can catch it — instead of the
-  // asserting __ESBMC_list_index model, which fires an uncatchable property
-  // violation. Mirrors the dict KeyError and list.remove ValueError lowerings.
+  // not-found path, so `try/except ValueError` can catch it; an assertion in
+  // the model could not be caught. Mirrors the dict KeyError and list.remove
+  // ValueError lowerings.
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.index()", elem_info.location);

@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --multi-property --max-k-step 6
+^VERIFICATION SUCCESSFUL$
+^\s+PASSED\s+\[main\.assertion\.1\]\s+line\s+13\s+assertion \*p == 0$

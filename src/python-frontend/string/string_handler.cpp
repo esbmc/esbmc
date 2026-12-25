@@ -670,7 +670,7 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const type2tc probe = python_expr::scalar_probe_type(type);
   if (
     is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
-    type == type_handler_.get_list_type())
+    type_handler::is_list_type(type))
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
     return nil_exprt();
@@ -1637,6 +1637,34 @@ exprt string_handler::apply_format_specification(
   return format_runtime_value(expr, format);
 }
 
+exprt string_handler::wide_int_to_text(
+  const exprt &expr,
+  int shift,
+  char prefix,
+  bool upper,
+  int width,
+  char fill)
+{
+  const type2tc probe = python_expr::scalar_probe_type(expr.type());
+  if (
+    !is_signedbv_type(probe) ||
+    probe->get_width() <= config.ansi_c.long_long_int_width)
+    return nil_exprt();
+  symbolt *model =
+    find_cached_c_function_symbol("c:@F@__python_wide_int_to_base");
+  if (!model)
+    return nil_exprt();
+  return build_call_expr(
+    *model,
+    gen_pointer_type(char_type()),
+    {build_typecast(expr, type_handler::python_int_typet()),
+     from_integer(shift, int_type()),
+     from_integer(prefix, char_type()),
+     from_integer(upper, bool_type()),
+     from_integer(width, size_type()),
+     from_integer(fill, char_type())});
+}
+
 exprt string_handler::format_runtime_padding(
   const exprt &expr,
   const std::string &format,
@@ -1645,22 +1673,24 @@ exprt string_handler::format_runtime_padding(
   char align,
   bool zero_pad)
 {
-  const typet int_type = long_long_int_type();
   if (
     presentation == "d" && width < 1000000 &&
     is_signedbv_type(python_expr::scalar_probe_type(expr.type())) &&
-    !type_utils::is_char_type(expr.type()) &&
-    bv_width(expr.type()) <= bv_width(int_type) && (align == '\0' || zero_pad))
+    !type_utils::is_char_type(expr.type()) && (align == '\0' || zero_pad))
   {
+    const char fill = zero_pad ? '0' : ' ';
+    const exprt wide = wide_int_to_text(expr, 0, 0, false, width, fill);
+    if (wide.is_not_nil())
+      return wide;
     if (
       symbolt *decimal =
         find_cached_c_function_symbol("c:@F@__python_decimal_with_width"))
       return build_call_expr(
         *decimal,
         gen_pointer_type(char_type()),
-        {build_typecast(expr, int_type),
+        {build_typecast(expr, long_long_int_type()),
          from_integer(width, size_type()),
-         from_integer(zero_pad ? '0' : ' ', char_type())});
+         from_integer(fill, char_type())});
   }
   log_warning(
     "f-string format spec '{}' on a value not foldable at conversion "
@@ -1711,21 +1741,26 @@ exprt string_handler::format_runtime_value(
   if (
     to_base && presentation.size() == 1 && align == '\0' && width < 1000000 &&
     std::string_view("xXob").find(presentation[0]) != std::string_view::npos &&
-    is_signedbv_type(probe) && !type_utils::is_char_type(expr.type()) &&
-    bv_width(expr.type()) <= bv_width(long_long_int_type()))
+    is_signedbv_type(probe) && !type_utils::is_char_type(expr.type()))
+  {
+    const int shift = presentation[0] == 'o'   ? 3
+                      : presentation[0] == 'b' ? 1
+                                               : 4;
+    const bool upper = presentation[0] == 'X';
+    const char pad = zero_pad ? '0' : ' ';
+    const exprt wide = wide_int_to_text(expr, shift, 0, upper, width, pad);
+    if (wide.is_not_nil())
+      return wide;
     return build_call_expr(
       *to_base,
       gen_pointer_type(char_type()),
       {build_typecast(expr, long_long_int_type()),
-       from_integer(
-         presentation[0] == 'o'   ? 3
-         : presentation[0] == 'b' ? 1
-                                  : 4,
-         int_type()),
+       from_integer(shift, int_type()),
        from_integer(0, char_type()),
-       from_integer(presentation[0] == 'X', bool_type()),
+       from_integer(upper, bool_type()),
        from_integer(width, size_type()),
-       from_integer(zero_pad ? '0' : ' ', char_type())});
+       from_integer(pad, char_type())});
+  }
 
   // Any other spec (e.g. ",", combined width+precision) changes the
   // rendered text; folding to the unformatted value would be a wrong value
@@ -1848,7 +1883,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
-  if (expr.type() == type_handler_.get_list_type())
+  if (type_handler::is_list_type(expr.type()))
     return converter_.get_string_builder().build_runtime_list_repr_call(expr);
   if (expr.type().subtype().id() == typet::t_symbol)
     return build_nondet_string_fallback(expr.location());
@@ -1901,7 +1936,10 @@ exprt string_handler::convert_to_string(const exprt &expr)
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_bool_to_str", bool_type(), expr);
 
-  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
+  if (const exprt wide = wide_int_to_text(expr, 0); wide.is_not_nil())
+    return wide;
+
+  if (is_bv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_int_to_str", long_long_int_type(), expr);
 
@@ -3683,11 +3721,11 @@ exprt string_handler::handle_string_attribute_call(
   if (method_name == "count" || method_name == "index")
   {
     exprt recv = get_receiver_expr();
-    const typet list_type = converter_.get_type_handler().get_list_type();
     if (
       converter_.get_tuple_handler().is_tuple_type(recv.type()) ||
-      recv.type() == list_type ||
-      (recv.type().is_pointer() && recv.type().subtype() == list_type))
+      type_handler::is_list_type(recv.type()) ||
+      (recv.type().is_pointer() &&
+       type_handler::is_list_type(recv.type().subtype())))
       return nil_exprt();
   }
 
@@ -4317,7 +4355,7 @@ exprt string_handler::join_unfoldable_iterable(
   exprt list_expr = is_runtime_list_iterable(list_arg)
                       ? converter_.get_expr(list_arg)
                       : nil_exprt();
-  if (list_expr.type() == type_handler_.get_list_type())
+  if (type_handler::is_list_type(list_expr.type()))
   {
     // get_expr gives a call such as reversed(xs) as a statement; its result
     // must be bound before the join model can read it.

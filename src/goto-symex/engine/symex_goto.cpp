@@ -12,7 +12,7 @@
 #include <util/base/prefix.h>
 #include <util/irep/std_expr.h>
 
-/// A (possibly typecast) SSA symbol, or a pure bit operation over such
+/// A (possibly typecast) SSA symbol, or pure arithmetic over such
 /// leaves: neither changes meaning after its operands' assignments, so
 /// a copy chain built from one is a stable renaming of the same value.
 /// The computation form covers the operand-split idiom
@@ -44,6 +44,9 @@ static bool is_stable_value(const expr2tc &expr)
   case expr2t::ashr_id:
   case expr2t::add_id:
   case expr2t::sub_id:
+  case expr2t::mul_id:
+  case expr2t::div_id:
+  case expr2t::modulus_id:
   {
     bool ok = true;
     (*b)->foreach_operand([&ok](const expr2tc &e) {
@@ -143,12 +146,45 @@ void goto_symext::record_guard_definition(
     irep_idt(to_symbol2t(guard_expr).get_symbol_name()), new_rhs);
 }
 
+expr2tc
+goto_symext::expand_guard_symbols(const expr2tc &cond, size_t &budget) const
+{
+  if (budget == 0)
+    return cond;
+  --budget;
+  if (is_and2t(cond) || is_or2t(cond))
+  {
+    const expr2tc side_1 = expand_guard_symbols(*cond->get_sub_expr(0), budget);
+    const expr2tc side_2 = expand_guard_symbols(*cond->get_sub_expr(1), budget);
+    return is_and2t(cond) ? and2tc(side_1, side_2) : or2tc(side_1, side_2);
+  }
+  const bool negated = is_not2t(cond);
+  const expr2tc &leaf = negated ? to_not2t(cond).value : cond;
+  const expr2tc *def =
+    is_symbol2t(leaf)
+      ? guard_definitions.find(irep_idt(to_symbol2t(leaf).get_symbol_name()))
+      : nullptr;
+  if (!def)
+    return cond;
+  if (!negated)
+    return *def;
+  // Under the caller's assumptions a cast fold in the definition would ask for
+  // the path conditions again, and never return.
+  const simplify_assumptions::sourcet none =
+    [](const simplify_assumptions::visitort &) {};
+  const simplify_assumptions::canonicalt canonical = canonicaliser();
+  const simplify_assumptions no_conditions(none, canonical);
+  expr2tc expanded = not2tc(*def);
+  simplify(expanded);
+  return expanded;
+}
+
 void goto_symext::for_each_path_condition(
   const std::function<void(const expr2tc &)> &visit) const
 {
   // The newest conjuncts bound a loop's index, and a scan of the whole guard
   // per use would be quadratic.
-  constexpr size_t max_scanned = 32;
+  constexpr size_t max_scanned = 32, max_expanded = 256;
   const guard_seq &conjuncts = cur_state->guard.guard_list;
   const size_t end = conjuncts.size();
   const std::function<void(const expr2tc &)> split = [&](const expr2tc &cond) {
@@ -167,22 +203,8 @@ void goto_symext::for_each_path_condition(
       split(assumed.condition);
   for (size_t i = end > max_scanned ? end - max_scanned : 0; i < end; ++i)
   {
-    expr2tc cond = conjuncts[i];
-    const bool negated = is_not2t(cond);
-    const expr2tc &leaf = negated ? to_not2t(cond).value : cond;
-    if (!is_symbol2t(leaf))
-    {
-      split(cond);
-      continue;
-    }
-    const expr2tc *def =
-      guard_definitions.find(irep_idt(to_symbol2t(leaf).get_symbol_name()));
-    if (!def)
-      continue;
-    cond = negated ? not2tc(*def) : *def;
-    if (negated)
-      simplify(cond);
-    split(cond);
+    size_t budget = max_expanded;
+    split(expand_guard_symbols(conjuncts[i], budget));
   }
 }
 

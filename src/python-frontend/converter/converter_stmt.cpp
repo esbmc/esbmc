@@ -1598,10 +1598,7 @@ void python_converter::handle_assignment_type_adjustments(
     lhs_symbol && is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
     rhs.type().id() == "struct")
   {
-    const struct_typet &rhs_struct = to_struct_type(rhs.type());
-
-    // Check if RHS is a tuple (has tuple tag pattern)
-    if (rhs_struct.tag().as_string().find("tag-tuple") == 0)
+    if (tuple_handler::is_tuple_type(rhs.type()))
     {
       // Update symbol type from empty to concrete tuple type.
       lhs_symbol->set_type(migrate_type(rhs.type()));
@@ -1687,7 +1684,7 @@ void python_converter::handle_assignment_type_adjustments(
     }
     else if (
       lhs.type().is_pointer() && rhs.type().is_array() &&
-      lhs.type() != type_handler_.get_list_type())
+      !type_handler::is_list_type(lhs.type()))
     {
       // Array to pointer typecast
       // skip the list type until the list is moved to symex
@@ -1698,7 +1695,7 @@ void python_converter::handle_assignment_type_adjustments(
     else if (
       lhs_type == "str" || lhs_type == "chr" || lhs_type == "ord" ||
       lhs_type == "list" || rhs.type().is_array() ||
-      rhs.type() == type_handler_.get_list_type())
+      type_handler::is_list_type(rhs.type()))
     {
       if (!rhs.type().is_empty())
       {
@@ -1710,7 +1707,7 @@ void python_converter::handle_assignment_type_adjustments(
         // the PyListObj struct (#4805). Keep the annotated list type and
         // cast the RHS instead.
         if (
-          lhs.type() == type_handler_.get_list_type() &&
+          type_handler::is_list_type(lhs.type()) &&
           python_expr::is_void_pointer(rhs.type()))
         {
           rhs = typecast_exprt(rhs, lhs.type());
@@ -1735,7 +1732,9 @@ void python_converter::handle_assignment_type_adjustments(
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
+            reject_bytes_resize(*lhs_symbol, rhs.type());
             reject_number_to_list_retype(*lhs_symbol, rhs.type());
+            reject_list_to_str_retype(*lhs_symbol, rhs.type());
             adopt_array_type(*lhs_symbol, lhs, rhs);
           }
         }
@@ -2169,17 +2168,17 @@ exprt python_converter::get_rhs_with_dict_resolution(
 
   // Check if we need special dict subscript handling for typed variables
   // Including list type and dict type
-  typet list_type = type_handler_.get_list_type();
   const type2tc target_kind = scalar_probe_type(target_type);
   if (
     !is_bv_type(target_kind) && !is_bool_type(target_kind) &&
-    target_type != list_type && !dict_handler_->is_dict_type(target_type))
+    !type_handler::is_list_type(target_type) &&
+    !dict_handler_->is_dict_type(target_type))
   {
     return value_expr();
   }
 
   const typet base_type = probe_expr(ast_node["value"]["value"]).type();
-  if (!base_type.is_struct() || !dict_handler_->is_dict_type(base_type))
+  if (!dict_handler_->is_dict_type(base_type))
     return value_expr();
 
   exprt dict_expr = get_expr(ast_node["value"]["value"]);
@@ -2187,7 +2186,8 @@ exprt python_converter::get_rhs_with_dict_resolution(
     dict_expr,
     ast_node["value"]["slice"],
     target_type,
-    target_type != list_type && !dict_handler_->is_dict_type(target_type) &&
+    !type_handler::is_list_type(target_type) &&
+      !dict_handler_->is_dict_type(target_type) &&
       is_call_bound_dict(ast_node["value"]["value"]));
 }
 
@@ -2808,15 +2808,39 @@ exprt python_converter::convert_into_block(
   }
 }
 
+// Whether `node` holds a dict comprehension.
+static bool contains_dict_comprehension(const nlohmann::json &node)
+{
+  if (node.is_object() && node.value("_type", "") == "DictComp")
+    return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), contains_dict_comprehension);
+}
+
 exprt python_converter::probe_rhs_type(
   const nlohmann::json &value,
   const std::function<exprt()> &convert)
 {
   code_blockt dropped;
   code_blockt *saved_block = current_block;
+  // A walrus records the element types of the value it binds.
+  std::optional<element_type_registry> saved_types;
   if (contains_named_expr(value))
+  {
+    current_block = &dropped;
+    saved_types = element_type_registry_;
+  }
+  // A dict comprehension plants its loop, and the calls in it, which the real
+  // build then runs a second time (#13312).
+  else if (contains_dict_comprehension(value))
     current_block = &dropped;
   const bool saved_probe = std::exchange(in_rhs_type_probe_, true);
+  const auto restore = [&] {
+    current_block = saved_block;
+    in_rhs_type_probe_ = saved_probe;
+    if (saved_types)
+      element_type_registry_ = std::move(*saved_types);
+  };
   exprt probed;
   try
   {
@@ -2824,12 +2848,10 @@ exprt python_converter::probe_rhs_type(
   }
   catch (...)
   {
-    current_block = saved_block;
-    in_rhs_type_probe_ = saved_probe;
+    restore();
     throw;
   }
-  current_block = saved_block;
-  in_rhs_type_probe_ = saved_probe;
+  restore();
   return probed;
 }
 
@@ -5404,7 +5426,7 @@ bool python_converter::handle_unpacking_assignment(
       return true;
     }
 
-    if (rhs.type() == get_type_handler().get_list_type())
+    if (type_handler::is_list_type(rhs.type()))
     {
       python_list list(*this, ast_node["value"]);
       list.handle_list_var_unpacking(ast_node, target, rhs, target_block);
@@ -5579,7 +5601,7 @@ exprt python_converter::tuple_member_list_source(const exprt &value) const
 {
   if (
     value.id() != "member" || !value.op0().is_symbol() ||
-    value.type() != type_handler_.get_list_type())
+    !type_handler::is_list_type(value.type()))
     return nil_exprt();
   const symbolt *tuple = find_symbol(value.op0().identifier().as_string());
   const typet tuple_type = ns.follow(value.op0().type());
@@ -5620,7 +5642,7 @@ void python_converter::note_tuple_member_list(
 {
   if (
     in_type_probe() || in_scratch_probe_ || !list.is_symbol() ||
-    list.type() != type_handler_.get_list_type())
+    !type_handler::is_list_type(list.type()))
     return;
   const typet elem =
     element_type_registry_.uniform_element_type(list.identifier().as_string());
@@ -5637,7 +5659,7 @@ void python_converter::note_tuple_member_list(
 // Only a guess: other lists may reach that member, so a read must check it.
 typet python_converter::tuple_member_list_elem_type(const exprt &list) const
 {
-  if (list.id() != "member" || list.type() != type_handler_.get_list_type())
+  if (list.id() != "member" || !type_handler::is_list_type(list.type()))
     return typet();
   const typet &tuple = ns.follow(list.op0().type());
   if (!tuple_handler_->is_tuple_type(tuple))
@@ -5787,7 +5809,7 @@ void python_converter::unpack_nested_target(
   const exprt list = hold_tuple_member_list(ast_node, value, target_block);
   if (
     unpack_record_trusted_ && list.is_symbol() &&
-    list.type() == get_type_handler().get_list_type() &&
+    type_handler::is_list_type(list.type()) &&
     element_type_registry_.find(list.identifier().as_string()))
   {
     python_list(*this, ast_node["value"])
@@ -5831,7 +5853,7 @@ bool python_converter::record_param_tuple_member(
   const symbolt *param =
     tuple.is_symbol() ? find_symbol(tuple.identifier().as_string()) : nullptr;
   std::vector<nlohmann::json> displays;
-  return param && list.type() == type_handler_.get_list_type() &&
+  return param && type_handler::is_list_type(list.type()) &&
          param_tuple_member_displays(param->name.as_string(), i, displays) &&
          record_literal_elements(list.identifier().as_string(), displays, true);
 }
@@ -5845,7 +5867,7 @@ exprt python_converter::hold_param_tuple_member_list(
 {
   if (
     value.id() != "member" || !value.op0().is_symbol() ||
-    value.type() != type_handler_.get_list_type())
+    !type_handler::is_list_type(value.type()))
     return nil_exprt();
   const typet tuple_type = ns.follow(value.op0().type());
   if (!tuple_handler_->is_tuple_type(tuple_type))
@@ -5912,7 +5934,7 @@ static bool only_unpacked(
 // nil otherwise (#10234).
 typet python_converter::annotated_tuple_member_elem_type(const exprt &value)
 {
-  if (value.type() != type_handler_.get_list_type())
+  if (!type_handler::is_list_type(value.type()))
     return typet();
   std::vector<std::size_t> members;
   const exprt *root = &value;
@@ -6377,12 +6399,14 @@ static bool is_float_literal(const nlohmann::json &node)
 
 /// The registry id of the list the lowered \p call receives as its first
 /// argument, or empty when that argument is not a list symbol.
-static std::string first_list_arg_id(const typet &list_type, const exprt &call)
+static std::string first_list_arg_id(const exprt &call)
 {
   if (!call.is_function_call())
     return {};
   const auto &args = to_code_function_call(to_code(call)).arguments();
-  if (args.empty() || !args[0].is_symbol() || args[0].type() != list_type)
+  if (
+    args.empty() || !args[0].is_symbol() ||
+    !type_handler::is_list_type(args[0].type()))
     return {};
   return args[0].identifier().as_string();
 }
@@ -6391,12 +6415,11 @@ static std::string first_list_arg_id(const typet &list_type, const exprt &call)
 /// \p call receives as its first argument (#10462).
 static void copy_list_literal_elem_types(
   element_type_registry &registry,
-  const typet &list_type,
   const nlohmann::json &literal,
   const exprt &call,
   const std::string &dest)
 {
-  const std::string src = first_list_arg_id(list_type, call);
+  const std::string src = first_list_arg_id(call);
   if (src.empty())
     return;
   // The literal's ints are promoted to float when it also holds a float, so a
@@ -6480,8 +6503,7 @@ void python_converter::copy_elem_types_from_reordering_builtin(
 
   if (arg.value("_type", "") == "List")
   {
-    copy_list_literal_elem_types(
-      element_type_registry_, type_handler_.get_list_type(), arg, call, lhs_id);
+    copy_list_literal_elem_types(element_type_registry_, arg, call, lhs_id);
     return;
   }
 
@@ -6499,7 +6521,7 @@ void python_converter::copy_elem_types_from_reordering_builtin(
   {
     // Any other call argument reaches the lowered call bound to a temporary,
     // or as the nested call itself.
-    std::string src = first_list_arg_id(type_handler_.get_list_type(), call);
+    std::string src = first_list_arg_id(call);
     if (src.empty() && call.is_function_call())
     {
       const auto &args = to_code_function_call(to_code(call)).arguments();
@@ -6749,7 +6771,7 @@ void python_converter::handle_function_call_rhs(
   }
 
   // Special handling for list return type
-  if (rhs.type() == type_handler_.get_list_type())
+  if (type_handler::is_list_type(rhs.type()))
   {
     if (
       const exprt ret =
@@ -7470,6 +7492,7 @@ bool python_converter::needs_fresh_retype_slot(
     !python_expr::is_void_pointer(rhs.type());
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
+         is_bytes_resize_rebind(lhs, rhs, lhs_id, sid) ||
          is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
 }
 
@@ -7555,13 +7578,29 @@ bool python_converter::is_local_number_to_list_rebind(
     enclosing_function_node_ == nullptr ||
     sid.get_function() != current_func_name_ || is_global_variable(sid) ||
     !type_handler_.is_numeric_scalar_type(lhs.type()) ||
-    rhs.type() != type_handler_.get_list_type())
+    !type_handler::is_list_type(rhs.type()))
     return false;
   const nlohmann::json &body = (*enclosing_function_node_)["body"];
   const nlohmann::json *block = if_arm_holding(body, stmt);
   return block &&
          (block == &body || python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
+}
+
+// A list rebound to a str: retyping its one symbol in place would retype the
+// list stores before the rebind as stores to a char array, and len() and the
+// other operations chosen by the name's annotation would still read a list
+// (#13324).
+void python_converter::reject_list_to_str_retype(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (
+    (symbol.is_parameter || symbol.get_value().is_not_nil()) &&
+    type_handler::is_list_type(symbol.get_type()) && type.is_array() &&
+    type_utils::is_string_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding a list to a str is not supported");
 }
 
 // A NumPy array rebound to another shape or dtype where it cannot get its own
@@ -7580,6 +7619,24 @@ void python_converter::reject_numpy_array_retype(
       "branch or loop, or while a function reads it, is not supported");
 }
 
+static bool resizes_bytes(const typet &from, const typet &to)
+{
+  return type_utils::is_bytes_array(from) && type_utils::is_bytes_array(to) &&
+         from != to;
+}
+
+// A bytes rebound to another length where it cannot get its own symbol (see
+// is_bytes_resize_rebind).
+void python_converter::reject_bytes_resize(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (symbol.get_value().is_not_nil() && resizes_bytes(symbol.get_type(), type))
+    throw std::runtime_error(
+      "TypeError: rebinding a bytes to another length inside a branch or "
+      "loop, or while a function uses it, is not supported");
+}
+
 // A number parameter, or a local in a branch, rebound to a list where it
 // cannot get its own symbol (see is_local_number_to_list_rebind): retyping it
 // in place makes every path that skips the rebind read the number as a list.
@@ -7596,7 +7653,7 @@ void python_converter::reject_number_to_list_retype(
       dynamic_type_detail::count_bindings(
         *enclosing_function_node_, symbol.name.as_string()) > 1)) &&
     type_handler_.is_numeric_scalar_type(symbol.get_type()) &&
-    type == type_handler_.get_list_type())
+    type_handler::is_list_type(type))
     throw std::runtime_error(
       std::string("TypeError: rebinding a number ") +
       (symbol.is_parameter ? "parameter" : "variable") +
@@ -7640,6 +7697,37 @@ bool python_converter::is_numpy_array_reshape_rebind(
   return symbol &&
          !is_read_in_other_scope(
            *ast_json, symbol->name.as_string(), current_func_name_, false);
+}
+
+// Whether the variable @p lhs may hold its value in a slot of retype_aliases_.
+bool python_converter::may_have_retype_slot(const exprt &lhs) const
+{
+  if (!lhs.is_symbol())
+    return false;
+  if (type_utils::is_bytes_array(lhs.type()))
+    return current_class_name_.empty() || !current_func_name_.empty();
+  return current_class_name_.empty() && loop_body_depth_ == 0;
+}
+
+static bool is_used_by_nested_scope(
+  const nlohmann::json &node,
+  const std::string &name,
+  bool nested = false);
+
+// A bytes rebound to one of another length: the length lives in the array's
+// type, so retyping the symbol in place would garble every earlier read.
+bool python_converter::is_bytes_resize_rebind(
+  const exprt &lhs,
+  const exprt &rhs,
+  const std::string &lhs_id,
+  const symbol_id &sid) const
+{
+  // A while test counts as a loop: it runs again after a walrus in it.
+  return block_nesting_ == function_body_depth_ + 1 && numpy_loop_depth_ == 0 &&
+         sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
+         resizes_bytes(lhs.type(), rhs.type()) &&
+         symbol_table_.find_symbol(lhs_id)->get_value().is_not_nil() &&
+         !is_used_by_nested_scope(current_scope_body(), sid.get_object());
 }
 
 // A NumPy array rebound to a view of itself, `x = x[1]`: retyping x in
@@ -8024,7 +8112,7 @@ std::string python_converter::element_kind(const std::string &id) const
     return "s";
   if (type_handler_.is_numeric_scalar_type(first))
     return "n";
-  if (first != type_handler_.get_list_type())
+  if (!type_handler::is_list_type(first))
     return "";
   std::string inner;
   for (const auto &[elem_id, type] : *entries)
@@ -8923,13 +9011,10 @@ void python_converter::get_var_assign(
         target, ast_node, container_expr, target_block))
       return;
 
-    const namespacet ns(symbol_table_);
-    const typet resolved_container = ns.follow(container_type);
-    const typet resolved_list = ns.follow(type_handler_.get_list_type());
     const bool container_is_list =
-      resolved_container == resolved_list ||
-      (resolved_container.is_pointer() &&
-       ns.follow(resolved_container.subtype()) == resolved_list);
+      type_handler::is_list_type(container_type) ||
+      (container_type.is_pointer() &&
+       type_handler::is_list_type(container_type.subtype()));
 
     // List slice assignment (a[i:j:k] = ...) is lowered to the
     // __ESBMC_list_slice_assign model, which mutates the target list in
@@ -9370,50 +9455,14 @@ void python_converter::get_var_assign(
 
   if (converted_value && rhs != exprt("_init_undefined"))
   {
-    auto try_follow_symbol_type = [this](const typet &type) -> typet {
-      if (type.id() != "symbol")
-        return type;
-
-      const irep_idt &symbol_id = type.identifier();
-      if (symbol_id.empty())
-        return type;
-
-      if (symbol_table_.find_symbol(symbol_id) == nullptr)
-        return type;
-
-      return ns.follow(type);
-    };
-
-    auto is_list_model_type = [this,
-                               &try_follow_symbol_type](const typet &in_type) {
-      typet t = in_type;
-      t = try_follow_symbol_type(t);
-      if (t.is_pointer())
-        t = t.subtype();
-      t = try_follow_symbol_type(t);
-      if (!t.is_struct())
-        return false;
-      return to_struct_type(t).tag().as_string().find("__ESBMC_PyListObj") !=
-             std::string::npos;
-    };
-
-    auto resolve_runtime_type = [this,
-                                 &try_follow_symbol_type](const exprt &expr) {
-      typet t = expr.type();
-      if (expr.is_symbol())
-      {
-        if (const symbolt *sym = symbol_table_.find_symbol(expr.identifier()))
-          t = sym->get_type();
-      }
-      return try_follow_symbol_type(t);
-    };
-
     const typet lhs_runtime_type =
       lhs_symbol ? lhs_symbol->get_type() : lhs.type();
-    const typet rhs_runtime_type = resolve_runtime_type(rhs);
+    const symbolt *rhs_symbol =
+      rhs.is_symbol() ? symbol_table_.find_symbol(rhs.identifier()) : nullptr;
     if (
       dict_handler_->is_dict_type(lhs_runtime_type) &&
-      is_list_model_type(rhs_runtime_type))
+      type_handler::is_list_model(
+        rhs_symbol ? rhs_symbol->get_type() : rhs.type()))
     {
       throw std::runtime_error(
         "Unsupported reassignment from dict to list for variable '" +
@@ -9458,10 +9507,9 @@ void python_converter::get_var_assign(
     // rebinding to the existing fallback there preserves the pre-#5716 verdict
     // (see github_3647_15_fail). Class bodies are excluded via
     // current_class_name_: their attribute symbols are managed separately by
-    // python_class_builder.
-    if (
-      current_class_name_.empty() && lhs_symbol && lhs.is_symbol() &&
-      loop_body_depth_ == 0)
+    // python_class_builder. A bytes is let through in both: a store in a loop
+    // must reach the slot an earlier rebinding took (#13014).
+    if (lhs_symbol && may_have_retype_slot(lhs))
     {
       // The LHS lookup above returns the ORIGINAL symbol. If this variable was
       // already retyped, its live value lives in the alias target; resolve to
@@ -9692,7 +9740,7 @@ void python_converter::get_var_assign(
     // would write the element's entries into the empty-key bucket that
     // attribute-rooted lists (self.xs) use as their map key (#7360).
     if (
-      lhs.type() == rhs.type() && lhs.type() == type_handler_.get_list_type() &&
+      lhs.type() == rhs.type() && type_handler::is_list_type(lhs.type()) &&
       !assignment_target_is_subscript(ast_node))
     {
       propagate_list_type_info(lhs, rhs, lhs_symbol);
@@ -9710,9 +9758,15 @@ void python_converter::get_var_assign(
       // nothing meaningful and is removed.
       python_expr::set_symbol_type_if_carried(*lhs_symbol, rhs.type());
 
-      code_declt decl(symbol_expr(*lhs_symbol), rhs);
+      // Stored, not given as the declaration's value: a class attribute has
+      // static lifetime, so that value would be its static initializer, read
+      // before the class body runs.
+      code_declt decl(symbol_expr(*lhs_symbol));
       decl.location() = location_begin;
       target_block.copy_to_operands(decl);
+      code_assignt store(symbol_expr(*lhs_symbol), rhs);
+      store.location() = location_begin;
+      target_block.copy_to_operands(store);
       if (type_assertions_enabled() && can_emit_annotation_check)
         get_typechecker().emit_type_annotation_assertion(
           lhs,
@@ -9779,6 +9833,7 @@ void python_converter::get_var_assign(
       return;
     }
 
+    python_list(*this, target).record_item_type(lhs, rhs, target_block);
     code_assignt code_assign(lhs, rhs);
     code_assign.location() = location_begin;
     target_block.copy_to_operands(code_assign);
@@ -9874,7 +9929,7 @@ void python_converter::mark_augassign_list_escaped(
 {
   if (
     lhs.is_symbol() && rhs.type() == lhs.type() &&
-    lhs.type() == type_handler_.get_list_type())
+    type_handler::is_list_type(lhs.type()))
     mark_list_call_escaped(lhs.identifier().as_string());
 }
 
@@ -9962,11 +10017,14 @@ void python_converter::get_compound_assign(
   }
 
   // Desugar `x op= v` into `x = x op v`, reusing get_var_assign's tagged
-  // dispatch instead of duplicating it here.
-  if (type_handler_.is_tagged_scalar_type(lhs.type()))
+  // dispatch, or its slot for a bytes of another length, instead of
+  // duplicating it here.
+  const bool is_tagged = type_handler_.is_tagged_scalar_type(lhs.type());
+  if (is_tagged || type_utils::is_bytes_array(lhs.type()))
   {
+    static const std::set<std::string> tagged_ops = {"Add", "Sub", "Div"};
     std::string op_type = ast_node["op"]["_type"].get<std::string>();
-    if (op_type != "Add" && op_type != "Sub" && op_type != "Div")
+    if (is_tagged && !tagged_ops.count(op_type))
       throw std::runtime_error(
         "operator '" + op_type +
         "' on a dynamically-typed variable is not yet supported");
@@ -10079,7 +10137,104 @@ void python_converter::get_compound_assign(
   // Reset RHS flag
   is_converting_rhs = false;
 
+  record_augassign_kind(ast_node, rhs);
   store_compound_result(ast_node["target"], lhs, rhs, loc, target_block);
+}
+
+void python_converter::record_augassign_kind(
+  const nlohmann::json &statement,
+  const exprt &stored)
+{
+  const type2tc type = scalar_probe_type(stored.type());
+  if (type_utils::is_number_type(type))
+    augassign_kinds_[source_position(statement)] =
+      is_floatbv_type(type) ? "float" : "int";
+}
+
+static bool contains_scope_or_declaration(const nlohmann::json &node)
+{
+  static const std::set<std::string> kinds = {
+    "FunctionDef",
+    "AsyncFunctionDef",
+    "ClassDef",
+    "Lambda",
+    "Global",
+    "Nonlocal"};
+  return (node.is_object() && kinds.count(node.value("_type", "")) != 0) ||
+         std::any_of(node.begin(), node.end(), [](const auto &child) {
+           return child.is_structured() && contains_scope_or_declaration(child);
+         });
+}
+
+// Whether `name` is surely a local of `def`. A nested scope or a `global` in
+// the body leaves that open.
+static bool binds_locally(const nlohmann::json &def, const std::string &name)
+{
+  return !contains_scope_or_declaration(def["body"]) &&
+         (json_utils::count_name_bindings(def["args"], name) > 0 ||
+          json_utils::count_name_bindings(def["body"], name) > 0);
+}
+
+// Whether a function, lambda or class nested in `node` uses the `name` of the
+// scope that `node` belongs to.
+static bool is_used_by_nested_scope(
+  const nlohmann::json &node,
+  const std::string &name,
+  bool nested)
+{
+  const std::string type = node.is_object() ? node.value("_type", "") : "";
+  const bool function =
+    type == "FunctionDef" || type == "AsyncFunctionDef" || type == "Lambda";
+  if (nested && type == "Name" && node.value("id", "") == name)
+    return true;
+  if (function && binds_locally(node, name))
+    return false;
+  nested |= function || type == "ClassDef";
+  return std::any_of(node.begin(), node.end(), [&](const auto &child) {
+    return child.is_structured() &&
+           is_used_by_nested_scope(child, name, nested);
+  });
+}
+
+// `x /= 2` on an int binds the name to a float, as `x = x / 2` does. On the
+// spine the float takes a fresh slot, so earlier reads keep the int. Elsewhere
+// the one symbol becomes a float, which is refused unless every int it holds
+// and every read already converted survives that.
+void python_converter::rebind_compound_target_to_float(
+  const nlohmann::json &target,
+  exprt &stored,
+  exprt &rhs,
+  const locationt &loc,
+  codet &target_block)
+{
+  reject_attribute_scalar_change(stored, rhs);
+
+  const std::string name = target.value("id", "");
+  symbol_id sid = create_symbol_id();
+  sid.set_object(name);
+  const symbolt *local =
+    follow_retype_alias(symbol_table_.find_symbol(sid.to_string()));
+  const bool class_body =
+    !current_class_name_.empty() && current_func_name_.empty();
+  const bool own_name = local && !class_body && stored.is_symbol() &&
+                        stored.identifier() == local->id &&
+                        !is_used_by_nested_scope(current_scope_body(), name);
+  if (
+    own_name && loop_body_depth_ == 0 &&
+    block_nesting_ == function_body_depth_ + 1)
+  {
+    stored = symbol_expr(*mint_retyped_symbol(
+      *local, sid.to_string(), rhs.type(), loc, sid, target_block));
+    return;
+  }
+  if (
+    !own_name || local->is_parameter || int_reads_[local->id.as_string()] ||
+    !has_only_exact_int_bindings(name))
+    throw std::runtime_error(
+      "unsupported: an augmented assignment rebinds '" +
+      target.value("id", target.value("attr", "")) +
+      "' from an int to a float, which not every use of it can follow");
+  adjust_statement_types(stored, rhs);
 }
 
 void python_converter::store_compound_result(
@@ -10120,6 +10275,12 @@ void python_converter::store_compound_result(
       ->set_type(migrate_type(rhs.type()));
     stored.type() = rhs.type();
   }
+
+  if (
+    is_floatbv_type(scalar_probe_type(rhs.type())) &&
+    !is_floatbv_type(scalar_probe_type(lhs.type())) &&
+    type_utils::is_number_type(lhs.type()))
+    rebind_compound_target_to_float(target, stored, rhs, loc, target_block);
 
   mark_augassign_list_escaped(lhs, rhs);
   set_presence_flag(lhs, target, target_block);
@@ -10550,7 +10711,7 @@ typet python_converter::optional_ternary_type(
   // With no type to fit, a list is held as a nullable list pointer, as an
   // unannotated function returning a list or None is.
   const bool untyped_target = target.id().empty() || target.is_empty();
-  if (untyped_target && value_type == type_handler_.get_list_type())
+  if (untyped_target && type_handler::is_list_type(value_type))
     target = value_type;
   if (!reference_value || !target.is_pointer())
   {
@@ -11002,6 +11163,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       for (size_t i = 1; i < operands.size(); ++i)
       {
         code_blockt next_operand_block;
+        // A walrus in an operand that may be skipped binds conditionally.
+        block_nesting_guard nesting_guard(block_nesting_, nullptr, nullptr);
         code_blockt *saved_block = current_block;
         current_block = &next_operand_block;
         saved_lhs = current_lhs;
@@ -11546,7 +11709,8 @@ bool python_converter::reject_or_defer_numpy_view_name_return(
   return true;
 }
 
-// Python does not enforce `-> int`: the caller sees the float itself, which
+// Python does not enforce `-> int`, and an unannotated function's return type
+// may follow an earlier int binding: the caller sees the float itself, which
 // the int return slot holds only when it is finite and integral (#1966).
 exprt python_converter::check_float_fits_int_return(
   const nlohmann::json &ast_node,
@@ -11554,7 +11718,8 @@ exprt python_converter::check_float_fits_int_return(
   codet &target_block)
 {
   if (
-    !current_func_annotated_int_ ||
+    !(current_func_annotated_int_ ||
+      is_bv_type(scalar_probe_type(current_func_return_type_))) ||
     !is_floatbv_type(scalar_probe_type(value.type())))
     return value;
 
@@ -11575,8 +11740,11 @@ exprt python_converter::check_float_fits_int_return(
   check.location() = location;
   check.location().user_provided(true);
   check.location().comment(
-    "a function annotated to return int returns a float that int cannot "
-    "hold; not modelled");
+    current_func_annotated_int_
+      ? "a function annotated to return int returns a float that int cannot "
+        "hold; not modelled"
+      : "a function inferred to return int returns a float that int cannot "
+        "hold; not modelled");
   target_block.copy_to_operands(check);
   return result;
 }
@@ -11742,15 +11910,11 @@ void python_converter::get_return_statements(
         "is not yet supported");
 
     // If the function returns Optional, wrap None in Optional struct
-    if (current_func_return_type_.is_struct())
+    if (type_utils::is_optional_struct(current_func_return_type_))
     {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-      {
-        constant_exprt none_expr(none_type());
-        return_code.return_value() =
-          wrap_in_optional(none_expr, current_func_return_type_);
-      }
+      constant_exprt none_expr(none_type());
+      return_code.return_value() =
+        wrap_in_optional(none_expr, current_func_return_type_);
     }
     // A bare `return` yields None. When the function returns None — either
     // already typed none_type(), or still an empty placeholder that the funcdef
@@ -11905,12 +12069,8 @@ void python_converter::get_return_statements(
       is_user_class_struct_type(temp_var_expr.type()))
       ret_expr = box_value_on_heap(temp_var_expr, location, target_block);
     // Wrap in Optional if the function returns Optional
-    else if (current_func_return_type_.is_struct())
-    {
-      const struct_typet &st = to_struct_type(current_func_return_type_);
-      if (st.tag().as_string().starts_with("tag-Optional_"))
-        ret_expr = wrap_in_optional(ret_expr, current_func_return_type_);
-    }
+    else
+      ret_expr = wrap_if_optional(ret_expr, current_func_return_type_);
 
     coerce_not_callable_return(ret_expr, location, target_block);
     coerce_to_tagged_return(ret_expr);
@@ -12312,9 +12472,9 @@ exprt python_converter::get_block(
 
       // Handle list assertions
       if (
-        test.type() == type_handler_.get_list_type() ||
+        type_handler::is_list_type(test.type()) ||
         (test.type().is_pointer() &&
-         test.type().subtype() == type_handler_.get_list_type()))
+         type_handler::is_list_type(test.type().subtype())))
       {
         exception_handler_->handle_list_assertion(
           element, test, block, attach_assert_message);
@@ -12581,7 +12741,7 @@ void python_converter::get_delete_statement(
       // This is exactly list.pop(i) with the result discarded, and pop is
       // already modelled (bounds-checked, shifting), so desugar to it instead
       // of requiring a dict.
-      if (dict_type == type_handler_.get_list_type())
+      if (type_handler::is_list_type(dict_type))
       {
         // del a[lower:upper] removes the slice — equivalent to a[lower:upper]
         // = []. Desugaring to pop() (below) would pass the Slice node as a pop

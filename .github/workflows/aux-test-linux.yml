@@ -57,7 +57,7 @@ jobs:
         EXECUTOR: ${{ matrix.executor }}
       run: |
         python3 scripts/ci/linux_tests.py run --build-dir build --plan ci-bundle/plan.json \
-          --probes ci-bundle/probes.json --executor "$EXECUTOR" --jobs 2 \
+          --probes ci-bundle/probes.json --executor "$EXECUTOR" --jobs 3 \
           --out-dir "ci-results/$EXECUTOR" --bundle-sha256 "$SHA256"
 
     - name: Upload the results
