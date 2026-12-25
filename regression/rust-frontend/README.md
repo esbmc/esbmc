@@ -1,10 +1,11 @@
 # Experimental Rust frontend regressions
 
 This experimental frontend supports standalone Rust 2021 files on native
-Linux x86_64 and macOS arm64. It links the pinned Rust compiler as a shared
-library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
+Linux x86_64 and macOS arm64. ESBMC runs the pinned Rust compiler in a separate
+process, `esbmc-rust-driver`, which writes the typed MIR to a temporary file.
+The frontend lowers that MIR to IREP2 function
 bodies for shared GOTO conversion. It is off by default and runs from the build
-tree only. An unrecoverable compiler abort also terminates ESBMC.
+tree only.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,

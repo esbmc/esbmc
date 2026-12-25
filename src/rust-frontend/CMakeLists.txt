@@ -29,33 +29,23 @@ if(NOT rustc_dev)
 endif()
 message(STATUS "Experimental Rust frontend is supported only from this build tree")
 install(CODE "message(FATAL_ERROR \"The experimental Rust frontend is supported only from the build tree\")")
-set(rust_library "${CMAKE_CURRENT_BINARY_DIR}/libesbmc-rust-driver${CMAKE_SHARED_LIBRARY_SUFFIX}")
-if(APPLE)
-  # Build-tree only (see the install guard above), so an absolute install
-  # name needs no rpath in esbmc.
-  set(rust_library_name "-Wl,-install_name,${rust_library}")
-else()
-  set(rust_library_name "-Wl,-soname,libesbmc-rust-driver.so")
-endif()
+set(rust_driver "${CMAKE_CURRENT_BINARY_DIR}/esbmc-rust-driver")
 set(rust_runtime "${CMAKE_CURRENT_BINARY_DIR}/libesbmc.rlib")
-add_custom_command(OUTPUT "${rust_library}"
+add_custom_command(OUTPUT "${rust_driver}"
   COMMAND env "ESBMC_RUST_SYSROOT=${rust_sysroot}"
-    "${RUSTC}" --edition=2021 --crate-type cdylib "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs"
-    -Lnative=${rust_sysroot}/lib -Clink-arg=-Wl,-rpath,${rust_sysroot}/lib
-    -Clink-arg=${rust_library_name} -o "${rust_library}"
+    "${RUSTC}" --edition=2021 --crate-name esbmc_rust_driver
+    "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs"
+    -Clink-arg=-Wl,-rpath,${rust_sysroot}/lib -o "${rust_driver}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs" VERBATIM)
 add_custom_command(OUTPUT "${rust_runtime}"
   COMMAND "${RUSTC}" --crate-name esbmc --crate-type rlib
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs" -o "${rust_runtime}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs" VERBATIM)
-add_custom_target(esbmc-rust-artifacts DEPENDS "${rust_library}" "${rust_runtime}")
+add_custom_target(esbmc-rust-artifacts DEPENDS "${rust_driver}" "${rust_runtime}")
 
-add_library(esbmc-rust-driver SHARED IMPORTED GLOBAL)
-set_target_properties(esbmc-rust-driver PROPERTIES IMPORTED_LOCATION "${rust_library}")
-add_dependencies(esbmc-rust-driver esbmc-rust-artifacts)
-
-add_library(rustfrontend STATIC rust_frontend.cpp rust_mir.cpp)
+add_library(rustfrontend STATIC rust_frontend.cpp rust_mir.cpp rust_mir_file.cpp)
 add_dependencies(rustfrontend esbmc-rust-artifacts)
 target_compile_definitions(rustfrontend PRIVATE
+  ESBMC_RUST_DRIVER="${rust_driver}"
   ESBMC_RUST_RUNTIME="${rust_runtime}")
-target_link_libraries(rustfrontend PRIVATE gotoprograms irep2 esbmc-rust-driver)
+target_link_libraries(rustfrontend PRIVATE gotoprograms irep2 filesystem ESBMC::boost)
