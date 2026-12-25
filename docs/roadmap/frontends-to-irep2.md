@@ -7733,3 +7733,273 @@ true: a pointer to a list in a slice store, the five of `handle_comprehension`, 
 Unit tests 1090/1090. Of the 509 tests with a true answer, eight are KNOWNBUG or FUTURE and still fail. Of the other 501, 500 pass under
 Bitwuzla or the solver their flags name, and 494 under Z3. The rest give no verdict in 60 s, on master either. The new tests pass under
 both. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 252. The list type tests of the statement converter read the IREP2 type (2026-12-24)
+
+Entry 251 moved the container handlers to `type_handler::is_list_type`. The 24 comparisons with `get_list_type()` in
+`converter/converter_stmt.cpp` now use it too, and `first_list_arg_id` and `copy_list_literal_elem_types` no longer take the list type as a
+parameter. No refusal changed. Still legacy: the comparisons in the rest of `converter/` (`converter_binop.cpp` holds most of them),
+`function_call/`, `string/`, `numpy/`, `math/` and `lambda/`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1139 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, 600 of them a random sample and the rest chosen by a grep for these constructs or by
+test name; 1107 ask the question, 484 get a true answer, and none disagrees. Their `--goto-functions-only` output is identical to
+master's, apart from timings, temporary paths, `unpack` and `compvar` names.
+
+Each of the 24 calls was then made to answer false, one at a time, in up to 14 of the tests where it answers true. Existing tests change
+verdict for 17 (for example `del_list_element` for `del a[i]`, `dict44_fail` for `assert` of a list, `number_to_list_rebind_branch_refused`
+for the refusal of a number rebound to a list in a branch). The new `irep2_list_name_to_str_unsupported`, `irep2_list_from_untyped_dict{,_fail}`
+and `irep2_nested_unpack_tuple_param{,_fail}` pin four more: a string stored into a list name, the first of the two target tests in
+`get_rhs_with_dict_resolution`, `record_param_tuple_member` and `hold_param_tuple_member_list`. A list rebound to a str is refused
+since #13324.
+
+Three are not pinned. Two answer true without a test changing its verdict: the list target of an untyped value in
+`handle_assignment_type_adjustments`, and the second target test in `get_rhs_with_dict_resolution`. The pointer to a list in an `assert`
+was not seen to answer true.
+
+Unit tests 1092/1092. Of the 490 tests with a true answer, the new ones included, three are KNOWNBUG and still fail. The other 487 pass
+under Bitwuzla or the solver their flags name, and 481 under Z3; the remaining six give no verdict in 60 s, on master either. Not run:
+the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 253. The list type tests of the operators and subscripts read the IREP2 type (2026-12-24)
+
+Entries 251 and 252 are the container handlers and `converter_stmt.cpp`. The 38 comparisons with `get_list_type()` in `converter_binop.cpp` and
+`converter_expr.cpp` now go through `type_handler::is_list_type`: 35 call it, two were a copy of `is_list_value` and call that, and one is
+removed, as a chained subscript had already accepted every pointer. Ten functions lose the `list_type` parameter they only compared
+with. No refusal changed. Still legacy: about fifty comparisons in the other files of `converter/`, `function_call/`, `string/`, `numpy/`,
+`math/` and `lambda/`, and the two comparisons with the list struct itself in `is_python_list_model_type`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1368 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, drawn from those a grep for these constructs selects; 603 get a true answer and none
+disagrees. Their `--goto-functions-only` output is identical to master's, apart from timings, temporary paths, `__file__`, `unpack`,
+`compvar` and one temporary named after an address.
+
+Each of the 35 calls was then made to answer false, one at a time. The new `irep2_list_*` tests pin 18: `percent_repr`, `or_none`,
+`other_kind`, `none_container`, `holds_none`, `repeat_variable`, `add_non_list`, `fancy_index` and `boolop_identity`, each with a `_fail`
+half, and the refusals `boolop_empty_unsupported`, `boolop_bool_unsupported`, `boolop_return_unsupported` and
+`times_list_unsupported`. Existing tests pin three more: the operand of a tuple concatenation (`github_9088`) and both operands of a list
+concatenation.
+
+Fourteen are not pinned. Six answer true without one of up to 25 tests changing its verdict: both operands of a set operation, the call
+operand of `resolve_list_call`, the cast of an untyped right operand of `+`, the first test of `is_python_list_model_type` and the first
+test of `subscript_targets_list_model`. Six were not seen to answer true: the pointer to a list in `boolop_operand_may_be_empty`,
+`is_list_value`, `is_python_list_model_type` and `subscript_targets_list_model`, and both tests of `is_list_model_type`. The last two, in
+`coerce_erased_arith_operands`, answer true for `[1] / 2.0` and `1.5 - [1]` held in variables. CPython raises a TypeError there and ESBMC
+reports success, before this change and after it; that is a separate defect, and no test pins the wrong answer.
+
+Two of the calls were not evaluated by any program of the sample: the second float test of `coerce_erased_arith_operands` and the pointee
+test of `is_list_model_type`.
+
+Unit tests 1093/1093. Of the 603 tests with a true answer, 19 are KNOWNBUG or FUTURE and still fail. The other 584 pass under Bitwuzla or
+the solver their flags name, `github_11484` needing more than 60 s, and 572 under Z3; ten of the remaining 12 give no verdict in 60 s, on
+master either, and two take 66 s on both. The new tests pass under both. The Z3 run of the 584 and the GOTO comparison predate the merge
+of entry 252. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 254. The list type tests of the function converter read the IREP2 type (2026-12-24)
+
+Entries 251 to 253 moved the container handlers, the statement converter and the operators to `type_handler::is_list_type`. The 16
+comparisons with `get_list_type()` in `converter_funcall.cpp`, `converter_funcdef.cpp` and `converter_types.cpp` now use it too. No
+refusal changed. The call, string, math, numpy and lambda handlers are entry 254 (#13261). Still legacy after both: `tuple(x)` in
+`function_call/expr.cpp`, which follows the pointee first, and the two comparisons with the list struct itself in
+`is_python_list_model_type`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 959 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, a sample of those a grep for these constructs selects; 820 ask the question, 616 get a
+true answer, and none disagrees. Their `--goto-functions-only` output is identical to master's, apart from timings, temporary paths,
+`__file__`, `unpack` and `compvar` names.
+
+Each of the 16 calls was then made to answer false, one at a time, and each changes the result of a test. Existing tests pin eight (for
+example `list_ctor_copies` for the argument of `list(x)`, `typed_list_none_return` for a list return that may be `None`). The new
+`irep2_list_copy_of_call{,_fail}` pin the list a call returns, `irep2_list_or_none_param{,_fail}` a quoted `"list | None"`,
+`irep2_list_param_nested_position{,_fail}` a list of lists at one position of an argument, `irep2_list_kwonly_default{,_fail}` a
+keyword-only default, and `irep2_list_annotated_array_param{,_fail}` and `irep2_list_annotated_view_param{,_fail}` a numpy array and a
+view passed to a parameter annotated `list`. `irep2_list_param_str_and_list_unsupported` and `irep2_list_annotated_symbolic_shape_fail`
+pin two refusals. `irep2_list_param_nested_mixed_unsupported` pins the refusal of a nested list without one element type, which was
+accepted when its comparison answered false.
+
+Unit tests 1093/1093. Of the 616 tests with a true answer and the 15 new ones, four are KNOWNBUG and still fail. The other 627 pass under
+Bitwuzla or the solver their flags name, two of them needing more than 60 s, on master too, and 612 under Z3. Of the remaining 15, 14 give
+no verdict in 60 s on master either, and `np_linalg_symbolic_det_2x2_success` takes 45 to 62 s on both, with identical verification
+conditions. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 255. The list type tests of the call handlers read the IREP2 type (2026-12-24)
+
+Entry 251 introduced `type_handler::is_list_type`; entry 253 is the operator and subscript code (#13239). The 27 comparisons with
+`get_list_type()` in `function_call/`, `string/`, `math/`, `numpy/` and `lambda/` now use it too. `is_list_typed` is removed: its second
+arm asked for a type that is both a pointer and a symbol, so it never held. No refusal changed. Still legacy: `tuple(x)` in
+`function_call/expr.cpp`, which follows the pointee first, and the comparisons in `converter_funcall.cpp`, `converter_funcdef.cpp` and
+`converter_types.cpp`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2851 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, those a grep for these constructs selects; 1639 ask the question, 603 get a true
+answer, and none disagrees. Their `--goto-functions-only` output is identical to master's, apart from timings, temporary paths,
+`__file__`, `unpack` and `compvar` names.
+
+Each of the 27 calls was then made to answer false, one at a time. Existing tests change verdict for 19 (for example
+`set_literal_receiver_relations_fail` for a set literal receiver, `github_9766_object` for an element of a nested list,
+`github_7328_list_elem` for a lambda argument). The new `irep2_class_list_append_str{,_fail}` pin a list held as a class attribute, and
+`irep2_list_attribute_unknown_method{,_fail}` a call of a method that `list` does not have.
+
+Six are not pinned. Two answer true without a test changing its verdict: the element types recorded for a list argument, and
+`list_model_argument`, where the comparison only skips a cast to the type the value already has. Four were not seen to answer true: the
+receiver of `pop` in `is_dict_method_call`, both tests of `numpy.fmod`, and a pointer to a list as the receiver of `count` or `index`.
+
+Unit tests 1093/1093. Of the 607 tests with a true answer, the new ones included, 19 are KNOWNBUG or FUTURE and still fail. The other 588
+pass under Bitwuzla or the solver their flags name, and 580 under Z3; the remaining eight give no verdict in 60 s, on master either. Not
+run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 256. The tagged object test reads the IREP2 type (2026-12-24)
+
+A value whose Python type is only known at run time is held in the list item model, `__ESBMC_PyObj`, with a tag for its type. Entries 249
+to 256 moved the comparisons with the other model types; entry 256 is #13308. `type_handler::is_tagged_scalar_type`, which 88 lines of the
+Python frontend call, still compared a legacy type with `get_tagged_object_type()`. It now reads the symbol name from the IREP2 type. The
+callers are unchanged, and so is every refusal. It no longer looks the model up, so it is static and answers without a loaded model. Still
+legacy: the comparison with the slice model in `converter_compare.cpp`, which follows both types first.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1618 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, chosen by a grep for list, tuple and numpy constructs or by test name; 1592 ask the
+question, 199 get a true answer, and none disagrees. The `--goto-functions-only` output of those 199 is identical to master's, apart from
+timings, temporary paths, `__file__`, `unpack` and `compvar` names.
+
+The predicate was then made to answer false: 153 of the 192 tests with a true answer that are not KNOWNBUG change their result (for example
+`github_10446_branch{,_fail}`). The test of a single caller was not broken on its own. A unit test covers the predicate.
+
+Of the 199 tests with a true answer, seven are KNOWNBUG and still fail. The other 192 pass under Bitwuzla or the solver their flags name,
+and 176 under Z3; the remaining 16 give no verdict in 60 s, on master either. Unit tests 1093/1094: `the scalar type tests name exactly one
+Python type` crashes, on master too since #13133, and #13308 fixes it. Not run: the full python and numpy labels, SV-COMP, an instrumented
+coverage build.
+
+## 257. The remaining list and return-value type tests read the IREP2 type (2026-12-24)
+
+Entries 254 and 255 left `tuple(x)` and `is_python_list_model_type`, which followed the pointee and compared the list struct itself, and
+entry 250 left `returns_no_value`. Those now read the IREP2 type, with ten more places that asked the same question by another route: a
+slice store, which compared followed types, and the tests in `get_var_assign`, `function_call/expr.cpp` and `function_call/builder.cpp`
+that searched the struct tag for `__ESBMC_PyListObj`. They share `type_handler::is_list_type` and the new `is_list_model`, which also takes
+the struct by name. `returns_no_value` moves from `util/lang` to `type_utils`, as only the Python frontend uses it.
+
+One answer changes. The tag search also matched a user class whose name contains `__ESBMC_PyListObj`, so calling a method of one held in
+an attribute was refused. It is now called as for any other class (`irep2_class_named_like_list_model{,_fail}`).
+
+Evidence: an instrumented build compared the old and new answer at each of the 18 calls over 1121 `regression/python`, `numpy`,
+`humaneval`, `python-intensive` and `python-contracts` programs, all of the last suite and a sample of the others; none of 5979 calls
+disagrees. The `--goto-functions-only` output of 630 of them is identical to master's, apart from timings, temporary paths and `unpack`
+names.
+
+Each call was then made to answer false, one at a time. Existing tests change for eleven (for example `github_3623_1` for a dict rebound
+to a list, `len_in_clause_pass` for `len` in a clause). The new `irep2_list_call_result_pop{,_fail}` pin the receiver of `f().pop()`, and
+`irep2_return_value_none_unsupported` pins `__ESBMC_return_value` in a function returning `None`, which was reported as successful when its
+test answered false. Unit tests cover both predicates.
+
+A nineteenth, `type_handler::type_to_string`, came in with #13133 after those measurements and is converted too (pinned by
+`isinstance_list_element`). It dereferenced null when the list model was not loaded, as in the unit test of the scalar type names.
+
+Five are not pinned. The test of a name passed to `len` answers true without a verdict changing, as `len` asks again after converting its
+argument. `.shape`, `.ndim` and `.size` of a tracked array held as a list, and a dict-typed argument of `len` that is a list, were not seen
+to answer true.
+
+Unit tests and the 339 tests that reach these comparisons, the new ones included, all pass under Bitwuzla or the solver their flags name.
+Under Z3 4.8.12, before the merge of #13133, 331 of 337 passed, two of them given more than 60 s on a loaded machine; five give no verdict
+in 60 s on master either, and `github_12978` failed until #13291. After it, only 18 of them were run again under Z3, and pass. Not run: the
+full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 258. The tuple type test reads the IREP2 type (2026-12-25)
+
+A Python tuple is a struct whose tag starts with `tag-tuple`. `tuple_handler::is_tuple_type`
+read that tag from the legacy type, and nine places in the assignment, `len`, `min`/`max`, `sorted`, `random`, `sum`, `math.dist` and
+lambda code repeated the test. `is_tuple_type` now reads the name of the IREP2 struct, is static, and also takes a `type2tc`; the nine
+places call it. No refusal changed. Still legacy: the code that reads the components after the test, and the tests for the `Optional`,
+dict and class structs.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1639 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, chosen by a grep for tuple constructs and lambdas, and a sample of the rest; none of
+142781 calls disagrees. The `--goto-functions-only` output of the 487 programs with a true answer is identical to master's, apart from
+timings, temporary paths, `__file__`, `unpack` and `compvar` names. The test now migrates the members of every struct it is asked about,
+and `migrate_type` crashes on an array without a size; no program gave the frontend such a struct.
+
+Each of the replaced tests was then made to answer false on its own, in up to 14 of the tests where it answers true. Existing tests
+change verdict for all but two (for example `github_9790_len` for `len`, `github_3589` for `math.dist`, `github_12913` for a lambda). The
+new `irep2_tuple_of_class_sort_unsupported` pins one of them, the refusal to sort tuples that hold a class with its own `__lt__`. The other
+is not pinned: when the test of a name passed to `len` answers false, `len` asks again after converting its argument.
+`irep2_class_named_like_tuple{,_fail}` fail if a class called `tuple_pair` is taken for a tuple, `irep2_tuple_of_int_sort` fails if no
+struct is, and a unit test covers the predicate. `irep2_tuple_of_int_sort_fail` fails to verify either way.
+
+After a merge of the master that holds entries 256 and 257, the 487 tests with a true answer and the five new ones give their expected
+result under Bitwuzla or the solver their flags name; five of them are KNOWNBUG or FUTURE. Under Z3 491 do;
+`github_10234_conflicting_member_lists_unsupported` gives no verdict in 60 s, on master either. Unit tests 1098/1098. The comparison of
+answers and of GOTO output is from before that merge. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 259. The Optional struct test reads the IREP2 type (2026-12-25)
+
+An `Optional` of a scalar or a tuple is a struct whose tag starts with `tag-Optional_`. `type_utils::is_optional_struct`, which most of the
+Python frontend already called, read that tag from the legacy type, and six places in the attribute, subscript, `return` and call code
+repeated the test. It now reads the name of the IREP2 struct and also takes a `type2tc`; the six places call it or `wrap_if_optional`. No
+refusal changed. Entry 258 is the tuple test (#13344). Still legacy: the code that reads `is_none` and `value` after the test,
+`should_skip_type_assertion` in `util/lang`, and the test in `python_lambda.cpp`, which searches for `Optional_` anywhere in the tag and
+so also accepts a class with that in its name.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1430 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 830 a grep for `None`, `Optional`, `.get(` and similar constructs selects, and 600
+of the rest. 1409 ask the question, 257 get a true answer, and none of 280355 calls disagrees. The `--goto-functions-only` output of all
+1430 is identical to master's, apart from timings, temporary paths, `unpack` and `compvar` names and two temporaries named after an
+address. The test now migrates the members of every struct it is asked about, and `migrate_type` crashes on an array without a size; no
+program gave the frontend such a struct.
+
+Each of the six places was then made to answer false, one at a time. Existing tests change for five (for example `github_9843{,_fail}`
+for a subscript, `dict_get_struct_attribute{,_fail}` for an attribute, `optional_int_param{,_fail}` for an argument). The sixth, the result
+of a call that is returned, had no test: the new `irep2_optional_return_call{,_fail}` pin it. `irep2_optional_bare_return{,_fail}` and
+`irep2_optional_keyword_default{,_fail}` add a failing half for a bare `return` and for a default. Only the unit test pins that a class
+named `Optional_pair` is not taken for an `Optional`: no program was found that gives the test such a class as a struct with a visible
+effect.
+
+Of the 257 tests with a true answer, three are KNOWNBUG and still fail. The other 254 and the six new ones pass under Bitwuzla or the
+solver their flags name, and under Z3. Unit tests 1098/1098. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage
+build.
+
+## 260. The complex type tests read the IREP2 type (2026-12-25)
+
+A Python `complex` is a struct named `complex`, or `complex64` for the NumPy scalar. `is_complex_type` and `is_complex64_type`, which entry
+247 left, compared the tag of the legacy struct. They now ask `is_complex_struct` and `is_complex64_struct`, which take a `type2tc`, and
+`complex_part`, `complex_member` and `complex_as_element` ask those directly. The new names are needed: IREP2 generates an
+`is_complex_type(const type2tc &)` for the C `_Complex` kind, which is false for a Python `complex`. `complex_part` searched the name for
+`complex64` and now compares all of it. No refusal changed. Still legacy: the callers, which hold a `typet`, and the dict struct test.
+
+Evidence: an instrumented build compared the old and new answer at each call over 769 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 269 a grep for `complex`, `cmath` and imaginary literals selects, and 500 of the
+rest. None of 179024 calls disagrees; 15267 answer true. The `--goto-functions-only` output of all of them is identical to master's, apart
+from timings, temporary paths, `__file__`, `unpack` and `compvar` names. That build migrated the whole struct, which crashed the unit test
+of `is_numpy_scalar_type` on a struct holding an array without a size. `migrate_struct_name` now migrates the name alone, and the output
+of the 769 programs is the same again. `is_optional_struct` (entry 259) still has that limit and could use it.
+
+The answers were then broken one at a time. `irep2_numpy_complex64_scalar{,_fail}` change verdict when `complex64` is not recognised,
+`irep2_numpy_complex64_conjugate_unsupported` when the refusal is lost, and `irep2_class_named_like_complex64{,_fail}` when a class is
+matched by a prefix of its name. The unit test pins each answer and the two widths.
+
+Two defects, both on master too, are not fixed here. `complex(z)` of a `complex64` is not widened, so `complex(z) == 0.1 + 0.2j` verifies
+although it is false in NumPy. A user class named exactly `complex64` is taken for the NumPy scalar.
+
+Unit tests 1102/1102. Of the tests the grep selects, the new ones included, 224 give their expected result under Bitwuzla or the solver
+they pin. Under Z3 210 do; the other 14 (complex powers, eigenvalues and nondeterministic complex values) give none within 100 s and
+15 GB, as on master. Not run: the 46 THOROUGH `cmath` tests on the final code, the full python and numpy labels, SV-COMP, an instrumented
+coverage build.
+
+## 261. The dict type test reads the IREP2 type (2026-12-25)
+
+A Python `dict` is a struct named `__python_dict__`. `python_dict_handler::is_dict_type`, which entry 260 left, compared the
+tag of the legacy struct. It now reads the name of the IREP2 struct through `migrate_struct_name` (entry 260), is static, and also takes a
+`type2tc`. `receiver_is_non_dict_object`, which repeated the test, calls it, and ten places drop a struct check that it already makes. No
+refusal changed. Still legacy: the callers, which hold a `typet`, and the code that reads the tag of a class struct.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1825 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 1425 a grep for dict displays, annotations and methods selects, and 400 of the rest.
+None of 78314 calls disagrees; 4493, in 924 programs, answer true. The `--goto-functions-only` output of all of them is identical to master's,
+apart from timings, temporary paths, `__file__`, `unpack` and `compvar` names and a temporary named after an address.
+
+The answers were then broken one at a time. `irep2_class_named_like_dict` changes verdict when a class is matched by a prefix of its name,
+`irep2_dict_receiver_get` when no struct is a dict or every struct receiver is taken for an instance, and
+`irep2_dict_update_class_unsupported` loses its refusal in the last two cases. The two `_fail` tests fail to verify either way. No test was
+found that changes when `receiver_is_non_dict_object` takes every named receiver for a dict: `receiver_class_defines_method`, asked next,
+answers for the classes tried.
+
+Unit tests 1103/1103. The 924 programs with a true answer and the five new tests: seven are KNOWNBUG or FUTURE and still fail. Under Bitwuzla or
+the solver their flags name the other 922 pass, `github_11484` in more than 100 s. Under Z3 904 do; the other 18 give no verdict in 100 s, on
+master either. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.

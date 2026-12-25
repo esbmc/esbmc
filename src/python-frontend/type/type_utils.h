@@ -256,11 +256,17 @@ public:
            kind == double_type2() || is_bool_type(kind) || is_complex_type(t);
   }
 
-  // The Optional<T> struct type_handler::build_optional_type makes.
+  // The Optional<T> struct type_handler::build_optional_type makes. A struct is
+  // migrated whole, so none of its members may be an array without a size.
+  static bool is_optional_struct(const type2tc &t)
+  {
+    return is_struct_type(t) &&
+           to_struct_type(t).name.as_string().starts_with("tag-Optional_");
+  }
+
   static bool is_optional_struct(const typet &t)
   {
-    return t.is_struct() &&
-           to_struct_type(t).tag().as_string().starts_with("tag-Optional_");
+    return t.is_struct() && is_optional_struct(migrate_type(t));
   }
 
   // Optional[str]: a pointer to an unsized char array, NULL for None.
@@ -286,6 +292,13 @@ public:
   static bool is_none_type(const typet &t)
   {
     return t.is_pointer() && is_bool_type(scalar_kind(t.subtype()));
+  }
+
+  /// Whether a function returning @p t yields nothing a postcondition could
+  /// name: `-> None` or no annotation.
+  static bool returns_no_value(const typet &t)
+  {
+    return t.is_nil() || is_none_type(t) || t.is_empty();
   }
 
   /// The `#cpp_type` of an integer type; empty for any other type.
@@ -414,6 +427,19 @@ public:
     }
 
     return flags;
+  }
+
+  /// Whether @p annotation names a set type: `set`, `Set`, `frozenset`, or one
+  /// of them subscripted.
+  static bool is_set_annotation(const nlohmann::json &annotation)
+  {
+    if (!annotation.is_object())
+      return false;
+    const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
+                                   ? annotation["value"]
+                                   : annotation;
+    const std::string name = base.value("id", "");
+    return name == "set" || name == "Set" || name == "frozenset";
   }
 
   // Whether an annotation spells a union with None (`T | None`,

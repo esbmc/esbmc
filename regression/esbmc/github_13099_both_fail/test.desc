@@ -1,0 +1,8 @@
+CORE
+main.c
+--multi-property
+^  FAILED .*line 17 +dereference failure: NULL pointer \[p\]$
+^  FAILED .*line 17 +dereference failure: NULL pointer \[p->n\]$
+^  FAILED .*line 18 +dereference failure: NULL pointer \[r\]$
+^  FAILED .*line 18 +dereference failure: NULL pointer \[\(signed int \*\)p\]$
+^VERIFICATION FAILED$

@@ -4,6 +4,7 @@
 #include <optional>
 #include <limits>
 #include <optional>
+#include <set>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -571,6 +572,36 @@ static bool fits_in_width(const BigInt &value, unsigned width, bool is_signed);
 static bool is_all_ones_constant(const expr2tc &e);
 static bool coerce_to_common_type(expr2tc &a, expr2tc &b);
 
+/// p + C -> p + C', the signed step that moves p by as many bytes, when C steps
+/// scale past the address width: `int *` plus 2^62 + 1 is plus 1. The folds
+/// that cancel a shared base keep C as the distance and need this form
+/// (#13253).
+static expr2tc
+wrap_pointer_step(const type2tc &type, const expr2tc &ptr, const expr2tc &step)
+{
+  const type2tc &pointee = to_pointer_type(type).subtype;
+  if (
+    !is_pointer_type(ptr) || !is_constant_int2t(step) ||
+    is_empty_type(pointee) || is_code_type(pointee) ||
+    (is_symbol_type(pointee) && !migrate_namespace_lookup))
+    return expr2tc();
+
+  try
+  {
+    const BigInt size = type_byte_size(pointee, migrate_namespace_lookup);
+    const BigInt &count = to_constant_int2t(step).value;
+    const BigInt bytes = binary2integer(
+      integer2binary(count * size, ptraddr_type2()->get_width()), true);
+    if (bytes == count * size || bytes % size != 0)
+      return expr2tc();
+    return add2tc(type, ptr, from_integer(bytes / size, index_type2()));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
 /// (p + C1) + C2 -> p + (C1 + C2), for a pointer-typed add.
 ///
 /// Symex sometimes calls do_simplify() directly after renaming a pointer
@@ -628,6 +659,15 @@ static expr2tc simplify_pointer_add_const(
              ? base
              : add2tc(type, base, folded);
   };
+
+  if (
+    expr2tc wrapped = wrap_pointer_step(type, side_1, side_2);
+    !is_nil_expr(wrapped))
+    return wrapped;
+  if (
+    expr2tc wrapped = wrap_pointer_step(type, side_2, side_1);
+    !is_nil_expr(wrapped))
+    return wrapped;
 
   expr2tc base, constant;
   if (
@@ -932,13 +972,18 @@ static bool coerce_to_common_type(expr2tc &a, expr2tc &b)
 /// Decompose an address into the object it is rooted at and its constant byte
 /// offset within it, walking constant subscripts and members and looking
 /// through the pointer casts a byte-distance idiom spells. False when any step
-/// is not a compile-time constant, which leaves the difference unfolded.
+/// is not a compile-time constant or a cast drops address bits, which leaves
+/// the difference unfolded.
 static bool
 address_root_and_offset(const expr2tc &e, expr2tc &root, BigInt &offset)
 {
   expr2tc addr = e;
   while (is_typecast2t(addr))
+  {
+    if (addr->type->get_width() < config.ansi_c.pointer_width())
+      return false;
     addr = to_typecast2t(addr).from;
+  }
   if (is_add2t(addr) && is_pointer_type(addr))
   {
     const add2t &sum = to_add2t(addr);
@@ -1025,6 +1070,51 @@ fold_address_difference(const expr2tc &a, const expr2tc &b, const type2tc &type)
   }
 }
 
+static bool split_address_sum(
+  const expr2tc &sum,
+  expr2tc &addr,
+  expr2tc &plus,
+  expr2tc &minus);
+
+/// `((uintptr_t)p + k) - (uintptr_t)q` as k plus the constant distance from q
+/// to p, when both point into one object. The offset of a read through
+/// `(uintptr_t)p + k` is this difference, and with the addresses left in it
+/// known_low_bits cannot tell which bytes the read may reach (plan §16, Q6).
+static expr2tc fold_integer_address_difference(
+  const expr2tc &a,
+  const expr2tc &b,
+  const type2tc &type)
+{
+  expr2tc addr, plus, minus;
+  if (
+    config.ansi_c.cheri || !is_bv_type(type) ||
+    type->get_width() != config.ansi_c.pointer_width() || !is_typecast2t(b) ||
+    !split_address_sum(a, addr, plus, minus))
+    return expr2tc();
+
+  try
+  {
+    expr2tc root_a, root_b;
+    BigInt off_a, off_b;
+    if (
+      !address_root_and_offset(addr, root_a, off_a) ||
+      !address_root_and_offset(b, root_b, off_b) || root_a != root_b)
+      return expr2tc();
+
+    const expr2tc moved = sub2tc(
+      type,
+      typecast_check_return(type, plus),
+      typecast_check_return(type, minus));
+    if (off_a < off_b)
+      return sub2tc(type, moved, constant_int2tc(type, off_b - off_a));
+    return add2tc(type, moved, constant_int2tc(type, off_a - off_b));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
 /// (w + x) - (y + z) with one shared addend cancels the common term; nil when
 /// no addend is shared or the surviving pair cannot be rebuilt.
 ///
@@ -1101,8 +1191,9 @@ static expr2tc fold_pointer_minus_const(
     constant_int2tc(side_2->type, -to_constant_int2t(side_2).value));
 }
 
-/// The two folds a subtraction over addresses has: the distance between two of
-/// them, and a decrement re-spelled as an increment.
+/// The folds a subtraction over addresses has: the distance between two of
+/// them, as pointers or as integers, and a decrement re-spelled as an
+/// increment.
 static expr2tc fold_pointer_sub(
   const type2tc &type,
   const expr2tc &side_1,
@@ -1110,6 +1201,11 @@ static expr2tc fold_pointer_sub(
 {
   if (
     expr2tc diff = fold_address_difference(side_1, side_2, type);
+    !is_nil_expr(diff))
+    return diff;
+
+  if (
+    expr2tc diff = fold_integer_address_difference(side_1, side_2, type);
     !is_nil_expr(diff))
     return diff;
 
@@ -4228,8 +4324,107 @@ static bool bounds_operand(
   return upper && to >= from && v < power(2, to) - power(2, from - 1);
 }
 
+/// Cut the upper bound \p hi, meaningless until \p have_hi, to \p v.
+static void cut_upper(const BigInt &v, BigInt &hi, bool &have_hi)
+{
+  hi = have_hi ? std::min(hi, v) : v;
+  have_hi = true;
+}
+
+/// Raise the lower bound \p lo, meaningless until \p have_lo, to \p v.
+static void raise_lower(const BigInt &v, BigInt &lo, bool &have_lo)
+{
+  lo = have_lo ? std::max(lo, v) : v;
+  have_lo = true;
+}
+
+static void narrow_by_comparison(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
+static void narrow_by_relation(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
+static void narrow_by_condition(
+  const expr2tc &cond,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations);
+
+/// narrow_by_condition for one \p arm of a disjunction. A relation in it may
+/// use what the arm says of the other side. Only a conjunction says more than
+/// the relation, and assuming the rest of a long disjunction in each of its
+/// arms would make the scans quadratic.
+static void narrow_by_arm(
+  const expr2tc &arm,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations)
+{
+  std::optional<simplify_assumptions> holds;
+  if (relations && is_and2t(arm))
+    holds.emplace(arm);
+  narrow_by_condition(arm, e, lo, hi, have_lo, have_hi, relations);
+}
+
+/// Tighten [\p lo, \p hi] by \p cond: a comparison; a conjunction, by both its
+/// arms; or a disjunction, by the range covering both, since either arm may be
+/// the true one. Comparisons with a non-constant count only if \p relations.
+static void narrow_by_condition(
+  const expr2tc &cond,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations)
+{
+  if (is_comparison_expr(cond))
+  {
+    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+    if (relations)
+      narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
+    return;
+  }
+  if (!is_and2t(cond) && !is_or2t(cond))
+    return;
+  const expr2tc &side_1 = *cond->get_sub_expr(0);
+  const expr2tc &side_2 = *cond->get_sub_expr(1);
+  if (is_and2t(cond))
+  {
+    narrow_by_condition(side_1, e, lo, hi, have_lo, have_hi, relations);
+    narrow_by_condition(side_2, e, lo, hi, have_lo, have_hi, relations);
+    return;
+  }
+  BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
+  bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
+  narrow_by_arm(side_1, e, alo, ahi, have_alo, have_ahi, relations);
+  if (!have_alo && !have_ahi)
+    return;
+  narrow_by_arm(side_2, e, blo, bhi, have_blo, have_bhi, relations);
+  if (have_ahi && have_bhi)
+    cut_upper(std::max(ahi, bhi), hi, have_hi);
+  if (have_alo && have_blo)
+    raise_lower(std::min(alo, blo), lo, have_lo);
+}
+
 /// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
-/// of it, against a constant.
+/// of it, against a constant. \p lo may be negative.
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4238,8 +4433,6 @@ static void narrow_by_comparison(
   bool &have_lo,
   bool &have_hi)
 {
-  if (!is_comparison_expr(cmp))
-    return;
   const expr2tc &side_1 = *cmp->get_sub_expr(0);
   const expr2tc &side_2 = *cmp->get_sub_expr(1);
   const bool e_left = is_constant_int2t(side_2);
@@ -4253,51 +4446,72 @@ static void narrow_by_comparison(
     return;
   if (upper)
   {
-    hi = have_hi && hi < v ? hi : v;
-    have_hi = true;
-    // lo starts at 0, so there is nothing to tighten.
-    have_lo |= non_negative;
+    cut_upper(v, hi, have_hi);
+    if (non_negative)
+      raise_lower(0, lo, have_lo);
   }
-  if ((!upper || is_equality2t(cmp)) && v >= 0)
-  {
-    lo = have_lo && lo > v ? lo : v;
-    have_lo = true;
-  }
+  if (!upper || is_equality2t(cmp))
+    raise_lower(v, lo, have_lo);
 }
 
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
 
-/// The largest value \p hi of \p e, which may be negative when it is a symbol.
-static bool upper_bound(const expr2tc &e, BigInt &hi)
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi);
+
+/// The largest value v of \p e when \p upper, otherwise the least one. Either
+/// may be negative when e is a symbol.
+static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
-  // Two relations could each wait on the other's bound: `i < n && n < i`.
-  const simplify_assumptions constant_only(+[](const expr2tc &cond) {
-    return is_comparison_expr(cond) &&
-           (is_constant_int2t(*cond->get_sub_expr(0)) ||
-            is_constant_int2t(*cond->get_sub_expr(1)));
-  });
-  BigInt lo;
-  if (non_negative_bound(e, lo, hi))
-    return true;
-  bool have_lo = false, have_hi = false;
-  if (is_symbol2t(e))
-    simplify_assumptions::for_each([&](const expr2tc &cond) {
-      narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
-    });
-  return have_hi;
+  BigInt lo = 0, hi;
+  bool have_lo, have_hi;
+  if (!is_symbol2t(e))
+    have_lo = have_hi = non_negative_bound(e, lo, hi);
+  else
+  {
+    have_lo = is_unsignedbv_type(e);
+    have_hi = have_lo || is_signedbv_type(e);
+    if (have_hi)
+      hi = power(2, e->type->get_width() - (have_lo ? 0 : 1)) - 1;
+    narrow_by_assumptions(e, lo, hi, have_lo, have_hi);
+  }
+  v = upper ? hi : lo;
+  return upper ? have_hi : have_lo;
 }
 
-/// Lower \p hi by \p cmp when it puts \p e, or a cast of it, below a
-/// non-constant that upper_bound bounds.
+/// The bound \p v that `side <= k + strict` gives \p e when \p upper, or that
+/// `side >= k + strict` does. False when bounds_operand rejects it.
+static bool related_bound(
+  const expr2tc &side,
+  const expr2tc &k,
+  const expr2tc &e,
+  bool upper,
+  const BigInt &strict,
+  BigInt &v,
+  bool &non_negative)
+{
+  if (
+    !bounds_operand(side, e, upper, 0, non_negative) ||
+    !operand_bound(k, upper, v))
+    return false;
+  v += strict;
+  return bounds_operand(side, e, upper, v, non_negative);
+}
+
+/// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
+/// of it, against a non-constant that operand_bound bounds.
 static void narrow_by_relation(
   const expr2tc &cmp,
   const expr2tc &e,
+  BigInt &lo,
   BigInt &hi,
   bool &have_lo,
   bool &have_hi)
 {
-  if (!is_comparison_expr(cmp))
-    return;
   for (const bool e_left : {true, false})
   {
     const expr2tc &side = *cmp->get_sub_expr(e_left ? 0 : 1);
@@ -4306,37 +4520,102 @@ static void narrow_by_relation(
     BigInt strict, v;
     if (
       is_constant_int2t(k) || side->type != k->type ||
-      !comparison_bound(cmp, e_left, 0, upper, strict) || !upper ||
-      !bounds_operand(side, e, upper, 0, non_negative) || !upper_bound(k, v))
+      !comparison_bound(cmp, e_left, 0, upper, strict))
       continue;
-    v += strict;
-    if (!bounds_operand(side, e, upper, v, non_negative))
-      continue;
-    hi = have_hi && hi < v ? hi : v;
-    have_hi = true;
-    have_lo |= non_negative;
+    if (upper && related_bound(side, k, e, true, strict, v, non_negative))
+    {
+      cut_upper(v, hi, have_hi);
+      if (non_negative)
+        raise_lower(0, lo, have_lo);
+    }
+    if (
+      (!upper || is_equality2t(cmp)) &&
+      related_bound(side, k, e, false, strict, v, non_negative))
+      raise_lower(v, lo, have_lo);
   }
 }
 
-static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
+/// Tighten [\p lo, \p hi] by the conditions the simplifier may assume about the
+/// symbol \p e.
+static void narrow_by_assumptions(
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi)
+{
+  // The symbols whose relations the query in progress follows. Each is followed
+  // once, so `i < n && n < i` ends; the limit bounds the scans of the
+  // conditions and the recursion on a long chain.
+  static thread_local std::vector<expr2tc> followed;
+  constexpr size_t max_followed = 8;
+  const bool outermost = followed.empty();
+  const bool follow =
+    followed.size() < max_followed &&
+    std::find(followed.begin(), followed.end(), e) == followed.end();
+  if (follow)
+    followed.push_back(e);
+  simplify_assumptions::for_each([&](const expr2tc &cond) {
+    narrow_by_condition(cond, e, lo, hi, have_lo, have_hi, follow);
+  });
+  if (outermost)
+    followed.clear();
+}
 
-/// Bounds on the symbol \p e from its type, when unsigned, and the conditions
-/// the simplifier may assume, or, when it copies a `?:`, those of the `?:`.
+/// Add to \p excluded the constant that \p cmp says \p e, or an integer cast of
+/// it, differs from. No width check: a constant of the cast's type that \p e
+/// equals converts to itself.
+static void collect_excluded(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  std::set<BigInt> &excluded)
+{
+  if (!is_notequal2t(cmp))
+    return;
+  const notequal2t &ne = to_notequal2t(cmp);
+  const bool e_left = is_constant_int2t(ne.side_2);
+  const expr2tc &k = e_left ? ne.side_2 : ne.side_1;
+  const expr2tc &side = e_left ? ne.side_1 : ne.side_2;
+  if (!is_constant_int2t(k))
+    return;
+  if (
+    side == e ||
+    (is_bv_type(side) && is_typecast2t(side) && to_typecast2t(side).from == e))
+    excluded.insert(to_constant_int2t(k).value);
+}
+
+static bool
+operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi);
+
+/// Bounds on \p e from its type, whose largest value is \p max, its operator,
+/// or that of the value it copies when a symbol, and the conditions the
+/// simplifier may assume. A condition on a computed copy names the computation,
+/// so one is looked up as well.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  bool have_lo = is_unsignedbv_type(e), have_hi = have_lo;
+  bool have_lo = is_unsignedbv_type(e), have_hi = true;
   lo = 0;
   hi = max;
   expr2tc key = e;
-  simplify_assumptions::canonicalise(key);
-  if (is_if2t(key))
-    return selected_bound(to_if2t(key), lo, hi);
-  simplify_assumptions::for_each([&](const expr2tc &cond) {
-    narrow_by_comparison(cond, key, lo, hi, have_lo, have_hi);
-    narrow_by_relation(cond, key, hi, have_lo, have_hi);
-  });
-  return have_lo && have_hi && lo <= hi && hi <= max;
+  if (is_symbol2t(e))
+    simplify_assumptions::canonicalise(key);
+  BigInt vlo, vhi;
+  if (!is_symbol2t(key) && operator_bound(key, max, vlo, vhi))
+  {
+    lo = vlo;
+    hi = vhi;
+    have_lo = have_hi = true;
+  }
+  narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
+  std::set<BigInt> excluded;
+  simplify_assumptions::for_each(
+    [&](const expr2tc &cond) { collect_excluded(cond, key, excluded); });
+  while (lo <= hi && excluded.count(hi))
+    --hi;
+  while (lo <= hi && excluded.count(lo))
+    ++lo;
+  return have_lo && have_hi && lo >= 0 && lo <= hi && hi <= max;
 }
 
 /// Bounds on `c ? a : b`: those of \p a, under \p c, and of \p b, joined.
@@ -4355,23 +4634,46 @@ static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi)
   return true;
 }
 
-/// non_negative_bound of `x << k` for a constant k, as x * 2^k.
+/// Bounds on 2^k for a shift count \p k below \p width.
+static bool
+shift_scale_bound(const expr2tc &k, unsigned width, BigInt &lo, BigInt &hi)
+{
+  if (!non_negative_bound(k, lo, hi) || hi >= width)
+    return false;
+  lo = power(2, lo.to_uint64());
+  hi = power(2, hi.to_uint64());
+  return true;
+}
+
+/// non_negative_bound of `x << k`, as x * 2^k.
 static bool
 shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  if (!is_constant_int2t(shl.side_2) || !non_negative_bound(shl.side_1, lo, hi))
+  BigInt least, greatest;
+  if (
+    !shift_scale_bound(shl.side_2, shl.type->get_width(), least, greatest) ||
+    !non_negative_bound(shl.side_1, lo, hi))
     return false;
-  const BigInt &k = to_constant_int2t(shl.side_2).value;
-  if (k < 0 || k >= shl.type->get_width())
-    return false;
-  const BigInt scale = power(2, k.to_uint64());
-  lo *= scale;
-  hi *= scale;
+  lo *= least;
+  hi *= greatest;
   return hi <= max;
 }
 
-/// non_negative_bound of `x / c` for a constant c > 0, and of `x >> c`, which
-/// is `x / 2^c` once x is known not to be negative.
+/// non_negative_bound of `x - y`, when no value of x is below one of y.
+static bool sub_bound(const sub2t &sub, BigInt &lo, BigInt &hi)
+{
+  BigInt ylo, yhi;
+  if (
+    !non_negative_bound(sub.side_1, lo, hi) ||
+    !non_negative_bound(sub.side_2, ylo, yhi) || lo < yhi)
+    return false;
+  lo -= yhi;
+  hi -= ylo;
+  return true;
+}
+
+/// non_negative_bound of `x / c` for c > 0, and of `x >> c`, which is
+/// `x / 2^c` once x is known not to be negative.
 static bool quotient_bound(
   const expr2tc &x,
   const expr2tc &c,
@@ -4379,19 +4681,32 @@ static bool quotient_bound(
   BigInt &lo,
   BigInt &hi)
 {
-  if (!is_constant_int2t(c) || !non_negative_bound(x, lo, hi))
+  BigInt least, greatest;
+  if (
+    !non_negative_bound(x, lo, hi) ||
+    !(shift ? shift_scale_bound(c, x->type->get_width(), least, greatest)
+            : non_negative_bound(c, least, greatest)) ||
+    least <= 0)
     return false;
-  BigInt divisor = to_constant_int2t(c).value;
-  if (shift)
-  {
-    if (divisor < 0 || divisor >= x->type->get_width())
-      return false;
-    divisor = power(2, divisor.to_uint64());
-  }
-  if (divisor <= 0)
+  lo /= greatest;
+  hi /= least;
+  return true;
+}
+
+/// non_negative_bound of `x % y`, below y and at most x. A zero y gives
+/// neither: the remainder is then x in a bit-vector and arbitrary in an integer
+/// encoding.
+static bool remainder_bound(const modulus2t &mod, BigInt &lo, BigInt &hi)
+{
+  BigInt ylo, yhi;
+  if (!non_negative_bound(mod.side_2, ylo, yhi) || ylo.is_zero())
     return false;
-  lo /= divisor;
-  hi /= divisor;
+  const bool have_x = non_negative_bound(mod.side_1, lo, hi);
+  // A signed dividend may be negative, and so may its remainder.
+  if (!have_x && !is_unsignedbv_type(mod.type))
+    return false;
+  hi = have_x ? std::min(hi, yhi - 1) : yhi - 1;
+  lo = 0;
   return true;
 }
 
@@ -4427,40 +4742,20 @@ static bool bitor_bound(
   return true;
 }
 
-/// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
-/// in them without wrapping: built from non-negative constants, symbols the
-/// simplify_assumptions or an unsigned type bound, `%` and `&` by a constant,
-/// `<<`, `>>` and `/` by a constant, `?:` of two so bounded values (the true
-/// one under its condition), and `+`, `*`, `|`, `^` and casts of operands so
-/// bounded. False when no such bounds are known.
-static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
+/// non_negative_bound of \p e from its operator and the bounds of its operands.
+static bool
+operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
-    return false;
-  const unsigned width = e->type->get_width();
-  const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
   BigInt alo, ahi, blo, bhi;
   switch (e->expr_id)
   {
-  case expr2t::symbol_id:
-    return assumed_bound(e, max, lo, hi);
   case expr2t::constant_int_id:
     lo = hi = to_constant_int2t(e).value;
     return hi >= 0 && hi <= max;
   case expr2t::typecast_id:
     return non_negative_bound(to_typecast2t(e).from, lo, hi) && hi <= max;
   case expr2t::modulus_id:
-  {
-    const modulus2t &mod = to_modulus2t(e);
-    if (
-      !is_constant_int2t(mod.side_2) ||
-      to_constant_int2t(mod.side_2).value <= 0)
-      return false;
-    lo = 0;
-    hi = to_constant_int2t(mod.side_2).value - 1;
-    // A signed dividend may be negative, and so may its remainder.
-    return is_unsignedbv_type(e) || non_negative_bound(mod.side_1, alo, ahi);
-  }
+    return remainder_bound(to_modulus2t(e), lo, hi);
   case expr2t::bitand_id:
     return bitand_bound(to_bitand2t(e), lo, hi);
   case expr2t::div_id:
@@ -4484,6 +4779,8 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
     return selected_bound(to_if2t(e), lo, hi);
   case expr2t::shl_id:
     return shl_bound(to_shl2t(e), max, lo, hi);
+  case expr2t::sub_id:
+    return sub_bound(to_sub2t(e), lo, hi);
   case expr2t::add_id:
     if (
       !non_negative_bound(to_add2t(e).side_1, alo, ahi) ||
@@ -4505,31 +4802,53 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
   }
 }
 
+/// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
+/// in them: built from non-negative constants, booleans, symbols the
+/// simplify_assumptions or an unsigned type bound, `&` by a constant, `?:` of
+/// two so bounded values (the true one under its condition), and `+`, `-`, `*`,
+/// `/`, `%`, `<<`, `>>`, `|`, `^` and casts of operands so bounded. False when
+/// no such bounds are known.
+static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
+{
+  lo = 0;
+  hi = 1;
+  if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
+    return is_bool_type(e);
+  const unsigned width = e->type->get_width();
+  const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
+  if (is_constant_int2t(e) || is_typecast2t(e))
+    return operator_bound(e, max, lo, hi);
+  return assumed_bound(e, max, lo, hi);
+}
+
 /// The byte position, inside the object \p size bytes long, of the address
-/// \p offset bytes into it moved by \p k: a constant, or nil when the result
-/// may fall outside. A non-constant \p k must be bounded.
+/// \p offset bytes into it moved up by \p plus and down by \p minus: a
+/// constant, or nil when the result may fall outside. Unless both are constant,
+/// both must be bounded.
 static expr2tc position_in_object(
   const BigInt &offset,
-  const expr2tc &k,
-  bool add,
+  const expr2tc &plus,
+  const expr2tc &minus,
   const BigInt &size)
 {
-  if (!is_constant_int2t(k))
+  if (!is_constant_int2t(plus) || !is_constant_int2t(minus))
   {
-    BigInt lo, hi;
+    BigInt plo, phi, mlo, mhi;
     if (
-      !non_negative_bound(k, lo, hi) ||
-      (add ? offset + hi >= size : hi > offset || offset - lo >= size))
+      !non_negative_bound(plus, plo, phi) ||
+      !non_negative_bound(minus, mlo, mhi) || offset + plo < mhi ||
+      offset + phi - mlo >= size)
       return expr2tc();
-    const expr2tc o = constant_int2tc(ptraddr_type2(), offset);
-    const expr2tc moved = typecast2tc(ptraddr_type2(), k);
-    if (add)
-      return add2tc(ptraddr_type2(), o, moved);
-    return sub2tc(ptraddr_type2(), o, moved);
+    const type2tc type = ptraddr_type2();
+    return sub2tc(
+      type,
+      add2tc(type, constant_int2tc(type, offset), typecast2tc(type, plus)),
+      typecast2tc(type, minus));
   }
   const BigInt modulus = power(2, config.ansi_c.pointer_width());
-  const BigInt &kv = to_constant_int2t(k).value;
-  BigInt at = (add ? offset + kv : offset - kv) % modulus;
+  BigInt at =
+    (offset + to_constant_int2t(plus).value - to_constant_int2t(minus).value) %
+    modulus;
   if (at < 0)
     at += modulus;
   if (at >= size)
@@ -4537,17 +4856,17 @@ static expr2tc position_in_object(
   return constant_int2tc(ptraddr_type2(), at);
 }
 
-/// (T *)((uintptr_t)&x + k) and (T *)((uintptr_t)&x - k), for a constant k or
-/// a k bounded by non_negative_bound, as (T *)((char *)&x + o) when the
-/// address lands at byte o inside x, so the object-by-address chain of
-/// convert_typecast_to_ptr is not built (plan §16, Q6). Outside x, one past its
-/// end included, the integer may name another object in some layout, which
-/// only the chain models, so that stays.
+/// (T *)((uintptr_t)&x + plus - minus), for constant terms or terms bounded by
+/// non_negative_bound, as (T *)((char *)&x + o) when the address lands at byte
+/// o inside x, so the object-by-address chain of convert_typecast_to_ptr is not
+/// built (plan §16, Q6). Outside x, one past its end included, the integer may
+/// name another object in some layout, which only the chain models, so that
+/// stays.
 static expr2tc fold_cast_of_address_offset(
   const type2tc &type,
   const typecast2t &addr,
-  const expr2tc &k,
-  bool add)
+  const expr2tc &plus,
+  const expr2tc &minus)
 {
   const unsigned width = config.ansi_c.pointer_width();
   if (!is_pointer_type(addr.from) || addr.type->get_width() != width)
@@ -4562,7 +4881,10 @@ static expr2tc fold_cast_of_address_offset(
       is_code_type(root))
       return expr2tc();
     const expr2tc at = position_in_object(
-      offset, k, add, type_byte_size(root->type, migrate_namespace_lookup));
+      offset,
+      plus,
+      minus,
+      type_byte_size(root->type, migrate_namespace_lookup));
     if (is_nil_expr(at))
       return expr2tc();
     const type2tc bytes = pointer_type2tc(get_uint8_type());
@@ -4574,6 +4896,49 @@ static expr2tc fold_cast_of_address_offset(
   {
     return expr2tc();
   }
+}
+
+/// \p sum as \p addr + \p plus - \p minus, with \p addr the integer of an
+/// address and the rest the other terms of the nested sums around it, 0 where
+/// there are none. False for a sum of pointer type, whose terms count elements
+/// and not bytes.
+static bool split_address_sum(
+  const expr2tc &sum,
+  expr2tc &addr,
+  expr2tc &plus,
+  expr2tc &minus)
+{
+  if (!is_bv_type(sum))
+    return false;
+  const auto is_address = [](const expr2tc &e) {
+    return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
+  };
+  addr = sum;
+  plus = minus = gen_zero(sum->type);
+  // The difference of two pointers counts elements, so stop at one.
+  while (is_add2t(addr) ||
+         (is_sub2t(addr) && is_bv_type(to_sub2t(addr).side_1)))
+  {
+    if (is_sub2t(addr))
+    {
+      minus = add2tc(sum->type, to_sub2t(addr).side_2, minus);
+      addr = expr2tc(to_sub2t(addr).side_1);
+      continue;
+    }
+    const expr2tc l = to_add2t(addr).side_1, r = to_add2t(addr).side_2;
+    // Follow one operand only: walking both is exponential on a shared sum.
+    const bool l_is_sum = is_add2t(l) || (is_sub2t(l) && !is_add2t(r));
+    const bool k_on_right = is_address(l) || (l_is_sum && !is_address(r));
+    plus = add2tc(sum->type, k_on_right ? r : l, plus);
+    addr = k_on_right ? l : r;
+  }
+  // Without this, nested sums that hold no address are simplified anew at every
+  // level, which is exponential.
+  if (!is_address(addr))
+    return false;
+  simplify(plus);
+  simplify(minus);
+  return true;
 }
 
 /// (T *)(a + k) or (T *)(a - k) for a pointer-width integer a: folded when a
@@ -4588,14 +4953,18 @@ static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
     config.ansi_c.cheri ||
     simp->type->get_width() != config.ansi_c.pointer_width())
     return expr2tc();
-  // Only a sum may carry the address on its right.
-  const bool k_on_right =
-    !add || is_if2t(l) ||
-    (is_typecast2t(l) && is_pointer_type(to_typecast2t(l).from));
+  expr2tc addr, plus, minus;
+  if (split_address_sum(simp, addr, plus, minus))
+  {
+    if (
+      expr2tc folded =
+        fold_cast_of_address_offset(type, to_typecast2t(addr), plus, minus))
+      return folded;
+  }
+  // Only a sum may carry the choice on its right.
+  const bool k_on_right = !add || is_if2t(l);
   const expr2tc &a = k_on_right ? l : r;
   const expr2tc &k = k_on_right ? r : l;
-  if (is_typecast2t(a))
-    return fold_cast_of_address_offset(type, to_typecast2t(a), k, add);
   if (!is_if2t(a))
     return expr2tc();
   const if2t &ite = to_if2t(a);
@@ -4627,26 +4996,6 @@ split_alignment_mask(const bitand2t &band, expr2tc &sum, BigInt &m)
                                                              : BigInt(0);
 }
 
-/// `(uintptr_t)p + k` or `k + (uintptr_t)p` as p and k; a bare cast has k = 0.
-static bool split_address_sum(const expr2tc &sum, expr2tc &addr, expr2tc &k)
-{
-  const auto is_address = [](const expr2tc &e) {
-    return is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from);
-  };
-  if (is_address(sum))
-  {
-    addr = sum;
-    k = gen_zero(sum->type);
-    return true;
-  }
-  if (!is_add2t(sum))
-    return false;
-  const bool k_on_right = is_address(to_add2t(sum).side_1);
-  addr = k_on_right ? to_add2t(sum).side_1 : to_add2t(sum).side_2;
-  k = k_on_right ? to_add2t(sum).side_2 : to_add2t(sum).side_1;
-  return is_address(addr);
-}
-
 /// Whether the address-space model puts the base of \p root on a multiple of
 /// \p align (smt_solver_baset::init_pointer_obj).
 static bool base_is_aligned(const expr2tc &root, const BigInt &align)
@@ -4666,14 +5015,14 @@ static bool base_is_aligned(const expr2tc &root, const BigInt &align)
 static expr2tc
 fold_cast_of_aligned_mask(const type2tc &type, const bitand2t &band)
 {
-  expr2tc sum, addr, k, root;
+  expr2tc sum, addr, plus, minus, root;
   BigInt m, offset;
   if (
     config.ansi_c.cheri || config.options.get_bool_option("int-encoding") ||
     band.type->get_width() != config.ansi_c.pointer_width())
     return expr2tc();
   const BigInt align = split_alignment_mask(band, sum, m);
-  if (align.is_zero() || !split_address_sum(sum, addr, k))
+  if (align.is_zero() || !split_address_sum(sum, addr, plus, minus))
     return expr2tc();
 
   try
@@ -4683,7 +5032,10 @@ fold_cast_of_aligned_mask(const type2tc &type, const bitand2t &band)
       !is_symbol2t(root) || is_code_type(root) || !base_is_aligned(root, align))
       return expr2tc();
     const expr2tc pos = position_in_object(
-      offset, k, true, type_byte_size(root->type, migrate_namespace_lookup));
+      offset,
+      plus,
+      minus,
+      type_byte_size(root->type, migrate_namespace_lookup));
     if (is_nil_expr(pos))
       return expr2tc();
     const expr2tc rounded =

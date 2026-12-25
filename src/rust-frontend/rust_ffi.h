@@ -114,6 +114,8 @@ enum class rust_opt : uint32_t
   slice_eq = 53,
   // A statement assigning lhs if operands[0] holds, otherwise rhs.
   select = 54,
+  // Variant 1 is in-bounds arithmetic; 0 is not, and may reach address 0; 2 is
+  // core's sorts stepping out of the slice by one element.
   offset = 55,
   slice_index_fail = 56,
   offset_from = 57,
@@ -144,7 +146,9 @@ enum class rust_opt : uint32_t
   rotate_left = 71,
   rotate_right = 72,
   // copy_nonoverlapping from the crate's unsafe code: args are the count and a
-  // loop index; lhs is the source pointer and rhs the destination.
+  // loop index; lhs is the source pointer and rhs the destination; variant is
+  // the alignment of the element type, or 0 in core's and alloc's own copies,
+  // which core's precondition checks.
   copy_checked = 73,
   // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
   // overlap.
@@ -235,7 +239,8 @@ enum class rust_opt : uint32_t
   // lhs, a pointer: asserted to point to the start of a heap object of
   // `overflow` bytes, allocated with alignment rhs (`Box::from_raw`).
   box_raw = 106,
-  // Asserts that the pointer lhs, of a reference or a box, is not null.
+  // Asserts that the pointer lhs, of a reference or a box or, with variant 1,
+  // an argument of ptr::swap, is not null.
   non_null = 107,
   // dst, a thin pointer, is valid for no access, not null and aligned to lhs,
   // core's `Alignment`.
@@ -247,7 +252,19 @@ enum class rust_opt : uint32_t
   // No other live object is in the first `variant` bytes of the object that
   // holds the place lhs. With 0, one may be: a constant that codegen may
   // merge, a zero-sized object, or a local moved out of.
-  extent = 110
+  extent = 110,
+  // dst, a thin raw pointer or a usize, is the fn pointer lhs.
+  fn_to_pointer = 111,
+  // dst, a fn pointer, is the thin raw pointer lhs. Asserted: lhs is the
+  // address of a function taken as a fn pointer of dst's type.
+  pointer_to_fn = 112,
+  // Asserts that the raw pointer lhs, accessed for a zero-sized pointee, is a
+  // multiple of `variant`, the pointee's alignment.
+  aligned = 113,
+  // f32::min and f64::min, or max, of lhs and rhs: the other operand if one is
+  // NaN, and either one if they are equal (-0.0 and 0.0).
+  float_min = 114,
+  float_max = 115
 };
 
 template <typename T>
@@ -265,8 +282,11 @@ enum class rust_validity_kindt : uint32_t
   by_type = 0,
   // Every bit pattern is valid.
   any = 1,
-  // An integer or char is also restricted to a range (a rustc pattern type).
-  range = 2
+  // An integer, char or address is also restricted to a range (a rustc pattern
+  // type).
+  range = 2,
+  // As by_type, but a reference in the field may dangle (`MaybeDangling`).
+  may_dangle = 3
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if
@@ -294,8 +314,9 @@ struct rust_validityt
 // or a pointer that holds niche_values[v] (two words, as a discriminant) for
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
-// align is rustc's alignment in bytes, or 0 for an unsized type.
-// validity, if not empty, restricts each field of a struct.
+// align and size are rustc's, in bytes, or 0 for an unsized type.
+// validity, if not empty, restricts each field of a struct, or the address in a
+// reference; a raw pointer, which has the same kind, has none.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -311,6 +332,7 @@ struct rust_type_infot
   rust_slicet<uint64_t> niche_values;
   rust_slicet<size_t> niche_path;
   rust_slicet<rust_validityt> validity;
+  uint64_t size;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -351,12 +373,14 @@ struct rust_operandt
 
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
 // borrowed constant and outlives the function; is_static 2 is the static
-// item named `name`, one global shared by every function.
+// item named `name`, one global shared by every function. read_only (0 or 1)
+// says that the bytes of a static, or of a local once assigned, are immutable.
 struct rust_localt
 {
   size_t type;
   rust_textt name;
   uint64_t is_static;
+  uint64_t read_only;
 };
 
 struct rust_statementt
@@ -364,6 +388,8 @@ struct rust_statementt
   rust_opt op;
   size_t line;
   rust_operandt dst;
+  // The local that receives a checked operation's flag, or the type index of
+  // a function_address.
   size_t overflow;
   rust_operandt lhs;
   rust_operandt rhs;
@@ -423,7 +449,7 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 168 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 176 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
@@ -434,7 +460,8 @@ static_assert(
   offsetof(rust_type_infot, untagged) == 112 &&
   offsetof(rust_type_infot, niche_values) == 120 &&
   offsetof(rust_type_infot, niche_path) == 136 &&
-  offsetof(rust_type_infot, validity) == 152);
+  offsetof(rust_type_infot, validity) == 152 &&
+  offsetof(rust_type_infot, size) == 168);
 static_assert(
   sizeof(rust_validityt) == 40 && offsetof(rust_validityt, start) == 8 &&
   offsetof(rust_validityt, start_high) == 16 &&
@@ -450,8 +477,9 @@ static_assert(
   offsetof(rust_operandt, projection) == 16 &&
   offsetof(rust_operandt, high) == 32);
 static_assert(
-  sizeof(rust_localt) == 32 && offsetof(rust_localt, name) == 8 &&
-  offsetof(rust_localt, is_static) == 24);
+  sizeof(rust_localt) == 40 && offsetof(rust_localt, name) == 8 &&
+  offsetof(rust_localt, is_static) == 24 &&
+  offsetof(rust_localt, read_only) == 32);
 static_assert(
   sizeof(rust_statementt) == 168 && offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&

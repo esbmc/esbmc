@@ -220,7 +220,7 @@ class LoopMixin:
         node.iter = self._enum_members(node.iter)
         self._update_assignment_call_origins([node.target], None)
         self._forget_literals_changed_in_loop(node)
-        node.iter = self._unwrap_nditer_iter(node.iter)
+        node.iter = self._unwrap_list_of_str(self._unwrap_nditer_iter(node.iter))
         lowered = self._lower_iterator_protocol_for(node)
         if lowered is not None:
             return lowered
@@ -240,17 +240,22 @@ class LoopMixin:
         a str, and the loop ran once for its one character.
 
         A member bound to the same constant as an earlier one is an alias of
-        it, and CPython leaves it out of the iteration.
+        it, and CPython leaves it out of the iteration. So is one bound to the
+        same name, as `A = B = f()` binds both through one temporary.
         """
         cls = self._module_enum_class(iterable)
         if cls is None:
             return iterable
-        members, seen = [], []
+        members, seen, names = [], [], set()
         for name, value in self._enum_member_bindings(cls):
             if isinstance(value, ast.Constant):
                 if value.value in seen:
                     continue
                 seen.append(value.value)
+            elif isinstance(value, ast.Name):
+                if value.id in names:
+                    continue
+                names.add(value.id)
             members.append(
                 ast.Attribute(value=ast.Name(id=cls.name, ctx=ast.Load()),
                               attr=name,
@@ -286,7 +291,8 @@ class LoopMixin:
     @staticmethod
     def _enum_member_bindings(cls):
         """The name and value of each member `cls` binds: a name assigned on
-        its own, unless it is a _sunder_, __dunder__ or private name."""
+        its own, unless it is a _sunder_, __dunder__ or private name, or the
+        temporary a chained assignment binds (#13052)."""
         for stmt in cls.body:
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
                 target, value = stmt.targets[0], stmt.value
@@ -295,7 +301,8 @@ class LoopMixin:
             else:
                 continue
             name = getattr(target, "id", "")
-            private = name.startswith("__") or (name.startswith("_") and name.endswith("_"))
+            private = (name.startswith("__") or (name.startswith("_") and name.endswith("_"))
+                       or name.startswith("ESBMC_chain_"))
             if isinstance(target, ast.Name) and not private:
                 yield name, value
 
@@ -1612,6 +1619,20 @@ class LoopMixin:
         self.ensure_all_locations(check, node)
         return [check]
 
+    def _bind_range_arg(self, arg, name, node, binds):
+        """`arg`, or a load of `name` bound to it in `binds` if it may call."""
+        if not any(isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(arg)):
+            return arg
+        bind = ast.AnnAssign(
+            target=ast.Name(id=name, ctx=ast.Store()),
+            annotation=ast.Name(id="int", ctx=ast.Load()),
+            value=arg,
+            simple=1,
+        )
+        self.ensure_all_locations(bind, node)
+        binds.append(bind)
+        return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), arg)
+
     def _transform_range_for(self, node):  # pylint: disable=too-many-locals
         """Transform range-based for loops to while loops"""
         # Add validation for range arguments
@@ -1646,6 +1667,13 @@ class LoopMixin:
             step = node.iter.args[2]
         else:
             step = ast.Constant(value=1)
+
+        # CPython evaluates range()'s arguments once, before the loop, but the
+        # loop below reads each of them at every test (#13313).
+        arg_binds = []
+        start = self._bind_range_arg(start, f"range_start_{loop_id}", node, arg_binds)
+        end = self._bind_range_arg(end, f"range_end_{loop_id}", node, arg_binds)
+        step = self._bind_range_arg(step, f"range_step_{loop_id}", node, arg_binds)
 
         step_validation = self._range_zero_step_check(step, node)
 
@@ -1740,7 +1768,7 @@ class LoopMixin:
         while_stmt = ast.copy_location(ast.While(test=while_cond, body=while_body, orelse=[]), node)
 
         # Return the transformed statements
-        return step_validation + [start_assign, has_next_assign, while_stmt]
+        return arg_binds + step_validation + [start_assign, has_next_assign, while_stmt]
 
     @staticmethod
     def _body_destructures_name(body, name):
@@ -2794,6 +2822,20 @@ class LoopMixin:
             elif isinstance(n, ast.Name) and n.id in ("exec", "eval", "globals", "locals", "vars"):
                 return None
         return names
+
+    @staticmethod
+    def _rebindable_attributes(module):
+        """The attributes @p module stores outside a constructor."""
+        in_init = {
+            id(n)
+            for f in ast.walk(module) if isinstance(f, ast.FunctionDef) and f.name == "__init__"
+            for n in ast.walk(f)
+        }
+        return {
+            n.attr
+            for n in ast.walk(module) if isinstance(n, ast.Attribute)
+            and not isinstance(n.ctx, ast.Load) and id(n) not in in_init
+        }
 
     def _create_iteration_bound(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self, node, loop_id, iter_var_name, index_var, length_var, element_type,

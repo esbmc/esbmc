@@ -1,0 +1,7 @@
+CORE
+main.c
+--all-witnesses
+\{ \.c=1, \.a=ARRAY_OF\(0\) WITH \[536870912:=5\] \}
+\{ \.c=1, \.a=ARRAY_OF\(0\) WITH \[536870912:=6\] \}
+UNSAT after 2 witnesses
+^VERIFICATION FAILED$

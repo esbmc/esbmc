@@ -45,6 +45,7 @@
 #include <functional>
 #include <climits>
 #include <map>
+#include <optional>
 #include <unordered_set>
 
 // ---------------------------------------------------------------------------
@@ -538,11 +539,11 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
     config.options.get_bool_option("loop-declared-assigns") &&
     !loop_assigns.empty();
   const char *uncovered = nullptr;
-  std::vector<expr2tc> redirected;
-  if (
-    !declared && loop.writes_through_pointer() &&
-    (loop.pointer_array_write_unresolvable() || !pointees_havocable(loop) ||
-     !collect_redirected_targets(loop, redirected)))
+  std::optional<std::vector<expr2tc>> targets{std::in_place};
+  if (!declared && loop.writes_through_pointer())
+    targets = loop.pointer_array_write_unresolvable() ? std::nullopt
+                                                      : written_targets(loop);
+  if (!targets)
     uncovered = "the loop writes through a pointer the havoc cannot cover";
   else if (past_head_entry)
     uncovered =
@@ -566,7 +567,7 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
     invariants,
     loop_assigns,
     side_effects,
-    declared ? &loop_assigns : nullptr);
+    declared ? nullptr : &*targets);
 
   // 3. Insert inductive step verification and loop termination
   for (const goto_programt::targett back_edge : back_edges)
@@ -1012,85 +1013,226 @@ type2tc goto_loop_invariantt::havoc_pointee_type(
   return pointee;
 }
 
-bool goto_loop_invariantt::pointees_havocable(const loopst &loop) const
+/// Finds what the pointers a loop writes through may point to in any iteration,
+/// as pointers whose value at the loop head is right for the havoc there. The
+/// value of a pointer the loop reassigns is not: the pointer may not be set yet
+/// or point to something else (#12549, #13310), so what the loop assigns to it
+/// stands in for it.
+class written_targetst
 {
-  const namespacet ns(context);
-  const auto &ptrs = loop.get_pointer_array_write_ptrs();
-  return std::all_of(ptrs.begin(), ptrs.end(), [&ns](const expr2tc &ptr) {
-    return !is_nil_type(havoc_pointee_type(ptr, ns));
-  });
-}
-
-/// Appends to \p out the pointers whose pointees \p value, assigned to \p ptr,
-/// can reach; false for a form the havoc cannot name.
-static bool redirect_pointers(
-  const expr2tc &value,
-  const expr2tc &ptr,
-  const loopst &loop,
-  std::vector<expr2tc> &out)
-{
-  if (is_typecast2t(value))
-    return redirect_pointers(to_typecast2t(value).from, ptr, loop, out);
-  if (is_if2t(value))
-    return redirect_pointers(to_if2t(value).true_value, ptr, loop, out) &&
-           redirect_pointers(to_if2t(value).false_value, ptr, loop, out);
-  if (is_add2t(value))
+public:
+  written_targetst(
+    const goto_functiont &function,
+    const loopst &loop,
+    const loopst::loop_varst &callee_modified,
+    const pointer_storest &callee_stores)
+    : body(function.body),
+      loop(loop),
+      members(loop_members(
+        function.body,
+        loop.get_original_loop_head(),
+        loop.get_original_loop_exit())),
+      callee_modified(callee_modified),
+      pointer_stores(callee_stores),
+      unaliased(local_names(function))
   {
-    const auto &add = to_add2t(value);
-    return redirect_pointers(
-      is_pointer_type(add.side_1->type) ? add.side_1 : add.side_2,
-      ptr,
-      loop,
-      out);
-  }
-  if (is_sub2t(value))
-    return redirect_pointers(to_sub2t(value).side_1, ptr, loop, out);
-  if (is_address_of2t(value))
-  {
-    out.push_back(value);
-    return true;
-  }
-  if (is_constant_int2t(value))
-    return true;
-  if (!is_symbol2t(value) || !is_pointer_type(value->type))
-    return false;
-  if (value == ptr || to_symbol2t(value).thename == "NULL")
-    return true;
-  if (loop.get_modified_loop_vars().count(value))
-    return false;
-  out.push_back(value);
-  return true;
-}
-
-bool goto_loop_invariantt::collect_redirected_targets(
-  const loopst &loop,
-  std::vector<expr2tc> &targets) const
-{
-  // --loop-write-check reports a write outside the havoc as an unmet claim.
-  if (config.options.get_bool_option("loop-write-check"))
-    return true;
-  const auto &ptrs = loop.get_pointer_array_write_ptrs();
-  for (auto it = loop.get_original_loop_head();
-       it != std::next(loop.get_original_loop_exit());
-       ++it)
-  {
-    expr2tc lhs, rhs;
-    if (it->is_assign())
+    std::unordered_set<irep_idt, irep_id_hash> taken;
+    for (const auto &instr : body.instructions)
     {
-      lhs = to_code_assign2t(it->code).target;
-      rhs = to_code_assign2t(it->code).source;
+      get_address_taken(instr.code, taken);
+      get_address_taken(instr.guard, taken);
     }
-    else if (it->is_function_call())
-      lhs = to_code_function_call2t(it->code).ret;
-    if (is_nil_expr(lhs) || !is_symbol2t(lhs) || !ptrs.count(lhs))
-      continue;
-    if (is_nil_expr(rhs) || !redirect_pointers(rhs, lhs, loop, targets))
+    for (const irep_idt &name : taken)
+      unaliased.erase(name);
+    for_each_definition([this](const expr2tc &target, const expr2tc &) {
+      pointer_stores.add(target, unaliased);
+    });
+  }
+
+  /// Adds what \p value may point to; false when the loop may change it in a
+  /// way this cannot follow.
+  bool add(const expr2tc &value)
+  {
+    if (is_nil_expr(value))
       return false;
+    if (is_typecast2t(value))
+      return add_cast(to_typecast2t(value));
+    if (is_constant_int2t(value))
+      return true;
+    if (!is_pointer_type(value->type))
+      return false;
+    if (is_if2t(value))
+      return add(to_if2t(value).true_value) && add(to_if2t(value).false_value);
+    if (is_add2t(value))
+    {
+      const add2t &sum = to_add2t(value);
+      return add(is_pointer_type(sum.side_1->type) ? sum.side_1 : sum.side_2);
+    }
+    if (is_sub2t(value))
+      return add(to_sub2t(value).side_1);
+    if (is_address_of2t(value))
+    {
+      const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
+      if (is_dereference2t(object))
+        return add(to_dereference2t(object).value);
+      return record(value);
+    }
+    if (is_symbol2t(value))
+      return add_variable(value);
+    return is_stable(value) && record(value);
+  }
+
+  const std::vector<expr2tc> &targets() const
+  {
+    return found;
+  }
+
+private:
+  const goto_programt &body;
+  const loopst &loop;
+  const std::unordered_set<const goto_programt::instructiont *> members;
+  const loopst::loop_varst &callee_modified;
+  /// The pointers outside `unaliased` that an iteration may change.
+  pointer_storest pointer_stores;
+  /// The function's variables that only its own instructions name.
+  std::unordered_set<irep_idt, irep_id_hash> unaliased;
+  std::unordered_set<irep_idt, irep_id_hash> visited;
+  std::vector<expr2tc> found;
+
+  bool record(const expr2tc &pointer)
+  {
+    if (std::find(found.begin(), found.end(), pointer) == found.end())
+      found.push_back(pointer);
+    return true;
+  }
+
+  /// A `void *` has no pointee to size the havoc by, so what it points to keeps
+  /// the type of the cast.
+  bool add_cast(const typecast2t &cast)
+  {
+    const size_t before = found.size();
+    if (!add(cast.from))
+      return false;
+    if (is_pointer_type(cast.type))
+      for (size_t i = before; i < found.size(); ++i)
+        if (is_empty_type(to_pointer_type(found[i]->type).subtype))
+          found[i] = typecast2tc(cast.type, found[i]);
+    return true;
+  }
+
+  /// Calls \p f with each target the loop assigns and the value, nil for the
+  /// result of a call.
+  void for_each_definition(
+    const std::function<void(const expr2tc &, const expr2tc &)> &f) const
+  {
+    for (goto_programt::const_targett it = loop.get_original_loop_head();; ++it)
+    {
+      // The havoc of a nested loop stands for what that loop assigns.
+      if (it->is_assign() && !it->loop_invariant_havoc)
+        f(to_code_assign2t(it->code).target, to_code_assign2t(it->code).source);
+      else if (it->is_function_call())
+        f(to_code_function_call2t(it->code).ret, expr2tc());
+      if (it == loop.get_original_loop_exit())
+        return;
+    }
+  }
+
+  bool add_variable(const expr2tc &pointer)
+  {
+    const irep_idt &name = to_symbol2t(pointer).thename;
+    if (name == "NULL" || !visited.insert(name).second)
+      return true;
+    if (
+      callee_modified.count(pointer) ||
+      (pointer_stores.reached && !unaliased.count(name)))
+      return false;
+    bool followed = true;
+    for_each_definition([&](const expr2tc &target, const expr2tc &value) {
+      if (is_nil_expr(target))
+        return;
+      const expr2tc object = whole_object(target);
+      if (is_symbol2t(object) && to_symbol2t(object).thename == name)
+        followed = followed && add(value);
+    });
+    return followed && (!head_value_used(name) || record(pointer));
+  }
+
+  /// Whether a pointer loaded from memory is the same in every iteration.
+  bool is_stable(const expr2tc &load) const
+  {
+    bool changes = pointer_stores.named || pointer_stores.reached;
+    for_each_subexpr(load, [&](const expr2tc &e) {
+      changes |= is_symbol2t(e) && loop.get_modified_loop_vars().count(e);
+    });
+    return !changes;
+  }
+
+  /// Whether an iteration may use the value \p name has at the loop head:
+  /// always, unless every path from the head assigns this local first.
+  bool head_value_used(const irep_idt &name) const
+  {
+    if (!unaliased.count(name))
+      return true;
+    std::unordered_set<const goto_programt::instructiont *> seen;
+    std::vector<goto_programt::const_targett> work{
+      loop.get_original_loop_head()};
+    while (!work.empty())
+    {
+      const goto_programt::const_targett it = work.back();
+      work.pop_back();
+      if (!members.count(&*it) || !seen.insert(&*it).second)
+        continue;
+      std::vector<irep_idt> reads;
+      irep_idt assigned;
+      reads_and_assigns(*it, reads, assigned);
+      if (std::find(reads.begin(), reads.end(), name) != reads.end())
+        return true;
+      if (assigned == name)
+        continue;
+      goto_programt::const_targetst next;
+      body.get_successors(it, next);
+      work.insert(work.end(), next.begin(), next.end());
+    }
+    return false;
+  }
+};
+
+std::optional<std::vector<expr2tc>>
+goto_loop_invariantt::written_targets(const loopst &loop)
+{
+  const auto &written = loop.get_pointer_array_write_ptrs();
+  std::vector<expr2tc> targets(written.begin(), written.end());
+  // --loop-write-check reports a write outside the havoc as an unmet claim.
+  if (!config.options.get_bool_option("loop-write-check"))
+  {
+    function_summaryt callees;
+    for (goto_programt::const_targett it = loop.get_original_loop_head();
+         it != loop.get_original_loop_exit();
+         ++it)
+    {
+      if (!it->is_function_call() || it->loop_invariant_havoc)
+        continue;
+      const expr2tc &callee = to_code_function_call2t(it->code).function;
+      std::vector<irep_idt> in_progress{function_name};
+      // A recursive call's writes are not all in its summary.
+      if (
+        !is_symbol2t(callee) || to_symbol2t(callee).thename == function_name ||
+        !compute_function_summary(
+          to_symbol2t(callee).thename, in_progress, callees))
+        return std::nullopt;
+    }
+    written_targetst found(
+      goto_function, loop, callees.modified, callees.pointer_stores);
+    for (const expr2tc &ptr : written)
+      if (!found.add(ptr))
+        return std::nullopt;
+    targets = found.targets();
   }
   const namespacet ns(context);
-  return std::all_of(targets.begin(), targets.end(), [&ns](const expr2tc &t) {
-    return !is_nil_type(havoc_pointee_type(t, ns));
-  });
+  for (const expr2tc &target : targets)
+    if (is_nil_type(havoc_pointee_type(target, ns)))
+      return std::nullopt;
+  return targets;
 }
 
 /// Storage a loop writes through a pointer has no named symbol, so havoc every
@@ -1100,20 +1242,16 @@ bool goto_loop_invariantt::collect_redirected_targets(
 /// overwrote (issue #7478). The whole object, not `*ptr`: at the head the
 /// pointer's index is stale, and earlier iterations wrote other elements.
 void goto_loop_invariantt::havoc_pointees(
-  const loopst &loop,
+  const std::vector<expr2tc> *targets,
+  const std::vector<expr2tc> &loop_assigns,
   const locationt &loc,
-  goto_programt &dest,
-  const std::vector<expr2tc> *declared) const
+  goto_programt &dest) const
 {
-  if (declared)
-    return havoc_declared(*declared, loc, dest);
+  if (!targets)
+    return havoc_declared(loop_assigns, loc, dest);
   const expr2tc havoc_object = havoc_object_function();
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
-  std::vector<expr2tc> havoced(
-    loop.get_pointer_array_write_ptrs().begin(),
-    loop.get_pointer_array_write_ptrs().end());
-  collect_redirected_targets(loop, havoced);
-  for (const expr2tc &ptr : havoced)
+  for (const expr2tc &ptr : *targets)
   {
     goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
     t->code = code_function_call2tc(
@@ -1171,7 +1309,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   const std::vector<expr2tc> &invariants,
   const std::vector<expr2tc> &loop_assigns,
   const goto_programt &side_effects,
-  const std::vector<expr2tc> *declared)
+  const std::vector<expr2tc> *targets)
 {
   // The havoc models an arbitrary iteration, so it belongs at the loop head,
   // where the base case and the inductive step already anchor the invariant --
@@ -1210,7 +1348,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // Before Step 2: a pointer the loop reassigns is havoc'd there, and writing
   // through it afterwards would reach an arbitrary object rather than the
   // storage this loop writes.
-  havoc_pointees(loop, loop_head->location, dest, declared);
+  havoc_pointees(targets, loop_assigns, loop_head->location, dest);
 
   // =========================================================
   // Step 2: Standard Havoc — assign nondet to all modified variables

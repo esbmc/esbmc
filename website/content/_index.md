@@ -172,11 +172,14 @@ with mainline CBMC.
 
 **Recent competition results and industrial use.**
 
-- ESBMC-kind placed **2nd in ReachSafety** at [SV-COMP](/sv-comp) 2025 and
-  2026. At [Test-COMP](/test-comp), FuSeBMC, a test generator built on ESBMC,
-  placed **1st Overall every year from 2022 to 2026**, 1st in _Cover-Error_ in
-  each of those years, and 1st in _Cover-Branches_ in every year except 2025
-  (2nd).
+- At [SV-COMP](/sv-comp) 2027, ESBMC placed **1st in ReachSafety**, 2nd in
+  _Falsification Overall_, and 3rd in _MemSafety_, in _Overall_ and in all four
+  Python rankings. In its first year as a witness validator it placed 2nd
+  _Overall_ for violation witnesses. ESBMC-kind placed 2nd in _ReachSafety_ in
+  2025 and 2026. At [Test-COMP](/test-comp), FuSeBMC, a test generator built on
+  ESBMC, placed **1st Overall every year from 2022 to 2027**, 1st in
+  _Cover-Error_ in each of those years, and 1st in _Cover-Branches_ in every
+  year except 2025 (2nd).
 - Applications include the verification of Arm's **Realm Management
   Monitor** in the Confidential Computing Architecture (SAS 2024), Ethereum
   smart-contract auditing (ICSE 2022), Arduino-based embedded firmware (SBESC

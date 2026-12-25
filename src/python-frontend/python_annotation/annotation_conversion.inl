@@ -3309,14 +3309,14 @@ std::string python_annotation<Json>::get_type_from_rhs_variable(
 {
   const auto &value_type = element["value"]["_type"];
 
-  // Handle subscript of string constant (e.g., "hello"[0] returns str)
+  // A str or bytes literal: the JSON value of either is a string.
   if (
     value_type == "Subscript" &&
     element["value"]["value"]["_type"] == "Constant" &&
     element["value"]["value"]["value"].is_string())
-  {
-    return "str";
-  }
+    return subscript_result_type(
+      get_type_from_constant(element["value"]["value"]),
+      element["value"]["slice"].value("_type", "") == "Slice");
 
   // Handle subscript operations (including nested ones)
   if (value_type == "Subscript")

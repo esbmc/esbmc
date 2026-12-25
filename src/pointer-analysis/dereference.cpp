@@ -121,14 +121,14 @@ static inline expr2tc replace_dyn_offset_with_zero(const expr2tc &e)
   return gen_long(e->type, 0);
 }
 
-bool dereferencet::has_dereference(const expr2tc &expr) const
+bool dereferencet::has_dereference(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
     return false;
 
   // Check over each operand,
   bool result = false;
-  expr->foreach_operand([this, &result](const expr2tc &e) {
+  expr->foreach_operand([&result](const expr2tc &e) {
     if (has_dereference(e))
       result = true;
   });
@@ -254,9 +254,11 @@ void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
      * result in 'expr'. */
     assert(is_dereference2t(expr));
     dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     expr2tc tmp_obj = deref.value;
     expr2tc result = dereference(tmp_obj, deref.type, guard, mode, expr2tc());
     expr = result;
@@ -393,6 +395,37 @@ byte_address(const expr2tc &ptr_obj, const expr2tc &base, const type2tc &type)
   return typecast2tc(type, output);
 }
 
+/* Turn each `.*` step of an address over a dereference into the member it
+ * selects, so that `&(p->*pm).f` is pointer arithmetic on p as `&p->m.f` is.
+ * Dereferencing p in place would put a conditional over its targets under the
+ * address (#13328). `p->*pm` still requires an object at p, so the dereference
+ * is made for its claims. Returns whether \p expr has such a step. */
+bool dereferencet::resolve_ptr_mem_steps(
+  expr2tc &expr,
+  guard2tc &guard,
+  modet mode)
+{
+  if (!has_dereference(expr))
+    return false;
+
+  if (is_member2t(expr))
+    return resolve_ptr_mem_steps(to_member2t(expr).source_value, guard, mode);
+  if (is_index2t(expr))
+    return resolve_ptr_mem_steps(to_index2t(expr).source_value, guard, mode);
+  if (!is_ptr_mem2t(expr))
+    return false;
+
+  ptr_mem2t &ptr_mem = to_ptr_mem2t(expr);
+  if (!resolve_ptr_mem_steps(ptr_mem.source_value, guard, mode))
+  {
+    expr2tc object = ptr_mem.source_value;
+    dereference_expr(object, guard, mode);
+  }
+  dereference_expr(ptr_mem.member_pointer, guard, dereferencet::READ);
+  dereference_callback.resolve_ptr_mem(expr);
+  return true;
+}
+
 void dereferencet::dereference_addrof_expr(
   expr2tc &expr,
   guard2tc &guard,
@@ -419,6 +452,7 @@ void dereferencet::dereference_addrof_expr(
     // This might, alternately, be a chain of member and indexes applied to
     // a dereference. In which case what we're actually doing is computing
     // some pointer arith, manually.
+    resolve_ptr_mem_steps(addrof.ptr_obj, guard, mode);
     expr2tc base = get_base_dereference(addrof.ptr_obj);
     if (!is_nil_expr(base))
     {
@@ -645,6 +679,9 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     /* The first expression we're called with is index2t or member2t.
      * Thus, expr differs from base. */
     assert(expr != base);
+    dereference2t &deref = to_dereference2t(expr);
+    const expr2tc pointer = deref.value;
+    source_pointer = pointer;
 
     // Check that either the base type that these steps are applied to matches
     // the type of the object we're wrapping in these steps. It's a type error
@@ -662,10 +699,10 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     expr2tc offset_to_scalar = compute_pointer_offset_bits(base, &ns);
     simplify(offset_to_scalar);
 
-    dereference2t &deref = to_dereference2t(expr);
     // first make sure there are no dereferences in there
     dereference_expr(deref.value, guard, dereferencet::READ);
 
+    source_pointer = pointer;
     return dereference(deref.value, base->type, guard, mode, offset_to_scalar);
   }
 
@@ -725,6 +762,16 @@ expr2tc dereferencet::dereference_expr_nonscalar(
       return expr2tc();
     return dereference_expr_nonscalar(
       u.datatype_members.front(), guard, mode, base);
+  }
+
+  case expr2t::ptr_mem_id:
+  {
+    // Which member this selects, and so its offset, is only known once symex
+    // resolves it: dereference the object in place, not through the chain.
+    ptr_mem2t &ptr_mem = to_ptr_mem2t(expr);
+    dereference_expr(ptr_mem.source_value, guard, mode);
+    dereference_expr(ptr_mem.member_pointer, guard, dereferencet::READ);
+    return expr2tc();
   }
 
   default:
@@ -1185,6 +1232,20 @@ void dereferencet::check_pointer_alignment(
   check_alignment(access_size_bits, ptr_offset_bits, guard, expr2tc());
 }
 
+/// Whether an object of @p type has room for @p bits; true when its size is
+/// not a constant. A smaller one fails the bounds check instead.
+static bool fits(const type2tc &type, const BigInt &bits, const namespacet &ns)
+{
+  try
+  {
+    return type_byte_size_bits(type, &ns) >= bits;
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return true;
+  }
+}
+
 bool dereferencet::has_weak_target(
   const value_setst::valuest &points_to_set,
   const type2tc &type) const
@@ -1202,8 +1263,10 @@ bool dereferencet::has_weak_target(
              if (!is_object_descriptor2t(target))
                return false;
              const expr2tc &object = to_object_descriptor2t(target).object;
-             return !is_null_object2t(get_base_object(object)) &&
-                    object_base_alignment(object) * 8 < access_bits;
+             const expr2tc &base = get_base_object(object);
+             return !is_null_object2t(base) &&
+                    object_base_alignment(object) * 8 < access_bits &&
+                    fits(base->type, access_bits, ns);
            });
 }
 
@@ -1573,6 +1636,20 @@ reinterpret_scalar(expr2tc &value, const type2tc &type, const namespacet &ns)
 {
   if (base_type_eq(value->type, type, ns))
     return;
+  // A pointer read as a one-field struct is that field: under a bitcast the
+  // value set would lose what a pointer written through the struct points to.
+  if (
+    is_pointer_type(value->type) && is_struct_type(type) &&
+    to_struct_type(type).members.size() == 1)
+  {
+    const type2tc &member = to_struct_type(type).members.front();
+    if (is_scalar_type(member) || is_struct_type(member))
+    {
+      reinterpret_scalar(value, member, ns);
+      value = constant_struct2tc(type, std::vector<expr2tc>{value});
+      return;
+    }
+  }
   if (is_floatbv_type(value->type))
     value = bitcast2tc(get_uint_type(value->type->get_width()), value);
   value = bitcast2tc(type, value);
@@ -3356,7 +3433,7 @@ static expr2tc at_offset_zero(const expr2tc &offs, const expr2tc &accuml_guard)
 /// The pointer @p value as the equally wide one-field struct @p type, possibly
 /// nested, or nil for any other type. Building the struct around the pointer
 /// keeps the object it points to when the struct is written. Unions, arrays and
-/// split fields would lose that object (#12813), so they are refused.
+/// split fields are refused.
 static expr2tc wrap_pointer(const expr2tc &value, const type2tc &type)
 {
   if (is_pointer_type(type) || is_bv_type(type))
@@ -3677,7 +3754,8 @@ void dereferencet::dereference_failure(
     if (options.get_bool_option("conv-assert-to-assume"))
       dereference_callback.dereference_assume(guard);
     else
-      dereference_callback.dereference_failure(error_class, error_name, guard);
+      dereference_callback.dereference_failure(
+        error_class, error_name, guard, source_pointer);
   }
 }
 
@@ -3959,7 +4037,8 @@ bool dereferencet::is_read_only(const expr2tc &object, const namespacet &ns)
     return true;
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
-  return sym != nullptr && is_const_static(*sym);
+  return sym != nullptr && (is_const_static(*sym) ||
+                            sym->get_type().get_bool("#immutable_binding"));
 }
 
 void dereferencet::read_only_write_check(
