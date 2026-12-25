@@ -2457,8 +2457,8 @@ fn boxed<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     freed_globally(tcx, t)
         .filter(|_| matches!(t.kind(), ty::Adt(_, args) if !args.type_at(1).is_ref()))
 }
-// As `boxed`, but also T of a `Box<T, &Global>`, the owner of a `LinkedList` node:
-// dropping one frees its pointer like a `Box<T>`, but its allocator is a field.
+// As `boxed`, but also T of a `Box<T, &Global>` (a `LinkedList` node): dropping one
+// frees its pointer like a `Box<T>`, but its allocator field is not zero-sized.
 fn freed_globally<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
     let ty::Adt(def, args) = t.kind() else {
         return None;
