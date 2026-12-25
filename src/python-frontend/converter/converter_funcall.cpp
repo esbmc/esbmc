@@ -3280,6 +3280,18 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
 
+/// The value keep_argument binds where \p value stands, or \p value itself.
+static const exprt &bound_value(const exprt &value)
+{
+  if (value.statement() != "statement_expression")
+    return value;
+  const exprt::operandst &code = value.op0().operands();
+  const bool is_binding = code.size() == 3 && code[0].statement() == "decl" &&
+                          code[1].statement() == "assign" &&
+                          code[1].op0() == code[2].op0();
+  return is_binding ? code[1].op1() : value;
+}
+
 void python_converter::guard_tagged_callee(
   const exprt &call,
   const nlohmann::json &element)
@@ -3292,7 +3304,8 @@ void python_converter::guard_tagged_callee(
     throw std::runtime_error(
       "a call through a function value that may return different types is "
       "not yet supported here");
-  const exprt &callee = to_side_effect_expr_function_call(call).function();
+  const exprt &callee =
+    bound_value(to_side_effect_expr_function_call(call).function());
   if (callee.type().is_code() || in_type_probe())
     return;
   // The check reads the callee ahead of the call, so it must have no effect
