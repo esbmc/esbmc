@@ -121,14 +121,14 @@ static inline expr2tc replace_dyn_offset_with_zero(const expr2tc &e)
   return gen_long(e->type, 0);
 }
 
-bool dereferencet::has_dereference(const expr2tc &expr) const
+bool dereferencet::has_dereference(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
     return false;
 
   // Check over each operand,
   bool result = false;
-  expr->foreach_operand([this, &result](const expr2tc &e) {
+  expr->foreach_operand([&result](const expr2tc &e) {
     if (has_dereference(e))
       result = true;
   });

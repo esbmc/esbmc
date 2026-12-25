@@ -310,7 +310,7 @@ public:
    *  @param expr The expression to check for existence of a dereference.
    *  @return True when the given expression does have a dereference.
    */
-  bool has_dereference(const expr2tc &expr) const;
+  static bool has_dereference(const expr2tc &expr);
 
   /** Zero the failed-symbol counter. Called once per exploration from
    *  reachability_treet::setup_for_new_explore, so the equation is a function
