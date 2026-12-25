@@ -1464,9 +1464,9 @@ bool python_converter::call_lambda_copy(
   return true;
 }
 
-/// Fills in \p call, whose type is known, as the call \p element of the
-/// function
-/// \p callee holds. Python reads the callee before the arguments run (#12995).
+/// Fills in \p call, whose type is known and whose arguments are those bound to
+/// \p callee, as the call \p element of the function \p callee holds. Python
+/// reads the callee before the arguments run (#12995).
 void python_converter::convert_held_call(
   const nlohmann::json &element,
   exprt callee,
@@ -1484,6 +1484,8 @@ void python_converter::convert_held_call(
   }
 
   exprt::operandst operands{callee};
+  operands.insert(
+    operands.end(), call.arguments().begin(), call.arguments().end());
   for (const auto &arg : element["args"])
     operands.push_back(to_value_expr(
       call_as_value(convert_argument(element, arg, operands, operands.size())),
