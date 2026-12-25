@@ -286,7 +286,10 @@ enum class rust_validity_kindt : uint32_t
   // type).
   range = 2,
   // As by_type, but a reference in the field may dangle (`MaybeDangling`).
-  may_dangle = 3
+  may_dangle = 3,
+  // As by_type, and the pointer in the field, whose own field is a range, is
+  // aligned and does not dangle, like a reference (the pointer of a `Box`).
+  owner = 4
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write native-frontend harness crates for the behaviour "producing an invalid
 value", which most verify-rust-std challenges exclude (esbmc#13323, esbmc#13387,
-esbmc#13430).
+esbmc#13430, esbmc#13446).
 
 Each crate writes nondeterministic bits to a local through a raw pointer, or to
 a `MaybeUninit`, and then reads the local by its name in one way. OUT/<name>/
@@ -29,6 +29,8 @@ TYPES = {
     "dangling": ("&'static u32", "*const u32", "&GOOD", "x == &raw const GOOD"),
     "option_dangling": ("Option<&'static u32>", "*const u32", "Some(&GOOD)",
                         "x == &raw const GOOD"),
+    "box": ("Box<u32>", "*const u32", "Box::new(1)", "x.addr() != 8"),
+    "option_box": ("Option<Box<u32>>", "*const u32", "Some(Box::new(1))", "x.addr() != 8"),
 }
 # An expression for the bits other than `esbmc::any_<bits>()`.
 SOURCES = {
@@ -36,6 +38,8 @@ SOURCES = {
     "option_reference": "any_pointer()",
     "dangling": "any_aligned_pointer()",
     "option_dangling": "any_aligned_pointer()",
+    "box": "any_box_pointer()",
+    "option_box": "any_box_pointer()",
 }
 
 # How the invalid bits reach a value, and how it is read.
@@ -55,6 +59,11 @@ READS = {
     "assume_init": "let mut m = MaybeUninit::<{t}>::uninit();\n"
                    "    unsafe {{ m.as_mut_ptr().cast::<{bits}>().write(x) }};\n"
                    "    let _w = unsafe {{ m.assume_init() }};",
+}
+# The routes that read a type that is not `Copy` differently, or not at all.
+MOVED = {
+    "array_element": None,
+    "whole_array": READS["whole_array"].replace("[{init}; 3]", "[{init}, {init}, {init}]"),
 }
 
 CRATE = """#![allow(unused)]
@@ -81,8 +90,14 @@ fn any_aligned_pointer() -> *const u32 {{
     let p = &raw const GOOD;
     if esbmc::any_bool() {{ p.wrapping_add(1) }} else {{ p }}
 }}
+// The address of a `u32` on the heap, or 8, which is in no allocation.
+fn any_box_pointer() -> *const u32 {{
+    if esbmc::any_bool() {{ Box::into_raw(Box::new(7)) }} else {{ 8 as *const u32 }}
+}}
 
-fn take(_v: {t}) {{}}
+fn take(v: {t}) {{
+    std::mem::forget(v);
+}}
 fn make(x: {bits}) -> {t} {{
     let mut v: {t} = {init};
     unsafe {{ *(&raw mut v as *mut {bits}) = x }};
@@ -100,6 +115,13 @@ def main():
     """Write every crate below the directory given on the command line."""
     for kind, (t, bits, init, valid) in TYPES.items():
         for route, body in READS.items():
+            if "Box" in t:
+                body = MOVED.get(route, body)
+                # Dropping a dangling box is reported anyway.
+                if body and "_w" in body:
+                    body += "\n    std::mem::forget(_w);"
+            if body is None:
+                continue
             read = body.format(t=t, bits=bits, init=init)
             for suffix, assume in (("", f"    esbmc::assume({valid});\n"), ("_fail", "")):
                 path = os.path.join(sys.argv[1], f"{route}_{kind}{suffix}")

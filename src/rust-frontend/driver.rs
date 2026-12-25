@@ -247,6 +247,7 @@ enum ValidityKind {
     Any = 1,
     Range = 2,
     MayDangle = 3,
+    Owner = 4,
 }
 // The values a field may hold beyond what its type says.
 #[derive(Clone, Copy)]
@@ -806,7 +807,8 @@ fn scalar_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Validity> {
 }
 // What the fields of the struct `t` may hold where their entries do not say it:
 // a pattern type shares the entry of its base type, and a `MaybeUninit` that of
-// a struct of its value. Empty if every field is as valid as its type.
+// a struct of its value. A `Box` points at its value, though the `NonNull` in it
+// may dangle. Empty if every field is as valid as its type.
 fn field_validity<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -818,6 +820,10 @@ fn field_validity<'tcx>(
     if matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeDangling)) {
         return vec![Validity::new(ValidityKind::MayDangle, 0, 0)];
     }
+    let by_type = Validity::new(ValidityKind::ByType, 0, 0);
+    if t.is_box() {
+        return vec![Validity::new(ValidityKind::Owner, 0, 0), by_type];
+    }
     let range = |t: Ty<'tcx>| match t.kind() {
         ty::Pat(..) => scalar_range(tcx, t),
         _ => None,
@@ -826,7 +832,6 @@ fn field_validity<'tcx>(
     if ranges.iter().all(Option::is_none) {
         return vec![];
     }
-    let by_type = Validity::new(ValidityKind::ByType, 0, 0);
     ranges.into_iter().map(|r| r.unwrap_or(by_type)).collect()
 }
 // Whether the frontend gives `t` the size and the field offsets rustc does
