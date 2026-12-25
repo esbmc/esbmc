@@ -59,6 +59,7 @@ std::string program(uint64_t is_local = 1)
   out.number(1).text("a").number(91);
   out.numbers({1, 92}).numbers({1, 93}).numbers({94, 95});
   out.numbers({1, 96}).numbers({1, 97}).numbers({1, 2, 98, 99, 100, 101});
+  out.number(102);
   return out.bytes;
 }
 } // namespace
@@ -140,6 +141,7 @@ TEST_CASE("Every field of a program is read back", "[rust]")
   CHECK(type.validity.data[0].start_high == 99);
   CHECK(type.validity.data[0].end == 100);
   CHECK(type.validity.data[0].end_high == 101);
+  CHECK(type.size == 102);
 }
 
 TEST_CASE("Malformed driver output is rejected", "[rust]")

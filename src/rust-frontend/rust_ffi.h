@@ -284,7 +284,9 @@ enum class rust_validity_kindt : uint32_t
   any = 1,
   // An integer, char or address is also restricted to a range (a rustc pattern
   // type).
-  range = 2
+  range = 2,
+  // As by_type, but a reference in the field may dangle (`MaybeDangling`).
+  may_dangle = 3
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if
@@ -312,7 +314,7 @@ struct rust_validityt
 // or a pointer that holds niche_values[v] (two words, as a discriminant) for
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
-// align is rustc's alignment in bytes, or 0 for an unsized type.
+// align and size are rustc's, in bytes, or 0 for an unsized type.
 // validity, if not empty, restricts each field of a struct, or the address in a
 // reference; a raw pointer, which has the same kind, has none.
 struct rust_type_infot
@@ -330,6 +332,7 @@ struct rust_type_infot
   rust_slicet<uint64_t> niche_values;
   rust_slicet<size_t> niche_path;
   rust_slicet<rust_validityt> validity;
+  uint64_t size;
 };
 
 enum class rust_projection_kindt : uint32_t

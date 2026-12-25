@@ -105,7 +105,8 @@ private:
         untagged,
         niche_values,
         niche_path,
-        validity] = value;
+        validity,
+        size] = value;
     fields(
       kind,
       pointee,
@@ -119,7 +120,8 @@ private:
       untagged,
       niche_values,
       niche_path,
-      validity);
+      validity,
+      size);
   }
 
   void read(rust_projectiont &value)

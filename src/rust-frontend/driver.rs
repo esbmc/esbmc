@@ -246,6 +246,7 @@ enum ValidityKind {
     ByType = 0,
     Any = 1,
     Range = 2,
+    MayDangle = 3,
 }
 // The values a field may hold beyond what its type says.
 #[derive(Clone, Copy)]
@@ -336,8 +337,9 @@ struct TypeInfo {
     length: u64,
     discriminants: Vec<u64>,
     offsets: Vec<u64>,
-    // rustc's alignment, or 0 for an unsized type.
+    // rustc's alignment and size, or 0 for an unsized type.
     align: u64,
+    size: u64,
     untagged: usize,
     niche_values: Vec<u64>,
     niche_path: Vec<usize>,
@@ -502,11 +504,13 @@ impl<'tcx> Types<'tcx> {
         let mut info = info?;
         info.name = self.unique(info.name);
         let env = ty::TypingEnv::fully_monomorphized();
-        info.align = tcx
+        (info.align, info.size) = tcx
             .layout_of(env.as_query_input(t))
             .ok()
             .filter(|layout| layout.is_sized())
-            .map_or(0, |layout| layout.align.abi.bytes());
+            .map_or((0, 0), |layout| {
+                (layout.align.abi.bytes(), layout.size.bytes())
+            });
         let entry = self.list.len();
         if info.pointee == DEFERRED {
             self.deferred.push((entry, pointee(t)?));
@@ -810,6 +814,9 @@ fn field_validity<'tcx>(
 ) -> Vec<Validity> {
     if maybe_uninit(tcx, t) {
         return vec![Validity::new(ValidityKind::Any, 0, 0)];
+    }
+    if matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeDangling)) {
+        return vec![Validity::new(ValidityKind::MayDangle, 0, 0)];
     }
     let range = |t: Ty<'tcx>| match t.kind() {
         ty::Pat(..) => scalar_range(tcx, t),
@@ -8074,7 +8081,7 @@ encode_fields!(SwitchTarget { value, target, high });
 #[rustfmt::skip]
 encode_fields!(TypeInfo {
     kind, pointee, name, fields, field_names, length, discriminants, offsets,
-    align, untagged, niche_values, niche_path, validity
+    align, untagged, niche_values, niche_path, validity, size
 });
 impl Encode for String {
     fn encode(&self, out: &mut Vec<u8>) {

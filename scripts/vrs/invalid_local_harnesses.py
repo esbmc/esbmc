@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Write native-frontend harness crates for the behaviour "producing an invalid
-value", which most verify-rust-std challenges exclude (esbmc#13323, esbmc#13387).
+value", which most verify-rust-std challenges exclude (esbmc#13323, esbmc#13387,
+esbmc#13430).
 
 Each crate writes nondeterministic bits to a local through a raw pointer, or to
 a `MaybeUninit`, and then reads the local by its name in one way. OUT/<name>/
@@ -25,9 +26,17 @@ TYPES = {
     "nonnull": ("NonNull<u32>", "usize", "NonNull::dangling()", "x != 0"),
     "reference": ("&'static u32", "*const u32", "&GOOD", "!x.is_null() && x.is_aligned()"),
     "option_reference": ("Option<&'static u32>", "*const u32", "Some(&GOOD)", "x.is_aligned()"),
+    "dangling": ("&'static u32", "*const u32", "&GOOD", "x == &raw const GOOD"),
+    "option_dangling": ("Option<&'static u32>", "*const u32", "Some(&GOOD)",
+                        "x == &raw const GOOD"),
 }
-# An expression for the bits of a type other than `esbmc::any_<bits>()`.
-SOURCES = {"*const u32": "any_pointer()"}
+# An expression for the bits other than `esbmc::any_<bits>()`.
+SOURCES = {
+    "reference": "any_pointer()",
+    "option_reference": "any_pointer()",
+    "dangling": "any_aligned_pointer()",
+    "option_dangling": "any_aligned_pointer()",
+}
 
 # How the invalid bits reach a value, and how it is read.
 LOCAL = "let mut v: {t} = {init};\n    unsafe {{ *(&raw mut v as *mut {bits}) = x }};\n    {read}"
@@ -67,6 +76,11 @@ fn any_pointer() -> *const u32 {{
     let p = if esbmc::any_bool() {{ std::ptr::null() }} else {{ &raw const GOOD }};
     if esbmc::any_bool() {{ p.wrapping_byte_add(1) }} else {{ p }}
 }}
+// The address of GOOD or the one after its end.
+fn any_aligned_pointer() -> *const u32 {{
+    let p = &raw const GOOD;
+    if esbmc::any_bool() {{ p.wrapping_add(1) }} else {{ p }}
+}}
 
 fn take(_v: {t}) {{}}
 fn make(x: {bits}) -> {t} {{
@@ -92,7 +106,7 @@ def main():
                 os.makedirs(path, exist_ok=True)
                 with open(os.path.join(path, "main.rs"), "w", encoding="utf-8") as out:
                     out.write(CRATE.format(t=t, bits=bits, init=init, assume=assume, read=read,
-                                           source=SOURCES.get(bits, f"esbmc::any_{bits}()")))
+                                           source=SOURCES.get(kind, f"esbmc::any_{bits}()")))
 
 
 if __name__ == "__main__":
