@@ -2860,11 +2860,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         })
     }
     // Reading a value that is invalid for its type is undefined behaviour, and
-    // `unsafe` code can make a pointer or a reference to one. A type that is not
-    // laid out as in rustc is skipped: the crate cannot cast a pointer to it.
+    // `unsafe` code can write one through a pointer. A type that is not laid out
+    // as in rustc is skipped behind a pointer: the crate cannot cast one to it.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        if p.projection.contains(&ProjectionElem::Deref) {
-            let t = p.ty(self.body, self.tcx).ty;
+        let t = p.ty(self.body, self.tcx).ty;
+        let checked = if p.is_indirect() {
+            rust_layout(self.tcx, t, 0)
+        } else {
+            self.borrowed[p.local.as_usize()]
+        };
+        if checked {
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
         Ok(())
@@ -2875,7 +2880,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             && restricted(self.tcx, t, 0)
             && t.is_sized(self.tcx, env)
             && !byteless(self.tcx, t)
-            && rust_layout(self.tcx, t, 0)
         {
             let index = self
                 .temp(self.tcx.types.usize, 0)
@@ -6892,9 +6896,9 @@ fn lower<'tcx>(
                         let (local, mut projection) = ctx.operand_place(&pointer.node)?;
                         projection.push(Projection::Deref);
                         let place = ctx.slot(local, projection);
-                        if rest.is_empty() {
-                            let t = destination.ty(&body.local_decls, tcx).ty;
-                            ctx.push_validity(place, t, false)?;
+                        let read = destination.ty(&body.local_decls, tcx).ty;
+                        if rest.is_empty() && rust_layout(tcx, read, 0) {
+                            ctx.push_validity(place, read, false)?;
                         }
                         let access = match rest {
                             [value] => Statement {
