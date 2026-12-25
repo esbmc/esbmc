@@ -34,6 +34,16 @@ bool same_constant_key(const std::string &a, const std::string &b)
   return x == y;
 }
 
+// Whether @p key is a constant, a negated one or a tuple of them.
+bool is_literal_key(const nlohmann::json &key)
+{
+  const std::string kind = key.value("_type", "");
+  if (kind == "UnaryOp")
+    return is_literal_key(key["operand"]);
+  if (kind == "Tuple")
+    return std::all_of(key["elts"].begin(), key["elts"].end(), is_literal_key);
+  return kind == "Constant";
+}
 } // namespace
 
 exprt python_dict_handler::get_dict_literal(const nlohmann::json &element)
@@ -639,6 +649,7 @@ exprt python_dict_handler::create_dict_from_literal(
   converter_.add_instruction(values_assign);
 
   std::vector<std::pair<std::string, exprt>> stored_keys;
+  bool runtime_key_seen = false;
   for (size_t i = 0; i < keys.size(); ++i)
   {
     const std::string key_id = dict_key_id(keys[i], converter_.get_ast_json());
@@ -662,6 +673,10 @@ exprt python_dict_handler::create_dict_from_literal(
       converter_.add_instructions(update);
       continue;
     }
+    // A key that is not a constant can equal an earlier key at run time, so
+    // its pair is stored only when the key is new.
+    runtime_key_seen |= key_id.empty() && !is_literal_key(keys[i]);
+    const bool may_repeat = runtime_key_seen && !stored_keys.empty();
     stored_keys.emplace_back(key_id, key_expr);
 
     exprt value_expr = converter_.get_expr(values[i]);
@@ -671,6 +686,9 @@ exprt python_dict_handler::create_dict_from_literal(
     if (value_expr.type().is_code() && value_expr.is_symbol())
       value_expr = build_address_of(value_expr);
 
+    code_blockt push_block;
+    code_blockt *const outer_block = converter_.current_block;
+    converter_.current_block = &push_block;
     push_literal_pair(
       element,
       keys_list,
@@ -680,6 +698,21 @@ exprt python_dict_handler::create_dict_from_literal(
       key_id,
       all_values_float,
       location);
+    converter_.current_block = outer_block;
+    if (!may_repeat)
+    {
+      converter_.add_instructions(push_block);
+      continue;
+    }
+    code_blockt update;
+    handle_dict_subscript_assign(
+      dict_target, key_expr, value_expr, location, element, update);
+    code_ifthenelset store;
+    store.cond() = contains_key(key_expr, keys_member);
+    store.then_case() = update;
+    store.else_case() = push_block;
+    store.location() = location;
+    converter_.add_instruction(store);
   }
 
   // Record the dict symbol → internal list symbol mapping so that
