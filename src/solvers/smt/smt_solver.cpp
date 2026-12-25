@@ -438,6 +438,11 @@ void smt_solver_baset::pop_ctx()
   pop_entries(addrspace_stores, ctx_level, &addrspace_storet::asserted_at);
   pop_entries(int_to_ptr_objects, ctx_level, &int_to_ptr_objectt::closed_at);
   pop_entries(object_layouts, ctx_level, &object_layoutt::laid_out_at);
+  std::erase_if(heap_allocations, [this](const heap_allocationt &a) {
+    return a.level >= ctx_level;
+  });
+  if (heap_freed_at && *heap_freed_at >= ctx_level)
+    heap_freed_at.reset();
   pop_entries(lazy_layouts, ctx_level, &lazy_layoutt::asserted_at);
   if (layout_needed_at && *layout_needed_at >= ctx_level)
     layout_needed_at.reset();
