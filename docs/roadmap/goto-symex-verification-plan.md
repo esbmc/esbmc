@@ -17316,6 +17316,50 @@ is dropped, and a chain of relations (#13039 has the upper one). Next run: once
 the open Q6 PRs merge, the lower bound through a chain; until then, the four
 valid `std::string` calls of §15 M9 (R162).
 
+**The fold, from a negative lower bound (2026-12-25, Linux x86-64, Release,
+Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 22, 4 cores, master
+`acfbfff2b`).** `(int *)((uintptr_t)g + 4 * i)` under `i >= -1 && i < 16 && i !=
+-1`, an index that may be the "not found" value -1, still built the chain:
+`narrow_by_comparison` dropped a negative lower bound, so neither the `!=` nor a
+relation could raise it. The bound is now kept, and `assumed_bound` requires it
+to be non-negative at the end. Folding now: that shape for `int`, `short` and
+`long`, in a branch, a nested branch, an ASSUME and after `if (i == -1) return`;
+`i >= -2` with both negative values excluded; `(i == -1 || i == 3) && i != -1`;
+and `i > j` with `j >= -1`, the shape the entry above leaves, also when followed
+through a chain. `i >= -1` alone, `i > j` with `j >= -2` and `i >= j` with `j >=
+-1` keep the chain, as they must. Probe: C blocks of `int i; if (i >= -1 && i <
+16 && i != -1) s += *(int *)((uintptr_t)g_k + 4 * i)`, each over its own `int
+g_k[16]`, `s != 123456789 || nondet_int()` asserted, `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice`, "Runtime decision procedure", one
+run each, master / change, C = 4 / 8 / 16: Z3 1.254 / 0.008 s, 5.224 / 0.013 s,
+55.8 / 0.025 s; Bitwuzla 0.739 / 0.001 s, 3.182 / 0.002 s, 23.0 / 0.004 s;
+`VERIFICATION SUCCESSFUL` all twelve.
+
+`q6_negative_lower_bound_formula` has `int_to_ptr` on master and none with the
+change; `q6_negative_lower_bound{,_fail}` give the same verdict on both binaries.
+`q6_negative_lower_bound_{sentinel,inclusive,gap}_fail` each turn `SUCCESSFUL`
+when the final sign test is dropped, a missing lower bound is taken as 0, or `>=`
+is read as `>`; the last alone does when the range is cut above the greatest
+excluded value. They step 64 bytes at a time: with a 4-byte step `a - 4` falls in
+the gap the layout leaves between objects, and the tests pinned nothing. 490
+random programs, half under each solver, give the same verdict on both binaries,
+and 47 of them lose the chain; 240 were aimed at these shapes, and a run of 60
+of those finds four wrong verdicts when the sign test is dropped.
+
+The 224 `esbmc/` tests named `q5_`, `q6_`, `word_read` or `intptr` pass with
+`--z3` appended. `ctest -R
+'q6_|q5_|word_read|assume|intptr|uintptr|github_9221|simplif|cast|shl|pointer_arith|notequal|mask|align'`
+less the Python, Solidity, Jimple, Rust and `ir-ra` suites: no failure in 869,
+9 skipped. `ctest -L '^esbmc/$' -j4` in random order with a 45 s per-test cap,
+cut at the 10-minute cap: 1,734 pass and four fail, all four on master too (three
+need Boolector, `github_12417_cone` exceeds the cap). Of the 1,094 unit tests one
+fails, the segfault in the Python frontend's scalar type test, which master's
+simplifier has too. Not done: SV-COMP, the full corpus, line coverage, the Mode C
+proof. Still building the chain: `4 * (i + 1)` with `i >= -1`, because
+`non_negative_bound` has no signed range for a term; `i >= -1 && i < 16 &&
+(unsigned)i != 0xffffffff`; and `i > j` where `j` and `i` differ in type. Next
+run: `4 * (i + 1)`.
+
 **The fold, bounded by `!=` (2026-12-23, Linux x86-64, Release, Bitwuzla 0.9.0
 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master `eb17802bb`).** `(int
 *)((uintptr_t)g + 4 * i)` under `i >= 0 && i <= 16 && i != 16` still built the
