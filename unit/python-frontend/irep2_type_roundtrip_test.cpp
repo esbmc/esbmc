@@ -3,6 +3,7 @@
 
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/type/type_utils.h>
+#include <python-frontend/python-dict/python_dict_handler.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/tuple/tuple_handler.h>
@@ -852,6 +853,78 @@ TEST_CASE(
     INFO(t.pretty());
     REQUIRE_FALSE(tuple_handler::is_tuple_type(t));
   }
+}
+
+TEST_CASE(
+  "is_dict_type accepts only the struct named as the dict model",
+  "[python-frontend][irep2][dict-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.components().push_back(
+      struct_typet::componentt("keys", "keys", long_long_int_type()));
+    t.tag(tag);
+    return t;
+  };
+
+  contextt ctx;
+  // get_dict_struct_type() needs the list model.
+  symbolt list_model;
+  list_model.id = "tag-struct __ESBMC_PyListObj";
+  list_model.name = "struct __ESBMC_PyListObj";
+  list_model.is_type = true;
+  REQUIRE_FALSE(ctx.add(list_model));
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"_type", "Module"},
+    {"body", nlohmann::json::array()},
+    {"filename", "test.py"},
+    {"type_ignores", nlohmann::json::array()}};
+  python_converter conv(ctx, &ast, gs);
+
+  // The type is built on the first call and read from its symbol on the next.
+  const typet built = conv.get_dict_handler()->get_dict_struct_type();
+  const typet stored = conv.get_dict_handler()->get_dict_struct_type();
+  for (const typet &t :
+       std::vector<typet>{built, stored, tagged("__python_dict__")})
+  {
+    INFO(t.pretty());
+    REQUIRE(python_dict_handler::is_dict_type(t));
+    REQUIRE(python_dict_handler::is_dict_type(migrate_type(t)));
+  }
+
+  union_typet union_type;
+  union_type.tag("__python_dict__");
+
+  for (const typet &t : std::vector<typet>{
+         tagged("__python_dict__pair"),
+         tagged("my__python_dict__"),
+         tagged("tag-__python_dict__"),
+         tagged("dict"),
+         struct_typet(),
+         symbol_typet("tag-__python_dict__"),
+         pointer_typet(built),
+         array_typet(built, from_integer(4, size_type())),
+         any_type(),
+         long_long_int_type(),
+         union_type,
+         typet(),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(python_dict_handler::is_dict_type(t));
+    REQUIRE_FALSE(python_dict_handler::is_dict_type(migrate_type(t)));
+  }
+
+  // migrate_type crashes on an array without a size.
+  const array_typet unsized(built, nil_exprt());
+  struct_typet holds_unsized = tagged("Holder");
+  holds_unsized.components().emplace_back("a", "a", unsized);
+  for (const typet &t : std::vector<typet>{unsized, holds_unsized})
+    REQUIRE_FALSE(python_dict_handler::is_dict_type(t));
 }
 
 TEST_CASE(

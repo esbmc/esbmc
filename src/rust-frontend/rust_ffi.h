@@ -282,8 +282,11 @@ enum class rust_validity_kindt : uint32_t
   by_type = 0,
   // Every bit pattern is valid.
   any = 1,
-  // An integer or char is also restricted to a range (a rustc pattern type).
-  range = 2
+  // An integer, char or address is also restricted to a range (a rustc pattern
+  // type).
+  range = 2,
+  // As by_type, but a reference in the field may dangle (`MaybeDangling`).
+  may_dangle = 3
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if
@@ -311,8 +314,9 @@ struct rust_validityt
 // or a pointer that holds niche_values[v] (two words, as a discriminant) for
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
-// align is rustc's alignment in bytes, or 0 for an unsized type.
-// validity, if not empty, restricts each field of a struct.
+// align and size are rustc's, in bytes, or 0 for an unsized type.
+// validity, if not empty, restricts each field of a struct, or the address in a
+// reference; a raw pointer, which has the same kind, has none.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -328,6 +332,7 @@ struct rust_type_infot
   rust_slicet<uint64_t> niche_values;
   rust_slicet<size_t> niche_path;
   rust_slicet<rust_validityt> validity;
+  uint64_t size;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -444,7 +449,7 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 168 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 176 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
@@ -455,7 +460,8 @@ static_assert(
   offsetof(rust_type_infot, untagged) == 112 &&
   offsetof(rust_type_infot, niche_values) == 120 &&
   offsetof(rust_type_infot, niche_path) == 136 &&
-  offsetof(rust_type_infot, validity) == 152);
+  offsetof(rust_type_infot, validity) == 152 &&
+  offsetof(rust_type_infot, size) == 168);
 static_assert(
   sizeof(rust_validityt) == 40 && offsetof(rust_validityt, start) == 8 &&
   offsetof(rust_validityt, start_high) == 16 &&

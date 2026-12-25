@@ -4324,6 +4324,20 @@ static bool bounds_operand(
   return upper && to >= from && v < power(2, to) - power(2, from - 1);
 }
 
+/// Cut the upper bound \p hi, meaningless until \p have_hi, to \p v.
+static void cut_upper(const BigInt &v, BigInt &hi, bool &have_hi)
+{
+  hi = have_hi ? std::min(hi, v) : v;
+  have_hi = true;
+}
+
+/// Raise the lower bound \p lo, meaningless until \p have_lo, to \p v.
+static void raise_lower(const BigInt &v, BigInt &lo, bool &have_lo)
+{
+  lo = have_lo ? std::max(lo, v) : v;
+  have_lo = true;
+}
+
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4339,6 +4353,34 @@ static void narrow_by_relation(
   BigInt &hi,
   bool &have_lo,
   bool &have_hi);
+
+static void narrow_by_condition(
+  const expr2tc &cond,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations);
+
+/// narrow_by_condition for one \p arm of a disjunction. A relation in it may
+/// use what the arm says of the other side. Only a conjunction says more than
+/// the relation, and assuming the rest of a long disjunction in each of its
+/// arms would make the scans quadratic.
+static void narrow_by_arm(
+  const expr2tc &arm,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations)
+{
+  std::optional<simplify_assumptions> holds;
+  if (relations && is_and2t(arm))
+    holds.emplace(arm);
+  narrow_by_condition(arm, e, lo, hi, have_lo, have_hi, relations);
+}
 
 /// Tighten [\p lo, \p hi] by \p cond: a comparison; a conjunction, by both its
 /// arms; or a disjunction, by the range covering both, since either arm may be
@@ -4371,26 +4413,18 @@ static void narrow_by_condition(
   }
   BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
   bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
-  narrow_by_condition(side_1, e, alo, ahi, have_alo, have_ahi, relations);
+  narrow_by_arm(side_1, e, alo, ahi, have_alo, have_ahi, relations);
   if (!have_alo && !have_ahi)
     return;
-  narrow_by_condition(side_2, e, blo, bhi, have_blo, have_bhi, relations);
+  narrow_by_arm(side_2, e, blo, bhi, have_blo, have_bhi, relations);
   if (have_ahi && have_bhi)
-  {
-    const BigInt v = std::max(ahi, bhi);
-    hi = have_hi ? std::min(hi, v) : v;
-    have_hi = true;
-  }
+    cut_upper(std::max(ahi, bhi), hi, have_hi);
   if (have_alo && have_blo)
-  {
-    const BigInt v = std::min(alo, blo);
-    lo = have_lo ? std::max(lo, v) : v;
-    have_lo = true;
-  }
+    raise_lower(std::min(alo, blo), lo, have_lo);
 }
 
 /// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
-/// of it, against a constant.
+/// of it, against a constant. \p lo may be negative.
 static void narrow_by_comparison(
   const expr2tc &cmp,
   const expr2tc &e,
@@ -4412,16 +4446,12 @@ static void narrow_by_comparison(
     return;
   if (upper)
   {
-    hi = have_hi && hi < v ? hi : v;
-    have_hi = true;
-    // lo starts at 0, so there is nothing to tighten.
-    have_lo |= non_negative;
+    cut_upper(v, hi, have_hi);
+    if (non_negative)
+      raise_lower(0, lo, have_lo);
   }
-  if ((!upper || is_equality2t(cmp)) && v >= 0)
-  {
-    lo = have_lo && lo > v ? lo : v;
-    have_lo = true;
-  }
+  if (!upper || is_equality2t(cmp))
+    raise_lower(v, lo, have_lo);
 }
 
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi);
@@ -4433,8 +4463,8 @@ static void narrow_by_assumptions(
   bool &have_lo,
   bool &have_hi);
 
-/// The largest value v of \p e when \p upper, which may be negative when e is a
-/// symbol. Otherwise the least one, when that is known not to be negative.
+/// The largest value v of \p e when \p upper, otherwise the least one. Either
+/// may be negative when e is a symbol.
 static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
   BigInt lo = 0, hi;
@@ -4494,17 +4524,14 @@ static void narrow_by_relation(
       continue;
     if (upper && related_bound(side, k, e, true, strict, v, non_negative))
     {
-      hi = have_hi && hi < v ? hi : v;
-      have_hi = true;
-      have_lo |= non_negative;
+      cut_upper(v, hi, have_hi);
+      if (non_negative)
+        raise_lower(0, lo, have_lo);
     }
     if (
       (!upper || is_equality2t(cmp)) &&
       related_bound(side, k, e, false, strict, v, non_negative))
-    {
-      lo = std::max(lo, v);
-      have_lo = true;
-    }
+      raise_lower(v, lo, have_lo);
   }
 }
 
@@ -4557,8 +4584,13 @@ static void collect_excluded(
     excluded.insert(to_constant_int2t(k).value);
 }
 
-/// Bounds on the symbol \p e from its type, whose largest value is \p max, the
-/// value it copies and the conditions the simplifier may assume.
+static bool
+operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi);
+
+/// Bounds on \p e from its type, whose largest value is \p max, its operator,
+/// or that of the value it copies when a symbol, and the conditions the
+/// simplifier may assume. A condition on a computed copy names the computation,
+/// so one is looked up as well.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
@@ -4566,9 +4598,10 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   lo = 0;
   hi = max;
   expr2tc key = e;
-  simplify_assumptions::canonicalise(key);
+  if (is_symbol2t(e))
+    simplify_assumptions::canonicalise(key);
   BigInt vlo, vhi;
-  if (!is_symbol2t(key) && non_negative_bound(key, vlo, vhi))
+  if (!is_symbol2t(key) && operator_bound(key, max, vlo, vhi))
   {
     lo = vlo;
     hi = vhi;
@@ -4582,7 +4615,7 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
     --hi;
   while (lo <= hi && excluded.count(lo))
     ++lo;
-  return have_lo && have_hi && lo <= hi && hi <= max;
+  return have_lo && have_hi && lo >= 0 && lo <= hi && hi <= max;
 }
 
 /// Bounds on `c ? a : b`: those of \p a, under \p c, and of \p b, joined.
@@ -4709,25 +4742,13 @@ static bool bitor_bound(
   return true;
 }
 
-/// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
-/// in them without wrapping: built from non-negative constants, booleans,
-/// symbols the simplify_assumptions or an unsigned type bound, `&` by a
-/// constant, `?:` of two so bounded values (the true one under its condition),
-/// and `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `|`, `^` and casts of operands so
-/// bounded. False when no such bounds are known.
-static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
+/// non_negative_bound of \p e from its operator and the bounds of its operands.
+static bool
+operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  lo = 0;
-  hi = 1;
-  if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
-    return is_bool_type(e);
-  const unsigned width = e->type->get_width();
-  const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
   BigInt alo, ahi, blo, bhi;
   switch (e->expr_id)
   {
-  case expr2t::symbol_id:
-    return assumed_bound(e, max, lo, hi);
   case expr2t::constant_int_id:
     lo = hi = to_constant_int2t(e).value;
     return hi >= 0 && hi <= max;
@@ -4779,6 +4800,25 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
   default:
     return false;
   }
+}
+
+/// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
+/// in them: built from non-negative constants, booleans, symbols the
+/// simplify_assumptions or an unsigned type bound, `&` by a constant, `?:` of
+/// two so bounded values (the true one under its condition), and `+`, `-`, `*`,
+/// `/`, `%`, `<<`, `>>`, `|`, `^` and casts of operands so bounded. False when
+/// no such bounds are known.
+static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
+{
+  lo = 0;
+  hi = 1;
+  if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
+    return is_bool_type(e);
+  const unsigned width = e->type->get_width();
+  const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
+  if (is_constant_int2t(e) || is_typecast2t(e))
+    return operator_bound(e, max, lo, hi);
+  return assumed_bound(e, max, lo, hi);
 }
 
 /// The byte position, inside the object \p size bytes long, of the address
