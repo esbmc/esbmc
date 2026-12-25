@@ -4174,7 +4174,7 @@ these crates.
 whose bits are written through a pointer, read in 8 ways. Miri agrees with the 48 expected verdicts.
 Plain `esbmc main.rs`, 20 s:
 
-| Result (48 new crates), Bitwuzla (Z3 pending) | Master | This PR |
+| Result (48 new crates), the same under Bitwuzla and Z3 | Master | This PR |
 |---|---|---|
 | expected verdict | 21 (43.8%) | 42 (87.5%) |
 | wrong verdict (SUCCESSFUL, expected FAILED) | 21 (43.8%) | 0 |
@@ -4182,8 +4182,8 @@ Plain `esbmc main.rs`, 20 s:
 
 False alarms: none found. Of the 1448 crates of the generators with `unsafe` (without
 `immutable_static_harnesses.py`), 183 gain or change an assertion: these 42, and 141 of Ch6, 8, 17, 23,
-26 and 27. Under Bitwuzla these 141 keep their
-verdicts and the total time is unchanged (437 s); the Z3 comparison is pending. All 1816 Rust fixtures pass under both.
+26 and 27. These 141 keep their
+verdicts under both solvers, 20 s each. All 1816 Rust fixtures pass under both.
 
 Bounded evidence; no challenge is solved.
 

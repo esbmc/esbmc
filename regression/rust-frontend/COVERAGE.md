@@ -5654,7 +5654,7 @@ The FFI's `validity` now also applies to a reference.
   (unsigned long int)(*src) <= 0xFFFFFFFFFFFFFFFF && ((unsigned long int)(*src) & 3) == 0
   // read of an invalid value`.
 - Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1816/1816, Z3 4.13.3 1816/1816,
-  `KNOWNBUG` ones included. Unit tests: pending. Built with LLVM 18.
+  `KNOWNBUG` ones included. Unit tests: 990/990. Built with LLVM 18.
 - Miri (nightly-2026-05-01), 6 seeds each, input 0 for `validity_non_null_fail`: 19/19 agree. Native
   oracle: the 8 `_pass` ones agree; the undefined behaviour of the `_fail` ones does not panic. Kani
   0.69.0 with `-Z valid-value-checks`: 15/19 agree. It has no alignment check
