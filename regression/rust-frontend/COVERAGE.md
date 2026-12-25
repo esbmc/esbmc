@@ -100,7 +100,7 @@ limitations.
 | `Ord::clamp` | core's MIR inlines the `fmt::Argument` constructors of its formatted `assert!(min <= max)`. They only shape the panic message, so the `ArgumentType` aggregate, the `fmt` fn pointer (and its reify and transmute), the `NonNull<()>` made from `&T` and the `NonNull<u8>` template transmute are panic-metadata, not lowered | supported (this PR) | `ord_clamp_pass`, `ord_clamp_fail`, `ord_clamp_bounds_fail` | the `min > max` assert is lowered (message has each placeholder as `{}`); Kani not run, native oracle agrees |
 | std/alloc calls, core functions without exported MIR, other intrinsics | none | rejected | `unsupported_slice_eq_array` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
-| `PartialEq`, `PartialOrd` and `Ord` of `Box<T>` | alloc's own MIR | in progress (this PR) | | |
+| `==`, `!=`, `<`, `<=`, `>`, `>=`, `cmp` and `partial_cmp` of `Box<T>`, also for slices and `dyn`, in derives and in `sort` | alloc's own MIR, which calls `T`'s method on `&**self` and `&**other` | supported (this PR) | `box_eq_*`, `box_order_*`, `unsupported_box_hash` | contents are compared, not addresses, and always by `T`'s own method: a NaN differs from itself in the same box (`box_eq_nan_fail`), a user `ne` that is not `!eq` is called (`box_eq_user_pass`). `Hash` of `Box<T>` is rejected |
 | `Box<dyn Trait>` on crate-local traits: `Box<T>` to `Box<dyn Trait>` coercion (also in generic code), dynamic calls through the box (`&`/`&mut` receivers, supertrait and default methods, generic impls), `&*b`, boxes as parameters, results, in `match` arms and loops, drop, also by the drop glue of an `Option` or struct holding the box (`box_dyn_nested_*`) | the raw `*const dyn Trait` a box holds is the existing dyn `struct_type2t` `{void *data; u64 vtable}`; the coercion projects both boxes to that pointer and assigns `constant_struct2t`(`typecast2t` of the `*const T`, the tag), as `&dyn` coercions do; calls reuse the dyn dispatcher; a drop runs the concrete type's drop glue (next row), then `code_free2t` of `data` | supported | `box_dyn_*` | a dispatch that ignored the tag fails `box_dyn_dispatch_fail`, a missing free fails `box_dyn_leak_pass` under `--memory-leak-check` |
 | drop of a `dyn` value: `Box<dyn Trait>` of a type with a `Drop` impl or fields that need dropping (boxes, `String`, `Vec`, other `Box<dyn>`), after an upcast, held by structs, `Option`s and arrays, reassigned, passed to `mem::drop`; `Box<dyn Fn*>` of closures that own such values | the drop is a `code_function_call2t` of rustc's `drop_in_place::<Box<dyn Trait>>` shim, which calls `drop_in_place::<dyn Trait>`, then `code_free2t` of `data`. The body of `drop_in_place::<dyn Trait>` is built like a dyn call: a switch on the tag, each case calling the drop glue of its concrete type on `typecast2t` of `data`, or a `code_goto2t` for a type without glue | supported (this PR) | `box_dyn_drop_*`, `box_dyn_fn_once_glue_call_pass`, `unsupported_box_dyn_fn_once_shim_glue` | a tag no coercion produced asserts false; skipping the glue, running another type's glue and skipping the free each fail fixtures (mutation). A closure of kind `Fn` or `FnMut` with drop glue called as `FnOnce` goes through rustc's shim and is rejected (`unsupported Rust dyn call`). The dispatcher covers every type coerced to the trait, also through `&dyn`: a type that is only borrowed as `&dyn Trait` and whose glue is not lowered (`Vec<Box<u8>>`) now rejects a program that drops a `Box<dyn Trait>`, even if that type is never dropped |
 | `From<E>` for `Box<dyn Error>` (`?` into it), `Box<dyn>` of `core::fmt` traits, `Box<[T]>` from anything but an array coercion (`into_boxed_slice`, `Box::from`) | none | rejected | `unsupported_dyn_core_trait`, `unsupported_box_slice` | `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
@@ -5349,7 +5349,7 @@ No irep2 extension, no C++ change, no shared code.
 | rejected by rustc | 428 (53.3%) | 428 (53.3%) |
 
 - Limitations: those in the matrix row; sorting floats by `total_cmp` can fail on a NaN, whose bits
-  ESBMC leaves open; `Box<T>` elements have no lowered `PartialOrd`, so they sort only by key.
+  ESBMC leaves open.
 - Next run: unions with `f32` and `f64` fields, then `PartialOrd` and `Ord` of `Box<T>`.
 
 ## Functions as raw pointers increment
@@ -5618,3 +5618,39 @@ No irep2 extension, no FFI change and no shared code.
 - Mutation: keeping the layout condition for a read by name fails `validity_local_unit_fail` and
   `validity_local_payload_fail`.
 - Coverage: unmeasured. No C++ line changes.
+
+## `Box<T>` comparison increment
+
+Named next by the previous increment. The impls were rejected as calls into alloc; the predicate
+that admits `Box`'s iterator methods now also admits `PartialEq`, `PartialOrd` and `Ord`. No irep2
+extension, no C++ change, no shared code.
+
+- Fixtures (new, 23): `box_eq_{pass,fail,nan_fail,user_pass,user_panic_fail}`,
+  `box_eq_{list,unsized,dyn,zst}_{pass,fail}`, `box_order_{pass,signed_fail,nan_fail}`,
+  `box_order_{derive,nested,sort}_{pass,fail}`, `unsupported_box_hash`.
+- GOTO (`box_eq_fail`), in `<Box<u8> as PartialEq>::ne`: `ASSIGN _7=self->0.pointer`,
+  `ASSIGN _5=(unsigned char *)_7.pointer`, `ASSIGN _3=&(*_5)`, the same for `other` into `_4`, then
+  `FUNCTION_CALL: _0=<impl PartialEq for u8>::ne(_3, _4)`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 1808/1808, Z3 1808/1808, and the two
+  `KNOWNBUG` ones still fail as recorded. Unit tests: 990/990. Built with LLVM 18.
+- Native oracle: 22/22 agree, and the 12 `_fail` ones also with Z3's counterexamples. All `_pass`
+  ones ran exhaustively except `box_order_derive_pass` (boundary values and 10000 random).
+  Kani 0.69.0: 22/22 agree.
+- Mutation, under both solvers: master fails the 22 with a verdict. Of the first 19 fixtures, 13 fail
+  without `PartialEq`, 8 without `PartialOrd`, and `box_order_pass` without `Ord`. Admitting `Hash`
+  verifies `unsupported_box_hash`, so that fixture pins the rejection.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome.
+
+| Outcome (per harness) | master `60e38ea26` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: sorting 3 boxes of nondet values needs `--incremental-bmc`, as for integers.
+  `Box<str>` cannot be built, so comparing it is untested.
+- Next run: `Vec::drain`, then `Hash` of `Box<T>`.
