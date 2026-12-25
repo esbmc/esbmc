@@ -395,6 +395,37 @@ byte_address(const expr2tc &ptr_obj, const expr2tc &base, const type2tc &type)
   return typecast2tc(type, output);
 }
 
+/* Turn each `.*` step of an address over a dereference into the member it
+ * selects, so that `&(p->*pm).f` is pointer arithmetic on p as `&p->m.f` is.
+ * Dereferencing p in place would put a conditional over its targets under the
+ * address (#13328). `p->*pm` still requires an object at p, so the dereference
+ * is made for its claims. Returns whether \p expr has such a step. */
+bool dereferencet::resolve_ptr_mem_steps(
+  expr2tc &expr,
+  guard2tc &guard,
+  modet mode)
+{
+  if (!has_dereference(expr))
+    return false;
+
+  if (is_member2t(expr))
+    return resolve_ptr_mem_steps(to_member2t(expr).source_value, guard, mode);
+  if (is_index2t(expr))
+    return resolve_ptr_mem_steps(to_index2t(expr).source_value, guard, mode);
+  if (!is_ptr_mem2t(expr))
+    return false;
+
+  ptr_mem2t &ptr_mem = to_ptr_mem2t(expr);
+  if (!resolve_ptr_mem_steps(ptr_mem.source_value, guard, mode))
+  {
+    expr2tc object = ptr_mem.source_value;
+    dereference_expr(object, guard, mode);
+  }
+  dereference_expr(ptr_mem.member_pointer, guard, dereferencet::READ);
+  dereference_callback.resolve_ptr_mem(expr);
+  return true;
+}
+
 void dereferencet::dereference_addrof_expr(
   expr2tc &expr,
   guard2tc &guard,
@@ -421,6 +452,7 @@ void dereferencet::dereference_addrof_expr(
     // This might, alternately, be a chain of member and indexes applied to
     // a dereference. In which case what we're actually doing is computing
     // some pointer arith, manually.
+    resolve_ptr_mem_steps(addrof.ptr_obj, guard, mode);
     expr2tc base = get_base_dereference(addrof.ptr_obj);
     if (!is_nil_expr(base))
     {
