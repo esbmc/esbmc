@@ -3936,7 +3936,7 @@ the distance, also when the step scales past 2^64 bytes. A pointer plus such a s
 rewritten to the signed step that moves it by as many bytes. The code is shared with C, where
 `int *q = p + (size_t)-1` gave `p - q != 1`. A step that is not constant is still kept as the
 distance if symex sees `(p + k) - p` as one expression; the frontend's one statement per
-operation does not produce that (36 programs, no wrong verdict).
+operation does not produce that (24 programs with nondeterministic values, no wrong verdict).
 
 Measured 2026-12-24 on ESBMC 8.9.0, master `acfbfff2b` with and without this PR, Linux x86_64,
 LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3; nothing is copied from
