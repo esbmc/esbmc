@@ -139,6 +139,15 @@ jobs:
             xargs -P "$(nproc)" -I{} bash -c 'check "$@"' _ "$tool" {} || status=1
         done
         exit $status
+    - name: Run an installed ESBMC with the toolchain in another folder
+      run: |
+        cmake --install build --prefix "$RUNNER_TEMP/esbmc"
+        toolchain=$(rustc +nightly-2026-05-01 --print sysroot)
+        mkdir -p "$RUNNER_TEMP/rustup/toolchains"
+        mv "$toolchain" "$RUNNER_TEMP/rustup/toolchains/"
+        cd regression/rust-frontend/github_13430_pass
+        RUSTUP_HOME="$RUNNER_TEMP/rustup" "$RUNNER_TEMP/esbmc/bin/esbmc" main.rs |
+          tee /dev/stderr | grep '^VERIFICATION SUCCESSFUL$'
 
   linux-test-summary:
     name: Linux / Regression summary
