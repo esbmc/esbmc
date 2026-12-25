@@ -4267,3 +4267,8 @@ row.
 
 Next: esbmc#13446, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
 `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: dangling and misaligned `Box`es (esbmc#13446)
+
+Status: in progress (this PR, `vrs/fix-13446-dangling-box`). Chosen by the rule that a wrong verdict
+outranks a missing feature; it is the first entry of the ledger's previous "Next".
