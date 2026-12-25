@@ -84,7 +84,7 @@ bool goto_symext::is_settled_violation(const std::string &msg) const
   std::lock_guard lock(goto_functionst::reached_claims_mutex);
   return !goto_functionst::reached_claims.empty() &&
          goto_functionst::reached_claims.count(
-           property_key(*cur_state->source.pc, msg));
+           property_key(*cur_state->source.pc, msg, claim_pointer));
 }
 
 bool goto_symext::diagnosed_unproved(const std::string &msg) const
