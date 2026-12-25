@@ -4234,3 +4234,36 @@ lists the smaller gaps: `dyn` and slice-tailed pointees, `Box` alignment, `repr(
 
 Next: esbmc#13430, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false
 proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: dangling references (esbmc#13430)
+
+Status: done in this PR (`vrs/fix-13430-dangling-reference`, esbmc#13440). Chosen by the rule that a
+wrong verdict outranks a missing feature; it is the first entry of the ledger's previous "Next".
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `5a577a8e9` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.8.12; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged) except the Ch8 crates' sorting code. CBMC was not run on
+these crates.
+
+`scripts/vrs/invalid_local_harnesses.py` gains 32 crates: `&u32` and `Option<&u32>`, whose bits are
+the address of a static or, in the `_fail` ones, possibly the one after its end, read in 8 ways. Miri
+agrees with the 28 that are not rejected. Plain `esbmc main.rs`, 20 s:
+
+| Result (32 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 14 (43.8%) | 28 (87.5%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 14 (43.8%) | 0 |
+| rejected (`MaybeUninit::assume_init`, esbmc#13400) | 4 (12.5%) | 4 (12.5%) |
+
+False alarms: none found. Of the 1461 crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), 67 are lowered differently: 28 of this script's older ones and 39
+of Ch8, 17, 23 and 26. None of the 67 changes its verdict under either solver, 20 s each; 4 have none
+under Bitwuzla and 7 none under Z3, with and without this PR.
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, false proofs.** A dangling `Box` (esbmc#13446), and the two smaller gaps in the `COVERAGE.md`
+row.
+
+Next: esbmc#13446, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
+`MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.

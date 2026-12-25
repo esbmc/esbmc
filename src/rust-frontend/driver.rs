@@ -256,6 +256,7 @@ enum ValidityKind {
     ByType = 0,
     Any = 1,
     Range = 2,
+    MayDangle = 3,
 }
 // The values a field may hold beyond what its type says.
 #[repr(C)]
@@ -293,6 +294,7 @@ struct FfiType {
     niche_values: Slice<u64>,
     niche_path: Slice<usize>,
     validity: Slice<Validity>,
+    size: u64,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -366,13 +368,14 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 168 && offset_of!(FfiType, align) == 104);
+    assert!(size_of::<FfiType>() == 176 && offset_of!(FfiType, align) == 104);
     assert!(offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
     assert!(offset_of!(FfiType, discriminants) == 72 && offset_of!(FfiType, offsets) == 88);
     assert!(offset_of!(FfiType, untagged) == 112 && offset_of!(FfiType, niche_values) == 120);
     assert!(offset_of!(FfiType, niche_path) == 136 && offset_of!(FfiType, validity) == 152);
+    assert!(offset_of!(FfiType, size) == 168);
     assert!(size_of::<Validity>() == 40 && offset_of!(Validity, start) == 8);
     assert!(offset_of!(Validity, start_high) == 16 && offset_of!(Validity, end) == 24);
     assert!(offset_of!(Validity, end_high) == 32);
@@ -442,8 +445,9 @@ struct TypeInfo {
     length: u64,
     discriminants: Vec<u64>,
     offsets: Vec<u64>,
-    // rustc's alignment, or 0 for an unsized type.
+    // rustc's alignment and size, or 0 for an unsized type.
     align: u64,
+    size: u64,
     untagged: usize,
     niche_values: Vec<u64>,
     niche_path: Vec<usize>,
@@ -608,11 +612,13 @@ impl<'tcx> Types<'tcx> {
         let mut info = info?;
         info.name = self.unique(info.name);
         let env = ty::TypingEnv::fully_monomorphized();
-        info.align = tcx
+        (info.align, info.size) = tcx
             .layout_of(env.as_query_input(t))
             .ok()
             .filter(|layout| layout.is_sized())
-            .map_or(0, |layout| layout.align.abi.bytes());
+            .map_or((0, 0), |layout| {
+                (layout.align.abi.bytes(), layout.size.bytes())
+            });
         let entry = self.list.len();
         if info.pointee == DEFERRED {
             self.deferred.push((entry, pointee(t)?));
@@ -916,6 +922,9 @@ fn field_validity<'tcx>(
 ) -> Vec<Validity> {
     if maybe_uninit(tcx, t) {
         return vec![Validity::new(ValidityKind::Any, 0, 0)];
+    }
+    if matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeDangling)) {
+        return vec![Validity::new(ValidityKind::MayDangle, 0, 0)];
     }
     let range = |t: Ty<'tcx>| match t.kind() {
         ty::Pat(..) => scalar_range(tcx, t),
@@ -8263,6 +8272,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                 niche_values: Slice::from_slice(&t.niche_values),
                 niche_path: Slice::from_slice(&t.niche_path),
                 validity: Slice::from_slice(&t.validity),
+                size: t.size,
             })
             .collect();
         let ffi = FfiMir {
