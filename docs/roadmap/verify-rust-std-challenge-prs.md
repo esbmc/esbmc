@@ -4058,4 +4058,35 @@ esbmc#12850 keep their priority over missing features.
 
 ### Native frontend: writes to immutable bindings (esbmc#13276)
 
-Status: in progress (this PR, `vrs/fix-13276-immutable-binding-write`).
+Status: done in this PR (`vrs/fix-13276-immutable-binding-write`, esbmc#13371). Chosen by the rule
+that a wrong verdict outranks a missing feature: "Mutating immutable bytes" is among the behaviours
+24 of the 31 files in `doc/src/challenges` exclude, and the bytes of a binding without `mut` are
+immutable. Of the other open false proofs, esbmc#13323 and esbmc#13310 are claimed and esbmc#12850
+is larger.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `647855411` with and without this PR, Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla and Z3 4.13.3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged). CBMC was not run on these crates: Kani 0.69.0 has no check for such
+writes, so it is no reference here. "Expected" was checked with Miri on the 48 new `u16` crates.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 336 crates: the 12 writing functions over 7 integer
+types, on a nondeterministic element of a 4-element array held by a `let` binding (`let_*`) or a
+parameter (`param_*`), with and without `mut`. Plain `esbmc main.rs`, 30 s:
+
+| Result (336 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 168 (50%) | 336 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 168 (50%) | 0 |
+
+The 168 crates on statics keep their verdicts. False alarms: none found. The new failure appears in
+none of the 1301 crates of the other generators that contain `unsafe`, 8 s, under either solver. All
+1730 `CORE` Rust fixtures pass under both.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, both false proofs.** A variable captured by value in a closure (esbmc#13373) and a
+binding of a type with a destructor (esbmc#13374). A type with an `UnsafeCell` in it is skipped as a
+whole.
+
+Next: esbmc#13373 and esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false
+proofs; then `MaybeUninit::assume_init`, `split_off`, `Vec::from_raw_parts` and `drain`.

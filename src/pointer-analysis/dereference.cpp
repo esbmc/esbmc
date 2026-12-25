@@ -4005,7 +4005,8 @@ bool dereferencet::is_read_only(const expr2tc &object, const namespacet &ns)
     return true;
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
-  return sym != nullptr && is_const_static(*sym);
+  return sym != nullptr && (is_const_static(*sym) ||
+                            sym->get_type().get_bool("#immutable_binding"));
 }
 
 void dereferencet::read_only_write_check(
