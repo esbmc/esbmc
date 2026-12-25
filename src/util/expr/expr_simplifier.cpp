@@ -4363,11 +4363,45 @@ static void narrow_by_condition(
   bool &have_hi,
   bool relations);
 
-/// narrow_by_condition for one \p arm of a disjunction. A relation in it may
-/// use what the arm says of the other side. Only a conjunction says more than
-/// the relation, and assuming the rest of a long disjunction in each of its
-/// arms would make the scans quadratic.
+/// The `?:` that \p cond is, negates, or, as C does, compares with zero; null
+/// if there is none. \p holds is whether \p cond asks for it to be true.
+static const if2t *tested_choice(const expr2tc &cond, bool &holds)
+{
+  const expr2tc *tested = &cond;
+  holds = !is_not2t(cond) && !is_equality2t(cond);
+  if (is_not2t(cond))
+    tested = &to_not2t(cond).value;
+  else if (is_equality2t(cond) || is_notequal2t(cond))
+  {
+    const expr2tc &k = *cond->get_sub_expr(1);
+    if (!is_constant_int2t(k) || !to_constant_int2t(k).value.is_zero())
+      return nullptr;
+    tested = cond->get_sub_expr(0);
+  }
+  return is_if2t(*tested) ? &to_if2t(*tested) : nullptr;
+}
+
+/// Whether narrow_by_condition would read a `?:` in \p cond.
+static bool reads_choice(const expr2tc &cond)
+{
+  bool holds;
+  if (tested_choice(cond, holds))
+    return true;
+  if (is_not2t(cond))
+    return reads_choice(to_not2t(cond).value);
+  return (is_and2t(cond) || is_or2t(cond)) &&
+         (reads_choice(*cond->get_sub_expr(0)) ||
+          reads_choice(*cond->get_sub_expr(1)));
+}
+
+/// narrow_by_condition for one \p arm of a disjunction or a `?:`, and for
+/// \p given, the test that selects it, nil for a disjunction. A relation in it
+/// may use what the arm and the test say of the other side. Only a conjunction
+/// says more than the relation, and assuming the rest of a long disjunction in
+/// each of its arms would make the scans quadratic. A test that holds a `?:` is
+/// not used: both arms read their test, so nested ones would take 2^depth.
 static void narrow_by_arm(
+  const expr2tc &given,
   const expr2tc &arm,
   const expr2tc &e,
   BigInt &lo,
@@ -4376,15 +4410,82 @@ static void narrow_by_arm(
   bool &have_hi,
   bool relations)
 {
-  std::optional<simplify_assumptions> holds;
+  std::optional<simplify_assumptions> selected, holds;
+  if (!is_nil_expr(given) && !reads_choice(given))
+  {
+    if (relations)
+      selected.emplace(given);
+    narrow_by_condition(given, e, lo, hi, have_lo, have_hi, relations);
+  }
   if (relations && is_and2t(arm))
     holds.emplace(arm);
   narrow_by_condition(arm, e, lo, hi, have_lo, have_hi, relations);
 }
 
+/// Tighten [\p lo, \p hi] by the range covering two arms, either of which may
+/// be the true one; see narrow_by_arm. An arm that is false adds nothing to it.
+static void narrow_by_either(
+  const expr2tc &given_1,
+  const expr2tc &arm_1,
+  const expr2tc &given_2,
+  const expr2tc &arm_2,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi,
+  bool relations)
+{
+  if (is_false(arm_1) || is_false(arm_2))
+  {
+    const bool second = is_false(arm_1);
+    narrow_by_arm(
+      second ? given_2 : given_1,
+      second ? arm_2 : arm_1,
+      e,
+      lo,
+      hi,
+      have_lo,
+      have_hi,
+      relations);
+    return;
+  }
+  BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
+  bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
+  narrow_by_arm(given_1, arm_1, e, alo, ahi, have_alo, have_ahi, relations);
+  if (!have_alo && !have_ahi)
+    return;
+  narrow_by_arm(given_2, arm_2, e, blo, bhi, have_blo, have_bhi, relations);
+  if (have_ahi && have_bhi)
+    cut_upper(std::max(ahi, bhi), hi, have_hi);
+  if (have_alo && have_blo)
+    raise_lower(std::min(alo, blo), lo, have_lo);
+}
+
+/// The condition that \p value, an arm of a `?:`, is true, or that it is false
+/// unless \p holds. An integer is true when it is not zero.
+static expr2tc arm_condition(const expr2tc &value, bool holds)
+{
+  if (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from))
+    return arm_condition(to_typecast2t(value).from, holds);
+  if (is_constant_int2t(value))
+    return constant_bool2tc(!to_constant_int2t(value).value.is_zero() == holds);
+  if (is_bool_type(value))
+  {
+    if (holds)
+      return value;
+    // One level only, see narrow_by_condition; narrow_by_arm assumes an `&&`.
+    const expr2tc negated = not2tc(value);
+    const expr2tc pushed = negated->do_simplify();
+    return pushed ? pushed : negated;
+  }
+  const expr2tc zero = gen_zero(value->type);
+  return holds ? notequal2tc(value, zero) : equality2tc(value, zero);
+}
+
 /// Tighten [\p lo, \p hi] by \p cond: a comparison; a conjunction, by both its
-/// arms; or a disjunction, by the range covering both, since either arm may be
-/// the true one. Comparisons with a non-constant count only if \p relations.
+/// arms; or a disjunction or a `?:`, by the range covering both. Comparisons
+/// with a non-constant count only if \p relations.
 static void narrow_by_condition(
   const expr2tc &cond,
   const expr2tc &e,
@@ -4394,33 +4495,53 @@ static void narrow_by_condition(
   bool &have_hi,
   bool relations)
 {
+  bool holds;
+  if (const if2t *choice = tested_choice(cond, holds))
+    narrow_by_either(
+      choice->cond,
+      arm_condition(choice->true_value, holds),
+      not2tc(choice->cond),
+      arm_condition(choice->false_value, holds),
+      e,
+      lo,
+      hi,
+      have_lo,
+      have_hi,
+      relations);
   if (is_comparison_expr(cond))
   {
     narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
     if (relations)
       narrow_by_relation(cond, e, lo, hi, have_lo, have_hi);
-    return;
   }
-  if (!is_and2t(cond) && !is_or2t(cond))
-    return;
-  const expr2tc &side_1 = *cond->get_sub_expr(0);
-  const expr2tc &side_2 = *cond->get_sub_expr(1);
-  if (is_and2t(cond))
+  else if (is_not2t(cond))
   {
-    narrow_by_condition(side_1, e, lo, hi, have_lo, have_hi, relations);
-    narrow_by_condition(side_2, e, lo, hi, have_lo, have_hi, relations);
-    return;
+    // One level only: simplify() would ask for the live conditions again.
+    if (const expr2tc pushed = cond->do_simplify())
+      narrow_by_condition(pushed, e, lo, hi, have_lo, have_hi, relations);
   }
-  BigInt alo = 0, ahi = 0, blo = 0, bhi = 0;
-  bool have_alo = false, have_ahi = false, have_blo = false, have_bhi = false;
-  narrow_by_arm(side_1, e, alo, ahi, have_alo, have_ahi, relations);
-  if (!have_alo && !have_ahi)
-    return;
-  narrow_by_arm(side_2, e, blo, bhi, have_blo, have_bhi, relations);
-  if (have_ahi && have_bhi)
-    cut_upper(std::max(ahi, bhi), hi, have_hi);
-  if (have_alo && have_blo)
-    raise_lower(std::min(alo, blo), lo, have_lo);
+  else if (is_and2t(cond))
+  {
+    const and2t &both = to_and2t(cond);
+    narrow_by_condition(both.side_1, e, lo, hi, have_lo, have_hi, relations);
+    narrow_by_condition(both.side_2, e, lo, hi, have_lo, have_hi, relations);
+  }
+  else if (is_or2t(cond))
+  {
+    const or2t &either = to_or2t(cond);
+    const expr2tc always;
+    narrow_by_either(
+      always,
+      either.side_1,
+      always,
+      either.side_2,
+      e,
+      lo,
+      hi,
+      have_lo,
+      have_hi,
+      relations);
+  }
 }
 
 /// Tighten [\p lo, \p hi] by \p cmp when it orders or equates \p e, or a cast
