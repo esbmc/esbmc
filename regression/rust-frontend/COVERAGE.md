@@ -5875,9 +5875,9 @@ extension and no shared code. The FFI's field validity gains a kind for the poin
   && (src->0.pointer.pointer & 3) == 0 && ((unsigned char *)src->0.pointer.pointer)[0] <= 255
   && ((unsigned char *)src->0.pointer.pointer)[3] <= 255 // read of an invalid value` (casts of the
   address to an integer left out).
-- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1947/1947, Z3 4.13.3 1946/1947,
-  `KNOWNBUG` ones included. `box_order_sort_pass` exceeded 120 s under Z3 on a loaded machine; it has no
-  `unsafe` code, its GOTO is the same on master, and both prove it in 120 s to 121 s side by side.
+- Rust fixtures, `testing_tool.py --timeout 120`: after merging #13452, Bitwuzla 0.9.0 1964/1964 and
+  Z3 4.13.3 1964/1964, `KNOWNBUG` ones included. Under Z3 `box_order_sort_pass` passes only when run
+  alone (109 s); it has no `unsafe` code and its GOTO is the same on master, which takes as long.
   Built with LLVM 18.
 - Miri (nightly-2026-05-01, inputs 0 and 1): 16/16 agree. Native oracle and Kani 0.69.0: the 8 `_pass`
   ones agree; the undefined behaviour of the `_fail` ones does not panic, and Kani does not check it.

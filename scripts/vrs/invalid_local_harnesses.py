@@ -27,8 +27,8 @@ TYPES = {
     "reference": ("&'static u32", "*const u32", "&GOOD", "!x.is_null() && x.is_aligned()"),
     "option_reference": ("Option<&'static u32>", "*const u32", "Some(&GOOD)", "x.is_aligned()"),
     "dangling": ("&'static u32", "*const u32", "&GOOD", "x == &raw const GOOD"),
-    "option_dangling": ("Option<&'static u32>", "*const u32", "Some(&GOOD)",
-                        "x == &raw const GOOD"),
+    "option_dangling":
+    ("Option<&'static u32>", "*const u32", "Some(&GOOD)", "x == &raw const GOOD"),
     "box": ("Box<u32>", "*const u32", "Box::new(1)", "x.addr() != 8"),
     "option_box": ("Option<Box<u32>>", "*const u32", "Some(Box::new(1))", "x.addr() != 8"),
 }
@@ -45,20 +45,28 @@ SOURCES = {
 # How the invalid bits reach a value, and how it is read.
 LOCAL = "let mut v: {t} = {init};\n    unsafe {{ *(&raw mut v as *mut {bits}) = x }};\n    {read}"
 READS = {
-    "copy": LOCAL.replace("{read}", "let _w = v;"),
-    "argument": LOCAL.replace("{read}", "take(v);"),
-    "result": "let _w = make(x);",
-    "tuple_field": "let mut v: ({t}, {bits}) = ({init}, x);\n"
-                   "    unsafe {{ *(&raw mut v.0 as *mut {bits}) = x }};\n    let _w = v.0;",
-    "array_element": "let mut v: [{t}; 3] = [{init}; 3];\n    let k = esbmc::any_usize();\n"
-                     "    esbmc::assume(k < 3);\n"
-                     "    unsafe {{ *(&raw mut v[k] as *mut {bits}) = x }};\n    let _w = v[k];",
-    "whole_array": "let mut v: [{t}; 3] = [{init}; 3];\n"
-                   "    unsafe {{ *(&raw mut v[1] as *mut {bits}) = x }};\n    let _w = v;",
-    "closure": LOCAL.replace("{read}", "let f = move || take(v);\n    f();"),
-    "assume_init": "let mut m = MaybeUninit::<{t}>::uninit();\n"
-                   "    unsafe {{ m.as_mut_ptr().cast::<{bits}>().write(x) }};\n"
-                   "    let _w = unsafe {{ m.assume_init() }};",
+    "copy":
+    LOCAL.replace("{read}", "let _w = v;"),
+    "argument":
+    LOCAL.replace("{read}", "take(v);"),
+    "result":
+    "let _w = make(x);",
+    "tuple_field":
+    "let mut v: ({t}, {bits}) = ({init}, x);\n"
+    "    unsafe {{ *(&raw mut v.0 as *mut {bits}) = x }};\n    let _w = v.0;",
+    "array_element":
+    "let mut v: [{t}; 3] = [{init}; 3];\n    let k = esbmc::any_usize();\n"
+    "    esbmc::assume(k < 3);\n"
+    "    unsafe {{ *(&raw mut v[k] as *mut {bits}) = x }};\n    let _w = v[k];",
+    "whole_array":
+    "let mut v: [{t}; 3] = [{init}; 3];\n"
+    "    unsafe {{ *(&raw mut v[1] as *mut {bits}) = x }};\n    let _w = v;",
+    "closure":
+    LOCAL.replace("{read}", "let f = move || take(v);\n    f();"),
+    "assume_init":
+    "let mut m = MaybeUninit::<{t}>::uninit();\n"
+    "    unsafe {{ m.as_mut_ptr().cast::<{bits}>().write(x) }};\n"
+    "    let _w = unsafe {{ m.assume_init() }};",
 }
 # The routes that read a type that is not `Copy` differently, or not at all.
 MOVED = {
@@ -127,8 +135,13 @@ def main():
                 path = os.path.join(sys.argv[1], f"{route}_{kind}{suffix}")
                 os.makedirs(path, exist_ok=True)
                 with open(os.path.join(path, "main.rs"), "w", encoding="utf-8") as out:
-                    out.write(CRATE.format(t=t, bits=bits, init=init, assume=assume, read=read,
-                                           source=SOURCES.get(kind, f"esbmc::any_{bits}()")))
+                    out.write(
+                        CRATE.format(t=t,
+                                     bits=bits,
+                                     init=init,
+                                     assume=assume,
+                                     read=read,
+                                     source=SOURCES.get(kind, f"esbmc::any_{bits}()")))
 
 
 if __name__ == "__main__":
