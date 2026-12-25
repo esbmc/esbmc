@@ -1,5 +1,6 @@
 # Base is never constructed: Child has its own __init__, so Base's never runs.
 class Base(object):
+
     def __init__(self, **kwargs):
         self._configure(kwargs)
 
@@ -11,6 +12,7 @@ class Base(object):
 
 
 class Child(Base):
+
     def __init__(self, parts: int) -> None:
         self.parts = parts
 
