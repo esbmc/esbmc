@@ -4537,11 +4537,8 @@ static void collect_excluded(
     excluded.insert(to_constant_int2t(k).value);
 }
 
-static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi);
-
-/// Bounds on the symbol \p e from its type, whose largest value is \p max, and
-/// the conditions the simplifier may assume, or, when it copies a `?:`, those
-/// of the `?:`.
+/// Bounds on the symbol \p e from its type, whose largest value is \p max, the
+/// value it copies and the conditions the simplifier may assume.
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
@@ -4550,8 +4547,13 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
   hi = max;
   expr2tc key = e;
   simplify_assumptions::canonicalise(key);
-  if (is_if2t(key))
-    return selected_bound(to_if2t(key), lo, hi);
+  BigInt vlo, vhi;
+  if (!is_symbol2t(key) && non_negative_bound(key, vlo, vhi))
+  {
+    lo = vlo;
+    hi = vhi;
+    have_lo = have_hi = true;
+  }
   narrow_by_assumptions(key, lo, hi, have_lo, have_hi);
   std::set<BigInt> excluded;
   simplify_assumptions::for_each(

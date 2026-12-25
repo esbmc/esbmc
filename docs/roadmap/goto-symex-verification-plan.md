@@ -17316,6 +17316,41 @@ is dropped, and a chain of relations (#13039 has the upper one). Next run: once
 the open Q6 PRs merge, the lower bound through a chain; until then, the four
 valid `std::string` calls of §15 M9 (R162).
 
+**The fold, bounded through a computed copy (2026-12-23, Linux x86-64, Release,
+Bitwuzla 0.9.0 and Z3 4.13.3, Ubuntu 24.04, LLVM 22 bundled, 4 cores, master
+`ed9a03d3f`).** An index incremented after its test (`if (i < 15) { i++; ... 4 *
+i }`), or held in a variable (`j = i & 15; ... 4 * j`), still built the chain,
+although `4 * (i & 15)` folds. `copy_definitions` already maps the symbol to
+`i + 1` or `i & 15`, but `assumed_bound` only looked for conditions on that
+whole expression, `?:` apart. It now starts from `non_negative_bound` of the
+expression, which the conditions then narrow. Of 15 shapes probed with
+`--smt-formula-only --output -`, 14 had `int_to_ptr` on master and eight of them
+do not with the change: `i++` after a test or an ASSUME, and `j = i & 15`, `i >>
+28`, `i | 8`, `i << 1` or an `unsigned char`. Probe: C blocks of `if (i >= 0 && i
+< 15) { i++; s += *(int *)((uintptr_t)g_k + 4 * i); }`, or `unsigned j = i & 15`
+with `4 * j`, each over its own `int g_k[16]`, `s != 123456789 || nondet_int()`
+asserted, `--no-pointer-check --no-bounds-check --no-align-check --no-slice`,
+"Runtime decision procedure", one run each, master / change, C = 4 / 8 / 16:
+increment Z3 0.478 / 0.006 s, 5.98 / 0.018 s, 37.4 / 0.060 s, Bitwuzla 0.363 /
+0.001 s, 1.92 / 0.002 s, 11.6 / 0.004 s; mask Z3 0.296 / 0.005 s, 1.29 / 0.013 s,
+15.8 / 0.049 s, Bitwuzla 0.355 / 0.001 s, 1.81 / 0.002 s, 8.19 / 0.004 s;
+`VERIFICATION SUCCESSFUL` all 24. `q6_computed_index_bound_formula` fails its
+regex on master; `q6_computed_index_bound{,_fail}` pass both ways.
+`q6_computed_index_bound_outside_fail` turns `SUCCESSFUL` when the bound of `i`
+is taken for that of `i + 5`, and `_sign_fail` and `_wrap_fail` when a bound that
+`non_negative_bound` refused is used. All 149
+`q5_` and `q6_` tests pass under both solvers, the related `ctest` subset has no
+failure in 378 (6 skipped) and the 985 unit tests pass. `ctest -L '^esbmc/$' -j4`
+in random order with a 45 s per-test cap, cut at the 10-minute cap: 3,250 pass
+and nine fail, all nine on master too (eight need Boolector, which is not built
+here; `github_11014_signed` exceeds the cap).
+Not done: SV-COMP, the full corpus, line coverage, the Mode C proof. Still
+building the chain: `j = i * 2`, `i / 2`, `i % 16` and `uintptr_t o = 4 * i`,
+because `is_stable_value` admits no `*`, `/` or `%`; `i--` (#12797); and the
+second and later iterations of `while (i < 15) { i++; ... }`. Next run:
+`is_stable_value`, which also feeds the path-guard subsumption, so it needs its
+own verdict check.
+
 **The fold, bounded by `!=` (2026-12-23, Linux x86-64, Release, Bitwuzla 0.9.0
 and Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master `eb17802bb`).** `(int
 *)((uintptr_t)g + 4 * i)` under `i >= 0 && i <= 16 && i != 16` still built the

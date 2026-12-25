@@ -5026,7 +5026,10 @@ void convertert::function(size_t which)
     // Assigned the borrowed constant before each borrow.
     symbol.static_lifetime = local.is_static != 0;
     typet symbol_type = object_type(type);
-    symbol_type.cmt_constant(local.read_only != 0);
+    if (local.is_static)
+      symbol_type.cmt_constant(local.read_only != 0);
+    else
+      symbol_type.set("#immutable_binding", local.read_only != 0);
     symbol.set_type(symbol_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
