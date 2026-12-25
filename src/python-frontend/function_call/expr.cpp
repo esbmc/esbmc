@@ -3696,7 +3696,7 @@ exprt function_call_expr::handle_set_method() const
   }
 
   std::string set_display_name;
-  const symbolt *set_symbol = get_object_list_symbol(set_display_name);
+  const symbolt *set_symbol = resolve_list_receiver_symbol(set_display_name);
   materialize_list_symbol(set_symbol);
   if (!set_symbol)
     throw std::runtime_error("Set variable not found: " + set_display_name);
