@@ -21,8 +21,10 @@ use rustc_middle::{
     ty::{self, adjustment, Ty, TyCtxt},
 };
 
+// The functions, the types, and whether the crate has `unsafe` code.
+type Program = (Vec<Function>, Vec<TypeInfo>, bool);
 struct Driver {
-    result: Option<Result<(Vec<Function>, Vec<TypeInfo>), String>>,
+    result: Option<Result<Program, String>>,
 }
 impl Callbacks for Driver {
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
@@ -1255,6 +1257,10 @@ impl<'tcx> Visitor<'tcx> for UserUnsafe<'tcx> {
         self.found |= unsafe_block(block);
         intravisit::walk_block(self, block);
     }
+}
+fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
+    tcx.hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()))
 }
 fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     let Some(local) = id.as_local() else {
@@ -5358,7 +5364,7 @@ fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<
 // line every location in its body reports.
 // A dyn call's dispatcher can only be built once every coercion to its trait
 // is known, so dispatchers are rebuilt until no function or coercion is new.
-fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
+fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<Program, String> {
     let mut ids = vec![(ty::Instance::mono(tcx, entry), 0, None)];
     let mut types = Types::default();
     let mut functions: Vec<Option<Function>> = Vec::new();
@@ -5430,7 +5436,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             functions[i].name = format!("{}#{}", functions[i].name, i);
         }
     }
-    Ok((functions, types.list))
+    Ok((functions, types.list, crate_unsafe(tcx)))
 }
 // A dyn call, or the drop glue of a `dyn` value: `dispatch` builds its body.
 fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
@@ -5917,9 +5923,7 @@ fn lower<'tcx>(
             }
         }
     }
-    let crate_unsafe = tcx
-        .hir_body_owners()
-        .any(|id| user_unsafe(tcx, id.to_def_id()));
+    let crate_unsafe = crate_unsafe(tcx);
     let mut locals = Vec::new();
     let mut declarations = Vec::new();
     let mut names = vec![None; body.local_decls.len()];
@@ -8274,10 +8278,11 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
     let mut driver = Driver { result: None };
     rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
         .map_err(|_| "Rust compilation failed")?;
-    let (functions, types) = driver.result.ok_or("unsupported Rust compilation")??;
+    let (functions, types, unsafe_code) = driver.result.ok_or("unsupported Rust compilation")??;
     let mut out = b"ESBMCMIR".to_vec();
     functions.encode(&mut out);
     types.encode(&mut out);
+    unsafe_code.encode(&mut out);
     write("mir", &out)
 }
 

@@ -446,11 +446,12 @@ struct rust_functiont
   rust_slicet<rust_blockt> blocks;
 };
 
-// functions[0] is the entry point.
+// functions[0] is the entry point. unsafe_code says that the crate has some.
 struct rust_mirt
 {
   rust_slicet<rust_functiont> functions;
   rust_slicet<rust_type_infot> types;
+  uint32_t unsafe_code;
 };
 
 #endif

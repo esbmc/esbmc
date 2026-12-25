@@ -34,7 +34,7 @@ fn main() {
     let flag = AtomicBool::new(a);
     assert!(flag.swap(b, Ordering::SeqCst) == a);
     assert!(flag.fetch_xor(true, Ordering::SeqCst) == b);
-    assert!(byte(&flag.into_inner()) == 1 - y);
+    assert!(byte(&flag.load(Ordering::SeqCst)) == 1 - y);
     let f = |c: bool| if c { a } else { b };
     assert!(byte(&f(true)) == x && byte(&f(false)) == y);
     assert!(x + 2 * y != 2);
