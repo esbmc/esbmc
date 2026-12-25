@@ -3578,6 +3578,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             || named(self.index, &["ptr_eq", "addr_eq"])
             || self.tcx.def_path_str(self.body.source.def_id()) == "std::ptr::eq"
     }
+    // Whether core's sorts called this `wrapping_*` method. They step at most one
+    // element out of the slice, and symex folds their pointers only if it sees
+    // whole addresses.
+    fn offset_in_sort(&self) -> bool {
+        let ids = self.ids.borrow();
+        let mut caller = self.index;
+        while ids[caller].2.is_some()
+            && self
+                .tcx
+                .opt_item_name(ids[caller].0.def_id())
+                .is_some_and(|name| name.as_str().starts_with("wrapping_"))
+        {
+            caller = ids[caller].1;
+        }
+        core_sort_item(self.tcx, ids[caller].0.def_id())
+    }
     // A static is one object, whose address every borrow shares: a global
     // assigned its immutable initializer before each borrow.
     fn global_object(&self, name: String, t: Ty<'tcx>, contents: FfiOperand) -> Option<FfiOperand> {
@@ -4949,7 +4965,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 } else {
                     s.op = Op::Offset;
                     // In-bounds arithmetic: the C++ side asserts its safety
-                    // condition. `arith_offset` leaves the variant at 0.
+                    // condition. `arith_offset` has variant 0 or 2.
                     s.variant = 1;
                     s.rhs = self.operand(&pair.1)?;
                 }
@@ -7389,6 +7405,7 @@ fn lower<'tcx>(
                         };
                         // The ieee_floatt::rounding_modet of a rounding intrinsic.
                         let variant = match name.as_str() {
+                            "arith_offset" if ctx.offset_in_sort() => 2,
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
                             // FloatEnclosure: numbered as in rust_ffi.h.

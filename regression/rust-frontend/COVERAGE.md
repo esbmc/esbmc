@@ -57,6 +57,7 @@ limitations.
 | slice and `str` iteration: `iter`, `iter_mut`, `for x in &a`/`&mut a`, `rev`, `nth`, `len`, `count`, `enumerate`, `map`/`sum`/`any`/`all`/`position`/`zip`/`max` over them, `str::bytes`, `str::chars` (UTF-8 decoding) | core's `slice::Iter` MIR: `NonNull` transmutes to and from its pointer are `typecast2t`; `intrinsics::offset` by `usize` or `isize` is `add2t`; `ptr_offset_from_unsigned` is `typecast2t(size_type2(), sub2t(signed_size_type2(), a, b))` after `code_assert2t(same_object2t(a, b))`; blocks that a switch on a monomorphic constant never reaches (`T::IS_ZST`) are not lowered (rustc's `mono_reachable`, as codegen does) | supported | `slice_iter_*`, `str_iter_*`, `enumerate_*` | every element read is a dereference symex checks; the same-object assertion is unreachable from safe code (core's iterator derives both pointers from one slice) |
 | iteration over slices of zero-sized types, `contains` on slices | none | rejected | `unsupported_slice_iter_zst` | `unsupported Rust expression` (an integer transmuted to a pointer) / `call` in core |
 | `ptr.wrapping_add`, `wrapping_sub`, `wrapping_offset` on thin raw pointers (`intrinsics::arith_offset`) | the intrinsic is `Offset` (`add2t` on the pointer, scaled by the pointee size) by an `isize` | supported (this PR) | `ptr_wrapping_*` | no UB at creation, as in Rust; the scaling by the pointee size is what `ptr_wrapping_scale_fail` pins (an unscaled step reads SUCCESSFUL); a dereference of the result needs `unsafe` (forbidden) or core code, where symex checks it against its object; a wide pointer reaches the intrinsic only through core's cast to `*const u8`, so only thin pointers are lowered |
+| `wrapping_*` offsets that reach address 0 (`p.wrapping_sub(p.addr())`), also through a function value | in a program with such an offset, the address of a pointer is the `typecast2t` of the pointer less its `pointer_offset2t`, plus that offset | supported (this PR) | `ptr_wrapping_null_*` | the solver layer asserts that a cast of a pointer into an object is not 0, so the path was infeasible and any later assertion verified. The pointer keeps its object, so the way back can be dereferenced. Offsets made by core's own sorts do not count: the whole address keeps symex's folding there, but a program that sorts and also makes such an offset itself can run out of time (`slice_sort_merge_fail` with one added: 2.5 s before, no verdict in 150 s now). The in-bounds `p.sub(p as usize)` still has the problem, see Open limitations |
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | mutable statics: `static mut` of any supported type, read and written in `unsafe` through the constant address rustc makes for each access (`X += 1`, `X[i] = v`, `&mut X`, `&X`); statics with interior mutability (atomics, `Cell`) and references to them | one global `symbol2tc` per static, declared by each function that uses it; the entry function's first block assigns it the initializer once (`code_assign2tc` built from rustc's initial allocation, as an aggregate constant); a use is `address_of2t` of that global with no assignment; the raw pointer constant is a `pointer_type2t` assigned that address | supported (this PR) | `static_mut_*`, `static_atomic_*`, `static_cell_*`, `unsupported_static_mut_dyn`, `unsafe_raw_deref_static_mut_*`, `unsupported_null_pointer_constant` | the initial value is assigned once, not before each borrow, so writes persist across functions (`static_mut_fail`); a pointer held in a user variable (`&raw mut X`) is dereferenced like any raw pointer in the crate (`unsafe_raw_deref_static_mut_*`, see the raw pointer dereference row); a static whose type or initializer is not lowered (`dyn`) is not registered and its use is `unsupported Rust constant`; rustc's null and alignment checks before the dereference are kept; threads are rejected, so there are no data races |
 | `extern` statics of integer, `bool` and float type (`extern "C" { static X: u32; }`), read or written in `unsafe` | one global per static like a mutable static, assigned a nondet value (`gen_nondet`) in the entry function's first block | supported (this PR) | `extern_static_*`, `unsupported_extern_static_struct`, `unsupported_extern_fn_call` | no definition is visible, so any value is possible (a zero-initialised global would verify `X != 1`: `extern_static_nondet_fail`); every read sees the same value until a write; the declarations of one symbol are one global (`extern_static_redeclared_*`); a static of another type, or whose symbol the crate defines or declares with another type (`unsupported_extern_static_{defined,two_types}`), is `unsupported Rust constant`; a call of an `extern` function is `unsupported Rust call of an extern function` (it made rustc abort with an internal compiler error before) |
@@ -1535,6 +1536,13 @@ changed line were each reported as disagreements.
 
 ## Open limitations
 
+- `unsafe { p.sub(p as usize) }`, which is undefined behaviour, reads SUCCESSFUL: the step reaches
+  address 0, which the solver layer rules out for a pointer into an object
+  (`convert_typecast_from_ptr`), so the bounds check cannot fail there. Any other out-of-bounds step
+  is reported. Splitting the address for every offset, as for `wrapping_*`, reports it but makes
+  `binary_heap_for_ref_pass` exceed 120 s. C has the same problem: `q = p + n` with `n` the negated
+  address of `p`. Relaxing that solver constraint to the object's start instead makes a nondet
+  pointer that is assumed non-null cast to 0 (esbmc#7008).
 - `Result::expect` and `Option::expect` report a message held in a
   parameter of core's body as `{}`; the error's `Debug` text is always `{}`.
 - Atomics are sequentially consistent and fences do nothing because
@@ -5389,6 +5397,46 @@ address (`fn_raw_pointer_distinct_fail`), and Miri gives two casts of one functi
   `!p.wrapping_sub(p as usize).is_null()` reads SUCCESSFUL, though the result is null.
 - Next run: that null check, then the bits of a NaN read through a raw pointer to an integer once
   #13248 is merged.
+
+## Wrapping offsets to address 0 increment
+
+Named next by the previous increment: `!p.wrapping_sub(p as usize).is_null()` read SUCCESSFUL, and so
+did any assertion after it. Taken because a wrong SUCCESSFUL outranks a missing feature. No irep2
+extension and no shared code. `rust_opt::offset` gains variant 2, an offset made by core's sorts.
+
+- Fixtures (new, 10): `ptr_wrapping_null_{pass,fail,reach_fail,branch_fail,fn_fail,copy_fail,rc_fail}`
+  and `ptr_wrapping_null_zst_{pass,fail,swap_fail}`.
+- GOTO (`ptr_wrapping_null_fail`), in `is_null`: `ASSIGN _3=(unsigned long int)((unsigned char *)_2 -
+  POINTER_OFFSET(_2)) + (unsigned long int)(POINTER_OFFSET(_2))`, on master `(unsigned long int)_2`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1727/1727, Z3 4.13.3 1727/1727. Unit
+  tests: 989/989. Built with LLVM 18.
+- Native oracle: 8/10 agree, with Bitwuzla's and with Z3's counterexamples. `rc_fail` is undefined
+  behaviour, a segmentation fault natively. `zst_swap_fail` is undefined behaviour that the native run,
+  Kani and Miri all accept, as for `unsafe_zst_swap_null_fail` below. Miri: 9/10.
+- Kani 0.69.0: 1/7 agrees, `zst_fail` (`fn_fail`, `copy_fail` and `rc_fail` not run). It fails `p.wrapping_sub(p.addr()).addr() == 0`, which
+  holds natively and under Miri.
+- Mutation: master fails the six `_fail` fixtures. With a plain cast in the alignment check of a
+  copy or in the check of an `Rc` pointer, `copy_fail` or `rc_fail` fails. An address without the offset fails
+  `ptr_wrapping_null_pass`, among others. Replacing the pointer by null, tried first, fails
+  `ptr_wrapping_pass`. With a plain cast in the alignment check of a zero-sized access `zst_fail`
+  fails, and with a structural comparison to null in `ptr::swap` `zst_swap_fail`. Without variant 2 three `slice_sort_*_fail` fixtures exceed 120 s.
+- Coverage: unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `13557d0`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome.
+
+| Outcome (per harness) | before | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- The 43 rejections by first diagnostic: calls 11, local types 11 (7 of them unions with padded
+  structs), `extern` functions 8, transmutes in the crate 4, unsafe calls 3, expressions 2, `fn`
+  pointer comparisons 2, constants 1, unsize coercions 1.
+- Next run: the bits of a NaN read through a raw pointer to an integer, SUCCESSFUL under Z3 and FAILED
+  under Bitwuzla; then `PartialOrd` and `Ord` of `Box<T>`.
 
 ## Zero-sized accesses increment (esbmc#13280, esbmc#13281)
 
