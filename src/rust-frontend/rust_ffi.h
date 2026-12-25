@@ -376,8 +376,10 @@ struct rust_operandt
 
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
 // borrowed constant and outlives the function; is_static 2 is the static
-// item named `name`, one global shared by every function. read_only (0 or 1)
-// says that the bytes of a static, or of a local once assigned, are immutable.
+// item named `name`, one global shared by every function. read_only 1 says that
+// the bytes of a static, or of a local once assigned, are immutable. A larger
+// value, only for a local, says that they are while the bool local with that
+// index is live: until drop glue may write them.
 struct rust_localt
 {
   size_t type;
