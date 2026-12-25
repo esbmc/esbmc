@@ -1,4 +1,8 @@
 regression/python/github_13012
 regression/python/github_13012_fail
+regression/python/github_13012_identity
+regression/python/github_13012_identity_fail
+regression/python/github_13012_length
+regression/python/github_13012_length_fail
 regression/python/github_13012_local
 regression/python/github_13012_local_fail

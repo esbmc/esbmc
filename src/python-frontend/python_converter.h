@@ -291,6 +291,13 @@ public:
   /// cut at (#12762).
   bool may_hold_nul_str() const;
 
+  /// Whether \p holds of the AST of any module of the program, models aside.
+  bool any_program_ast(bool (*holds)(const nlohmann::json &)) const;
+
+  /// Whether the program calls id(), or compares with `is` other than to a
+  /// constant.
+  bool program_observes_identity() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -1455,7 +1462,11 @@ private:
     bool hoist,
     code_blockt &planted,
     code_blockt *before_next);
-  bool may_be_rebound(const nlohmann::json &call, const irep_idt &id);
+  bool binds_only_literals(
+    const nlohmann::json &node,
+    const std::string &name,
+    const typet &type);
+  bool may_be_rebound(const nlohmann::json &call, const exprt &arg);
   exprt detach_argument(const nlohmann::json &call, const exprt &arg);
   exprt convert_argument(
     const nlohmann::json &call,
@@ -2906,6 +2917,7 @@ private:
   mutable bool numpy_call_sites_cached_ = false;
   mutable std::optional<bool> non_ascii_str_literal_;
   mutable std::optional<bool> nul_str_;
+  mutable std::optional<bool> observes_identity_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of
