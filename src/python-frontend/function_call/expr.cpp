@@ -3195,12 +3195,13 @@ const symbolt *function_call_expr::resolve_list_receiver_symbol(
     return named;
 
   const nlohmann::json &receiver = call_["func"]["value"];
-  if (receiver.value("_type", "") != "List")
+  const std::string kind = receiver.value("_type", "");
+  if (kind != "List" && kind != "Set")
     return nullptr;
 
   // Converting the literal emits its list_create/list_push instructions and
-  // yields the temporary symbol that holds the list.
-  display_name = "[list literal]";
+  // yields the temporary symbol that holds the list (a set is one too).
+  display_name = "[" + kind + " literal]";
   const exprt list = converter_.get_expr(receiver);
   if (!list.is_symbol())
     return nullptr;

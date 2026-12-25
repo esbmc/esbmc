@@ -265,10 +265,11 @@ private:
    * @brief Resolve the list receiver of a method call to a symbol.
    *
    * A named receiver (`a.index(x)`) resolves through get_object_list_symbol. A
-   * list *literal* receiver (`[1, 2, 1].index(x)`) has no named symbol, so it
-   * is converted here and the temporary symbol its construction creates is
-   * returned. Without this the call fell through to the general-call handler,
-   * which folded `index()` to a constant 0 and verified false assertions.
+   * list or set *literal* receiver (`[1, 2, 1].index(x)`, `{1, 2}.remove(x)`)
+   * has no named symbol, so it is converted here and the temporary symbol its
+   * construction creates is returned. Without this the call fell through to the
+   * general-call handler, which folded `index()` to a constant 0 and verified
+   * false assertions.
    *
    * @param display_name Receiver name for diagnostics, when there is one.
    * @return The receiver's symbol, or null when it is neither.
