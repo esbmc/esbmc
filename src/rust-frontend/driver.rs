@@ -1483,6 +1483,16 @@ fn box_iterator_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         )
     })
 }
+// `PartialEq`, `PartialOrd` and `Ord` of `Box<T>`, which call `T`'s methods
+// through the boxes.
+fn box_comparison(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    box_impl_trait(tcx, def).is_some_and(|t| {
+        matches!(
+            tcx.item_name(t).as_str(),
+            "PartialEq" | "PartialOrd" | "Ord"
+        )
+    })
+}
 // A crate-local function, or a core function whose MIR rustc exports;
 // intrinsics have none, or a fallback body a backend may replace. std's
 // inherent `f32`/`f64` methods forward to core or to an intrinsic.
@@ -1509,6 +1519,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .and_then(|m| tcx.trait_of_assoc(m))
                         .is_some_and(|t| tcx.fn_trait_kind_from_def_id(t).is_some())
                         || box_iterator_method(tcx, def)
+                        || box_comparison(tcx, def)
                         || vec_method(tcx, def)
                         || binary_heap_item(tcx, def)
                         || rc_item(tcx, def)
