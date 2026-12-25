@@ -14,6 +14,25 @@ bool is_range_call(const nlohmann::json &node)
          node["func"]["_type"] == "Name" && node["func"].contains("id") &&
          node["func"]["id"] == "range" && node.contains("args");
 }
+
+// Whether the constant keys @p a and @p b, as dict_key_id spells them, are one
+// key: 1, 1.0 and True compare equal and hash alike.
+bool same_constant_key(const std::string &a, const std::string &b)
+{
+  if (a.empty() || b.empty())
+    return false;
+  const nlohmann::json x = nlohmann::json::parse(a);
+  const nlohmann::json y = nlohmann::json::parse(b);
+  const auto number = [](const nlohmann::json &v) {
+    return v.is_boolean() ? double(v.get<bool>()) : v.get<double>();
+  };
+  const auto numeric = [](const nlohmann::json &v) {
+    return v.is_number() || v.is_boolean();
+  };
+  if (numeric(x) && numeric(y))
+    return number(x) == number(y);
+  return x == y;
+}
 } // namespace
 
 exprt python_dict_handler::get_dict_literal(const nlohmann::json &element)
@@ -618,11 +637,31 @@ exprt python_dict_handler::create_dict_from_literal(
   values_assign.location() = location;
   converter_.add_instruction(values_assign);
 
+  std::vector<std::pair<std::string, exprt>> stored_keys;
   for (size_t i = 0; i < keys.size(); ++i)
   {
+    const std::string key_id = dict_key_id(keys[i], converter_.get_ast_json());
     exprt key_expr = converter_.get_expr(keys[i]);
     converter_.refuse_skipped_hash(
       key_expr.type(), "set or dict hashing", location);
+
+    // A repeated key keeps its first key and position and takes the last
+    // value; the first key's type finds it in the keys list.
+    const auto first = std::find_if(
+      stored_keys.begin(), stored_keys.end(), [&](const auto &stored) {
+        return same_constant_key(stored.first, key_id);
+      });
+    if (first != stored_keys.end())
+    {
+      const exprt value_expr = converter_.wrap_if_optional(
+        converter_.get_expr(values[i]), expected_value);
+      code_blockt update;
+      handle_dict_subscript_assign(
+        dict_target, first->second, value_expr, location, element, update);
+      converter_.add_instructions(update);
+      continue;
+    }
+    stored_keys.emplace_back(key_id, key_expr);
 
     const std::string key_elem_id = materialize_tuple_key(key_expr, element);
 
@@ -670,7 +709,7 @@ exprt python_dict_handler::create_dict_from_literal(
       // (github_3719_4).
       converter_.get_element_type_registry().record(
         values_list.id.as_string(),
-        dict_key_id(keys[i], converter_.get_ast_json()),
+        key_id,
         value_expr.type(),
         type_slot::dict_value_types);
 
