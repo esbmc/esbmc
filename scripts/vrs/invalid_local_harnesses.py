@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write native-frontend harness crates for the behaviour "producing an invalid
-value", which most verify-rust-std challenges exclude (esbmc#13323).
+value", which most verify-rust-std challenges exclude (esbmc#13323, esbmc#13387).
 
 Each crate writes nondeterministic bits to a local through a raw pointer, or to
 a `MaybeUninit`, and then reads the local by its name in one way. OUT/<name>/
@@ -22,7 +22,12 @@ TYPES = {
     "nonzero_i32": ("NonZero<i32>", "i32", "NonZero::<i32>::MIN", "x != 0"),
     "nonzero_u64": ("NonZero<u64>", "u64", "NonZero::<u64>::MIN", "x != 0"),
     "struct": ("Wrap", "u32", "Wrap('a')", "x < 0xD800 || (x > 0xDFFF && x <= 0x10FFFF)"),
+    "nonnull": ("NonNull<u32>", "usize", "NonNull::dangling()", "x != 0"),
+    "reference": ("&'static u32", "*const u32", "&GOOD", "!x.is_null() && x.is_aligned()"),
+    "option_reference": ("Option<&'static u32>", "*const u32", "Some(&GOOD)", "x.is_aligned()"),
 }
+# An expression for the bits of a type other than `esbmc::any_<bits>()`.
+SOURCES = {"*const u32": "any_pointer()"}
 
 # How the invalid bits reach a value, and how it is read.
 LOCAL = "let mut v: {t} = {init};\n    unsafe {{ *(&raw mut v as *mut {bits}) = x }};\n    {read}"
@@ -30,7 +35,7 @@ READS = {
     "copy": LOCAL.replace("{read}", "let _w = v;"),
     "argument": LOCAL.replace("{read}", "take(v);"),
     "result": "let _w = make(x);",
-    "tuple_field": "let mut v: ({t}, {bits}) = ({init}, 0);\n"
+    "tuple_field": "let mut v: ({t}, {bits}) = ({init}, x);\n"
                    "    unsafe {{ *(&raw mut v.0 as *mut {bits}) = x }};\n    let _w = v.0;",
     "array_element": "let mut v: [{t}; 3] = [{init}; 3];\n    let k = esbmc::any_usize();\n"
                      "    esbmc::assume(k < 3);\n"
@@ -46,6 +51,7 @@ READS = {
 CRATE = """#![allow(unused)]
 use std::mem::MaybeUninit;
 use std::num::NonZero;
+use std::ptr::NonNull;
 
 #[repr(u8)]
 #[derive(Clone, Copy)]
@@ -55,6 +61,12 @@ enum Level {{
 }}
 #[derive(Clone, Copy)]
 struct Wrap(char);
+static GOOD: u32 = 7;
+// Null or the address of GOOD, or either one plus one byte.
+fn any_pointer() -> *const u32 {{
+    let p = if esbmc::any_bool() {{ std::ptr::null() }} else {{ &raw const GOOD }};
+    if esbmc::any_bool() {{ p.wrapping_byte_add(1) }} else {{ p }}
+}}
 
 fn take(_v: {t}) {{}}
 fn make(x: {bits}) -> {t} {{
@@ -64,7 +76,7 @@ fn make(x: {bits}) -> {t} {{
 }}
 
 fn main() {{
-    let x = esbmc::any_{bits}();
+    let x: {bits} = {source};
 {assume}    {read}
 }}
 """
@@ -79,7 +91,8 @@ def main():
                 path = os.path.join(sys.argv[1], f"{route}_{kind}{suffix}")
                 os.makedirs(path, exist_ok=True)
                 with open(os.path.join(path, "main.rs"), "w", encoding="utf-8") as out:
-                    out.write(CRATE.format(t=t, bits=bits, init=init, assume=assume, read=read))
+                    out.write(CRATE.format(t=t, bits=bits, init=init, assume=assume, read=read,
+                                           source=SOURCES.get(bits, f"esbmc::any_{bits}()")))
 
 
 if __name__ == "__main__":
