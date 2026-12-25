@@ -656,6 +656,36 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "returns_no_value accepts None and a missing return type",
+  "[python-frontend][irep2][none-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  REQUIRE(type_utils::returns_no_value(none_type()));
+  REQUIRE(type_utils::returns_no_value(empty_typet()));
+  REQUIRE(
+    type_utils::returns_no_value(static_cast<const typet &>(get_nil_irep())));
+
+  // migrate_type crashes on an array without a size.
+  const typet unsized = array_typet(bool_typet(), nil_exprt());
+  const std::vector<typet> values = {
+    typet(),
+    bool_typet(),
+    long_long_int_type(),
+    any_type(),
+    unsized,
+    pointer_typet(unsized),
+    pointer_typet(none_type()),
+    pointer_typet(symbol_typet("tag-A"))};
+  for (const typet &t : values)
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(type_utils::returns_no_value(t));
+  }
+}
+
+TEST_CASE(
   "type_handler scalar and str tests agree on the legacy and IREP2 form",
   "[python-frontend][irep2][type-handler]")
 {
@@ -825,6 +855,34 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "is_tagged_scalar_type accepts only the tagged object symbol",
+  "[python-frontend][irep2][tagged-type]")
+{
+  typet tagged = symbol_typet("tag-struct __ESBMC_PyObj");
+  REQUIRE(type_handler::is_tagged_scalar_type(tagged));
+  tagged.cmt_constant(true);
+  REQUIRE(type_handler::is_tagged_scalar_type(tagged));
+
+  struct_typet resolved;
+  resolved.tag("struct __ESBMC_PyObj");
+  for (const typet &t : std::vector<typet>{
+         pointer_typet(tagged),
+         array_typet(tagged, from_integer(4, size_type())),
+         array_typet(tagged, nil_exprt()),
+         symbol_typet("tag-struct __ESBMC_PyListObj"),
+         resolved,
+         any_type(),
+         long_long_int_type(),
+         typet(),
+         typet("symbol"),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(type_handler::is_tagged_scalar_type(t));
+  }
+}
+
+TEST_CASE(
   "is_list_type accepts only a pointer to the list model",
   "[python-frontend][irep2][list-type]")
 {
@@ -852,6 +910,8 @@ TEST_CASE(
   tagged.subtype().cmt_constant(true);
   REQUIRE(tagged == list_type);
   REQUIRE(type_handler::is_list_type(tagged));
+  REQUIRE(type_handler::is_list_model(tagged));
+  REQUIRE(type_handler::is_list_model(tagged.subtype()));
 
   // migrate_type crashes on an array without a size.
   const typet unsized = array_typet(list_type, nil_exprt());
@@ -875,6 +935,7 @@ TEST_CASE(
   {
     INFO(t.pretty());
     REQUIRE_FALSE(type_handler::is_list_type(t));
+    REQUIRE(type_handler::is_list_model(t) == (t == list_type.subtype()));
     REQUIRE(t != list_type);
   }
 }
