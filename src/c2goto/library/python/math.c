@@ -161,18 +161,6 @@ __ESBMC_HIDE:;
   return log10(x);
 }
 
-double __ESBMC_inf(void)
-{
-__ESBMC_HIDE:;
-  return INFINITY;
-}
-
-double __ESBMC_nan(void)
-{
-__ESBMC_HIDE:;
-  return NAN;
-}
-
 double __ESBMC_expm1(double x)
 {
 __ESBMC_HIDE:;

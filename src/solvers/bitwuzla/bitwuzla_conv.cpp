@@ -1361,14 +1361,15 @@ smt_astt bitwuzla_convt::mk_from_fp_to_bv(smt_astt op)
    * op = ((_ to_fp e s) b), which the bv -> fp direction can express. The map
    * is injective away from NaN, so b is the bit pattern; for a NaN the
    * constraint holds for every NaN encoding, leaving the payload and sign
-   * free (esbmc/esbmc#7021). A single shared name keeps all NaN conversions
-   * agreeing with one another, as the cvc4/cvc5 backends do. */
-  smt_sortt to = mk_bvfp_sort(
-    op->sort->get_exponent_width(), op->sort->get_significand_width() - 1);
+   * free (esbmc/esbmc#7021). One name per format keeps the NaN conversions of
+   * that format agreeing with one another. */
+  const unsigned ew = op->sort->get_exponent_width();
+  const unsigned sw = op->sort->get_significand_width() - 1;
+  smt_sortt to = mk_bvfp_sort(ew, sw);
 
   const bool is_nan = to_solver_smt_ast<bitw_smt_ast>(op)->a.is_fp_value_nan();
   const std::string name =
-    is_nan ? "__ESBMC_NaN"
+    is_nan ? "__ESBMC_NaN" + std::to_string(ew) + "_" + std::to_string(sw)
            : "__ESBMC_to_ieeebv" + std::to_string(to_bv_counter++);
 
   smt_astt bv = mk_smt_symbol(name, to);

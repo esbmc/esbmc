@@ -3938,6 +3938,9 @@ exprt python_list::handle_range_slice(
       result_size = build_add(slice_len, gen_one(size_type()), size_type());
     }
     array_typet result_type(elem_type, result_size);
+    // A slice of a bytes is a bytes.
+    type_utils::set_cpp_type(
+      result_type, type_utils::get_cpp_type(resolved_array_type));
 
     // Create temporary for sliced array
     symbolt &result = converter_.create_tmp_symbol(
@@ -6174,6 +6177,54 @@ bool python_list::dispatches_numeric_read(
          list_sym && list_sym->is_parameter &&
          type_utils::scalar_kind(unrecorded_base_elem_type()) ==
            long_long_int_type2();
+}
+
+std::string python_list::item_type_id_symbol(const exprt &var)
+{
+  return var.identifier().as_string() + "$item_type_id";
+}
+
+void python_list::record_item_type(
+  const exprt &lhs,
+  const exprt &rhs,
+  codet &block)
+{
+  // The read is `item->type_id == str_id ? item->value : *(void **)...`.
+  if (
+    !lhs.is_symbol() || !python_expr::is_void_pointer(lhs.type()) ||
+    rhs.id() != "if" || rhs.op0().id() != "=")
+    return;
+  const exprt &type_id = rhs.op0().op0();
+  if (type_id.id() != "member" || type_id.component_name() != "type_id")
+    return;
+  // Any other binding of x would leave the stored type_id stale.
+  const symbolt *var = converter_.find_symbol(lhs.identifier().as_string());
+  const nlohmann::json function = json_utils::try_find_function(
+    converter_.ast()["body"], converter_.current_function_name());
+  if (
+    !var || function.is_null() ||
+    json_utils::count_name_bindings(function, var->name.as_string()) != 1)
+    return;
+  const std::string id = item_type_id_symbol(lhs);
+  if (!converter_.find_symbol(id))
+  {
+    symbolt shadow = converter_.create_symbol(
+      var->location.get_file().as_string(),
+      var->name.as_string() + "$item_type_id",
+      id,
+      var->location,
+      size_type());
+    shadow.lvalue = true;
+    shadow.file_local = true;
+    converter_.symbol_table().add(shadow);
+  }
+  // Declared at each read, so a recursive call has its own copy.
+  const exprt shadow = build_symbol(*converter_.find_symbol(id));
+  code_declt decl(shadow);
+  code_assignt assign(shadow, type_id);
+  decl.location() = converter_.get_location_from_decl(list_value_);
+  assign.location() = decl.location();
+  block.copy_to_operands(decl, assign);
 }
 
 exprt python_list::int_or_whole_float_element(

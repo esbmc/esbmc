@@ -234,6 +234,7 @@ void smt_solver_baset::push_ctx()
   addr_space_sym_num.push_back(addr_space_sym_num.back());
   pointer_logic.push_back(pointer_logic.back());
   renumber_map.push_back(renumber_map.back());
+  valid_objects_sym_stack.push_back(current_valid_objects_sym);
 
   live_asts_sizes.push_back(live_asts.size());
 
@@ -384,6 +385,8 @@ void smt_solver_baset::pop_ctx()
   addr_space_sym_num.pop_back();
   addr_space_data.pop_back();
   renumber_map.pop_back();
+  current_valid_objects_sym = valid_objects_sym_stack.back();
+  valid_objects_sym_stack.pop_back();
 
   ctx_level--;
 
@@ -552,8 +555,10 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
       if (
         auto it = fp_bits.find(convert_ast(with.update_value));
         it != fp_bits.end())
-        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
-          it->second.first, ctx_level};
+        stored_fp_bits.try_emplace(
+          index2tc(subtype, eq.side_1, with.update_field),
+          it->second.first,
+          ctx_level);
   }
 
   // Put that into the smt cache, thus preserving the value of the assigned
@@ -602,12 +607,20 @@ static bool skips_operand_conversion(expr2t::expr_ids id)
   }
 }
 
+// An --ir-ieee quotient of two ints is encoded whole, without its rounding in
+// the wide format.
+static bool converts_operands(const expr2tc &expr, bool ir_ieee)
+{
+  return !skips_operand_conversion(expr->expr_id) &&
+         !(ir_ieee && ir_ieee_convt::int_quotient(expr));
+}
+
 // Returns true when convert_ast_node() would recurse into expr's operands
 // via the default operand walk. Vector-typed nodes take dedicated rewrite
 // paths.
-static bool walks_operands(const expr2tc &expr)
+static bool walks_operands(const expr2tc &expr, bool ir_ieee)
 {
-  return !is_vector_type(expr) && !skips_operand_conversion(expr->expr_id);
+  return !is_vector_type(expr) && converts_operands(expr, ir_ieee);
 }
 
 smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
@@ -644,7 +657,7 @@ smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
       continue;
     }
 
-    if (!expanded && walks_operands(node))
+    if (!expanded && walks_operands(node, ir_ieee))
     {
       stack.back().second = true;
       // Push operands in reverse so they pop (and convert) left-to-right,
@@ -841,7 +854,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
   std::vector<smt_astt> args;
 
-  if (!skips_operand_conversion(expr->expr_id))
+  if (converts_operands(expr, ir_ieee))
   {
     // Convert all the arguments and store them in 'args'.
     args.reserve(expr->get_num_sub_exprs());

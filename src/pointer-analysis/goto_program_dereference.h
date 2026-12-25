@@ -47,7 +47,8 @@ protected:
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 

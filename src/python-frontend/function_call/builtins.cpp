@@ -518,6 +518,51 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
   plant_unsupported(message);
 }
 
+/// isinstance(x, list) for a `void *` x read out of a list: the element's
+/// type_id, which record_item_type stored, is the list type's, and x is not
+/// None or a list marked as a tuple. Empty when no type_id was stored.
+std::optional<exprt>
+function_call_expr::isinstance_list_item(const exprt &obj) const
+{
+  const symbolt *item_type_id =
+    obj.is_symbol() && python_expr::is_void_pointer(obj.type())
+      ? converter_.find_symbol(python_list::item_type_id_symbol(obj))
+      : nullptr;
+  if (!item_type_id)
+    return std::nullopt;
+  const typet &list_type = type_handler_.get_list_type();
+  const exprt list_id = from_integer(
+    std::hash<std::string>{}(type_handler_.type_to_string(list_type)),
+    size_type());
+  // A value pushed with no type of its own, such as a `void *` one, carries
+  // the id of every pointer that is not a str or a list.
+  const exprt untyped_id =
+    from_integer(std::hash<std::string>{}(""), size_type());
+  if (converter_.can_emit_runtime_guard())
+  {
+    expr2tc id2, untyped2;
+    migrate_expr(symbol_expr(*item_type_id), id2);
+    migrate_expr(untyped_id, untyped2);
+    const exprt typed = migrate_expr_back(notequal2tc(id2, untyped2));
+    code_assertt refusal(typed);
+    refusal.location() = converter_.get_location_from_decl(call_);
+    refusal.location().user_provided(true);
+    refusal.location().comment("isinstance() on a value whose type was lost");
+    converter_.current_block->copy_to_operands(refusal, code_assumet(typed));
+  }
+  const exprt list = typecast_exprt(obj, list_type);
+  const exprt is_tuple =
+    python_list(converter_, call_).build_is_tuple_call(list);
+  expr2tc type_id2, list_id2, list2, tuple2;
+  migrate_expr(symbol_expr(*item_type_id), type_id2);
+  migrate_expr(list_id, list_id2);
+  migrate_expr(list, list2);
+  migrate_expr(is_tuple, tuple2);
+  return migrate_expr_back(and2tc(
+    equality2tc(type_id2, list_id2),
+    and2tc(notequal2tc(list2, gen_zero(list2->type)), not2tc(tuple2))));
+}
+
 /// isinstance(obj, list) or isinstance(obj, tuple) when either answer comes
 /// from the list model: a list that tuple(x) built is marked as a tuple
 /// (#8777), and None is neither. Empty for any other check, and for a
@@ -526,7 +571,7 @@ std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
 {
-  const bool list_typed = obj.type() == type_handler_.get_list_type();
+  const bool list_typed = type_handler::is_list_type(obj.type());
   // symex traces a parameter to the object its caller passed; a value read
   // out of a list's storage it cannot trace.
   const symbolt *symbol =
@@ -536,9 +581,14 @@ std::optional<exprt> function_call_expr::list_isinstance(
                                  obj.type().is_pointer() &&
                                  obj.type().subtype().id() == "empty";
   if (!list_typed)
-    return type_name == "list" && !untyped_parameter
-             ? std::optional<exprt>(false_exprt())
-             : std::nullopt;
+  {
+    if (type_name != "list")
+      return std::nullopt;
+    if (std::optional<exprt> item = isinstance_list_item(obj))
+      return item;
+    return untyped_parameter ? std::nullopt
+                             : std::optional<exprt>(false_exprt());
+  }
   if (type_name != "list" && type_name != "tuple")
     return std::nullopt;
   const exprt is_tuple =
@@ -2024,13 +2074,20 @@ exprt function_call_expr::handle_pow() const
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError", "pow() takes 2 or 3 arguments");
 
+  if (args.size() == 2)
+  {
+    // pow(base, exp) is base ** exp, including the order its operands are read.
+    nlohmann::json power = {
+      {"_type", "BinOp"},
+      {"left", args[0]},
+      {"op", {{"_type", "Pow"}}},
+      {"right", args[1]}};
+    converter_.copy_location_fields_from_decl(call_, power);
+    return converter_.get_expr(power);
+  }
+
   exprt base = converter_.get_expr(args[0]);
   exprt exp = converter_.get_expr(args[1]);
-
-  if (args.size() == 2)
-    // pow(base, exp) shares the exact lowering of the ** operator, so integer,
-    // float, and negative-exponent cases behave identically to base ** exp.
-    return converter_.build_power(base, exp, call_);
 
   // 3-argument form: pow(base, exp, mod) == (base ** exp) % mod. CPython
   // requires all three operands to be integers.
@@ -3029,14 +3086,11 @@ exprt function_call_expr::handle_min_max(
     exprt arg = converter_.get_expr(args[0]);
     const typet &arg_type = converter_.ns.follow(arg.type());
 
-    // Check if it's a tuple (struct type with element_N components)
     if (arg_type.is_struct())
     {
       const struct_typet &struct_type = to_struct_type(arg_type);
 
-      // Check if this is a tuple by examining the tag
-      std::string tag = struct_type.tag().as_string();
-      if (tag.starts_with("tag-tuple"))
+      if (tuple_handler::is_tuple_type(arg_type))
       {
         // Handle tuple directly by building comparison chain
         const auto &components = struct_type.components();
@@ -3415,7 +3469,7 @@ exprt function_call_expr::handle_any_all(ReduceOp op, const char *name)
 
   // Sets share the PyListObject* representation, so the list-backed model
   // handles set variables transparently.
-  if (arg_expr.type() == converter_.get_type_handler().get_list_type())
+  if (type_handler::is_list_type(arg_expr.type()))
     return handle_general_function_call();
 
   throw std::runtime_error(

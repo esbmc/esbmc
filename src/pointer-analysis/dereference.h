@@ -104,11 +104,14 @@ public:
    *  @param msg Description of the reason for this assertion.
    *  @param guard Guard for this assertion -- evaluates to true whe this
    *         assertion has been violated.
+   *  @param pointer The dereferenced pointer as the program states it, before
+   *         any dereference in it is resolved; nil if there is none.
    */
   virtual void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) = 0;
+    const guard2tc &guard,
+    const expr2tc &pointer) = 0;
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
@@ -307,7 +310,7 @@ public:
    *  @param expr The expression to check for existence of a dereference.
    *  @return True when the given expression does have a dereference.
    */
-  bool has_dereference(const expr2tc &expr) const;
+  static bool has_dereference(const expr2tc &expr);
 
   /** Zero the failed-symbol counter. Called once per exploration from
    *  reachability_treet::setup_for_new_explore, so the equation is a function
@@ -338,6 +341,8 @@ private:
   std::list<dereference_callbackt::internal_item> internal_items;
   /** Flag for discarding all assertions encoded. */
   bool block_assertions;
+  /** The pointer being dereferenced, as dereference_failure() reports it. */
+  expr2tc source_pointer;
 
   /** Interpret an expression that modifies the guard. i.e., an 'if' or a
    *  piece of logic that can be short-circuited.
@@ -850,8 +855,9 @@ public:
     return sym.static_lifetime && sym.get_type().cmt_constant();
   }
 
-  /** Whether @p object lies in a string literal (C11 6.4.5p7) or a const
-   *  static object. */
+  /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static
+   *  object or an immutable Rust binding, which only assignments by name
+   *  initialise. */
   static bool is_read_only(const expr2tc &object, const namespacet &ns);
 
   /** Fail a write to @p object under @p guard when it is read-only. */

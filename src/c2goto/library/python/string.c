@@ -1902,9 +1902,9 @@ __ESBMC_HIDE:;
 
 // Python repr() of a list, which str() of a list also is: each element's
 // repr, separated by ", ", in brackets, or in parentheses for a list built by
-// tuple(x). An element of any other type (None, a nested list, an object, an
-// int wider than 64 bits), or a result longer than the buffer, gives the
-// unconstrained string of `unknown_size` bytes a nondet str has.
+// tuple(x). An element of any other type (None, a nested list, an object), or a
+// result longer than the buffer, gives the unconstrained string of
+// `unknown_size` bytes a nondet str has. An int beyond 64 bits is refused.
 char *__python_list_repr(
   const struct __ESBMC_PyListObj *l,
   size_t int_type_id,
@@ -2157,12 +2157,62 @@ static unsigned long long __python_magnitude(long long v)
   return v < 0 ? (unsigned long long)(-(v + 1)) + 1 : (unsigned long long)v;
 }
 
+// Write an int's text to buffer: digits[0, n) reversed, after a '-' for a
+// negative int and "0<prefix>" when prefix is not NUL, padded on the left to
+// width with fill, after the '-' for a '0' fill. n <= cap, a concrete bound.
+static char *__python_layout_int(
+  char *buffer,
+  const char *digits,
+  size_t n,
+  size_t cap,
+  int negative,
+  char prefix,
+  size_t width,
+  char fill)
+{
+__ESBMC_HIDE:;
+  size_t len = negative + (prefix ? 2 : 0) + n;
+  size_t pad = width > len ? width - len : 0;
+  size_t pos = 0;
+  if (negative && fill == '0')
+    buffer[pos++] = '-';
+  for (size_t i = 0; i < width && i < pad; ++i)
+    buffer[pos + i] = fill;
+  pos += pad;
+  if (negative && fill != '0')
+    buffer[pos++] = '-';
+  if (prefix)
+  {
+    buffer[pos++] = '0';
+    buffer[pos++] = prefix;
+  }
+
+  pos += __python_emit_reversed(buffer + pos, digits, n, cap);
+
+  buffer[pos] = '\0';
+  return buffer;
+}
+
+// The conversions below hold 64 bits, but under --ir a long long is unbounded.
+// Reject a value they would cut short. In the default mode the test folds to 0.
+static void __python_require_int64(long long v)
+{
+__ESBMC_HIDE:;
+  if (v < LLONG_MIN || v > LLONG_MAX)
+  {
+    __ESBMC_assert(0, "text of this int beyond 64 bits is not modelled");
+    __ESBMC_assume(0);
+  }
+}
+
 // Python int -> str. Matches str(int) for any 64-bit signed integer:
 // decimal digits, leading '-' for negatives, NUL-terminated.
 // Buffer fits the widest case: "-9223372036854775808" + NUL = 21 bytes.
 char *__python_int_to_str(long long v)
 {
 __ESBMC_HIDE:;
+  __python_require_int64(v);
+
   char *buffer = __ESBMC_alloca(21);
 
   if (v == 0)
@@ -2189,6 +2239,8 @@ __ESBMC_HIDE:;
 char *__python_decimal_with_width(long long v, size_t width, char fill)
 {
 __ESBMC_HIDE:;
+  __python_require_int64(v);
+
   int negative = v < 0;
   unsigned long long mag = __python_magnitude(v);
   char digits[20];
@@ -2222,6 +2274,8 @@ char *__python_int_to_base(
   char fill)
 {
 __ESBMC_HIDE:;
+  __python_require_int64(v);
+
   char *buffer = __ESBMC_alloca(width + 68);
 
   int negative = v < 0;
@@ -2243,26 +2297,41 @@ __ESBMC_HIDE:;
       mag >>= shift;
     }
 
-  size_t len = negative + (prefix ? 2 : 0) + n;
-  size_t pad = width > len ? width - len : 0;
-  size_t pos = 0;
-  if (negative && fill == '0')
-    buffer[pos++] = '-';
-  for (size_t i = 0; i < width && i < pad; ++i)
-    buffer[pos + i] = fill;
-  pos += pad;
-  if (negative && fill != '0')
-    buffer[pos++] = '-';
-  if (prefix)
+  return __python_layout_int(
+    buffer, digits, n, cap, negative, prefix, width, fill);
+}
+
+// The text of an int that --ir types wider than 64 bits, in base 10, or 2^shift
+// when shift is not 0, laid out as above. Every digit of a constant is written;
+// any other value would unwind the loop to its cap, so it must fit 64 bits.
+char *__python_wide_int_to_base(
+  signed _BitInt(512) v,
+  int shift,
+  char prefix,
+  _Bool upper,
+  size_t width,
+  char fill)
+{
+__ESBMC_HIDE:;
+  if (!__builtin_constant_p(v))
+    return shift ? __python_int_to_base(v, shift, prefix, upper, width, fill)
+                 : __python_decimal_with_width(v, width, fill);
+
+  char digits[512];
+  char *buffer = __ESBMC_alloca(width + sizeof digits + 4);
+  int negative = v < 0;
+  signed _BitInt(512) mag = negative ? -v : v;
+  int base = shift ? 1 << shift : 10;
+
+  size_t n = 0;
+  do
   {
-    buffer[pos++] = '0';
-    buffer[pos++] = prefix;
-  }
-
-  pos += __python_emit_reversed(buffer + pos, digits, n, cap);
-
-  buffer[pos] = '\0';
-  return buffer;
+    int d = (int)(mag % base);
+    digits[n++] = (char)(d < 10 ? '0' + d : (upper ? 'A' : 'a') + (d - 10));
+    mag /= base;
+  } while (n < sizeof digits && mag != 0);
+  return __python_layout_int(
+    buffer, digits, n, sizeof digits, negative, prefix, width, fill);
 }
 
 char *__python_int_to_bin(long long v)

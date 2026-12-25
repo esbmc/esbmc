@@ -44,6 +44,18 @@ bool __ESBMC_list_retyped = false;
 // str.split() stores its words with type_id 0.
 size_t __ESBMC_int_type_id = SIZE_MAX;
 
+// The type_id of a pointer that is neither a str nor a list (a class instance,
+// a dict), set by the frontend. The shallow copies share it like a nested list.
+size_t __ESBMC_ptr_type_id = SIZE_MAX;
+
+static inline bool
+__ESBMC_list_elem_is_shared(const PyObject *o, size_t list_type_id)
+{
+  return o->size == 0 ||
+         (list_type_id != 0 &&
+          (o->type_id == list_type_id || o->type_id == __ESBMC_ptr_type_id));
+}
+
 /* An 8-byte read of an object whose declared type is not known here. A packed
  * struct has alignment 1, so forming this pointer is defined whatever the
  * object's alignment -- a plain `uint64_t *` cast is not (C23 6.3.2.3p7) --
@@ -456,7 +468,7 @@ static bool __ESBMC_list_push_shallow_sz(
 {
   assert(l != NULL);
   assert(o != NULL);
-  if (o->size == 0 || (list_type_id != 0 && o->type_id == list_type_id))
+  if (__ESBMC_list_elem_is_shared(o, list_type_id))
   {
     l->items[l->size] = *o;
     l->size++;
@@ -509,7 +521,7 @@ bool __ESBMC_list_push_shallow_tagged(
 {
   assert(l != NULL);
   assert(o != NULL);
-  if (o->size == 0 || (list_type_id != 0 && o->type_id == list_type_id))
+  if (__ESBMC_list_elem_is_shared(o, list_type_id))
   {
     l->items[l->size] = *o;
     l->size++;
@@ -1670,29 +1682,6 @@ size_t __ESBMC_list_count(
   return cnt;
 }
 
-size_t __ESBMC_list_index(
-  const PyListObject *l,
-  const void *item,
-  size_t item_type_id,
-  size_t item_size)
-{
-  if (!l || !item)
-    return 0;
-
-  size_t i = 0;
-  while (i < l->size)
-  {
-    const PyObject *elem = &l->items[i];
-    if (
-      elem->type_id == item_type_id && elem->size == item_size &&
-      __ESBMC_values_equal(elem->value, item, item_size))
-      return i;
-    ++i;
-  }
-  __ESBMC_assert(0, "ValueError: list.index(x): x not in list");
-  return 0;
-}
-
 // Normalizes a bound of list.index(x, start[, end]) like a CPython slice bound:
 // a negative one counts from the end, then it is clamped to [0, n].
 static inline int64_t __ESBMC_list_search_bound(int64_t bound, int64_t n)
@@ -2234,11 +2223,6 @@ PyListObject *__ESBMC_list_copy_shallow_sz(
   return copied;
 }
 
-PyListObject *__ESBMC_list_copy_shallow(PyListObject *l, size_t list_type_id)
-{
-  return __ESBMC_list_copy_shallow_sz(l, list_type_id, 0, 0);
-}
-
 // tuple(x) of a list is modelled as a list copy marked as a tuple, so that
 // isinstance can tell the two apart (#8777)
 void __ESBMC_list_mark_tuple(PyListObject *l)
@@ -2269,7 +2253,7 @@ static void __ESBMC_list_store_elem(
   size_t list_type_id,
   size_t elem_size)
 {
-  if (o->size == 0 || (list_type_id != 0 && o->type_id == list_type_id))
+  if (__ESBMC_list_elem_is_shared(o, list_type_id))
   {
     *slot = *o;
     return;
@@ -2341,7 +2325,7 @@ bool __ESBMC_list_slice_assign(
   int64_t srclen = (int64_t)src->size;
 
   // Self-assignment (l[1:] = l): snapshot src before mutating l, with the
-  // same sharing rules as the writes below (see __ESBMC_list_copy_shallow).
+  // same sharing rules as the writes below (see __ESBMC_list_copy_shallow_sz).
   // Pass elem_size so the snapshot's scalar copies take the constant-size fast
   // path too (the writes below already do via __ESBMC_list_store_elem).
   if (src == l)

@@ -9,6 +9,7 @@ reaching the converter, which would answer differently from CPython.
 
 import ast
 
+from preprocessor.binding_sites import is_name
 from preprocessor.not_callable_values import _preamble
 from preprocessor.rejection import refuse_unsupported
 
@@ -18,10 +19,6 @@ _ZEROS = "ESBMC_bytearray_zeros"
 _METHODS = {"append", "extend", "pop"}
 # A bytearray passed straight to one of these keeps the converter's checks.
 _CONVERTERS = {"complex", "int", "float"}
-
-
-def _is_name(node, name):
-    return isinstance(node, ast.Name) and node.id == name
 
 
 def _rebinds_bytearray(module):
@@ -52,8 +49,8 @@ def _annotated_names(module, is_type):
 
 
 def _is_int_list_type(annotation):
-    return (isinstance(annotation, ast.Subscript) and _is_name(annotation.value, "list")
-            and _is_name(annotation.slice, "int"))
+    return (isinstance(annotation, ast.Subscript) and is_name(annotation.value, "list")
+            and is_name(annotation.slice, "int"))
 
 
 def _is_int_literal(node):
@@ -83,7 +80,7 @@ def _model_args(call, int_names):
     if values is not None:
         return _CLASS, [values]
     if (_is_int_literal(arg) or (isinstance(arg, ast.Name) and arg.id in int_names)
-            or (isinstance(arg, ast.Call) and _is_name(arg.func, "len"))):
+            or (isinstance(arg, ast.Call) and is_name(arg.func, "len"))):
         return _ZEROS, [arg]
     return None
 
@@ -107,7 +104,7 @@ def _returning_functions(module):
         n.name
         for n in ast.walk(module)
         if isinstance(n, (ast.FunctionDef,
-                          ast.AsyncFunctionDef)) and _is_name(n.returns, "bytearray")
+                          ast.AsyncFunctionDef)) and is_name(n.returns, "bytearray")
     }
 
 
@@ -120,9 +117,9 @@ def _bound_names(module, routed, returns):
                                              or _is_call_of(node.value, returns)):
             names.update(t.id for t in node.targets if isinstance(t, ast.Name))
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) \
-                and _is_name(node.annotation, "bytearray"):
+                and is_name(node.annotation, "bytearray"):
             names.add(node.target.id)
-        elif isinstance(node, ast.arg) and _is_name(node.annotation, "bytearray"):
+        elif isinstance(node, ast.arg) and is_name(node.annotation, "bytearray"):
             names.add(node.arg)
     return names
 
@@ -138,11 +135,11 @@ def _annotations(module):
             anns = [node.annotation]
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             anns = [node.returns]
-        elif isinstance(node, ast.Call) and _is_name(node.func, "isinstance") \
+        elif isinstance(node, ast.Call) and is_name(node.func, "isinstance") \
                 and len(node.args) == 2:
             anns = [node.args[1]]
         types.update(
-            id(n) for a in anns if a is not None for n in ast.walk(a) if _is_name(n, "bytearray"))
+            id(n) for a in anns if a is not None for n in ast.walk(a) if is_name(n, "bytearray"))
     return types
 
 
@@ -225,7 +222,7 @@ class _UnmodelledOps(ast.NodeVisitor):
 def _route_calls(module, module_name):
     """The model call for each bytearray call not passed straight to a
     converter, keyed by the call's id, and the ids of those passed."""
-    int_names = _annotated_names(module, lambda a: _is_name(a, "int"))
+    int_names = _annotated_names(module, lambda a: is_name(a, "int"))
     kept = _converter_args(module)
     routed = {}
     for node in ast.walk(module):
@@ -245,7 +242,7 @@ def _name_model_class(module, module_name, routed, kept):
     types = _annotations(module)
     callees = {id(n.func) for n in ast.walk(module) if id(n) in routed or id(n) in kept}
     for node in ast.walk(module):
-        if not _is_name(node, "bytearray") or id(node) in callees:
+        if not is_name(node, "bytearray") or id(node) in callees:
             continue
         if id(node) not in types:
             refuse_unsupported(node, "using bytearray as a value is not modelled", module_name)
@@ -255,7 +252,7 @@ def _name_model_class(module, module_name, routed, kept):
 def lower_bytearray(module, module_name):
     """Route each modelled bytearray use to the model; raise for the first
     use the model cannot represent."""
-    if _rebinds_bytearray(module) or not any(_is_name(n, "bytearray") for n in ast.walk(module)):
+    if _rebinds_bytearray(module) or not any(is_name(n, "bytearray") for n in ast.walk(module)):
         return
     routed, kept = _route_calls(module, module_name)
     returns = _returning_functions(module)

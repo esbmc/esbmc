@@ -59,7 +59,8 @@ public:
    * @param type The type to check
    * @return bool True if the type is a tuple struct type
    */
-  bool is_tuple_type(const typet &type) const;
+  static bool is_tuple_type(const type2tc &type);
+  static bool is_tuple_type(const typet &type);
 
   /**
    * @brief Handle tuple unpacking assignments
@@ -152,9 +153,9 @@ public:
     const locationt &loc,
     codet &target_block);
 
-  /// What an element of a tuple or list display finds before it is converted:
-  /// the size of the current block, and the element types if a walrus in it may
-  /// change them.
+  /// What an element of a tuple or list display, or the right operand of a
+  /// binary operation, finds before it is converted: the size of the current
+  /// block, and the element types if a walrus in it may change them.
   struct before_element
   {
     size_t planted_from = 0;

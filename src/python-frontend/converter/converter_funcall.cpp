@@ -1040,20 +1040,30 @@ static const exprt &argument_value(const exprt &arg)
   return is_immutable_array(storage.type()) ? storage : arg;
 }
 
-/// \p value, or the pointer its variable now is. A walrus that binds a str of
-/// another length retypes the variable after \p value was converted.
+/// \p value, or the pointer its variable now is. A walrus that binds a value of
+/// another type or length retypes the variable after \p value was converted, so
+/// what \p value reads is no longer what was stored.
 exprt python_converter::current_storage(const exprt &value, bool hoist)
 {
-  if (!value.is_symbol() || !value.type().is_array())
+  const symbolt *variable =
+    value.is_symbol() ? ns.lookup(value.identifier()) : nullptr;
+  if (!variable)
+  {
+    for (const exprt &operand : value.operands())
+      current_storage(operand, false);
     return value;
-  const symbolt &variable = *ns.lookup(value.identifier());
-  if (variable.get_type() == value.type())
+  }
+  const typet &type = variable->get_type();
+  if (
+    ns.follow(type) == ns.follow(value.type()) ||
+    (is_floatbv_type(python_expr::scalar_probe_type(type)) &&
+     is_bv_type(python_expr::scalar_probe_type(value.type()))))
     return value;
-  if (hoist && variable.get_type().is_pointer())
-    return python_expr::build_symbol(variable);
+  if (hoist && value.type().is_array() && type.is_pointer())
+    return python_expr::build_symbol(*variable);
   throw std::runtime_error(
-    "Unsupported: a str or bytes value read before a later walrus binds one "
-    "of another length");
+    "Unsupported: a value read before a later walrus binds one of another "
+    "type or length");
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
@@ -1098,6 +1108,116 @@ void python_converter::keep_argument(
     is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
+/// Whether a function under \p node declares \p name global or nonlocal.
+static bool declares_outer(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "Global" || kind == "Nonlocal")
+    return json_utils::binds_by_field(node, kind, name) != 0;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
+           return declares_outer(c, name);
+         });
+}
+
+/// How often \p body binds \p name in its own scope in a statement that ends at
+/// \p line or later, a loop counting twice since it may bind it again.
+static size_t
+bindings_from(const nlohmann::json &body, const std::string &name, int line)
+{
+  size_t bindings = 0;
+  for (const auto &stmt : body)
+  {
+    // A def or a class is a scope of its own. A lowered loop has no position.
+    const nlohmann::json end = stmt.value("end_lineno", nlohmann::json());
+    if (stmt.contains("name") || (end.is_number() && end < line))
+      continue;
+    const std::string kind = stmt["_type"];
+    const size_t bound = json_utils::count_name_bindings(stmt, name);
+    bindings += kind == "For" || kind == "While" ? 2 * bound : bound;
+  }
+  return bindings;
+}
+
+/// Whether each binding of \p name in the scope of \p node, or in a function
+/// that declares it global or nonlocal, assigns a literal of \p type, or a
+/// choice between two. Another value may retype the variable, and a copy of
+/// \p type would then read the wrong length.
+bool python_converter::binds_only_literals(
+  const nlohmann::json &node,
+  const std::string &name,
+  const typet &type)
+{
+  const auto in_children = [&](const nlohmann::json &parent) {
+    return std::all_of(parent.begin(), parent.end(), [&](const auto &child) {
+      return !child.is_structured() || binds_only_literals(child, name, type);
+    });
+  };
+  if (!node.is_object())
+    return in_children(node);
+  if (node.contains("name") && node.contains("body"))
+    return !declares_outer(node["body"], name) || in_children(node["body"]);
+  const std::string kind = node.value("_type", "");
+  if (kind == "Global" || kind == "Nonlocal")
+    return true;
+  if (const auto *value = json_utils::plain_assigned_value(node, name))
+  {
+    const auto is_literal = [&](const nlohmann::json &e) {
+      return e["_type"] == "Constant" && get_expr(e).type() == type;
+    };
+    return (*value)["_type"] == "IfExp"
+             ? is_literal((*value)["body"]) && is_literal((*value)["orelse"])
+             : is_literal(*value);
+  }
+  if (kind == "Name" || kind == "alias" || kind == "ExceptHandler")
+    return json_utils::count_name_bindings(node, name) == 0;
+  return in_children(node);
+}
+
+/// Whether the variable \p arg may be bound, to a value of the same type, once
+/// \p call has read it.
+bool python_converter::may_be_rebound(
+  const nlohmann::json &call,
+  const exprt &arg)
+{
+  const symbolt *variable = ns.lookup(arg.identifier());
+  if (!variable)
+    return false;
+  const std::string name = variable->name.as_string();
+  const nlohmann::json at = call.value("lineno", nlohmann::json());
+  const int line = at.is_number() ? at.get<int>() : 0;
+  const bool local = variable->file_local;
+  if (local && !enclosing_function_node_)
+    return false;
+  const nlohmann::json &body =
+    local ? (*enclosing_function_node_)["body"] : (*ast_json)["body"];
+  // A function may run between any two of the module's bindings.
+  const bool any_order = !local && enclosing_function_node_;
+  return (declares_outer(body, name) ||
+          bindings_from(body, name, any_order ? 0 : line) > any_order) &&
+         binds_only_literals(body, name, arg.type());
+}
+
+/// \p arg, or a copy of it if it is a str or bytes variable that may be bound
+/// again: a parameter points at its argument's elements, which the binding
+/// overwrites (#13012). The callee may store or return the parameter, so the
+/// copy is on the heap. A copy is another object to `is`.
+exprt python_converter::detach_argument(
+  const nlohmann::json &call,
+  const exprt &arg)
+{
+  if (
+    !arg.is_symbol() || !is_immutable_array(arg.type()) ||
+    !to_array_type(arg.type()).size().is_constant() ||
+    !may_be_rebound(call, arg) || program_observes_identity())
+    return arg;
+  const typet pointer = gen_pointer_type(arg.type());
+  code_blockt binding;
+  const exprt copy =
+    box_value_on_heap(arg, get_location_from_decl(call), binding, pointer);
+  return dereference_exprt(with_binding(binding, copy), pointer);
+}
+
 /// Converts \p node, the argument of \p call for \p slot of \p args. Python
 /// reads an argument before a later one runs, but goto conversion moves the
 /// calls in a call's arguments ahead of the reads (#12759), so this binds each
@@ -1138,7 +1258,7 @@ exprt python_converter::convert_argument(
              (effect && reads_shared_storage(argument_value(arg)));
     });
   if (ordered && !effect)
-    return next;
+    return detach_argument(call, next);
 
   const bool hoist = !ordered && can_emit_operand_statement();
   code_blockt kept;
@@ -1153,7 +1273,7 @@ exprt python_converter::convert_argument(
     kept.operands().begin(),
     kept.operands().end());
   return before_next.operands().empty()
-           ? next
+           ? detach_argument(call, next)
            : with_binding(before_next, call_as_value(next));
 }
 
@@ -1454,6 +1574,45 @@ bool python_converter::call_lambda_copy(
   return true;
 }
 
+/// Fills in \p call, whose type is known and whose arguments are those bound to
+/// \p callee, as the call \p element of the function \p callee holds. Python
+/// reads the callee before the arguments run (#12995).
+void python_converter::convert_held_call(
+  const nlohmann::json &element,
+  exprt callee,
+  side_effect_expr_function_callt &call)
+{
+  const bool is_function_pointer =
+    callee.type().is_pointer() && callee.type().subtype().is_code();
+  if (is_function_pointer)
+  {
+    // A dict holds its functions by a pointer with no return type.
+    code_typet signature = to_code_type(callee.type().subtype());
+    signature.return_type() = call.type();
+    if (callee.type().subtype() != signature)
+      callee = typecast_exprt(callee, pointer_typet(signature));
+  }
+
+  exprt::operandst operands{callee};
+  operands.insert(
+    operands.end(), call.arguments().begin(), call.arguments().end());
+  for (const auto &arg : element["args"])
+    operands.push_back(to_value_expr(
+      call_as_value(convert_argument(element, arg, operands, operands.size())),
+      ns));
+
+  // A function-typed callee: a statement made of this call, as a list
+  // append inside a comprehension makes it, is not dereferenced for it
+  // (#13017). A call that may return different types keeps the pointer,
+  // which guard_tagged_callee checks ahead of the call.
+  call.function() = callee;
+  if (is_function_pointer)
+    call.function() = element.contains("esbmc_tagged_call")
+                        ? operands.front()
+                        : dereference_exprt(operands.front(), callee.type());
+  call.arguments().assign(operands.begin() + 1, operands.end());
+}
+
 std::optional<exprt>
 python_converter::call_returned_function(const nlohmann::json &element)
 {
@@ -1477,19 +1636,8 @@ python_converter::call_returned_function(const nlohmann::json &element)
     const typet callee_pointer = pointer_typet(*callee_type);
     if (callee.type() != callee_pointer)
       callee = typecast_exprt(callee, callee_pointer);
-    // The call that returns the callee runs ahead of the arguments.
-    exprt::operandst operands{callee};
-    for (const auto &arg : element["args"])
-      operands.push_back(call_as_value(
-        convert_argument(element, arg, operands, operands.size())));
-    // A function-typed callee: a statement made of this call, as a list
-    // append inside a comprehension makes it, is not dereferenced for it
-    // (#13017). A call that may return different types keeps the pointer,
-    // which guard_tagged_callee checks ahead of the call.
-    call.function() = operands.front();
-    if (!element.contains("esbmc_tagged_call"))
-      call.function() = dereference_exprt(operands.front(), callee_pointer);
-    call.arguments().assign(operands.begin() + 1, operands.end());
+    call.type() = callee_type->return_type();
+    convert_held_call(element, callee, call);
   }
   refuse_unbound_parameters(call, *callee_type, is_lambda);
   call.type() = callee_type->return_type();
@@ -2199,7 +2347,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     // The result is a new list, so mutating it must not reach the argument;
     // the copy of a keys view is a plain list, compared by order (#8689).
     exprt arg_expr = list_argument_expr(list_arg);
-    if (arg_expr.type() == type_handler_.get_list_type())
+    if (type_handler::is_list_type(arg_expr.type()))
       return python_list(*this, element)
         .build_shallow_copy_call(arg_expr, element);
 
@@ -2438,21 +2586,13 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
 
     side_effect_expr_function_callt call;
     call.location() = get_location_from_decl(element);
-    call.function() = func_ptr;
     call.type() = subscript_call_return_type(func_ptr, element);
     refuse_subscript_keywords(element);
-    if (element.contains("args"))
-      for (const auto &arg : element["args"])
-      {
-        exprt arg_expr = to_value_expr(
-          convert_argument(
-            element, arg, call.arguments(), call.arguments().size()),
-          ns);
-        // No parameter types to check against here, so refuse cleanly.
-        if (type_handler_.is_tagged_scalar_type(arg_expr.type()))
-          dynamic_type_handler_.refuse_tagged_argument();
-        call.arguments().push_back(arg_expr);
-      }
+    convert_held_call(element, func_ptr, call);
+    // No parameter types to check against here, so refuse cleanly.
+    for (const exprt &arg : call.arguments())
+      if (type_handler_.is_tagged_scalar_type(arg.type()))
+        dynamic_type_handler_.refuse_tagged_argument();
 
     return call;
   }
@@ -3090,7 +3230,7 @@ std::string python_converter::returned_list_id(const exprt &call)
   const bool is_side_effect =
     call.id() == "sideeffect" && call.statement() == "function_call";
   if (
-    call.type() != type_handler_.get_list_type() ||
+    !type_handler::is_list_type(call.type()) ||
     (!call.is_function_call() && !is_side_effect))
     return {};
   const exprt &function = is_side_effect
@@ -3122,7 +3262,7 @@ exprt python_converter::materialize_list_function_call(
   // inline, e.g. `f()[0:8]`, and a dict when read as `f()[k]`). An instance
   // needs one too: its __getitem__ takes the temporary as self.
   if (
-    call.type() != type_handler_.get_list_type() && !call.type().is_array() &&
+    !type_handler::is_list_type(call.type()) && !call.type().is_array() &&
     !dict_handler_->is_dict_type(ns.follow(call.type())) &&
     !tuple_handler_->is_tuple_type(ns.follow(call.type())) &&
     !is_user_class_pointer(call.type()))
@@ -3270,6 +3410,18 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
 
+/// The value keep_argument binds where \p value stands, or \p value itself.
+static const exprt &bound_value(const exprt &value)
+{
+  if (value.statement() != "statement_expression")
+    return value;
+  const exprt::operandst &code = value.op0().operands();
+  const bool is_binding = code.size() == 3 && code[0].statement() == "decl" &&
+                          code[1].statement() == "assign" &&
+                          code[1].op0() == code[2].op0();
+  return is_binding ? code[1].op1() : value;
+}
+
 void python_converter::guard_tagged_callee(
   const exprt &call,
   const nlohmann::json &element)
@@ -3282,7 +3434,8 @@ void python_converter::guard_tagged_callee(
     throw std::runtime_error(
       "a call through a function value that may return different types is "
       "not yet supported here");
-  const exprt &callee = to_side_effect_expr_function_call(call).function();
+  const exprt &callee =
+    bound_value(to_side_effect_expr_function_call(call).function());
   if (callee.type().is_code() || in_type_probe())
     return;
   // The check reads the callee ahead of the call, so it must have no effect

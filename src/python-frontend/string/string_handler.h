@@ -189,6 +189,17 @@ public:
   /// through its model, anything else as a nondet string.
   exprt format_runtime_value(const exprt &expr, const std::string &format);
 
+  /// The text of an int in base 10, or 2^shift when shift is not 0, through
+  /// __python_wide_int_to_base when --ir types it wider than 64 bits; nil for
+  /// any other operand.
+  exprt wide_int_to_text(
+    const exprt &expr,
+    int shift,
+    char prefix = 0,
+    bool upper = false,
+    int width = 0,
+    char fill = ' ');
+
   /**
    * @brief Convert f-string JSON to expression
    * @param element JSON element representing f-string

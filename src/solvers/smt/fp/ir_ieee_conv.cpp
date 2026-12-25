@@ -4,6 +4,7 @@
 #include <irep2/irep2_type.h>
 #include <util/arith/ieee_float.h>
 #include <util/arith/arith_tools.h>
+#include <util/expr/type_byte_size.h>
 #include <irep2/irep2_utils.h>
 #include <map>
 
@@ -441,16 +442,6 @@ smt_astt ir_ieee_convt::combine_nan_preds(smt_astt a, smt_astt b) const
   if (!b)
     return a;
   return ctx->mk_or(a, b);
-}
-
-void ir_ieee_convt::store_combined_nan_pred(
-  smt_astt result,
-  smt_astt s1,
-  smt_astt s2)
-{
-  smt_astt nan_p = combine_nan_preds(get_nan_pred(s1), get_nan_pred(s2));
-  if (nan_p)
-    store_nan_pred(result, nan_p);
 }
 
 smt_astt
@@ -979,8 +970,113 @@ smt_astt ir_ieee_convt::saturate(
         ctx->mk_ite(ctx->mk_lt(exact, neg_max), neg_max, rounded))));
 }
 
-smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
+/// The integer that the float expression `e` was cast from, or nil.
+static expr2tc integer_source(const expr2tc &e)
 {
+  if (is_typecast2t(e) && is_bv_type(to_typecast2t(e).from))
+    return to_typecast2t(e).from;
+  if (!is_constant_floatbv2t(e))
+    return expr2tc();
+
+  const ieee_floatt &value = to_constant_floatbv2t(e).value;
+  if (!value.is_finite() || (value.is_zero() && value.get_sign()))
+    return expr2tc();
+  const BigInt integer = value.to_integer();
+  ieee_floatt round_trip(value.spec);
+  round_trip.from_integer(integer);
+  if (value != round_trip)
+    return expr2tc();
+  unsigned width = 8;
+  while (integer < -BigInt::power2(width - 1) ||
+         integer >= BigInt::power2(width - 1))
+    width *= 2;
+  return constant_int2tc(get_int_type(width), integer);
+}
+
+std::optional<std::pair<expr2tc, expr2tc>>
+ir_ieee_convt::int_quotient(const expr2tc &expr)
+{
+  if (!is_typecast2t(expr) || !is_ieee_div2t(to_typecast2t(expr).from))
+    return std::nullopt;
+  const ieee_div2t &div = to_ieee_div2t(to_typecast2t(expr).from);
+  if (
+    !is_floatbv_type(expr->type) || !is_floatbv_type(div.type) ||
+    !is_single_or_double(to_floatbv_type(expr->type)) ||
+    div.rounding_mode != to_typecast2t(expr).rounding_mode)
+    return std::nullopt;
+  const expr2tc a = integer_source(div.side_1);
+  const expr2tc b = integer_source(div.side_2);
+  if (is_nil_expr(a) || is_nil_expr(b))
+    return std::nullopt;
+
+  // For |a|, |b| <= 2^w, a/b differs from every breakpoint of the target (a
+  // value or a midpoint, so f + 2 bits) that it is not equal to by a relative
+  // 2^-(w + f + 2) or more. Rounding to `wide` cannot cross or reach it. A
+  // Python int past its width is also rounded once; a C int never is past it.
+  const floatbv_type2t &wide = to_floatbv_type(div.type);
+  const unsigned w = std::max(a->type->get_width(), b->type->get_width());
+  if (
+    wide.fraction < w + to_floatbv_type(expr->type).fraction + 4 ||
+    BigInt::power2(wide.exponent - 1) <= BigInt(w + 1))
+    return std::nullopt;
+  return std::make_pair(a, b);
+}
+
+smt_astt ir_ieee_convt::encode_int_quotient(
+  const expr2tc &a,
+  const expr2tc &b,
+  const typecast2t &cast)
+{
+  const floatbv_type2t &to = to_floatbv_type(cast.type);
+  const expr2tc &rm = cast.rounding_mode;
+  smt_astt zero = ctx->get_zero_real();
+  smt_astt dividend = ctx->mk_int2real(ctx->convert_ast(a));
+  smt_astt divisor = ctx->mk_int2real(ctx->convert_ast(b));
+  smt_astt by_zero = ctx->mk_eq(divisor, zero);
+  smt_astt exact = ctx->mk_div(dividend, divisor);
+  // The operands need not be values of `to`, so they are not passed on.
+  smt_astt rounded = round_to_format(exact, ctx->mk_isint(exact), {}, to, rm);
+
+  const BigInt known = is_constant_int2t(b) ? to_constant_int2t(b).value : 0;
+  const BigInt scale = known < 0 ? -known : known;
+  const unsigned bias = (1u << (to.exponent - 1)) - 1;
+  if (is_power_of_two(scale) && scale < BigInt::power2(bias))
+  {
+    // Scaling by 2^-k commutes with rounding: for |a| >= 1 the quotient is not
+    // subnormal. A negation does too, except when rounding up or down.
+    smt_astt commutes = ctx->mk_smt_bool(known > 0);
+    for (const auto mode :
+         {ieee_floatt::ROUND_TO_EVEN,
+          ieee_floatt::ROUND_TO_AWAY,
+          ieee_floatt::ROUND_TO_ZERO})
+      commutes = ctx->mk_or(commutes, ctx->rounding_mode_is(rm, mode));
+    smt_astt rounded_a = ctx->convert_ast(typecast2tc(cast.type, a, rm));
+    ctx->assert_ast(ctx->mk_implies(
+      ctx->mk_and(commutes, is_finite_real(rounded_a, to)),
+      ctx->mk_eq(rounded, ctx->mk_div(rounded_a, divisor))));
+  }
+
+  smt_astt inf = ctx->get_double_inf_sentinel();
+  smt_astt result = ctx->mk_ite(
+    by_zero,
+    ctx->mk_ite(ctx->mk_lt(dividend, zero), ctx->mk_sub(zero, inf), inf),
+    rounded);
+  record_rounding(result, exact, ctx->mk_not(by_zero), dividend, divisor, to);
+  smt_astt zero_dividend = ctx->mk_eq(dividend, zero);
+  store_nan_pred(result, ctx->mk_and(zero_dividend, by_zero));
+  // An integer zero is +0.0, so 0 / b is -0.0 for a negative b.
+  smt_astt neg_zero = ctx->mk_and(zero_dividend, ctx->mk_lt(divisor, zero));
+  store_neg_zero_pred(
+    result,
+    ctx->mk_and(
+      ctx->mk_not(by_zero),
+      combine_nan_preds(neg_zero, get_neg_zero_pred(rounded))));
+  return result;
+}
+
+smt_astt ir_ieee_convt::encode_fp_narrowing(const expr2tc &expr)
+{
+  const typecast2t &cast = to_typecast2t(expr);
   const floatbv_type2t &to = to_floatbv_type(cast.type);
   const floatbv_type2t &from = to_floatbv_type(cast.from->type);
   const expr2tc &rm = cast.rounding_mode;
@@ -988,6 +1084,8 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
     !ctx->ir_ieee ||
     (to.fraction >= from.fraction && to.exponent >= from.exponent))
     return nullptr;
+  if (const auto quotient = int_quotient(expr))
+    return encode_int_quotient(quotient->first, quotient->second, cast);
 
   smt_astt value = ctx->convert_ast(cast.from);
   smt_astt zero = ctx->get_zero_real();
