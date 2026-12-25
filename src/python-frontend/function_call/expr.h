@@ -618,6 +618,13 @@ private:
   /// Binds the operands @p exprs of min()/max() once each when one has a
   /// side effect, since the selection reads each of them twice.
   void bind_min_max_operands(std::vector<exprt> &exprs) const;
+  /// min()/max() over @p exprs as a @p result_type, ordered by exact value.
+  /// Where that is a float, an assertion refuses selecting an int beyond its
+  /// significand.
+  exprt select_min_max(
+    const std::vector<exprt> &exprs,
+    const typet &result_type,
+    irep_idt comparison_op) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(
     const std::vector<exprt> &exprs,

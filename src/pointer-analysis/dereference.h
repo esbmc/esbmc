@@ -201,6 +201,17 @@ public:
    *  @return True if variable is alive
    *  */
   virtual bool is_live_variable(const expr2tc &sym) = 0;
+
+  /** Determine whether a live variable whose type says `#immutable_binding` is
+   *  still immutable here. If the type names a symbol in `#immutable_while`,
+   *  the variable is immutable only while that symbol is live in its frame.
+   *  @param sym Symbol of the variable.
+   *  @return True if writing the variable through a pointer is an error
+   *  */
+  virtual bool is_immutable_now(const expr2tc &sym [[maybe_unused]])
+  {
+    return true;
+  }
 };
 
 /** Class containing expression dereference logic.
@@ -868,7 +879,7 @@ public:
   /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static
    *  object or an immutable Rust binding, which only assignments by name
    *  initialise. */
-  static bool is_read_only(const expr2tc &object, const namespacet &ns);
+  bool is_read_only(const expr2tc &object) const;
 
   /** Fail a write to @p object under @p guard when it is read-only. */
   void read_only_write_check(const expr2tc &object, const guard2tc &guard);

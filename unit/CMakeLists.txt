@@ -16,6 +16,10 @@ if(ENABLE_PYTHON_FRONTEND)
   add_subdirectory(python-frontend)
 endif()
 
+if(ENABLE_RUST_FRONTEND)
+  add_subdirectory(rust-frontend)
+endif()
+
 if(ENABLE_LD_FRONTEND)
   add_subdirectory(ld-frontend)
 endif()

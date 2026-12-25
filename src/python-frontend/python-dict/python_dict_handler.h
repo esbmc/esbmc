@@ -456,6 +456,15 @@ public:
 
   typet nested_literal_value_type(const nlohmann::json &subscript);
 
+  /// Set @p type to what @p subscript reads from @p dict_expr,
+  /// if that is a dict no name holds, as in `{1: x}[1]` or `(d | e)[k]`: the
+  /// one type of the values built at its key, or else the tagged object, which
+  /// carries its own type. Return whether it was set.
+  bool type_unnamed_dict_read(
+    const exprt &dict_expr,
+    const nlohmann::json &subscript,
+    typet &type);
+
   /**
    * @brief Read a struct value of type @p type from a dict item's value
    * pointer @p obj_value. A class instance is stored by reference, as a list
