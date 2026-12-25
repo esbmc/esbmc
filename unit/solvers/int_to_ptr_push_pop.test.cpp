@@ -1,7 +1,7 @@
 // A pointer's address read before an object is registered reaches that object
-// through the base address-space version, tied to its range by the first cast
-// from an integer (#7855). A pop must forget a tie made inside the popped
-// frame, or the next frame reuses a tie the solver no longer holds.
+// through the base address-space version (#7855). A pop must forget what was
+// tied inside the popped frame, or the next frame reuses a tie the solver no
+// longer holds.
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
 
@@ -33,7 +33,6 @@ SCENARIO(
   const expr2tc p = symbol2tc(int_ptr, "p");
   const expr2tc before = symbol2tc(uintptr, "before");
   solver->assert_expr(equality2tc(before, typecast2tc(uintptr, p)));
-  solver->assert_expr(notequal2tc(g, gen_zero(int_ptr)));
 
   const expr2tc u = symbol2tc(uintptr, "u");
   const expr2tc names_g_elsewhere = and2tc(
@@ -52,7 +51,7 @@ SCENARIO(
 }
 
 SCENARIO(
-  "a cast ties the base address space only to objects an older read may find",
+  "a model ties the base address space only to objects an older read may find",
   "[solvers][bitwuzla]")
 {
   config.ansi_c.set_data_model(configt::LP64);
@@ -66,12 +65,13 @@ SCENARIO(
   const expr2tc g =
     address_of2tc(get_int32_type(), symbol2tc(get_int32_type(), "g"));
   const expr2tc p = symbol2tc(int_ptr, "p");
-  const auto ties_g = [&] {
-    // g is object 2, after NULL and INVALID.
+  const auto ties = [&](const std::string &obj) {
     return solver->dump_smt().find(
              "(select __ESBMC_addrspace_start_1 #b" + std::string(62, '0') +
-             "10)") != std::string::npos;
+             obj + ")") != std::string::npos;
   };
+  // g is object 2, after NULL and INVALID.
+  const auto ties_g = [&] { return ties("10"); };
   const auto cast = [&] {
     solver->assert_expr(
       equality2tc(typecast2tc(int_ptr, symbol2tc(uintptr, "u")), p));
@@ -83,10 +83,23 @@ SCENARIO(
     notequal2tc(typecast2tc(uintptr, p), symbol2tc(uintptr, "v")));
   solver->assert_expr(notequal2tc(g, gen_zero(int_ptr)));
   cast();
+  REQUIRE_FALSE(ties_g());
+  REQUIRE(solver->dec_solve() == smt_resultt::P_SATISFIABLE);
   REQUIRE(ties_g());
   solver->pop_ctx();
 
   solver->assert_expr(notequal2tc(g, gen_zero(int_ptr)));
   cast();
+  REQUIRE(solver->dec_solve() == smt_resultt::P_SATISFIABLE);
   REQUIRE_FALSE(ties_g());
+
+  // h, object 3, is registered after that read; a push asserts its range.
+  const expr2tc h =
+    address_of2tc(get_int32_type(), symbol2tc(get_int32_type(), "h"));
+  solver->assert_expr(notequal2tc(h, gen_zero(int_ptr)));
+  REQUIRE_FALSE(ties("11"));
+  solver->push_ctx();
+  REQUIRE(ties("11"));
+  solver->pop_ctx();
+  REQUIRE(ties("11"));
 }

@@ -2328,6 +2328,9 @@ protected:
    *  object is read-only, as valid_check does for a WRITE-mode dereference. */
   void check_read_only_write(const expr2tc &object, const expr2tc &cond);
 
+  /** dereferencet::is_read_only in the current state. */
+  bool is_read_only(const expr2tc &object);
+
   /** An object an intrinsic writes, and the condition under which it does. */
   struct write_targett
   {
@@ -2399,6 +2402,11 @@ protected:
   void
   dump_internal_state(const std::list<struct internal_item> &data) override;
   bool is_live_variable(const expr2tc &sym) override;
+  bool is_immutable_now(const expr2tc &sym) override;
+
+  /// The active stack frame in which the level 1 variable \p sym is live, or
+  /// nullptr.
+  const goto_symex_statet::framet *live_frame(const expr2tc &sym) const;
 };
 
 namespace goto_symex_utils

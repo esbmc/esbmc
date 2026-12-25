@@ -1,0 +1,6 @@
+regression/esbmc/array_flattener_ite_indexes
+regression/esbmc/array_flattener_ite_indexes_fail
+regression/esbmc/array_flattener_ite_index_order
+regression/esbmc/array_flattener_ite_index_order_fail
+regression/esbmc-unix/partial_order_pointer_array_index_order
+regression/esbmc-unix/partial_order_pointer_array_index_order_fail
