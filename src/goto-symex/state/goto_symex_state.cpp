@@ -1576,6 +1576,15 @@ void goto_symex_statet::rename_address(
     rename_address(index.source_value, bound);
     rename_quantified(index.index, bound);
   }
+  else if (is_if2t(expr))
+  {
+    // Like an index, the condition is a value that picks the object, as in
+    // &(c ? x : y).m, and not part of its address.
+    if2t &cond = to_if2t(expr);
+    rename_quantified(cond.cond, bound);
+    rename_address(cond.true_value, bound);
+    rename_address(cond.false_value, bound);
+  }
   else
   {
     // do this recursively

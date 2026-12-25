@@ -1082,6 +1082,33 @@ bool smt_solver_baset::assert_overlapping_layouts()
   return !overlapping.empty();
 }
 
+/* The member/index chain @p obj rebuilt over each arm of the conditional at its
+ * base, (c ? x : y).t.h as (c ? x.t.h : y.t.h), or nil if there is none. */
+static expr2tc split_chain_over_if(const expr2tc &obj)
+{
+  if (is_if2t(obj))
+    return obj;
+  if (!is_member2t(obj) && !is_index2t(obj))
+    return expr2tc();
+  const expr2tc &source = is_member2t(obj) ? to_member2t(obj).source_value
+                                           : to_index2t(obj).source_value;
+  const expr2tc split = split_chain_over_if(source);
+  if (is_nil_expr(split))
+    return expr2tc();
+
+  const if2t &i = to_if2t(split);
+  expr2tc arms[2] = {obj, obj};
+  for (int k = 0; k < 2; k++)
+  {
+    const expr2tc &value = k == 0 ? i.true_value : i.false_value;
+    if (is_member2t(arms[k]))
+      to_member2t(arms[k]).source_value = value;
+    else
+      to_index2t(arms[k]).source_value = value;
+  }
+  return if2tc(obj->type, i.cond, arms[0], arms[1]);
+}
+
 smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
 {
   const address_of2t &obj = to_address_of2t(expr);
@@ -1090,6 +1117,13 @@ smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
 
   if (is_index2t(obj.ptr_obj) || is_member2t(obj.ptr_obj))
   {
+    // A conditional at the base of the chain, as in `(c ? x : y).m`, has no
+    // single offset: take the address over each arm instead, as for
+    // `&(c ? x : y)` below.
+    const expr2tc split = split_chain_over_if(obj.ptr_obj);
+    if (!is_nil_expr(split))
+      return convert_ast(address_of2tc(obj.type, split));
+
     // This might be a composite index/member/blah chain
     expr2tc offs = compute_pointer_offset(obj.ptr_obj);
     expr2tc base = get_base_object(obj.ptr_obj);
