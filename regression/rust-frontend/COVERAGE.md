@@ -5889,3 +5889,44 @@ extension and no shared code. The FFI's field validity gains a kind for the poin
   `_zero_sized_pass`. The read of the first byte is shared with references and pinned by
   `dangling_reference_before_start_fail`.
 - Coverage: unmeasured.
+
+## Zero-sized `()` increment (esbmc#12622)
+
+`()` and fn items were lowered to a byte, so an object that holds one was larger than in Rust and a
+raw read past its end was a false proof, which the driver avoided by rejecting raw pointer casts and
+byte offsets on such types. They are now a `struct_type2t` without members. No irep2 extension.
+Shared code: `value_sett::get_natural_alignment` returned 0 for an array of empty structs, by which
+merging two offsets divided; C programs crashed too (`regression/esbmc/zero_sized_element_offset_*`).
+
+- Fixtures (21 new or changed to a verdict): see the matrix row. `ptr_eq_unit_field_fail` is now
+  `repr(C)`, which fixes where the `()` lies; in a tuple it takes rustc's offset, as any field does.
+- GOTO (`github_12622_fail`): `DECL tag-(u8, ()) { unsigned char 0; tag-() { }1; } [4] a;`, before
+  `{ unsigned char 0; unsigned char 1; } [4]`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1979/1979, Z3 4.13.3 1979/1979.
+  Unit tests: 994/994. Built with LLVM 22.
+- Miri (nightly-2026-05-01, every input 3): 20/21 agree; it does not check the alignment of
+  `write_bytes` for a zero-sized type, which the documentation requires and core asserts.
+- Native oracle: 10/21 agree, every `_pass` one among them. 9 `_fail` ones are undefined behaviour
+  that does not panic; the other two panic at the same check with another line or wording.
+- Kani 0.69.0: the verdict of 20/21 agrees (10 name the same check). It takes one layout for
+  `ptr_eq_unit_field_fail`, whose result Rust leaves open.
+- Mutation, under both solvers: with `()` a byte and no guard, `github_12622_fail`,
+  `unit_array_ptr_cast_fail`, `unit_field_end_read_fail` and `unit_field_heap_fail` read SUCCESSFUL.
+  Without the change for fn items `fn_item_field_*` fail, without the one in `write_bytes`
+  `write_bytes_zero_sized_pass`, and without the one in `value_set.h` `unit_array_byte_add_fail`.
+- Coverage: unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `c6112f7`, 807 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome.
+
+| Outcome (per harness) | master `bc108fd23` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.3%) | 317 (39.3%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.3%) | 43 (5.3%) |
+| rejected by rustc | 432 (53.5%) | 432 (53.5%) |
+
+- Limitations, also on master: addresses compared as `usize` differ between the end of one object
+  and the start of the next, and between two `Box<()>`, where natively they can be equal; dropping
+  `Box::from_raw(NonNull::<()>::dangling().as_ptr())` is a false `free()` failure.
+- Next run: iterators over elements without size.
