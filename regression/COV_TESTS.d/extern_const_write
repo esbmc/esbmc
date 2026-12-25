@@ -1,0 +1,4 @@
+regression/esbmc/extern_const_write
+regression/esbmc/extern_const_write_fail
+regression/esbmc/extern_const_write_memsafety
+regression/esbmc/extern_const_write_defined_fail
