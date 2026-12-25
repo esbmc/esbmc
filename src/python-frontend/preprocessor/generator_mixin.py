@@ -11,6 +11,7 @@ from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
+from preprocessor.binding_sites import has_yield
 from preprocessor.rejection import attach_location
 from preprocessor.unread_loop_targets import keeps_target
 
@@ -990,17 +991,12 @@ class GeneratorMixin:
         return stmts
 
     @staticmethod
-    def _has_yield(node):
-        """Return True if node contains a Yield or YieldFrom expression."""
-        return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
-
-    @staticmethod
     def _collect_post(stmts, start):
         """Collect stmts[start:] up to (not including) the first yield-containing statement."""
         post = []
         j = start
         while j < len(stmts):
-            if GeneratorMixin._has_yield(stmts[j]):
+            if has_yield(stmts[j]):
                 break
             post.append(stmts[j])
             j += 1
@@ -1037,9 +1033,10 @@ class GeneratorMixin:
         A blacklisted next(g) is left alone, so it stays unsupported."""
         gen_defs = {
             n.name: n
-            for n in ast.walk(node) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and self._has_yield(n) and not self._is_recursive_call(n.name, n.body)
-            and not self._has_early_return_before_yield(n.body)
+            for n in ast.walk(node)
+            if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and has_yield(n)
+                and not self._is_recursive_call(n.name, n.body)
+                and not self._has_early_return_before_yield(n.body))
         }
         self._split_next_augassigns(node, gen_defs)
         whole_value = {
