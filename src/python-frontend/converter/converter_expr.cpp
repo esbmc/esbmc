@@ -1786,7 +1786,7 @@ void python_converter::unwrap_subscript_base_types(
   if (array_type_for_dict.is_pointer())
   {
     typet pointed = ns.follow(array_type_for_dict.subtype());
-    if (pointed.is_struct() && dict_handler_->is_dict_type(pointed))
+    if (dict_handler_->is_dict_type(pointed))
     {
       array_type_for_dict = pointed;
       array_is_dict_pointer = true;
@@ -1840,9 +1840,7 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   const nlohmann::json &element)
 {
   // Handle dictionary subscript with type inference from annotations
-  if (
-    !array_type_for_dict.is_struct() ||
-    !dict_handler_->is_dict_type(array_type_for_dict))
+  if (!dict_handler_->is_dict_type(array_type_for_dict))
     return std::nullopt;
 
   // Dereference once so the handler operates on the dict struct.
@@ -1865,8 +1863,7 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   const nlohmann::json &base = element["value"];
   bool check_type = false;
   if (
-    (expected_type.is_nil() || expected_type.is_empty()) &&
-    base.value("_type", "") == "Subscript" &&
+    expected_type.is_empty() && base.value("_type", "") == "Subscript" &&
     base["value"].value("_type", "") == "Name")
   {
     symbol_id list_id = create_symbol_id();
@@ -1894,7 +1891,9 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
     expected_type = *returned;
     check_type = !type_handler_.type_to_string(expected_type).empty();
   }
-  else if (is_call_bound_dict(base))
+  else if (
+    is_call_bound_dict(base) ||
+    dict_handler_->type_unnamed_dict_read(array, element, expected_type))
     check_type = !type_handler_.type_to_string(expected_type).empty();
 
   expected_type = dict_read_function_type(element).value_or(expected_type);
@@ -2448,8 +2447,11 @@ std::optional<exprt> python_converter::try_index_tagged_str(
 
   const typet int_type = type_handler::python_int_typet();
   const exprt zero = from_integer(0, int_type);
-  const exprt index =
-    python_expr::build_typecast(get_expr(element["slice"]), int_type);
+  const exprt slice = get_expr(element["slice"]);
+  if (type_utils::is_string_type(slice.type()))
+    throw std::runtime_error(
+      "indexing a dynamically-typed value with a str is not supported");
+  const exprt index = python_expr::build_typecast(slice, int_type);
   const exprt length = python_expr::build_sub(
     python_expr::build_typecast(
       python_expr::build_member(array, "size", size_type()), int_type),

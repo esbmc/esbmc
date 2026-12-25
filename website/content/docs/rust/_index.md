@@ -4,15 +4,14 @@ weight: 127
 ---
 
 ESBMC has an **experimental** frontend for Rust. It verifies one standalone
-Rust 2021 source file: a pinned nightly `rustc`, linked into ESBMC as a shared
-library, compiles the file, and the frontend translates rustc's typed MIR
+Rust 2021 source file: a pinned nightly `rustc`, run in a helper program,
+compiles the file, and the frontend translates rustc's typed MIR
 (mid-level intermediate representation) into ESBMC's GOTO program. From there
 the usual pipeline applies: symbolic execution, SMT encoding and solving.
 
 {{< callout type="warning" >}}
-The frontend is off by default, builds only on Linux x86_64 and macOS arm64,
-and runs only from the build tree (installing it is refused). It covers a
-subset of Rust. A construct outside that subset is rejected with an
+The frontend is off by default and builds only on Linux x86_64 and macOS arm64.
+It covers a subset of Rust. A construct outside that subset is rejected with an
 `unsupported Rust ...` error and no verdict; it is not silently approximated.
 The semantic caveats of the supported subset are listed under
 [Semantics and caveats](#semantics-and-caveats).
@@ -36,8 +35,7 @@ cmake --build build
 
 Configuration stops with an error unless `RUSTC` is the absolute path of a
 `rustc` built from commit `f53b654a8` (nightly-2026-05-01) with the `rustc-dev`
-component installed. The frontend also cannot be combined with a static build
-(`BUILD_STATIC`). Run the resulting `build/src/esbmc/esbmc`; do not install it.
+component installed.
 
 ## Running
 
@@ -52,7 +50,15 @@ Only one source file is accepted: Cargo projects, extra crates and
 mixed-language inputs are rejected. The file is compiled with
 `-Coverflow-checks=on` and `-Cpanic=abort`. A compile error is reported as
 rustc's diagnostic followed by `ERROR: Rust compilation failed`, with no
-verdict. An unrecoverable abort inside rustc also terminates ESBMC.
+verdict.
+
+ESBMC runs rustc in a helper program, `esbmc-rust-driver`, which must stay next
+to `esbmc`. It needs one exact toolchain: the one ESBMC was built with if it is
+still there, otherwise the one in `RUSTUP_HOME` (by default `~/.rustup`):
+
+```sh
+rustup toolchain install nightly-2026-05-01 --profile minimal
+```
 
 ### Nondeterministic inputs
 

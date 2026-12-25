@@ -74,6 +74,7 @@
 #ifndef PYTHON_DICT_HANDLER_H
 #define PYTHON_DICT_HANDLER_H
 
+#include <irep2/irep2_type.h>
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/element_type_registry.h>
 
@@ -361,7 +362,8 @@ public:
    * @param type The type to check.
    * @return true if the type is the dictionary struct type, false otherwise.
    */
-  bool is_dict_type(const typet &type) const;
+  static bool is_dict_type(const type2tc &type);
+  static bool is_dict_type(const typet &type);
 
   /// True when a dict value of \p type holds a dict's list pointers, which a
   /// byte copy into the values list does not preserve: a dict or an
@@ -453,6 +455,15 @@ public:
   typet resolve_expected_type_for_dict_subscript(const exprt &dict_expr);
 
   typet nested_literal_value_type(const nlohmann::json &subscript);
+
+  /// Set @p type to what @p subscript reads from @p dict_expr,
+  /// if that is a dict no name holds, as in `{1: x}[1]` or `(d | e)[k]`: the
+  /// one type of the values built at its key, or else the tagged object, which
+  /// carries its own type. Return whether it was set.
+  bool type_unnamed_dict_read(
+    const exprt &dict_expr,
+    const nlohmann::json &subscript,
+    typet &type);
 
   /**
    * @brief Read a struct value of type @p type from a dict item's value
