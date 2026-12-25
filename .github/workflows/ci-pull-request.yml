@@ -114,7 +114,9 @@ jobs:
       run: |
         cmake -S . -B build -DENABLE_RUST_FRONTEND=ON \
           -DRUSTC="$(rustup which --toolchain nightly-2026-05-01 rustc)"
-        cmake --build build --target esbmc
+        cmake --build build --target esbmc rust_mir_file_test
+    - name: Run the Rust unit test
+      run: build/unit/rust-frontend/rust_mir_file_test
     - name: Run the Rust regressions under Bitwuzla and Z3
       run: |
         esbmc="$PWD/build/src/esbmc/esbmc"

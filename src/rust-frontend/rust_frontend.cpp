@@ -1,37 +1,13 @@
 #include <rust-frontend/rust_frontend.h>
+#include <util/base/boost_process.h>
+#include <util/base/filesystem.h>
 #include <util/config/config.h>
 #include <util/message/message.h>
 #include <rust-frontend/rust_mir.h>
+#include <rust-frontend/rust_mir_file.h>
 #include <exception>
 #include <filesystem>
-#include <stdexcept>
-
-namespace
-{
-struct callback_statet
-{
-  contextt &context;
-  const std::string &source;
-  std::exception_ptr error;
-  bool called = false;
-};
-
-void lower_mir(void *user, const rust_mirt *mir) noexcept
-{
-  auto &state = *static_cast<callback_statet *>(user);
-  try
-  {
-    if (state.called || !mir)
-      throw std::runtime_error("invalid Rust MIR callback");
-    state.called = true;
-    convert_rust_mir(*mir, state.source, state.context);
-  }
-  catch (...)
-  {
-    state.error = std::current_exception();
-  }
-}
-} // namespace
+#include <string>
 
 bool rust_languaget::parse(const std::string &path)
 {
@@ -99,16 +75,29 @@ bool rust_languaget::typecheck(contextt &context, const std::string &)
 {
   try
   {
-    callback_statet state{context, source, nullptr, false};
-    const int result =
-      esbmc_rust_compile(source.c_str(), ESBMC_RUST_RUNTIME, lower_mir, &state);
-    if (state.error)
-      std::rethrow_exception(state.error);
-    if (result != 0 || !state.called)
+    const auto dir = file_operations::create_tmp_dir("esbmc-rust-%%%%-%%%%");
+    const std::string output = dir.path() + "/mir";
+    // A group of its own, so that --timeout can kill the compiler.
+    bp::group group;
+    bp::child driver(
+      ESBMC_RUST_DRIVER, source, ESBMC_RUST_RUNTIME, output, group);
+    const long pgid = group.native_handle();
+    file_operations::register_pgroup_for_cleanup(pgid);
+    driver.wait();
+    file_operations::unregister_pgroup(pgid);
+    if (const int status = driver.exit_code())
     {
-      log_error("Rust compilation failed (status {})", result);
+      log_error("Rust compilation failed (status {})", status);
       return true;
     }
+    const auto contents = file_operations::filesystemt::get().read(output);
+    if (!contents)
+    {
+      log_error("The Rust driver wrote no output");
+      return true;
+    }
+    const rust_mir_filet file(std::string(contents->view()));
+    convert_rust_mir(file.mir, source, context);
     return false;
   }
   catch (const std::exception &e)

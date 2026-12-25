@@ -1,7 +1,7 @@
 #![feature(rustc_private)]
 
-// Build with ESBMC_RUST_SYSROOT set, -L native=$ESBMC_RUST_SYSROOT/lib,
-// and -C link-arg=-Wl,-rpath,$ESBMC_RUST_SYSROOT/lib.
+// Build with ESBMC_RUST_SYSROOT set and
+// -C link-arg=-Wl,-rpath,$ESBMC_RUST_SYSROOT/lib.
 
 extern crate rustc_abi;
 extern crate rustc_driver;
@@ -33,12 +33,7 @@ impl Callbacks for Driver {
         Compilation::Stop
     }
 }
-use std::{
-    ffi::CStr,
-    io::{self, Write},
-    os::raw::{c_char, c_int},
-    panic::{catch_unwind, AssertUnwindSafe},
-};
+use std::process::ExitCode;
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -191,7 +186,6 @@ enum Op {
     FloatMin = 114,
     FloatMax = 115,
 }
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Slice<T> {
     data: *const T,
@@ -217,7 +211,6 @@ impl<T> Slice<T> {
         }
     }
 }
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct FfiOperand {
     ty: Type,
@@ -237,18 +230,15 @@ impl FfiOperand {
         }
     }
 }
-// Mirrors rust_projectiont in rust_ffi.h; the payloads are read by C++.
-#[repr(C, u32)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 enum Projection {
-    Field(u32) = 0,
-    Deref = 1,
-    Index(u32) = 2,
-    ConstantIndex(u32) = 3,
-    Downcast(u32) = 4,
-    ConstantIndexFromEnd(u32) = 5,
-    Subslice(u32, u32, u32) = 6,
+    Field(u32),
+    Deref,
+    Index(u32),
+    ConstantIndex(u32),
+    Downcast(u32),
+    ConstantIndexFromEnd(u32),
+    Subslice(u32, u32, u32),
 }
 #[repr(u32)]
 #[derive(Clone, Copy)]
@@ -259,7 +249,6 @@ enum ValidityKind {
     MayDangle = 3,
 }
 // The values a field may hold beyond what its type says.
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Validity {
     kind: ValidityKind,
@@ -279,31 +268,6 @@ impl Validity {
         }
     }
 }
-#[repr(C)]
-struct FfiType {
-    kind: Type,
-    pointee: usize,
-    name: Slice<u8>,
-    fields: Slice<usize>,
-    field_names: Slice<Slice<u8>>,
-    length: u64,
-    discriminants: Slice<u64>,
-    offsets: Slice<u64>,
-    align: u64,
-    untagged: usize,
-    niche_values: Slice<u64>,
-    niche_path: Slice<usize>,
-    validity: Slice<Validity>,
-    size: u64,
-}
-#[repr(C)]
-struct FfiLocal {
-    ty: usize,
-    name: Slice<u8>,
-    is_static: u64,
-    read_only: u64,
-}
-#[repr(C)]
 #[derive(Default)]
 struct Statement {
     op: Op,
@@ -315,14 +279,12 @@ struct Statement {
     operands: Slice<FfiOperand>,
     variant: usize,
 }
-#[repr(C)]
 struct SwitchTarget {
     value: u64,
     target: usize,
     // Bits 64 to 127 of the value.
     high: u64,
 }
-#[repr(C)]
 #[derive(Default)]
 struct Terminator {
     op: Op,
@@ -334,76 +296,6 @@ struct Terminator {
     arg: FfiOperand,
     callee: usize,
 }
-#[repr(C)]
-struct FfiTerminator {
-    op: Op,
-    line: usize,
-    dst: FfiOperand,
-    target: usize,
-    otherwise: usize,
-    expected: u32,
-    arg: FfiOperand,
-    message: Slice<u8>,
-    targets: Slice<SwitchTarget>,
-    args: Slice<FfiOperand>,
-    callee: usize,
-}
-#[repr(C)]
-struct FfiBlock {
-    statements: Slice<Statement>,
-    terminator: FfiTerminator,
-}
-#[repr(C)]
-struct FfiFunction {
-    name: Slice<u8>,
-    arg_count: usize,
-    locals: Slice<FfiLocal>,
-    blocks: Slice<FfiBlock>,
-}
-#[repr(C)]
-struct FfiMir {
-    functions: Slice<FfiFunction>,
-    types: Slice<FfiType>,
-}
-// Mirrors the static_asserts in rust_ffi.h.
-const _: () = {
-    use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 176 && offset_of!(FfiType, align) == 104);
-    assert!(offset_of!(FfiType, pointee) == 8);
-    assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
-    assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
-    assert!(offset_of!(FfiType, discriminants) == 72 && offset_of!(FfiType, offsets) == 88);
-    assert!(offset_of!(FfiType, untagged) == 112 && offset_of!(FfiType, niche_values) == 120);
-    assert!(offset_of!(FfiType, niche_path) == 136 && offset_of!(FfiType, validity) == 152);
-    assert!(offset_of!(FfiType, size) == 168);
-    assert!(size_of::<Validity>() == 40 && offset_of!(Validity, start) == 8);
-    assert!(offset_of!(Validity, start_high) == 16 && offset_of!(Validity, end) == 24);
-    assert!(offset_of!(Validity, end_high) == 32);
-    assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
-    assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
-    assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
-    assert!(offset_of!(FfiOperand, high) == 32);
-    assert!(size_of::<FfiLocal>() == 40 && offset_of!(FfiLocal, name) == 8);
-    assert!(offset_of!(FfiLocal, is_static) == 24 && offset_of!(FfiLocal, read_only) == 32);
-    assert!(size_of::<Statement>() == 168 && offset_of!(Statement, line) == 8);
-    assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
-    assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
-    assert!(offset_of!(Statement, operands) == 144 && offset_of!(Statement, variant) == 160);
-    assert!(size_of::<SwitchTarget>() == 24 && offset_of!(SwitchTarget, target) == 8);
-    assert!(size_of::<FfiTerminator>() == 176);
-    assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
-    assert!(offset_of!(FfiTerminator, target) == 56);
-    assert!(offset_of!(FfiTerminator, otherwise) == 64);
-    assert!(offset_of!(FfiTerminator, expected) == 72);
-    assert!(offset_of!(FfiTerminator, arg) == 80);
-    assert!(offset_of!(FfiTerminator, message) == 120);
-    assert!(offset_of!(FfiTerminator, targets) == 136);
-    assert!(offset_of!(FfiTerminator, args) == 152 && offset_of!(FfiTerminator, callee) == 168);
-    assert!(size_of::<FfiBlock>() == 192 && offset_of!(FfiBlock, terminator) == 16);
-    assert!(size_of::<FfiFunction>() == 56 && offset_of!(FfiFunction, arg_count) == 16);
-    assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
-    assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, types) == 16);
-};
 #[derive(Default)]
 struct Local {
     ty: usize,
@@ -422,7 +314,7 @@ struct Block {
     targets: Vec<SwitchTarget>,
     args: Vec<FfiOperand>,
 }
-// Projections and aggregate operands that the FFI statements point into.
+// Projections and aggregate operands that the statements point into.
 #[derive(Default)]
 struct Arena {
     projections: Vec<Box<[Projection]>>,
@@ -8155,141 +8047,174 @@ fn lower<'tcx>(
     })
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn esbmc_rust_compile(
-    source: *const c_char,
-    runtime: *const c_char,
-    callback: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const FfiMir)>,
-    user: *mut std::ffi::c_void,
-) -> c_int {
-    match catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
-        if source.is_null() || runtime.is_null() || callback.is_none() {
-            return Err("invalid Rust FFI arguments".into());
+// Every number is a little-endian u64 and every sequence follows its length.
+// rust_mir_file.cpp reads the fields in the same order.
+trait Encode {
+    fn encode(&self, out: &mut Vec<u8>);
+}
+macro_rules! encode_as_u64 {
+    ($($t:ty),*) => {$(
+        impl Encode for $t {
+            fn encode(&self, out: &mut Vec<u8>) {
+                out.extend((*self as u64).to_le_bytes());
+            }
         }
-        let source = unsafe { CStr::from_ptr(source) }
-            .to_str()
-            .map_err(|_| "invalid UTF-8 source path")?;
-        let runtime = unsafe { CStr::from_ptr(runtime) }
-            .to_str()
-            .map_err(|_| "invalid UTF-8 runtime path")?;
-        if !std::path::Path::new(runtime).is_absolute() {
-            return Err("Rust runtime path must be absolute".into());
+    )*};
+}
+encode_as_u64!(bool, u32, u64, usize, Type, Op, ValidityKind);
+// The pattern names every field, so one that is not encoded does not compile.
+macro_rules! encode_fields {
+    ($t:ident { $($field:ident),* }) => {
+        impl Encode for $t {
+            fn encode(&self, out: &mut Vec<u8>) {
+                let Self { $($field),* } = self;
+                $($field.encode(out);)*
+            }
         }
-        let sysroot = option_env!("ESBMC_RUST_SYSROOT")
-            .ok_or("ESBMC_RUST_SYSROOT must be set at build time")?;
-        let rustc_args = vec![
-            "rustc".into(),
-            source.into(),
-            "--sysroot".into(),
-            sysroot.into(),
-            "--edition=2021".into(),
-            "-Coverflow-checks=on".into(),
-            "-Cpanic=abort".into(),
-            "-Zmir-opt-level=0".into(),
-            "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
-            "--extern".into(),
-            format!("esbmc={runtime}"),
-        ];
-        let mut driver = Driver { result: None };
-        rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
-            .map_err(|_| "Rust compilation failed")?;
-        let (mir, types) = driver.result.ok_or("unsupported Rust compilation")??;
-        let locals: Vec<Vec<_>> = mir
-            .iter()
-            .map(|f| {
-                f.locals
-                    .iter()
-                    .map(|l| FfiLocal {
-                        ty: l.ty,
-                        name: Slice::from_slice(l.name.as_bytes()),
-                        is_static: l.is_static.into(),
-                        read_only: l.read_only.into(),
-                    })
-                    .collect()
-            })
-            .collect();
-        let blocks: Vec<Vec<_>> = mir
-            .iter()
-            .map(|f| {
-                f.blocks
-                    .iter()
-                    .map(|b| {
-                        let t = &b.terminator;
-                        FfiBlock {
-                            statements: Slice::from_slice(&b.statements),
-                            terminator: FfiTerminator {
-                                op: t.op,
-                                line: t.line,
-                                dst: t.dst,
-                                target: t.target,
-                                otherwise: t.otherwise,
-                                expected: t.expected,
-                                arg: t.arg,
-                                message: Slice::from_slice(b.message.as_bytes()),
-                                targets: Slice::from_slice(&b.targets),
-                                args: Slice::from_slice(&b.args),
-                                callee: t.callee,
-                            },
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        let functions: Vec<_> = mir
-            .iter()
-            .zip(locals.iter().zip(&blocks))
-            .map(|(f, (l, b))| FfiFunction {
-                name: Slice::from_slice(f.name.as_bytes()),
-                arg_count: f.arg_count,
-                locals: Slice::from_slice(l),
-                blocks: Slice::from_slice(b),
-            })
-            .collect();
-        let field_names: Vec<Vec<_>> = types
-            .iter()
-            .map(|t| {
-                t.field_names
-                    .iter()
-                    .map(|n| Slice::from_slice(n.as_bytes()))
-                    .collect()
-            })
-            .collect();
-        let ffi_types: Vec<_> = types
-            .iter()
-            .zip(&field_names)
-            .map(|(t, names)| FfiType {
-                kind: t.kind,
-                pointee: t.pointee,
-                name: Slice::from_slice(t.name.as_bytes()),
-                fields: Slice::from_slice(&t.fields),
-                field_names: Slice::from_slice(names),
-                length: t.length,
-                discriminants: Slice::from_slice(&t.discriminants),
-                offsets: Slice::from_slice(&t.offsets),
-                align: t.align,
-                untagged: t.untagged,
-                niche_values: Slice::from_slice(&t.niche_values),
-                niche_path: Slice::from_slice(&t.niche_path),
-                validity: Slice::from_slice(&t.validity),
-                size: t.size,
-            })
-            .collect();
-        let ffi = FfiMir {
-            functions: Slice::from_slice(&functions),
-            types: Slice::from_slice(&ffi_types),
+    };
+}
+encode_fields!(Validity { kind, start, start_high, end, end_high });
+encode_fields!(FfiOperand { ty, is_local, value, projection, high });
+encode_fields!(Local { ty, name, is_static, read_only });
+encode_fields!(Statement { op, line, dst, overflow, lhs, rhs, operands, variant });
+encode_fields!(SwitchTarget { value, target, high });
+#[rustfmt::skip]
+encode_fields!(TypeInfo {
+    kind, pointee, name, fields, field_names, length, discriminants, offsets,
+    align, untagged, niche_values, niche_path, validity, size
+});
+impl Encode for String {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.len().encode(out);
+        out.extend(self.as_bytes());
+    }
+}
+impl<T: Encode> Encode for [T] {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.len().encode(out);
+        self.iter().for_each(|x| x.encode(out));
+    }
+}
+impl<T: Encode> Encode for Vec<T> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_slice().encode(out);
+    }
+}
+impl<T: Encode> Encode for Slice<T> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        if self.size == 0 {
+            return 0usize.encode(out);
+        }
+        // The Function that holds this Slice also holds the arena it points to.
+        unsafe { std::slice::from_raw_parts(self.data, self.size) }.encode(out);
+    }
+}
+impl Encode for Projection {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let (kind, value, to, ty) = match *self {
+            Self::Field(value) => (0u32, value, 0, 0),
+            Self::Deref => (1, 0, 0, 0),
+            Self::Index(value) => (2, value, 0, 0),
+            Self::ConstantIndex(value) => (3, value, 0, 0),
+            Self::Downcast(value) => (4, value, 0, 0),
+            Self::ConstantIndexFromEnd(value) => (5, value, 0, 0),
+            Self::Subslice(value, to, ty) => (6, value, to, ty),
         };
-        unsafe { callback.unwrap()(user, &ffi) };
-        Ok(())
-    })) {
-        Ok(Ok(())) => 0,
-        Ok(Err(e)) => {
-            let _ = writeln!(io::stderr().lock(), "{e}");
-            1
-        }
-        Err(_) => {
-            let _ = writeln!(io::stderr().lock(), "Rust compiler panicked");
-            1
+        [kind, value, to, ty].iter().for_each(|x| x.encode(out));
+    }
+}
+impl Encode for Block {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let Self {
+            statements,
+            terminator,
+            message,
+            targets,
+            args,
+        } = self;
+        let Terminator {
+            op,
+            line,
+            dst,
+            target,
+            otherwise,
+            expected,
+            arg,
+            callee,
+        } = terminator;
+        statements.encode(out);
+        op.encode(out);
+        line.encode(out);
+        dst.encode(out);
+        target.encode(out);
+        otherwise.encode(out);
+        expected.encode(out);
+        arg.encode(out);
+        message.encode(out);
+        targets.encode(out);
+        args.encode(out);
+        callee.encode(out);
+    }
+}
+impl Encode for Function {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let Self {
+            name,
+            arg_count,
+            locals,
+            blocks,
+            _arena,
+        } = self;
+        name.encode(out);
+        arg_count.encode(out);
+        locals.encode(out);
+        blocks.encode(out);
+    }
+}
+
+fn compile(source: String, runtime: String, output: String) -> Result<(), String> {
+    let sysroot =
+        option_env!("ESBMC_RUST_SYSROOT").ok_or("ESBMC_RUST_SYSROOT must be set at build time")?;
+    let rustc_args = vec![
+        "rustc".into(),
+        source,
+        "--sysroot".into(),
+        sysroot.into(),
+        "--edition=2021".into(),
+        "-Coverflow-checks=on".into(),
+        "-Cpanic=abort".into(),
+        "-Zmir-opt-level=0".into(),
+        "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
+        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
+        "--extern".into(),
+        format!("esbmc={runtime}"),
+    ];
+    let mut driver = Driver { result: None };
+    rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
+        .map_err(|_| "Rust compilation failed")?;
+    let (functions, types) = driver.result.ok_or("unsupported Rust compilation")??;
+    let mut out = b"ESBMCMIR".to_vec();
+    functions.encode(&mut out);
+    types.encode(&mut out);
+    std::fs::write(&output, out).map_err(|e| format!("cannot write {output}: {e}"))
+}
+
+// Usage: esbmc-rust-driver <source.rs> <libesbmc.rlib> <output>
+fn main() -> ExitCode {
+    let args: Result<Vec<_>, _> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect();
+    let result = match args.as_deref() {
+        Ok([source, runtime, output]) => compile(source.clone(), runtime.clone(), output.clone()),
+        Ok(_) => Err("expected a source, a runtime and an output path".into()),
+        Err(arg) => Err(format!("invalid UTF-8 path {arg:?}")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
         }
     }
 }
