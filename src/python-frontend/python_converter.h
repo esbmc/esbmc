@@ -604,6 +604,15 @@ public:
     const nlohmann::json &element,
     bool reject_none = false);
 
+  /// Whether the int @p operand may be too large to convert to a float, which
+  /// only the unbounded ints of --ir can be.
+  bool may_overflow_float(const exprt &operand) const;
+  void
+  raise_if_overflows_float(const exprt &operand, const locationt &location);
+  /// Raises OverflowError before float() converts an int @p operand that is
+  /// too large; returns the operand to convert.
+  exprt guard_int_to_float(exprt operand, const nlohmann::json &element);
+
   // Raises TypeError with @p message before a None-typed @p operand of
   // float() is converted, when it holds None.
   exprt guard_none_conversion(
@@ -930,6 +939,12 @@ private:
   resolve_variable_type(const std::string &var_name, const locationt &loc);
 
   void get_compound_assign(const nlohmann::json &ast_node, codet &target_block);
+  void rebind_compound_target_to_float(
+    const nlohmann::json &target,
+    exprt &stored,
+    exprt &rhs,
+    const locationt &loc,
+    codet &target_block);
   void store_compound_result(
     const nlohmann::json &target,
     const exprt &lhs,
@@ -1293,6 +1308,23 @@ private:
     bool include_later) const;
   std::string call_number_kind(const nlohmann::json &call) const;
   mutable std::unordered_map<std::string, std::string> call_number_kinds_;
+  std::string source_position(const nlohmann::json &node) const;
+  /// The kind of number, "int" or "float", that the augmented assignment at a
+  /// source_position stores, for scope_numeric_bindings.
+  std::unordered_map<std::string, std::string> augassign_kinds_;
+  void
+  record_augassign_kind(const nlohmann::json &statement, const exprt &stored);
+  bool has_only_exact_int_bindings(const std::string &name) const;
+  /// How many converted reads of a symbol keep it an int, so that promoting
+  /// the symbol to a float afterwards would truncate them.
+  std::unordered_map<std::string, unsigned> int_reads_;
+  void record_int_read(const nlohmann::json &element, const exprt &read);
+  void forgive_retypable_int_read(
+    const nlohmann::json &element,
+    const nlohmann::json &operand,
+    const exprt &read,
+    const exprt &other,
+    const std::string &op);
 
   void reject_inexact_number_join(
     const nlohmann::json &element,
@@ -1428,6 +1460,10 @@ private:
     const nlohmann::json &node,
     exprt::operandst &args,
     size_t slot);
+  void convert_held_call(
+    const nlohmann::json &element,
+    exprt callee,
+    side_effect_expr_function_callt &call);
 
   exprt convert_boolop_operands(
     const nlohmann::json &element,
@@ -3058,6 +3094,8 @@ private:
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
+  void
+  reject_list_to_str_retype(const symbolt &symbol, const typet &type) const;
   void reject_bool_to_int_retype(
     const symbolt *symbol,
     const typet &type,

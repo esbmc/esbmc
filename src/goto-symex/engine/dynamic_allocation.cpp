@@ -209,7 +209,7 @@ void goto_symext::default_replace_dynamic_allocation(expr2tc &expr)
       // convert the s.*pm into s.x. Under the nested base-subobject layout an
       // inherited member lives inside a "@base@" component, so resolve the
       // access through that path when it is not a direct member (#1866, #3894).
-      const type2tc member_type = to_pointer_type(ref.type).subtype;
+      const type2tc member_type = ns.follow(to_pointer_type(ref.type).subtype);
       expr2tc nested;
       if (
         build_nested_member_access(source, ref.member, member_type, ns, nested))
