@@ -53,11 +53,20 @@ void reads_and_assigns(
 std::unordered_set<irep_idt, irep_id_hash>
 local_names(const goto_functiont &callee);
 
-/// Whether a write to \p target may change a pointer kept in memory other than
-/// the variables \p unaliased.
-bool stores_pointer(
-  const expr2tc &target,
-  const std::unordered_set<irep_idt, irep_id_hash> &unaliased);
+/// The stores that may change a pointer kept in memory.
+struct pointer_storest
+{
+  /// One to a variable that a pointer may reach.
+  bool named = false;
+  /// One through a pointer, which may change any such variable.
+  bool reached = false;
+
+  /// Adds a store to \p target; \p unaliased are the variables no pointer
+  /// reaches.
+  void add(
+    const expr2tc &target,
+    const std::unordered_set<irep_idt, irep_id_hash> &unaliased);
+};
 
 /// Which instructions of a loop its writes are collected over.
 enum class loop_walkt
@@ -114,8 +123,8 @@ protected:
     /// it writes through one it cannot name. See loopst::add_written_pointer.
     loopst::loop_varst written_pointers;
     bool unnamed_write = false;
-    /// Whether the callee may change a pointer outside its own variables.
-    bool stores_pointer = false;
+    /// The pointers outside its own variables that the callee may change.
+    pointer_storest pointer_stores;
     /// The variables whose address the callee takes.
     std::unordered_set<irep_idt, irep_id_hash> address_taken;
 

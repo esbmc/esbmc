@@ -665,7 +665,8 @@ void goto_loopst::merge_summary(
   out.written_pointers.insert(
     from.written_pointers.begin(), from.written_pointers.end());
   out.unnamed_write |= from.unnamed_write;
-  out.stores_pointer |= from.stores_pointer;
+  out.pointer_stores.named |= from.pointer_stores.named;
+  out.pointer_stores.reached |= from.pointer_stores.reached;
   out.address_taken.insert(
     from.address_taken.begin(), from.address_taken.end());
 }
@@ -699,14 +700,17 @@ static bool is_unassigned_parameter(
          !modified.count(ptr);
 }
 
-bool stores_pointer(
+void pointer_storest::add(
   const expr2tc &target,
   const std::unordered_set<irep_idt, irep_id_hash> &unaliased)
 {
   if (is_nil_expr(target) || !carries_address(target->type, false))
-    return false;
+    return;
   const expr2tc object = whole_object(target);
-  return !is_symbol2t(object) || !unaliased.count(to_symbol2t(object).thename);
+  if (!is_symbol2t(object))
+    reached = true;
+  else if (!unaliased.count(to_symbol2t(object).thename))
+    named = true;
 }
 
 void goto_loopst::note_pointer_write(
@@ -744,7 +748,7 @@ bool goto_loopst::summarise_call(
   }
 
   note_pointer_write(call.ret, local, written_ptrs);
-  local.stores_pointer |= stores_pointer(call.ret, locals);
+  local.pointer_stores.add(call.ret, locals);
   collect_loop_symbols(call.ret, local.modified);
 
   const irep_idt &callee = to_symbol2t(call.function).thename;
@@ -820,7 +824,7 @@ bool goto_loopst::compute_function_summary(
       const expr2tc &target = to_code_assign2t(instr.code).target;
       if (!writes_callee_local(target, locals))
         note_pointer_write(target, local, written_ptrs);
-      local.stores_pointer |= stores_pointer(target, locals);
+      local.pointer_stores.add(target, locals);
       collect_lhs_symbols(target, local);
     }
     else if (instr.is_function_call())

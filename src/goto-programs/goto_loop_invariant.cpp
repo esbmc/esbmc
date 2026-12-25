@@ -1025,7 +1025,7 @@ public:
     const goto_functiont &function,
     const loopst &loop,
     const loopst::loop_varst &callee_modified,
-    bool callee_stores_pointer)
+    const pointer_storest &callee_stores)
     : body(function.body),
       loop(loop),
       members(loop_members(
@@ -1033,7 +1033,7 @@ public:
         loop.get_original_loop_head(),
         loop.get_original_loop_exit())),
       callee_modified(callee_modified),
-      memory_pointers_change(callee_stores_pointer),
+      pointer_stores(callee_stores),
       unaliased(local_names(function))
   {
     std::unordered_set<irep_idt, irep_id_hash> taken;
@@ -1045,7 +1045,7 @@ public:
     for (const irep_idt &name : taken)
       unaliased.erase(name);
     for_each_definition([this](const expr2tc &target, const expr2tc &) {
-      memory_pointers_change |= stores_pointer(target, unaliased);
+      pointer_stores.add(target, unaliased);
     });
   }
 
@@ -1056,7 +1056,11 @@ public:
     if (is_nil_expr(value))
       return false;
     if (is_typecast2t(value))
-      return add(to_typecast2t(value).from);
+      return add_cast(to_typecast2t(value));
+    if (is_constant_int2t(value))
+      return true;
+    if (!is_pointer_type(value->type))
+      return false;
     if (is_if2t(value))
       return add(to_if2t(value).true_value) && add(to_if2t(value).false_value);
     if (is_add2t(value))
@@ -1066,8 +1070,6 @@ public:
     }
     if (is_sub2t(value))
       return add(to_sub2t(value).side_1);
-    if (is_constant_int2t(value))
-      return true;
     if (is_address_of2t(value))
     {
       const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
@@ -1075,8 +1077,6 @@ public:
         return add(to_dereference2t(object).value);
       return record(value);
     }
-    if (!is_pointer_type(value->type))
-      return false;
     if (is_symbol2t(value))
       return add_variable(value);
     return is_stable(value) && record(value);
@@ -1092,8 +1092,8 @@ private:
   const loopst &loop;
   const std::unordered_set<const goto_programt::instructiont *> members;
   const loopst::loop_varst &callee_modified;
-  /// Whether an iteration may change a pointer kept outside `unaliased`.
-  bool memory_pointers_change;
+  /// The pointers outside `unaliased` that an iteration may change.
+  pointer_storest pointer_stores;
   /// The function's variables that only its own instructions name.
   std::unordered_set<irep_idt, irep_id_hash> unaliased;
   std::unordered_set<irep_idt, irep_id_hash> visited;
@@ -1103,6 +1103,20 @@ private:
   {
     if (std::find(found.begin(), found.end(), pointer) == found.end())
       found.push_back(pointer);
+    return true;
+  }
+
+  /// A `void *` has no pointee to size the havoc by, so what it points to keeps
+  /// the type of the cast.
+  bool add_cast(const typecast2t &cast)
+  {
+    const size_t before = found.size();
+    if (!add(cast.from))
+      return false;
+    if (is_pointer_type(cast.type))
+      for (size_t i = before; i < found.size(); ++i)
+        if (is_empty_type(to_pointer_type(found[i]->type).subtype))
+          found[i] = typecast2tc(cast.type, found[i]);
     return true;
   }
 
@@ -1130,7 +1144,7 @@ private:
       return true;
     if (
       callee_modified.count(pointer) ||
-      (memory_pointers_change && !unaliased.count(name)))
+      (pointer_stores.reached && !unaliased.count(name)))
       return false;
     bool followed = true;
     for_each_definition([&](const expr2tc &target, const expr2tc &value) {
@@ -1146,7 +1160,7 @@ private:
   /// Whether a pointer loaded from memory is the same in every iteration.
   bool is_stable(const expr2tc &load) const
   {
-    bool changes = memory_pointers_change;
+    bool changes = pointer_stores.named || pointer_stores.reached;
     for_each_subexpr(load, [&](const expr2tc &e) {
       changes |= is_symbol2t(e) && loop.get_modified_loop_vars().count(e);
     });
@@ -1199,15 +1213,16 @@ goto_loop_invariantt::written_targets(const loopst &loop)
       if (!it->is_function_call() || it->loop_invariant_havoc)
         continue;
       const expr2tc &callee = to_code_function_call2t(it->code).function;
-      if (!is_symbol2t(callee))
-        return std::nullopt;
       std::vector<irep_idt> in_progress{function_name};
-      if (to_symbol2t(callee).thename != function_name)
-        compute_function_summary(
-          to_symbol2t(callee).thename, in_progress, callees);
+      // A recursive call's writes are not all in its summary.
+      if (
+        !is_symbol2t(callee) || to_symbol2t(callee).thename == function_name ||
+        !compute_function_summary(
+          to_symbol2t(callee).thename, in_progress, callees))
+        return std::nullopt;
     }
     written_targetst found(
-      goto_function, loop, callees.modified, callees.stores_pointer);
+      goto_function, loop, callees.modified, callees.pointer_stores);
     for (const expr2tc &ptr : written)
       if (!found.add(ptr))
         return std::nullopt;

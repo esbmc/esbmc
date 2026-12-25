@@ -1,5 +1,9 @@
 regression/loop-invariants/github_13310
 regression/loop-invariants/github_13310_alias_fail
 regression/loop-invariants/github_13310_callee_assigns_fail
+regression/loop-invariants/github_13310_integer_sum_fail
 regression/loop-invariants/github_13310_loaded_fail
 regression/loop-invariants/github_13310_member
+regression/loop-invariants/github_13310_other_global
+regression/loop-invariants/github_13310_recursion_fail
+regression/loop-invariants/github_13310_void_cast
