@@ -9555,13 +9555,14 @@ void function_call_expr::forward_keyword_arguments(
       {
         if (params[i].get_base_name().as_string() == kw_name)
         {
-          exprt kw_val = converter_.get_expr(kw["value"]);
+          if (call.arguments().size() <= i)
+            call.arguments().resize(i + 1);
+          exprt kw_val = converter_.convert_argument(
+            call_, kw["value"], call.arguments(), i);
           kw_val =
             int_power_of_two_argument(kw["value"], kw_val, params[i].type());
           refuse_float_to_int_argument(kw_val, params[i].type(), func_symbol);
           kw_val = coerce_tagged_argument(kw_val, params[i].type(), location);
-          if (call.arguments().size() <= i)
-            call.arguments().resize(i + 1);
           call.arguments()[i] = kw_val;
           break;
         }
