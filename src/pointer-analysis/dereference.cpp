@@ -121,14 +121,14 @@ static inline expr2tc replace_dyn_offset_with_zero(const expr2tc &e)
   return gen_long(e->type, 0);
 }
 
-bool dereferencet::has_dereference(const expr2tc &expr) const
+bool dereferencet::has_dereference(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
     return false;
 
   // Check over each operand,
   bool result = false;
-  expr->foreach_operand([this, &result](const expr2tc &e) {
+  expr->foreach_operand([&result](const expr2tc &e) {
     if (has_dereference(e))
       result = true;
   });
@@ -4005,7 +4005,8 @@ bool dereferencet::is_read_only(const expr2tc &object, const namespacet &ns)
     return true;
   const symbolt *sym =
     is_symbol2t(symbol) ? ns.lookup(to_symbol2t(symbol).thename) : nullptr;
-  return sym != nullptr && is_const_static(*sym);
+  return sym != nullptr && (is_const_static(*sym) ||
+                            sym->get_type().get_bool("#immutable_binding"));
 }
 
 void dereferencet::read_only_write_check(

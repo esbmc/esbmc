@@ -258,7 +258,11 @@ enum class rust_opt : uint32_t
   pointer_to_fn = 112,
   // Asserts that the raw pointer lhs, accessed for a zero-sized pointee, is a
   // multiple of `variant`, the pointee's alignment.
-  aligned = 113
+  aligned = 113,
+  // f32::min and f64::min, or max, of lhs and rhs: the other operand if one is
+  // NaN, and either one if they are equal (-0.0 and 0.0).
+  float_min = 114,
+  float_max = 115
 };
 
 template <typename T>
@@ -363,7 +367,7 @@ struct rust_operandt
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
 // borrowed constant and outlives the function; is_static 2 is the static
 // item named `name`, one global shared by every function. read_only (0 or 1)
-// says that the bytes of a static are immutable.
+// says that the bytes of a static, or of a local once assigned, are immutable.
 struct rust_localt
 {
   size_t type;

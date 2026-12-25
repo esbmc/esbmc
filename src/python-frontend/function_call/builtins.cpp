@@ -3086,14 +3086,11 @@ exprt function_call_expr::handle_min_max(
     exprt arg = converter_.get_expr(args[0]);
     const typet &arg_type = converter_.ns.follow(arg.type());
 
-    // Check if it's a tuple (struct type with element_N components)
     if (arg_type.is_struct())
     {
       const struct_typet &struct_type = to_struct_type(arg_type);
 
-      // Check if this is a tuple by examining the tag
-      std::string tag = struct_type.tag().as_string();
-      if (tag.starts_with("tag-tuple"))
+      if (tuple_handler::is_tuple_type(arg_type))
       {
         // Handle tuple directly by building comparison chain
         const auto &components = struct_type.components();

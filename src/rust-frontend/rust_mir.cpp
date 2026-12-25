@@ -2107,6 +2107,17 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
         if2tc(t, down, ieee_sub2tc(t, r, abs_rhs, rm), r)),
       kind};
   }
+  case rust_opt::float_min:
+  case rust_opt::float_max:
+  {
+    const expr2tc strict =
+      op == rust_opt::float_min ? lessthan2tc(lhs, rhs) : lessthan2tc(rhs, lhs);
+    // Rust leaves open which of two equal operands is returned.
+    const expr2tc either =
+      and2tc(equality2tc(lhs, rhs), gen_nondet(get_bool_type()));
+    return {
+      if2tc(t, or2tc(isnan2tc(rhs), or2tc(strict, either)), lhs, rhs), kind};
+  }
   case rust_opt::bitand_:
   case rust_opt::bitor_:
   case rust_opt::bitxor_:
@@ -5006,7 +5017,10 @@ void convertert::function(size_t which)
     // Assigned the borrowed constant before each borrow.
     symbol.static_lifetime = local.is_static != 0;
     typet symbol_type = object_type(type);
-    symbol_type.cmt_constant(local.read_only != 0);
+    if (local.is_static)
+      symbol_type.cmt_constant(local.read_only != 0);
+    else
+      symbol_type.set("#immutable_binding", local.read_only != 0);
     symbol.set_type(symbol_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);

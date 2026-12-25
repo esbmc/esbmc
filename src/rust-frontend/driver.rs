@@ -188,6 +188,8 @@ enum Op {
     FnToPointer = 111,
     PointerToFn = 112,
     Aligned = 113,
+    FloatMin = 114,
+    FloatMax = 115,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -406,7 +408,8 @@ struct Local {
     // 1: holds a borrowed constant, which outlives the function; 2: the
     // static item named `name`, one object shared by every function.
     is_static: u64,
-    // A static whose bytes are immutable: writing them is undefined behaviour.
+    // A static or a binding whose bytes are immutable: writing them through a
+    // pointer is undefined behaviour.
     read_only: bool,
 }
 struct Block {
@@ -1391,6 +1394,13 @@ fn borrowed_locals(body: &Body<'_>) -> Vec<bool> {
         }
     }
     borrowed
+}
+// Whether the bytes of a local are immutable once assigned: a binding without
+// `mut`, unless its type has interior mutability. Drop glue takes `&mut` to a
+// binding, so one of a type with a destructor is not covered.
+fn immutable_binding<'tcx>(tcx: TyCtxt<'tcx>, decl: &rustc_middle::mir::LocalDecl<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    decl.mutability.is_not() && decl.ty.is_freeze(tcx, env) && !decl.ty.needs_drop(tcx, env)
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -2455,7 +2465,7 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
 // or `memmove`, so it is modelled without a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
-// `swap_remove` and core's sorts are modelled for every sized element: a loop if it is not an integer.
+// `swap_remove`, `split_off` and core's sorts are modelled for every sized element: a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
     let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
@@ -2473,6 +2483,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::insert_mut"
             | "std::vec::Vec::<T, A>::try_remove"
             | "std::vec::Vec::<T, A>::swap_remove"
+            | "std::vec::Vec::<T, A>::split_off"
     ) || core_sort_item(tcx, owner)
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
@@ -5773,6 +5784,7 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
+            read_only: entry.is_none() && names[i].is_some() && immutable_binding(tcx, decl),
             ..Default::default()
         });
         let overflow = if split {
@@ -7347,6 +7359,12 @@ fn lower<'tcx>(
                             ("copysignf32" | "copysignf64", [x, y]) => {
                                 (Op::CopySign, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
+                            ("minimum_number_nsz_f32" | "minimum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMin, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            ("maximum_number_nsz_f32" | "maximum_number_nsz_f64", [x, y]) => {
+                                (Op::FloatMax, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
                             (
                                 "floorf32"
                                 | "floorf64"
@@ -7624,6 +7642,7 @@ fn lower<'tcx>(
                             "insert_mut" => "insertion index (is {}) should be <= len (is {})",
                             "remove" => "removal index (is {}) should be < len (is {})",
                             "swap_remove" => "swap_remove index (is {}) should be < len (is {})",
+                            "split_off" => "`at` split index (is {}) should be <= len (is {})",
                             _ => return ctx.fail(term.source_info.span, "call"),
                         }
                         .into();

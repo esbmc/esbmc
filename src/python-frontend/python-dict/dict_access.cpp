@@ -57,7 +57,12 @@ bool python_dict_handler::may_hold_other_number_key(
     return list_handler.may_equal_other_number_type(key, dict);
   const std::string &keys_id =
     get_internal_list_id(dict.identifier().as_string(), true);
-  if (!converter_.get_element_type_registry().find(keys_id))
+  // A dict built elsewhere (a returned or nondet dict) records no key types.
+  // An int lookup in it stays on the typed search: the number search makes
+  // nondet dicts with int keys too slow to verify.
+  if (
+    !converter_.get_element_type_registry().find(keys_id) &&
+    key.type() == long_long_int_type())
     return false;
   return list_handler.may_equal_other_number_type(
     key, symbol_exprt(keys_id, keys.type()));

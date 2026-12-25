@@ -18,7 +18,8 @@ limitations.
 | `f16`, `f128` | none | rejected | | `unsupported Rust local type` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
-| float methods that call libm through std's `cmath` (`tan`, `asin`, `sinh`, `exp_m1`, `ln_1p`, `cbrt`, `hypot`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_tan`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| float methods that call libm through std's `cmath` (`tan`, `asin`, `sinh`, `exp_m1`, `ln_1p`, `cbrt`, `hypot`, ...) | none | rejected | `unsupported_float_tan` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| `f32::min`, `f32::max`, `f64::min`, `f64::max` (core's `minimum_number_nsz_f32`, `maximum_number_nsz_f32`, ... intrinsics), called directly or as function values | `rust_opt::float_min`, `float_max`: for min, `if2t(isnan2t(y) \|\| x < y \|\| (x == y && nondet), x, y)`; max tests `y < x` | supported (this PR) | `float_min_*`, `float_max_*` | the other operand if one is NaN, NaN if both are. Rust leaves open which of two equal operands is returned, so the sign of `(-0.0).min(0.0)` is drawn afresh by each call. Rejected before |
 | `f32::sin`, `f64::sin`, `f32::cos`, `f64::cos` (core's `sinf32`, `sinf64`, `cosf32`, `cosf64` intrinsics, reached from std's inherent methods) | `rust_opt::float_enclosure`: `dst = if2t(isnan(x) \|\| isinf(x), NaN, if2t(x == 0, exact, nondet))` followed by `code_assume2t(!(finite && x != 0) \|\| -1 <= dst && dst <= 1)`; `exact` is `x` for sin (keeps the zero's sign) and 1 for cos | supported (this PR) | `float_sin_bound_pass`, `float_sin_zero_pass`, `float_cos_zero_pass`, `float_cos_zero_fail`, `float_sin_inf_fail`, `float_sin_negzero_fail` | Rust leaves the precision of sin and cos to the platform's libm, so the result is an enclosure, not a value: any value in [-1, 1] for a finite nonzero argument (every libm returns a faithfully rounded result, never beyond 1), NaN for a NaN or an infinity, exactly `x` for sin of a zero and exactly 1 for cos of a zero (IEEE 754-2019 9.2, true of glibc, musl and macOS libm). Every call draws an independent value, so `x.sin() == x.sin()` can fail spuriously. Kani's CBMC model is weaker at zero: it proves `cos(0) == 1` but not `sin(0) == 0`, so `float_sin_zero_pass` reads FAILED under Kani (the native run agrees with ESBMC). `float_sin_inf_fail` and `float_sin_negzero_fail` read SUCCESSFUL if an infinity is treated as finite or the sign of a zero is dropped; `float_sin_bound_pass` reads FAILED without the bound; `tan` and the inverse functions stay rejected (`unsupported_float_tan`) |
 | `f32::powi`, `f64::powi` (core's `powif32`, `powif64` intrinsics, reached from the inherent methods) | `rust_opt::float_enclosure` variant 2 (`lhs` the base, `rhs` the `i32` exponent): `dst = if2t(n == 0, 1, if2t(isnan(x), NaN, nondet))` and `code_assume2t(n == 0 \|\| isnan(x) \|\| (!isnan(dst) && ((n & 1) != 0 ? signbit(dst) == signbit(x) : !signbit(dst))))` | supported (this PR) | `float_powi_even_pass`, `float_powi_zero_pass`, `float_powi_odd_sign_pass`, `float_powi_odd_sign_fail`, `float_powi_even_zero_fail`, `float_powi_nan_fail` | Rust leaves the precision of `powi` to the platform, so the result is an enclosure: 1 for the exponent 0 (any base, NaN included), NaN for a NaN base, otherwise any non-NaN value with the base's sign bit for an odd exponent and a clear sign bit for an even one (zeros and infinities included: `(-0.0).powi(3)` is `-0.0` or `-inf`, `(-inf).powi(2)` is `+inf`). No magnitude is claimed, so `x.powi(2) == x * x` and `x.powi(2) >= x` stay unprovable. Each call draws an independent value. `float_powi_odd_sign_fail` reads SUCCESSFUL if the sign rule over-constrains the result, `float_powi_even_pass` and `float_powi_odd_sign_pass` read FAILED without it; `tan` and the inverse functions stay rejected (`unsupported_float_tan`) |
 | `f32` and `f64` `exp`, `exp2`, `ln`, `log2`, `log10` (core's `expf32`, `logf32`, ... intrinsics, reached from std's inherent methods; `log(base)` divides two `ln`) | `rust_opt::float_enclosure` variants 3 to 7: `dst = if2t(special, value, nondet)` and `code_assume2t(special \|\| low <= dst && dst <= high && ...)`. `exp`: with `x * log2(e) = i + f`, the bounds are `2^i` times three lines below and two chords above `2^f`; logarithms: with `x = 2^e * (1 + g)`, `e` plus two chords below and three lines above `log2(1 + g)`, scaled. The lines are 16.16 fixed-point `signedbv_type2t(32)` arithmetic, moved from and to the float's encoding by `bitcast2t` | supported (this PR) | `float_exp_*`, `float_exp2_*`, `float_log_*`, `float_log2_*` | libm's precision is unspecified, so each result is an interval, widened by 2^-10, far above any libm's error. `exp` lies within about 3% of the true value and a logarithm within about 0.05 of the true `log2`. Exact: NaN for a NaN (and for the logarithm of a negative number), `exp(+-0) = 1`, `exp(-inf) = +0`, `ln(+-0) = -inf`, `ln(1) = 0`, infinities. `exp(x) >= 1` exactly for `x >= 0` and `ln(x) >= 0` exactly for `x >= 1`, up to equality. `exp` beyond the exponent range may be infinite (above) or anything from 0 to `2^(2 - bias)` (below); the logarithm of a subnormal is bounded only by the subnormal range. Each call draws an independent value, so monotonicity and `x.exp() == x.exp()` stay unprovable |
@@ -67,6 +68,7 @@ limitations.
 | `String` | none | rejected | | `unsupported Rust local type` |
 | `union`s whose fields are integers, `()` or arrays of integers, with no padding (field read and write, construction, reinterpretation between fields) | `union_type2t` with one member per field and `member2t` per access (symex reinterprets the bytes little-endian); a construction is `dst = nondet` followed by an assignment of the written field; a `()` field is read as `()` and written as nothing, since it has no bytes in Rust | supported (this PR) | `union_*`, `unsupported_union_bool`, `unsupported_union_padded` | the bytes a construction does not write are nondet, not zero, so a read of them is not assumed to succeed; unions of other field types, with a size or alignment ESBMC's layout does not reproduce, or with `repr(packed)`/`repr(align)` are rejected |
 | `union`s that also have `f32` or `f64` fields (field read and write, construction, `&mut u.f` and raw pointers to a field, `mem::swap`, `mem::replace`, `ptr::write` and `ptr::copy_nonoverlapping` into one) | the field is a `floatbv_type2t` member of the `union_type2t`. In a program with such a union, a float stored to a field or through a pointer is `bitcast2t(if2t(isnan2t(v), nan, bitcast2t(v)))`, `nan` a fresh integer with `code_assume2t` of the NaN pattern | supported (this PR) | `union_float_*`, `union_double_*`, `union_nan_*`, `union_subnormal_pass`, `unsupported_union_float_*` | Rust leaves a NaN's bits open, while Z3 gives every NaN the same ones, so without the fresh bits two NaNs always compared equal through an integer field (`union_nan_pair_fail`). A NaN read as a float and stored again does not keep its bits, so `B { f: a.f }.w == a.w` can fail for a NaN; copying the union keeps them. Rejected in a crate that defines such a union, because they would skip the fresh bits: float array fields, casts to a pointer to a struct, tuple, enum or union that holds a float (a cast to a float or an array of floats is supported), and `write_unaligned`, `swap_with_slice` and `ptr::swap_nonoverlapping` of floats. A `const` of a union type is rejected |
+| the bits of a NaN read as an integer through a raw pointer (`(&raw const x).cast::<u32>()`, also into an array, struct or box) or copied out of a float as bytes | symex reads the float as a `bitcast2t`; `z3_convt::mk_from_fp_to_bv` gives a NaN operand a fresh bit pattern constrained to be a NaN | supported (this PR) | `nan_bits_*` | Z3's `fp.to_ieee_bv` gives every NaN the same bits, so two NaNs always compared equal under `--z3` (`nan_bits_{f32,f64,merge,struct,heap,bytes}_fail` read SUCCESSFUL); the Bitwuzla backend already left them open. Reads of one unchanged float agree (`nan_bits_reads_pass`). See Open limitations for copies and for two constant NaNs |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
 | `transmute::<&str, &[u8]>` written in the crate | the existing `Op::Use` arm (`&str` and `&[u8]` share the slice struct); `&[u8]` to `&str` and `&mut` forms stay rejected in the crate | supported (this PR) | `transmute_str_bytes_*`, `unsupported_transmute_bytes_str` | `&str` to `&[u8]` is always valid; the reverse needs UTF-8 validity, which is not checked |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
@@ -133,6 +135,7 @@ limitations.
 | `Vec` from iterators: `collect::<Vec<_>>()` and `extend` of ranges, slice iterators, `from_fn` and their adapters; `collect` of a `vec::IntoIter` (reused allocation, partly consumed) and of its adapters (`map`, `filter`, `enumerate`, `skip`, `take`: in place when the element types have the same alignment, shrinking the buffer when needed); `extract_if` of integer elements | alloc's own MIR for `spec_from_iter`, `in_place_collect` and `extract_if`; their `ptr::copy` and `copy_nonoverlapping` of integers are one `memmove` or `memcpy` as in core (`core_integer_copy`) | supported (this PR) | `vec_collect_*`, `vec_extend_map_*`, `vec_extract_if_*`, `vec_into_iter_collect_pass`, `unsupported_vec_extract_if_struct` | a copy of non-integer elements (`extract_if` or a partly consumed `collect` of structs or `char`) and elements with drop glue are rejected. A loop over a `vec::IntoIter` does not terminate under plain BMC (see the increment note), so those fixtures use `--incremental-bmc`. `Vec<()>` is supported (`vec_unit_collect_*`) |
 | `Vec::spare_capacity_mut`, `Vec::extend_from_within`, `Vec::retain`, `retain_mut`, `dedup`, `dedup_by`, `dedup_by_key` | alloc's own MIR. A slice raw-pointer aggregate accepts a data pointer of any thin pointee, retyped by `typecast2t` (rustc's GVN drops the cast to `*mut MaybeUninit<T>`). The `copy_nonoverlapping` of `spec_extend_from_within`, `retain_mut` and `dedup_by` is the checked copy of `append_elements`: non-overlap asserted, bounds and validity from symex | supported (this PR) | `vec_spare_capacity_*`, `vec_extend_from_within_*`, `vec_retain_*`, `vec_dedup_*` | `retain` and `dedup` loops, and `extend_from_within` of a nondeterministic range, need `--incremental-bmc`. Elements with drop glue are dropped once each since #12806 (`vec_retain_drop_*`) |
 | `Vec::remove`, `Vec::swap_remove` on integer elements | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*` | other elements: the `slice::swap` row |
+| `Vec::split_off` of sized elements, `String::split_off` | alloc's MIR; the copy of the tail is the checked copy of the `slice::swap` row (`memcpy` for integers), the bounds helper is `Op::Panic` with its message, placeholders as `{}` | supported (#13383) | `vec_split_off_*`, `string_split_off_*` | the tail gets its own buffer (`vec_split_off_separate_pass`) and each element is dropped once (`vec_split_off_drop_*`); a symbolic index needs `--incremental-bmc` |
 | `Vec::insert` on integer elements | alloc's MIR; the `ptr::copy` inside `insert_mut` is one memmove (`core_integer_copy`), as for `Vec::remove` | supported (this PR) | `vec_insert_*`, `vec_remove_wide_*` | an `insert` after a `remove` with a symbolic index needs `--incremental-bmc` (see the increment note) |
 | `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of sized elements that are not integers (tuples, structs, enums, `Option`, `Box`, `String`, user `Drop`) | core's and alloc's MIR; the copies inside `ptr::swap`, `insert_mut`, `try_remove` and `swap_remove` are the checked copy of `ptr::copy` in the crate: non-overlap asserted for `copy_nonoverlapping`, then one `code_assign2t` per element between two `dereference2t`, backward when the destination lies above the source | supported (esbmc#13054) | `slice_swap_*`, `vec_remove_struct_*`, `vec_remove_tuple_oob_fail`, `vec_insert_option_*`, `vec_swap_remove_enum_*`, `vec_shift_*` | `insert` and `remove` at a symbolic index need `--incremental-bmc`; at an arbitrary length they read UNKNOWN |
 | `String::insert`, `insert_str`, `remove`, `remove_matches` | alloc's MIR; the byte copies inside are one `memmove` or `memcpy` (`core_integer_copy`), as for `Vec::insert`; the crate may enable `string_remove_matches` | supported (this PR) | `string_insert_*`, `string_remove_*` | `insert_str` and `remove_matches` need `--incremental-bmc`; a string built by `push` of nondeterministic chars gives no verdict in 60 s |
@@ -207,7 +210,8 @@ limitations.
 | functions as raw pointers and addresses (`f as *const ()`, `f as usize`, from fn items, `fn` pointers and non-capturing closures, also as a `transmute`), and `transmute::<*const T, fn(A) -> R>(p)` | the pointer is a `typecast2t` of the `fn` pointer. Its address, wherever a `usize` is made of it, is `1 + (nondet >> 1)`, or any value if `pointer_offset2t` is not 0. The transmute to a `fn` pointer is a `typecast2t` after a `code_assert2t` that `p` equals the `address_of2t` of a function taken as that very Rust type | supported (this PR) | `fn_raw_pointer_*`, `transmute_fn_pointer_*`, `unsupported_fn_raw_pointer_const`, `unsupported_transmute_fn_pointer_*` | Rust leaves function addresses open: two casts of one function may differ and two functions may share one, so every cast draws a new address below 2^63 (user space on the supported targets, not a promise of Rust), `==` of two function pointers fails `distance or comparison of function addresses`, and a counterexample may rest on addresses no run has (`p as usize == p as usize` fails). The transmute compares Rust types, since `()` and `u8` have one representation here; a pointer that went through a `usize`, and one to a function taken only as another type (`extern`, `unsafe`), fails it. `transmute` between `fn` types and from `usize`, a cast to an integer other than `usize` and a raw pointer constant to a function are rejected |
 | raw pointer casts (`as`, `.cast()`) in the crate where either pointee holds or points to a `fn` pointer and the pointees differ (`&f as *const fn() as *const usize`). If the crate takes the address of any function, also: such casts of pointees that hold a raw pointer, casts of `*const dyn Trait` to a thin pointer, and `usize as *const T` for a `T` other than `()` | none | rejected (this PR) | `unsupported_fn_pointer_retyped*`, `unsupported_fn_address_*` | each could read a function's address as a plain integer, or call a function with another signature; master read SUCCESSFUL for five of the seven fixtures. This also rejects harmless programs that take a function's address and use such a cast elsewhere |
 | validity of a `bool`, `char`, enum or integer of restricted range (`NonZero`) read through a pointer or reference, alone or inside arrays, tuples, structs and enum payloads (esbmc#13115) | `rust_opt::valid_value`: a `code_assert2t` before the read, built from the type table: `*(u8 *)&place <= 1` for a `bool` (`dereference2t` of a `typecast2t`), range comparisons for a `char` and a pattern type, tag equalities with the payload's condition for an enum; an array is checked at one unassigned `usize` index, so at every position | supported, except the reads under Notes (this PR) | `github_13115_*`, `validity_*` | emitted for every such read, in the crate and in library bodies, once the crate has `unsafe` code. Not reported: invalid bytes in an object that is itself a `bool` or a `MaybeUninit<bool>` (written through a `*mut u8`, or copied there): IREP2's `bool` keeps one bit, so the write already loses them; null or dangling references; types whose layout is not rustc's (`unsupported_layout_*`), to which the crate cannot cast a pointer. An enum with several payloads, one holding a `bool`, has a first union member `#bytes`: a read from bytes went through the `bool` and turned a 7 into a 1 |
-| writes through a pointer to an immutable `static`, a promoted constant or a string literal (esbmc#13180) | the driver sets `read_only` when rustc's allocation is immutable; the global's type is then `#constant`, so symex's `write access to const object` check applies to `write`, `*p = v`, `write_bytes`, `swap`, `replace`, `copy` and `copy_nonoverlapping` | supported (this PR) | `github_13180_*`, `immutable_*` | `static mut` and statics with interior mutability stay writable; a copy of 0 elements and a write of a zero-sized value are allowed (the pointer is read instead). Not reported: a write to an immutable `let` binding (esbmc#13276), and to the bytes of a static outside its `UnsafeCell` when another field has one. The native oracle (each write faults with SIGSEGV) and Miri confirm every fixture; Kani 0.69.0 has no such check and reads the 10 `_fail` ones SUCCESSFUL |
+| writes through a pointer to an immutable `static`, a promoted constant or a string literal (esbmc#13180) | the driver sets `read_only` when rustc's allocation is immutable; the global's type is then `#constant`, so symex's `write access to const object` check applies to `write`, `*p = v`, `write_bytes`, `swap`, `replace`, `copy` and `copy_nonoverlapping` | supported (this PR) | `github_13180_*`, `immutable_*` | `static mut` and statics with interior mutability stay writable; a copy of 0 elements and a write of a zero-sized value are allowed (the pointer is read instead). Not reported: a write to the bytes of a static outside its `UnsafeCell` when another field has one. The native oracle (each write faults with SIGSEGV) and Miri confirm every fixture; Kani 0.69.0 has no such check and reads the 10 `_fail` ones SUCCESSFUL |
+| writes through a pointer to an immutable `let` binding or parameter (esbmc#13276) | the driver sets `read_only` on a named local without `mut`; its symbol's type then has `#immutable_binding`, which symex's `write access to const object` check reads. Assignments by name, which initialise the binding, are not checked | supported (this PR) | `github_13276_*`, `immutable_binding_*` | only in bodies of the crate. Not reported: a variable captured by value in a closure (esbmc#13373), a type with a destructor (esbmc#13374), a type with an `UnsafeCell` anywhere in it. Miri confirms every fixture; the native run and Kani 0.69.0 have no such check |
 
 | `BinaryHeap<T>` of sized `T` with `T: Ord` (any `Ord` impl): `new`, `push`, `pop`, `peek`, `peek_mut` (`PeekMut` deref, drop, `pop`, leaked guard), `From<Vec<T>>`, `append`, `extend`, `into_sorted_vec` of integers, drop | alloc's own MIR for `BinaryHeap`, `PeekMut`, `Hole` and their closures; `Hole::drop`'s `copy_nonoverlapping` is lowered like the crate's own (non-overlap assert, bounds, `memcpy`) | supported (PR vrs/binary-heap) | `binary_heap_concrete_pass`, `binary_heap_concrete_fail` | `clear` (`vec::Drain` drop), `into_sorted_vec` of a struct, `drain_sorted` and `into_iter_sorted` (unstable features) are rejected; Z3 does not finish these fixtures in 45 s |
 | `VecDeque<T>` of sized `T` without drop glue: `new`, `with_capacity`, `push_back`, `push_front`, `pop_back`, `pop_front`, `len`, `is_empty`, `front`, `back`, indexing | alloc's own MIR for `VecDeque` (ring buffer over `RawVec`) | supported | `vecdeque_*` | allocation results are non-NULL by construction: `--force-malloc-success` and `--force-realloc-success` are set for `.rs` inputs, and the simplifier folds `(usize)&obj == 0` so `NonNull::new` after an allocation is decided during symex |
@@ -1590,16 +1594,18 @@ changed line were each reported as disagreements.
   boxed as `dyn Iterator` again (`it = Box::new(it.map(f))`);
   `--incremental-bmc` decides it.
 - Unions with `bool`, `char`, struct, reference, `MaybeUninit` or float array fields, and padded or packed unions are rejected.
-- Two NaNs read as integers through a raw pointer (`*(&x as *const f32 as *const u32)`) can have
-  the same bits in every run, so an assertion that they are equal can verify although the bits
-  differ natively. The same holds for the bytes of such a float copied into a union as integers.
+- The bits of a NaN read as an integer are any NaN's. A copy of a float (`let y = x`) can then
+  read with other bits than the original, so an assertion that they are equal can fail for a NaN,
+  though a copy keeps them. In the other direction, a NaN that symex computes from constants
+  (`0.0 / 0.0` with a constant divisor) is the same constant as `f32::NAN`, so an assertion that
+  their bits are equal verifies, although they differ natively on x86.
 - `f16` and `f128` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains
   unsupported. `str` iteration helpers beyond `bytes`, `chars`, `split` and
   `match_indices` are rejected.
   `Ord::clamp` is supported (see the ordering row). Float
-  methods that call libm through `cmath` (`tan`, `sinh`, ...) and `min`/`max`
-  are rejected.
+  methods that call libm through `cmath` (`tan`, `sinh`, ...) are rejected, and so are the
+  unstable `minimum` and `maximum`.
 - Range loops are checked with `ub_checks()` true; a `for` loop with a
   nondet bound needs `--incremental-bmc` or `--k-induction`, because plain
   BMC unwinds `Range::next` without bound (a `while i < n` loop over `u8`
@@ -5383,6 +5389,7 @@ address (`fn_raw_pointer_distinct_fail`), and Miri gives two casts of one functi
   `!p.wrapping_sub(p as usize).is_null()` reads SUCCESSFUL, though the result is null.
 - Next run: that null check, then the bits of a NaN read through a raw pointer to an integer once
   #13248 is merged.
+
 ## Zero-sized accesses increment (esbmc#13280, esbmc#13281)
 
 A false proof (misaligned) and a false alarm (null) with one cause: a zero-sized access was lowered
@@ -5407,3 +5414,139 @@ gains `aligned`; `non_null` takes a variant for `ptr::swap`.
   and Kani fails it at core's line. They do not detect the other `_fail` fixtures, whose undefined
   behaviour neither panics nor is checked by Kani.
 - Coverage: unmeasured.
+
+## Float `min` and `max` increment
+
+Taken ahead of the NaN bits item: `min` and `max` are stable, common, and were rejected although
+`floatbv_type2t` comparisons express them. Existing irep2 only (`if2t`, `isnan2t`, `lessthan2t`,
+`equality2t`, `sideeffect2t` nondet); no shared code.
+
+- Fixtures (new, 10): `float_min_max_{pass,f64_pass,nan_pass,zero_pass}`, `float_min_fold_pass`,
+  `float_{min,max}_fail`, `float_max_nan_fail`, `float_{min,max}_zero_fail`. Removed:
+  `unsupported_float_min`, which now verifies.
+- GOTO (`float_max_fail`, short-circuit temporaries renamed): `t3 = isnan(other)`, else
+  `t2 = other < self`, else `t1 = self == other ? NONDET(_Bool) : 0`; `ASSIGN _0=t3 ? self : other`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 1696/1696, Z3 4.13.3 1696/1696.
+  Unit tests: 988/988. Built with LLVM 22.1.6.
+- Native oracle: 9/10 agree (Bitwuzla), 4/5 `_fail` ones with Z3's counterexamples. Kani 0.69.0:
+  9/10 agree. Both disagreements are the oracle's: for `-0.0` and `0.0`, unoptimised x86 code
+  returns the second operand and Kani's model the first. So the native run confirms
+  `float_min_zero_fail` and Kani confirms `float_max_zero_fail`, which needs the first operand.
+- Mutation: master rejects all 10. min and max swapped, no NaN test, the NaN test on the wrong
+  operand, and always the first or always the second of two equal operands each fail at least one
+  fixture. No fixture pins that two calls draw independently, since no oracle could confirm it.
+- Coverage (gcov, Bitwuzla, this increment's fixtures): 6 of 6 added executable C++ lines. The
+  driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none stops at a float `min` or `max`.
+
+| Outcome (per harness) | master `acfbfff2b` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- The 43 rejections by first diagnostic: calls 11, local types 11 (7 of them unions with padded
+  structs), `extern` functions 8, transmutes in the crate 4, unsafe calls 3, `fn` pointer
+  comparisons 2, expressions 2, constants 1, unsize coercions 1.
+- Next run: the bits of a NaN read through a raw pointer to an integer (a wrong SUCCESSFUL, see
+  Open limitations), then `Vec::split_off` and `append` (alloc's `append_elements`).
+
+## Writes to immutable bindings increment (esbmc#13276)
+
+A false proof: nothing told symex that a binding without `mut` is immutable. No irep2 extension; the
+FFI's `read_only` now also applies to a local. One line of shared code: `dereferencet::is_read_only`
+accepts an object whose type has `#immutable_binding`. A C `const` local does not get the attribute,
+since C++ constructors write such an object through `this`.
+
+- Fixtures (new, 15): `github_13276_*`, `immutable_binding_*` (13; master proves the 7 `_fail` ones),
+  and `github_13373_fail`, `github_13374_fail` as `KNOWNBUG`.
+- Claim (`github_13276_fail`), absent on master: `FAILED [rust::main.assertion.2] line 4 dereference
+  failure: write access to const object 'x'`. Symex makes it, so the goto program is unchanged.
+- `CORE` Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 1730/1730, Z3 1730/1730. Unit
+  tests: 989/989. Built with LLVM 18.
+- Miri (nightly-2026-05-01, 6 seeded inputs per fixture) agrees on all 15. The native oracle and Kani
+  0.69.0 agree on the 6 `_pass` ones. They have no check for these writes and do not confirm the
+  `_fail` ones.
+- Mutation, under both solvers: never setting `read_only` fails the 7 `_fail` fixtures; ignoring
+  interior mutability fails `immutable_binding_cell_pass`, destructors `immutable_binding_drop_pass`,
+  and `mut` `github_13276_pass` and `immutable_binding_moved_pass`.
+- Coverage: unmeasured.
+## NaN bits under Z3 increment
+
+Named next by #13287 and #13300: a wrong SUCCESSFUL under `--z3`, where Bitwuzla reports FAILED.
+No irep2 extension and no frontend change. `z3_convt::mk_from_fp_to_bv` is shared: the fault is
+there, since the backend gave every NaN the same bits, and C programs had it too
+(`regression/z3/nan_bits_open_fail`). The frontend sees a pointer, so it cannot tell which reads
+are of a float.
+
+- Fixtures (new, 9): `nan_bits_{f32,f64,merge,struct,heap,bytes}_fail`,
+  `nan_bits_{pass,reads_pass,write_pass}`. C (new, 2): `regression/z3/nan_bits_open{,_fail}`.
+- GOTO, unchanged by this PR (`nan_bits_f64_fail`): `ASSIGN nans={ +NAN, _6 }` on `double [2]`,
+  then two reads through `unsigned long int *`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1696/1696, Z3 4.13.3 1696/1696.
+  Unit tests: 1093/1094 with the Python frontend; the other, a Python type test, crashes in
+  `type_handler::get_list_type` and contains no Z3 code. Built with LLVM 18.
+- Under Z3: the 387 tests outside Python, `ir-ra`, `numpy` and Solidity that pin `--z3` pass, and
+  632 of 633 in Python, `ir-ra` and `numpy`; `python-intensive/list5` crashes on master's
+  `z3_conv.cpp` too. Of the float suites run with `--z3`, 230 of 235 pass, and of 703 C tests that
+  mention a float or a union, 675. The other 5 and 28 also fail with master's `z3_conv.cpp`.
+- Native oracle: 9/9 agree, with Bitwuzla's and with Z3's counterexamples. Kani 0.69.0: 8/9 agree;
+  for `nan_bits_bytes_fail` it names its own `NaN on division` check first.
+- Mutation, under Z3: master fails the six `_fail` fixtures. Without the constraint that the fresh
+  bits are a NaN's, or with fresh bits for every float, `nan_bits_pass` fails.
+- Coverage (gcov, Z3, the `nan_bits_*` fixtures): every added executable C++ line.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  30 s, 3 GB. No harness changes outcome under Z3. Bitwuzla does not run the changed code.
+
+| Outcome (per harness) | Z3, master `acfbfff2b` | Z3, this PR | Bitwuzla, this PR |
+|---|---|---|---|
+| verdict matches Kani | 314 (39.1%) | 314 (39.1%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 12 (1.5%) | 12 (1.5%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: copies of a NaN and constant NaNs, see Open limitations.
+- Next run: `Vec::split_off` and `append` (alloc's `append_elements`), then `PartialOrd` and `Ord`
+  of `Box<T>`.
+## `Vec::split_off` increment
+
+Named next by the previous increment, together with `append`. `append` already verified on master,
+for integers, structs, `Box`, `String` and elements with a `Drop`. `split_off` needed its bounds
+panic, which has no exported MIR, and its copy admitted. No irep2 extension, no C++ change, no
+shared code.
+
+- Fixtures (new, 12): `vec_split_off_{pass,fail,oob_fail,drop_pass,drop_fail,separate_pass}`,
+  `vec_split_off_{struct_fail,unit_pass,symbolic_pass,symbolic_fail}`,
+  `string_split_off_{pass,boundary_fail}`.
+- GOTO (`vec_split_off_fail`), in `Vec::<u8>::split_off`: `ASSIGN _3=count > _4`, `ASSERT 0` with
+  the bounds message under it, `ASSIGN src=self + count`, the `ASSERT` that the ranges do not overlap,
+  then `FUNCTION_CALL: memcpy((void *)dst, (void *)src, count * 1)`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1760/1760, Z3 4.13.3 1760/1760, and
+  the two `KNOWNBUG` ones still fail as recorded. Unit tests: 989/989. Built with LLVM 18.
+- Native oracle: 12/12 agree, and the 6 `_fail` ones also with Z3's counterexamples.
+- Kani 0.69.0: 10/12 agree. `vec_split_off_oob_fail` and `string_split_off_boundary_fail` fail the
+  same check, but Kani names the library's line, and for the first replaces the message.
+- Mutation, under both solvers: master fails all 12. Without the copy 9 fail, without the bounds
+  message all 12, with `<` for `<=` in it `vec_split_off_oob_fail`.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none calls `split_off`.
+
+| Outcome (per harness) | master `0dd950108` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- The 43 rejections by first diagnostic: calls 11, local types 11 (7 of them unions with padded
+  structs), `extern` functions 8, transmutes in the crate 4, unsafe calls 3, `fn` pointer
+  comparisons 2, expressions 2, unsize coercions 1, constants 1.
+- Limitations: those in the matrix row. `v.sort()` followed by `v.dedup()` runs out of memory at 3 GB,
+  also under `--incremental-bmc`.
+- Next run: `PartialEq`, `PartialOrd` and `Ord` of `Box<T>`, then `Vec::drain`.

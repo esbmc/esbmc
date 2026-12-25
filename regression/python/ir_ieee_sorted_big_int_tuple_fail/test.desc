@@ -1,0 +1,5 @@
+CORE
+main.py
+--ir-ieee --z3 --unwind 80
+^  FAILED .*assertion .*high == .*0$
+^VERIFICATION FAILED$
