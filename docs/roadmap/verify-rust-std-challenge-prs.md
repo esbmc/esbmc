@@ -4343,3 +4343,7 @@ FAILED (`invalid pointer freed`), also on master: a false alarm. `*b` of a `Box<
 
 Next: initialisation tracking (esbmc#12850) and esbmc#13361, both false proofs; then
 `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: discriminant reads of an invalid niche tag (esbmc#13509)
+
+Status: in progress (this PR, `vrs/fix-13509-niche-tag-range`).
