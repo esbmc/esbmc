@@ -114,6 +114,8 @@ enum class rust_opt : uint32_t
   slice_eq = 53,
   // A statement assigning lhs if operands[0] holds, otherwise rhs.
   select = 54,
+  // Variant 1 is in-bounds arithmetic; 0 is not, and may reach address 0; 2 is
+  // core's sorts stepping out of the slice by one element.
   offset = 55,
   slice_index_fail = 56,
   offset_from = 57,
@@ -280,7 +282,8 @@ enum class rust_validity_kindt : uint32_t
   by_type = 0,
   // Every bit pattern is valid.
   any = 1,
-  // An integer or char is also restricted to a range (a rustc pattern type).
+  // An integer, char or address is also restricted to a range (a rustc pattern
+  // type).
   range = 2
 };
 
@@ -310,7 +313,8 @@ struct rust_validityt
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 // align is rustc's alignment in bytes, or 0 for an unsized type.
-// validity, if not empty, restricts each field of a struct.
+// validity, if not empty, restricts each field of a struct, or the address in a
+// reference; a raw pointer, which has the same kind, has none.
 struct rust_type_infot
 {
   rust_typet kind;

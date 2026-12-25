@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^\s+FAILED\s+\[main\.[a-z.-]+\d+\]\s+line\s+18\s+assertion y == 2 && z == 3
+^VERIFICATION FAILED$
