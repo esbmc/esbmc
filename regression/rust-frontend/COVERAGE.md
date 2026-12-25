@@ -5416,7 +5416,8 @@ No irep2 extension, no FFI change and no shared code.
 - Fixtures (new, 15): `github_13323_*`, `validity_local_*`. Master proves the 7 `_fail` ones.
 - GOTO (`github_13323_fail`), absent on master: `ASSERT c <= 1114111 && (c < 55296 || c > 57343)
   // read of an invalid value`, before `ASSIGN d=c`.
-- Rust fixtures under Bitwuzla and Z3: run in progress.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 1732/1732, Z3 1732/1732. Unit tests:
+  989/989. Built with LLVM 18.
 - Miri (nightly-2026-05-01), one input per fixture: 15/15 agree. Kani 0.69.0 with
   `-Z valid-value-checks` reports the same line for 6 of the 7 `_fail` fixtures; it does not support
   the check for `Result<char, String>`. The native oracle and Kani agree on the 8 `_pass` ones; the

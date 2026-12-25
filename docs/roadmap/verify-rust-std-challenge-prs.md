@@ -4058,7 +4058,7 @@ esbmc#12850 keep their priority over missing features.
 
 ### Native frontend: reads of locals that hold an invalid value (esbmc#13323)
 
-Status: in progress (`vrs/fix-13323-invalid-local-read`, esbmc#13359). Chosen by the rule that a
+Status: done in this PR (`vrs/fix-13323-invalid-local-read`, esbmc#13359). Chosen by the rule that a
 wrong verdict outranks a missing feature: 28 of the 31 files in `doc/src/challenges` list "Producing
 an invalid value" among the behaviours a proof must exclude. The other open false proofs are claimed
 (esbmc#13310) or larger (esbmc#12850, esbmc#13276).
@@ -4077,7 +4077,9 @@ Plain `esbmc main.rs`, 60 s:
 | wrong verdict (SUCCESSFUL, expected FAILED) | 42 (37.5%) | 0 |
 | rejected (`MaybeUninit::assume_init`) | 14 (12.5%) | 14 (12.5%) |
 
-The crates of the other generators: run in progress.
+False alarms: none found. 1301 crates of the other generators contain `unsafe`; 12 of them (Ch6, 7, 13
+and 23) gain the assertion, and all 12 give the expected verdict with and without this PR, 20 s,
+under each solver. All 1732 Rust fixtures pass under both solvers.
 
 Bounded evidence (arrays of 3 elements); no challenge is solved.
 
