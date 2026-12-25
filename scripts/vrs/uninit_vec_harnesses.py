@@ -60,7 +60,11 @@ def main():
                 for suffix, bound, length in (("", "n <= 3", "n"), ("_fail", "n < 3", "n + 1")):
                     directory = out / f"{writer}_{reader}_{type_name}{suffix}"
                     directory.mkdir(parents=True, exist_ok=True)
-                    text = CRATE.format(ty=ty, value=value, bound=bound, length=length, read=read,
+                    text = CRATE.format(ty=ty,
+                                        value=value,
+                                        bound=bound,
+                                        length=length,
+                                        read=read,
                                         write=write.format(value=value))
                     # The value read is arbitrary, so nothing is claimed of it.
                     if suffix:

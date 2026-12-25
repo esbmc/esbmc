@@ -4307,5 +4307,36 @@ false proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_p
 
 ### Native frontend: reads of uninitialised heap memory (esbmc#12850)
 
-Status: in progress (this PR, `vrs/fix-12850-uninit-heap-read`). Chosen by the rule that a wrong verdict
-outranks a missing feature; esbmc#13446 is claimed (esbmc#13483).
+Status: done in this PR (`vrs/fix-12850-uninit-heap-read`, esbmc#13497). Chosen by the rule that a wrong
+verdict outranks a missing feature: Challenge 23 requires that no uninitialised memory is read, and its
+entry above says that no SUCCESSFUL there excludes it. esbmc#13446 is claimed (esbmc#13483).
+
+The lowering follows one arbitrary heap byte, as Kani's `-Z uninit-checks` does, and asserts at each read
+through a pointer that it is not an uninitialised byte of the value read.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `c79b2301c` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged). CBMC was run only through Kani 0.69.0 on the fixtures.
+
+`scripts/vrs/uninit_vec_harnesses.py` writes 224 crates: 4 element types, 4 ways to write the first `n` of
+at most 3 elements of a `Vec`, `set_len`, and 7 ways to read an element at a nondeterministic position; a
+`_fail` twin sets the length to `n + 1`. Miri agrees with the 224 expected verdicts on 4 inputs each. Plain
+`esbmc main.rs`, 20 s:
+
+| Result (224 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 112 (50%) | 224 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 112 (50%) | 0 |
+
+False alarms: none found. Of the 2333 crates of the other generators with `unsafe`, 28 are lowered
+differently, all of Ch23 (`set_len`, `spare_capacity_mut` and those of zero-sized elements). They keep their
+verdicts under both solvers: 22 as expected, 6 (`append`, `insert` and `split_off` of `aligned` elements)
+without a verdict in 20 s before and after. The time for all 252 crates is the same within 7%.
+
+Bounded evidence (3 elements); no challenge is solved.
+
+**Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
+(esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum.
+
+Next: esbmc#13501, which `MaybeUninit::assume_init` (esbmc#13400) needs, and esbmc#13361, both false
+proofs; then esbmc#13400 and `Vec::from_raw_parts`.

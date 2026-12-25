@@ -4685,11 +4685,11 @@ void convertert::check_validity(const rust_statementt &object)
 }
 
 // A local that is never assigned holds an arbitrary value; a nondet would be
-// listed as an input of the program.
+// listed as an input of the program. The `$` hides it in a counterexample.
 expr2tc convertert::arbitrary(const type2tc &type, const locationt &loc)
 {
   const std::string id =
-    function_id + "@arbitrary" + std::to_string(body.size());
+    function_id + "@arbitrary$" + std::to_string(body.size());
   const expr2tc result = declare_local(id, type, false);
   auto unscoped = loc;
   unscoped.set("#unscoped", true);
