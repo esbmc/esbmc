@@ -358,12 +358,14 @@ struct rust_operandt
 
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
 // borrowed constant and outlives the function; is_static 2 is the static
-// item named `name`, one global shared by every function.
+// item named `name`, one global shared by every function. read_only (0 or 1)
+// says that the bytes of a static are immutable.
 struct rust_localt
 {
   size_t type;
   rust_textt name;
   uint64_t is_static;
+  uint64_t read_only;
 };
 
 struct rust_statementt
@@ -459,8 +461,9 @@ static_assert(
   offsetof(rust_operandt, projection) == 16 &&
   offsetof(rust_operandt, high) == 32);
 static_assert(
-  sizeof(rust_localt) == 32 && offsetof(rust_localt, name) == 8 &&
-  offsetof(rust_localt, is_static) == 24);
+  sizeof(rust_localt) == 40 && offsetof(rust_localt, name) == 8 &&
+  offsetof(rust_localt, is_static) == 24 &&
+  offsetof(rust_localt, read_only) == 32);
 static_assert(
   sizeof(rust_statementt) == 168 && offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&

@@ -91,9 +91,20 @@ void property_verdict_tablet::record(
   // one taken while the ASSERT was intact.
   expr2tc condition =
     is_nil_expr(loc.condition) ? it->second.loc.condition : loc.condition;
-  if (verdict > it->second.verdict)
+  if (it->second.unreached || verdict > it->second.verdict)
     it->second = property_resultt{verdict, note, loc};
   it->second.loc.condition = condition;
+}
+
+void property_verdict_tablet::record_unreached(
+  const std::string &property,
+  property_verdictt verdict,
+  const property_locationt &loc,
+  const std::string &note)
+{
+  std::lock_guard lock(mutex);
+  recorded_this_round.insert(property);
+  results.emplace(property, property_resultt{verdict, note, loc, true});
 }
 
 void property_verdict_tablet::promote_unchecked_to_passed(bool whole_run)
@@ -157,6 +168,13 @@ bool withholds_proofs(const optionst &options)
           goto_functionst::property_verdicts.is_incomplete());
 }
 
+bool withholds_symex_proofs(const optionst &options)
+{
+  return options.get_bool_option("k-step-property-table") &&
+         (!options.get_bool_option("diagnose-unknown-properties") ||
+          goto_functionst::property_verdicts.is_incomplete());
+}
+
 // True when a discharged claim is a candidate for vacuity probing. Vacuity
 // asks whether a claim held only because its path was dead, which is a
 // question about what the user meant to state -- so the probe is limited to
@@ -182,6 +200,21 @@ bool property_verdict_tablet::all_passed() const
     if (result.verdict != property_verdictt::Passed)
       return false;
   return true;
+}
+
+bool property_verdict_tablet::is_unproved(const std::string &property) const
+{
+  std::lock_guard lock(mutex);
+  const auto it = results.find(property);
+  return it != results.end() && it->second.verdict > property_verdictt::Passed;
+}
+
+std::size_t property_verdict_tablet::unproved_count() const
+{
+  std::lock_guard lock(mutex);
+  return std::count_if(results.begin(), results.end(), [](const auto &entry) {
+    return entry.second.verdict > property_verdictt::Passed;
+  });
 }
 
 std::size_t property_verdict_tablet::size() const
