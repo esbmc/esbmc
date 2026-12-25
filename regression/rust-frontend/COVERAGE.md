@@ -5900,8 +5900,8 @@ no FFI change, no C++ change and no shared code: `lowerable` accepts rustc's clo
 - GOTO (`github_13464_fail`), in `<(u8, u8) as Clone>::clone`: `ASSIGN _2=&_1->0`,
   `FUNCTION_CALL: _0.0=<impl Clone for u8>::clone(_2)`, `ASSIGN _3=&_1->1`,
   `FUNCTION_CALL: _0.1=<impl Clone for u8>::clone(_3)`, `RETURN: _0`.
-- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1984/1984, Z3 4.8.12 pending,
-  `KNOWNBUG` ones included. Unit tests: pending. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1984/1984, Z3 4.8.12 1984/1984,
+  `KNOWNBUG` ones included. Unit tests: 994/994. Built with LLVM 18.1.3.
 - Native oracle: 18/19 agree; Kani 0.69.0: 17/18 (no leak check for `tuple_clone_leak_fail`). The other is
   `tuple_clone_invalid_fail`, undefined behaviour that does not panic and that Kani does not check. Miri
   (nightly-2026-05-01, one input each): 19/19 agree.
@@ -5909,6 +5909,17 @@ no FFI change, no C++ change and no shared code: `lowerable` accepts rustc's clo
   Bitwuzla (10 under Z3), among them `_order_pass`, `_user_fail`, `_heap_*` and `_leak_*`; a shim that
   swaps two fields of one type fails 7, among them `github_13464_*` and `_order_*`.
 - Coverage: no C++ line is added; the driver's is unmeasured.
-- Kani suite (`oracle/adapt_kani.py`, Kani checkout `c6112f7`), Bitwuzla, 30 s, 3 GB:
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `c6112f7`, 807 harnesses, 318 dropped), Bitwuzla,
+  30 s, 3 GB. No harness changes outcome.
 
-pending.
+| Outcome (per harness) | master `bc108fd23` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.3%) | 317 (39.3%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.3%) | 43 (5.3%) |
+| rejected by rustc | 432 (53.5%) | 432 (53.5%) |
+
+- Limitations: those in the matrix row.
+- Next run: `Iterator::max_by_key` (esbmc#13465), `Vec::into_boxed_slice` (also what
+  `Box<[T]>::clone` needs), `str` search for a `&str` pattern (esbmc#13466).
