@@ -467,9 +467,12 @@ typet python_converter::get_optional_type(const nlohmann::json &slice)
   return optional_container_type(slice);
 }
 
+/// A set is held as a list, so set[T] and FrozenSet[T] take the list type.
 static bool names_list_annotation(const std::string &name)
 {
-  return name == "list" || name == "List" || name == "Sequence";
+  static const std::set<std::string> names = {
+    "list", "List", "Sequence", "set", "Set", "frozenset", "FrozenSet"};
+  return names.count(name) != 0;
 }
 
 /// The type an annotation spelling class \p name stands for. A class of a

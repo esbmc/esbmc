@@ -114,6 +114,8 @@ enum class rust_opt : uint32_t
   slice_eq = 53,
   // A statement assigning lhs if operands[0] holds, otherwise rhs.
   select = 54,
+  // Variant 1 is in-bounds arithmetic; 0 is not, and may reach address 0; 2 is
+  // core's sorts stepping out of the slice by one element.
   offset = 55,
   slice_index_fail = 56,
   offset_from = 57,
@@ -258,7 +260,11 @@ enum class rust_opt : uint32_t
   pointer_to_fn = 112,
   // Asserts that the raw pointer lhs, accessed for a zero-sized pointee, is a
   // multiple of `variant`, the pointee's alignment.
-  aligned = 113
+  aligned = 113,
+  // f32::min and f64::min, or max, of lhs and rhs: the other operand if one is
+  // NaN, and either one if they are equal (-0.0 and 0.0).
+  float_min = 114,
+  float_max = 115
 };
 
 template <typename T>

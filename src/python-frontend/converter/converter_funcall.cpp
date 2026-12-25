@@ -1108,6 +1108,116 @@ void python_converter::keep_argument(
     is_array && arg.is_address_of() ? array_argument_address(tmp) : tmp);
 }
 
+/// Whether a function under \p node declares \p name global or nonlocal.
+static bool declares_outer(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind == "Global" || kind == "Nonlocal")
+    return json_utils::binds_by_field(node, kind, name) != 0;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
+           return declares_outer(c, name);
+         });
+}
+
+/// How often \p body binds \p name in its own scope in a statement that ends at
+/// \p line or later, a loop counting twice since it may bind it again.
+static size_t
+bindings_from(const nlohmann::json &body, const std::string &name, int line)
+{
+  size_t bindings = 0;
+  for (const auto &stmt : body)
+  {
+    // A def or a class is a scope of its own. A lowered loop has no position.
+    const nlohmann::json end = stmt.value("end_lineno", nlohmann::json());
+    if (stmt.contains("name") || (end.is_number() && end < line))
+      continue;
+    const std::string kind = stmt["_type"];
+    const size_t bound = json_utils::count_name_bindings(stmt, name);
+    bindings += kind == "For" || kind == "While" ? 2 * bound : bound;
+  }
+  return bindings;
+}
+
+/// Whether each binding of \p name in the scope of \p node, or in a function
+/// that declares it global or nonlocal, assigns a literal of \p type, or a
+/// choice between two. Another value may retype the variable, and a copy of
+/// \p type would then read the wrong length.
+bool python_converter::binds_only_literals(
+  const nlohmann::json &node,
+  const std::string &name,
+  const typet &type)
+{
+  const auto in_children = [&](const nlohmann::json &parent) {
+    return std::all_of(parent.begin(), parent.end(), [&](const auto &child) {
+      return !child.is_structured() || binds_only_literals(child, name, type);
+    });
+  };
+  if (!node.is_object())
+    return in_children(node);
+  if (node.contains("name") && node.contains("body"))
+    return !declares_outer(node["body"], name) || in_children(node["body"]);
+  const std::string kind = node.value("_type", "");
+  if (kind == "Global" || kind == "Nonlocal")
+    return true;
+  if (const auto *value = json_utils::plain_assigned_value(node, name))
+  {
+    const auto is_literal = [&](const nlohmann::json &e) {
+      return e["_type"] == "Constant" && get_expr(e).type() == type;
+    };
+    return (*value)["_type"] == "IfExp"
+             ? is_literal((*value)["body"]) && is_literal((*value)["orelse"])
+             : is_literal(*value);
+  }
+  if (kind == "Name" || kind == "alias" || kind == "ExceptHandler")
+    return json_utils::count_name_bindings(node, name) == 0;
+  return in_children(node);
+}
+
+/// Whether the variable \p arg may be bound, to a value of the same type, once
+/// \p call has read it.
+bool python_converter::may_be_rebound(
+  const nlohmann::json &call,
+  const exprt &arg)
+{
+  const symbolt *variable = ns.lookup(arg.identifier());
+  if (!variable)
+    return false;
+  const std::string name = variable->name.as_string();
+  const nlohmann::json at = call.value("lineno", nlohmann::json());
+  const int line = at.is_number() ? at.get<int>() : 0;
+  const bool local = variable->file_local;
+  if (local && !enclosing_function_node_)
+    return false;
+  const nlohmann::json &body =
+    local ? (*enclosing_function_node_)["body"] : (*ast_json)["body"];
+  // A function may run between any two of the module's bindings.
+  const bool any_order = !local && enclosing_function_node_;
+  return (declares_outer(body, name) ||
+          bindings_from(body, name, any_order ? 0 : line) > any_order) &&
+         binds_only_literals(body, name, arg.type());
+}
+
+/// \p arg, or a copy of it if it is a str or bytes variable that may be bound
+/// again: a parameter points at its argument's elements, which the binding
+/// overwrites (#13012). The callee may store or return the parameter, so the
+/// copy is on the heap. A copy is another object to `is`.
+exprt python_converter::detach_argument(
+  const nlohmann::json &call,
+  const exprt &arg)
+{
+  if (
+    !arg.is_symbol() || !is_immutable_array(arg.type()) ||
+    !to_array_type(arg.type()).size().is_constant() ||
+    !may_be_rebound(call, arg) || program_observes_identity())
+    return arg;
+  const typet pointer = gen_pointer_type(arg.type());
+  code_blockt binding;
+  const exprt copy =
+    box_value_on_heap(arg, get_location_from_decl(call), binding, pointer);
+  return dereference_exprt(with_binding(binding, copy), pointer);
+}
+
 /// Converts \p node, the argument of \p call for \p slot of \p args. Python
 /// reads an argument before a later one runs, but goto conversion moves the
 /// calls in a call's arguments ahead of the reads (#12759), so this binds each
@@ -1148,7 +1258,7 @@ exprt python_converter::convert_argument(
              (effect && reads_shared_storage(argument_value(arg)));
     });
   if (ordered && !effect)
-    return next;
+    return detach_argument(call, next);
 
   const bool hoist = !ordered && can_emit_operand_statement();
   code_blockt kept;
@@ -1163,7 +1273,7 @@ exprt python_converter::convert_argument(
     kept.operands().begin(),
     kept.operands().end());
   return before_next.operands().empty()
-           ? next
+           ? detach_argument(call, next)
            : with_binding(before_next, call_as_value(next));
 }
 

@@ -540,6 +540,8 @@ private:
   bool identity = false;
   // Some statement casts a fn pointer to a raw pointer or an address.
   bool fn_to_pointer = false;
+  // Some statement offsets a pointer without staying inside its object.
+  bool wrapping_offset = false;
   // The functions whose address is taken, each with its fn pointer type.
   std::set<std::pair<size_t, size_t>> addressed;
   // Some union has a float field.
@@ -666,6 +668,7 @@ private:
     const locationt &loc);
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
+  expr2tc address(const expr2tc &pointer) const;
   expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
   void pointer_to_fn(const rust_statementt &object);
   void align_allocation(
@@ -2107,6 +2110,17 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
         if2tc(t, down, ieee_sub2tc(t, r, abs_rhs, rm), r)),
       kind};
   }
+  case rust_opt::float_min:
+  case rust_opt::float_max:
+  {
+    const expr2tc strict =
+      op == rust_opt::float_min ? lessthan2tc(lhs, rhs) : lessthan2tc(rhs, lhs);
+    // Rust leaves open which of two equal operands is returned.
+    const expr2tc either =
+      and2tc(equality2tc(lhs, rhs), gen_nondet(get_bool_type()));
+    return {
+      if2tc(t, or2tc(isnan2tc(rhs), or2tc(strict, either)), lhs, rhs), kind};
+  }
   case rust_opt::bitand_:
   case rust_opt::bitor_:
   case rust_opt::bitxor_:
@@ -2435,8 +2449,8 @@ void convertert::statement(const rust_statementt &object)
     constexpr std::array what = {
       "null reference or box", "swap of a null pointer"};
     check.comment(what.at(object.variant));
-    body.push_back(
-      code_assert2tc(notequal2tc(pointer, gen_zero(pointer->type)), check));
+    body.push_back(code_assert2tc(
+      notequal2tc(address(pointer), gen_zero(size_type2())), check));
     return;
   }
   case rust_opt::aligned:
@@ -2585,7 +2599,7 @@ void convertert::statement(const rust_statementt &object)
     if (!is_pointer_type(rhs->type) || !is_bv_type(operand(object.rhs).first))
       invalid("offset of a non-pointer or by a non-integer");
     check_offset_bounds(
-      object.variant,
+      object.variant == 1,
       operand(object.lhs).first,
       rhs,
       operand(object.rhs).first,
@@ -2909,6 +2923,7 @@ void convertert::scan_statements()
         [this](const rust_statementt &s) {
           identity |= s.op == rust_opt::offset_from && s.variant == 2;
           fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
+          wrapping_offset |= s.op == rust_opt::offset && !s.variant;
           if (s.op == rust_opt::function_address)
             addressed.emplace(s.variant, index(s.overflow, types.size()));
         });
@@ -2927,6 +2942,21 @@ expr2tc convertert::into_function(const expr2tc &pointer) const
   return result;
 }
 
+// The address of `pointer`. The solver layer asserts that a cast of a pointer
+// into an object is not 0, which makes a path on which a wrapping offset
+// reached address 0 infeasible, so then only the start of the object is cast.
+expr2tc convertert::address(const expr2tc &pointer) const
+{
+  const type2tc size = size_type2();
+  if (!wrapping_offset)
+    return typecast2tc(size, pointer);
+  const type2tc byte_pointer = pointer_type2tc(get_uint8_type());
+  const expr2tc offset = pointer_offset2tc(signed_size_type2(), pointer);
+  const expr2tc start =
+    sub2tc(byte_pointer, typecast2tc(byte_pointer, pointer), offset);
+  return add2tc(size, typecast2tc(size, start), typecast2tc(size, offset));
+}
+
 // `value`, the cast of `from`, unless that is the address of a function, which
 // Rust leaves open: two casts of one function may differ and two functions may
 // share an address. It is not null, and lies in the lower half of the address
@@ -2934,8 +2964,11 @@ expr2tc convertert::into_function(const expr2tc &pointer) const
 expr2tc
 convertert::cast_address(const expr2tc &from, const expr2tc &value) const
 {
-  if (!fn_to_pointer || !is_pointer_type(from) || !is_bv_type(value))
+  if (!is_pointer_type(from) || !is_bv_type(value))
     return value;
+  const expr2tc plain = wrapping_offset ? address(from) : value;
+  if (!fn_to_pointer)
+    return plain;
   const type2tc &t = value->type;
   const expr2tc one = gen_one(t);
   const expr2tc nonzero = add2tc(t, one, lshr2tc(t, gen_nondet(t), one));
@@ -2943,7 +2976,7 @@ convertert::cast_address(const expr2tc &from, const expr2tc &value) const
     pointer_offset2tc(signed_size_type2(), from),
     gen_zero(signed_size_type2()));
   return if2tc(
-    t, into_function(from), if2tc(t, at_start, nonzero, gen_nondet(t)), value);
+    t, into_function(from), if2tc(t, at_start, nonzero, gen_nondet(t)), plain);
 }
 
 // A fn pointer that is not a function's address, or is called with another
@@ -2983,8 +3016,7 @@ void convertert::align_allocation(
   if (is_constant_int2t(align) && to_constant_int2t(align).value <= guaranteed)
     return;
   const expr2tc mask = sub2tc(size_type2(), align, gen_one(size_type2()));
-  const expr2tc low =
-    bitand2tc(size_type2(), typecast2tc(size_type2(), pointer), mask);
+  const expr2tc low = bitand2tc(size_type2(), address(pointer), mask);
   body.push_back(code_assume2tc(
     or2tc(
       lessthanequal2tc(align, constant_int2tc(size_type2(), guaranteed)),
@@ -3980,7 +4012,7 @@ void convertert::check_aligned(
     equality2tc(
       bitand2tc(
         size_type2(),
-        typecast2tc(size_type2(), pointer),
+        address(pointer),
         constant_int2tc(size_type2(), BigInt(align - 1))),
       gen_zero(size_type2())),
     message,
@@ -4609,8 +4641,7 @@ void convertert::rc_raw(const rust_statementt &object)
         typecast2tc(
           size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
         number(object.variant))));
-  const expr2tc dangling =
-    equality2tc(typecast2tc(size_type2(), pointer), gen_ulong(UINT64_MAX));
+  const expr2tc dangling = equality2tc(address(pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
     or2tc(in_allocation, dangling),
     "the pointer is not the data pointer of an Rc or Arc allocation",
