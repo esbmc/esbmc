@@ -137,7 +137,7 @@ limitations.
 | `Vec::spare_capacity_mut`, `Vec::extend_from_within`, `Vec::retain`, `retain_mut`, `dedup`, `dedup_by`, `dedup_by_key` | alloc's own MIR. A slice raw-pointer aggregate accepts a data pointer of any thin pointee, retyped by `typecast2t` (rustc's GVN drops the cast to `*mut MaybeUninit<T>`). The `copy_nonoverlapping` of `spec_extend_from_within`, `retain_mut` and `dedup_by` is the checked copy of `append_elements`: non-overlap asserted, bounds and validity from symex | supported (this PR) | `vec_spare_capacity_*`, `vec_extend_from_within_*`, `vec_retain_*`, `vec_dedup_*` | `retain` and `dedup` loops, and `extend_from_within` of a nondeterministic range, need `--incremental-bmc`. Elements with drop glue are dropped once each since #12806 (`vec_retain_drop_*`) |
 | `Vec::remove`, `Vec::swap_remove` on integer elements | alloc's MIR; `ptr::copy` of integers inside `try_remove`/`swap_remove` is one memmove (`core_integer_copy`); the bounds `assert_failed` helpers (no exported MIR) are `Op::Panic` with their message, placeholders as `{}` | supported (this PR) | `vec_remove_*`, `vec_swap_remove_*` | other elements: the `slice::swap` row |
 | `Vec::split_off` of sized elements, `String::split_off` | alloc's MIR; the copy of the tail is the checked copy of the `slice::swap` row (`memcpy` for integers), the bounds helper is `Op::Panic` with its message, placeholders as `{}` | supported (#13383) | `vec_split_off_*`, `string_split_off_*` | the tail gets its own buffer (`vec_split_off_separate_pass`) and each element is dropped once (`vec_split_off_drop_*`); a symbolic index needs `--incremental-bmc` |
-| `Vec::drain`, `String::drain` | alloc's MIR for `Drain` and its drop | in progress (this PR) | | |
+| `Vec::drain` of sized elements, `BinaryHeap::drain`: `next`, `next_back`, `len`, `as_slice`, iterator adaptors, `collect`, `extend`, drop, leak | alloc's own MIR for the module `alloc::vec::drain`; the guard's move of the tail is `Op::CopyOverlapping`, the lowering of `ptr::copy` (`memmove` for integers, otherwise a loop in the direction the overlap needs) | supported (#13419) | `vec_drain_*`, `binary_heap_drain_*`, `unsupported_vec_drain_{unit,zst}`, `unsupported_string_drain`, `unsupported_vec_splice` | undrained elements are dropped once, before the tail moves (`vec_drain_drop_*`, `vec_drain_box_pass`); a leaked `Drain` leaves the vector at `start` elements (`vec_drain_forget_pass`, `vec_drain_leak_fail`). Zero-sized elements are rejected, as is `Vec::splice`. `String::drain` is rejected: its iterator is not generic, so rustc exports no MIR for its drop. An adaptor that takes the `Drain` by value and drops elements with drop glue (`for_each(drop)`, `last()` of boxes) needs `--incremental-bmc` |
 | `Vec::insert` on integer elements | alloc's MIR; the `ptr::copy` inside `insert_mut` is one memmove (`core_integer_copy`), as for `Vec::remove` | supported (this PR) | `vec_insert_*`, `vec_remove_wide_*` | an `insert` after a `remove` with a symbolic index needs `--incremental-bmc` (see the increment note) |
 | `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of sized elements that are not integers (tuples, structs, enums, `Option`, `Box`, `String`, user `Drop`) | core's and alloc's MIR; the copies inside `ptr::swap`, `insert_mut`, `try_remove` and `swap_remove` are the checked copy of `ptr::copy` in the crate: non-overlap asserted for `copy_nonoverlapping`, then one `code_assign2t` per element between two `dereference2t`, backward when the destination lies above the source | supported (esbmc#13054) | `slice_swap_*`, `vec_remove_struct_*`, `vec_remove_tuple_oob_fail`, `vec_insert_option_*`, `vec_swap_remove_enum_*`, `vec_shift_*` | `insert` and `remove` at a symbolic index need `--incremental-bmc`; at an arbitrary length they read UNKNOWN |
 | `String::insert`, `insert_str`, `remove`, `remove_matches` | alloc's MIR; the byte copies inside are one `memmove` or `memcpy` (`core_integer_copy`), as for `Vec::insert`; the crate may enable `string_remove_matches` | supported (this PR) | `string_insert_*`, `string_remove_*` | `insert_str` and `remove_matches` need `--incremental-bmc`; a string built by `push` of nondeterministic chars gives no verdict in 60 s |
@@ -5642,3 +5642,38 @@ shared code.
   none: it only spares writes through a `&raw const` of a `mut` variable, on which Miri and the
   documentation of `ptr::addr_of!` leave room.
 - Coverage: unmeasured. No C++ line changes.
+
+## `Vec::drain` increment
+
+Named next by the `Box<T>` comparison increment (#13392). `drain` itself verified on master; its iterator
+and its drop were calls into alloc. No irep2 extension, no C++ change, no shared code.
+
+- Fixtures (new, 25): `vec_drain_*` (19), `binary_heap_drain_{pass,fail}`,
+  `unsupported_vec_drain_{unit,zst}`, `unsupported_string_drain`, `unsupported_vec_splice`.
+  Removed: `unsupported_vec_drain`, which now verifies (`vec_drain_full_pass`).
+- GOTO (`vec_drain_struct_fail`), in the guard's drop: `ASSERT ((unsigned long int)dst & 3) == 0`,
+  `ASSIGN dst[const#35]=src[const#35]` in a loop from 0, and one from the end for the other direction.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 1821/1821, Z3 4.13.3 1821/1821,
+  counting the three `KNOWNBUG` ones, which still fail as recorded. `memrchr_rfind_pass` (both solvers),
+  `binary_heap_concrete_pass`, `chars_count_nondet_fail` and `float_log_pass` (Z3) exceeded 120 s on
+  a loaded machine and passed when run again without that load. Unit tests: 990/990. Built with LLVM 18.
+- Native oracle: 19/21 agree with Bitwuzla's counterexamples. Kani 0.69.0: 18/20 agree; it has no
+  leak check for `vec_drain_leak_fail`. `vec_drain_oob_fail` and `vec_drain_order_fail` fail the
+  same check, but native and Kani name core's line, ESBMC the caller's.
+- Mutation, under both solvers: master rejects 19 of the 25, and so does a driver without the copy
+  admission. The other 6 pin the 4 rejections and a leaked `Drain`, which master verified. Lowering
+  the copy as non-overlapping fails `vec_drain_overlap_{pass,fail}`.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `2f2239a`, 803 harnesses, 318 dropped),
+  Bitwuzla, 30 s, 3 GB. No harness changes outcome: none calls `Vec::drain`.
+
+| Outcome (per harness) | master `cbe8522c6` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.5%) | 317 (39.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.4%) | 43 (5.4%) |
+| rejected by rustc | 428 (53.3%) | 428 (53.3%) |
+
+- Limitations: those in the matrix row.
+- Next run: `String::drain`, whose drop needs a body as `String::clone` has, then `Hash` of `Box<T>`.
