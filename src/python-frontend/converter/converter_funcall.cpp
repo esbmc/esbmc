@@ -1464,9 +1464,9 @@ bool python_converter::call_lambda_copy(
   return true;
 }
 
-/// Fills in \p call, whose type is known, as the call \p element of the
-/// function
-/// \p callee holds. Python reads the callee before the arguments run (#12995).
+/// Fills in \p call, whose type is known and whose arguments are those bound to
+/// \p callee, as the call \p element of the function \p callee holds. Python
+/// reads the callee before the arguments run (#12995).
 void python_converter::convert_held_call(
   const nlohmann::json &element,
   exprt callee,
@@ -1484,6 +1484,8 @@ void python_converter::convert_held_call(
   }
 
   exprt::operandst operands{callee};
+  operands.insert(
+    operands.end(), call.arguments().begin(), call.arguments().end());
   for (const auto &arg : element["args"])
     operands.push_back(to_value_expr(
       call_as_value(convert_argument(element, arg, operands, operands.size())),
@@ -3298,6 +3300,18 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
 
+/// The value keep_argument binds where \p value stands, or \p value itself.
+static const exprt &bound_value(const exprt &value)
+{
+  if (value.statement() != "statement_expression")
+    return value;
+  const exprt::operandst &code = value.op0().operands();
+  const bool is_binding = code.size() == 3 && code[0].statement() == "decl" &&
+                          code[1].statement() == "assign" &&
+                          code[1].op0() == code[2].op0();
+  return is_binding ? code[1].op1() : value;
+}
+
 void python_converter::guard_tagged_callee(
   const exprt &call,
   const nlohmann::json &element)
@@ -3310,7 +3324,8 @@ void python_converter::guard_tagged_callee(
     throw std::runtime_error(
       "a call through a function value that may return different types is "
       "not yet supported here");
-  const exprt &callee = to_side_effect_expr_function_call(call).function();
+  const exprt &callee =
+    bound_value(to_side_effect_expr_function_call(call).function());
   if (callee.type().is_code() || in_type_probe())
     return;
   // The check reads the callee ahead of the call, so it must have no effect
