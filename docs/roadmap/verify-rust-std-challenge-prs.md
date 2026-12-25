@@ -4234,3 +4234,7 @@ lists the smaller gaps: `dyn` and slice-tailed pointees, `Box` alignment, `repr(
 
 Next: esbmc#13430, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false
 proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: dangling references (esbmc#13430)
+
+Status: in progress (this PR, `vrs/fix-13430-dangling-reference`).
