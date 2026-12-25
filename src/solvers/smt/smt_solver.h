@@ -1446,7 +1446,8 @@ public:
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned int>> fp_bits;
   /** fp_bits for a float stored into an array symbol: the bits behind
    *  `symbol[index]` once `symbol` is assigned `with(..., index, float)`.
-   *  The read is a select, not the float itself, so fp_bits misses it. */
+   *  The read is a select, not the float itself, so fp_bits misses it.
+   *  The first entry is kept, as in ptr_flow. */
   std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
     stored_fp_bits;
   /** fp_bits under --ir, keyed by the float's real and its width: a widening
@@ -1501,7 +1502,9 @@ public:
   std::unordered_map<smt_astt, pointer_address_bytest> pointer_address_bytes;
   size_t flatten_count = 0;
   /** The flattens each SSA symbol's value may hold, and the context level it
-   *  was recorded at. */
+   *  was recorded at. The first entry is kept: with --smt-during-symex,
+   *  --multi-property encodes a step again in a context it then pops, while
+   *  the first encoding stays asserted (#13327). */
   std::unordered_map<std::string, std::pair<unsigned int, std::set<size_t>>>
     ptr_flow;
   void begin_step(const expr2tc &guard, const expr2tc &cond);
