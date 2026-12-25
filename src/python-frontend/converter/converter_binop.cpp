@@ -6452,6 +6452,7 @@ exprt python_converter::compare_tuple_with_list(
   const exprt held = hoist_side_effecting_operand(list, element, "$cmp$");
   const exprt tuple_list = python_list::build_list_from_tuple(
     *this, list_on_left ? rhs : lhs, element);
+  helper.build_mark_tuple_call(tuple_list);
   const exprt is_tuple = hoist_side_effecting_operand(
     helper.build_is_tuple_call(held), element, "$is_tuple$");
   const exprt equal =
