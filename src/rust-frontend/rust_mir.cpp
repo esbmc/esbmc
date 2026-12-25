@@ -2438,8 +2438,8 @@ void convertert::statement(const rust_statementt &object)
     constexpr std::array what = {
       "null reference or box", "swap of a null pointer"};
     check.comment(what.at(object.variant));
-    body.push_back(
-      code_assert2tc(notequal2tc(pointer, gen_zero(pointer->type)), check));
+    body.push_back(code_assert2tc(
+      notequal2tc(address(pointer), gen_zero(size_type2())), check));
     return;
   }
   case rust_opt::aligned:
