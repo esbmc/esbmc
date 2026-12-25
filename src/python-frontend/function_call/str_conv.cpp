@@ -568,7 +568,8 @@ exprt function_call_expr::build_float_conversion(
   const typet &float_type) const
 {
   if (!type_handler_.is_tagged_scalar_type(operand.type()))
-    return python_expr::build_typecast(operand, float_type);
+    return python_expr::build_typecast(
+      converter_.guard_int_to_float(operand, call_), float_type);
   return converter_.dynamic_type_handler_.build_numeric_conversion(
     to_value_expr(operand, converter_.ns),
     float_type,
