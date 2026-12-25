@@ -513,7 +513,6 @@ expr2tc rotate(
       shift(left ? rust_opt::shr : rust_opt::shl, value, complement, false)));
 }
 
-// type indexes rust_mirt::types.
 // The state of valid_value()'s walk through a value.
 struct validity_walkt
 {
@@ -524,6 +523,7 @@ struct validity_walkt
   bool may_dangle = false;
 };
 
+// type indexes rust_mirt::types.
 struct localt
 {
   size_t type;
@@ -732,10 +732,6 @@ private:
     const expr2tc &value,
     size_t type,
     const validity_walkt &walk) const;
-  expr2tc dereferenceable(
-    const expr2tc &pointer,
-    const BigInt &size,
-    const expr2tc &length) const;
   expr2tc valid_reference(
     const expr2tc &value,
     size_t type,
@@ -4414,46 +4410,22 @@ expr2tc convertert::valid_array(
     valid);
 }
 
-// Whether the first and the last of the `size` bytes at `pointer`, or of
-// `length` such elements, can be read. Symex asserts that of each dereference;
-// the comparison itself always holds.
-expr2tc convertert::dereferenceable(
-  const expr2tc &pointer,
-  const BigInt &size,
-  const expr2tc &length) const
+// Whether the byte `offset` after `pointer` can be read. Symex asserts that of
+// the dereference; the comparison itself always holds.
+expr2tc readable(const expr2tc &pointer, const expr2tc &offset)
 {
   const type2tc byte = get_uint8_type();
   const type2tc bytes = pointer_type2tc(byte);
-  const auto readable = [&](const expr2tc &offset) {
-    return lessthanequal2tc(
-      dereference2tc(byte, add2tc(bytes, typecast2tc(bytes, pointer), offset)),
-      constant_int2tc(byte, BigInt(255)));
-  };
-  const type2tc number = size_type2();
-  const expr2tc first = readable(gen_zero(number));
-  if (is_nil_expr(length))
-    return size == 1
-             ? first
-             : expr2tc(and2tc(
-                 first, readable(constant_int2tc(number, size - BigInt(1)))));
-  const expr2tc last = sub2tc(
-    number,
-    mul2tc(number, length, constant_int2tc(number, size)),
-    gen_one(number));
-  // "The total size of the slice must be no larger than isize::MAX."
-  const BigInt most = (BigInt::power2(63) - BigInt(1)) / size;
-  return or2tc(
-    equality2tc(length, gen_zero(number)),
-    and2tc(
-      lessthanequal2tc(length, constant_int2tc(number, most)),
-      and2tc(first, readable(last))));
+  return lessthanequal2tc(
+    dereference2tc(byte, add2tc(bytes, typecast2tc(bytes, pointer), offset)),
+    constant_int2tc(byte, BigInt(255)));
 }
 
 // A reference is not null, is aligned for its pointee and does not dangle: its
-// pointee is in a live allocation. An alignment that `repr(align)` raises is
-// not required: a field of such a type may be placed at less (see object_type).
-// Of a pointee with a `dyn` or slice tail neither the alignment nor the
-// allocation is checked.
+// pointee's first and last bytes can be read. An alignment that `repr(align)`
+// raises is not required: a field of such a type may be placed at less (see
+// object_type). Of a pointee with a `dyn` or slice tail neither the alignment
+// nor the allocation is checked.
 expr2tc convertert::valid_reference(
   const expr2tc &value,
   size_t type,
@@ -4478,12 +4450,25 @@ expr2tc convertert::valid_reference(
   }
   if (walk.may_dangle || !size)
     return valid;
-  const expr2tc length =
-    slice ? expr2tc(member2tc(size_type2(), value, "len")) : expr2tc();
   // An object takes the lowered size, which may differ from rustc's.
+  const type2tc number = size_type2();
   const BigInt lowered = type_byte_size(types[pointee]);
-  return and2tc(
-    valid, dereferenceable(pointer, std::min(BigInt(size), lowered), length));
+  const expr2tc end =
+    constant_int2tc(number, std::min(BigInt(size), lowered) - BigInt(1));
+  const expr2tc first = readable(pointer, gen_zero(number));
+  if (!slice)
+    return and2tc(valid, and2tc(first, readable(pointer, end)));
+  const expr2tc length = member2tc(number, value, "len");
+  const expr2tc last = mul2tc(
+    number,
+    sub2tc(number, length, gen_one(number)),
+    constant_int2tc(number, lowered));
+  // "The total size of the slice must be no larger than isize::MAX."
+  const BigInt most = (BigInt::power2(63) - BigInt(1)) / BigInt(size);
+  const expr2tc in_memory = and2tc(
+    lessthanequal2tc(length, constant_int2tc(number, most)),
+    and2tc(first, readable(pointer, add2tc(number, last, end))));
+  return and2tc(valid, or2tc(equality2tc(length, gen_zero(number)), in_memory));
 }
 
 expr2tc convertert::valid_fields(
