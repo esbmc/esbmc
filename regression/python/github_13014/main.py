@@ -6,6 +6,20 @@ def local() -> int:
     return first + b[4]
 
 
+def other() -> int:
+    c = b"unrelated"
+    return len(c)
+
+
+class A:
+
+    def grow(self) -> int:
+        b = b"abc"
+        n = len(b)
+        b = b"pqrst"
+        return n * 10 + len(b)
+
+
 a = b"abc"
 x = a[0]
 a = b"pqrst"
@@ -27,3 +41,11 @@ c += b"!"
 assert z == 121 and c[4] == 33 and len(c) == 5
 
 assert local() == 97 + 116
+assert other() == 9
+assert A().grow() == 35
+
+d = b"abc"
+d = b"pqrst"
+for i in range(1):
+    d = b"uvwxy"
+assert d[0] == 117 and len(d) == 5

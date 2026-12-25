@@ -3123,6 +3123,7 @@ private:
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id) const;
+  bool may_have_retype_slot(const exprt &lhs) const;
   bool is_bytes_resize_rebind(
     const exprt &lhs,
     const exprt &rhs,

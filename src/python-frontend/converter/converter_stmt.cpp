@@ -7689,6 +7689,21 @@ bool python_converter::is_numpy_array_reshape_rebind(
            *ast_json, symbol->name.as_string(), current_func_name_, false);
 }
 
+// Whether the variable @p lhs may hold its value in a slot of retype_aliases_.
+bool python_converter::may_have_retype_slot(const exprt &lhs) const
+{
+  if (!lhs.is_symbol())
+    return false;
+  if (type_utils::is_bytes_array(lhs.type()))
+    return current_class_name_.empty() || !current_func_name_.empty();
+  return current_class_name_.empty() && loop_body_depth_ == 0;
+}
+
+static bool is_used_by_nested_scope(
+  const nlohmann::json &node,
+  const std::string &name,
+  bool nested = false);
+
 // A bytes rebound to one of another length: the length lives in the array's
 // type, so retyping the symbol in place would garble every earlier read.
 bool python_converter::is_bytes_resize_rebind(
@@ -7697,14 +7712,12 @@ bool python_converter::is_bytes_resize_rebind(
   const std::string &lhs_id,
   const symbol_id &sid) const
 {
-  const nlohmann::json &scope =
-    enclosing_function_node_ ? (*enclosing_function_node_)["body"] : *ast_json;
   // A while test counts as a loop: it runs again after a walrus in it.
   return block_nesting_ == function_body_depth_ + 1 && numpy_loop_depth_ == 0 &&
          sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
          resizes_bytes(lhs.type(), rhs.type()) &&
          symbol_table_.find_symbol(lhs_id)->get_value().is_not_nil() &&
-         !is_read_in_other_scope(scope, sid.get_object(), "@", false);
+         !is_used_by_nested_scope(current_scope_body(), sid.get_object());
 }
 
 // A NumPy array rebound to a view of itself, `x = x[1]`: retyping x in
@@ -9484,10 +9497,9 @@ void python_converter::get_var_assign(
     // rebinding to the existing fallback there preserves the pre-#5716 verdict
     // (see github_3647_15_fail). Class bodies are excluded via
     // current_class_name_: their attribute symbols are managed separately by
-    // python_class_builder.
-    if (
-      current_class_name_.empty() && lhs_symbol && lhs.is_symbol() &&
-      loop_body_depth_ == 0)
+    // python_class_builder. A bytes is let through in both: a store in a loop
+    // must reach the slot an earlier rebinding took (#13014).
+    if (lhs_symbol && may_have_retype_slot(lhs))
     {
       // The LHS lookup above returns the ORIGINAL symbol. If this variable was
       // already retyped, its live value lives in the alias target; resolve to
@@ -10158,7 +10170,7 @@ static bool binds_locally(const nlohmann::json &def, const std::string &name)
 static bool is_used_by_nested_scope(
   const nlohmann::json &node,
   const std::string &name,
-  bool nested = false)
+  bool nested)
 {
   const std::string type = node.is_object() ? node.value("_type", "") : "";
   const bool function =
