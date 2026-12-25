@@ -1011,7 +1011,8 @@ struct numeric_bindingt
   bool in_block;
 };
 
-// The kind of number a call returns: "int", "float" or "" when not known.
+// The kind of number a call returns or an augmented assignment stores: "int",
+// "float" or "" when not known.
 using call_kindt = std::function<std::string(const nlohmann::json &)>;
 
 // The kind of number a binding of `name` stores: "int" (bool included),
@@ -1158,6 +1159,31 @@ inline void record_numeric_binding(
     bindings.push_back({number, stmt["value"], nested});
 }
 
+// Records the number an augmented assignment stores in `name`, as
+// record_numeric_binding does. Its operand is not the value it stores, so the
+// statement itself stands for that value.
+inline void record_augmented_binding(
+  const nlohmann::json &stmt,
+  const std::string &name,
+  bool nested,
+  int before,
+  std::vector<numeric_bindingt> &bindings,
+  const call_kindt &call_kind)
+{
+  if (
+    stmt.value("_type", "") != "AugAssign" ||
+    stmt["target"].value("_type", "") != "Name" ||
+    stmt["target"].value("id", "") != name)
+    return;
+  const std::string number = call_kind(stmt);
+  if (number.empty())
+    return;
+  const int line = line_field(stmt, "lineno");
+  if (!nested && line >= 0 && line < before)
+    bindings.clear();
+  bindings.push_back({number, stmt, nested});
+}
+
 // The number bindings of `name` in `body`, outside nested scopes, that are
 // live at line `before`. With `include_later`, those starting after it count
 // too, as they do inside a loop that spans it.
@@ -1180,6 +1206,7 @@ inline void collect_numeric_bindings(
       continue;
     record_numeric_binding(
       stmt, name, nested, before, bindings, call_kind, module_body);
+    record_augmented_binding(stmt, name, nested, before, bindings, call_kind);
     const bool later = include_later || loop_spans(stmt, before);
     for (const char *key : {"body", "orelse", "finalbody", "handlers", "cases"})
       if (stmt.contains(key) && stmt[key].is_array())
