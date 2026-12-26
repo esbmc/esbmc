@@ -4526,6 +4526,10 @@ beside its niche keeps a tag of its own, which a write to the niche does not rea
 
 Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
 
+### Challenge 23 (`Vec` part 1): `<[T; N]>::try_from(Vec<T>)` (PR vrs/vec-try-into-array)
+
+Status: in progress (this PR). Chosen as the next item of the entry below.
+
 ### Challenge 23 (`Vec` part 1): `Vec::from_raw_parts` (PR vrs/vec-from-raw-parts)
 
 Status: done in this PR (`vrs/vec-from-raw-parts`, esbmc#13551). Chosen as the next item of the entry
