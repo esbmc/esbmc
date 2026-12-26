@@ -4203,6 +4203,17 @@ void convertert::check_aligned(
   body.push_back(assertion(is_aligned(address(pointer), align), message, loc));
 }
 
+// Whether a value of the type is integers and padding only, so that a copy of
+// its bytes is a copy of the value.
+bool is_plain_integers(const type2tc &type)
+{
+  if (is_array_type(type))
+    return is_plain_integers(to_array_type(type).subtype);
+  if (is_struct_type(type))
+    return std::ranges::all_of(to_struct_type(type).members, is_plain_integers);
+  return is_bv_type(type);
+}
+
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
 // unsafe code: undefined behaviour unless both ranges are valid for `count`
 // elements of `T`; `copy_nonoverlapping` also requires that they do not
@@ -4246,28 +4257,65 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
       check));
   }
   copy_tracked(source, target, bytes, loc);
-  if (is_bv_type(element) && !type_byte_size(element).is_zero())
+  // symex copies the range in one assignment, whatever the count
+  const auto copy_bytes =
+    [&](const expr2tc &from, const expr2tc &to, const expr2tc &length) {
+      read_range_ends(from, length, loc);
+      read_range_ends(to, length, loc);
+      const type2tc untyped = pointer_type2tc(get_empty_type());
+      body.push_back(code_function_call2tc(
+        expr2tc(),
+        copy_function(overlapping),
+        std::vector<expr2tc>{
+          typecast2tc(untyped, to), typecast2tc(untyped, from), bytes},
+        loc));
+    };
+  const BigInt size = type_byte_size(element);
+  if (is_bv_type(element) && !size.is_zero())
   {
-    // symex copies the range in one assignment, whatever the count
-    read_range_ends(source, count, loc);
-    read_range_ends(target, count, loc);
-    const type2tc untyped = pointer_type2tc(get_empty_type());
-    body.push_back(code_function_call2tc(
-      expr2tc(),
-      copy_function(overlapping),
-      std::vector<expr2tc>{
-        typecast2tc(untyped, target), typecast2tc(untyped, source), bytes},
-      loc));
+    copy_bytes(source, target, count);
     return;
+  }
+  const std::string label =
+    "copy" + std::to_string(object.operands.data[1].value);
+  // symex reads a struct through `source + i` only where one starts in the
+  // object, but the range may start inside an element (esbmc#13242).
+  const bool by_bytes = size > 1 && is_plain_integers(element);
+  if (by_bytes)
+  {
+    const auto inside = [&](const expr2tc &pointer) {
+      return notequal2tc(
+        modulus2tc(
+          size_type2(),
+          offset_of(pointer),
+          constant_int2tc(size_type2(), size)),
+        gen_zero(size_type2()));
+    };
+    body.push_back(code_ifthenelse2tc(
+      or2tc(inside(source), inside(target)),
+      code_goto2tc(label + "_bytes", loc),
+      expr2tc(),
+      loc));
   }
   copy_loop(
     target,
     source,
     count,
     place(object.operands.data[1]).first,
-    "copy" + std::to_string(object.operands.data[1].value),
+    label,
     overlapping,
     loc);
+  if (!by_bytes)
+    return;
+  const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
+  const type2tc byte_pointer = pointer_type2tc(get_uint8_type());
+  body.push_back(code_goto2tc(label + "_done", loc));
+  body.push_back(code_label2tc(label + "_bytes", empty(), loc));
+  copy_bytes(
+    typecast2tc(byte_pointer, source),
+    typecast2tc(byte_pointer, target),
+    bytes);
+  body.push_back(code_label2tc(label + "_done", empty(), loc));
 }
 
 // Copies `count` elements one at a time, each through its own dereferences. An
