@@ -6535,8 +6535,43 @@ Named by the `HashMap` increment (#13542). No irep2 extension, no FFI change, no
 Two false proofs, named by the `HashMap` and `HashSet` increments. No irep2 extension, no FFI change, no C++ change and
 no shared code. The other construct first in the ranking, `write!` to a `String`, depends on #13573.
 
-- Fixtures (new, 26): `hash_map_growth_*` (15), `hash_set_growth_*` (10) and `hash_map_bucket_reuse_fail` (`KNOWNBUG`).
+- Fixtures (new, 28): `hash_map_growth_*` (17), `hash_set_growth_*` (10) and `hash_map_bucket_reuse_fail` (`KNOWNBUG`).
   `hash_map_growth_dangling_fail` and `hash_set_growth_dangling_fail` are no longer `KNOWNBUG`. Master proves each
-  `_growth_*_fail`, also `hash_map_growth_address_fail`, which has no `unsafe` code, and reports a false alarm on
+  `_growth_*_fail`, also `hash_map_growth_address_fail` and `_coerced_fail`, which have no `unsafe` code, and reports a false alarm on
   `hash_map_growth_removed_pass`.
-@@REST@@
+- GOTO (`hash_map_growth_present_fail`, in `HashMap::relocate`): `slot=Node::slot_mut(_7)`, `IF moved == 0 THEN GOTO 3`,
+  `_9=mem::replace(slot, _10)`, `_8=moving_collections::place(_9)`, the drop of the old box, `_19->slot=_8`. In
+  `Table::reserve`: `_6=self->left`, `_4=additional <= _5`, `ASSERT !_8_overflow` for `len + additional`, `_9=_10 < 16`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2501/2501, Z3 4.13.3
+  2496/2496; 5 are pinned to Bitwuzla, 4 of them new. Those without a hash table, which no later commit reaches, ran
+  before the last commits. Unit tests: 995/995. Built with LLVM 18.1.3.
+- Pinned: `hash_map_growth_symbolic_*`, `hash_set_growth_reserve_fail` and `hash_set_growth_tombstone_fail`. Z3 gives no
+  verdict in 120 s (none in 25 min for `hash_map_growth_symbolic_pass`), so the two solvers do not disagree. The last takes 35 to
+  90 s with Bitwuzla and is `THOROUGH`.
+- One source for two modules: a box in each node of a map that cannot be observed to move, even one that is always `None`,
+  made `hash_map_drain_pass`, `hash_map_drop_order_*` and `hash_map_dyn_pass` exceed 120 s under Z3.
+- Native oracle: the 15 `_pass` fixtures agree. `hash_map_growth_address_fail` and `_coerced_fail` panic at the comparison that
+  ESBMC reports with another message. The other 12 read freed memory, which does not panic reliably.
+- Miri (nightly-2026-05-01, Tree Borrows): reports 11 of those 12 as dangling. Two differ: it uses hashbrown's groups of 8
+  bytes, so the table of `hash_set_growth_small_pass` is smaller; and the layout that
+  `hash_set_growth_tombstone_fail` needs is rare: natively the set moves in 84 of 1000000 runs, and in none with one element less.
+- Kani: not run on the fixtures. Its compiler panics on `RandomState::new`.
+- Mutation: each of 20 mutants fails a fixture: `insert` that looks up first; `entry` that always or never makes room; no
+  `reserve`; a `shrink_to_fit` that never or always moves; a removal that keeps no room, no tombstones, or tombstones in any table; a
+  least capacity of 3 or 14 for two bytes; a table lost by `clone`, `clear`, `drain`, `with_capacity` or the set
+  operators; no room after `clear`; insertions not counted; entries that never move, or only in `unsafe` crates.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped), Bitwuzla, 30 s, 3 GB.
+  No harness changes outcome.
+
+| Outcome (per harness) | master `6602829f0` | this PR |
+|---|---|---|
+| verdict matches Kani | 319 (39.4%) | 319 (39.4%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 41 (5.1%) | 41 (5.1%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: a removed entry's bucket taken by a new entry (`hash_map_bucket_reuse_fail`), a false proof; then `write!` to a
+  `String`.
