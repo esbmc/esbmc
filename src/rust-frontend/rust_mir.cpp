@@ -4242,6 +4242,14 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     constant_int2tc(size_type2(), type_byte_size(element)));
   for (const expr2tc &pointer : {source, target})
     check_aligned(pointer, object.variant, "copy of a misaligned pointer", loc);
+  const BigInt size = type_byte_size(element);
+  // `bytes` must not wrap: no object is larger than isize::MAX bytes.
+  if (!size.is_zero())
+    body.push_back(assertion(
+      lessthanequal2tc(
+        count, constant_int2tc(size_type2(), (BigInt::power2(63) - 1) / size)),
+      "copy of more than isize::MAX bytes",
+      loc));
   if (!overlapping)
   {
     const expr2tc from = offset_of(source);
@@ -4270,7 +4278,6 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
           typecast2tc(untyped, to), typecast2tc(untyped, from), bytes},
         loc));
     };
-  const BigInt size = type_byte_size(element);
   if (is_bv_type(element) && !size.is_zero())
   {
     copy_bytes(source, target, count);
