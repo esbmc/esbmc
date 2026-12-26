@@ -12,6 +12,9 @@ CC_DIAGNOSTIC_POP()
 #include <AST/build_ast.h>
 #include <clang-c-frontend/c_preprocess.h>
 #include <boost/filesystem.hpp>
+#include <climits>
+#include <cstdio>
+#include <cstring>
 #include <c2goto/cprover_library.h>
 #include <clang-c-frontend/clang_c_adjust.h>
 #include <clang-c-frontend/clang_c_convert.h>
@@ -81,6 +84,28 @@ static void add_byte_order_macros(std::vector<std::string> &compiler_args)
   compiler_args.emplace_back(big ? "-U__LITTLE_ENDIAN__" : "-U__BIG_ENDIAN__");
   compiler_args.emplace_back(
     big ? "-D__BIG_ENDIAN__=1" : "-D__LITTLE_ENDIAN__=1");
+}
+
+/// The SDK found at build time. A released macOS binary runs on machines that
+/// keep it elsewhere, so there ask xcrun, whose own error names the remedy.
+static const std::string &default_sysroot()
+{
+  static const std::string sysroot = [] {
+    std::string path = ESBMC_C2GOTO_SYSROOT;
+#ifdef __APPLE__
+    if (boost::filesystem::is_directory(path))
+      return path;
+    if (FILE *out = popen("xcrun --sdk macosx --show-sdk-path", "r"))
+    {
+      char line[PATH_MAX];
+      if (fgets(line, sizeof(line), out))
+        path.assign(line, strcspn(line, "\n"));
+      pclose(out);
+    }
+#endif
+    return path;
+  }();
+  return sysroot;
 }
 
 void clang_c_languaget::build_compiler_args(
@@ -231,7 +256,7 @@ void clang_c_languaget::build_compiler_args(
   if (!sysroot.empty())
     compiler_args.push_back("--sysroot=" + sysroot);
   else
-    compiler_args.emplace_back("--sysroot=" ESBMC_C2GOTO_SYSROOT);
+    compiler_args.push_back("--sysroot=" + default_sysroot());
 
   for (const auto &inc : config.ansi_c.include_files)
   {
