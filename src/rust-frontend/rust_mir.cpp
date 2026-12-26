@@ -4979,14 +4979,14 @@ void convertert::find_maybe_uninit()
     if (info.kind == rust_typet::array)
       found = holds(info.pointee);
     else if (is_aggregate(info.kind) || info.kind == rust_typet::enum_)
-      found = std::any_of(
-                info.validity.data,
-                info.validity.data + info.validity.size,
-                [](const rust_validityt &validity) {
-                  return validity.kind == rust_validity_kindt::any;
-                }) ||
-              std::any_of(
-                info.fields.data, info.fields.data + info.fields.size, holds);
+      found |= std::any_of(
+                 info.validity.data,
+                 info.validity.data + info.validity.size,
+                 [](const rust_validityt &validity) {
+                   return validity.kind == rust_validity_kindt::any;
+                 }) ||
+               std::any_of(
+                 info.fields.data, info.fields.data + info.fields.size, holds);
     maybe_uninit.push_back(found);
   }
 }
@@ -5086,21 +5086,31 @@ void convertert::copy_values(const rust_statementt &object)
   if (object.dst.is_local != 1)
     return;
   auto [dst, type] = place(object.dst);
+  const auto loc = location(object.line);
   if (!maybe_uninit[type])
     return;
-  const auto loc = location(object.line);
   const bool followed = locals[object.dst.value].followed;
   const expr2tc start = followed_address(object.dst);
   const auto &info = mir.types.data[type];
   switch (object.op)
   {
   case rust_opt::use:
+  case rust_opt::maybe_uninit_array:
     copy_value(object.lhs, start, type, loc);
     return;
   case rust_opt::union_aggregate:
-    if (info.kind == rust_typet::struct_ && !object.variant)
+  {
+    const bool is_union = info.kind == rust_typet::union_;
+    if (!is_union && !object.variant)
       deinitialise(object.dst, loc);
+    else
+      copy_value(
+        object.operands.data[0],
+        start,
+        info.fields.data[is_union ? object.variant : 0],
+        loc);
     return;
+  }
   case rust_opt::repeat:
   {
     if (!start)

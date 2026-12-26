@@ -2,9 +2,8 @@ use std::mem::MaybeUninit;
 
 fn main() {
     let mut u = MaybeUninit::new(7u32);
-    let p = u.as_ptr();
+    assert!(unsafe { u.as_ptr().read() } == 7);
     u = MaybeUninit::uninit();
-    let x = unsafe { *p };
+    let x = unsafe { u.as_ptr().read() };
     assert!(x == x);
-    let _ = u;
 }

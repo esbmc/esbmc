@@ -4380,7 +4380,7 @@ crates keep these verdicts and all 2015 Rust fixtures pass under both solvers.
 Bounded evidence (3 elements); no challenge is solved.
 
 **Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
-(esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum; padding of a `Box::new`
+(esbmc#13501, fixed below); an uninitialised payload of an enum; padding of a `Box::new`
 value, and padding that a typed write makes uninitialised again.
 
 Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
@@ -4388,4 +4388,35 @@ esbmc#13400 and `Vec::from_raw_parts`. esbmc#13361 is claimed (esbmc#13503).
 
 ### Native frontend: reads of uninitialised stack memory (esbmc#13501)
 
-Status: in progress (this PR, `vrs/fix-13501-uninit-stack`).
+Status: done in this PR (`vrs/fix-13501-uninit-stack`, esbmc#13529). Chosen by the rule that a wrong verdict
+outranks a missing feature; `MaybeUninit::assume_init` (esbmc#13400) also needs it to be sound.
+
+The byte that esbmc#12850 follows may now also be one of a `MaybeUninit::uninit()`. It moves with copies by
+value, arguments, results and `Box::new`, and writes to a local by name initialise it.
+
+Measured 2026-12-26 on ESBMC 8.9.0, master `cc025a420` with and without this PR, Linux x86_64, LLVM 18.1.3,
+Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged) except the Ch8 and Ch30 crates' code. CBMC was run only through Kani 0.69.0 on
+the fixtures.
+
+52 fixtures, 49 of them new: master fails the 25 that read uninitialised memory, this PR passes all under
+both solvers, and Miri agrees with all.
+
+False alarms: none found. Of the 1745 crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), 280 are lowered differently. Plain `esbmc main.rs`, 20 s:
+
+| Crates lowered differently | Bitwuzla and Z3, the same on master and with this PR |
+|---|---|
+| `uninit_vec` (224) | 224 as expected |
+| Ch23 (30) | 24 as expected, 6 without a verdict |
+| Ch17 `get_disjoint_unchecked_mut` (4) | 4 as expected |
+| Ch8 (22) | no verdict in the 12 (Bitwuzla) and 9 (Z3) measured before the last change; the others were not run |
+
+The time for the first three rows grows by 5% under Z3 and by less than 1% under Bitwuzla.
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, false proofs.** Bytes of a union outside the field it was built with (esbmc#13531, found on
+the way), an uninitialised payload of an enum, and padding, as for the heap.
+
+Next: `MaybeUninit::assume_init` (esbmc#13400), then `Vec::from_raw_parts`.
