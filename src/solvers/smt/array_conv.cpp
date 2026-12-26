@@ -408,7 +408,9 @@ smt_astt array_convt::unbounded_array_ite(
 
   array_ast *newarr = new_ast(thesort);
   newarr->base_array_id = new_arr_id;
-  newarr->array_update_num = array_updates[true_arr->base_array_id].size();
+  // The ite is recorded as an update of new_arr_id below, so it is numbered
+  // among that array's updates, not those of the true operand (#13493).
+  newarr->array_update_num = array_updates[new_arr_id].size();
 
   struct array_with w;
   w.converted = false;
