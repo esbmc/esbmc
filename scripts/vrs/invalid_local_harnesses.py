@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write native-frontend harness crates for the behaviour "producing an invalid
 value", which most verify-rust-std challenges exclude (esbmc#13323, esbmc#13387,
-esbmc#13430, esbmc#13446).
+esbmc#13430, esbmc#13446, esbmc#13361).
 
 Each crate writes nondeterministic bits to a local through a raw pointer, or to
 a `MaybeUninit`, and then reads the local by its name in one way. OUT/<name>/
@@ -15,6 +15,8 @@ import sys
 
 # Type, the integer that holds its bits, an initial value, the valid bits.
 TYPES = {
+    "bool": ("bool", "u8", "true", "x <= 1"),
+    "tuple_bool": ("(bool,)", "u8", "(true,)", "x <= 1"),
     "char": ("char", "u32", "'a'", "x < 0xD800 || (x > 0xDFFF && x <= 0x10FFFF)"),
     "enum": ("Level", "u8", "Level::Low", "x == 1 || x == 2"),
     "option_char": ("Option<char>", "u32", "Some('a')",
