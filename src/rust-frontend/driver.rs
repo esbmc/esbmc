@@ -2016,17 +2016,18 @@ fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
 fn box_drop_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     box_impl_trait(tcx, def).is_some_and(|t| tcx.is_lang_item(t, LangItem::Drop))
 }
+// Whether a box of `t` owns no memory. One of an uninhabited type cannot exist.
 fn zero_sized<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     tcx.layout_of(env.as_query_input(t))
-        .is_ok_and(|layout| layout.is_zst())
+        .is_ok_and(|layout| layout.is_zst() && !layout.is_uninhabited())
 }
 // The size and alignment a box passes to `dealloc` when dropped. None for a
-// pointee that is unsized, zero-sized (never allocated) or whose size in the
+// pointee that is zero-sized (never allocated) or whose size in the
 // frontend is not rustc's: that drop is not checked.
 fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let env = ty::TypingEnv::fully_monomorphized();
-    let inner = freed_globally(tcx, t).filter(|inner| inner.is_sized(tcx, env))?;
+    let inner = freed_globally(tcx, t)?;
     let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
     (!layout.is_zst() && rust_layout(tcx, inner, 0)).then(|| {
         [layout.size.bytes(), layout.align.abi.bytes()]
@@ -7849,6 +7850,16 @@ fn lower<'tcx>(
                     ("alloc", "std::alloc::handle_alloc_error", [_], None) => {
                         t.op = Op::Panic;
                         message = "memory allocation failed".into();
+                    }
+                    // `Box::drop` of an unsized pointee. The layout is not checked: it
+                    // has rustc's size, which the frontend's type may not have.
+                    ("core", _, [_, pointer, _], Some(target))
+                        if tcx.item_name(id).as_str() == "deallocate"
+                            && box_drop_method(tcx, body.source.def_id()) =>
+                    {
+                        t.op = Op::Free;
+                        t.arg = ctx.raw_pointer(&pointer.node)?;
+                        t.target = target.as_usize();
                     }
                     // The global allocator's symbols, which `alloc::alloc`
                     // inlines. The C++ side models them as `malloc`, `realloc`
