@@ -666,6 +666,14 @@ increment granularity. ESBMC stops with an error if `--k-step` or
 `--base-k-step` is not smaller than `--max-k-step`, or if `--base-k-step` is
 below 1.
 
+`--k-step-factor F` multiplies k by F before adding `--k-step`, so
+`--k-step-factor 2` checks k = 1, 3, 7, 15, ... and reaches k = 1023 in ten
+steps. No violation is missed between them: the base case at a bound also
+checks every shorter execution. It helps when a bug or a proof needs a large
+k, such as a loop over a 1000-byte buffer, and keeps the small bounds that a
+large `--k-step` would skip. `--k-induction-parallel` rejects a factor other
+than 1 ([#13445](https://github.com/esbmc/esbmc/issues/13445)).
+
 Under `--k-induction`, `--bidirectional` carries each failed inductive step
 into the next. When the step's counterexample violates an assertion inside a
 loop, ESBMC reads the value each of the loop's variables had where the
