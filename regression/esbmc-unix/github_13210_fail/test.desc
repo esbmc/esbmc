@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 5 --smt-thread-guard --z3
+^VERIFICATION FAILED$
