@@ -5988,6 +5988,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             // A borrow of a `()` field points at a fresh `()`.
             Rvalue::Ref(_, _, p) => {
+                let t = p.ty(&self.body.local_decls, self.tcx).ty;
+                if p.is_indirect() && no_value(self.tcx, t).is_some() {
+                    self.push_validity(self.local(*p)?, t, false)?;
+                }
                 s.op = Op::Ref;
                 s.lhs = if self.unit_union_field(*p) {
                     let unit = FfiOperand {
@@ -7576,10 +7580,16 @@ fn lower<'tcx>(
                 // `Box::from_raw` takes the pointer `into_raw` returned: the
                 // start of a heap object of `T`'s size and alignment, or, for
                 // a zero-sized `T`, any aligned address that is not null, which
-                // `NonNull` checks.
+                // `NonNull` checks. No box of a `T` without values is valid.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
                         let layout = element_layout(fn_args)?;
+                        if layout.is_uninhabited() {
+                            let (local, mut projection) = ctx.operand_place(&pointer.node)?;
+                            projection.push(Projection::Deref);
+                            let boxed = fn_args.type_at(0);
+                            ctx.push_validity(ctx.slot(local, projection), boxed, false)?;
+                        }
                         let pointer = ctx.operand(&pointer.node)?;
                         let check = if layout.is_zst() {
                             aligned(pointer, layout.align.abi)

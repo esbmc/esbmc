@@ -48,6 +48,7 @@ STATIC=""
 COVERAGE=OFF
 LINKER=""
 RUST=OFF
+PORTABLE=OFF
 # The frontend links this exact compiler; see src/rust-frontend/CMakeLists.txt.
 RUST_TOOLCHAIN="nightly-2026-05-01"
 # ESBMC uses Clang-18 APIs (e.g. isExplicitObjectMemberFunction); 18 is the
@@ -232,6 +233,9 @@ prepare_platform_config() {
         "-DLLVM_DIR=/opt/homebrew/opt/llvm@$CLANG_VERSION"
         "-DClang_DIR=/opt/homebrew/opt/llvm@$CLANG_VERSION"
       )
+      if [[ "$PORTABLE" == "ON" ]]; then
+        BASE_ARGS+=("-DESBMC_CLANG_HEADERS_BUNDLED=On")
+      fi
 
       SOLVER_FLAGS+=("-DENABLE_GOTO_CONTRACTOR=OFF" "-DENABLE_Z3=ON")
       ;;
@@ -592,7 +596,9 @@ run_install_esbmc() {
       log "No further steps needed for Ubuntu"
       ;;
     Darwin)
-      log "No further steps needed for macOS"
+      if [[ "$PORTABLE" == "ON" ]]; then
+        "$SCRIPT_DIR/ci/bundle_macos_libraries.sh" "$ROOT_DIR/release"
+      fi
       ;;
     *)
       error "unsupported OS '$OS'"
@@ -620,6 +626,7 @@ Options [defaults]:
   -x ON|OFF  enable/disable esbmc cheri [OFF]
   -k ON|OFF  enable/disable coverage instrumentation (GCC/Clang --coverage) [OFF]
   -R ON|OFF  enable/disable the Rust frontend; needs rustup [OFF]
+  -P ON|OFF  bundle the Homebrew libraries and clang headers (macOS) [OFF]
   -l LINKER  auto, mold, lld, gold or default (see ESBMC_LINKER) [auto]
 
 Commands:
@@ -638,7 +645,7 @@ USAGE
 }
 
 # Setup build flags (release, debug, sanitizer, ...)
-while getopts "hb:s:e:r:R:dS:c:CB:x:k:l:" flag; do
+while getopts "hb:s:e:r:R:P:dS:c:CB:x:k:l:" flag; do
   case "$flag" in
     h)
       usage
@@ -662,6 +669,10 @@ while getopts "hb:s:e:r:R:dS:c:CB:x:k:l:" flag; do
     R)
       require_on_off "-R" "$OPTARG"
       RUST="$OPTARG"
+      ;;
+    P)
+      require_on_off "-P" "$OPTARG"
+      PORTABLE="$OPTARG"
       ;;
     d)
       set -x
