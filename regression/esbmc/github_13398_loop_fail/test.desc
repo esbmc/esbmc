@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 3
+assertion \*q == 8$
+^VERIFICATION FAILED$

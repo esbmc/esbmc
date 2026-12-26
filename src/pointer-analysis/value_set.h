@@ -12,6 +12,7 @@
 #include <util/base/numbering.h>
 #include <util/expr/type_byte_size.h>
 #include <util/persistent_map.h>
+#include <unordered_set>
 
 /** Code for tracking "value sets" across assignments in ESBMC.
  *
@@ -470,7 +471,7 @@ public:
    *  @return True when the erase succeeds, false otherwise. */
   bool erase(const std::string &name)
   {
-    return values.erase(name);
+    return !carried.count(name) && values.erase(name);
   }
 
   /** Remove the value sets of an object of @p type named @p id: its own and
@@ -481,6 +482,12 @@ public:
     const std::string &id,
     const type2tc &type,
     const std::string &suffix = "");
+
+  /** Record that a propagated value reads the object @p id, of @p type, at a
+   *  generation it may outlive. The read resolves against the object's current
+   *  entries, so its integer ones keep every target from now on (#13398). */
+  void
+  carry(const std::string &id, const type2tc &type, const std::string &suffix);
 
   /** Get the set of things that an expression might point at. Interprets the
    *  given expression, making note of all the pointer variables used by it,
@@ -528,12 +535,7 @@ public:
   /** Delete the value set for the given variable name and suffix. */
   void del_var(const std::string &id, const std::string &suffix)
   {
-    if (suffix.empty())
-    {
-      values.erase(id);
-      return;
-    }
-    values.erase(concat_key(id, suffix));
+    erase(suffix.empty() ? id : concat_key(id, suffix));
   }
 
   /** The map key is `identifier + suffix`. The suffix is empty on the
@@ -926,6 +928,9 @@ public:
    *  consistent within a single goto_symex state's lifetime, and each
    *  symex thread owns its own state. */
   static thread_local object_numberingt object_numbering;
+
+  /** Keys of the entries carry() has marked. */
+  static thread_local std::unordered_set<std::string> carried;
   static thread_local object_number_numberingt obj_numbering_refset;
 
   /** Storage for all the value sets for all the variables in the program. See

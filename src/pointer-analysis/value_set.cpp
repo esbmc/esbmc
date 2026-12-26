@@ -19,6 +19,7 @@
 #include <util/expr/type_byte_size.h>
 
 thread_local object_numberingt value_sett::object_numbering;
+thread_local std::unordered_set<std::string> value_sett::carried;
 thread_local object_number_numberingt value_sett::obj_numbering_refset;
 
 void value_sett::output(std::ostream &out) const
@@ -2121,7 +2122,10 @@ void value_sett::assign_rec(
   {
     std::string identifier = to_symbol2t(lhs).get_symbol_name();
 
-    update_object_map(entryt(identifier, suffix), values_rhs, add_to_sets);
+    update_object_map(
+      entryt(identifier, suffix),
+      values_rhs,
+      add_to_sets || carried.count(identifier + suffix));
   }
   else if (is_dynamic_object2t(lhs))
   {
@@ -2442,6 +2446,25 @@ void value_sett::obj_numbering_deref(unsigned int num)
     object_numbering.erase(num);
     obj_numbering_refset.erase(num);
   }
+}
+
+void value_sett::carry(
+  const std::string &id,
+  const type2tc &type,
+  const std::string &suffix)
+{
+  const type2tc t = is_symbol_type(type) ? ns.follow(type) : type;
+  if (is_struct_type(t) || is_union_type(t))
+  {
+    const std::vector<type2tc> members = struct_union_members(t);
+    const std::vector<irep_idt> names = struct_union_member_names(t);
+    for (std::size_t i = 0; i < members.size(); ++i)
+      carry(id, members[i], suffix + "." + names[i].as_string());
+  }
+  else if (is_array_type(t))
+    carry(id, to_array_type(t).subtype, suffix + "[]");
+  else if (is_bv_type(t) || is_vector_type(t))
+    carried.insert(id + suffix);
 }
 
 void value_sett::erase_object(
