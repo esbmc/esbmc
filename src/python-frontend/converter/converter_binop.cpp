@@ -1772,7 +1772,9 @@ exprt python_converter::with_binding(code_blockt binding, const exprt &value)
 }
 
 /// In \p logical_expr, None next to a list is the null list, as in
-/// `xs if c else None`.
+/// `xs if c else None`. In an `or`, a None name or constant before the last
+/// operand is never the result, so it is False and leaves the type to the
+/// other operands: `w or 1` is an int.
 void python_converter::type_none_operands_as_list(exprt &logical_expr) const
 {
   exprt::operandst &operands = logical_expr.operands();
@@ -1788,6 +1790,15 @@ void python_converter::type_none_operands_as_list(exprt &logical_expr) const
       operands.end(),
       is_none,
       gen_zero(type_handler_.get_list_type()));
+  const auto is_none_value = [&is_none](const exprt &e) {
+    return is_none(e) && (e.is_symbol() || e.is_constant());
+  };
+  if (logical_expr.is_or())
+    std::replace_if(
+      operands.begin(),
+      std::prev(operands.end()),
+      is_none_value,
+      false_exprt());
 }
 
 bool python_converter::is_list_value(const typet &type) const
