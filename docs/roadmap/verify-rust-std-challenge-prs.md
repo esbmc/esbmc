@@ -4634,3 +4634,8 @@ and stay rejected. A loop over a `vec::IntoIter`, or its drop when elements with
 esbmc#13551; esbmc#13553 changes the fixture, and this PR takes that commit. Earlier entries measured with Z3 4.13.3.
 
 Next: `<[T; N]>::try_from(Vec<T>)` (4 crates), then `extend_from_within` of a zero-sized `T` of alignment 4 (2).
+
+### Native frontend: pointers copied out of a `Vec` of structs (esbmc#13564)
+
+Status: in progress (this PR, `vrs/fix-13564-struct-element-pointers`). Chosen as the next item of the entry
+for `<[T; N]>::try_from(Vec<T>)`.
