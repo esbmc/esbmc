@@ -1,2 +1,3 @@
 regression/python/dict_copy_value_type
 regression/python/dict_copy_value_type_fail
+regression/python/dict_copy_str_key_fail
