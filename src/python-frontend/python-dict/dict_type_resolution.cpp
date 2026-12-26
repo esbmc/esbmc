@@ -1,4 +1,5 @@
 #include "python_dict_internal.h"
+#include <set>
 
 using namespace python_expr;
 
@@ -270,8 +271,11 @@ static nlohmann::json stored_value_annotation(
   const nlohmann::json def = json_utils::try_find_function(ast["body"], callee);
   if (def.is_object())
     return def.value("returns", nlohmann::json());
-  // The builtin complex(...) is typed complex, as its name annotates.
-  return callee == "complex" && !json_utils::is_class(callee, ast)
+  // A builtin such as complex(...) or the int() a defaultdict(int) read
+  // stores is typed as its name annotates (#13413).
+  static const std::set<std::string> builtins = {
+    "bool", "complex", "float", "int", "str"};
+  return builtins.count(callee) && !json_utils::is_class(callee, ast)
            ? rhs["func"]
            : nlohmann::json();
 }
