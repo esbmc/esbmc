@@ -4496,5 +4496,31 @@ Next: esbmc#13501 and esbmc#13508 once esbmc#13497 and esbmc#13503 are merged, b
 
 ### Native frontend: the niche of a `bool` (esbmc#13508)
 
-Status: in progress (this PR, `vrs/fix-13508-bool-niche`). Chosen by the rule that a wrong verdict
-outranks a missing feature.
+Status: done in this PR (`vrs/fix-13508-bool-niche`, esbmc#13539). Chosen by the rule that a wrong
+verdict outranks a missing feature: it was the last false proof under "Next" of the previous entries.
+
+Measured 2026-12-26 on ESBMC 8.9.0, master `28c55810f` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged) except the Ch8 and Ch30 crates' code. CBMC was not run on
+these crates.
+
+`scripts/vrs/niche_tag_harnesses.py` gains 56 crates: `Option<bool>`, `Option<Option<bool>>`, `Option`
+of a struct with a `bool`, and `ControlFlow<bool>`, whose byte is nondeterministic and whose
+discriminant alone is read in 7 ways. Plain `esbmc main.rs`, 60 s:
+
+| Result (56 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 0 | 56 (100%) |
+| rejected (raw pointer cast of a type whose layout differs from Rust's) | 56 (100%) | 0 |
+
+Miri agrees with the 56 expected verdicts on 6 boundary inputs each. On master the wrong verdicts need
+a write through a pointer to the payload, as in esbmc#13508.
+
+Lowering of the other generators' crates compared with master: pending.
+
+Bounded evidence; no challenge is solved.
+
+**Found on the way, not fixed, a false proof, also on master.** An enum with an uninhabited variant
+beside its niche keeps a tag of its own, which a write to the niche does not reach (esbmc#13541).
+
+Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
