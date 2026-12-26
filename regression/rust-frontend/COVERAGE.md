@@ -220,8 +220,8 @@ limitations.
 | validity of a `char`, enum or `NonZero` read by name from a local whose address the body takes (`&`, `&mut`, `&raw`), alone or inside arrays, tuples, structs and enum payloads (esbmc#13323) | the `rust_opt::valid_value` assertion of the row above, before the read | supported (this PR) | `github_13323_*`, `validity_local_*` | also for types whose layout is not rustc's (`(char, ())`, `Result<char, String>`), since a pointer to a field reaches the value. Not reported: a `bool` local (esbmc#13361). A local whose address is never taken is not checked: a read or a `transmute` gave it its value. `MaybeUninit::assume_init` is rejected |
 | null and misaligned references (`&T`, `&mut T`, wide ones included) and null `NonNull`s and boxes, read through a pointer, or by name from a local whose address the body takes (esbmc#13387) | the `rust_opt::valid_value` assertion of the two rows above. The driver gives the entry of a reference, and a pattern-typed pointer field, rustc's valid range of the address; the address is a `typecast2t` of the pointer (of `data` in a wide one), and its low bits are 0 for the pointee's alignment | supported, except the cases under Notes (this PR) | `github_13387_*`, `validity_reference_*`, `validity_non_null_*`, `validity_box_null_fail`, `validity_raw_pointer_pass` | null in an `Option<&T>` is `None`. Not reported: a reference to a `dyn` or a slice-tailed struct that is misaligned; an alignment that only `repr(align)` asks for, since the frontend may place such a field at less; a null `fn` pointer |
 | dangling references (`&T`, `&mut T`, slices) read through a pointer, or by name from a local whose address the body takes (esbmc#13430) | the `rust_opt::valid_value` assertion of the row above, whose condition also reads the first and the last byte of the pointee (`dereference2t` of a `typecast2t` to `u8 *`), so that symex reports a pointer into no live object; a slice of nonzero length is at most `isize::MAX` bytes long | supported, except the cases under Notes (this PR) | `github_13430_*`, `dangling_reference_*` | the failure is symex's `dereference failure: ...`. A reference to a zero-sized value or an empty slice, and one inside a `ManuallyDrop` or `MaybeDangling`, may dangle. Not reported: a dangling reference to a `dyn` or a slice-tailed struct; one of whose pointee only the bytes that a larger lowered type has and rustc's has not are outside (`&(u8, (), u64)`) |
-| dangling and misaligned `Box`es of sized values and slices read through a pointer, or by name from a local whose address the body takes (esbmc#13446) | the check of a reference (rows above) for the pointer in a `Box`, the first field of which the driver marks `ValidityKind::Owner`; the `NonNull` in any other type may dangle | supported, except the cases under Notes (this PR) | `github_13446_*`, `dangling_box_*` | a box of a zero-sized value or an empty slice, and one inside a `ManuallyDrop`, may dangle, but is aligned. Not reported: a misaligned or dangling box of a `dyn` or a slice-tailed struct; a box of an uninhabited type (`enum V {}`), nor a reference to one; an alignment that only `repr(align)` asks for. Dropping a box of a zero-sized value made from an address reads FAILED (`invalid pointer freed`), a false alarm. In a function with `unsafe` code, `*b` of a `Box<[T]>` or `Box<dyn Trait>` is rejected |
-| boxes of zero-sized types (esbmc#13521) | none yet | in progress (this PR) | none yet | none yet |
+| dangling and misaligned `Box`es of sized values and slices read through a pointer, or by name from a local whose address the body takes (esbmc#13446) | the check of a reference (rows above) for the pointer in a `Box`, the first field of which the driver marks `ValidityKind::Owner`; the `NonNull` in any other type may dangle | supported, except the cases under Notes (this PR) | `github_13446_*`, `dangling_box_*` | a box of a zero-sized value or an empty slice, and one inside a `ManuallyDrop`, may dangle, but is aligned. Not reported: a misaligned or dangling box of a `dyn` or a slice-tailed struct; a box of an uninhabited type (`enum V {}`), nor a reference to one; an alignment that only `repr(align)` asks for. In a function with `unsafe` code, `*b` of a `Box<[T]>` or `Box<dyn Trait>` is rejected |
+| boxes of zero-sized types: `Box::new`, `Box::from_raw` of any aligned, non-null pointer, drop, leak, `Box<dyn Trait>` and `Box<[T]>` of no bytes (esbmc#13521) | `Box::new` of a zero-sized value allocates nothing: the box holds the address of the empty static for its alignment (`rust_opt::dangling`). Its drop runs the contents' drop glue and no `code_free2t`. A box of an unsized pointee runs alloc's own `Box::drop`, which calls `dealloc` only if `size_of_val` is not zero | supported (this PR) | `github_13521_*`, `box_zero_sized_*`, `box_slice_empty_drop_*` | `from_raw` asserts the alignment, and `NonNull` that the pointer is not null. Two boxes of zero-sized values with one alignment hold equal addresses, as rustc's do |
 | writes through a pointer to an immutable `static`, a promoted constant or a string literal (esbmc#13180) | the driver sets `read_only` when rustc's allocation is immutable; the global's type is then `#constant`, so symex's `write access to const object` check applies to `write`, `*p = v`, `write_bytes`, `swap`, `replace`, `copy` and `copy_nonoverlapping` | supported (this PR) | `github_13180_*`, `immutable_*` | `static mut` and statics with interior mutability stay writable; a copy of 0 elements and a write of a zero-sized value are allowed (the pointer is read instead). Not reported: a write to the bytes of a static outside its `UnsafeCell` when another field has one. The native oracle (each write faults with SIGSEGV) and Miri confirm every fixture; Kani 0.69.0 has no such check and reads the 10 `_fail` ones SUCCESSFUL |
 | reads of heap memory that was never written (esbmc#12850): a typed read through a pointer or reference, in the crate and in library bodies, of a scalar, pointer, array, tuple or struct | one arbitrary heap byte stands for all: the globals `__ESBMC_rust_tracked_object` and `_offset` name it and `__ESBMC_rust_uninit` says that it was allocated and not written since. `alloc` and the new part of a `realloc` may choose it (`code_assign2t` of an `if2t` on an unassigned local), a write through a pointer, `write_bytes` and `write_unaligned` initialise it, `copy`, `swap` and `realloc` move it. Before a read, a `code_assert2t` states that it is not uninitialised data of the read type (`read of uninitialised memory`) | supported, except the reads under Notes (this PR) | `github_12850_*`, `uninit_heap_*` | only in crates with `unsafe` code. Padding, `()`, `MaybeUninit` and unions need no initialised byte, and a write of one of these counts as writing them all. Not reported: an uninitialised payload of an enum, or an enum whose tag is a niche, unless its value is invalid; padding of a `Box::new` value, and padding that a typed write makes uninitialised again; uninitialised stack memory, also when copied there from the heap (esbmc#13501, `KNOWNBUG`). Miri confirms every fixture; the native run has no such check |
 | writes through a pointer to an immutable `let` binding or parameter (esbmc#13276) | the driver sets `read_only` on a named local without `mut`; its symbol's type then has `#immutable_binding`, which symex's `write access to const object` check reads. Assignments by name, which initialise the binding, are not checked | supported (this PR) | `github_13276_*`, `immutable_binding_*` | only in bodies of the crate. A type with a destructor is esbmc#13374's row. Not reported: a type with an `UnsafeCell` anywhere in it. Miri confirms every fixture; the native run and Kani 0.69.0 have no such check |
@@ -1694,10 +1694,7 @@ changed line were each reported as disagreements.
   a `dyn` value a dispatcher over the types coerced to it; a shim reaching std or alloc code (`Vec`,
   `Rc`) is rejected there. Unwinding is not modelled (`-Cpanic=abort`): after
   a panic no destructor runs. Allocation failure is assumed away (natively `Box::new` aborts;
-  Kani does the same). A box of a zero-sized type is allocated as a 1-byte
-  (`()`) or empty object, where Rust allocates nothing, so a forgotten
-  zero-sized box is a false `forgotten memory` failure under
-  `--memory-leak-check`; an over-aligned `T` (`#[repr(align(64))]`) gets
+  Kani does the same). An over-aligned `T` (`#[repr(align(64))]`) gets
   ESBMC's unpadded size, which safe code cannot observe.
 - `--symbol-table-only` is rejected for Rust, so lowered symbols are checked
   through `--goto-functions-only` only.
@@ -5940,6 +5937,32 @@ no FFI change, no C++ change and no shared code: `lowerable` accepts rustc's clo
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `c6112f7`, 807 harnesses, 318 dropped), Bitwuzla,
   30 s, 3 GB. No harness changes outcome.
+
+## Zero-sized boxes increment (esbmc#13521)
+
+A box of a zero-sized value was a `malloc` of one byte or none, and its drop a `free`, so dropping one made
+from `NonNull::dangling()` was a false alarm. No irep2 extension, no FFI change, no C++ change and no shared
+code.
+
+- Fixtures (new, 12): those in the matrix row. `ptr_eq_boxed_unit_fail` now expects its assertion to fail, as it
+  does natively; before, the comparison of two objects was reported.
+- GOTO (`box_zero_sized_dyn_pass`), in `<Box<dyn Shape> as Drop>::drop`: `FUNCTION_CALL:
+  size=size_of_val::<dyn Shape>(val)`, then `deallocate` under `size != 0`; `Box::new(Circle)` is
+  `ASSIGN _7.0.pointer.pointer=1 == 536870912 ? ... : (tag-Circle *)(&rust::dangling::1)`.
+- Rust fixtures: the driver writes the same MIR file as master for 1966 of the 2065 on master, and the C++ is unchanged, so their verdicts are master's. The other 99
+  pass under Bitwuzla 0.9.0 and Z3 4.8.12, and so do the 12 new ones. Built with LLVM 18.1.3.
+- Native oracle: 11/13 agree with each solver's counterexamples. The other two are undefined behaviour:
+  `box_zero_sized_misaligned_fail` does not panic, `box_zero_sized_null_fail` panics in std. Miri
+  (nightly-2026-05-01, one input each): 13/13. Kani not run on the fixtures.
+- Mutation (Bitwuzla): master fails `github_13521_*`, `box_zero_sized_address_*`, `_leak_pass` and
+  `_misaligned_fail`. A `free` of every unsized box fails `box_slice_empty_drop_*` and `box_zero_sized_dyn_pass`; no
+  `free` of any, the two `_pass` ones of these; without the alignment check `_misaligned_fail` fails, and with an
+  alignment of 1 for the pointer `_leak_pass`. `box_zero_sized_null_fail`, `_dyn_fail` and `_dyn_leak_fail` pass on
+  master too: they pin that a report is kept.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `a2592be`, 809 harnesses, 319 dropped; rustc rejects 434, the frontend 43): the lowering of
+  16 changes, and all 16 still match Kani's verdict.
+
 ## Zero-sized `()` increment (esbmc#12622)
 
 `()` and fn items were lowered to a byte, so an object that holds one was larger than in Rust and a
@@ -5981,6 +6004,5 @@ merging two offsets divided; C programs crashed too (`regression/esbmc/zero_size
 - Next run: `Iterator::max_by_key` (esbmc#13465), `Vec::into_boxed_slice` (also what
   `Box<[T]>::clone` needs), `str` search for a `&str` pattern (esbmc#13466).
 - Limitations, also on master: addresses compared as `usize` differ between the end of one object
-  and the start of the next, and between two `Box<()>`, where natively they can be equal; dropping
-  `Box::from_raw(NonNull::<()>::dangling().as_ptr())` is a false `free()` failure.
+  and the start of the next, where natively they can be equal.
 - Next run: iterators over elements without size.
