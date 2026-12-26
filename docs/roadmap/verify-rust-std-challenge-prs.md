@@ -4526,7 +4526,39 @@ beside its niche keeps a tag of its own, which a write to the niche does not rea
 
 Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
 
-### Challenge 23 (`Vec` part 1): iterators over zero-sized elements (PR vrs/iterate-zero-sized)
+### Challenge 23 (`Vec` part 1): `into_iter` of zero-sized elements (PR vrs/iterate-zero-sized)
 
-Status: in progress (this PR). Chosen as the next item of the entry for `Vec::from_raw_parts`
-(esbmc#13551): `into_iter` of a zero-sized `T` blocks 4 Ch23 crates at an expression in `ptr/mut_ptr.rs:150`.
+Status: in progress (`vrs/iterate-zero-sized`, esbmc#13556): the full Rust suite is still running. Chosen as the next item of the entry for
+`Vec::from_raw_parts` (esbmc#13551).
+
+`vec::IntoIter` counts elements of size zero by the distance between two pointers, one of them a `NonNull`
+transmuted to `usize`, where the frontend stopped. It now lowers to the address, as for a raw pointer.
+Such a transmute written in the crate stays rejected.
+
+Measured 2026-12-26 on ESBMC 8.9.0, master `b85037e14` with and without this PR, Linux x86_64, LLVM 18.1.3,
+Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12 (the version CI uses). Nothing is copied from
+verify-rust-std. The 4 `into_iter` crates of `scripts/vrs/ch23_harnesses.py` for zero-sized types now take
+any length instead of at most 3. Without the 4 crates that esbmc#13551 adds:
+
+| Result (176 crates) | Master | This PR |
+|---|---|---|
+| rejected by the frontend | 14 (8.0%) | 10 (5.7%) |
+| lowered | 162 (92.0%) | 166 (94.3%) |
+
+The 162 crates master lowers have the same lowered MIR with this PR, so they were not run again. The 4 new
+ones (`into_iter_unit`, `into_iter_aligned` and their `_fail` twins) give the expected verdict under Bitwuzla
+and Z3 with plain `esbmc main.rs`, in at most 0.8 s of solving. Kani 0.69.0 (CBMC 6.11.0) agrees on the 4 for
+fewer than 2^46 elements. For any length it fails both passing crates, a false alarm: native runs and Miri
+pass at `usize::MAX` elements, and Kani's threshold moves with CBMC's `--object-bits`.
+
+**Evidence.** `into_iter`, `next` and `len` of a zero-sized `T` are checked for every length, for two types.
+The challenge asks for a generic `T`, and the `u8` and `u32` crates have 3 elements, so it is not solved.
+
+**Not covered.** Iterators over slices of zero-sized elements (`iter`, `drain`) store the length in a pointer
+and stay rejected. A loop over a `vec::IntoIter`, or its drop when elements with drop glue remain, needs
+`--incremental-bmc`.
+
+**CI.** `vec_option_bool_mixed_pass` exceeds 120 s under Z3 4.8.12 on master, which fails the Rust job of
+esbmc#13551; esbmc#13553 changes the fixture. Earlier entries measured with Z3 4.13.3.
+
+Next: `<[T; N]>::try_from(Vec<T>)` (4 crates), then `extend_from_within` of a zero-sized `T` of alignment 4 (2).
