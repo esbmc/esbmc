@@ -197,6 +197,10 @@ private:
    */
   exprt build_constant_from_arg() const;
 
+  /// The value of a builtin constructor called with no argument: "" for
+  /// str(), () for tuple(), else a constant of the named type.
+  exprt build_constructor_without_args(const std::string &func_name) const;
+
   /// str() of @p value, converted from @p arg, when it is a class object or
   /// has a __str__; nil otherwise.
   exprt str_of_object(exprt &value, const nlohmann::json &arg) const;
@@ -618,6 +622,13 @@ private:
   /// Binds the operands @p exprs of min()/max() once each when one has a
   /// side effect, since the selection reads each of them twice.
   void bind_min_max_operands(std::vector<exprt> &exprs) const;
+  /// min()/max() over @p exprs as a @p result_type, ordered by exact value.
+  /// Where that is a float, an assertion refuses selecting an int beyond its
+  /// significand.
+  exprt select_min_max(
+    const std::vector<exprt> &exprs,
+    const typet &result_type,
+    irep_idt comparison_op) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(
     const std::vector<exprt> &exprs,

@@ -1,0 +1,5 @@
+CORE
+main.c
+--64
+PASSED .*q is not at the live address$
+^VERIFICATION SUCCESSFUL$

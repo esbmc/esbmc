@@ -47,6 +47,9 @@ COMPILER_ENV=()
 STATIC=""
 COVERAGE=OFF
 LINKER=""
+RUST=OFF
+# The frontend links this exact compiler; see src/rust-frontend/CMakeLists.txt.
+RUST_TOOLCHAIN="nightly-2026-05-01"
 # ESBMC uses Clang-18 APIs (e.g. isExplicitObjectMemberFunction); 18 is the
 # minimum supported toolchain on every platform (mirrors
 # MIN_SUPPORTED_LLVM_VERSION_MAJOR in CMakeLists.txt).
@@ -528,6 +531,16 @@ run_check() {
   fi
 }
 
+install_rust_toolchain() {
+  command -v rustup >/dev/null || error "-R ON needs rustup (https://rustup.rs)"
+  rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+    -c rustc-dev -c llvm-tools
+  BASE_ARGS+=(
+    "-DENABLE_RUST_FRONTEND=ON"
+    "-DRUSTC=$(rustup which --toolchain "$RUST_TOOLCHAIN" rustc)"
+  )
+}
+
 run_install_deps() {
   prepare_platform_config
 
@@ -553,6 +566,10 @@ run_install_deps() {
       error "unsupported OS '$OS'"
       ;;
   esac
+
+  if [[ "$RUST" == "ON" ]]; then
+    install_rust_toolchain
+  fi
 
   configure_project
 }
@@ -602,6 +619,7 @@ Options [defaults]:
   -B ON|OFF  enable/disable esbmc bundled libc [ON]
   -x ON|OFF  enable/disable esbmc cheri [OFF]
   -k ON|OFF  enable/disable coverage instrumentation (GCC/Clang --coverage) [OFF]
+  -R ON|OFF  enable/disable the Rust frontend; needs rustup [OFF]
   -l LINKER  auto, mold, lld, gold or default (see ESBMC_LINKER) [auto]
 
 Commands:
@@ -620,7 +638,7 @@ USAGE
 }
 
 # Setup build flags (release, debug, sanitizer, ...)
-while getopts "hb:s:e:r:dS:c:CB:x:k:l:" flag; do
+while getopts "hb:s:e:r:R:dS:c:CB:x:k:l:" flag; do
   case "$flag" in
     h)
       usage
@@ -640,6 +658,10 @@ while getopts "hb:s:e:r:dS:c:CB:x:k:l:" flag; do
     r)
       require_on_off "-r" "$OPTARG"
       BASE_ARGS+=("-DBENCHBRINGUP=${OPTARG}")
+      ;;
+    R)
+      require_on_off "-R" "$OPTARG"
+      RUST="$OPTARG"
       ;;
     d)
       set -x

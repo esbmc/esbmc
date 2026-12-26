@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+main\.rs line 5 function
+dereference failure: array bounds violated
+^VERIFICATION FAILED$

@@ -1,0 +1,7 @@
+CORE
+main.c
+--all-witnesses --no-bounds-check
+\[0\] = 4, \[1\] = ARRAY_OF\(0\)$
+\[0\] = 5, \[1\] = ARRAY_OF\(0\) WITH \[4:=5\]$
+UNSAT after 2 witnesses
+^VERIFICATION FAILED$

@@ -1873,6 +1873,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#13483 | `vrs/fix-13446-dangling-box` | this PR (fixes esbmc#13446): a read of a dangling or misaligned `Box` fails; 24 of 28 new crates with the expected verdict under both solvers (12 on master, which proves 12 wrongly). 16 fixtures |
 | esbmc#13342 | `vrs/fix-13310-stale-pointer-havoc` | this PR (fixes esbmc#13310, esbmc#13349): the loop-invariant havoc follows the pointers a loop assigns, and `--llm-invariants` reports the violations its own check finds; `for` over an integer range proved for any length with a stand-in model. 16 fixtures in `loop-invariants` and `llm` |
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | merged 2026-12-24 (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
 | esbmc#13161 | `vrs/fix-13054-element-copies` | this PR (fixes esbmc#13054): `slice::swap`, `Vec::insert`, `remove` and `swap_remove` of elements that are not integers; the 24 rejected crates of `niche_element_harnesses.py` give the expected verdict under Bitwuzla and Z3, and 4 of the 6 rejected `aligned` ones of Ch23. 14 fixtures |
@@ -4267,3 +4268,120 @@ row.
 
 Next: esbmc#13446, esbmc#13374, initialisation tracking (esbmc#12850) and esbmc#13361, all false proofs; then
 `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: writes to immutable bindings with a destructor (esbmc#13374)
+
+Status: done in this PR (`vrs/fix-13374-immutable-binding-drop`, esbmc#13452). Chosen by the rule that a
+wrong verdict outranks a missing feature: "Mutating immutable bytes" is among the behaviours 24 of the
+31 files in `doc/src/challenges` exclude, and `Vec`, `Box`, `Rc` and `Arc` (Ch23, 24, 26, 27 and 29) all
+have destructors. Of the other open false proofs, esbmc#13430 was claimed (esbmc#13440), esbmc#13446
+builds on it and esbmc#12850 is larger.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `c2b22196c`, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged) except the Ch8 crates' sorting code. The "Master" column is master's driver
+under this PR's binary: without the driver's marker the shared code behaves as before. CBMC was not run.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 168 crates (`drop_*`): the 12 writing functions over 7
+integer types, on a nondeterministic element of a 4-element array in a struct whose destructor writes
+the array, with and without `mut`. Miri agrees with the expected verdict of the 24 `u16` ones. Plain
+`esbmc main.rs`, 30 s:
+
+| Result (168 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 84 (50%) | 168 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 84 (50%) | 0 |
+
+False alarms: none found. Of 2133 other crates (the older ones of this script and those of the other
+generators with `unsafe`), 52 of Ch8, 23, 26, 27 and 29 are lowered differently. They keep their
+verdicts under both solvers, 20 s: 38 as expected, 14 without a verdict before and after. After
+merging master `64565e95d`, the 220 crates give the same verdicts and all 1920 Rust fixtures pass under
+both.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, false proofs.** A type with an `UnsafeCell` in it, and the two `KNOWNBUG` closures of
+esbmc#13373.
+
+Next: esbmc#13446, initialisation tracking (esbmc#12850) and esbmc#13361, all
+false proofs; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: dangling and misaligned `Box`es (esbmc#13446)
+
+Status: done in this PR (`vrs/fix-13446-dangling-box`, esbmc#13483). Chosen by the rule that a wrong
+verdict outranks a missing feature; it is the first open entry of the ledger's "Next". 28 of the
+31 files in `doc/src/challenges` exclude "Producing an invalid value".
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `abf0997e9` with and without this PR, Linux x86_64,
+LLVM 18, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged). CBMC is no reference here: Kani 0.69.0 has no check for a
+dangling `Box` and reports SUCCESSFUL for the 8 `_fail` fixtures.
+
+`scripts/vrs/invalid_local_harnesses.py` gains 28 crates: `Box<u32>` and `Option<Box<u32>>`, whose
+bits are the address of a heap `u32` or, in the `_fail` ones, possibly 8, read in 7 ways and then
+forgotten. Miri agrees with the 28 expected verdicts. Plain `esbmc main.rs`, 20 s:
+
+| Result (28 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 12 (42.9%) | 24 (85.7%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 12 (42.9%) | 0 |
+| rejected (`MaybeUninit::assume_init`, esbmc#13400) | 4 (14.3%) | 4 (14.3%) |
+
+False alarms: none found. Of the 1493 other crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), none is lowered differently, so none reads a `Box` where the check
+applies. The 192 older crates of this script keep their results under both solvers (168 expected,
+24 rejected).
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, false proofs.** A dangling `Box<dyn Trait>`, and a `Box` of or a reference to an
+uninhabited type (Miri reports both).
+
+**Found on the way, not fixed.** Dropping a `Box` of a zero-sized value made from an address reads
+FAILED (`invalid pointer freed`), also on master: a false alarm. `*b` of a `Box<[T]>` or
+`Box<dyn Trait>` is rejected in a function with `unsafe` code.
+
+Next: initialisation tracking (esbmc#12850) and esbmc#13361, both false proofs; then
+`MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Native frontend: reads of uninitialised heap memory (esbmc#12850)
+
+Status: done in this PR (`vrs/fix-12850-uninit-heap-read`, esbmc#13497). Chosen by the rule that a wrong
+verdict outranks a missing feature: Challenge 23 requires that no uninitialised memory is read, and its
+entry above says that no SUCCESSFUL there excludes it.
+
+The lowering follows one arbitrary heap byte, as Kani's `-Z uninit-checks` does, and asserts at each read
+through a pointer that it is not an uninitialised byte of the value read.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `c79b2301c` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged). CBMC was run only through Kani 0.69.0 on the fixtures.
+
+`scripts/vrs/uninit_vec_harnesses.py` writes 224 crates: 4 element types, 4 ways to write the first `n` of
+at most 3 elements of a `Vec`, `set_len`, and 7 ways to read an element at a nondeterministic position; a
+`_fail` twin sets the length to `n + 1`. Miri agrees with the 224 expected verdicts on 4 inputs each. Plain
+`esbmc main.rs`, 20 s:
+
+| Result (224 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 112 (50%) | 224 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 112 (50%) | 0 |
+
+False alarms: none found. Of the 2333 crates of the other generators with `unsafe`, 28 are lowered
+differently, all of Ch23 (`set_len`, `spare_capacity_mut` and those of zero-sized elements). They keep their
+verdicts under both solvers: 22 as expected, 6 (`append`, `insert` and `split_off` of `aligned` elements)
+without a verdict in 20 s before and after. The time for all 252 crates is the same within 7%.
+
+51 new fixtures, two of them `KNOWNBUG`: Miri agrees with the 51 expected verdicts on the inputs tried.
+Kani 0.69.0 with `-Z uninit-checks` agrees on 37; it alarms on 10 programs that Miri accepts, stops at an
+unsupported construct in 3 and gives no verdict on one in 100 s. After merging master `bc108fd23`, the 252
+crates keep these verdicts and all 2015 Rust fixtures pass under both solvers.
+
+Bounded evidence (3 elements); no challenge is solved.
+
+**Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
+(esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum; padding of a `Box::new`
+value, and padding that a typed write makes uninitialised again.
+
+Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
+esbmc#13400 and `Vec::from_raw_parts`. esbmc#13361 is claimed (esbmc#13503).
