@@ -77,7 +77,7 @@ for all possible inputs. Its frontends and encodings are:
   [Solidity frontend](/docs/solidity);
 - PLCopen XML as the input of its [Ladder Diagram frontend](/docs/ld);
 - The MIR of a pinned nightly `rustc` as its experimental
-  [Rust frontend](/docs/rust), which must be built from source;
+  [Rust frontend](/docs/rust);
 - IEEE 754 floating-point arithmetic, encoded in the solver's floating-point
   theory or, for solvers without one, as bit-vectors.
 
