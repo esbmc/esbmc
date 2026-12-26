@@ -581,6 +581,7 @@ exprt python_set::build_set_difference_call(
 {
   symbolt &result_set = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result_set, false, element);
+  record_shared_number(converter_, result_set, lhs, lhs);
   return build_symbol(result_set);
 }
 
@@ -591,6 +592,7 @@ exprt python_set::build_set_intersection_call(
 {
   symbolt &result_set = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result_set, true, element);
+  record_shared_number(converter_, result_set, lhs, rhs);
   return build_symbol(result_set);
 }
 
@@ -1068,5 +1070,6 @@ exprt python_set::build_set_symmetric_difference_call(
   symbolt &result = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result, false, element);
   emit_filtered_extend(converter_, rhs, lhs, result, false, element);
+  record_shared_number(converter_, result, lhs, rhs);
   return build_symbol(result);
 }
