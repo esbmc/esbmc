@@ -671,8 +671,9 @@ below 1.
 steps. No violation is missed between them: the base case at a bound also
 checks every shorter execution. It helps when a bug or a proof needs a large
 k, such as a loop over a 1000-byte buffer, and keeps the small bounds that a
-large `--k-step` would skip. `--k-induction-parallel` rejects a factor other
-than 1 ([#13445](https://github.com/esbmc/esbmc/issues/13445)).
+large `--k-step` would skip. With a factor above 1, k also stops at
+`--max-inductive-step` and `--max-k-step`. `--k-induction-parallel` rejects a
+factor other than 1 ([#13445](https://github.com/esbmc/esbmc/issues/13445)).
 
 Under `--k-induction`, `--bidirectional` carries each failed inductive step
 into the next. When the step's counterexample violates an assertion inside a
