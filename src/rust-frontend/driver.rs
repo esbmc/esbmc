@@ -1561,6 +1561,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
+                        || boxed_slice_item(tcx, def)
                         || box_drop_method(tcx, def)
                         || box_error_from(tcx, def)
                         || vec_macro_helper(tcx, def)
@@ -2378,6 +2379,30 @@ fn box_init_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::boxed::Box::<T, A>::try_new_uninit_in"
         )
 }
+// The conversions between `Box<[T]>` or `Box<str>` and `Vec`, `String` and
+// iterators, and `clone` and `into_iter` of a `Box<[T]>`.
+fn boxed_slice_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let of_boxed_slice = tcx.impl_of_assoc(def).is_some_and(|i| {
+        tcx.type_of(i)
+            .instantiate_identity()
+            .skip_normalization()
+            .peel_refs()
+            .boxed_ty()
+            .is_some_and(|inner| inner.is_slice() || inner.is_str())
+    });
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && (of_boxed_slice
+            && matches!(
+                tcx.item_name(def).as_str(),
+                "clone" | "clone_from" | "from" | "from_iter" | "into_iter"
+            )
+            || matches!(
+                tcx.def_path_str(def).as_str(),
+                "std::slice::<impl [T]>::into_vec"
+                    | "std::str::<impl str>::into_string"
+                    | "std::str::<impl str>::into_boxed_bytes"
+            ))
+}
 // `downcast` of a `Box<dyn Any>` or `Box<dyn Error>` and the unchecked form it
 // calls once the `TypeId`s agree: the box's pointer, retyped.
 fn box_downcast(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -2965,6 +2990,24 @@ fn wrapped<'tcx>(
         depth += 1;
     }
     (depth > 0).then_some(depth)
+}
+// `*mut [MaybeUninit<T>]` to `NonNull<[T]>`, or between `[u8]` and `str`:
+// `Box::from_raw` inlined after the cast that retypes the slice.
+fn slice_to_non_null<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let (ty::RawPtr(from, _), ty::Adt(def, args)) = (from.kind(), to.kind()) else {
+        return false;
+    };
+    if !tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()) {
+        return false;
+    }
+    match (from.kind(), args.type_at(0).kind()) {
+        (ty::Slice(from), ty::Slice(to)) => {
+            maybe_uninit(tcx, *from)
+                && matches!(from.kind(), ty::Adt(_, args) if args.type_at(0) == *to)
+        }
+        (ty::Slice(byte), ty::Str) | (ty::Str, ty::Slice(byte)) => *byte == tcx.types.u8,
+        _ => false,
+    }
 }
 // `Option<NonZero<T>>`, the result of `NonZero::new`.
 fn nonzero_option<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -5578,12 +5621,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             // `NonNull::from_ref` after erasing the pointee: a thin raw
             // pointer becomes the `NonNull`'s own pointer field, cast to
-            // the field's type.
+            // the field's type. So does a slice pointer in alloc's conversions
+            // to a boxed slice.
             Rvalue::Cast(CastKind::Transmute, o, to)
-                if (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
-                    || matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
+                if !self.body.source.def_id().is_local()
+                    && slice_to_non_null(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
+                    || (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                        || matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
                         ty::Ref(_, pointee, _) if pointee.is_array()))
-                    && matches!(to.kind(), ty::Adt(def, args)
+                        && matches!(to.kind(), ty::Adt(def, args)
                         if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did())
                             && thin_pointer(self.tcx,
                                 Ty::new_ptr(self.tcx, args.type_at(0), ty::Mutability::Not))) =>

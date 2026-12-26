@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^unsupported Rust call at .*
+^ERROR: CONVERSION ERROR$
