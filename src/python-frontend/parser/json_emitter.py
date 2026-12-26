@@ -207,8 +207,7 @@ def generate_ast_json(
         # rejects the whole file with a byte offset rather than a location.
         # tag_nonfinite_floats rewrites every one a Constant carries, so
         # reaching here means a later pass produced one; fail at the source.
-        json.dump(
-            ast_json, json_file, indent=4, ensure_ascii=False, allow_nan=False)
+        json.dump(ast_json, json_file, indent=4, ensure_ascii=False, allow_nan=False)
 
 
 def emit_file_as_json(
