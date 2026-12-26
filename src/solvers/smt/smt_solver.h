@@ -1475,6 +1475,8 @@ public:
     /** The flattening step's guard: an unexecuted step can flatten any
      *  pointer. */
     smt_astt guard;
+    /** points_into_heap() of the pointer. */
+    smt_astt in_heap;
     unsigned int level;
     size_t id;
   };
@@ -1523,7 +1525,18 @@ public:
     std::vector<std::pair<unsigned int, size_t>>,
     irep2_hash>
     flattened_values;
-  void record_flattened_pointer(smt_astt address, smt_astt pointer);
+  void record_flattened_pointer(
+    smt_astt address,
+    smt_astt pointer,
+    smt_astt in_heap);
+  /** Whether @p ptr names a heap object and its address lies in that object's
+   *  range, one past the end included. */
+  smt_astt points_into_heap(const expr2tc &ptr);
+  /** Whether a step converted so far may free a heap object, and whether a
+   *  heap object was registered after one. Never reset: a stale value only
+   *  weakens the address tie. */
+  bool heap_freed = false;
+  bool address_reusable = false;
 
   /** The SSA step being converted: its guard, the flattens its operands may
    *  hold (all a rebuild in it reads), those it makes, and the symbol it

@@ -903,6 +903,7 @@ smt_astt smt_solver_baset::init_pointer_obj(
   }
 
   addr_space_data.back()[obj_num] = may_be_freed;
+  address_reusable |= may_be_freed & heap_freed;
   register_layout(obj_num, reserved_extent(the_size, a));
 
   membs.clear();

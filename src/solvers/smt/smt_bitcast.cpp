@@ -205,7 +205,9 @@ static expr2tc flatten_to_bitvector(const expr2tc &new_expr)
  * every pointer a bitcast flattens.
  *
  * Flattened pointers sharing an address are tied: two values with the same
- * object representation compare equal (C17 6.2.6.1p4). A rebuilt pointer is
+ * object representation compare equal (C17 6.2.6.1p4). Exempt are two that
+ * each point into a heap object: live ones lie apart already, and an allocation
+ * may reuse the address of a freed one (#13402). A rebuilt pointer is
  * not tied but defined: it is the flattened pointer its bits came from, or the
  * address-space reconstruction when none matches. Tying the reconstruction
  * instead pins it to the live object at that address and makes a NULL-based
@@ -269,32 +271,61 @@ smt_astt smt_solver_baset::encode_pointer_repr(
   if (ptr == step_overwritten)
     return address;
   smt_astt pointer = convert_ast(ptr);
+  smt_astt in_heap = points_into_heap(ptr);
   flattened.emplace(
     bitcast2tc(to_type, ptr),
-    ptr_flatten_entry{address, pointer, nullptr, ctx_level, 0});
-  record_flattened_pointer(address, pointer);
+    ptr_flatten_entry{address, pointer, nullptr, in_heap, ctx_level, 0});
+  record_flattened_pointer(address, pointer, in_heap);
   // A symbol reaches a later step through ptr_flow instead.
   if (expr2tc value = folded_pointer(ptr); !is_symbol2t(value))
     flattened_values[value].emplace_back(ctx_level, flatten_count - 1);
   return address;
 }
 
+smt_astt smt_solver_baset::points_into_heap(const expr2tc &ptr)
+{
+  const type2tc type = ptraddr_type2();
+  const expr2tc object = pointer_object2tc(type, ptr);
+  const expr2tc address = typecast2tc(type, ptr);
+  auto bound = [&type](const char *which, unsigned id) {
+    return symbol2tc(type, fmt::format("__ESBMC_ptr_obj_{}_{}", which, id));
+  };
+  smt_astt inside = mk_smt_bool(false);
+  for (const auto &[id, may_be_freed] : addr_space_data.back())
+    if (may_be_freed)
+      inside = mk_or(
+        inside,
+        convert_ast(and2tc(
+          equality2tc(object, constant_int2tc(type, BigInt(id))),
+          and2tc(
+            lessthanequal2tc(bound("start", id), address),
+            lessthanequal2tc(address, bound("end", id))))));
+  return inside;
+}
+
 void smt_solver_baset::record_flattened_pointer(
   smt_astt address,
-  smt_astt pointer)
+  smt_astt pointer,
+  smt_astt in_heap)
 {
   const ptr_flatten_entry flat{
     address,
     pointer,
     step_guard ? step_guard : mk_smt_bool(true),
+    in_heap,
     ctx_level,
     flatten_count++};
   step_flattens.insert(flat.id);
 
   for (const ptr_flatten_entry &prev : ptr_flatten_history)
+  {
+    smt_astt tied = pointer->eq(this, prev.pointer);
+    if (address_reusable)
+      tied = mk_or(tied, mk_and(flat.in_heap, prev.in_heap));
     assert_ast(mk_implies(
       mk_and(mk_and(flat.guard, prev.guard), mk_eq(address, prev.address)),
-      pointer->eq(this, prev.pointer)));
+      tied));
+  }
 
   ptr_flatten_history.push_back(flat);
 }
@@ -345,11 +376,28 @@ void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
 
   step_guard = convert_ast(guard);
   for (const ptr_flatten_entry &flat : reused)
-    record_flattened_pointer(flat.address, flat.pointer);
+    record_flattened_pointer(flat.address, flat.pointer, flat.in_heap);
+}
+
+/** Whether @p alloc, a value of __ESBMC_alloc, only adds allocations to an
+ *  earlier version. */
+static bool only_allocates(const expr2tc &alloc)
+{
+  if (is_symbol2t(alloc))
+    return to_symbol2t(alloc).thename == "c:@__ESBMC_alloc";
+  if (is_with2t(alloc))
+    return is_true(to_with2t(alloc).update_value) &&
+           only_allocates(to_with2t(alloc).source_value);
+  if (is_if2t(alloc))
+    return only_allocates(to_if2t(alloc).true_value) &&
+           only_allocates(to_if2t(alloc).false_value);
+  return is_constant_array_of2t(alloc);
 }
 
 void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
 {
+  if (to_symbol2t(lhs).thename == "c:@__ESBMC_alloc" && !only_allocates(rhs))
+    heap_freed = true;
   step_assigned = to_symbol2t(lhs).get_symbol_name();
   note_heap_validity(lhs, rhs);
   // A byte store into a pointer held in an array or struct is a WITH around
