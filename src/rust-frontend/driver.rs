@@ -2457,6 +2457,20 @@ fn zero_valid<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
 }
+// The `assume_init` methods of a `MaybeUninit`: core's bodies read or borrow the
+// value through a pointer, which is checked for initialised and valid contents.
+fn assume_init_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    matches!(
+        tcx.item_name(id).as_str(),
+        "assume_init"
+            | "assume_init_read"
+            | "assume_init_ref"
+            | "assume_init_mut"
+            | "assume_init_drop"
+    ) && tcx
+        .impl_of_assoc(id)
+        .is_some_and(|i| maybe_uninit(tcx, tcx.type_of(i).skip_binder()))
+}
 // `[T; N]` and `[MaybeUninit<T>; N]`: `Some(false)` from the first to the
 // second, `Some(true)` from the second to the first (`array::IntoIter`).
 fn maybe_uninit_array<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<bool> {
@@ -6791,6 +6805,7 @@ fn lower<'tcx>(
                     && !vec_set_len(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !box_from_raw(tcx, id, fn_args)
+                    && !assume_init_method(tcx, id)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
