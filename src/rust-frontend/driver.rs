@@ -1063,8 +1063,8 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
 }
 // The entries of `TypeInfo::fields` that lead from the fields of `layout` to
 // the scalar or pointer at `offset`; a wide pointer ends the path, as its
-// address is its niche. None for a `bool` (esbmc#13508) and where the frontend
-// keeps no such field.
+// address is its niche. None where the frontend keeps no such field, and for the
+// one bit that a `bool` has in a crate without `unsafe` code.
 fn niche_field<'tcx>(
     tcx: TyCtxt<'tcx>,
     layout: ty::layout::TyAndLayout<'tcx>,
@@ -1083,9 +1083,14 @@ fn niche_field<'tcx>(
         t = *base;
     }
     let rest = match t.kind() {
-        ty::Char | ty::Int(_) | ty::Uint(_) | ty::Ref(..) | ty::RawPtr(..) | ty::FnPtr(..) => {
-            (offset.bytes() == 0).then(Vec::new)?
-        }
+        ty::Bool if !crate_unsafe(tcx) => return None,
+        ty::Bool
+        | ty::Char
+        | ty::Int(_)
+        | ty::Uint(_)
+        | ty::Ref(..)
+        | ty::RawPtr(..)
+        | ty::FnPtr(..) => (offset.bytes() == 0).then(Vec::new)?,
         ty::Adt(def, _) if def.is_enum() => {
             let inner = enum_layout(tcx, t, 0)?;
             if inner.layout.fields.offset(0) != offset {
