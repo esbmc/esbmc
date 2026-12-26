@@ -1869,6 +1869,35 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
+// sep.join(s) for a str s: its characters with sep between them.
+char *__python_str_join_chars(const char *sep, const char *s)
+{
+__ESBMC_HIDE:;
+  char *buffer = __ESBMC_alloca(512);
+  size_t pos = 0;
+  size_t i = 0;
+  while (s[i])
+  {
+    if (i > 0)
+    {
+      size_t j = 0;
+      while (pos < 511 && sep[j])
+      {
+        buffer[pos] = sep[j];
+        pos++;
+        j++;
+      }
+      __ESBMC_assert(sep[j] == '\0', "join: result exceeds 511 characters");
+    }
+    __ESBMC_assert(pos < 511, "join: result exceeds 511 characters");
+    buffer[pos] = s[i];
+    pos++;
+    i++;
+  }
+  buffer[pos] = '\0';
+  return buffer;
+}
+
 char *__python_int_to_str(long long v);
 char *__python_bool_to_str(_Bool b);
 char *__python_float_to_str(double v);
