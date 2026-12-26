@@ -1019,8 +1019,8 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
 }
 // The entries of `TypeInfo::fields` that lead from the fields of `layout` to
 // the scalar or pointer at `offset`; a wide pointer ends the path, as its
-// address is its niche. None for a `bool`, which holds no third value in IREP2,
-// and where the frontend keeps no such field.
+// address is its niche. None for a `bool` (esbmc#13508) and where the frontend
+// keeps no such field.
 fn niche_field<'tcx>(
     tcx: TyCtxt<'tcx>,
     layout: ty::layout::TyAndLayout<'tcx>,
@@ -3381,8 +3381,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
         }
     }
-    // A zero-sized closure value: one operand per upvar, each a closure
-    // constant, or none when it captures nothing.
+    // A zero-sized closure value: one operand per upvar, each zero-sized too
+    // (a closure or a fn item), or none when it captures nothing.
     fn closure_constant(&self, t: Ty<'tcx>) -> Option<FfiOperand> {
         let ty::Closure(_, args) = t.kind() else {
             return None;
@@ -3391,7 +3391,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .as_closure()
             .upvar_tys()
             .iter()
-            .map(|upvar| upvar.is_closure().then(|| self.closure_constant(upvar))?)
+            .map(|upvar| {
+                let zero_sized = upvar.is_closure() || upvar.is_fn();
+                zero_sized.then(|| self.materialize(ConstValue::ZeroSized, upvar))?
+            })
             .collect::<Option<Vec<_>>>()?;
         self.build_aggregate(t, operands.into())
     }

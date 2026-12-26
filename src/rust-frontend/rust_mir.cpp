@@ -370,6 +370,8 @@ expr2tc population_count(const expr2tc &operand, rust_typet kind)
 // address of its data.
 expr2tc cast(const type2tc &to, const expr2tc &from)
 {
+  if (is_bool_type(from) && is_bool_type(to))
+    return from;
   if (is_floatbv_type(to))
     return typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_EVEN));
   if (is_struct_type(from) && is_struct_type(to))
@@ -862,7 +864,8 @@ type2tc convertert::type(rust_typet kind) const
   switch (kind)
   {
   case rust_typet::boolean:
-    return get_bool_type();
+    // `unsafe` code can write a bool's byte, of which IREP2's bool keeps a bit.
+    return mir.is_unsafe ? get_uint8_type() : get_bool_type();
   case rust_typet::unit:
     return struct_type2tc(
       std::vector<type2tc>(),
@@ -2075,7 +2078,8 @@ convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
   {
     if (value > 1)
       invalid("invalid boolean constant");
-    return value ? gen_true_expr() : gen_false_expr();
+    return is_bool_type(t) ? constant_bool2tc(value)
+                           : constant_int2tc(t, BigInt(value));
   }
   const unsigned width = t->get_width();
   BigInt number = BigInt(high) * BigInt::power2(64) + BigInt(value);
@@ -2115,11 +2119,25 @@ convertert::operand(const rust_operandt &value) const
   return {constant(value.type, value.value, value.high), value.type};
 }
 
+// The condition a bool, which may be stored as its byte, stands for.
+expr2tc truth(const expr2tc &value)
+{
+  return is_bool_type(value) ? value : cast(get_bool_type(), value);
+}
+
+// An arbitrary value of a type of kind `kind`; a bool stored as its byte is
+// still 0 or 1.
+expr2tc arbitrary_value(const type2tc &type, rust_typet kind)
+{
+  return kind == rust_typet::boolean ? cast(type, gen_nondet(get_bool_type()))
+                                     : gen_nondet(type);
+}
+
 std::pair<expr2tc, rust_typet>
 unary(rust_opt op, const expr2tc &value, rust_typet kind)
 {
   if (op == rust_opt::not_ && kind == rust_typet::boolean)
-    return {not2tc(value), kind};
+    return {not2tc(truth(value)), kind};
   if (op == rust_opt::not_ && is_integer(kind))
     return {bitnot2tc(value->type, value), kind};
   if (op == rust_opt::neg && (is_signed(kind) || is_float(kind)))
@@ -2428,7 +2446,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     if (kind != rhs_kind)
       break;
     if (kind == boolean)
-      return {logical(value.op, lhs, rhs), boolean};
+      return {logical(value.op, truth(lhs), truth(rhs)), boolean};
     if (is_integer(kind))
       return arithmetic(value.op, lhs, rhs, kind);
     if (is_float(kind))
@@ -2534,8 +2552,8 @@ void convertert::lower_statement(const rust_statementt &object)
       invalid("condition must be bool");
     auto check = location(object.line);
     check.comment("assumption of intrinsics::assume violated");
-    body.push_back(code_assert2tc(condition, check));
-    body.push_back(code_assume2tc(condition, location(object.line)));
+    body.push_back(code_assert2tc(truth(condition), check));
+    body.push_back(code_assume2tc(truth(condition), location(object.line)));
     return;
   }
   case rust_opt::write_bytes:
@@ -2657,6 +2675,8 @@ void convertert::lower_statement(const rust_statementt &object)
   rust_statementt value = object;
   value.op = wrapping(object.op);
   auto [rhs, rhs_kind] = expression(value, dst_type);
+  if (rhs_kind == rust_typet::boolean)
+    rhs = cast(type(rhs_kind), rhs);
   if (rhs_kind != dst_kind || rhs->type != dst->type)
     invalid("assignment type mismatch");
   switch (object.op)
@@ -2668,7 +2688,8 @@ void convertert::lower_statement(const rust_statementt &object)
     const auto &overflow = locals[index(object.overflow, locals.size())];
     if (kind(overflow.type) != rust_typet::boolean)
       invalid("assignment type mismatch");
-    body.push_back(code_assign2tc(overflow.symbol, overflow2tc(rhs), loc));
+    body.push_back(code_assign2tc(
+      overflow.symbol, cast(overflow.symbol->type, overflow2tc(rhs)), loc));
     break;
   }
   case rust_opt::unchecked_add:
@@ -2740,7 +2761,7 @@ void convertert::lower_statement(const rust_statementt &object)
     break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:
-    rhs = gen_nondet(rhs->type);
+    rhs = arbitrary_value(rhs->type, rhs_kind);
     break;
   case rust_opt::select:
   {
@@ -2751,7 +2772,7 @@ void convertert::lower_statement(const rust_statementt &object)
     const auto [condition, condition_kind] = operand(object.operands.data[0]);
     if (condition_kind != rust_typet::boolean)
       invalid("condition must be bool");
-    rhs = if2tc(rhs->type, condition, rhs, otherwise);
+    rhs = if2tc(rhs->type, truth(condition), rhs, otherwise);
     break;
   }
   case rust_opt::saturating_add:
@@ -2879,7 +2900,8 @@ void convertert::terminator(const rust_terminatort &object)
     if (!is_scalar(kind(type)))
       invalid("nondet of a non-scalar");
     const auto loc = location(object.line);
-    body.push_back(code_assign2tc(dst, gen_nondet(dst->type), loc));
+    body.push_back(
+      code_assign2tc(dst, arbitrary_value(dst->type, kind(type)), loc));
     if (kind(type) == rust_typet::char_)
       body.push_back(code_assume2tc(valid_char(dst), loc));
     break;
@@ -2897,7 +2919,7 @@ void convertert::terminator(const rust_terminatort &object)
     const auto arg = operand(object.arg);
     if (arg.second != rust_typet::boolean)
       invalid("condition must be bool");
-    expr2tc condition = arg.first;
+    expr2tc condition = truth(arg.first);
     if (op == rust_opt::assert_)
     {
       if (object.expected > 1)
@@ -3364,7 +3386,8 @@ void convertert::slice_equality(const rust_terminatort &object)
   const auto loc = location(object.line);
   const std::string label =
     "slice_eq" + std::to_string(object.args.data[1].value);
-  body.push_back(code_assign2tc(result, equality2tc(len(lhs), len(rhs)), loc));
+  body.push_back(code_assign2tc(
+    result, cast(result->type, equality2tc(len(lhs), len(rhs))), loc));
   // core compares slices of equal length by `compare_bytes`, which reads all
   // their bytes, except those of floats.
   const bool bytewise = !is_floatbv_type(element);
@@ -3376,20 +3399,22 @@ void convertert::slice_equality(const rust_terminatort &object)
     for (const expr2tc &slice : {lhs, rhs})
       check_initialised(
         and2tc(
-          result, tracked_within(member2tc(members[0], slice, "data"), bytes)),
+          truth(result),
+          tracked_within(member2tc(members[0], slice, "data"), bytes)),
         loc);
   body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
   body.push_back(
     code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
   body.push_back(code_ifthenelse2tc(
-    or2tc(not2tc(result), greaterthanequal2tc(index, len(lhs))),
+    or2tc(not2tc(truth(result)), greaterthanequal2tc(index, len(lhs))),
     code_goto2tc(label + "_end", loc),
     expr2tc(),
     loc));
   if (!bytewise)
     for (const expr2tc &slice : {lhs, rhs})
       check_element(at(slice), loc);
-  body.push_back(code_assign2tc(result, equality2tc(at(lhs), at(rhs)), loc));
+  body.push_back(code_assign2tc(
+    result, cast(result->type, equality2tc(at(lhs), at(rhs))), loc));
   body.push_back(code_assign2tc(
     index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
   body.push_back(code_goto2tc(label, loc));
@@ -4203,6 +4228,17 @@ void convertert::check_aligned(
   body.push_back(assertion(is_aligned(address(pointer), align), message, loc));
 }
 
+// Whether a value of the type is integers and padding only, so that a copy of
+// its bytes is a copy of the value.
+bool is_plain_integers(const type2tc &type)
+{
+  if (is_array_type(type))
+    return is_plain_integers(to_array_type(type).subtype);
+  if (is_struct_type(type))
+    return std::ranges::all_of(to_struct_type(type).members, is_plain_integers);
+  return is_bv_type(type);
+}
+
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
 // unsafe code: undefined behaviour unless both ranges are valid for `count`
 // elements of `T`; `copy_nonoverlapping` also requires that they do not
@@ -4231,6 +4267,14 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     constant_int2tc(size_type2(), type_byte_size(element)));
   for (const expr2tc &pointer : {source, target})
     check_aligned(pointer, object.variant, "copy of a misaligned pointer", loc);
+  const BigInt size = type_byte_size(element);
+  // `bytes` must not wrap: no object is larger than isize::MAX bytes.
+  if (!size.is_zero())
+    body.push_back(assertion(
+      lessthanequal2tc(
+        count, constant_int2tc(size_type2(), (BigInt::power2(63) - 1) / size)),
+      "copy of more than isize::MAX bytes",
+      loc));
   if (!overlapping)
   {
     const expr2tc from = offset_of(source);
@@ -4246,28 +4290,64 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
       check));
   }
   copy_tracked(source, target, bytes, loc);
-  if (is_bv_type(element) && !type_byte_size(element).is_zero())
+  // symex copies the range in one assignment, whatever the count
+  const auto copy_bytes =
+    [&](const expr2tc &from, const expr2tc &to, const expr2tc &length) {
+      read_range_ends(from, length, loc);
+      read_range_ends(to, length, loc);
+      const type2tc untyped = pointer_type2tc(get_empty_type());
+      body.push_back(code_function_call2tc(
+        expr2tc(),
+        copy_function(overlapping),
+        std::vector<expr2tc>{
+          typecast2tc(untyped, to), typecast2tc(untyped, from), bytes},
+        loc));
+    };
+  if (is_bv_type(element) && !size.is_zero())
   {
-    // symex copies the range in one assignment, whatever the count
-    read_range_ends(source, count, loc);
-    read_range_ends(target, count, loc);
-    const type2tc untyped = pointer_type2tc(get_empty_type());
-    body.push_back(code_function_call2tc(
-      expr2tc(),
-      copy_function(overlapping),
-      std::vector<expr2tc>{
-        typecast2tc(untyped, target), typecast2tc(untyped, source), bytes},
-      loc));
+    copy_bytes(source, target, count);
     return;
+  }
+  const std::string label =
+    "copy" + std::to_string(object.operands.data[1].value);
+  // symex reads a struct through `source + i` only where one starts in the
+  // object, but the range may start inside an element (esbmc#13242).
+  const bool by_bytes = size > 1 && is_plain_integers(element);
+  if (by_bytes)
+  {
+    const auto inside = [&](const expr2tc &pointer) {
+      return notequal2tc(
+        modulus2tc(
+          size_type2(),
+          offset_of(pointer),
+          constant_int2tc(size_type2(), size)),
+        gen_zero(size_type2()));
+    };
+    body.push_back(code_ifthenelse2tc(
+      or2tc(inside(source), inside(target)),
+      code_goto2tc(label + "_bytes", loc),
+      expr2tc(),
+      loc));
   }
   copy_loop(
     target,
     source,
     count,
     place(object.operands.data[1]).first,
-    "copy" + std::to_string(object.operands.data[1].value),
+    label,
     overlapping,
     loc);
+  if (!by_bytes)
+    return;
+  const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
+  const type2tc byte_pointer = pointer_type2tc(get_uint8_type());
+  body.push_back(code_goto2tc(label + "_done", loc));
+  body.push_back(code_label2tc(label + "_bytes", empty(), loc));
+  copy_bytes(
+    typecast2tc(byte_pointer, source),
+    typecast2tc(byte_pointer, target),
+    bytes);
+  body.push_back(code_label2tc(label + "_done", empty(), loc));
 }
 
 // Copies `count` elements one at a time, each through its own dereferences. An
@@ -4689,7 +4769,7 @@ expr2tc convertert::valid_fields(
 }
 
 // Whether the place `value` holds a valid value of its type, or nil if every
-// bit pattern is one. A bool has no third value in IREP2, so its byte is read.
+// bit pattern is one.
 expr2tc convertert::valid_value(
   const expr2tc &value,
   size_t type,
@@ -4698,14 +4778,7 @@ expr2tc convertert::valid_value(
   switch (kind(type))
   {
   case rust_typet::boolean:
-  {
-    const type2tc byte = get_uint8_type();
-    return lessthanequal2tc(
-      dereference2tc(
-        byte,
-        typecast2tc(pointer_type2tc(byte), address_of2tc(value->type, value))),
-      gen_one(byte));
-  }
+    return lessthanequal2tc(value, gen_one(value->type));
   case rust_typet::char_:
     return valid_char(value);
   case rust_typet::enum_:
