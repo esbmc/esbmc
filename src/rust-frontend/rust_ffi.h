@@ -265,7 +265,10 @@ enum class rust_opt : uint32_t
   // f32::min and f64::min, or max, of lhs and rhs: the other operand if one is
   // NaN, and either one if they are equal (-0.0 and 0.0).
   float_min = 114,
-  float_max = 115
+  float_max = 115,
+  // The contract of `Vec::from_raw_parts` for the pointer lhs and the capacity
+  // rhs, with elements of `overflow` bytes and alignment `variant`. Asserted.
+  vec_raw = 116
 };
 
 template <typename T>

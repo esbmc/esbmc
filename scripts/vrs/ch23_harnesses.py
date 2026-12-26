@@ -156,6 +156,9 @@ SMALL = UNIT.replace("Vec<()> = Vec::new();\n",
 NONZERO = UNIT + "    esbmc::assume(n > 0);\n"
 ROOM = UNIT + "    esbmc::assume(n < usize::MAX);\n"
 UNIT_CRATES = (
+    ("from_raw_parts", UNIT + "    let (p, c) = (v.as_mut_ptr(), v.capacity());\n"
+     "    std::mem::forget(v);\n    let w = unsafe { Vec::from_raw_parts(p, n, c) };\n",
+     "w.len() == n && w.capacity() == c", "w.len() == 0"),
     ("push", ROOM + "    v.push(());\n", "v.len() == n + 1 && v[n] == ()", "v.len() == n"),
     ("pop", UNIT + "    let x = v.pop();\n",
      "x.is_some() == (n > 0) && v.len() == n.saturating_sub(1)", "x.is_some()"),
