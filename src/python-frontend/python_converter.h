@@ -178,6 +178,7 @@ public:
   /// `get()()`: a call through the function pointer that `get()` returns.
   /// `(lambda x: ...)(a)`: a call of the lambda, typed by its arguments.
   std::optional<exprt> call_returned_function(const nlohmann::json &element);
+  exprt call_walrus_callee(const nlohmann::json &call);
   void convert_lambda_call(
     const nlohmann::json &element,
     side_effect_expr_function_callt &call);
