@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-
 fn main() {
     let mut m = HashMap::with_capacity(4);
     m.insert(0u8, 5u64);

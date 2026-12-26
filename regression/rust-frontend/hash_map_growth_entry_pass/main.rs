@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-
 // `entry` makes room only for a new key.
 fn main() {
     let mut m = HashMap::from([(0u8, 5u64), (1, 6), (2, 7)]);

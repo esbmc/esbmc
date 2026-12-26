@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-
 // A clone has a table of the same size.
 fn main() {
     let mut m = HashMap::with_capacity(4);

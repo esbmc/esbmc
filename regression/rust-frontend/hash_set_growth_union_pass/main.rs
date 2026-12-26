@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-
 // The union has room for seven elements.
 fn main() {
     let mut s = &HashSet::from([1u64, 2]) | &HashSet::from([3, 4]);

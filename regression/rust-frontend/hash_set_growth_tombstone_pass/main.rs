@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-
 // The table has room for 28 elements. The one removed was among 15, too few for
 // all of the 16 buckets that hashbrown compares at once.
 fn main() {

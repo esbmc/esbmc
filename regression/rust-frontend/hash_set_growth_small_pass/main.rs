@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-
 // The smallest table for elements of two bytes has room for seven.
 fn main() {
     let mut s = HashSet::from([0u16]);

@@ -298,7 +298,11 @@ pub mod collections {
             if self.capacity < Self::GROUP || needed > self.capacity as usize / 2 {
                 let next = self.capacity as usize + 1;
                 // `needed` may be symbolic, but one more entry needs at most `next`.
-                let capacity = if additional == 1 { next } else { needed.max(next) };
+                let capacity = if additional == 1 {
+                    next
+                } else {
+                    needed.max(next)
+                };
                 *self = Self::with_capacity::<T>(capacity, len);
             } else {
                 self.left = self.capacity - len as u32;

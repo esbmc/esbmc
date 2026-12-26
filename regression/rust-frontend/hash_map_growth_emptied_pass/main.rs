@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-
 // An emptied map keeps its table: that of seven entries.
 fn main() {
     let mut m = HashMap::with_capacity(4);

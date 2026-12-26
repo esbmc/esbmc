@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-
 // The one removed was among 16, which may be next to each other. Its bucket then
 // counts as used.
 fn main() {

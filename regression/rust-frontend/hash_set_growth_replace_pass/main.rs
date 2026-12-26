@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-
 // `replace` makes room only for a new element.
 fn main() {
     let mut s = HashSet::from([5u64, 6, 7]);

@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-
 // Moving a map does not move its entries.
 fn main() {
     let mut m = HashMap::from([(0u8, 5u64)]);
