@@ -1415,6 +1415,12 @@ fn crate_raw_pointers(tcx: TyCtxt<'_>) -> bool {
             .any(|(_, t)| t.walk().filter_map(|arg| arg.as_type()).any(raw))
     })
 }
+// Whether the crate could observe that a growing hash table moves its entries.
+fn entries_move(tcx: TyCtxt<'_>) -> bool {
+    // A driver process compiles one crate.
+    static MOVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MOVE.get_or_init(|| crate_unsafe(tcx) || crate_raw_pointers(tcx))
+}
 // The size of a local, static or box of type t, or 0 if a pointer into it may
 // lie at another offset than in Rust, or if it is zero-sized.
 fn extent<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> usize {
@@ -1634,7 +1640,9 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    path.starts_with("::format::") || path.starts_with("::collections::")
+    ["::format::", "::collections::", "::moving_collections::"]
+        .iter()
+        .any(|module| path.starts_with(module))
 }
 // The module of `runtime.rs` with the model of `def`, an item of std's `HashMap`
 // or `HashSet`, of their iterators or of the entries of a map.
@@ -1644,9 +1652,17 @@ fn hash_model(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static [&'static str]> {
     }
     let path = tcx.def_path(def).to_string_no_crate_verbose();
     if path.starts_with("::collections::hash::map::") {
-        Some(&["collections"])
+        Some(if entries_move(tcx) {
+            &["moving_collections"]
+        } else {
+            &["collections"]
+        })
     } else if path.starts_with("::collections::hash::set::") {
-        Some(&["collections", "set"])
+        Some(if entries_move(tcx) {
+            &["moving_collections", "set"]
+        } else {
+            &["collections", "set"]
+        })
     } else {
         None
     }
@@ -7771,16 +7787,12 @@ fn lower<'tcx>(
                     }
                     (
                         "esbmc",
-                        model @ ("esbmc::collections::drops_visibly"
-                        | "esbmc::collections::entries_move"),
+                        "esbmc::collections::drops_visibly"
+                        | "esbmc::moving_collections::drops_visibly",
                         [],
                         Some(target),
                     ) => {
-                        let visible = if model.ends_with("entries_move") {
-                            ctx.crate_unsafe || crate_raw_pointers(tcx)
-                        } else {
-                            implements(tcx, receiver, &[tcx.lang_items().drop_trait()])
-                        };
+                        let visible = implements(tcx, receiver, &[tcx.lang_items().drop_trait()]);
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
                             op: Op::Use,
