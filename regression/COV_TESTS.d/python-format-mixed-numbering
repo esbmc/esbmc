@@ -1,2 +1,3 @@
 regression/python/format_mixed_numbering
 regression/python/format_mixed_numbering_fail
+regression/python/format_manual_then_auto_fail
