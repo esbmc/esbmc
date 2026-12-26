@@ -1400,19 +1400,37 @@ fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
     tcx.hir_body_owners()
         .any(|id| user_unsafe(tcx, id.to_def_id()))
 }
-// Whether an expression or binding of the crate has a type with a raw pointer in
-// it. Safe code can compare its address with that of another object.
+// Whether an expression or binding of the crate, also one that is coerced, has a
+// type with a raw pointer in it, or is a function with one in its signature. Safe
+// code can compare its address with that of another object.
 fn crate_raw_pointers(tcx: TyCtxt<'_>) -> bool {
     let raw = |t: Ty<'_>| {
         t.is_raw_ptr()
             || matches!(t.kind(), ty::Adt(def, _)
                 if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
     };
+    let holds = |t: Ty<'_>| t.walk().filter_map(|arg| arg.as_type()).any(raw);
+    let leads = |t: Ty<'_>| {
+        holds(t)
+            || t.walk()
+                .filter_map(|arg| arg.as_type())
+                .any(|t| match t.kind() {
+                    ty::FnDef(def, _) => {
+                        let signature = tcx.fn_sig(*def).skip_binder().skip_binder();
+                        signature.inputs_and_output.iter().any(holds)
+                    }
+                    _ => false,
+                })
+    };
     tcx.hir_body_owners().any(|id| {
-        let types = tcx.typeck(id).node_types().items_in_stable_order();
-        types
-            .iter()
-            .any(|(_, t)| t.walk().filter_map(|arg| arg.as_type()).any(raw))
+        let results = tcx.typeck(id);
+        let types = results.node_types().items_in_stable_order();
+        let adjustments = results.adjustments().items_in_stable_order();
+        types.iter().any(|(_, t)| leads(**t))
+            || adjustments
+                .iter()
+                .flat_map(|(_, list)| list.iter())
+                .any(|adjustment| holds(adjustment.target))
     })
 }
 // Whether the crate could observe that a growing hash table moves its entries.
