@@ -1,2 +1,3 @@
 regression/python/boolop_tuple_operand
 regression/python/boolop_tuple_operand_fail
+regression/python/boolop_tuple_name_fail
