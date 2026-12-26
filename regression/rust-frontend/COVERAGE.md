@@ -4641,7 +4641,7 @@ which the driver rejected unless the field was a closure. Driver-only: no irep2 
 - Rust fixtures: the driver writes the same MIR file as master for all of the 2065 on master, and the C++ is unchanged, so their verdicts are master's. The
   6 new ones pass under Bitwuzla 0.9.0 and Z3 4.8.12. Built with LLVM 18.1.3.
 - Native oracle: 6/6 agree, `max_by_key_order_pass` with `--max-runs 20000`; a native loop over all 65536 inputs
-  of that one passes too. Kani not run on the fixtures.
+  of that one passes too. Kani 0.69.0 (`unwind(5)`): 6/6.
 - Mutation: master rejects the 6.
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `a2592be`, 809 harnesses, 319 dropped; rustc rejects 434, the frontend 43): no harness's
