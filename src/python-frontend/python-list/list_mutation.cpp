@@ -1104,6 +1104,45 @@ std::vector<exprt> python_list::literal_elems_for_variable_list(
   return elems;
 }
 
+/// The display was converted into the list operand already, so its elements
+/// are read back from the list's records: converting them again would read a
+/// name after a later element's walrus, or run a call twice (#13124). They are
+/// converted again only when no record matches the display.
+std::vector<exprt> python_list::display_elems(
+  const nlohmann::json &node,
+  const exprt &list_operand)
+{
+  std::vector<exprt> elems;
+  const auto *recorded =
+    list_operand.is_symbol()
+      ? elem_types().find(list_operand.identifier().as_string())
+      : nullptr;
+  if (recorded && recorded->size() == node["elts"].size())
+    for (const auto &entry : *recorded)
+    {
+      const symbolt *sym =
+        entry.first.empty() ? nullptr : converter_.find_symbol(entry.first);
+      if (!sym)
+      {
+        elems.clear();
+        break;
+      }
+      elems.push_back(build_symbol(*sym));
+    }
+  if (elems.empty())
+    for (const auto &elt : node["elts"])
+      elems.push_back(converter_.get_expr(elt));
+  return elems;
+}
+
+exprt python_list::first_display_elem(
+  const nlohmann::json &node,
+  const exprt &list_operand)
+{
+  const std::vector<exprt> elems = display_elems(node, list_operand);
+  return elems.empty() ? converter_.get_expr(node["elts"][0]) : elems.front();
+}
+
 /// True when the declaring literal still describes the list's contents.
 ///
 /// `xs * n` expands the literal's elements at convert time, which is wrong
@@ -1280,10 +1319,7 @@ exprt python_list::list_repetition(
 
     std::vector<exprt> source_elems;
     if (source_node->contains("elts") && (*source_node)["elts"].is_array())
-    {
-      for (const auto &elt : (*source_node)["elts"])
-        source_elems.push_back(converter_.get_expr(elt));
-    }
+      source_elems = display_elems(*source_node, source_list);
     else
       source_elems = literal_elems_for_variable_list(source_node, source_list);
 
@@ -1369,10 +1405,7 @@ exprt python_list::list_repetition(
                              const exprt &fallback) -> std::vector<exprt> {
     std::vector<exprt> elems;
     if (node.contains("elts") && node["elts"].is_array())
-    {
-      for (const auto &elt : node["elts"])
-        elems.push_back(converter_.get_expr(elt));
-    }
+      elems = display_elems(node, list_operand);
     else
       elems = elems_from_type_map(list_operand.identifier().as_string());
     if (elems.empty())
@@ -1396,7 +1429,7 @@ exprt python_list::list_repetition(
     if (lhs.is_constant())
     {
       if (from_elts)
-        list_elem = converter_.get_expr(right_node["elts"][0]);
+        list_elem = first_display_elem(right_node, rhs);
       assert(is_integer_type(lhs.type()));
       list_size = binary2integer(lhs.value().c_str(), true);
     }
@@ -1422,7 +1455,7 @@ exprt python_list::list_repetition(
     if (rhs.is_constant())
     {
       if (from_elts)
-        list_elem = converter_.get_expr(left_node["elts"][0]);
+        list_elem = first_display_elem(left_node, lhs);
       assert(is_integer_type(rhs.type()));
       list_size = binary2integer(rhs.value().c_str(), true);
     }
