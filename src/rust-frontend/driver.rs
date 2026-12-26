@@ -2412,10 +2412,6 @@ fn collection_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 tcx.def_kind(p).is_fn_like() && in_collection(def)
             }))
 }
-// A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
-// `Pattern for &String`), or of the `RawVec` a `Vec` holds. Their bodies are
-// field reads and pointer casts, except the growth and the free that the driver
-// replaces.
 // An item of `BTreeMap` and `BTreeSet`, whose code is spread over free functions,
 // closures and impls for core's types.
 fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -2425,6 +2421,10 @@ fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .to_string_no_crate_verbose()
             .starts_with("::collections::btree::")
 }
+// A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
+// `Pattern for &String`), or of the `RawVec` a `Vec` holds. Their bodies are
+// field reads and pointer casts, except the growth and the free that the driver
+// replaces.
 fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(def).is_some_and(|i| {
         let self_ty = tcx
@@ -7824,6 +7824,16 @@ fn lower<'tcx>(
                     ("alloc", "std::alloc::handle_alloc_error", [_], None) => {
                         t.op = Op::Panic;
                         message = "memory allocation failed".into();
+                    }
+                    // A node of a `BTreeMap`. The layout is not checked: it has rustc's
+                    // size, which the frontend's type may not have.
+                    ("core", _, [_, pointer, _], Some(target))
+                        if tcx.item_name(id).as_str() == "deallocate"
+                            && btree_item(tcx, body.source.def_id()) =>
+                    {
+                        t.op = Op::Free;
+                        t.arg = ctx.raw_pointer(&pointer.node)?;
+                        t.target = target.as_usize();
                     }
                     // The global allocator's symbols, which `alloc::alloc`
                     // inlines. The C++ side models them as `malloc`, `realloc`
