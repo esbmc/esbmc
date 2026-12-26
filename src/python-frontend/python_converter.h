@@ -3098,6 +3098,13 @@ private:
     const std::string &module_file,
     const std::string &lookup_name,
     const std::string &name) const;
+  /// The symbol @p symbol_id names when the module in @p module_file binds
+  /// its last component, @p name, only by a top-level `from` import; null
+  /// otherwise.
+  symbolt *find_reexported_symbol(
+    const std::string &symbol_id,
+    const std::string &module_file,
+    const std::string &name) const;
   bool import_hides_builtin(
     const nlohmann::json &import,
     const std::string &symbol_id,
