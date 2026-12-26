@@ -5743,19 +5743,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.lhs = self.operand(o)?;
             }
             // Thin raw pointers to and from each other, and to their address
-            // (a `Box` dereference's null and alignment checks).
+            // (a `Box` dereference's null and alignment checks). The address may
+            // also be a `NonNull`'s: `vec::IntoIter` counts elements of size zero
+            // by the distance of two.
             Rvalue::Cast(
                 kind @ (CastKind::PtrToPtr
                 | CastKind::Transmute
                 | CastKind::PointerExposeProvenance),
                 o,
                 to,
-            ) if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
-                && (thin_pointer(self.tcx, *to)
-                    || (*kind != CastKind::PtrToPtr && *to == self.tcx.types.usize)) =>
+            ) if (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                && thin_pointer(self.tcx, *to))
+                || (*kind != CastKind::PtrToPtr
+                    && *to == self.tcx.types.usize
+                    && thin_pointee(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                        .is_some()) =>
             {
                 s.op = Op::Cast;
-                s.lhs = self.operand(o)?;
+                s.lhs = self.raw_pointer(o)?;
             }
             Rvalue::Cast(
                 CastKind::FnPtrToPtr | CastKind::PointerExposeProvenance | CastKind::Transmute,
