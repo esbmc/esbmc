@@ -1081,6 +1081,32 @@ public:
   std::vector<int_to_ptr_objectt> int_to_ptr_objects;
   void close_int_to_ptr_objects();
 
+  /** A heap object symex allocated: the guard of the step that marks it valid
+   *  in `__ESBMC_alloc`, the condition under which that step allocates it, and
+   *  whether a free precedes it. In program order. On a path that does not
+   *  allocate it, the object can still overlap a live one. */
+  struct heap_allocationt
+  {
+    unsigned int obj;
+    smt_astt guard;
+    expr2tc allocates;
+    bool may_reuse;
+    unsigned int level;
+  };
+  std::vector<heap_allocationt> heap_allocations;
+  /** The context level of the first free; empty before it. */
+  std::optional<unsigned int> heap_freed_at;
+  /** The number of the object @p address is the address of; none when it is not
+   *  the address of a known object, or realloc renumbered that object. */
+  std::optional<unsigned int> registered_object(const expr2tc &address);
+  void note_heap_validity(const expr2tc &lhs, const expr2tc &rhs);
+  /** Given which registered objects' ranges hold an integer, whether an object
+   *  allocated after each of them holds it too, having taken its address once
+   *  it was freed; null where none can. The integer names the newest one:
+   *  naming each would rule the execution out (#13403). */
+  std::vector<smt_astt>
+  held_by_newer_object(const std::vector<smt_astt> &is_in_range);
+
   /** A pointer (in)equality convert_ptr_eq() made, whose address clause
    *  close_ptr_eq_sites() defines once every int-to-pointer object is known. */
   struct ptr_eq_sitet
@@ -1224,6 +1250,7 @@ public:
     const expr2tc &ptr,
     const expr2tc &target,
     smt_astt not_matched,
+    smt_astt reused,
     bool from_byte_update);
   smt_astt address_holds(
     const expr2tc &ptr,

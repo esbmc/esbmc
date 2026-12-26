@@ -2753,7 +2753,7 @@ exprt function_call_expr::handle_list_insert() const
 exprt function_call_expr::handle_list_clear() const
 {
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
@@ -2801,7 +2801,7 @@ exprt function_call_expr::handle_list_pop() const
   if (!list_symbol)
   {
     std::string list_display_name;
-    list_symbol = get_object_list_symbol(list_display_name);
+    list_symbol = resolve_list_receiver_symbol(list_display_name);
     materialize_list_symbol(list_symbol);
     if (!list_symbol)
       throw std::runtime_error("List variable not found: " + list_display_name);
@@ -3145,14 +3145,22 @@ exprt function_call_expr::handle_list_copy() const
     throw std::runtime_error("copy() takes no arguments");
 
   std::string list_display_name;
-  const symbolt *list_symbol = get_object_list_symbol(list_display_name);
+  const symbolt *list_symbol = resolve_list_receiver_symbol(list_display_name);
   materialize_list_symbol(list_symbol);
 
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   python_list list_helper(converter_, call_);
-  return list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  const exprt copy =
+    list_helper.build_shallow_copy_call(build_symbol(*list_symbol), call_);
+  // The copy of a set is a set, so a later s.add() on it is a set method.
+  if (copy.is_symbol())
+    if (
+      symbolt *copied =
+        converter_.symbol_table().find_symbol(copy.identifier().as_string()))
+      copied->is_set = list_symbol->is_set;
+  return copy;
 }
 
 exprt function_call_expr::handle_list_remove() const
@@ -3756,10 +3764,9 @@ bool function_call_expr::receiver_is_tracked_numpy_view(
 // to keep that function's own decision count down.
 bool function_call_expr::receiver_is_binop_or_list_symbol() const
 {
-  if (
-    call_["func"].contains("value") &&
-    call_["func"]["value"].contains("_type") &&
-    call_["func"]["value"]["_type"] == "BinOp")
+  // A list or set display is list-like too: a dict display is a Dict node.
+  const std::string kind = call_["func"]["value"].value("_type", "");
+  if (kind == "BinOp" || kind == "List" || kind == "Set")
     return true;
 
   std::string dummy;

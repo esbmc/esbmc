@@ -1,0 +1,6 @@
+CORE
+main.c
+--all-witnesses
+WITH \[0:=\{ \.k=1 \}\], \[2\] = ARRAY_OF\(0\) WITH \[0:=0\] WITH \[1:=1\]$
+UNSAT after 12 witnesses
+^VERIFICATION FAILED$
