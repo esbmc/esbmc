@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 25 function .*\n\s+shared$
+^VERIFICATION FAILED$

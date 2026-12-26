@@ -1456,6 +1456,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
     def.is_local()
         || string_clone_method(tcx, def)
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
+        || box_error_from_text(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1472,6 +1473,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
+                        || box_error_from(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || vec_iterator_item(tcx, def)
                         || vec_drain_item(tcx, def)
@@ -1520,15 +1522,19 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if string_drain_method(tcx, id, &["size_hint", "as_str"]) => {
             forwarding_body(tcx, id, "iter")
         }
+        ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
         _ => tcx.instance_mir(def).clone(),
     }
+}
+fn is_string(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::String))
 }
 // `String::clone` and `String::clone_from`, for which rustc exports no MIR.
 fn string_clone_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(def).is_some_and(|i| {
-        matches!(
-            tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
-            ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::String)
+        is_string(
+            tcx,
+            tcx.type_of(i).instantiate_identity().skip_normalization(),
         )
     }) && tcx
         .trait_item_of(def)
@@ -1603,11 +1609,14 @@ impl<'tcx> BodyBuilder<'tcx> {
     // A new local of type `t` holding `value`.
     fn assign(&mut self, t: Ty<'tcx>, value: Rvalue<'tcx>) -> Place<'tcx> {
         let place = self.local(t);
+        self.assign_to(place, value);
+        place
+    }
+    fn assign_to(&mut self, place: Place<'tcx>, value: Rvalue<'tcx>) {
         self.statements.push(rustc_middle::mir::Statement::new(
             self.source_info,
             StatementKind::Assign(Box::new((place, value))),
         ));
-        place
     }
     fn borrow(&mut self, t: Ty<'tcx>, mutability: Mutability, place: Place<'tcx>) -> Place<'tcx> {
         let kind = match mutability {
@@ -1791,6 +1800,53 @@ fn string_drain_drop_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     });
     body.finish()
 }
+// The body alloc gives `From<&str>` and `From<String>` for `Box<dyn Error>`: the first converts
+// `String::from(text)`, the second unsizes the `Box<dyn Error + Send + Sync>` made from the string.
+fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let from = tcx.trait_item_of(def).unwrap();
+    let string_def = tcx.require_lang_item(LangItem::String, body.source_info.span);
+    let string = Ty::new_adt(tcx, tcx.adt_def(string_def), ty::List::empty());
+    let text = body.sig.inputs()[0];
+    let error = body.sig.output();
+    let parameter = Place::from(rustc_middle::mir::Local::from_usize(1));
+    let result = Place::from(RETURN_PLACE);
+    if text.is_ref() {
+        let owned = body.local(string);
+        body.call(from, [string.into(), text.into()], vec![parameter], owned);
+        body.call(from, [error.into(), string.into()], vec![owned], result);
+        return body.finish();
+    }
+    let sendable = tcx
+        .all_impls(tcx.parent(from))
+        .filter(|i| i.krate == def.krate)
+        .map(|i| {
+            tcx.impl_trait_ref(i)
+                .instantiate_identity()
+                .skip_normalization()
+        })
+        .map(|t| tcx.erase_and_anonymize_regions(t))
+        .find(|t| {
+            t.args.type_at(1) == string
+                && t.self_ty() != error
+                && t.self_ty().boxed_ty().is_some_and(|b| b.is_trait())
+        })
+        .unwrap()
+        .self_ty();
+    let boxed = body.local(sendable);
+    body.call(
+        from,
+        [sendable.into(), string.into()],
+        vec![parameter],
+        boxed,
+    );
+    let unsize = CastKind::PointerCoercion(
+        adjustment::PointerCoercion::Unsize,
+        CoercionSource::Implicit,
+    );
+    body.assign_to(result, Rvalue::Cast(unsize, Operand::Move(boxed), error));
+    body.finish()
+}
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
 fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -1929,6 +1985,23 @@ fn pin_box_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     && matches!(args.type_at(0).kind(), ty::Adt(b, _) if b.is_box())
             )
         })
+}
+// `From` for `Box<dyn Error>` and `Box<dyn Error + Send + Sync>`: `Box::new` of the error, or of a
+// private struct that holds the text.
+fn box_error_from(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    box_impl_trait(tcx, def).is_some_and(|t| tcx.item_name(t).as_str() == "From")
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            let implementor = tcx.type_of(i).instantiate_identity().skip_normalization();
+            implementor.boxed_ty().is_some_and(|b| b.is_trait())
+        })
+}
+// Those from `&str` and `String` for which rustc exports no MIR.
+fn box_error_from_text(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    box_error_from(tcx, def) && !tcx.is_mir_available(def) && {
+        let sig = tcx.fn_sig(def).instantiate_identity().skip_normalization();
+        let text = sig.skip_binder().inputs()[0].peel_refs();
+        text.is_str() || is_string(tcx, text)
+    }
 }
 // `Deref::deref` and `DerefMut::deref_mut` of a box, which `Pin<Box<T>>`
 // calls: `&**self`.
