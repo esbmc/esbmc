@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 5 function rust::main\n\s+the layout's alignment differs from the allocation's$
+^VERIFICATION FAILED$

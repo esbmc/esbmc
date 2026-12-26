@@ -4525,3 +4525,43 @@ Bounded evidence; no challenge is solved.
 beside its niche keeps a tag of its own, which a write to the niche does not reach (esbmc#13541).
 
 Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Challenge 23 (`Vec` part 1): `Vec::from_raw_parts` (PR vrs/vec-from-raw-parts)
+
+Status: done in this PR (`vrs/vec-from-raw-parts`, esbmc#13551). Chosen as the next item of the entry
+above: esbmc#13541 and `MaybeUninit::assume_init` are merged, and `from_raw_parts` is a Ch23 target.
+
+The call asserts the contract of "Memory layout" in `std::vec` that alloc's body does not check: an
+aligned pointer that, unless the size of `T` or the capacity is zero, is the start of a live heap
+allocation of exactly `capacity` elements made with `T`'s alignment. alloc's own body then runs, with its
+checks of the length and of null.
+
+Measured 2026-12-26 on ESBMC 8.9.0, master `a863a85a4` with and without this PR, Linux x86_64, LLVM
+18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged,
+nothing is copied). `scripts/vrs/ch23_harnesses.py` gains 4 crates (`from_raw_parts` of `()` and of a
+zero-sized type of alignment 4). 156 crates run with plain `esbmc main.rs`, 20 s; the 24 that do not
+terminate so (`append`, `insert`, `remove`, `split_off` of the aligned type, `retain_mut`, `dedup_by`)
+with `--incremental-bmc --max-k-step 8`:
+
+| Result (180 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 158 (87.8%) | 166 (92.2%) |
+| wrong verdict | 0 | 0 |
+| UNKNOWN at bound 8 (`append`, `insert`, `remove`, `split_off` of the aligned type) | 4 (2.2%) | 4 (2.2%) |
+| rejected by the frontend | 18 (10.0%) | 10 (5.6%) |
+
+The 8 crates that change are those of `from_raw_parts`, at most 0.5 s each. Kani 0.69.0 (CBMC 6.11.0)
+gives the same verdict on those 8. First stopping construct of the 10 still rejected:
+
+| Function | Crates | Stops at |
+|---|---|---|
+| `try_from` | 4 | call to `<[T; N]>::try_from(Vec<T>)` in the crate |
+| `into_iter` of a zero-sized `T` | 4 | expression in `ptr/mut_ptr.rs:150` |
+| `extend_from_within` of a zero-sized `T` of alignment 4 | 2 | expression in `ptr/mod.rs:889` |
+
+**Bounded evidence**: the `u8` and `u32` crates have 3 elements; `from_raw_parts` of a zero-sized type is
+checked for every length.
+The challenge requires arbitrary length and a generic `T`, so it is not solved. That the first `length`
+elements hold valid values is not asserted, only a read of one that does not is reported.
+
+Next: `into_iter` of a zero-sized `T`, then `<[T; N]>::try_from(Vec<T>)`, 4 crates each.
