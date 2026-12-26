@@ -1,0 +1,13 @@
+use std::fmt;
+
+struct P(u8);
+impl fmt::Display for P {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        assert!(self.0 != 7);
+        f.write_str("p")
+    }
+}
+fn main() {
+    let s = format!("{}", P(esbmc::any_u8()));
+    assert!(s.len() == 1);
+}

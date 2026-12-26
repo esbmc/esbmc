@@ -53,3 +53,129 @@ pub fn any_f64() -> f64 {
 pub fn assume(condition: bool) {
     assert!(condition);
 }
+
+/// What `format!` appends for each argument. The driver replaces a call of
+/// `alloc::fmt::format` with calls of these, since rustc exports no MIR for
+/// core's formatting code. An argument without an impl here is rejected.
+pub mod format {
+    pub trait Display {
+        fn display(&self, out: &mut Vec<u8>);
+    }
+    pub trait Debug {
+        fn debug(&self, out: &mut Vec<u8>);
+    }
+
+    macro_rules! integers {
+        ($($t:ty => $unsigned:ty, $magnitude:ident;)*) => {$(
+            impl Display for $t {
+                #[inline]
+                fn display(&self, out: &mut Vec<u8>) {
+                    // Room for every digit at once: a `push` at a symbolic length
+                    // would have symex reallocate at each of them.
+                    const POWER: $unsigned = (10 as $unsigned).pow(<$unsigned>::MAX.ilog10());
+                    const DIGITS: usize = <$unsigned>::MAX.ilog10() as usize + 1;
+                    #[allow(unused_comparisons)]
+                    if *self < 0 {
+                        out.push(b'-');
+                    }
+                    let mut end = out.len();
+                    out.extend_from_slice(&[b'0'; DIGITS]);
+                    let mut rest: $unsigned = $magnitude!(*self);
+                    let mut power = POWER;
+                    let mut started = false;
+                    while power > 0 {
+                        let digit = (rest / power) as u8;
+                        rest %= power;
+                        started |= digit != 0 || power == 1;
+                        out[end] = b'0' | digit;
+                        end += usize::from(started);
+                        power /= 10;
+                    }
+                    out.truncate(end);
+                }
+            }
+            impl Debug for $t {
+                #[inline]
+                fn debug(&self, out: &mut Vec<u8>) {
+                    self.display(out);
+                }
+            }
+        )*};
+    }
+    macro_rules! signed {
+        ($n:expr) => {
+            $n.unsigned_abs()
+        };
+    }
+    macro_rules! unsigned {
+        ($n:expr) => {
+            $n
+        };
+    }
+    integers! {
+        u8 => u8, unsigned;
+        u16 => u16, unsigned;
+        u32 => u32, unsigned;
+        u64 => u64, unsigned;
+        u128 => u128, unsigned;
+        usize => usize, unsigned;
+        i8 => u8, signed;
+        i16 => u16, signed;
+        i32 => u32, signed;
+        i64 => u64, signed;
+        i128 => u128, signed;
+        isize => usize, signed;
+    }
+
+    impl Display for bool {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            let text = if *self { "true" } else { "false" };
+            out.extend_from_slice(text.as_bytes());
+        }
+    }
+    impl Debug for bool {
+        #[inline]
+        fn debug(&self, out: &mut Vec<u8>) {
+            self.display(out);
+        }
+    }
+    impl Display for char {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(self.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    impl Display for str {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(self.as_bytes());
+        }
+    }
+    impl Display for String {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(self.as_bytes());
+        }
+    }
+    impl<T: Display + ?Sized> Display for &T {
+        fn display(&self, out: &mut Vec<u8>) {
+            (**self).display(out);
+        }
+    }
+    impl<T: Display + ?Sized> Display for &mut T {
+        fn display(&self, out: &mut Vec<u8>) {
+            (**self).display(out);
+        }
+    }
+    impl<T: Debug + ?Sized> Debug for &T {
+        fn debug(&self, out: &mut Vec<u8>) {
+            (**self).debug(out);
+        }
+    }
+    impl<T: Debug + ?Sized> Debug for &mut T {
+        fn debug(&self, out: &mut Vec<u8>) {
+            (**self).debug(out);
+        }
+    }
+}

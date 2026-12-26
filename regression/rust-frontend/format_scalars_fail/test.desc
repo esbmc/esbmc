@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s\.as_str\(\) == "1,2"
+^VERIFICATION FAILED$
