@@ -2821,18 +2821,38 @@ static bool contains_dict_comprehension(const nlohmann::json &node)
          std::any_of(node.begin(), node.end(), contains_dict_comprehension);
 }
 
+// The variables a walrus in @p node binds, as they are before it runs.
+void python_converter::save_walrus_targets(
+  const nlohmann::json &node,
+  std::vector<symbolt> &saved) const
+{
+  if (node.is_object() && node.value("_type", "") == "NamedExpr")
+  {
+    const std::string id =
+      resolve_name_symbol_id(node["target"].value("id", ""));
+    if (const symbolt *symbol = symbol_table_.find_symbol(id))
+      saved.push_back(*symbol);
+  }
+  if (node.is_structured())
+    for (const auto &child : node)
+      save_walrus_targets(child, saved);
+}
+
 exprt python_converter::probe_rhs_type(
   const nlohmann::json &value,
   const std::function<exprt()> &convert)
 {
   code_blockt dropped;
   code_blockt *saved_block = current_block;
-  // A walrus records the element types of the value it binds.
+  // A walrus records the element types of the value it binds, and retypes its
+  // target, which the operands before it must still read as it was (#13230).
   std::optional<element_type_registry> saved_types;
+  std::vector<symbolt> targets;
   if (contains_named_expr(value))
   {
     current_block = &dropped;
     saved_types = element_type_registry_;
+    save_walrus_targets(value, targets);
   }
   // A dict comprehension plants its loop, and the calls in it, which the real
   // build then runs a second time (#13312).
@@ -2844,6 +2864,12 @@ exprt python_converter::probe_rhs_type(
     in_rhs_type_probe_ = saved_probe;
     if (saved_types)
       element_type_registry_ = std::move(*saved_types);
+    for (const symbolt &target : targets)
+      if (symbolt *symbol = symbol_table_.find_symbol(target.id))
+      {
+        symbol->set_type(target.get_type());
+        symbol->set_value(target.get_value());
+      }
   };
   exprt probed;
   try
