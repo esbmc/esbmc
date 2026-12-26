@@ -2968,8 +2968,12 @@ exprt string_handler::handle_string_to_int(
   // the model's `long long` return); a 32-bit result type here would make the
   // assigned-to variable 32-bit and truncate a string pointer rebound through
   // it, e.g. `a, b = s.split('-'); a = int(a)` (#5159).
-  exprt int_call =
-    build_call_expr(*int_symbol, long_long_int_type(), {str_addr, base_expr});
+  exprt int_call = build_call_expr(
+    *int_symbol,
+    long_long_int_type(),
+    {str_addr,
+     base_expr,
+     gen_boolean(!config.options.get_bool_option("int-encoding"))});
   int_call.location() = location;
 
   return int_call;
