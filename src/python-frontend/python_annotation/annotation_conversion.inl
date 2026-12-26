@@ -289,16 +289,63 @@ inline std::string
 subscript_result_type(const std::string &container, bool is_slice);
 
 template <class Json>
+std::string python_annotation<Json>::nested_dict_value_type(
+  const Json &var_node,
+  unsigned depth)
+{
+  // Step from dict[K, V] to V once per subscript in the chain.
+  std::string type =
+    json_utils::render_annotation_type(var_node.value("annotation", Json()));
+  for (unsigned i = 0; i <= depth && !type.empty(); ++i)
+  {
+    const bool is_dict =
+      type.rfind("dict[", 0) == 0 || type.rfind("Dict[", 0) == 0;
+    const auto params =
+      is_dict && type.back() == ']'
+        ? json_utils::split_top_level_params(type.substr(5, type.size() - 6))
+        : std::vector<std::string>{};
+    type = params.size() == 2 ? params[1] : "";
+  }
+  if (!type.empty())
+    return type;
+
+  // Unannotated: every value that many dict displays down must share a type.
+  std::function<std::string(const Json &, unsigned)> leaf_type =
+    [&](const Json &node, unsigned levels) -> std::string {
+    if (levels == 0)
+    {
+      const std::string type = get_argument_type(node);
+      return type.empty() ? "Any" : type;
+    }
+    if (node.value("_type", "") != "Dict" || node["values"].empty())
+      return "Any";
+    std::string common;
+    for (const Json &value : node["values"])
+    {
+      const std::string type = leaf_type(value, levels - 1);
+      if (type == "Any" || (!common.empty() && type != common))
+        return "Any";
+      common = type;
+    }
+    return common;
+  };
+  return var_node.contains("value") && var_node["value"].is_object()
+           ? leaf_type(var_node["value"], depth + 1)
+           : "Any";
+}
+
+template <class Json>
 std::string python_annotation<Json>::resolve_subscript_type(
   const Json &subscript_node,
   const Json &body,
-  bool nested)
+  unsigned depth)
 {
   const Json &base = subscript_node["value"];
+  const bool nested = depth > 0;
 
   // Recursively resolve nested subscripts
   if (base["_type"] == "Subscript")
-    return resolve_subscript_type(base, body, true);
+    return resolve_subscript_type(base, body, depth + 1);
 
   if (base["_type"] == "List")
     return subscript_type_from_list_literal(subscript_node);
@@ -320,9 +367,19 @@ std::string python_annotation<Json>::resolve_subscript_type(
   if (!extract_type_info(var_node["annotation"], base_type, element_type))
     return "Any";
 
-  // Dict subscript: infer value type from initialization
+  // Dict subscript: infer value type from initialization. A further
+  // subscript on a dict value reads from that inner dict (#13417).
   if (base_type == "dict")
-    return infer_dict_value_type(var_node);
+  {
+    const std::string value_type = infer_dict_value_type(var_node);
+    // "Any" when no literal is bound, as for a parameter: its annotation
+    // may still name the inner value type.
+    const bool value_is_dict = value_type == "dict" ||
+                               value_type.rfind("dict[", 0) == 0 ||
+                               value_type == "Any";
+    return nested && value_is_dict ? nested_dict_value_type(var_node, depth)
+                                   : value_type;
+  }
 
   // List subscript
   if (base_type == "list")
