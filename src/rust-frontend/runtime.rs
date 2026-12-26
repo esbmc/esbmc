@@ -562,6 +562,11 @@ pub mod collections {
             }
             map
         }
+        // hashbrown drops the old entries before it clones the new ones.
+        fn clone_from(&mut self, source: &Self) {
+            self.clear();
+            *self = source.clone();
+        }
     }
     impl<K: Eq, V: PartialEq, S> PartialEq for HashMap<K, V, S> {
         fn eq(&self, other: &Self) -> bool {
@@ -1015,15 +1020,22 @@ pub mod collections {
                     }
                 }
             }
-            // Whether the set has the element of `slot`, if that is in use.
-            fn has(&self, slot: &Slot<T, ()>) -> bool {
-                let mut has = false;
+            // The slot with an element equal to that of `slot`, an empty one if
+            // there is none.
+            fn equal(&self, slot: &Slot<T, ()>) -> &Slot<T, ()> {
+                let mut equal = &Slot::Empty;
                 let mut link = &self.map.head;
                 while let Some(node) = link {
-                    has |= matches!((slot, &node.slot), (Slot::Full(a, _), Slot::Full(b, _)) if a == b);
+                    if matches!((slot, &node.slot), (Slot::Full(a, _), Slot::Full(b, _)) if a == b)
+                    {
+                        equal = &node.slot;
+                    }
                     link = &node.next;
                 }
-                has
+                equal
+            }
+            fn has(&self, slot: &Slot<T, ()>) -> bool {
+                matches!(self.equal(slot), Slot::Full(..))
             }
             // The slot of the `i`th element in iteration order.
             fn nth(&self, i: Option<usize>) -> &Slot<T, ()> {
@@ -1085,16 +1097,21 @@ pub mod collections {
         }
         impl<T: Eq + Clone, S> HashSet<T, S> {
             // Adds the elements of `from`, only those that `other` has or lacks if
-            // `wanted` says so. `self` has none of them.
-            fn copy(&mut self, from: &Self, other: &Self, wanted: Option<bool>) {
+            // `wanted` says so, or if `swapped` the equal ones of `other`. `self`
+            // has none of them.
+            fn copy(&mut self, from: &Self, other: &Self, wanted: Option<bool>, swapped: bool) {
                 let mut link = &from.map.head;
                 while let Some(node) = link {
-                    let has = other.has(&node.slot);
-                    self.map.push(if wanted.is_none_or(|wanted| wanted == has) {
-                        node.slot.clone()
+                    let equal = other.equal(&node.slot);
+                    let has = matches!(equal, Slot::Full(..));
+                    let slot = if wanted.is_some_and(|wanted| wanted != has) {
+                        &Slot::Empty
+                    } else if swapped && has {
+                        equal
                     } else {
-                        Slot::Empty
-                    });
+                        &node.slot
+                    };
+                    self.map.push(slot.clone());
                     link = &node.next;
                 }
             }
@@ -1105,6 +1122,9 @@ pub mod collections {
                 HashSet {
                     map: self.map.clone(),
                 }
+            }
+            fn clone_from(&mut self, source: &Self) {
+                self.map.clone_from(&source.map);
             }
         }
         impl<T: Eq, S> PartialEq for HashSet<T, S> {
@@ -1157,29 +1177,32 @@ pub mod collections {
                 }
             }
         }
-        // std collects the iterator of the operation. The elements' clones are made
-        // in another order here: the driver rejects a `Clone` impl of the crate.
+        // std collects the iterator of the operation, which decides from which set
+        // an element that both have comes. The clones are made in another order
+        // here: the driver rejects a `Clone` impl of the crate.
         macro_rules! operators {
-            ($($trait:ident, $method:ident, $first:expr, $second:expr;)*) => {$(
+            ($($trait:ident, $method:ident, |$a:ident, $b:ident, $set:ident| $body:expr;)*) => {$(
                 impl<T: Eq + Clone, S> $trait<&HashSet<T, S>> for &HashSet<T, S> {
                     type Output = HashSet<T, S>;
                     fn $method(self, rhs: &HashSet<T, S>) -> HashSet<T, S> {
-                        let mut set = HashSet::default();
-                        let second: Option<Option<bool>> = $second;
-                        set.copy(self, rhs, $first);
-                        if let Some(wanted) = second {
-                            set.copy(rhs, self, wanted);
-                        }
-                        set
+                        let ($a, $b, mut $set) = (self, rhs, HashSet::default());
+                        $body;
+                        $set
                     }
                 }
             )*};
         }
         operators! {
-            BitOr, bitor, None, Some(Some(false));
-            BitAnd, bitand, Some(true), None;
-            BitXor, bitxor, Some(false), Some(Some(false));
-            Sub, sub, Some(false), None;
+            BitOr, bitor, |a, b, set| {
+                set.copy(a, b, None, a.len() < b.len());
+                set.copy(b, a, Some(false), false)
+            };
+            BitAnd, bitand, |a, b, set| set.copy(a, b, Some(true), a.len() > b.len());
+            BitXor, bitxor, |a, b, set| {
+                set.copy(a, b, Some(false), false);
+                set.copy(b, a, Some(false), false)
+            };
+            Sub, sub, |a, b, set| set.copy(a, b, Some(false), false);
         }
 
         // The elements of one set, or of one and then of the other, that a set

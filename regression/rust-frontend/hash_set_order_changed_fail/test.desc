@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s\.iter\(\)\.next\(\) == Some\(&first\) \|\| s\.iter\(\)\.next\(\) == Some\(&4\)
+^VERIFICATION FAILED$
