@@ -4493,3 +4493,8 @@ does not reach (esbmc#13508): `Option<bool>`, `Option<(char, ())>`, an enum with
 Next: esbmc#13501 and esbmc#13508 once esbmc#13497 and esbmc#13503 are merged, both false proofs; then
 `MaybeUninit::assume_init` (esbmc#13400, 28 crates of `invalid_local_harnesses.py`) and
 `Vec::from_raw_parts`.
+
+### Native frontend: the niche of a `bool` (esbmc#13508)
+
+Status: in progress (this PR, `vrs/fix-13508-bool-niche`). Chosen by the rule that a wrong verdict
+outranks a missing feature.
