@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: self\.0 != 2
+^VERIFICATION FAILED$
