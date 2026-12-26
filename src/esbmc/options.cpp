@@ -677,6 +677,10 @@ const struct group_opt_templ all_cmd_options[] = {
     {"k-step",
      boost::program_options::value<int>()->default_value(1)->value_name("nr"),
      "Set k increment (default is 1)"},
+    {"k-step-factor",
+     boost::program_options::value<int>()->default_value(1)->value_name("nr"),
+     "Multiply k by nr before adding --k-step (default is 1); with 2 and "
+     "--k-step 1, k is 1, 3, 7, 15, ..."},
     {"max-k-step",
      boost::program_options::value<int>()->default_value(50)->value_name("nr"),
      "Set max number of iteration (default is 50)"},
