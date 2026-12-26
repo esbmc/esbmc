@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: it.len\(\) == 3$
+^VERIFICATION FAILED$

@@ -830,9 +830,12 @@ void esbmc_parseoptionst::record_base_case_cut_loops(
   base.set_option("multi-property", false);
   base.set_option("smt-during-symex", false);
   // The equation below is not a runtime_encoded_equationt, which these probes
-  // dereference (#12458).
+  // dereference (#12458, #13210).
   for (const char *probe :
-       {"smt-symex-guard", "smt-symex-assert", "smt-symex-assume"})
+       {"smt-symex-guard",
+        "smt-symex-assert",
+        "smt-symex-assume",
+        "smt-thread-guard"})
     base.set_option(probe, false);
 
   const namespacet ns(context);

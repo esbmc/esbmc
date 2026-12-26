@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: DROPS.load\(Ordering::Relaxed\) == 4
+^VERIFICATION FAILED$
