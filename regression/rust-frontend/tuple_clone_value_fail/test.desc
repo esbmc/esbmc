@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 3 .*\n\s+assertion failed: Some\(&t\)\.cloned\(\) == Some\(\(t\.1, t\.0\)\)$
+^VERIFICATION FAILED$

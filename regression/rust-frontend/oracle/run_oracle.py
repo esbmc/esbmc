@@ -212,6 +212,10 @@ KANI_UNWIND = {
     "linked_list_unit_fail": 4,
     "linked_list_symbolic_pass": 6,
     "linked_list_symbolic_fail": 6,
+    "tuple_clone_heap_pass": 4,
+    "tuple_clone_value_pass": 4,
+    "vec_macro_tuple_pass": 4,
+    "vec_macro_tuple_fail": 4,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
