@@ -6219,3 +6219,41 @@ extension and no shared code. The FFI's `validity` also holds the range of an en
   as such makes `niche_tag_signed_fail` verify.
 - Coverage (gcov, these fixtures and the older `validity_tag_*`, `validity_reference_option_*`,
   `enum_discriminant_fail` and `layout_niche_*`): every added C++ line. The driver's is unmeasured.
+
+## Boxed slices from `Vec` increment
+
+Named as the next step by three earlier increments. rustc's inlining leaves one transmute in alloc's
+conversions, `*mut [MaybeUninit<T>]` to `NonNull<[T]>`; it is now the cast of a slice pointer. No irep2
+extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 19): those in the matrix row. `unsupported_vec_macro_clone` cloned a `Box<[u8]>`, which is
+  now supported; it uses a `Box<str>`.
+- GOTO (`Vec::<u8>::into_boxed_slice`): `ASSIGN ptr={ .data=(MaybeUninit<u8> *)data, .len=len }`, core's null
+  check, then `ASSIGN _46.pointer={ .data=(unsigned char *)raw.data, .len=raw.len }`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 2244/2245 and Z3 2244/2245, `KNOWNBUG` and
+  `THOROUGH` ones included. The other is `memrchr_rfind_pass`, which verifies in 124 s (Bitwuzla, with
+  master's driver) and 135 s (Z3). 2225 of master's 2226 fixtures have the same GOTO program as with
+  master's driver; the other is the changed one. Unit tests: 995/995. Built with LLVM 18.
+- Native oracle: 15/17 agree; `boxed_slice_shrunk_fail` and `boxed_slice_stale_pointer_fail` are undefined
+  behaviour that does not panic. Miri (nightly-2026-05-01, inputs 0, 7 and 255 for the `_pass` ones): 17/17.
+  Kani 0.69.0: 10/10 verdicts, of which those two fail at the same line under another name; the other 7
+  use `--memory-leak-check`, and the oracle does not give such `_fail` ones to Kani.
+- Mutation (Bitwuzla): master fails the 17 with a verdict. Without the transmute the same 17 fail, and without
+  any one entry of `boxed_slice_item` 2 to 4. Without the free of an unsized box 5 `_pass` ones fail.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `a2592be`, 809 harnesses, 319 dropped), Bitwuzla, 30 s,
+  3 GB. `Strings/boxed_str` now matches.
+
+| Outcome (per harness) | master `28c55810f` | this PR |
+|---|---|---|
+| verdict matches Kani | 317 (39.2%) | 318 (39.3%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 43 (5.3%) | 42 (5.2%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- The 42 rejections by construct: `extern` functions without a body 8, unions with struct fields 7 (one file),
+  transmutes in the crate 4, `{:?}` and `{:p}` 4, `fn` pointer comparisons 2, coroutines
+  2; the other 15 are spread over single constructs.
+- Next run: `Box::from` of a slice or `&str` (`Box::clone_from_ref_in`), then transmutes between `repr(C)`
+  structs with equal fields and padding (`LayoutRandomization/should_succeed`).
