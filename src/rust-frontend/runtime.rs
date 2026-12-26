@@ -53,3 +53,858 @@ pub fn any_f64() -> f64 {
 pub fn assume(condition: bool) {
     assert!(condition);
 }
+
+/// What `format!` appends for each argument. The driver replaces a call of
+/// `alloc::fmt::format` with calls of these, since rustc exports no MIR for
+/// core's formatting code. An argument without an impl here is rejected.
+pub mod format {
+    pub trait Display {
+        fn display(&self, out: &mut Vec<u8>);
+    }
+    pub trait Debug {
+        fn debug(&self, out: &mut Vec<u8>);
+    }
+
+    macro_rules! integers {
+        ($($t:ty => $unsigned:ty, $magnitude:ident;)*) => {$(
+            impl Display for $t {
+                #[inline]
+                fn display(&self, out: &mut Vec<u8>) {
+                    // Room for every digit at once: a `push` at a symbolic length
+                    // would have symex reallocate at each of them.
+                    const POWER: $unsigned = (10 as $unsigned).pow(<$unsigned>::MAX.ilog10());
+                    const DIGITS: usize = <$unsigned>::MAX.ilog10() as usize + 1;
+                    #[allow(unused_comparisons)]
+                    if *self < 0 {
+                        out.push(b'-');
+                    }
+                    let mut end = out.len();
+                    out.extend_from_slice(&[b'0'; DIGITS]);
+                    let mut rest: $unsigned = $magnitude!(*self);
+                    let mut power = POWER;
+                    let mut started = false;
+                    while power > 0 {
+                        let digit = (rest / power) as u8;
+                        rest %= power;
+                        started |= digit != 0 || power == 1;
+                        out[end] = b'0' | digit;
+                        end += usize::from(started);
+                        power /= 10;
+                    }
+                    out.truncate(end);
+                }
+            }
+            impl Debug for $t {
+                #[inline]
+                fn debug(&self, out: &mut Vec<u8>) {
+                    self.display(out);
+                }
+            }
+        )*};
+    }
+    macro_rules! signed {
+        ($n:expr) => {
+            $n.unsigned_abs()
+        };
+    }
+    macro_rules! unsigned {
+        ($n:expr) => {
+            $n
+        };
+    }
+    integers! {
+        u8 => u8, unsigned;
+        u16 => u16, unsigned;
+        u32 => u32, unsigned;
+        u64 => u64, unsigned;
+        u128 => u128, unsigned;
+        usize => usize, unsigned;
+        i8 => u8, signed;
+        i16 => u16, signed;
+        i32 => u32, signed;
+        i64 => u64, signed;
+        i128 => u128, signed;
+        isize => usize, signed;
+    }
+
+    impl Display for bool {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            let text = if *self { "true" } else { "false" };
+            out.extend_from_slice(text.as_bytes());
+        }
+    }
+    impl Debug for bool {
+        #[inline]
+        fn debug(&self, out: &mut Vec<u8>) {
+            self.display(out);
+        }
+    }
+    impl Display for char {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(self.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    impl Display for str {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(self.as_bytes());
+        }
+    }
+    impl Display for String {
+        #[inline]
+        fn display(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(self.as_bytes());
+        }
+    }
+    impl<T: Display + ?Sized> Display for &T {
+        fn display(&self, out: &mut Vec<u8>) {
+            (**self).display(out);
+        }
+    }
+    impl<T: Display + ?Sized> Display for &mut T {
+        fn display(&self, out: &mut Vec<u8>) {
+            (**self).display(out);
+        }
+    }
+    impl<T: Debug + ?Sized> Debug for &T {
+        fn debug(&self, out: &mut Vec<u8>) {
+            (**self).debug(out);
+        }
+    }
+    impl<T: Debug + ?Sized> Debug for &mut T {
+        fn debug(&self, out: &mut Vec<u8>) {
+            (**self).debug(out);
+        }
+    }
+}
+
+/// `std::collections::HashMap`, to which the driver redirects std's types and
+/// methods by name. Type parameters are matched by name too. Entries are found
+/// by `==` alone, so the driver admits only keys whose `Hash` agrees with it.
+pub mod collections {
+    use std::borrow::Borrow;
+    use std::cell::OnceCell;
+    use std::hash::RandomState;
+    use std::marker::PhantomData;
+    use std::ops::Index;
+
+    #[derive(Clone)]
+    pub enum Slot<K, V> {
+        Empty,
+        Full(K, V),
+    }
+    impl<K, V> Slot<K, V> {
+        fn take(&mut self) -> Option<(K, V)> {
+            match std::mem::replace(self, Slot::Empty) {
+                Slot::Full(k, v) => Some((k, v)),
+                Slot::Empty => None,
+            }
+        }
+    }
+    pub struct Node<K, V> {
+        slot: Slot<K, V>,
+        next: Link<K, V>,
+    }
+    type Link<K, V> = Option<Box<Node<K, V>>>;
+
+    // Symex unwinds a loop until its condition is the constant false, so every
+    // loop below is bounded by the number of nodes, which no symbolic key changes.
+    // For symex to know that number, the nodes are boxes linked to each other (it
+    // does not propagate a pointer through a `Vec`) and no field is written only
+    // for some keys. No loop is inside a branch: rustc places its body after the
+    // code that follows the branch, where symex does not merge the two paths.
+    pub struct HashMap<K, V, S> {
+        // Every insertion adds a node, left empty if the key was present.
+        head: Link<K, V>,
+        nodes: usize,
+        // std iterates in an order that depends on random keys. Here it is
+        // arbitrary, chosen at the first iteration after a change: the positions
+        // of the nodes, the full ones first.
+        order: OnceCell<Vec<usize>>,
+        // Pads the model to the size of std's map, by which rustc lays out a type
+        // that holds one.
+        padding: usize,
+        hasher: PhantomData<S>,
+    }
+    const _: () = assert!(
+        size_of::<HashMap<u8, u8, RandomState>>() == size_of::<std::collections::HashMap<u8, u8>>()
+    );
+
+    // hashbrown's panic for a table of `capacity` entries that is too large: seven
+    // of eight buckets are used, and each takes a control byte.
+    fn check_capacity<T>(capacity: Option<usize>) {
+        let bytes = match capacity {
+            Some(capacity) if capacity < 15 => size_of::<T>().checked_mul(16),
+            Some(capacity) => match capacity.checked_mul(8) {
+                Some(eighths) => {
+                    (size_of::<T>() + 1).checked_mul((eighths / 7).next_power_of_two())
+                }
+                None => None,
+            },
+            None => None,
+        };
+        if !matches!(bytes, Some(bytes) if bytes <= isize::MAX as usize - 48) {
+            panic!("Hash table capacity overflow");
+        }
+    }
+
+    fn find<'a, K: Borrow<Q>, V, Q: Eq + ?Sized>(
+        mut link: &'a mut Link<K, V>,
+        k: &Q,
+    ) -> Option<&'a mut Slot<K, V>> {
+        while let Some(node) = link {
+            let Node { slot, next } = &mut **node;
+            if matches!(&*slot, Slot::Full(key, _) if key.borrow() == k) {
+                return Some(slot);
+            }
+            link = next;
+        }
+        None
+    }
+
+    impl<K, V> HashMap<K, V, RandomState> {
+        pub fn new() -> Self {
+            Self::default()
+        }
+        pub fn with_capacity(capacity: usize) -> Self {
+            check_capacity::<(K, V)>(Some(capacity));
+            Self::default()
+        }
+    }
+    impl<K, V, S> HashMap<K, V, S> {
+        fn push(&mut self, slot: Slot<K, V>) {
+            let next = self.head.take();
+            self.head = Some(Box::new(Node { slot, next }));
+            self.nodes += 1;
+        }
+        fn reserve_for<I: Iterator>(&mut self, iter: &I) {
+            let hint = iter.size_hint().0;
+            self.reserve(if self.is_empty() {
+                hint
+            } else {
+                hint.wrapping_add(1) / 2
+            });
+        }
+        fn arbitrary_order(&self) -> Vec<usize> {
+            let len = self.len();
+            let mut order: Vec<usize> = Vec::with_capacity(self.nodes);
+            let mut chosen = 0;
+            while chosen < self.nodes {
+                let next = if self.nodes > 1 {
+                    crate::any_usize()
+                } else {
+                    0
+                };
+                let mut valid = false;
+                let mut i = 0;
+                let mut link = &self.head;
+                while let Some(node) = link {
+                    valid |= i == next && matches!(node.slot, Slot::Full(..));
+                    i += 1;
+                    link = &node.next;
+                }
+                i = 0;
+                while i < chosen {
+                    valid &= order[i] != next;
+                    i += 1;
+                }
+                crate::assume(valid || chosen >= len);
+                order.push(next);
+                chosen += 1;
+            }
+            order
+        }
+        fn order(&self) -> &[usize] {
+            if self.order.get().is_none() {
+                let _ = self.order.set(self.arbitrary_order());
+            }
+            match self.order.get() {
+                Some(order) => order,
+                None => &[],
+            }
+        }
+        // Links the nodes in iteration order.
+        fn arrange(&mut self) {
+            if self.nodes < 2 {
+                return;
+            }
+            let len = self.len();
+            self.order();
+            let Some(old) = self.order.take() else {
+                return;
+            };
+            let mut arranged = Self::default();
+            let mut order = Vec::with_capacity(old.len());
+            while order.len() < old.len() {
+                let position = old.len() - 1 - order.len();
+                let mut slot = Slot::Empty;
+                let mut i = 0;
+                let mut link = &mut self.head;
+                while let Some(node) = link {
+                    if position < len && i == old[position] {
+                        std::mem::swap(&mut slot, &mut node.slot);
+                    }
+                    i += 1;
+                    link = &mut node.next;
+                }
+                arranged.push(slot);
+                order.push(order.len());
+            }
+            // The rest of `arranged` is dropped as an empty map.
+            arranged.nodes = 0;
+            self.head = arranged.head.take();
+            let _ = self.order.set(order);
+        }
+        fn take(&mut self) -> IntoIter<K, V> {
+            self.arrange();
+            let mut map = std::mem::take(self);
+            IntoIter {
+                next: 0,
+                len: map.len(),
+                node: map.head.take(),
+            }
+        }
+        pub fn len(&self) -> usize {
+            let mut len = 0;
+            let mut link = &self.head;
+            while let Some(node) = link {
+                len += usize::from(matches!(node.slot, Slot::Full(..)));
+                link = &node.next;
+            }
+            len
+        }
+        pub fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
+        pub fn clear(&mut self) {
+            *self = Self::default();
+        }
+        pub fn iter(&self) -> Iter<'_, K, V> {
+            Iter {
+                head: &self.head,
+                order: self.order(),
+                next: 0,
+                len: self.len(),
+            }
+        }
+        pub fn iter_mut(&mut self) -> IterMut<'_, K, V> {
+            self.arrange();
+            IterMut {
+                next: 0,
+                len: self.len(),
+                node: self.head.as_deref_mut(),
+            }
+        }
+        pub fn keys(&self) -> Keys<'_, K, V> {
+            Keys { inner: self.iter() }
+        }
+        pub fn values(&self) -> Values<'_, K, V> {
+            Values { inner: self.iter() }
+        }
+        pub fn values_mut(&mut self) -> ValuesMut<'_, K, V> {
+            ValuesMut {
+                inner: self.iter_mut(),
+            }
+        }
+        pub fn into_keys(mut self) -> IntoKeys<K, V> {
+            IntoKeys { inner: self.take() }
+        }
+        pub fn into_values(mut self) -> IntoValues<K, V> {
+            IntoValues { inner: self.take() }
+        }
+        pub fn drain(&mut self) -> Drain<'_, K, V> {
+            Drain {
+                inner: self.take(),
+                map: PhantomData,
+            }
+        }
+        pub fn retain<F>(&mut self, mut f: F)
+        where
+            F: FnMut(&K, &mut V) -> bool,
+        {
+            self.arrange();
+            self.order = OnceCell::new();
+            let mut link = &mut self.head;
+            while let Some(node) = link {
+                if let Slot::Full(k, v) = &mut node.slot {
+                    if !f(k, v) {
+                        node.slot = Slot::Empty;
+                    }
+                }
+                link = &mut node.next;
+            }
+        }
+        pub fn reserve(&mut self, additional: usize) {
+            check_capacity::<(K, V)>(self.len().checked_add(additional));
+            self.order = OnceCell::new();
+        }
+        pub fn shrink_to_fit(&mut self) {
+            self.order = OnceCell::new();
+        }
+        pub fn get<Q: Eq + ?Sized>(&self, k: &Q) -> Option<&V>
+        where
+            K: Borrow<Q>,
+        {
+            match self.get_key_value(k) {
+                Some((_, v)) => Some(v),
+                None => None,
+            }
+        }
+        pub fn get_key_value<Q: Eq + ?Sized>(&self, k: &Q) -> Option<(&K, &V)>
+        where
+            K: Borrow<Q>,
+        {
+            let mut link = &self.head;
+            while let Some(node) = link {
+                if let Slot::Full(key, v) = &node.slot {
+                    if key.borrow() == k {
+                        return Some((key, v));
+                    }
+                }
+                link = &node.next;
+            }
+            None
+        }
+        pub fn get_mut<Q: Eq + ?Sized>(&mut self, k: &Q) -> Option<&mut V>
+        where
+            K: Borrow<Q>,
+        {
+            match find(&mut self.head, k)? {
+                Slot::Full(_, v) => Some(v),
+                Slot::Empty => None,
+            }
+        }
+        pub fn contains_key<Q: Eq + ?Sized>(&self, k: &Q) -> bool
+        where
+            K: Borrow<Q>,
+        {
+            self.get_key_value(k).is_some()
+        }
+        pub fn remove_entry<Q: Eq + ?Sized>(&mut self, k: &Q) -> Option<(K, V)>
+        where
+            K: Borrow<Q>,
+        {
+            self.order = OnceCell::new();
+            find(&mut self.head, k)?.take()
+        }
+        pub fn remove<Q: Eq + ?Sized>(&mut self, k: &Q) -> Option<V>
+        where
+            K: Borrow<Q>,
+        {
+            match self.remove_entry(k) {
+                Some((_, v)) => Some(v),
+                None => None,
+            }
+        }
+    }
+    // std may grow the table before it looks for the key, so an insertion
+    // changes the order even if the key is present.
+    impl<K: Eq, V, S> HashMap<K, V, S> {
+        pub fn insert(&mut self, k: K, v: V) -> Option<V> {
+            match self.entry(k) {
+                Entry::Occupied(mut entry) => Some(entry.insert(v)),
+                Entry::Vacant(entry) => {
+                    entry.insert(v);
+                    None
+                }
+            }
+        }
+        pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
+            self.order = OnceCell::new();
+            self.push(Slot::Empty);
+            let Some(node) = &mut self.head else {
+                unreachable!()
+            };
+            let Node { slot, next } = &mut **node;
+            match find(next, &key) {
+                Some(slot) => Entry::Occupied(OccupiedEntry { slot }),
+                None => Entry::Vacant(VacantEntry { slot, key }),
+            }
+        }
+    }
+
+    // The driver replaces a call with whether the crate has a `Drop` impl for `T`
+    // or a type it holds, whose code could observe the order of the drops.
+    pub fn drops_visibly<T>() -> bool {
+        true
+    }
+    // std drops the entries in the order of its table.
+    impl<K, V, S> Drop for HashMap<K, V, S> {
+        fn drop(&mut self) {
+            if drops_visibly::<(K, V)>() {
+                self.arrange();
+            }
+        }
+    }
+    impl<K: Clone, V: Clone, S> Clone for HashMap<K, V, S> {
+        fn clone(&self) -> Self {
+            let mut map = Self::default();
+            let mut link = &self.head;
+            while let Some(node) = link {
+                map.push(node.slot.clone());
+                link = &node.next;
+            }
+            map
+        }
+    }
+    impl<K: Eq, V: PartialEq, S> PartialEq for HashMap<K, V, S> {
+        fn eq(&self, other: &Self) -> bool {
+            let mut same = self.len() == other.len();
+            let mut link = &self.head;
+            while let Some(node) = link {
+                if let Slot::Full(k, v) = &node.slot {
+                    same = same
+                        && match other.get(k) {
+                            Some(w) => *v == *w,
+                            None => false,
+                        };
+                }
+                link = &node.next;
+            }
+            same
+        }
+    }
+    impl<K, V, S> Default for HashMap<K, V, S> {
+        fn default() -> Self {
+            HashMap {
+                head: None,
+                nodes: 0,
+                order: OnceCell::new(),
+                padding: 0,
+                hasher: PhantomData,
+            }
+        }
+    }
+    impl<K: Eq + Borrow<Q>, Q: Eq + ?Sized, V, S> Index<&Q> for HashMap<K, V, S> {
+        type Output = V;
+        fn index(&self, key: &Q) -> &V {
+            match self.get(key) {
+                Some(v) => v,
+                None => panic!("no entry found for key"),
+            }
+        }
+    }
+    impl<K: Eq, V, S> Extend<(K, V)> for HashMap<K, V, S> {
+        fn extend<T: IntoIterator<Item = (K, V)>>(&mut self, iter: T) {
+            let iter = iter.into_iter();
+            self.reserve_for(&iter);
+            for (k, v) in iter {
+                self.insert(k, v);
+            }
+        }
+    }
+    impl<'a, K: Eq + Copy, V: Copy, S> Extend<(&'a K, &'a V)> for HashMap<K, V, S> {
+        fn extend<T: IntoIterator<Item = (&'a K, &'a V)>>(&mut self, iter: T) {
+            let iter = iter.into_iter();
+            self.reserve_for(&iter);
+            for (k, v) in iter {
+                self.insert(*k, *v);
+            }
+        }
+    }
+    impl<K: Eq, V, S> FromIterator<(K, V)> for HashMap<K, V, S> {
+        fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
+            let mut map = Self::default();
+            map.extend(iter);
+            map
+        }
+    }
+    impl<K: Eq, V, const N: usize> From<[(K, V); N]> for HashMap<K, V, RandomState> {
+        fn from(arr: [(K, V); N]) -> Self {
+            Self::from_iter(arr)
+        }
+    }
+    impl<'a, K, V, S> IntoIterator for &'a HashMap<K, V, S> {
+        type Item = (&'a K, &'a V);
+        type IntoIter = Iter<'a, K, V>;
+        fn into_iter(self) -> Iter<'a, K, V> {
+            self.iter()
+        }
+    }
+    impl<'a, K, V, S> IntoIterator for &'a mut HashMap<K, V, S> {
+        type Item = (&'a K, &'a mut V);
+        type IntoIter = IterMut<'a, K, V>;
+        fn into_iter(self) -> IterMut<'a, K, V> {
+            self.iter_mut()
+        }
+    }
+    impl<K, V, S> IntoIterator for HashMap<K, V, S> {
+        type Item = (K, V);
+        type IntoIter = IntoIter<K, V>;
+        fn into_iter(mut self) -> IntoIter<K, V> {
+            self.take()
+        }
+    }
+
+    // `next` advances until the last slot, also at a call that returns `None`, so
+    // that symex knows it: see `HashMap`. The first `len` nodes are the full ones.
+    pub struct Iter<'a, K, V> {
+        head: &'a Link<K, V>,
+        order: &'a [usize],
+        next: usize,
+        len: usize,
+    }
+    impl<K, V> Clone for Iter<'_, K, V> {
+        fn clone(&self) -> Self {
+            Iter { ..*self }
+        }
+    }
+    impl<'a, K, V> Iterator for Iter<'a, K, V> {
+        type Item = (&'a K, &'a V);
+        fn next(&mut self) -> Option<(&'a K, &'a V)> {
+            if self.next == self.order.len() {
+                return None;
+            }
+            let position = self.order[self.next];
+            let mut found = &Slot::Empty;
+            let mut i = 0;
+            let mut link = self.head;
+            while let Some(node) = link {
+                if i == position {
+                    found = &node.slot;
+                }
+                i += 1;
+                link = &node.next;
+            }
+            self.next += 1;
+            if self.next > self.len {
+                return None;
+            }
+            match found {
+                Slot::Full(k, v) => Some((k, v)),
+                Slot::Empty => unreachable!(),
+            }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let left = self.len.saturating_sub(self.next);
+            (left, Some(left))
+        }
+    }
+    pub struct IterMut<'a, K, V> {
+        node: Option<&'a mut Node<K, V>>,
+        next: usize,
+        len: usize,
+    }
+    impl<'a, K, V> Iterator for IterMut<'a, K, V> {
+        type Item = (&'a K, &'a mut V);
+        fn next(&mut self) -> Option<(&'a K, &'a mut V)> {
+            let Node { slot, next } = self.node.take()?;
+            self.node = next.as_deref_mut();
+            self.next += 1;
+            if self.next > self.len {
+                return None;
+            }
+            match slot {
+                Slot::Full(k, v) => Some((k, v)),
+                Slot::Empty => unreachable!(),
+            }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let left = self.len.saturating_sub(self.next);
+            (left, Some(left))
+        }
+    }
+    pub struct IntoIter<K, V> {
+        node: Link<K, V>,
+        next: usize,
+        len: usize,
+    }
+    impl<K, V> Iterator for IntoIter<K, V> {
+        type Item = (K, V);
+        fn next(&mut self) -> Option<(K, V)> {
+            let mut node = self.node.take()?;
+            self.node = node.next.take();
+            self.next += 1;
+            if self.next > self.len {
+                return None;
+            }
+            match node.slot.take() {
+                Some(entry) => Some(entry),
+                None => unreachable!(),
+            }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let left = self.len.saturating_sub(self.next);
+            (left, Some(left))
+        }
+    }
+    pub struct Drain<'a, K, V> {
+        inner: IntoIter<K, V>,
+        map: PhantomData<&'a mut (K, V)>,
+    }
+    impl<K, V> Iterator for Drain<'_, K, V> {
+        type Item = (K, V);
+        fn next(&mut self) -> Option<(K, V)> {
+            self.inner.next()
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.inner.size_hint()
+        }
+    }
+
+    // The iterators over one half of each entry.
+    macro_rules! halves {
+        ($($name:ident<$($a:lifetime)?>($inner:ty) => $item:ty, $half:tt;)*) => {$(
+            pub struct $name<$($a,)? K, V> {
+                inner: $inner,
+            }
+            impl<$($a,)? K, V> Iterator for $name<$($a,)? K, V> {
+                type Item = $item;
+                fn next(&mut self) -> Option<$item> {
+                    match self.inner.next() {
+                        Some(entry) => Some(entry.$half),
+                        None => None,
+                    }
+                }
+                fn size_hint(&self) -> (usize, Option<usize>) {
+                    self.inner.size_hint()
+                }
+            }
+        )*};
+    }
+    halves! {
+        Keys<'a>(Iter<'a, K, V>) => &'a K, 0;
+        Values<'a>(Iter<'a, K, V>) => &'a V, 1;
+        ValuesMut<'a>(IterMut<'a, K, V>) => &'a mut V, 1;
+        IntoKeys<>(IntoIter<K, V>) => K, 0;
+        IntoValues<>(IntoIter<K, V>) => V, 1;
+    }
+    impl<K, V> Clone for Keys<'_, K, V> {
+        fn clone(&self) -> Self {
+            Keys {
+                inner: self.inner.clone(),
+            }
+        }
+    }
+    impl<K, V> Clone for Values<'_, K, V> {
+        fn clone(&self) -> Self {
+            Values {
+                inner: self.inner.clone(),
+            }
+        }
+    }
+    // `len` is the trait's own, which compares the bounds of `size_hint`.
+    macro_rules! exact_size {
+        ($($t:ty),*) => {$(impl<K, V> ExactSizeIterator for $t {})*};
+    }
+    exact_size!(
+        Iter<'_, K, V>, IterMut<'_, K, V>, IntoIter<K, V>, Drain<'_, K, V>, Keys<'_, K, V>,
+        Values<'_, K, V>, ValuesMut<'_, K, V>, IntoKeys<K, V>, IntoValues<K, V>
+    );
+
+    // The variants are in std's order, by which the driver numbers them.
+    pub enum Entry<'a, K, V> {
+        Occupied(OccupiedEntry<'a, K, V>),
+        Vacant(VacantEntry<'a, K, V>),
+    }
+    // Its slot is in use.
+    pub struct OccupiedEntry<'a, K, V> {
+        slot: &'a mut Slot<K, V>,
+    }
+    pub struct VacantEntry<'a, K, V> {
+        slot: &'a mut Slot<K, V>,
+        key: K,
+    }
+    impl<'a, K, V> Entry<'a, K, V> {
+        pub fn or_insert(self, default: V) -> &'a mut V {
+            match self {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(default),
+            }
+        }
+        pub fn or_insert_with<F: FnOnce() -> V>(self, default: F) -> &'a mut V {
+            match self {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(default()),
+            }
+        }
+        pub fn or_insert_with_key<F: FnOnce(&K) -> V>(self, default: F) -> &'a mut V {
+            match self {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let value = default(&entry.key);
+                    entry.insert(value)
+                }
+            }
+        }
+        pub fn or_default(self) -> &'a mut V
+        where
+            V: Default,
+        {
+            match self {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(V::default()),
+            }
+        }
+        pub fn key(&self) -> &K {
+            match self {
+                Entry::Occupied(entry) => entry.key(),
+                Entry::Vacant(entry) => entry.key(),
+            }
+        }
+        pub fn and_modify<F: FnOnce(&mut V)>(self, f: F) -> Self {
+            match self {
+                Entry::Occupied(mut entry) => {
+                    f(entry.get_mut());
+                    Entry::Occupied(entry)
+                }
+                Entry::Vacant(entry) => Entry::Vacant(entry),
+            }
+        }
+    }
+    impl<'a, K, V> OccupiedEntry<'a, K, V> {
+        pub fn key(&self) -> &K {
+            match &*self.slot {
+                Slot::Full(k, _) => k,
+                Slot::Empty => unreachable!(),
+            }
+        }
+        pub fn get(&self) -> &V {
+            match &*self.slot {
+                Slot::Full(_, v) => v,
+                Slot::Empty => unreachable!(),
+            }
+        }
+        pub fn get_mut(&mut self) -> &mut V {
+            match self.slot {
+                Slot::Full(_, v) => v,
+                Slot::Empty => unreachable!(),
+            }
+        }
+        pub fn into_mut(self) -> &'a mut V {
+            match self.slot {
+                Slot::Full(_, v) => v,
+                Slot::Empty => unreachable!(),
+            }
+        }
+        pub fn insert(&mut self, value: V) -> V {
+            std::mem::replace(self.get_mut(), value)
+        }
+        pub fn remove_entry(self) -> (K, V) {
+            match self.slot.take() {
+                Some(entry) => entry,
+                None => unreachable!(),
+            }
+        }
+        pub fn remove(self) -> V {
+            self.remove_entry().1
+        }
+    }
+    impl<'a, K, V> VacantEntry<'a, K, V> {
+        pub fn key(&self) -> &K {
+            &self.key
+        }
+        pub fn into_key(self) -> K {
+            self.key
+        }
+        pub fn insert(self, value: V) -> &'a mut V {
+            *self.slot = Slot::Full(self.key, value);
+            match self.slot {
+                Slot::Full(_, v) => v,
+                Slot::Empty => unreachable!(),
+            }
+        }
+    }
+}

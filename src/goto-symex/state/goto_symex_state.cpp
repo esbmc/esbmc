@@ -7,6 +7,7 @@
 #include <optional>
 #include <sstream>
 #include <utility>
+#include <unordered_set>
 #include <util/expr/expr_util.h>
 #include <util/base/i2string.h>
 #include <util/base/prefix.h>
@@ -1257,6 +1258,50 @@ static expr2tc propagated_value(
   return rhs;
 }
 
+/// Mark the objects other than @p lhs that @p value, just stored for @p lhs,
+/// reads. A read of @p lhs itself only ever happens at its current generation.
+/// Carried values share operands, so each node is @p visited once.
+static void carry_foreign_reads(
+  value_sett &value_set,
+  const expr2tc &value,
+  const symbol2t &lhs,
+  std::unordered_set<const expr2t *> &visited)
+{
+  if (is_nil_expr(value) || !visited.insert(value.get()).second)
+    return;
+
+  std::string suffix;
+  const expr2tc *root = &value;
+  while (is_member2t(*root) || is_index2t(*root))
+    if (is_member2t(*root))
+    {
+      suffix = "." + to_member2t(*root).member.as_string() + suffix;
+      root = &to_member2t(*root).source_value;
+    }
+    else
+    {
+      suffix = "[]" + suffix;
+      root = &to_index2t(*root).source_value;
+    }
+
+  if (!is_symbol2t(*root))
+  {
+    value->foreach_operand([&](const expr2tc &e) {
+      carry_foreign_reads(value_set, e, lhs, visited);
+    });
+    return;
+  }
+
+  // A generation with a set of its own is looked up under its own name.
+  const symbol2t &sym = to_symbol2t(*root);
+  if (same_l1_object(sym, lhs) || value_set.has_generation(sym))
+    return;
+  expr2tc l1_sym = *root;
+  renaming::renaming_levelt::get_original_name(
+    l1_sym, symbol_renaming_level::level1);
+  value_set.carry(to_symbol2t(l1_sym).get_symbol_name(), value->type, suffix);
+}
+
 void goto_symex_statet::assignment(
   expr2tc &lhs,
   const expr2tc &rhs,
@@ -1304,6 +1349,14 @@ void goto_symex_statet::assignment(
       level2.set_constant(
         renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))),
         pinned);
+
+  const symbol2t &l1_sym = to_symbol2t(std::as_const(l1_lhs));
+  std::unordered_set<const expr2t *> visited;
+  carry_foreign_reads(
+    value_set,
+    level2.current_value(renaming::level2t::name_record(l1_sym)).constant,
+    l1_sym,
+    visited);
 
   // #9785: the rhs of a merged store into a wide struct is Theta(members),
   // and mapping it back to original names would be its third walk.
