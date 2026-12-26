@@ -3123,6 +3123,12 @@ bool list_writes_of_range(
     case RETURN:
       record_return(to_code_return2t(it->code).operand, out);
       break;
+    case OTHER:
+      if (
+        config.language.lid != language_idt::C ||
+        !is_code_expression2t(it->code) || !only_nondet_effects(it->code))
+        return false;
+      break;
     case DEAD:
     case GOTO:
     case ASSUME:
@@ -3162,16 +3168,30 @@ bool cover_field_writes(
   const goto_functionst &goto_functions,
   const goto_functiont &fn,
   const loop_writest &w,
+  bool scalar_only,
   havocst &havocs)
 {
+  const auto head = w.loop.get_original_loop_head();
+  const auto exit = w.loop.get_original_loop_exit();
+  if (scalar_only && std::any_of(head, exit, [](const instructiont &i) {
+        return i.is_function_call() || !only_nondet_effects(i.code);
+      }))
+    return false;
+
   list_writest writes;
   std::vector<irep_idt> in_progress{w.function};
-  if (!list_writes_of_range(
-        goto_functions,
-        w.loop.get_original_loop_head(),
-        w.loop.get_original_loop_exit(),
-        in_progress,
-        writes))
+  if (!list_writes_of_range(goto_functions, head, exit, in_progress, writes))
+    return false;
+  // The scalar fallback only adds field havocs. Every named assignment must
+  // already be covered by the loop's ordinary havoc.
+  if (
+    scalar_only && (!writes.elements.empty() ||
+                    std::any_of(
+                      writes.poisoned.begin(),
+                      writes.poisoned.end(),
+                      [&w](const irep_idt &name) {
+                        return !names(w.loop.get_modified_loop_vars(), name);
+                      })))
     return false;
   const std::set<irep_idt> frame = frame_names(fn);
   for (const irep_idt &t : writes.through_locals)
@@ -3180,10 +3200,17 @@ bool cover_field_writes(
   for (const auto *m : {&writes.scalars, &writes.elements})
     for (const expr2tc &field : *m)
     {
-      const irep_idt &p = to_symbol2t(list_pointer(field)).thename;
+      const expr2tc &pointer = list_pointer(field);
+      const irep_idt &p = to_symbol2t(pointer).thename;
       if (
         !frame.count(p) || w.address_taken.count(p) ||
         names(w.loop.get_modified_loop_vars(), p))
+        return false;
+      if (
+        scalar_only &&
+        (!is_bv_type(field->type) || carries_address(field->type) ||
+         !check_var_name(pointer) || w.derivations.assigned_in_loop(p) ||
+         writes.declared.count(p) || dead_at_head(w, p)))
         return false;
     }
   havocs.vars.assign(writes.scalars.begin(), writes.scalars.end());
@@ -3201,11 +3228,14 @@ bool covers_pointer_writes(
   loopst::loop_varst &through,
   havocst &lists)
 {
-  // Validated on Python programs only, so C and C++ keep today's behaviour.
+  const bool scalar_only =
+    config.language.lid == language_idt::C && w.drops_unresolved;
   return !w.loop.writes_through_pointer() ||
          havoc_written_objects(w, through) ||
-         (w.decides && config.language.lid == language_idt::PYTHON &&
-          cover_field_writes(goto_functions, goto_function, w, lists));
+         (w.decides &&
+          (config.language.lid == language_idt::PYTHON || scalar_only) &&
+          cover_field_writes(
+            goto_functions, goto_function, w, scalar_only, lists));
 }
 
 /// The function @p i calls by name, if its body is available.

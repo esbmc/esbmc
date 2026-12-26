@@ -2181,10 +2181,15 @@ exprt dynamic_type_handler::build_numeric_conversion(
   if (!is_valid || !parse)
     throw std::runtime_error("str conversion models not in symbol table");
 
-  std::vector<exprt> parse_args{
-    build_typecast(value, pointer_typet(char_type()))};
+  const exprt text = build_typecast(value, pointer_typet(char_type()));
+  std::vector<exprt> valid_args{text}, parse_args{text};
   if (!to_float)
-    parse_args.push_back(from_integer(10, int_type()));
+  {
+    const exprt base = from_integer(10, int_type());
+    valid_args = {text, base};
+    parse_args = {
+      text, base, gen_boolean(!config.options.get_bool_option("int-encoding"))};
+  }
 
   auto raise_if = [&](
                     code_blockt &target,
@@ -2204,7 +2209,7 @@ exprt dynamic_type_handler::build_numeric_conversion(
   code_blockt from_str;
   raise_if(
     from_str,
-    build_not(build_call_expr(*is_valid, bool_type(), parse_args)),
+    build_not(build_call_expr(*is_valid, bool_type(), valid_args)),
     "ValueError",
     to_float ? "could not convert string to float"
              : "invalid literal for int()");

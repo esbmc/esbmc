@@ -301,7 +301,7 @@ public:
    *  of 404 into an array of integers gives an alignment guarentee of 4 bytes,
    *  not 404.
    *
-   *  For arrays, this is the element size.
+   *  For arrays, this is the element size, or 1 if the elements have no size.
    *  For structs, I imagine it's the machine word size (?). Depends on padding.
    *  For integers / other things, it's the machine / word size (?).
    */
@@ -318,7 +318,8 @@ public:
     if (is_array_type(t))
     {
       const array_type2t &arr = to_array_type(t);
-      return type_byte_size_default(arr.subtype, 8).to_uint64();
+      return std::max<uint64_t>(
+        type_byte_size_default(arr.subtype, 8).to_uint64(), 1);
     }
 
     return 8;
