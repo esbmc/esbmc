@@ -38,6 +38,7 @@ class JsonEmitterDeps:
     import_resolver: ImportResolverLike
     tag_bignum_constants: Callable[[object], None]
     tag_nonfinite_floats: Callable[[object], None]
+    annotate_constant_node: Callable[[ast.AST], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +185,13 @@ def generate_ast_json(
 
     emitted_tree = ast.Module(body=filtered_nodes, type_ignores=[]) if filtered_nodes else tree
     _reject_unencodable_string_constants(emitted_tree, python_filename)
+    # The converter reads a bytes or complex literal only through these
+    # annotations. parser_cli adds them to the entry module; an imported
+    # module gets them only here (#13441).
+    if deps.annotate_constant_node is not None:
+        for node in ast.walk(emitted_tree):
+            if isinstance(node, ast.Constant):
+                deps.annotate_constant_node(node)
     ast_json = ast2json_func(emitted_tree)
     ast_json["filename"] = python_filename
     ast_json["ast_output_dir"] = output_dir
