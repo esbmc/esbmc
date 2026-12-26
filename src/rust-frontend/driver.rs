@@ -3539,7 +3539,8 @@ fn slice_iter_length<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'t
     while let Operand::Copy(p) | Operand::Move(p) = op {
         if let Some((base, ProjectionElem::Field(field, _))) = p.as_ref().last_projection() {
             return matches!(base.ty(&body.local_decls, tcx).ty.kind(), ty::Adt(def, _)
-                if tcx.def_path_str(def.did()).starts_with("std::slice::Iter")
+                if tcx.crate_name(def.did().krate).as_str() == "core"
+                    && def.is_struct()
                     && def.non_enum_variant().fields[field].name.as_str() == "end_or_len");
         }
         let Some(Rvalue::Use(next)) = assigned(body, p) else {

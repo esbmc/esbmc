@@ -161,6 +161,8 @@ KANI_UNWIND = {
     "slice_iter_unit_fail": 4,
     "slice_iter_zst_fn_address_pass": 4,
     "slice_iter_zst_fn_address_fail": 4,
+    "slice_iter_zst_no_std_pass": 4,
+    "slice_iter_zst_no_std_fail": 4,
     "slice_iter_mut_zst_pass": 4,
     "slice_iter_mut_zst_fail": 4,
     "vec_drain_unit_pass": 4,
