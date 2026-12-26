@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: std::ptr::eq\(\*s\.get\(&1\)\.unwrap\(\), &new\)
+^VERIFICATION FAILED$
