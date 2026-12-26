@@ -10,9 +10,9 @@ compiles the file, and the frontend translates rustc's typed MIR
 the usual pipeline applies: symbolic execution, SMT encoding and solving.
 
 {{< callout type="warning" >}}
-The frontend is off by default and builds only on Linux x86_64 and macOS arm64.
-It covers a subset of Rust. A construct outside that subset is rejected with an
-`unsupported Rust ...` error and no verdict; it is not silently approximated.
+The frontend runs on Linux x86_64 and macOS arm64 only. It covers a subset of
+Rust. A construct outside that subset is rejected with an `unsupported Rust ...`
+error and no verdict; it is not silently approximated.
 The semantic caveats of the supported subset are listed under
 [Semantics and caveats](#semantics-and-caveats).
 {{< /callout >}}
@@ -20,10 +20,26 @@ The semantic caveats of the supported subset are listed under
 To verify Rust code through Kani instead, ESBMC can read the goto-binary Kani
 writes; see [Reading a CBMC goto-binary](/docs/usage#reading-a-cbmc-goto-binary).
 
-## Building
+## Installing
 
-Install the pinned toolchain, then add the Rust options to a normal ESBMC
-build (see the [Build Guide](/docs/development/building)):
+From ESBMC 9.0, the Linux x86_64 and macOS arm64 archives of the
+[GitHub release](/docs/setup#github-release) include the frontend; the Windows
+and Linux ARM64 ones do not. Unpack the archive, keep `esbmc-rust-driver` next
+to `esbmc`, and install the Rust compiler that ESBMC runs:
+
+```sh
+rustup toolchain install nightly-2026-05-01 --profile minimal
+release/bin/esbmc main.rs
+```
+
+If that toolchain is missing, ESBMC stops with an error that names this command.
+On Linux the frontend needs glibc 2.34 or later.
+
+## Building from source
+
+A source build leaves the frontend out by default. Install the pinned toolchain,
+then add the Rust options to a normal ESBMC build (see the
+[Build Guide](/docs/development/building)):
 
 ```sh
 rustup toolchain install nightly-2026-05-01 --profile minimal -c rustc-dev -c llvm-tools
@@ -174,7 +190,9 @@ bound.
 | Division or remainder by zero | `attempt to divide by zero` |
 | Array and slice index out of bounds | `index out of bounds` |
 | Preconditions of `unsafe` core functions (core's UB checks are enabled) | `unsafe precondition(s) violated: ...` |
-| Invalid dereference of a raw pointer in `unsafe` code | `dereference failure: NULL pointer` |
+| Invalid dereference of a raw pointer in `unsafe` code, or of a dangling reference or `Box` | `dereference failure: NULL pointer` |
+| Read of an invalid `bool`, `char`, enum or `NonZero`, or of a null or misaligned reference, in a crate with `unsafe` code | `read of an invalid value` |
+| Read of memory that was never written, in a crate with `unsafe` code | `read of uninitialised memory` |
 | Locking a `Mutex` the current thread already holds | `deadlock: Mutex locked by the current thread` |
 | Leaked heap memory, with `--memory-leak-check` | `dereference failure: forgotten memory: dynamic_1_value` |
 
@@ -231,21 +249,23 @@ downcasts.
 **Library.** Calls into `core` whose MIR rustc exports (integer methods,
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`
 and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` of elements
-without drop glue, basic `String` operations, `Rc` and `rc::Weak`, `Arc`
-(without `downgrade`), `Mutex` without contention, single-threaded atomics,
-drop glue and user `Drop` impls. `print!` and `println!` with scalar and `&str`
-arguments are accepted; their output is not modelled.
+without drop glue, `LinkedList`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `HashMap`
+with the default hasher, basic `String` operations, `format!` with plain `{}`
+and `{:?}` placeholders of common types, `Rc` and `rc::Weak`, `Arc` (without
+`downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
+single-threaded atomics, drop glue and user `Drop` impls. On macOS, `Mutex` and
+`RwLock` are rejected. `print!` and `println!` with scalar and `&str` arguments
+are accepted; their output is not modelled.
 
 **Statics.** Immutable statics, `static mut` accessed in `unsafe` code,
 statics with interior mutability, and `extern` statics of scalar type, which
 start with an arbitrary value.
 
-**Not supported** (rejected), among others: threads; `format!`, `write!` and
-user `Display` or `Debug` impls (any use of `fmt::Arguments` beyond panic
-messages and the `print!` family); `std` and `alloc` APIs not listed above,
-such as `HashMap`; `core` functions without exported MIR; calls to `extern`
-functions; comparing `str` values, wide raw pointers or `fn` pointers;
-`char` methods that need Unicode tables.
+**Not supported** (rejected), among others: threads; `write!`, `format!` with a
+width, precision or float, and user `Display` or `Debug` impls; `std` and
+`alloc` APIs not listed above; `core` functions without exported MIR; calls to
+`extern` functions; comparing wide raw pointers or `fn` pointers; `char` methods
+that need Unicode tables.
 
 ## Semantics and caveats
 
