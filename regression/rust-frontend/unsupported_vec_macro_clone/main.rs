@@ -1,5 +1,5 @@
 fn main() {
-    let b: Box<[u8]> = Box::new([1, 2]);
+    let b = String::from("ab").into_boxed_str();
     let v = vec![b; 2];
-    assert!(v[1][1] == 2);
+    assert!(v[1].len() == 2);
 }
