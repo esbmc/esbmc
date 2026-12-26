@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: \(&a - &b\)\.len\(\) == 1
+^VERIFICATION FAILED$
