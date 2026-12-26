@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: s == "12-a"$
+^VERIFICATION FAILED$

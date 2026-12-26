@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: i8::MIN\.to_string\(\) == "128"$
+^VERIFICATION FAILED$

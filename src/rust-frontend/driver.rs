@@ -1575,6 +1575,9 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
+        ty::InstanceKind::Item(id) if integer_to_string(tcx, id).is_some() => {
+            integer_to_string_body(tcx, id)
+        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -1766,6 +1769,321 @@ impl<'tcx> BodyBuilder<'tcx> {
             None,
             None,
         )
+    }
+}
+// A part of the text of a `format!`: a literal, or the value a shared reference
+// in a local points to.
+enum FormatPart<'tcx> {
+    Literal(&'tcx [u8]),
+    Value(Place<'tcx>, Ty<'tcx>),
+}
+enum TemplatePart<'a> {
+    Literal(&'a [u8]),
+    // The position of the argument, and whether there are no other options.
+    Placeholder { argument: usize, plain: bool },
+}
+// The parts a format template encodes (see `fmt::Arguments` and
+// rustc_ast_lowering's format.rs).
+fn template_parts(mut bytes: &[u8]) -> Option<Vec<TemplatePart<'_>>> {
+    let number = |bytes: &[u8]| Some(usize::from(u16::from_le_bytes(*bytes.first_chunk()?)));
+    let mut parts = Vec::new();
+    let mut argument = 0;
+    loop {
+        let (&head, rest) = bytes.split_first()?;
+        let (skip, length) = match head {
+            0 => return Some(parts),
+            1..0x80 => (0, head.into()),
+            0x80 => (2, number(rest)?),
+            // A placeholder: optional flags (4 bytes), then width, precision and
+            // argument position (2 bytes each).
+            0xC0.. => {
+                let options = [(0x01, 4), (0x02, 2), (0x04, 2)].iter();
+                let options = options.filter(|(bit, _)| head & bit != 0);
+                let options: usize = options.map(|(_, size)| size).sum();
+                let has_position = head & 0x08 != 0;
+                if has_position {
+                    argument = number(rest.get(options..)?)?;
+                }
+                let plain = head & !0x08 == 0xC0;
+                parts.push(TemplatePart::Placeholder { argument, plain });
+                argument += 1;
+                bytes = rest.get(options + 2 * usize::from(has_position)..)?;
+                continue;
+            }
+            _ => return None,
+        };
+        let (text, rest) = rest.get(skip..)?.split_at_checked(length)?;
+        parts.push(TemplatePart::Literal(text));
+        bytes = rest;
+    }
+}
+// The capacity `format!` gives its `String` first, as `estimated_capacity` of
+// `fmt::Arguments` computes it.
+fn format_capacity(parts: &[FormatPart<'_>]) -> usize {
+    let length = parts.iter().map(|part| match part {
+        FormatPart::Literal(text) => text.len(),
+        FormatPart::Value(..) => 0,
+    });
+    let length = length.sum();
+    match parts {
+        [] | [FormatPart::Literal(_)] => length,
+        [FormatPart::Value(..), ..] if length < 16 => 0,
+        _ => 2 * length,
+    }
+}
+// What gives a local that is assigned once its value.
+enum Definition<'a, 'tcx> {
+    Value(&'a Rvalue<'tcx>),
+    Call(
+        BasicBlock,
+        DefId,
+        ty::GenericArgsRef<'tcx>,
+        Vec<&'a Operand<'tcx>>,
+    ),
+}
+// Follows moves and reborrows of whole locals.
+fn definition<'a, 'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &'a Body<'tcx>,
+    operand: &Operand<'tcx>,
+) -> Option<Definition<'a, 'tcx>> {
+    let place = operand.place().filter(|p| p.projection.is_empty())?;
+    let mut found = Vec::new();
+    for (index, block) in body.basic_blocks.iter_enumerated() {
+        for statement in &block.statements {
+            if let StatementKind::Assign(pair) = &statement.kind {
+                if pair.0.local == place.local {
+                    found.push(Definition::Value(&pair.1));
+                }
+            }
+        }
+        if let TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            ..
+        } = &block.terminator().kind
+        {
+            if destination.local == place.local {
+                let &ty::FnDef(id, generics) = func.ty(&body.local_decls, tcx).kind() else {
+                    return None;
+                };
+                let args = args.iter().map(|a| &a.node).collect();
+                found.push(Definition::Call(index, id, generics, args));
+            }
+        }
+    }
+    let [Definition::Value(_) | Definition::Call(..)] = &found[..] else {
+        return None;
+    };
+    match found.pop()? {
+        Definition::Value(Rvalue::Use(next)) if next.place().is_some() => {
+            definition(tcx, body, next)
+        }
+        Definition::Value(Rvalue::Ref(_, BorrowKind::Shared, p))
+            if p.projection.as_slice() == [ProjectionElem::Deref] =>
+        {
+            definition(tcx, body, &Operand::Copy(p.local.into()))
+        }
+        found => Some(found),
+    }
+}
+// The parts of the text of the `fmt::Arguments` in `arguments`, with the
+// blocks that end by building a value's `fmt::Argument` from the place given.
+// None if it has formatting options or formats a value other than by `Display`,
+// or `Debug` of an integer or `bool`, whose text is the same.
+fn format_parts<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    arguments: &Operand<'tcx>,
+) -> Option<Vec<(Option<BasicBlock>, FormatPart<'tcx>)>> {
+    let Definition::Call(_, id, _, args) = definition(tcx, body, arguments)? else {
+        return None;
+    };
+    let name = tcx.item_name(id);
+    let [text, rest @ ..] = &args[..] else {
+        return None;
+    };
+    if matches!(name.as_str(), "from_str" | "from_str_nonconst") {
+        let Operand::Constant(c) = text else {
+            return None;
+        };
+        let env = ty::TypingEnv::fully_monomorphized();
+        let value = c.const_.eval(tcx, env, c.span).ok()?;
+        let text = value.try_get_slice_bytes_for_diagnostics(tcx)?;
+        return Some(vec![(None, FormatPart::Literal(text))]);
+    }
+    let (Definition::Value(Rvalue::Use(Operand::Constant(template))), [values]) =
+        (definition(tcx, body, text)?, rest)
+    else {
+        return None;
+    };
+    let Definition::Value(Rvalue::Ref(_, _, array)) = definition(tcx, body, values)? else {
+        return None;
+    };
+    let Definition::Value(Rvalue::Aggregate(_, values)) =
+        definition(tcx, body, &Operand::Copy(*array))?
+    else {
+        return None;
+    };
+    let value = |position: usize| {
+        let argument = values.raw.get(position)?;
+        let Definition::Call(block, id, generics, args) = definition(tcx, body, argument)? else {
+            return None;
+        };
+        let t = generics.types().next()?;
+        let shown = match (tcx.item_name(id).as_str(), t.peel_refs().kind()) {
+            (_, ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)) => false,
+            ("new_display" | "new_debug", ty::Int(_) | ty::Uint(_) | ty::Bool) => true,
+            ("new_display", ty::Str | ty::Char) => true,
+            ("new_display", _) => is_string(tcx, t.peel_refs()),
+            _ => false,
+        };
+        let place = args.first()?.place()?;
+        shown.then_some((Some(block), FormatPart::Value(place, t)))
+    };
+    template_parts(borrowed_bytes(tcx, template)?)?
+        .into_iter()
+        .map(|part| match part {
+            TemplatePart::Literal(text) => Some((None, FormatPart::Literal(text))),
+            TemplatePart::Placeholder { argument, plain } => value(argument).filter(|_| plain),
+        })
+        .collect()
+}
+// Appends the parts to a `String` as `fmt::write` does and assigns it to
+// `destination`.
+fn format_blocks<'tcx>(
+    body: &mut BodyBuilder<'tcx>,
+    parts: &[FormatPart<'tcx>],
+    destination: Place<'tcx>,
+) {
+    let tcx = body.tcx;
+    let string = body.sig.output();
+    let method = |name| inherent_method(tcx, string, name);
+    let capacity = body_constant(
+        tcx,
+        body.def,
+        tcx.types.usize,
+        format_capacity(parts) as u128,
+    );
+    let capacity = body.assign(tcx.types.usize, Rvalue::Use(capacity));
+    let output = body.local(string);
+    body.call(method("with_capacity"), [], vec![capacity], output);
+    let text = Ty::new_static_str(tcx);
+    for part in parts {
+        let (mut place, mut t) = match part {
+            FormatPart::Literal(bytes) => {
+                let value = ConstValue::Slice {
+                    alloc_id: tcx.allocate_bytes_dedup(*bytes, interpret::CTFE_ALLOC_SALT),
+                    meta: bytes.len() as u64,
+                };
+                let constant = Operand::Constant(Box::new(ConstOperand {
+                    span: body.source_info.span,
+                    user_ty: None,
+                    const_: Const::Val(value, text),
+                }));
+                (body.assign(text, Rvalue::Use(constant)), tcx.types.str_)
+            }
+            &FormatPart::Value(place, t) => (place, t),
+        };
+        while let &ty::Ref(_, inner, _) = t.kind() {
+            let reference = Operand::Copy(tcx.mk_place_deref(place));
+            place = body.assign(t, Rvalue::Use(reference));
+            t = inner;
+        }
+        let unit = body.local(tcx.types.unit);
+        if t.is_char() {
+            let value = Operand::Copy(tcx.mk_place_deref(place));
+            let value = body.assign(t, Rvalue::Use(value));
+            let output = body.borrow(string, Mutability::Mut, output);
+            body.call(method("push"), [], vec![output, value], unit);
+            continue;
+        }
+        if t.is_integral() {
+            let (projection, vec) = field_named(tcx, string, "vec");
+            let bytes = output.project_deeper(&[projection], tcx);
+            append_integer(body, place, t, (bytes, vec), false);
+            continue;
+        }
+        let shown = (!t.is_str() && !is_string(tcx, t)).then(|| {
+            let shown = body.local(string);
+            let to_string = tcx.get_diagnostic_item(rustc_span::Symbol::intern("to_string_method"));
+            body.call(to_string.unwrap(), [t.into()], vec![place], shown);
+            place = body.borrow(string, Mutability::Not, shown);
+            shown
+        });
+        if !t.is_str() {
+            let slice = body.local(text);
+            body.call(method("as_str"), [], vec![place], slice);
+            place = slice;
+        }
+        let output = body.borrow(string, Mutability::Mut, output);
+        body.call(method("push_str"), [], vec![output, place], unit);
+        if let Some(shown) = shown {
+            let drop = tcx.get_diagnostic_item(rustc_span::Symbol::intern("mem_drop"));
+            let unit = body.local(tcx.types.unit);
+            body.call(drop.unwrap(), [string.into()], vec![shown], unit);
+        }
+    }
+    body.assign_to(destination, Rvalue::Use(Operand::Move(output)));
+}
+// Replaces each `alloc::fmt::format` call whose text format_parts() finds. The
+// others stay, and are rejected.
+fn expand_format_calls<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
+    for index in body.basic_blocks.indices() {
+        let terminator = body.basic_blocks[index].terminator();
+        let TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            target: Some(target),
+            ..
+        } = &terminator.kind
+        else {
+            continue;
+        };
+        let &ty::FnDef(id, _) = func.ty(&body.local_decls, tcx).kind() else {
+            continue;
+        };
+        if tcx.crate_name(id.krate).as_str() != "alloc"
+            || tcx.def_path(id).to_string_no_crate_verbose() != "::fmt::format"
+        {
+            continue;
+        }
+        let Some(parts) = format_parts(tcx, body, &args[0].node) else {
+            continue;
+        };
+        let (destination, target) = (*destination, *target);
+        let mut builder = BodyBuilder::new(tcx, id);
+        builder.source_info = terminator.source_info;
+        builder.locals = body.local_decls.iter().map(|local| local.ty).collect();
+        let kept = builder.locals.len();
+        builder.blocks = body.basic_blocks.iter().cloned().collect();
+        let mut values = Vec::new();
+        for (block, part) in parts {
+            values.push(match (block, part) {
+                (Some(block), FormatPart::Value(place, t)) => {
+                    // The temporary's storage may end before the call.
+                    let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
+                    let copy = Rvalue::Use(Operand::Copy(place));
+                    let held = builder.assign(reference, copy);
+                    let statement = builder.statements.pop().unwrap();
+                    builder.blocks[block.as_usize()].statements.push(statement);
+                    FormatPart::Value(held, t)
+                }
+                (_, part) => part,
+            });
+        }
+        let first = BasicBlock::from_usize(builder.blocks.len());
+        builder.blocks[index.as_usize()].terminator_mut().kind =
+            TerminatorKind::Goto { target: first };
+        format_blocks(&mut builder, &values, destination);
+        builder.terminate(TerminatorKind::Goto { target });
+        let info = builder.source_info;
+        for t in builder.locals.drain(kept..) {
+            body.local_decls.push(LocalDecl::with_source_info(t, info));
+        }
+        *body.basic_blocks_mut() = builder.blocks.into_iter().collect();
     }
 }
 // A body that calls the method of `def`'s name on the field `name` of each parameter. A result of
@@ -2017,6 +2335,157 @@ fn str_searcher_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     }
     body.finish()
 }
+// The integer type that `def`, alloc's `spec_to_string`, writes in decimal. The
+// body calls `_fmt`, for which rustc exports no MIR.
+fn integer_to_string(tcx: TyCtxt<'_>, def: DefId) -> Option<Ty<'_>> {
+    let t = tcx.type_of(tcx.impl_of_assoc(def)?);
+    let t = t.instantiate_identity().skip_normalization();
+    (tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.item_name(def).as_str() == "spec_to_string"
+        && t.is_integral())
+    .then_some(t)
+}
+// Appends the integer `reference` points to, of type `t`, in decimal to the
+// `Vec<u8>` `bytes`. If `is_new`, the `Vec` is created first, with the capacity
+// alloc's `spec_to_string` gives it. An array gets a `-` and every digit the type
+// can have, and a switch on their number copies those that count, so that no loop
+// and no copy has a symbolic bound.
+fn append_integer<'tcx>(
+    body: &mut BodyBuilder<'tcx>,
+    reference: Place<'tcx>,
+    t: Ty<'tcx>,
+    (bytes, vec): (Place<'tcx>, Ty<'tcx>),
+    is_new: bool,
+) {
+    let (tcx, def) = (body.tcx, body.def);
+    let (usize_type, byte) = (tcx.types.usize, tcx.types.u8);
+    let env = ty::TypingEnv::fully_monomorphized();
+    let bits = tcx.layout_of(env.as_query_input(t)).unwrap().size.bits();
+    let unsigned = match t.kind() {
+        ty::Int(int) => Ty::new_uint(tcx, int.to_unsigned()),
+        _ => t,
+    };
+    let largest = u128::MAX >> (128 - bits + u64::from(t.is_signed()));
+    let digits = u128::from(largest.ilog10()) + 1;
+    let number = |t, value| body_constant(tcx, def, t, value);
+    let binary = |op, lhs, rhs| Rvalue::BinaryOp(op, Box::new((lhs, rhs)));
+    let cast = |place, to| Rvalue::Cast(CastKind::IntToInt, Operand::Copy(place), to);
+
+    let value = tcx.mk_place_deref(reference);
+    let mut rest = body.assign(unsigned, cast(value, unsigned));
+    if t.is_signed() {
+        // The magnitude is `(x ^ m) - m`, where `m` is -1 if x < 0, otherwise 0.
+        let shift = number(tcx.types.u32, u128::from(bits - 1));
+        let mask = body.assign(t, binary(BinOp::Shr, Operand::Copy(value), shift));
+        let mask = Operand::Copy(body.assign(unsigned, cast(mask, unsigned)));
+        let flipped = binary(BinOp::BitXor, Operand::Copy(rest), mask.clone());
+        let flipped = Operand::Copy(body.assign(unsigned, flipped));
+        rest = body.assign(unsigned, binary(BinOp::Sub, flipped, mask));
+    }
+    // Digits from the lowest; `length` is the number of those that count.
+    let length = body.assign(usize_type, Rvalue::Use(number(usize_type, 1)));
+    let mut characters = Vec::new();
+    for position in 0..digits {
+        if position > 0 {
+            let ten = number(unsigned, 10);
+            rest = body.assign(unsigned, binary(BinOp::Div, Operand::Copy(rest), ten));
+            let counts = binary(BinOp::Ne, Operand::Copy(rest), number(unsigned, 0));
+            let counts = body.assign(tcx.types.bool, counts);
+            let counts = Operand::Copy(body.assign(usize_type, cast(counts, usize_type)));
+            body.assign_to(length, binary(BinOp::Add, Operand::Copy(length), counts));
+        }
+        let digit = binary(BinOp::Rem, Operand::Copy(rest), number(unsigned, 10));
+        let digit = body.assign(unsigned, digit);
+        let digit = Operand::Copy(body.assign(byte, cast(digit, byte)));
+        let character = binary(BinOp::Add, digit, number(byte, b'0'.into()));
+        characters.push(Operand::Copy(body.assign(byte, character)));
+    }
+    characters.reverse();
+    // The cases: the length, plus `digits` if there is a `-`.
+    let case = length;
+    if t.is_signed() {
+        let negative = binary(BinOp::Lt, Operand::Copy(value), number(t, 0));
+        let negative = body.assign(tcx.types.bool, negative);
+        let negative = Operand::Copy(body.assign(usize_type, cast(negative, usize_type)));
+        let offset = binary(BinOp::Mul, negative, number(usize_type, digits));
+        let offset = Operand::Copy(body.assign(usize_type, offset));
+        body.assign_to(case, binary(BinOp::Add, Operand::Copy(case), offset));
+    }
+    let cases = digits * (1 + u128::from(t.is_signed()));
+    let first = body.blocks.len() + 1;
+    // Each case takes a block per call and one to jump to the end. Like `fmt`,
+    // `format!` appends the `-` by itself, which can make the `Vec` grow twice.
+    let start = |case: u128| {
+        let signs = if is_new {
+            0
+        } else {
+            (case - 1).saturating_sub(digits)
+        };
+        let blocks = (case - 1) * (2 + u128::from(is_new)) + signs;
+        BasicBlock::from_usize(first + blocks as usize)
+    };
+    body.terminate(TerminatorKind::SwitchInt {
+        discr: Operand::Copy(case),
+        targets: SwitchTargets::new((1..cases).map(|c| (c, start(c))), start(cases)),
+    });
+    let ty::Adt(_, generics) = vec.kind() else {
+        unreachable!()
+    };
+    let end = start(cases + 1);
+    for case in 1..=cases {
+        let negative = case > digits;
+        let length = (case - u128::from(negative) * digits) as usize;
+        let mut parts = vec![characters[digits as usize - length..].to_vec()];
+        if negative {
+            let sign = number(byte, b'-'.into());
+            match is_new {
+                true => parts[0].insert(0, sign),
+                false => parts.insert(0, vec![sign]),
+            }
+        }
+        if is_new {
+            let capacity = match t.is_signed() {
+                true => digits + u128::from(negative),
+                false => length as u128,
+            };
+            let capacity = body.assign(usize_type, Rvalue::Use(number(usize_type, capacity)));
+            let with_capacity = inherent_method(tcx, vec, "with_capacity");
+            body.call(with_capacity, [byte.into()], vec![capacity], bytes);
+        }
+        for text in parts {
+            let array = Ty::new_array(tcx, byte, text.len() as u64);
+            let text = Rvalue::Aggregate(
+                Box::new(AggregateKind::Array(byte)),
+                text.into_iter().collect(),
+            );
+            let text = body.assign(array, text);
+            let text = body.borrow(array, Mutability::Not, text);
+            let slice = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, Ty::new_slice(tcx, byte));
+            let unsize = CastKind::PointerCoercion(
+                adjustment::PointerCoercion::Unsize,
+                CoercionSource::Implicit,
+            );
+            let text = body.assign(slice, Rvalue::Cast(unsize, Operand::Copy(text), slice));
+            let target = body.borrow(vec, Mutability::Mut, bytes);
+            let unit = body.local(tcx.types.unit);
+            let extend = inherent_method(tcx, vec, "extend_from_slice");
+            body.call(extend, generics.iter(), vec![target, text], unit);
+        }
+        body.terminate(TerminatorKind::Goto { target: end });
+    }
+}
+fn integer_to_string_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let t = integer_to_string(tcx, def).unwrap();
+    let string = body.sig.output();
+    let vec = field_named(tcx, string, "vec").1;
+    let bytes = body.local(vec);
+    let parameter = rustc_middle::mir::Local::from_usize(1).into();
+    append_integer(&mut body, parameter, t, (bytes, vec), true);
+    let result = body.aggregate(string, "", &[("vec", Operand::Move(bytes))]);
+    body.assign_to(RETURN_PLACE.into(), result);
+    body.finish()
+}
 fn body_constant<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, t: Ty<'tcx>, value: u128) -> Operand<'tcx> {
     let env = ty::TypingEnv::fully_monomorphized();
     let size = tcx.layout_of(env.as_query_input(t)).unwrap().size;
@@ -2037,15 +2506,15 @@ fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
 }
 // The `alloc::slice` and `alloc::str` bodies that build an owned `Vec` or
 // `String` from a slice (`to_vec`, `str::to_owned`, `str::to_string`):
-// `Vec::with_capacity`, one `copy_nonoverlapping`, `set_len`. Also the bodies
+// `Vec::with_capacity`, one `copy_nonoverlapping`, `set_len`. The `to_string` of
+// an integer, `bool` or `char` ends in one of these. Also the bodies
 // behind `Vec::clone_from` and `ToOwned`, which copy only through other methods.
 fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let str_impl = tcx.impl_of_assoc(def).is_some_and(|i| {
-        tcx.type_of(i)
-            .instantiate_identity()
-            .skip_normalization()
-            .is_str()
-            && matches!(tcx.item_name(def).as_str(), "to_owned" | "spec_to_string")
+        let t = tcx.type_of(i).instantiate_identity().skip_normalization();
+        let to_string = tcx.item_name(def).as_str() == "spec_to_string";
+        t.is_str() && (to_string || tcx.item_name(def).as_str() == "to_owned")
+            || to_string && (t.is_integral() || t.is_bool() || t.is_char())
     });
     !def.is_local()
         && (str_impl
@@ -3116,39 +3585,39 @@ fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
         ty::Dynamic(predicates, ..) if predicates.principal_def_id()
             .is_some_and(|id| tcx.is_diagnostic_item(rustc_span::sym::Debug, id))))
 }
-// The message a format template encodes (see rustc_ast_lowering's format.rs),
-// each placeholder printed as `{}`.
-fn format_template(mut bytes: &[u8]) -> Option<String> {
+// The bytes the constant `c`, a reference to a sized value, borrows.
+fn borrowed_bytes<'tcx>(tcx: TyCtxt<'tcx>, c: &ConstOperand<'tcx>) -> Option<&'tcx [u8]> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) =
+        c.const_.eval(tcx, env, c.span).ok()?
+    else {
+        return None;
+    };
+    let &ty::Ref(_, pointee, _) = c.const_.ty().kind() else {
+        return None;
+    };
+    let len = tcx.layout_of(env.as_query_input(pointee)).ok()?.size;
+    let (provenance, offset) = ptr.into_raw_parts();
+    let interpret::GlobalAlloc::Memory(memory) = tcx.global_alloc(provenance.alloc_id()) else {
+        return None;
+    };
+    let start = offset.bytes_usize();
+    Some(
+        memory
+            .inner()
+            .inspect_with_uninit_and_ptr_outside_interpreter(start..start + len.bytes_usize()),
+    )
+}
+// The message a format template encodes, each placeholder printed as `{}`.
+fn format_template(bytes: &[u8]) -> Option<String> {
     let mut text = Vec::new();
-    loop {
-        let (&head, rest) = bytes.split_first()?;
-        bytes = rest;
-        let skip = match head {
-            0 => return String::from_utf8(text).ok(),
-            1..0x80 => {
-                text.extend(bytes.get(..head.into())?);
-                head.into()
-            }
-            0x80 => {
-                let len: usize = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?).into();
-                text.extend(bytes.get(2..2 + len)?);
-                2 + len
-            }
-            // A placeholder: optional flags (4 bytes), then width,
-            // precision and argument position (2 bytes each).
-            0xC0.. => {
-                text.extend(b"{}");
-                [0x01, 0x02, 0x04, 0x08]
-                    .iter()
-                    .zip([4, 2, 2, 2])
-                    .filter(|(bit, _)| head & **bit != 0)
-                    .map(|(_, n)| n)
-                    .sum()
-            }
-            _ => return None,
-        };
-        bytes = bytes.get(skip..)?;
+    for part in template_parts(bytes)? {
+        text.extend(match part {
+            TemplatePart::Literal(literal) => literal,
+            TemplatePart::Placeholder { .. } => b"{}",
+        });
     }
+    String::from_utf8(text).ok()
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
@@ -3545,29 +4014,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         loop {
             match op {
                 Operand::Constant(c) => {
-                    let env = ty::TypingEnv::fully_monomorphized();
-                    let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) =
-                        c.const_.eval(self.tcx, env, c.span).ok()?
-                    else {
-                        return None;
-                    };
-                    let &ty::Ref(_, pointee, _) = c.const_.ty().kind() else {
-                        return None;
-                    };
-                    let len = self.tcx.layout_of(env.as_query_input(pointee)).ok()?.size;
-                    let (provenance, offset) = ptr.into_raw_parts();
-                    let interpret::GlobalAlloc::Memory(memory) =
-                        self.tcx.global_alloc(provenance.alloc_id())
-                    else {
-                        return None;
-                    };
-                    let start = offset.bytes_usize();
-                    let bytes = memory
-                        .inner()
-                        .inspect_with_uninit_and_ptr_outside_interpreter(
-                            start..start + len.bytes_usize(),
-                        );
-                    return format_template(bytes);
+                    return format_template(borrowed_bytes(self.tcx, &c)?);
                 }
                 Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
                     op = match self.assigned(p)? {
@@ -6146,11 +6593,13 @@ fn lower<'tcx>(
 ) -> Result<Function, String> {
     let (instance, _, entry) = ids[index];
     let env = ty::TypingEnv::fully_monomorphized();
-    let body = &instance.instantiate_mir_and_normalize_erasing_regions(
+    let mut body = instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
         env,
         ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
     );
+    expand_format_calls(tcx, &mut body);
+    let body = &body;
     if instance.def_id().is_local() && float_union(tcx) {
         let mut casts = HiddenFloats {
             tcx,
