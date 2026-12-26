@@ -2899,9 +2899,9 @@ fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .starts_with("::collections::btree::")
 }
 // A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
-// `Pattern for &String`), or of the `RawVec` a `Vec` holds. Their bodies are
-// field reads and pointer casts, except the growth and the free that the driver
-// replaces.
+// `Pattern for &String`), of the `RawVec` a `Vec` holds, or the conversion of a
+// `Vec` to an array. Their bodies are field reads and pointer casts, except the
+// growth and the free that the driver replaces.
 fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(def).is_some_and(|i| {
         let self_ty = tcx
@@ -2910,7 +2910,10 @@ fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .skip_normalization()
             .peel_refs();
         let ty::Adt(adt, _) = self_ty.kind() else {
-            return false;
+            // `TryFrom<Vec<T>> for [T; N]`; core's impls for an array are not alloc's.
+            return self_ty.is_array()
+                && tcx.item_name(def).as_str() == "try_from"
+                && tcx.crate_name(def.krate).as_str() == "alloc";
         };
         tcx.crate_name(adt.did().krate).as_str() == "alloc"
             && (matches!(
