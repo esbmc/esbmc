@@ -384,9 +384,17 @@ for {i} in range(0, len({seq})):
                 rebound = self.preprocessor.variable_names
             rebound = rebound | {n.target.id for n in effects if isinstance(n, ast.NamedExpr)}
             attributes = self.preprocessor.rebindable_attributes
+            modules = self.preprocessor.imported_module_names
             return bool(self._effects(operand)) or any(
                 isinstance(n, ast.Subscript) or isinstance(n, ast.Name) and n.id in rebound
-                or isinstance(n, ast.Attribute) and n.attr in attributes for n in ast.walk(operand))
+                or self._rebindable_attribute(n, attributes, modules) for n in ast.walk(operand))
+
+        @staticmethod
+        def _rebindable_attribute(node, attributes, modules):
+            """Whether @p node is an attribute a call may rebind: one named in
+            @p attributes, or a global of a module in @p modules (#13418)."""
+            return isinstance(node, ast.Attribute) and (node.attr in attributes or isinstance(
+                node.value, ast.Name) and node.value.id in modules)
 
         @staticmethod
         def _runs_first(node, operand):
