@@ -701,6 +701,9 @@ impl<'tcx> Types<'tcx> {
         };
         if kind == Type::Struct {
             info.validity = field_validity(tcx, t, &fields);
+            let element = raw_vec_element(tcx, t).filter(|&e| !rust_layout(tcx, e, 0));
+            let element = element.and_then(|e| self.entry(tcx, e));
+            info.discriminants.extend(element.map(|index| index as u64));
         }
         for (name, ty) in fields {
             info.fields.push(self.entry(tcx, ty)?);
@@ -808,6 +811,15 @@ impl<'tcx> Types<'tcx> {
         }
         Some(info)
     }
+}
+// The element type of a `RawVec`, the buffer of a `Vec` or `VecDeque`.
+fn raw_vec_element<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    (tcx.crate_name(def.did().krate).as_str() == "alloc"
+        && tcx.def_path(def.did()).to_string_no_crate_verbose() == "::raw_vec::RawVec")
+        .then(|| args.type_at(0))
 }
 // Whether some bit pattern of a value of type `t` may be invalid.
 fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
@@ -1061,8 +1073,8 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
 }
 // The entries of `TypeInfo::fields` that lead from the fields of `layout` to
 // the scalar or pointer at `offset`; a wide pointer ends the path, as its
-// address is its niche. None for a `bool` (esbmc#13508) and where the frontend
-// keeps no such field.
+// address is its niche. None where the frontend keeps no such field, and for the
+// one bit that a `bool` has in a crate without `unsafe` code.
 fn niche_field<'tcx>(
     tcx: TyCtxt<'tcx>,
     layout: ty::layout::TyAndLayout<'tcx>,
@@ -1081,9 +1093,14 @@ fn niche_field<'tcx>(
         t = *base;
     }
     let rest = match t.kind() {
-        ty::Char | ty::Int(_) | ty::Uint(_) | ty::Ref(..) | ty::RawPtr(..) | ty::FnPtr(..) => {
-            (offset.bytes() == 0).then(Vec::new)?
-        }
+        ty::Bool if !crate_unsafe(tcx) => return None,
+        ty::Bool
+        | ty::Char
+        | ty::Int(_)
+        | ty::Uint(_)
+        | ty::Ref(..)
+        | ty::RawPtr(..)
+        | ty::FnPtr(..) => (offset.bytes() == 0).then(Vec::new)?,
         ty::Adt(def, _) if def.is_enum() => {
             let inner = enum_layout(tcx, t, 0)?;
             if inner.layout.fields.offset(0) != offset {
@@ -1552,6 +1569,44 @@ fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && tcx.crate_name(def.krate).as_str() == "core"
         && !tcx.is_mir_available(def)
         && tcx.is_const_fn(def)
+}
+// For alloc's `from_iter_in_place`, which collects into the source's buffer, the
+// ordinary `from_iter` that alloc takes when the elements do not fit there. It
+// decides by rustc's sizes, which say nothing of types laid out differently here.
+fn collect_fallback<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: ty::Instance<'tcx>,
+) -> Option<ty::Instance<'tcx>> {
+    let id = instance.def_id();
+    if tcx.crate_name(id.krate).as_str() != "alloc"
+        || tcx.def_path(id).to_string_no_crate_verbose()
+            != "::vec::in_place_collect::from_iter_in_place"
+    {
+        return None;
+    }
+    let env = ty::TypingEnv::fully_monomorphized();
+    let (iterator, element) = (instance.args.type_at(0), instance.args.type_at(1));
+    let alloc_trait = |path: &str| {
+        let mut traits = tcx.traits(id.krate).iter().copied();
+        traits.find(|&t| tcx.def_path(t).to_string_no_crate_verbose() == path)
+    };
+    let item = |of: DefId| tcx.associated_item_def_ids(of).first().copied();
+    let source = item(alloc_trait("::vec::in_place_collect::InPlaceCollect")?)?;
+    let source = Ty::new_projection(tcx, source, [iterator]);
+    let source = tcx
+        .try_normalize_erasing_regions(env, ty::Unnormalized::new(source))
+        .ok();
+    if rust_layout(tcx, element, 0) && source.is_some_and(|t| rust_layout(tcx, t, 0)) {
+        return None;
+    }
+    let nested = alloc_trait("::vec::spec_from_iter_nested::SpecFromIterNested")?;
+    let vec = tcx.fn_sig(id).instantiate(tcx, instance.args);
+    let vec = tcx
+        .normalize_erasing_regions(env, vec)
+        .output()
+        .skip_binder();
+    let args = tcx.mk_args(&[vec.into(), element.into(), iterator.into()]);
+    ty::Instance::try_resolve(tcx, env, item(nested)?, args).ok()?
 }
 fn instance_body<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -2476,6 +2531,20 @@ fn zero_valid<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 }
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
+}
+// The `assume_init` methods of a `MaybeUninit`: core's bodies read or borrow the
+// value through a pointer, which is checked for initialised and valid contents.
+fn assume_init_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    matches!(
+        tcx.item_name(id).as_str(),
+        "assume_init"
+            | "assume_init_read"
+            | "assume_init_ref"
+            | "assume_init_mut"
+            | "assume_init_drop"
+    ) && tcx
+        .impl_of_assoc(id)
+        .is_some_and(|i| maybe_uninit(tcx, tcx.type_of(i).skip_binder()))
 }
 // `[T; N]` and `[MaybeUninit<T>; N]`: `Some(false)` from the first to the
 // second, `Some(true)` from the second to the first (`array::IntoIter`).
@@ -6186,6 +6255,7 @@ fn lower<'tcx>(
     types: &mut Types<'tcx>,
 ) -> Result<Function, String> {
     let (instance, _, entry) = ids[index];
+    let instance = collect_fallback(tcx, instance).unwrap_or(instance);
     let env = ty::TypingEnv::fully_monomorphized();
     let body = &instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
@@ -6832,6 +6902,7 @@ fn lower<'tcx>(
                     && !vec_set_len(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !box_from_raw(tcx, id, fn_args)
+                    && !assume_init_method(tcx, id)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
