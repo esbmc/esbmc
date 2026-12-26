@@ -4016,7 +4016,7 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
 
   // Inline dict-literal method calls, e.g. `{"a":1}.get("x", 3)`.
   // The receiver has no symbol name, so resolve the types we model here
-  // (get/setdefault/pop/keys/values/items)
+  // (get/setdefault/pop/keys/values/items/copy)
   // and let anything else fall through to the regular resolution path below.
   if (call["func"].contains("value"))
   {
@@ -4040,6 +4040,10 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
       // keys/values/items: views behave like lists for type inference.
       if (method == "keys" || method == "values" || method == "items")
         return "list";
+      if (method == "copy")
+        return "dict";
+      if (method == "get" || method == "pop")
+        return "Any";
     }
   }
 
