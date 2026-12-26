@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: which == 1 && b == x & 0x7f && s == -\(x as i16\)$
+^VERIFICATION FAILED$

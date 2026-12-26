@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: b == \(x >> 24\) as u8$
+^VERIFICATION FAILED$
