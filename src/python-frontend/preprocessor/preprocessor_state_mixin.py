@@ -125,6 +125,7 @@ class PreprocessorStateMixin:
         self.unbound_checked_globals = set()
         # Name -> values stored by `name[key] = value` anywhere in the module.
         self.subscript_stored_values = {}
+        self.dict_merge_targets = set()
         self.variable_names = set()
         self.scope_binding_counts = {}
         self.in_order_bindings = set()

@@ -3317,14 +3317,23 @@ class LoopMixin:
         return assignments
 
     def _scan_subscript_stored_values(self, module):
-        """Record the values each `name[key] = value` in `module` stores."""
+        """Record the values each `name[key] = value` in `module` stores, and
+        the names `update()`, `setdefault()` or `|=` may store other values in."""
         self.subscript_stored_values = {}
+        self.dict_merge_targets = set()
         for node in ast.walk(module):
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
                         self.subscript_stored_values.setdefault(target.value.id,
                                                                 []).append(node.value)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr in ("update", "setdefault")
+                  and isinstance(node.func.value, ast.Name)):
+                self.dict_merge_targets.add(node.func.value.id)
+            elif (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr)
+                  and isinstance(node.target, ast.Name)):
+                self.dict_merge_targets.add(node.target.id)
 
     def _create_name_annotation(self, name, value):
         """Annotation for `name` bound to `value`.
