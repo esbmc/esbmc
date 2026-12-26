@@ -661,6 +661,7 @@ private:
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
   expr2tc slice_pointer(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
+  std::pair<expr2tc, size_t> niche_tag(const expr2tc &value, size_t type) const;
   expr2tc niche_value(
     size_t type,
     size_t depth,
@@ -1573,6 +1574,24 @@ expr2tc convertert::niche_value(
   return constant_struct2tc(types[type], members);
 }
 
+// The niche that holds the tag of an enum without a tag of its own, and its
+// type.
+std::pair<expr2tc, size_t>
+convertert::niche_tag(const expr2tc &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  size_t at = info.fields.data[info.untagged + 1];
+  expr2tc tag = field(value, type, info.untagged + 1);
+  for (size_t i = 0; i < info.niche_path.size; ++i)
+  {
+    const auto &step = mir.types.data[at];
+    const size_t number = index(info.niche_path.data[i], step.fields.size);
+    tag = field(tag, at, number);
+    at = step.fields.data[number];
+  }
+  return {tag, at};
+}
+
 // The discriminant of an enum value. A niche that holds no other variant's tag
 // means the untagged variant.
 expr2tc convertert::discriminant(
@@ -1583,16 +1602,8 @@ expr2tc convertert::discriminant(
   const auto &info = mir.types.data[type];
   if (!info.niche_path.size)
     return cast(result, field(value, type, 0));
-  size_t at = info.fields.data[info.untagged + 1];
-  expr2tc tag = field(value, type, info.untagged + 1);
-  for (size_t i = 0; i < info.niche_path.size; ++i)
-  {
-    const auto &step = mir.types.data[at];
-    const size_t number = index(info.niche_path.data[i], step.fields.size);
-    tag = field(tag, at, number);
-    at = step.fields.data[number];
-  }
-  tag = thin_pointer(tag);
+  const auto [niche, at] = niche_tag(value, type);
+  const expr2tc tag = thin_pointer(niche);
   const auto number = [&](size_t v) {
     return cast(
       result,
@@ -4641,33 +4652,24 @@ convertert::has_variant(const expr2tc &value, size_t type, size_t variant) const
       info.discriminants.data[2 * variant + 1]));
 }
 
-// Whether the tag of the enum `value` is one of a variant, or nil if it always
-// is. A niche in the tag of an inner enum holds another variant's value or a
-// tag of that enum.
+// Whether the tag of the enum `value` may be read, or nil if it always may. A
+// tag of its own must be that of a variant. A niche must be in the range of
+// rustc's layout, which can hold bits that are no value of the payload.
 expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
-  if (!info.niche_path.size)
+  if (info.niche_path.size)
   {
-    std::vector<expr2tc> variants;
-    for (size_t v = 0; v + 1 < info.fields.size; ++v)
-      variants.push_back(has_variant(value, type, v));
-    return disjunction(variants);
+    validate_slice(info.validity);
+    if (!info.validity.size)
+      return expr2tc();
+    const auto [tag, at] = niche_tag(value, type);
+    return in_range(bit_pattern(tag, kind(at)), info.validity.data[0]);
   }
-  size_t at = info.fields.data[info.untagged + 1];
-  expr2tc inner = field(value, type, info.untagged + 1);
-  for (size_t i = 0; i < info.niche_path.size && kind(at) != rust_typet::enum_;
-       ++i)
-  {
-    const size_t number = info.niche_path.data[i];
-    inner = field(inner, at, number);
-    at = mir.types.data[at].fields.data[number];
-  }
-  const expr2tc valid =
-    kind(at) == rust_typet::enum_ ? valid_tag(inner, at) : expr2tc();
-  if (is_nil_expr(valid))
-    return valid;
-  return or2tc(not2tc(has_variant(value, type, info.untagged)), valid);
+  std::vector<expr2tc> variants;
+  for (size_t v = 0; v + 1 < info.fields.size; ++v)
+    variants.push_back(has_variant(value, type, v));
+  return disjunction(variants);
 }
 
 // An enum holds the tag of a variant and a valid payload of that variant. A
