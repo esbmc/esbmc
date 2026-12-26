@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: b\[2\] == a\[1\]
+^VERIFICATION FAILED$

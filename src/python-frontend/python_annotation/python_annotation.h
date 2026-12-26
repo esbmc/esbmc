@@ -200,10 +200,15 @@ private:
     std::string &base_type,
     std::string &element_type);
   std::string infer_dict_value_type(const Json &var_node);
+  // The type of `d[k0][k1]...[k<depth>]` for a dict `d` whose values are
+  // dicts, read from d's `dict[K, dict[...]]` annotation or else from the
+  // nested dict displays it is bound to; "Any" when neither says.
+  std::string nested_dict_value_type(const Json &var_node, unsigned depth);
+  // @p depth counts the subscripts applied above @p subscript_node.
   std::string resolve_subscript_type(
     const Json &subscript_node,
     const Json &body,
-    bool nested = false);
+    unsigned depth = 0);
 
   // The type of `f(...)[i]` read from f's `list[T]` return annotation, or "Any"
   // when the subscript's base is not such a call.

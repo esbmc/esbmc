@@ -679,7 +679,10 @@ private:
     const expr2tc &base,
     size_t type,
     const rust_projectiont &element) const;
-  expr2tc aggregate(const rust_statementt &value, size_t type) const;
+  expr2tc aggregate(
+    const rust_statementt &value,
+    size_t type,
+    const expr2tc &tag = expr2tc()) const;
   expr2tc slice_pointer(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
   std::pair<expr2tc, size_t> niche_tag(const expr2tc &value, size_t type) const;
@@ -1172,16 +1175,17 @@ type2tc convertert::struct_type(
     validate_slice(info.uninhabited);
     validate_slice(info.niche_path);
     if (info.niche_path.size)
-    {
       index(info.untagged + 1, fields.size());
+    if (info.kind == rust_typet::enum_)
+      overlap_payloads(tag, fields, field_names, offsets);
+    if (info.niche_path.size)
+    {
       if (info.niche_values.size != info.discriminants.size)
         invalid("malformed niche");
       fields.erase(fields.begin());
       field_names.erase(field_names.begin());
       offsets.erase(offsets.begin());
     }
-    else if (info.kind == rust_typet::enum_)
-      overlap_payloads(tag, fields, field_names, offsets);
   }
   field_order[tag] = memory_order(offsets, fields);
   // Only `repr(packed)` aligns a struct of rustc's layout less than its fields.
@@ -1477,7 +1481,12 @@ expr2tc convertert::subslice(
         subtype(info.pointee), index2tc(element_type, base, from))));
 }
 
-expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
+// A value from its fields. `tag` is the last field of a variant that holds its
+// enum's tag beside its data, and nil in any other aggregate.
+expr2tc convertert::aggregate(
+  const rust_statementt &value,
+  size_t type,
+  const expr2tc &tag) const
 {
   const auto &info = mir.types.data[type];
   validate_slice(value.operands);
@@ -1495,7 +1504,8 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
   const bool array = info.kind == rust_typet::array;
   if (
     !(array || is_aggregate(info.kind)) ||
-    value.operands.size != (array ? info.length : info.fields.size))
+    value.operands.size + !is_nil_expr(tag) !=
+      (array ? info.length : info.fields.size))
     invalid("aggregate does not match the type");
   std::vector<expr2tc> members;
   for (size_t i = 0; i < value.operands.size; ++i)
@@ -1508,6 +1518,8 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
   }
   if (array)
     return constant_array2tc(types[type], members);
+  if (!is_nil_expr(tag))
+    members.push_back(tag);
   return padded_value(types[type], members);
 }
 
@@ -1551,12 +1563,21 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
       kind(info.fields.data[0]),
       info.discriminants.data[2 * (active - 1)],
       info.discriminants.data[2 * (active - 1) + 1]));
+  expr2tc tag;
+  const auto &fields = mir.types.data[info.fields.data[active]].fields;
+  if (
+    niche && active != info.untagged + 1 &&
+    struct_union_get_component_number(types[type], "payload"))
+    tag = constant(
+      kind(fields.data[index(fields.size - 1, fields.size)]),
+      info.niche_values.data[2 * (active - 1)],
+      info.niche_values.data[2 * (active - 1) + 1]);
   expr2tc overlap;
   for (size_t i = 1; i < info.fields.size; ++i)
   {
     const size_t field = info.fields.data[i];
     const irep_idt name = text(info.field_names.data[i]);
-    const expr2tc payload = i == active ? aggregate(value, field)
+    const expr2tc payload = i == active ? aggregate(value, field, tag)
                             : niche && i == info.untagged + 1
                               ? niche_value(field, 0, info, active - 1)
                               : gen_zero(types[field]);
@@ -1607,14 +1628,21 @@ expr2tc convertert::niche_value(
   }
   const auto &info = mir.types.data[type];
   const size_t number = index(tagged.niche_path.data[depth], info.fields.size);
-  const auto position = struct_union_get_component_number(
-    types[type], text(info.field_names.data[number]));
+  const irep_idt name = text(info.field_names.data[number]);
+  auto position = struct_union_get_component_number(types[type], name);
+  const bool shared = !position;
+  if (shared)
+    position = struct_union_get_component_number(types[type], "payload");
   if (!is_struct_type(types[type]) || !position)
     invalid("niche of a missing field");
   std::vector<expr2tc> members =
     to_constant_struct2t(gen_zero(types[type])).datatype_members;
-  members[*position] =
+  const expr2tc held =
     niche_value(info.fields.data[number], depth + 1, tagged, v);
+  members[*position] =
+    shared ? constant_union2tc(
+               members[*position]->type, name, std::vector<expr2tc>{held})
+           : held;
   return constant_struct2tc(types[type], members);
 }
 

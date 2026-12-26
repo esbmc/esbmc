@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+out of bounds|array bounds violated
+^VERIFICATION FAILED$

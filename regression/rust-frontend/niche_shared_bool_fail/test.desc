@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: byte == 4$
+^VERIFICATION FAILED$
