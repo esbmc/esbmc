@@ -1313,17 +1313,25 @@ void goto_symex_statet::assignment(
   {
     // update value sets
     expr2tc l1_rhs = shallow_array_update(rhs, l1_lhs);
+    const auto keep = [this](const symbol2t &sym) {
+      return value_set.has_generation(sym);
+    };
+    const auto to_value_set_name = [&keep](expr2tc &e) {
+      renaming::renaming_levelt::get_original_name(
+        e, symbol_renaming_level::level1, keep);
+    };
     // value_sett::assign reads only the arms of an if, never its condition.
     if (is_if2t(l1_rhs))
     {
       if2t &ite = to_if2t(l1_rhs);
-      level2.get_original_name(ite.true_value);
-      level2.get_original_name(ite.false_value);
+      to_value_set_name(ite.true_value);
+      to_value_set_name(ite.false_value);
     }
     else
-      level2.get_original_name(l1_rhs);
+      to_value_set_name(l1_rhs);
 
     value_set.assign(l1_lhs, l1_rhs);
+    value_set.record_generation(l1_lhs, lhs);
   }
 }
 
