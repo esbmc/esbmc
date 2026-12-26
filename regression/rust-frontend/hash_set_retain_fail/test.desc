@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s\.is_empty\(\)
+^VERIFICATION FAILED$

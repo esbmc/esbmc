@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s\.iter\(\)\.next\(\) == Some\(&1\)
+^VERIFICATION FAILED$

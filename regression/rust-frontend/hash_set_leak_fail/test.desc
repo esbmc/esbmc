@@ -1,0 +1,6 @@
+CORE
+main.rs
+--memory-leak-check
+^Violated property:$
+  dereference failure: forgotten memory
+^VERIFICATION FAILED$

@@ -1621,16 +1621,28 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
     path.starts_with("::format::") || path.starts_with("::collections::")
 }
-// An item of std's `HashMap`, its iterators and its entries.
-fn std_map_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.crate_name(def.krate).as_str() == "std"
-        && tcx
-            .def_path(def)
-            .to_string_no_crate_verbose()
-            .starts_with("::collections::hash::map::")
+// The module of `runtime.rs` with the model of `def`, an item of std's `HashMap`
+// or `HashSet`, of their iterators or of the entries of a map.
+fn hash_model(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static [&'static str]> {
+    if tcx.crate_name(def.krate).as_str() != "std" {
+        return None;
+    }
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    if path.starts_with("::collections::hash::map::") {
+        Some(&["collections"])
+    } else if path.starts_with("::collections::hash::set::") {
+        Some(&["collections", "set"])
+    } else {
+        None
+    }
 }
 fn std_map_type(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
-    matches!(t.kind(), ty::Adt(def, _) if std_map_item(tcx, def.did()))
+    matches!(t.kind(), ty::Adt(def, _) if hash_model(tcx, def.did()).is_some())
+}
+// The type of `runtime.rs` that stands for `def` of std.
+fn hash_model_type(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    let name = tcx.item_name(def);
+    runtime_item(tcx, &[hash_model(tcx, def)?, &[name.as_str()]].concat())
 }
 // The arguments for the generics of `to`, a type or function of `runtime.rs`:
 // those of the std item `from` with the same names. std's allocator has none.
@@ -1657,17 +1669,14 @@ fn modelled<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Ty<'tcx> {
     let ty::Adt(def, args) = t.kind() else {
         return t;
     };
-    if !std_map_item(tcx, def.did()) {
-        return t;
-    }
-    runtime_item(tcx, &["collections", tcx.item_name(def.did()).as_str()])
+    hash_model_type(tcx, def.did())
         .and_then(|model| {
             let args = model_args(tcx, def.did(), args, model)?;
             Some(Ty::new_adt(tcx, tcx.adt_def(model), args))
         })
         .unwrap_or(t)
 }
-// Whether a value of type `t` is or leads to a `HashMap`.
+// Whether a value of type `t` is or leads to a `HashMap` or `HashSet`.
 fn holds_map<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let model = |t: Ty<'tcx>| modelled(tcx, t) != t;
     model(t) || reaches(tcx, t, model) != Some(false)
@@ -1687,9 +1696,9 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, traits: &[Option<DefId>]) ->
     written(t) || reaches(tcx, t, written) != Some(false)
 }
 // The function of `runtime.rs` to call instead of `callee`, the method of std's
-// `HashMap` or of one of its iterators or entries to which the call of `id` with
-// `args` resolves. None if there is none, or if the map's keys or hasher are not
-// modelled. Any other callee is returned.
+// `HashMap` or `HashSet` or of one of their iterators or entries to which the call
+// of `id` with `args` resolves. None if there is none, or if the keys or hasher are
+// not modelled. Any other callee is returned.
 fn model_instance<'tcx>(
     tcx: TyCtxt<'tcx>,
     id: DefId,
@@ -1698,7 +1707,7 @@ fn model_instance<'tcx>(
 ) -> Option<ty::Instance<'tcx>> {
     let env = ty::TypingEnv::fully_monomorphized();
     let def = callee.def_id();
-    if !std_map_item(tcx, def) {
+    if hash_model(tcx, def).is_none() {
         return Some(callee);
     }
     let generics = tcx.generics_of(def);
@@ -1720,13 +1729,16 @@ fn model_instance<'tcx>(
         let found = ty::Instance::try_resolve(tcx, env, method, args).ok()??;
         Some(!found.def_id().is_local())
     };
-    let key = generic("K")?;
+    // std names the element of a `HashSet` `T`, and `K` in its iterators.
+    let key = generic("K").or_else(|| generic("T"))?;
     let equal = tcx.lang_items().eq_trait();
     let hash = tcx.get_diagnostic_item(rustc_span::sym::Hash);
     // The model never hashes a key, and clones and compares the entries in its own
     // order, which code of the crate could observe.
     let observed = match tcx.item_name(def).as_str() {
-        "clone" | "clone_from" => tcx.lang_items().clone_trait(),
+        "clone" | "clone_from" | "bitor" | "bitand" | "bitxor" | "sub" => {
+            tcx.lang_items().clone_trait()
+        }
         "eq" | "ne" => equal,
         _ => None,
     };
@@ -1740,8 +1752,7 @@ fn model_instance<'tcx>(
     let implementation = tcx.impl_of_assoc(def)?;
     if tcx.trait_item_of(def).is_none() {
         let owner = tcx.type_of(implementation).instantiate_identity();
-        let owner = tcx.item_name(owner.skip_normalization().ty_adt_def()?.did());
-        let model = runtime_item(tcx, &["collections", owner.as_str()])?;
+        let model = hash_model_type(tcx, owner.skip_normalization().ty_adt_def()?.did())?;
         let method = tcx
             .inherent_impls(model)
             .iter()
@@ -6484,7 +6495,7 @@ fn dispatch<'tcx>(
     }];
     for &(_, concrete) in &cases {
         let mut args = instance.args.to_vec();
-        // A `HashMap` is dropped as its model.
+        // A `HashMap` or `HashSet` is dropped as its model.
         args[0] = if tcx.is_lang_item(def, LangItem::DropInPlace) {
             modelled(tcx, concrete).into()
         } else {
@@ -9226,7 +9237,7 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
-        // model of `HashMap` call it.
+        // models of `HashMap` and `HashSet` call it.
         format!("force:esbmc={dir}/libesbmc.rlib"),
         "-Zunstable-options".into(),
     ];

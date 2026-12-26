@@ -221,7 +221,7 @@ pub mod collections {
         nodes: usize,
         // std iterates in an order that depends on random keys. Here it is
         // arbitrary, chosen at the first iteration after a change: the positions
-        // of the nodes, the full ones first.
+        // of the full nodes first, then arbitrary ones.
         order: OnceCell<Vec<usize>>,
         // Pads the model to the size of std's map, by which rustc lays out a type
         // that holds one.
@@ -262,6 +262,20 @@ pub mod collections {
             link = next;
         }
         None
+    }
+
+    // The slot of the node at `position`, an empty one if there is none.
+    fn slot_at<K, V>(mut link: &Link<K, V>, position: usize) -> &Slot<K, V> {
+        let mut found = &Slot::Empty;
+        let mut i = 0;
+        while let Some(node) = link {
+            if i == position {
+                found = &node.slot;
+            }
+            i += 1;
+            link = &node.next;
+        }
+        found
     }
 
     impl<K, V> HashMap<K, V, RandomState> {
@@ -548,6 +562,11 @@ pub mod collections {
             }
             map
         }
+        // hashbrown drops the old entries before it clones the new ones.
+        fn clone_from(&mut self, source: &Self) {
+            self.clear();
+            *self = source.clone();
+        }
     }
     impl<K: Eq, V: PartialEq, S> PartialEq for HashMap<K, V, S> {
         fn eq(&self, other: &Self) -> bool {
@@ -657,17 +676,7 @@ pub mod collections {
             if self.next == self.order.len() {
                 return None;
             }
-            let position = self.order[self.next];
-            let mut found = &Slot::Empty;
-            let mut i = 0;
-            let mut link = self.head;
-            while let Some(node) = link {
-                if i == position {
-                    found = &node.slot;
-                }
-                i += 1;
-                link = &node.next;
-            }
+            let found = slot_at(self.head, self.order[self.next]);
             self.next += 1;
             if self.next > self.len {
                 return None;
@@ -905,6 +914,471 @@ pub mod collections {
                 Slot::Full(_, v) => v,
                 Slot::Empty => unreachable!(),
             }
+        }
+    }
+
+    /// `std::collections::HashSet`: the keys of a `HashMap`, as in std.
+    pub mod set {
+        use super::{HashMap, Slot};
+        use std::borrow::Borrow;
+        use std::cell::OnceCell;
+        use std::hash::RandomState;
+        use std::ops::{BitAnd, BitOr, BitXor, Sub};
+
+        pub struct HashSet<T, S> {
+            map: HashMap<T, (), S>,
+        }
+
+        impl<T> HashSet<T, RandomState> {
+            pub fn new() -> Self {
+                Self::default()
+            }
+            pub fn with_capacity(capacity: usize) -> Self {
+                HashSet {
+                    map: HashMap::with_capacity(capacity),
+                }
+            }
+        }
+        impl<T, S> HashSet<T, S> {
+            pub fn len(&self) -> usize {
+                self.map.len()
+            }
+            pub fn is_empty(&self) -> bool {
+                self.map.is_empty()
+            }
+            pub fn clear(&mut self) {
+                self.map.clear();
+            }
+            pub fn iter(&self) -> Iter<'_, T> {
+                Iter {
+                    inner: self.map.iter(),
+                }
+            }
+            pub fn drain(&mut self) -> Drain<'_, T> {
+                Drain {
+                    inner: self.map.drain(),
+                }
+            }
+            pub fn retain<F>(&mut self, mut f: F)
+            where
+                F: FnMut(&T) -> bool,
+            {
+                self.map.retain(|k, _| f(k));
+            }
+            pub fn reserve(&mut self, additional: usize) {
+                self.map.reserve(additional);
+            }
+            pub fn shrink_to_fit(&mut self) {
+                self.map.shrink_to_fit();
+            }
+            pub fn contains<Q: Eq + ?Sized>(&self, value: &Q) -> bool
+            where
+                T: Borrow<Q>,
+            {
+                self.map.contains_key(value)
+            }
+            pub fn get<Q: Eq + ?Sized>(&self, value: &Q) -> Option<&T>
+            where
+                T: Borrow<Q>,
+            {
+                match self.map.get_key_value(value) {
+                    Some((k, _)) => Some(k),
+                    None => None,
+                }
+            }
+            pub fn remove<Q: Eq + ?Sized>(&mut self, value: &Q) -> bool
+            where
+                T: Borrow<Q>,
+            {
+                self.map.remove(value).is_some()
+            }
+            pub fn take<Q: Eq + ?Sized>(&mut self, value: &Q) -> Option<T>
+            where
+                T: Borrow<Q>,
+            {
+                match self.map.remove_entry(value) {
+                    Some((k, _)) => Some(k),
+                    None => None,
+                }
+            }
+        }
+        impl<T: Eq, S> HashSet<T, S> {
+            pub fn insert(&mut self, value: T) -> bool {
+                self.map.insert(value, ()).is_none()
+            }
+            pub fn replace(&mut self, value: T) -> Option<T> {
+                self.map.order = OnceCell::new();
+                self.map.push(Slot::Empty);
+                let Some(node) = &mut self.map.head else {
+                    unreachable!()
+                };
+                match super::find(&mut node.next, &value) {
+                    Some(Slot::Full(k, _)) => Some(std::mem::replace(k, value)),
+                    _ => {
+                        node.slot = Slot::Full(value, ());
+                        None
+                    }
+                }
+            }
+            // The slot with an element equal to that of `slot`, an empty one if
+            // there is none.
+            fn equal(&self, slot: &Slot<T, ()>) -> &Slot<T, ()> {
+                let mut equal = &Slot::Empty;
+                let mut link = &self.map.head;
+                while let Some(node) = link {
+                    if matches!((slot, &node.slot), (Slot::Full(a, _), Slot::Full(b, _)) if a == b)
+                    {
+                        equal = &node.slot;
+                    }
+                    link = &node.next;
+                }
+                equal
+            }
+            fn has(&self, slot: &Slot<T, ()>) -> bool {
+                matches!(self.equal(slot), Slot::Full(..))
+            }
+            // The slot of the `i`th element in iteration order.
+            fn nth(&self, i: Option<usize>) -> &Slot<T, ()> {
+                let order = self.map.order();
+                let position = match i {
+                    Some(i) if i < self.len() => order[i],
+                    _ => usize::MAX,
+                };
+                super::slot_at(&self.map.head, position)
+            }
+            pub fn is_subset(&self, other: &HashSet<T, S>) -> bool {
+                let mut subset = true;
+                let mut link = &self.map.head;
+                while let Some(node) = link {
+                    subset &= matches!(node.slot, Slot::Empty) | other.has(&node.slot);
+                    link = &node.next;
+                }
+                subset
+            }
+            pub fn is_superset(&self, other: &HashSet<T, S>) -> bool {
+                other.is_subset(self)
+            }
+            pub fn is_disjoint(&self, other: &HashSet<T, S>) -> bool {
+                let mut disjoint = true;
+                let mut link = &self.map.head;
+                while let Some(node) = link {
+                    disjoint &= !other.has(&node.slot);
+                    link = &node.next;
+                }
+                disjoint
+            }
+            // As in std, `union` starts with the larger set and `intersection`
+            // looks up the elements of the smaller one.
+            pub fn difference<'a>(&'a self, other: &'a HashSet<T, S>) -> Difference<'a, T, S> {
+                Difference {
+                    inner: Chosen::new([self, other], false, Some(false), false),
+                }
+            }
+            pub fn symmetric_difference<'a>(
+                &'a self,
+                other: &'a HashSet<T, S>,
+            ) -> SymmetricDifference<'a, T, S> {
+                SymmetricDifference {
+                    inner: Chosen::new([self, other], false, Some(false), true),
+                }
+            }
+            pub fn intersection<'a>(&'a self, other: &'a HashSet<T, S>) -> Intersection<'a, T, S> {
+                let swapped = self.len() > other.len();
+                Intersection {
+                    inner: Chosen::new([self, other], swapped, Some(true), false),
+                }
+            }
+            pub fn union<'a>(&'a self, other: &'a HashSet<T, S>) -> Union<'a, T, S> {
+                let swapped = self.len() < other.len();
+                Union {
+                    inner: Chosen::new([self, other], swapped, None, true),
+                }
+            }
+        }
+        impl<T: Eq + Clone, S> HashSet<T, S> {
+            // Adds the elements of `from`, only those that `other` has or lacks if
+            // `wanted` says so, or if `swapped` the equal ones of `other`. `self`
+            // has none of them.
+            fn copy(&mut self, from: &Self, other: &Self, wanted: Option<bool>, swapped: bool) {
+                let mut link = &from.map.head;
+                while let Some(node) = link {
+                    let equal = other.equal(&node.slot);
+                    let has = matches!(equal, Slot::Full(..));
+                    let slot = if wanted.is_some_and(|wanted| wanted != has) {
+                        &Slot::Empty
+                    } else if swapped && has {
+                        equal
+                    } else {
+                        &node.slot
+                    };
+                    self.map.push(slot.clone());
+                    link = &node.next;
+                }
+            }
+        }
+
+        impl<T: Clone, S> Clone for HashSet<T, S> {
+            fn clone(&self) -> Self {
+                HashSet {
+                    map: self.map.clone(),
+                }
+            }
+            fn clone_from(&mut self, source: &Self) {
+                self.map.clone_from(&source.map);
+            }
+        }
+        impl<T: Eq, S> PartialEq for HashSet<T, S> {
+            fn eq(&self, other: &Self) -> bool {
+                self.map == other.map
+            }
+        }
+        impl<T, S> Default for HashSet<T, S> {
+            fn default() -> Self {
+                HashSet {
+                    map: HashMap::default(),
+                }
+            }
+        }
+        impl<T: Eq, S> Extend<T> for HashSet<T, S> {
+            fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+                self.map.extend(iter.into_iter().map(|k| (k, ())));
+            }
+        }
+        impl<'a, T: Eq + Copy, S> Extend<&'a T> for HashSet<T, S> {
+            fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+                self.extend(iter.into_iter().cloned());
+            }
+        }
+        impl<T: Eq, S> FromIterator<T> for HashSet<T, S> {
+            fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+                let mut set = Self::default();
+                set.extend(iter);
+                set
+            }
+        }
+        impl<T: Eq, const N: usize> From<[T; N]> for HashSet<T, RandomState> {
+            fn from(arr: [T; N]) -> Self {
+                Self::from_iter(arr)
+            }
+        }
+        impl<'a, T, S> IntoIterator for &'a HashSet<T, S> {
+            type Item = &'a T;
+            type IntoIter = Iter<'a, T>;
+            fn into_iter(self) -> Iter<'a, T> {
+                self.iter()
+            }
+        }
+        impl<T, S> IntoIterator for HashSet<T, S> {
+            type Item = T;
+            type IntoIter = IntoIter<T>;
+            fn into_iter(self) -> IntoIter<T> {
+                IntoIter {
+                    inner: self.map.into_iter(),
+                }
+            }
+        }
+        // std collects the iterator of the operation, which decides from which set
+        // an element that both have comes. The clones are made in another order
+        // here: the driver rejects a `Clone` impl of the crate.
+        macro_rules! operators {
+            ($($trait:ident, $method:ident, |$a:ident, $b:ident, $set:ident| $body:expr;)*) => {$(
+                impl<T: Eq + Clone, S> $trait<&HashSet<T, S>> for &HashSet<T, S> {
+                    type Output = HashSet<T, S>;
+                    fn $method(self, rhs: &HashSet<T, S>) -> HashSet<T, S> {
+                        let ($a, $b, mut $set) = (self, rhs, HashSet::default());
+                        $body;
+                        $set
+                    }
+                }
+            )*};
+        }
+        operators! {
+            BitOr, bitor, |a, b, set| {
+                set.copy(a, b, None, a.len() < b.len());
+                set.copy(b, a, Some(false), false)
+            };
+            BitAnd, bitand, |a, b, set| set.copy(a, b, Some(true), a.len() > b.len());
+            BitXor, bitxor, |a, b, set| {
+                set.copy(a, b, Some(false), false);
+                set.copy(b, a, Some(false), false)
+            };
+            Sub, sub, |a, b, set| set.copy(a, b, Some(false), false);
+        }
+
+        // The elements of one set, or of one and then of the other, that a set
+        // operation chooses. `next` looks for the first one from `seen` on. It does
+        // not stop at the position it finds, which is symbolic, and counts its calls,
+        // so that symex knows when there are no more: see `HashMap`.
+        struct Chosen<'a, T, S> {
+            sets: [&'a HashSet<T, S>; 2],
+            // Whether the second set comes first.
+            swapped: bool,
+            // Whether the elements of the set that comes first must be in the other
+            // one; None if that does not matter.
+            wanted: Option<bool>,
+            // Whether those of the other one follow that are not in the first.
+            both: bool,
+            // At least the number of positions to look at.
+            nodes: usize,
+            calls: usize,
+            seen: usize,
+        }
+        impl<T, S> Clone for Chosen<'_, T, S> {
+            fn clone(&self) -> Self {
+                Chosen { ..*self }
+            }
+        }
+        impl<'a, T, S> Chosen<'a, T, S> {
+            fn new(
+                sets: [&'a HashSet<T, S>; 2],
+                swapped: bool,
+                wanted: Option<bool>,
+                both: bool,
+            ) -> Self {
+                let [a, b] = sets.map(|set| set.map.nodes);
+                Chosen {
+                    sets,
+                    swapped,
+                    wanted,
+                    both,
+                    nodes: if both { a + b } else { a.max(b) },
+                    calls: 0,
+                    seen: 0,
+                }
+            }
+            // The numbers of nodes and of elements of the set that comes first, and
+            // the number of elements of the other one.
+            fn sizes(&self) -> (usize, usize, usize) {
+                let [a, b] = self.sets.map(|set| (set.map.nodes, set.len()));
+                if self.swapped {
+                    (b.0, b.1, a.1)
+                } else {
+                    (a.0, a.1, b.1)
+                }
+            }
+            // How many elements of each set std's iterators have left.
+            fn left(&self) -> (usize, usize) {
+                let (nodes, first, second) = self.sizes();
+                (
+                    first.saturating_sub(self.seen),
+                    second.saturating_sub(self.seen.saturating_sub(nodes)),
+                )
+            }
+        }
+        impl<'a, T: Eq, S> Iterator for Chosen<'a, T, S> {
+            type Item = &'a T;
+            fn next(&mut self) -> Option<&'a T> {
+                if self.calls == self.nodes {
+                    return None;
+                }
+                let [a, b] = self.sets;
+                let mut found = &Slot::Empty;
+                let mut position = usize::MAX;
+                let mut i = self.calls;
+                while i < self.nodes {
+                    let (in_a, in_b) = if self.swapped {
+                        (i.checked_sub(b.map.nodes), Some(i))
+                    } else {
+                        (Some(i), i.checked_sub(a.map.nodes))
+                    };
+                    let (of_a, of_b) = (a.nth(in_a), b.nth(in_b));
+                    let (a_in_b, b_in_a) = (b.has(of_a), a.has(of_b));
+                    let (first, first_has, second, second_has) = if self.swapped {
+                        (of_b, b_in_a, of_a, a_in_b)
+                    } else {
+                        (of_a, a_in_b, of_b, b_in_a)
+                    };
+                    let wanted = match self.wanted {
+                        Some(wanted) => wanted == first_has,
+                        None => true,
+                    };
+                    let slot = if matches!(first, Slot::Full(..)) && wanted {
+                        first
+                    } else if matches!(second, Slot::Full(..)) && self.both && !second_has {
+                        second
+                    } else {
+                        &Slot::Empty
+                    };
+                    if position == usize::MAX && i >= self.seen && matches!(slot, Slot::Full(..)) {
+                        found = slot;
+                        position = i;
+                    }
+                    i += 1;
+                }
+                self.calls += 1;
+                self.seen = position.saturating_add(1);
+                match found {
+                    Slot::Full(k, _) => Some(k),
+                    Slot::Empty => None,
+                }
+            }
+        }
+
+        // `size_hint` is that of std's iterators, which look for the next element
+        // when asked for it.
+        macro_rules! operations {
+            ($($name:ident, |$first:ident, $second:ident| $hint:expr;)*) => {$(
+                pub struct $name<'a, T, S> {
+                    inner: Chosen<'a, T, S>,
+                }
+                impl<T, S> Clone for $name<'_, T, S> {
+                    fn clone(&self) -> Self {
+                        $name {
+                            inner: self.inner.clone(),
+                        }
+                    }
+                }
+                impl<'a, T: Eq, S> Iterator for $name<'a, T, S> {
+                    type Item = &'a T;
+                    fn next(&mut self) -> Option<&'a T> {
+                        self.inner.next()
+                    }
+                    fn size_hint(&self) -> (usize, Option<usize>) {
+                        let ($first, $second) = self.inner.left();
+                        let (lower, upper) = $hint;
+                        (lower, Some(upper))
+                    }
+                }
+            )*};
+        }
+        operations! {
+            Difference, |first, _second| (0, first);
+            Intersection, |first, _second| (0, first);
+            SymmetricDifference, |first, second| (0, first + second);
+            Union, |first, second| (first, first + second);
+        }
+
+        impl<K> Clone for Iter<'_, K> {
+            fn clone(&self) -> Self {
+                Iter {
+                    inner: self.inner.clone(),
+                }
+            }
+        }
+        macro_rules! keys {
+            ($($name:ident<$($a:lifetime)?> => $item:ty;)*) => {$(
+                pub struct $name<$($a,)? K> {
+                    inner: super::$name<$($a,)? K, ()>,
+                }
+                impl<$($a,)? K> Iterator for $name<$($a,)? K> {
+                    type Item = $item;
+                    fn next(&mut self) -> Option<$item> {
+                        match self.inner.next() {
+                            Some((k, _)) => Some(k),
+                            None => None,
+                        }
+                    }
+                    fn size_hint(&self) -> (usize, Option<usize>) {
+                        self.inner.size_hint()
+                    }
+                }
+                impl<$($a,)? K> ExactSizeIterator for $name<$($a,)? K> {}
+            )*};
+        }
+        keys! {
+            Iter<'a> => &'a K;
+            IntoIter<> => K;
+            Drain<'a> => K;
         }
     }
 }

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: a\.union\(&b\)\.count\(\) == 3
+^VERIFICATION FAILED$
