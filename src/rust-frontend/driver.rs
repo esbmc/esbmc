@@ -3418,10 +3418,36 @@ fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
             .is_some_and(|id| tcx.is_diagnostic_item(rustc_span::sym::Debug, id))))
 }
 // A part of a format template: literal text, or a placeholder for the argument
-// of that index, `plain` if it has no width, precision or flags.
+// of that index with the `flags` and `width` of core's `FormattingOptions`, None
+// if the runtime does not format with these options.
 enum Piece {
     Text(String),
-    Argument { index: usize, plain: bool },
+    Argument {
+        index: usize,
+        options: Option<(u32, u16)>,
+    },
+}
+// The options of `{}`: filled with spaces, no alignment.
+const PLAIN_FORMAT: (u32, u16) = (3 << 29 | ' ' as u32, 0);
+// The options of the placeholder that starts with `head` and has these `fields`.
+fn format_options(head: u8, mut fields: &[u8]) -> Option<(u32, u16)> {
+    const FLAGS: u8 = 1;
+    const WIDTH: u8 = 2;
+    const POSITION: u8 = 8;
+    const FILL: u32 = (1 << 21) - 1;
+    const DEBUG_HEX: u32 = 3 << 25;
+    // A precision, or a width given by an argument.
+    if head & !(0xC0 | FLAGS | WIDTH | POSITION) != 0 {
+        return None;
+    }
+    let (mut flags, mut width) = PLAIN_FORMAT;
+    if head & FLAGS != 0 {
+        flags = u32::from_le_bytes(*fields.split_off(..4)?.first_chunk()?);
+    }
+    if head & WIDTH != 0 {
+        width = u16::from_le_bytes(*fields.first_chunk()?);
+    }
+    (flags & FILL < 0x80 && flags & DEBUG_HEX == 0).then_some((flags, width))
 }
 // The parts a format template encodes (see rustc_ast_lowering's format.rs).
 fn format_template(mut bytes: &[u8]) -> Option<Vec<Piece>> {
@@ -3457,7 +3483,7 @@ fn format_template(mut bytes: &[u8]) -> Option<Vec<Piece>> {
                 }
                 pieces.push(Piece::Argument {
                     index: next,
-                    plain: head & !0x08 == 0xC0,
+                    options: format_options(head, bytes.get(..skip)?),
                 });
                 next += 1;
                 skip
@@ -3606,13 +3632,15 @@ fn assigning_call<'a, 'tcx>(
     calls.next().filter(|_| calls.next().is_none())
 }
 // A step of a `format!`: text to append, or the call of `Argument::new_display`
-// or `new_debug` in `block` whose value of type `t` the runtime's `method` appends.
+// or the like in `block` whose value of type `t` the runtime's `method` appends,
+// given the `options` unless they are those of `{}`.
 enum FormatStep<'tcx> {
     Text(String),
     Argument {
         block: BasicBlock,
         method: DefId,
         t: Ty<'tcx>,
+        options: Option<(u32, u16)>,
     },
 }
 // The steps that build the `String` of the `fmt::Arguments` in `arguments`. None
@@ -3644,22 +3672,33 @@ fn format_steps<'tcx>(
     };
     let env = ty::TypingEnv::fully_monomorphized();
     let step = |piece| {
-        let index = match piece {
+        let (index, options) = match piece {
             Piece::Text(text) => return Some(FormatStep::Text(text)),
-            Piece::Argument { index, plain } => plain.then_some(index)?,
+            Piece::Argument { index, options } => (index, options?),
         };
         let argument = arguments.iter().nth(index)?.place()?;
         let (block, constructor, generics, _) = assigning_call(tcx, body, argument)?;
-        let path = match tcx.item_name(constructor).as_str() {
-            "new_display" => ["format", "Display", "display"],
-            "new_debug" => ["format", "Debug", "debug"],
+        let (of, method) = match tcx.item_name(constructor).as_str() {
+            "new_display" => ("Display", "display"),
+            "new_debug" => ("Debug", "debug"),
+            "new_lower_hex" => ("Radix", "lower_hex"),
+            "new_upper_hex" => ("Radix", "upper_hex"),
+            "new_octal" => ("Radix", "octal"),
+            "new_binary" => ("Radix", "binary"),
             _ => return None,
         };
-        let method = runtime_item(tcx, &path)?;
+        let options = (of == "Radix" || options != PLAIN_FORMAT).then_some(options);
+        let method = method.to_string() + options.map_or("", |_| "_with");
+        let method = runtime_item(tcx, &["format", of, &method])?;
         let t = generics.types().next()?;
         let base = tcx.mk_args(&[t.peel_refs().into()]);
         ty::Instance::try_resolve(tcx, env, method, base).ok()??;
-        Some(FormatStep::Argument { block, method, t })
+        Some(FormatStep::Argument {
+            block,
+            method,
+            t,
+            options,
+        })
     };
     let pieces = format_pieces(tcx, body, template)?;
     pieces.into_iter().map(step).collect()
@@ -3736,7 +3775,12 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
                     let append = inherent_method(tcx, vec, "extend_from_slice");
                     new.call(append, vec_args.iter(), vec![out, text], unit);
                 }
-                FormatStep::Argument { block, method, t } => {
+                FormatStep::Argument {
+                    block,
+                    method,
+                    t,
+                    options,
+                } => {
                     // The reference is read where `Argument` captured it, which
                     // may be before its local's scope ends.
                     let TerminatorKind::Call { args, .. } =
@@ -3757,7 +3801,14 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
                         ),
                     );
                     let out = new.borrow(vec, Mutability::Mut, bytes);
-                    new.call(method, [t.into()], vec![value, out], unit);
+                    let mut operands = vec![value, out];
+                    if let Some((flags, width)) = options {
+                        for (t, bits) in [(tcx.types.u32, flags), (tcx.types.u16, width.into())] {
+                            let constant = body_constant(tcx, callee, t, bits.into());
+                            operands.push(new.assign(t, Rvalue::Use(constant)));
+                        }
+                    }
+                    new.call(method, [t.into()], operands, unit);
                 }
             }
         }

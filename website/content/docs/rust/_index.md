@@ -250,8 +250,9 @@ downcasts.
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`
 and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` of elements
 without drop glue, `LinkedList`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `HashMap`
-with the default hasher, basic `String` operations, `format!` with plain `{}`
-and `{:?}` placeholders of common types, `Rc` and `rc::Weak`, `Arc` (without
+with the default hasher, basic `String` operations, `format!` with `{}`,
+`{:?}`, `{:x}`, `{:o}` and `{:b}` placeholders of common types, also with a
+constant width, alignment and sign, `Rc` and `rc::Weak`, `Arc` (without
 `downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
 single-threaded atomics, drop glue and user `Drop` impls. On macOS, `Mutex` and
 `RwLock` are rejected. `print!` and `println!` with scalar and `&str` arguments
@@ -262,7 +263,7 @@ statics with interior mutability, and `extern` statics of scalar type, which
 start with an arbitrary value.
 
 **Not supported** (rejected), among others: threads; `write!`, `format!` with a
-width, precision or float, and user `Display` or `Debug` impls; `std` and
+precision, a width given by an argument or a float, and user `Display` or `Debug` impls; `std` and
 `alloc` APIs not listed above; `core` functions without exported MIR; calls to
 `extern` functions; comparing wide raw pointers or `fn` pointers; `char` methods
 that need Unicode tables.
