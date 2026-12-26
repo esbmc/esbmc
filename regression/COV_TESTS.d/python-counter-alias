@@ -1,2 +1,3 @@
 regression/python/counter_alias
 regression/python/counter_alias_fail
+regression/python/counter_alias_iterable_fail
