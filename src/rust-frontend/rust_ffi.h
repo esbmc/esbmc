@@ -419,7 +419,8 @@ struct rust_statementt
   rust_slicet<rust_operandt> operands;
   // Variant of an enum aggregate, or the function_address target as an index
   // into rust_mirt::functions, or 1 for a `use` that only accesses the
-  // memory, whatever it holds.
+  // memory, whatever it holds, and for a `cast` of a pointer that holds a
+  // number, not an address.
   size_t variant;
 };
 

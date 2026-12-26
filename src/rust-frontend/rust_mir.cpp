@@ -2853,6 +2853,8 @@ void convertert::lower_statement(const rust_statementt &object)
   // Only a u8 casts to char with `as`; core transmutes a u32 to char once it
   // has checked it, and an invalid char is undefined behaviour.
   case rust_opt::cast:
+    if (object.variant == 1)
+      break;
     if (
       dst_kind == rust_typet::char_ &&
       operand(object.lhs).second != rust_typet::u8)
