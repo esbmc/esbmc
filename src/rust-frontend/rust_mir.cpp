@@ -627,7 +627,8 @@ private:
   // Some statement offsets a pointer without staying inside its object.
   bool wrapping_offset = false;
   // The crate has `unsafe` code and may allocate memory without writing it, or
-  // make an uninitialised `MaybeUninit`.
+  // make an uninitialised `MaybeUninit` or a union with a field smaller than
+  // it.
   bool track_uninit = false;
   // The factor by which allocations are enlarged, see heap_size().
   BigInt heap_scale = 1;
@@ -849,7 +850,10 @@ private:
     const expr2tc &pointer,
     const expr2tc &start,
     const locationt &loc);
-  void deinitialise(const rust_operandt &object, const locationt &loc);
+  void deinitialise(
+    const rust_operandt &object,
+    const locationt &loc,
+    const BigInt &start = 0);
   void copy_tracked(
     const expr2tc &source,
     const expr2tc &target,
@@ -3118,6 +3122,13 @@ void convertert::record_extent(
 // Collects what the lowering of a statement needs to know of all the others.
 void convertert::scan_statements()
 {
+  track_uninit = mir.is_unsafe && std::ranges::any_of(types, [](const auto &t) {
+                   return is_union_type(t) &&
+                          std::ranges::any_of(
+                            to_union_type(t).members, [&](const type2tc &m) {
+                              return type_byte_size(m) < type_byte_size(t);
+                            });
+                 });
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
     const auto &blocks = mir.functions.data[i].blocks;
@@ -5001,8 +5012,12 @@ void convertert::allocate_tracked(
   body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
 }
 
-// `MaybeUninit::uninit()` is assigned to the place `object`.
-void convertert::deinitialise(const rust_operandt &object, const locationt &loc)
+// The bytes from `start` on of the place `object` are given no value, as all
+// those of a `MaybeUninit::uninit()` are.
+void convertert::deinitialise(
+  const rust_operandt &object,
+  const locationt &loc,
+  const BigInt &start)
 {
   const expr2tc pointer = followed_address(object);
   if (!pointer)
@@ -5010,8 +5025,11 @@ void convertert::deinitialise(const rust_operandt &object, const locationt &loc)
   const expr2tc offset = arbitrary(size_type2(), loc);
   const expr2tc chosen = arbitrary(get_bool_type(), loc);
   const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
-  const expr2tc when =
-    and2tc(chosen, lessthan2tc(distance, size_of(place(object).second)));
+  const expr2tc in_object =
+    lessthan2tc(distance, size_of(place(object).second));
+  const expr2tc after_start =
+    greaterthanequal2tc(distance, constant_int2tc(size_type2(), start));
+  const expr2tc when = and2tc(chosen, and2tc(after_start, in_object));
   track(when, pointer, offset, loc);
   body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
 }
@@ -5074,7 +5092,8 @@ void convertert::swap_tracked(
 
 // Whether the byte `offset` of a value of the type holds data, or nil if every
 // byte does. Padding holds none. A read may find any byte of a `MaybeUninit`, a
-// union or an enum's payload uninitialised; a write counts as writing them all.
+// union or an enum's payload uninitialised, but not of an enum's tag; a write
+// counts as writing them all.
 expr2tc
 convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
 {
@@ -5106,9 +5125,17 @@ convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
   case rust_typet::enum_:
     if (is_write)
       return expr2tc();
-    return info.niche_path.size
-             ? gen_false_expr()
-             : within(text(info.field_names.data[0]), info.fields.data[0]);
+    if (info.niche_path.size)
+    {
+      const expr2tc tag =
+        thin_pointer(niche_tag(symbol2tc(types[type], "enum"), type).first);
+      expr2tc start = typecast2tc(number, compute_pointer_offset(tag));
+      simplify(start);
+      return lessthan2tc(
+        sub2tc(number, offset, start),
+        constant_int2tc(number, type_byte_size(tag->type)));
+    }
+    return within(text(info.field_names.data[0]), info.fields.data[0]);
   case rust_typet::tuple:
   case rust_typet::struct_:
   {
@@ -5272,13 +5299,15 @@ void convertert::copy_values(const rust_statementt &object)
   {
     const bool is_union = info.kind == rust_typet::union_;
     if (!is_union && !object.variant)
+    {
       deinitialise(object.dst, loc);
-    else
-      copy_value(
-        object.operands.data[0],
-        start,
-        info.fields.data[is_union ? object.variant : 0],
-        loc);
+      return;
+    }
+    const size_t member = info.fields.data[is_union ? object.variant : 0];
+    copy_value(object.operands.data[0], start, member, loc);
+    const BigInt written = type_byte_size(types[member]);
+    if (written < type_byte_size(types[type]))
+      deinitialise(object.dst, loc, written);
     return;
   }
   case rust_opt::repeat:
@@ -5435,7 +5464,6 @@ void convertert::check_initialised(const rust_statementt &object)
   {
   case rust_opt::ref:
   case rust_opt::length:
-  case rust_opt::discriminant:
   case rust_opt::deref_check:
   case rust_opt::valid_value:
   case rust_opt::extent:
