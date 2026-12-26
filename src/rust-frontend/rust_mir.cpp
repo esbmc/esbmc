@@ -1541,6 +1541,21 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
   return padded_value(types[type], members);
 }
 
+// The integer a niche in a value of this kind is read and written as, since the
+// tag it holds is not a valid char or bool.
+rust_typet niche_kind(rust_typet kind)
+{
+  switch (kind)
+  {
+  case rust_typet::char_:
+    return rust_typet::u32;
+  case rust_typet::boolean:
+    return rust_typet::u8;
+  default:
+    return kind;
+  }
+}
+
 // The zero value of a type on the niche path of the enum `tagged`, `depth`
 // steps along it, except that the niche holds the tag of variant v. The driver
 // admits a pointer there only for the tag null.
@@ -1552,12 +1567,11 @@ expr2tc convertert::niche_value(
 {
   if (depth == tagged.niche_path.size)
   {
-    if (!is_integer(kind(type)))
+    const rust_typet number = niche_kind(kind(type));
+    if (!is_integer(number))
       return gen_zero(types[type]);
-    // The tag is not a valid char.
-    const bool is_char = kind(type) == rust_typet::char_;
     return constant(
-      is_char ? rust_typet::u32 : kind(type),
+      number,
       tagged.niche_values.data[2 * v],
       tagged.niche_values.data[2 * v + 1]);
   }
@@ -1806,6 +1820,8 @@ expr2tc convertert::enum_bits(const rust_statementt &value) const
   const auto [base, base_kind] = operand(value.rhs);
   if (info.kind != rust_typet::enum_ || base_kind != rust_typet::u8)
     invalid("enum bits of a non-enum");
+  if (info.niche_path.size)
+    return cast(unsignedbv_type2tc(8), niche_tag(source, source_type).first);
   const size_t untagged = index(value.variant + 1, info.fields.size);
   const type2tc byte = unsignedbv_type2tc(8);
   const expr2tc tag = member2tc(
@@ -4664,7 +4680,8 @@ expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
     if (!info.validity.size)
       return expr2tc();
     const auto [tag, at] = niche_tag(value, type);
-    return in_range(bit_pattern(tag, kind(at)), info.validity.data[0]);
+    return in_range(
+      bit_pattern(tag, niche_kind(kind(at))), info.validity.data[0]);
   }
   std::vector<expr2tc> variants;
   for (size_t v = 0; v + 1 < info.fields.size; ++v)
