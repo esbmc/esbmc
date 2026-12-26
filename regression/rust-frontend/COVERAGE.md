@@ -5047,8 +5047,8 @@ ADT with its fields given by name.
 - For each of the 917 pairs of a text of at most 5 letters and a pattern of at most 3 over `{a, b}` (the pattern at
   most one letter longer), ESBMC under Bitwuzla verifies the results of `find`, `rfind` and `matches().count()` that
   the program has natively.
-- Native oracle: 8/8 agree with each solver's counterexamples. Miri (nightly-2026-05-01, one input each): 8/8. Kani not
-  run on the fixtures.
+- Native oracle: 8/8 agree with each solver's counterexamples. Miri (nightly-2026-05-01, one input each): 8/8. Kani 0.69.0
+  (`unwind(16)`): 6/6; `str_contains_char_*` did not finish in 110 s.
 - Mutation (Bitwuzla): master fails all but `unsupported_str_find_string`, which stops in the same call.
   `crit_pos` 0, `crit_pos_back` 2 or `is_match_bw` false fail `str_find_str_pass`; a period of 2 fails
   `github_13466_pass` and `str_split_str_pass`. With the union layout, `find` on two literals does not end.
