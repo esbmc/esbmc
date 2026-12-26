@@ -356,7 +356,8 @@ void rename_symbol_to_level(expr2tc &expr, symbol2t::renaming_level lev)
 void get_original_name_rec(
   expr2tc &expr,
   symbol2t::renaming_level lev,
-  original_name_cachet &cache)
+  original_name_cachet &cache,
+  const renaming::renaming_levelt::keep_symbolt &keep)
 {
   if (is_nil_expr(expr))
     return;
@@ -386,8 +387,9 @@ void get_original_name_rec(
   expr2tc original = shared ? expr : expr2tc();
 
   expr->Foreach_operand(
-    [&lev, &cache](expr2tc &e) { get_original_name_rec(e, lev, cache); });
-  rename_symbol_to_level(expr, lev);
+    [&](expr2tc &e) { get_original_name_rec(e, lev, cache, keep); });
+  if (!keep || !is_symbol2t(expr) || !keep(to_symbol2t(std::as_const(expr))))
+    rename_symbol_to_level(expr, lev);
 
   if (shared)
     cache.emplace(key, std::make_pair(std::move(original), expr));
@@ -396,10 +398,11 @@ void get_original_name_rec(
 
 void renaming::renaming_levelt::get_original_name(
   expr2tc &expr,
-  symbol2t::renaming_level lev)
+  symbol2t::renaming_level lev,
+  const keep_symbolt &keep)
 {
   original_name_cachet cache;
-  get_original_name_rec(expr, lev, cache);
+  get_original_name_rec(expr, lev, cache, keep);
 }
 
 void renaming::level1t::print(std::ostream &out) const
