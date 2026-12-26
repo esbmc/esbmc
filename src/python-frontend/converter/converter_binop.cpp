@@ -1774,7 +1774,9 @@ exprt python_converter::with_binding(code_blockt binding, const exprt &value)
 /// In \p logical_expr, None next to a list is the null list, as in
 /// `xs if c else None`. In an `or`, a None name or constant before the last
 /// operand is never the result, so it is False and leaves the type to the
-/// other operands: `w or 1` is an int.
+/// other operands: `w or 1` is an int. A tuple's length is fixed by its type,
+/// so its truth is known: one that cannot be the result is dropped, and one
+/// that is the result ends the operands (`() or 1` is 1).
 void python_converter::type_none_operands_as_list(exprt &logical_expr) const
 {
   exprt::operandst &operands = logical_expr.operands();
@@ -1799,6 +1801,23 @@ void python_converter::type_none_operands_as_list(exprt &logical_expr) const
       std::prev(operands.end()),
       is_none_value,
       false_exprt());
+
+  exprt::operandst kept;
+  for (const exprt &operand : operands)
+  {
+    const bool is_tuple = get_tuple_handler().is_tuple_type(operand.type()) &&
+                          !has_side_effect(operand);
+    const bool truthy =
+      is_tuple &&
+      !to_struct_type(ns.follow(operand.type())).components().empty();
+    if (
+      !is_tuple || truthy == logical_expr.is_or() ||
+      &operand == &operands.back())
+      kept.push_back(operand);
+    if (is_tuple && truthy == logical_expr.is_or())
+      break;
+  }
+  operands = kept;
 }
 
 bool python_converter::is_list_value(const typet &type) const
