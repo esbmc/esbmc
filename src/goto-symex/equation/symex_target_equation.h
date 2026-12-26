@@ -19,6 +19,10 @@
 class goto_functionst;
 class smt_convt;
 
+/// Whether an object of @p type can hold a pointer. Conservative on an
+/// unresolved tag.
+bool holds_pointer(const type2tc &type);
+
 class symex_target_equationt : public symex_targett
 {
 public:
