@@ -2,5 +2,5 @@ CORE
 main.rs
 
 ^VERIFICATION FAILED$
-main\.rs line 4 function rust::
+main\.rs line 7 function rust::
 ^  distance or comparison of pointers to different objects$

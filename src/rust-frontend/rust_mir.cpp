@@ -778,6 +778,11 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::boolean:
     return get_bool_type();
   case rust_typet::unit:
+    return struct_type2tc(
+      std::vector<type2tc>(),
+      std::vector<irep_idt>(),
+      std::vector<irep_idt>(),
+      "tag-()");
   case rust_typet::u8:
     return unsignedbv_type2tc(8);
   case rust_typet::u16:
@@ -1974,6 +1979,12 @@ expr2tc
 convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
 {
   const type2tc t = type(kind);
+  if (kind == rust_typet::unit)
+  {
+    if (value || high)
+      invalid("invalid unit constant");
+    return gen_zero(t);
+  }
   if (kind == rust_typet::boolean)
   {
     if (value > 1)
@@ -1982,8 +1993,7 @@ convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
   }
   const unsigned width = t->get_width();
   BigInt number = BigInt(high) * BigInt::power2(64) + BigInt(value);
-  if (
-    (kind == rust_typet::unit && value != 0) || number >= BigInt::power2(width))
+  if (number >= BigInt::power2(width))
     invalid("integer constant out of range");
   if (is_float(kind))
   {
@@ -3996,6 +4006,9 @@ void convertert::write_bytes(const rust_statementt &object)
     count_kind != rust_typet::u64)
     invalid("write_bytes operands");
   const type2tc element = pointee_of(pointer->type);
+  // core's precondition checks the alignment.
+  if (!is_empty_type(element) && type_byte_size(element).is_zero())
+    return;
   if (!is_bv_type(element))
   {
     unmodelled(object, "write_bytes");

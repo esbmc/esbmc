@@ -1,3 +1,4 @@
+// The array has no bytes, so a nonzero offset leaves it.
 fn main() {
     let buf = [(); 8];
     let base = &raw const buf as *const ();
