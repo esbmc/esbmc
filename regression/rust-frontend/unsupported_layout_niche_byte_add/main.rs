@@ -1,5 +1,10 @@
+enum E {
+    A(char, u32),
+    B(u32),
+    C,
+}
 fn main() {
-    let e = [Some(true), None];
-    let p = unsafe { (&raw const e[0]).byte_add(1) };
-    assert!(unsafe { p.read() }.is_none());
+    let e = [E::A('a', 1), E::C];
+    let p = unsafe { (&raw const e[0]).byte_add(8) };
+    assert!(matches!(unsafe { p.read() }, E::C));
 }

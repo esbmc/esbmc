@@ -39,7 +39,7 @@ add_custom_command(OUTPUT "${rust_driver}"
     "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs" -o "${rust_driver}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs" "${rust_runtime}" VERBATIM)
 add_custom_command(OUTPUT "${rust_runtime}"
-  COMMAND "${RUSTC}" --crate-name esbmc --crate-type rlib
+  COMMAND "${RUSTC}" --edition=2021 --crate-name esbmc --crate-type rlib
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs" -o "${rust_runtime}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs" VERBATIM)
 add_custom_target(esbmc-rust-artifacts DEPENDS "${rust_driver}")

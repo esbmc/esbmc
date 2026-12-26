@@ -104,6 +104,8 @@ private:
         align,
         untagged,
         niche_values,
+        absent,
+        uninhabited,
         niche_path,
         validity,
         size] = value;
@@ -119,6 +121,8 @@ private:
       align,
       untagged,
       niche_values,
+      absent,
+      uninhabited,
       niche_path,
       validity,
       size);

@@ -12,6 +12,7 @@
 #include <util/base/numbering.h>
 #include <util/expr/type_byte_size.h>
 #include <util/persistent_map.h>
+#include <unordered_set>
 
 /** Code for tracking "value sets" across assignments in ESBMC.
  *
@@ -470,7 +471,7 @@ public:
    *  @return True when the erase succeeds, false otherwise. */
   bool erase(const std::string &name)
   {
-    return values.erase(name);
+    return !carried.count(name) && values.erase(name);
   }
 
   /** Record the current set of @p sym under the SSA name @p generation too,
@@ -494,6 +495,12 @@ public:
     const std::string &id,
     const type2tc &type,
     const std::string &suffix = "");
+
+  /** Record that a propagated value reads the object @p id, of @p type, at a
+   *  generation it may outlive. The read resolves against the object's current
+   *  entries, so its integer ones keep every target from now on (#13398). */
+  void
+  carry(const std::string &id, const type2tc &type, const std::string &suffix);
 
   /** Get the set of things that an expression might point at. Interprets the
    *  given expression, making note of all the pointer variables used by it,
@@ -541,12 +548,7 @@ public:
   /** Delete the value set for the given variable name and suffix. */
   void del_var(const std::string &id, const std::string &suffix)
   {
-    if (suffix.empty())
-    {
-      values.erase(id);
-      return;
-    }
-    values.erase(concat_key(id, suffix));
+    erase(suffix.empty() ? id : concat_key(id, suffix));
   }
 
   /** The map key is `identifier + suffix`. The suffix is empty on the
@@ -571,8 +573,9 @@ public:
   }
 
   /** Overwrite (merge=false) or union-into (merge=true) the object map
-   *  recorded for the given entry. Only a genuine change writes the map, so a
-   *  no-op update never breaks the record's structural sharing. */
+   *  recorded for the given entry; a carried one is always merged. Only a
+   *  genuine change writes the map, so a no-op update never breaks the
+   *  record's structural sharing. */
   bool update_object_map(const entryt &e, const object_mapt &om, bool merge)
   {
     irep_idt key = entry_key(e);
@@ -588,7 +591,7 @@ public:
     // superseded (overwrite) or unioned into a fresh copy (merge), so copying
     // it off `cur` would be wasted.
     entryt upd(cur->identifier, cur->suffix);
-    if (merge)
+    if (merge || carried.count(id2string(key)))
     {
       upd.object_map = cur->object_map;
       if (!make_union(upd.object_map, om))
@@ -939,6 +942,9 @@ public:
    *  consistent within a single goto_symex state's lifetime, and each
    *  symex thread owns its own state. */
   static thread_local object_numberingt object_numbering;
+
+  /** Keys of the entries carry() has marked. */
+  static thread_local std::unordered_set<std::string> carried;
   static thread_local object_number_numberingt obj_numbering_refset;
 
   /** Storage for all the value sets for all the variables in the program. See

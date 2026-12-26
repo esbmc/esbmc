@@ -1704,19 +1704,20 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::LambdaExpr &lambda_expr =
       static_cast<const clang::LambdaExpr &>(stmt);
 
-    get_struct_union_class(*lambda_expr.getLambdaClass());
-
     // Construct a new object of the lambda class
     typet lambda_class_type;
 
     clang::CXXRecordDecl *lambda_class = lambda_expr.getLambdaClass();
 #if CLANG_VERSION_MAJOR >= 22
-    clang::QualType lambda_qual_type =
-      lambda_class->getASTContext().getCanonicalTagType(lambda_class);
-    if (get_type(*lambda_qual_type.getTypePtr(), lambda_class_type))
+    const clang::Type *lambda_type = lambda_class->getASTContext()
+                                       .getCanonicalTagType(lambda_class)
+                                       .getTypePtr();
 #else
-    if (get_type(*lambda_class->getTypeForDecl(), lambda_class_type))
+    const clang::Type *lambda_type = lambda_class->getTypeForDecl();
 #endif
+    if (
+      get_struct_union_class(*lambda_class) ||
+      get_type(*lambda_type, lambda_class_type))
       return true;
 
     exprt sym("struct", lambda_class_type);

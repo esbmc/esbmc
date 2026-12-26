@@ -1,0 +1,6 @@
+KNOWNBUG
+main.rs
+
+^Violated property:$
+  dereference failure: .*
+^VERIFICATION FAILED$

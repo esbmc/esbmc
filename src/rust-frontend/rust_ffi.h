@@ -312,16 +312,20 @@ struct rust_validityt
 // in pointee. An enum has its discriminant type as field 0 and the payload
 // struct of variant v as field v + 1, with one discriminant per variant as two
 // words: bits 0 to 63, then bits 64 to 127.
+// The discriminant type of an enum without variants is the unit type.
 // offsets, if not empty, are rustc's byte offsets of the fields of a tuple,
 // struct or enum, which is then length bytes long. The payloads of such an enum
 // all start at one offset and span the rest of it, if they have a sized field.
 // niche_path, if not empty, says that such an enum has no tag of its own: the
 // fields it names, from the payload of variant `untagged`, lead to an integer
 // or a pointer that holds niche_values[v] (two words, as a discriminant) for
-// each other variant v.
+// each other variant v that is not in `absent`, the uninhabited variants
+// without a tag value. `uninhabited` lists every variant that has no value.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 // A dyn has, for each concrete type coerced to it, the vtable tag and the index
-// of that type, of any entry, as two words of discriminants.
+// of that type, of any entry, as two words of discriminants. A `RawVec<T>`, a
+// struct, has the index of T as its only discriminant if T is not laid out as
+// rustc does.
 // align and size are rustc's, in bytes, or 0 for an unsized type.
 // validity, if not empty, restricts each field of a struct, the address in a
 // reference (a raw pointer, which has the same kind, has none) or the niche
@@ -339,6 +343,8 @@ struct rust_type_infot
   uint64_t align;
   size_t untagged;
   rust_slicet<uint64_t> niche_values;
+  rust_slicet<size_t> absent;
+  rust_slicet<size_t> uninhabited;
   rust_slicet<size_t> niche_path;
   rust_slicet<rust_validityt> validity;
   uint64_t size;

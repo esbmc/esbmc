@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write native-frontend harness crates for reads of an invalid enum tag that is
-a niche of the payload (esbmc#13509), part of the behaviour "producing an
+a niche of the payload (esbmc#13509, esbmc#13508), part of the behaviour "producing an
 invalid value", which most verify-rust-std challenges exclude.
 
 Each crate writes nondeterministic bits over an enum and reads its discriminant
@@ -26,6 +26,12 @@ TYPES = {
     "gap": ("Option<Gap>", "u8", "Some(Gap::Low)", "Some(_)", "x <= 5", "x == 0"),
     "ordering":
     ("Option<Ordering>", "i8", "Some(Ordering::Less)", "Some(_)", "x >= -2 && x <= 1", "x == -2"),
+    "bool": ("Option<bool>", "u8", "Some(true)", "Some(_)", "x <= 2", "x == 2"),
+    "nested_bool":
+    ("Option<Option<bool>>", "u8", "Some(Some(true))", "Some(_)", "x <= 2 || x == 255", "x == 255"),
+    "struct_bool": ("Option<Flag>", "u8", "Some(Flag { on: true })", "Some(_)", "x <= 2", "x == 2"),
+    "control_flow": ("ControlFlow<bool>", "u8", "ControlFlow::Break(true)", "ControlFlow::Break(_)",
+                     "x <= 2", "x == 2"),
 }
 
 LOCAL = ("let mut v: {t} = {init};\n    unsafe {{ *(&raw mut v as *mut {bits}) = x }};\n"
@@ -54,6 +60,7 @@ READS = {
 CRATE = """#![allow(unused)]
 use std::cmp::Ordering;
 use std::mem::discriminant;
+use std::ops::ControlFlow;
 
 #[derive(Clone, Copy)]
 enum Token {{
@@ -66,6 +73,11 @@ enum Token {{
 enum Gap {{
     Low = 1,
     High = 5,
+}}
+
+#[derive(Clone, Copy)]
+struct Flag {{
+    on: bool,
 }}
 
 fn by_reference(v: &{t}) -> bool {{

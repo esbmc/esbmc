@@ -30,7 +30,7 @@ jobs:
             flags: '-b RelWithDebInfo -e OFF'
           - os: macos-latest
             arch: x86_64
-            flags: '-b RelWithDebInfo -e OFF -c 21 -R ON'
+            flags: '-b RelWithDebInfo -e OFF -c 21 -R ON -P ON'
     uses: ./.github/workflows/aux-build.yml
     with:
       operating-system: ${{ matrix.os }}
@@ -99,10 +99,20 @@ jobs:
         with:
           name: esbmc-macos
           path: .
-      - name: Check the released Rust frontend
+      # The runner has the Xcode that ESBMC was built with; a user may not.
+      - name: Leave only the command line tools
+        run: |
+          sudo xcode-select --switch /Library/Developer/CommandLineTools
+          sudo mkdir /Applications/hidden
+          sudo mv /Applications/Xcode*.app /Applications/hidden/
+      - name: Check C with system headers
         run: |
           unzip -q esbmc-macos.zip
-          scripts/ci/check_rust_release.sh release/bin/esbmc
+          printf '#include <assert.h>\n#include <stdio.h>\n#include <stddef.h>\nint main() { assert(sizeof(size_t) == 8); }\n' > headers.c
+          release/bin/esbmc headers.c 2>&1 | tee headers.log
+          grep -q '^VERIFICATION SUCCESSFUL$' headers.log
+      - name: Check the released Rust frontend
+        run: scripts/ci/check_rust_release.sh release/bin/esbmc
 
   build-info:
     uses: ./.github/workflows/aux-build-info.yml

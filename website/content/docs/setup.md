@@ -43,6 +43,10 @@ Once unzipped, read the license before running ESBMC. The archive unpacks into a
   intrinsics for hand-written harnesses;
 - `license`: the ESBMC, Z3, Boolector and Boost licenses.
 
+The macOS archive also has `lib`, with the libraries `esbmc` loads: keep it next
+to `bin`. To verify C or C++ on macOS, install Apple's command line tools
+(`xcode-select --install`), which provide the system headers.
+
 If you want to use other SMT solvers (e.g. MathSAT, Yices, CVC4), check out the
 ESBMC [source code](https://github.com/esbmc/esbmc) and follow the
 [Build Guide](/docs/development/building).

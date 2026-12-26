@@ -1234,7 +1234,8 @@ ESBMC parses C with clang, and these options reach clang's preprocessor:
 - `-D NAME` or `-D NAME=VALUE` (`--define`) defines a macro, as a compiler's
   `-D` does.
 - `--sysroot path` reads the system headers from `path/usr/include` instead of
-  the sysroot ESBMC was built with (on macOS, the SDK found at build time).
+  the sysroot ESBMC was built with (on macOS, the SDK found at build time or,
+  if that is missing, the one `xcrun` reports).
 - `--nostdinc` drops the system headers. ESBMC's own headers for its C library
   models (`stdio.h`, `stdlib.h`, `string.h`, `pthread.h` and others) and
   clang's (`stdint.h`, `stddef.h`, `float.h` and others) are still found; any
