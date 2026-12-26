@@ -249,23 +249,23 @@ downcasts.
 **Library.** Calls into `core` whose MIR rustc exports (integer methods,
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`
 and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` of elements
-without drop glue, `LinkedList`, `BinaryHeap`, `BTreeMap` and `BTreeSet`, basic
-`String` operations, `Rc` and `rc::Weak`, `Arc` (without `downgrade`), `Mutex`
-and `RwLock` without contention, `thread_local!` statics, single-threaded
-atomics, drop glue and user `Drop` impls. On macOS, `Mutex` and `RwLock` are
-rejected. `print!` and `println!` with scalar and `&str` arguments are accepted;
-their output is not modelled.
+without drop glue, `LinkedList`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `HashMap`
+with the default hasher, basic `String` operations, `format!` with plain `{}`
+and `{:?}` placeholders of common types, `Rc` and `rc::Weak`, `Arc` (without
+`downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
+single-threaded atomics, drop glue and user `Drop` impls. On macOS, `Mutex` and
+`RwLock` are rejected. `print!` and `println!` with scalar and `&str` arguments
+are accepted; their output is not modelled.
 
 **Statics.** Immutable statics, `static mut` accessed in `unsafe` code,
 statics with interior mutability, and `extern` statics of scalar type, which
 start with an arbitrary value.
 
-**Not supported** (rejected), among others: threads; `format!`, `write!` and
-user `Display` or `Debug` impls (any use of `fmt::Arguments` beyond panic
-messages and the `print!` family); `std` and `alloc` APIs not listed above,
-such as `HashMap`; `core` functions without exported MIR; calls to `extern`
-functions; comparing `str` values, wide raw pointers or `fn` pointers;
-`char` methods that need Unicode tables.
+**Not supported** (rejected), among others: threads; `write!`, `format!` with a
+width, precision or float, and user `Display` or `Debug` impls; `std` and
+`alloc` APIs not listed above; `core` functions without exported MIR; calls to
+`extern` functions; comparing wide raw pointers or `fn` pointers; `char` methods
+that need Unicode tables.
 
 ## Semantics and caveats
 
