@@ -1,11 +1,10 @@
-enum Void {}
 enum E {
-    A(char),
-    B(Void),
+    A(char, u32),
+    B(u32),
     C,
 }
 fn main() {
-    let e = [E::A('a'), E::C];
-    let p = unsafe { (&raw const e[0]).byte_add(4) };
+    let e = [E::A('a', 1), E::C];
+    let p = unsafe { (&raw const e[0]).byte_add(8) };
     assert!(matches!(unsafe { p.read() }, E::C));
 }

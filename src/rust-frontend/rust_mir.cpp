@@ -19,6 +19,7 @@
 #include <numbers>
 #include <numeric>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -1149,6 +1150,8 @@ type2tc convertert::struct_type(
     offsets.assign(info.offsets.data, info.offsets.data + info.offsets.size);
     offsets.push_back(info.length);
     validate_slice(info.niche_values);
+    validate_slice(info.absent);
+    validate_slice(info.uninhabited);
     validate_slice(info.niche_path);
     if (info.niche_path.size)
     {
@@ -1285,7 +1288,8 @@ void convertert::declare_types()
     if (
       enumeration && (info.fields.size < 1 ||
                       info.discriminants.size != 2 * (info.fields.size - 1) ||
-                      !is_integer(kind(index(info.fields.data[0], i)))))
+                      (info.discriminants.size &&
+                       !is_integer(kind(index(info.fields.data[0], i))))))
       invalid("malformed enum");
     std::vector<type2tc> members;
     std::vector<irep_idt> names;
@@ -1622,6 +1626,8 @@ expr2tc convertert::discriminant(
   const type2tc &result) const
 {
   const auto &info = mir.types.data[type];
+  if (!info.discriminants.size)
+    return gen_zero(result);
   if (!info.niche_path.size)
     return cast(result, field(value, type, 0));
   const auto [niche, at] = niche_tag(value, type);
@@ -1634,10 +1640,11 @@ expr2tc convertert::discriminant(
         info.discriminants.data[2 * v],
         info.discriminants.data[2 * v + 1]));
   };
+  const std::span<const size_t> absent(info.absent.data, info.absent.size);
   expr2tc active = number(info.untagged);
   for (size_t v = 0; v + 1 < info.fields.size; ++v)
   {
-    if (v == info.untagged)
+    if (v == info.untagged || std::ranges::count(absent, v))
       continue;
     const expr2tc held = is_pointer_type(tag)
                            ? gen_zero(tag->type)
@@ -4712,28 +4719,43 @@ convertert::has_variant(const expr2tc &value, size_t type, size_t variant) const
       info.discriminants.data[2 * variant + 1]));
 }
 
+bool is_uninhabited(const rust_type_infot &info, size_t variant)
+{
+  const std::span<const size_t> variants(
+    info.uninhabited.data, info.uninhabited.size);
+  return std::ranges::count(variants, variant);
+}
+
 // Whether the tag of the enum `value` may be read, or nil if it always may. A
-// tag of its own must be that of a variant. A niche must be in the range of
-// rustc's layout, which can hold bits that are no value of the payload.
+// tag of its own must be that of an inhabited variant. A niche must be in the
+// range of rustc's layout, which can hold bits that are no value of the
+// payload, and not make an uninhabited variant active.
 expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
   if (info.niche_path.size)
   {
     validate_slice(info.validity);
-    if (!info.validity.size)
-      return expr2tc();
-    const auto [tag, at] = niche_tag(value, type);
-    return in_range(
-      bit_pattern(tag, niche_kind(kind(at))), info.validity.data[0]);
+    expr2tc valid;
+    if (info.validity.size)
+    {
+      const auto [tag, at] = niche_tag(value, type);
+      valid =
+        in_range(bit_pattern(tag, niche_kind(kind(at))), info.validity.data[0]);
+    }
+    for (size_t i = 0; i < info.uninhabited.size; ++i)
+      valid = conjoin(
+        valid, not2tc(has_variant(value, type, info.uninhabited.data[i])));
+    return valid;
   }
   std::vector<expr2tc> variants;
   for (size_t v = 0; v + 1 < info.fields.size; ++v)
-    variants.push_back(has_variant(value, type, v));
-  return disjunction(variants);
+    if (!is_uninhabited(info, v))
+      variants.push_back(has_variant(value, type, v));
+  return variants.empty() ? gen_false_expr() : disjunction(variants);
 }
 
-// An enum holds the tag of a variant and a valid payload of that variant. A
+// An enum holds the tag of an inhabited variant and a valid payload of it. A
 // niche that holds no other variant's tag belongs to the untagged payload.
 expr2tc convertert::valid_enum(
   const expr2tc &value,
@@ -4744,13 +4766,17 @@ expr2tc convertert::valid_enum(
   std::vector<expr2tc> variants;
   for (size_t v = 0; v + 1 < info.fields.size; ++v)
   {
+    if (is_uninhabited(info, v))
+      continue;
     const expr2tc payload =
       valid_value(field(value, type, v + 1), info.fields.data[v + 1], walk);
-    if (info.niche_path.size && v == info.untagged && is_nil_expr(payload))
+    if (
+      info.niche_path.size && !info.uninhabited.size && v == info.untagged &&
+      is_nil_expr(payload))
       return expr2tc();
     variants.push_back(conjoin(has_variant(value, type, v), payload));
   }
-  return disjunction(variants);
+  return variants.empty() ? gen_false_expr() : disjunction(variants);
 }
 
 // An array is valid if its element at a nondeterministic position is. Each

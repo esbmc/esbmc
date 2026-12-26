@@ -58,7 +58,11 @@ std::string program(uint64_t is_local = 1)
   out.number(1).numbers({12, 90}).text("S").numbers({1, 0});
   out.number(1).text("a").number(91);
   out.numbers({1, 92}).numbers({1, 93}).numbers({94, 95});
-  out.numbers({1, 96}).numbers({1, 97}).numbers({1, 2, 98, 99, 100, 101});
+  out.numbers({1, 96})
+    .numbers({1, 103})
+    .numbers({1, 104})
+    .numbers({1, 97})
+    .numbers({1, 2, 98, 99, 100, 101});
   out.number(102);
   // Whether the crate has unsafe code.
   out.number(1);
@@ -136,6 +140,8 @@ TEST_CASE("Every field of a program is read back", "[rust]")
   CHECK(type.align == 94);
   CHECK(type.untagged == 95);
   CHECK(type.niche_values.data[0] == 96);
+  CHECK(type.absent.data[0] == 103);
+  CHECK(type.uninhabited.data[0] == 104);
   CHECK(type.niche_path.data[0] == 97);
   REQUIRE(type.validity.size == 1);
   CHECK(type.validity.data[0].kind == rust_validity_kindt::range);
