@@ -52,7 +52,7 @@ slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code 
 `unsafe` code, reading an invalid `bool`, `char`, enum or `NonZero` through a pointer or reference, or from a local whose address was taken, fails the
 verification (`read of an invalid value`); so does reading
 a dangling reference or `Box` of a sized value, slice or `dyn` (`dereference failure`), one of an
-uninhabited type (`read of an invalid value`) and heap memory
+uninhabited type (`read of an invalid value`) and memory
 that was never written (`read of uninitialised memory`). `COVERAGE.md`
 records the feature matrix and Kani results.
 
