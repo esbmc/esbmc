@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  read of uninitialised memory$
+^VERIFICATION FAILED$
