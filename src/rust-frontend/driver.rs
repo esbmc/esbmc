@@ -1470,6 +1470,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || box_forwarding_method(tcx, def)
                         || vec_method(tcx, def)
                         || collection_item(tcx, def)
+                        || btree_item(tcx, def)
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
@@ -2415,6 +2416,15 @@ fn collection_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Pattern for &String`), or of the `RawVec` a `Vec` holds. Their bodies are
 // field reads and pointer casts, except the growth and the free that the driver
 // replaces.
+// An item of `BTreeMap` and `BTreeSet`, whose code is spread over free functions,
+// closures and impls for core's types.
+fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx
+            .def_path(def)
+            .to_string_no_crate_verbose()
+            .starts_with("::collections::btree::")
+}
 fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(def).is_some_and(|i| {
         let self_ty = tcx
@@ -2678,6 +2688,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::split_off"
     ) || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
+        || btree_item(tcx, owner)
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
     }
@@ -7690,6 +7701,20 @@ fn lower<'tcx>(
                         t.otherwise = extent(tcx, fn_args.type_at(0));
                         t.dst = ctx.slot(dst, projection);
                         t.arg = ctx.operand(&value.node)?;
+                        t.target = target.as_usize();
+                    }
+                    // A node of a `BTreeMap`. alloc's body allocates bytes, through
+                    // which symex would not fold a node's length and height.
+                    ("alloc", "std::boxed::Box::<T, A>::new_uninit_in", [_], Some(target))
+                        if btree_item(tcx, body.source.def_id())
+                            && boxed(tcx, destination.ty(&body.local_decls, tcx).ty).is_some() =>
+                    {
+                        let (dst, mut projection) = ctx.place(*destination)?;
+                        projection.extend(BOX_POINTER);
+                        t.op = Op::BoxNew;
+                        t.expected = 1;
+                        t.otherwise = extent(tcx, fn_args.type_at(0));
+                        t.dst = ctx.slot(dst, projection);
                         t.target = target.as_usize();
                     }
                     // The node of a `LinkedList`: a `Box<T, &Global>`, made as

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^unsupported Rust constant at no-location in alloc code called at .*main\.rs:5:5: 5:29$
+^ERROR: CONVERSION ERROR$
