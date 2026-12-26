@@ -6707,6 +6707,21 @@ bool python_converter::is_definite_non_list_addend(
          element.value("_type", "") != "AugAssign";
 }
 
+/// Whether @p call calls a function of @p ast annotated to return a set: its
+/// result compares by elements, as a set display does (#13412).
+static bool
+call_returns_set(const nlohmann::json &call, const nlohmann::json &ast)
+{
+  if (
+    call.value("_type", "") != "Call" || !call.contains("func") ||
+    call["func"].value("_type", "") != "Name")
+    return false;
+  const nlohmann::json def =
+    json_utils::try_find_function(ast["body"], call["func"].value("id", ""));
+  return !def.is_null() && def.contains("returns") &&
+         type_utils::is_set_annotation(def["returns"]);
+}
+
 exprt python_converter::handle_list_operations(
   const std::string &op,
   exprt &lhs,
@@ -6718,7 +6733,8 @@ exprt python_converter::handle_list_operations(
   typet list_type = type_handler_.get_list_type();
 
   // Resolve function calls that return lists to temporary variables
-  auto resolve_list_call = [&](exprt &expr) -> bool {
+  auto resolve_list_call =
+    [&](exprt &expr, const nlohmann::json &node) -> bool {
     // Check if this is a side effect function call
     if (expr.id().as_string() != "sideeffect")
       return false;
@@ -6734,6 +6750,7 @@ exprt python_converter::handle_list_operations(
     // Create temporary variable for the list
     symbolt &tmp_var_symbol = create_tmp_symbol(
       element, "tmp_func_ret", list_type, gen_zero(list_type));
+    tmp_var_symbol.is_set = call_returns_set(node, ast());
 
     // Declare the temporary
     code_declt tmp_var_decl(symbol_expr(tmp_var_symbol));
@@ -6759,8 +6776,8 @@ exprt python_converter::handle_list_operations(
   };
 
   // Resolve both sides if they are function calls
-  resolve_list_call(lhs);
-  resolve_list_call(rhs);
+  resolve_list_call(lhs, left);
+  resolve_list_call(rhs, right);
 
   // List comparison
   if (
