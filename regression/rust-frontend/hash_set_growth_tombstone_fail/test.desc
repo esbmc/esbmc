@@ -2,5 +2,5 @@ THOROUGH
 main.rs
 --bitwuzla
 ^Violated property:$
-  dereference failure: .*
+^  dereference failure: invalidated dynamic object$
 ^VERIFICATION FAILED$

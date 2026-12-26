@@ -2,4 +2,5 @@ CORE
 main.rs
 
 ^Violated property:$
+^  distance or comparison of pointers to different objects$
 ^VERIFICATION FAILED$
