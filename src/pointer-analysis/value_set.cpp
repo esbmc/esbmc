@@ -837,10 +837,12 @@ bool value_sett::get_symbol_value_set(
 {
   /* For level2_global symbols (global variables renamed during symbolic
    * execution) the value set is indexed by the level0/level1_global name, so
-   * the lookup uses the base name rather than the level2 one. The suffix
-   * distinguishes any arrays or members picked out at a higher level. */
+   * the lookup uses the base name rather than the level2 one, unless this
+   * generation has a set of its own. The suffix distinguishes any arrays or
+   * members picked out at a higher level. */
   const std::string base_name =
-    (sym.rlevel == symbol2t::renaming_level::level2_global)
+    (sym.rlevel == symbol2t::renaming_level::level2_global &&
+     !has_generation(sym))
       ? sym.thename.as_string()
       : sym.get_symbol_name();
 
@@ -2442,6 +2444,31 @@ void value_sett::obj_numbering_deref(unsigned int num)
     object_numbering.erase(num);
     obj_numbering_refset.erase(num);
   }
+}
+
+void value_sett::record_generation(
+  const expr2tc &sym,
+  const expr2tc &generation)
+{
+  if (
+    !is_bv_type(sym) || sym->type->get_width() < config.ansi_c.pointer_width())
+    return;
+
+  const entryt *current = values.find(to_symbol2t(sym).get_symbol_name());
+  if (current == nullptr)
+    return;
+
+  const object_mapt &objects = current->object_map;
+  if (std::all_of(objects.begin(), objects.end(), [](const auto &o) {
+        const expr2tc &object = object_numbering[o.first];
+        return is_unknown2t(object) || is_invalid2t(object);
+      }))
+    return;
+
+  const std::string name = to_symbol2t(generation).get_symbol_name();
+  entryt entry(name, "");
+  entry.object_map = objects;
+  values.set(name, std::move(entry));
 }
 
 void value_sett::erase_object(

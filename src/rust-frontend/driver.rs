@@ -251,6 +251,7 @@ enum ValidityKind {
     Range = 2,
     MayDangle = 3,
     Owner = 4,
+    None = 5,
 }
 // The values a field may hold beyond what its type says.
 #[derive(Clone, Copy)]
@@ -457,6 +458,27 @@ impl<'tcx> Types<'tcx> {
             name
         }
     }
+    // Lists in each dyn type's entry the concrete types coerced to it.
+    fn record_dyn_sources(&mut self, tcx: TyCtxt<'tcx>) -> Result<(), String> {
+        let mut objects: Vec<_> = self
+            .ids
+            .iter()
+            .filter(|(t, _)| t.is_trait())
+            .map(|(&t, &entry)| (t, entry))
+            .collect();
+        objects.sort_by_key(|&(_, entry)| entry);
+        for (object, entry) in objects {
+            for (tag, concrete) in dyn_cases(tcx, self, object) {
+                let concrete = tcx.erase_and_anonymize_regions(concrete);
+                let concrete = self
+                    .index(tcx, concrete)
+                    .ok_or("unsupported Rust dyn coercion")?;
+                let sources = &mut self.list[entry].discriminants;
+                sources.extend([tag as u64, concrete as u64]);
+            }
+        }
+        Ok(())
+    }
     // None for a type the frontend cannot represent; the table is then left
     // as it was, without entries whose pointee is missing.
     fn index(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
@@ -586,7 +608,7 @@ impl<'tcx> Types<'tcx> {
                     pointee: self.pointee_entry(tcx, t)?,
                     validity: t
                         .is_ref()
-                        .then(|| scalar_range(tcx, t))
+                        .then(|| no_value(tcx, *inner).or_else(|| scalar_range(tcx, t)))
                         .flatten()
                         .into_iter()
                         .collect(),
@@ -810,6 +832,13 @@ fn scalar_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Validity> {
         _ => None,
     }
 }
+// The rule for a reference or box to a `t` that has no values.
+fn no_value<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Validity> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    tcx.layout_of(env.as_query_input(t))
+        .is_ok_and(|layout| layout.is_uninhabited())
+        .then(|| Validity::new(ValidityKind::None, 0, 0))
+}
 // What the fields of the struct `t` may hold where their entries do not say it:
 // a pattern type shares the entry of its base type, and a `MaybeUninit` that of
 // a struct of its value. A `Box` points at its value, though the `NonNull` in it
@@ -826,8 +855,9 @@ fn field_validity<'tcx>(
         return vec![Validity::new(ValidityKind::MayDangle, 0, 0)];
     }
     let by_type = Validity::new(ValidityKind::ByType, 0, 0);
-    if t.is_box() {
-        return vec![Validity::new(ValidityKind::Owner, 0, 0), by_type];
+    if let Some(boxed) = t.boxed_ty() {
+        let owner = Validity::new(ValidityKind::Owner, 0, 0);
+        return vec![no_value(tcx, boxed).unwrap_or(owner), by_type];
     }
     let range = |t: Ty<'tcx>| match t.kind() {
         ty::Pat(..) => scalar_range(tcx, t),
@@ -943,6 +973,11 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
     let ty::Adt(def, args) = t.kind() else {
         return None;
     };
+    // Constants do not propagate through a union, and the loops of a search end
+    // only if the searcher's position is one. No code sees this enum's bytes.
+    if tcx.def_path_str(def.did()) == "std::str::pattern::StrSearcherImpl" {
+        return None;
+    }
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     let Variants::Multiple {
         tag, tag_encoding, ..
@@ -1457,6 +1492,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_clone_method(tcx, def)
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || box_error_from_text(tcx, def)
+        || str_searcher_new(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1470,6 +1506,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || box_forwarding_method(tcx, def)
                         || vec_method(tcx, def)
                         || collection_item(tcx, def)
+                        || btree_item(tcx, def)
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
@@ -1523,6 +1560,8 @@ fn instance_body<'tcx>(
             forwarding_body(tcx, id, "iter")
         }
         ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
+        ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
+        ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -1629,6 +1668,26 @@ impl<'tcx> BodyBuilder<'tcx> {
         self.assign(
             Ty::new_ref(self.tcx, erased, t, mutability),
             Rvalue::Ref(erased, kind, place),
+        )
+    }
+    // A value of the ADT `t`: the variant of that name, or the struct if `name`
+    // is empty, with every field given by name.
+    fn aggregate(&self, t: Ty<'tcx>, name: &str, fields: &[(&str, Operand<'tcx>)]) -> Rvalue<'tcx> {
+        let ty::Adt(def, args) = t.kind() else {
+            unreachable!()
+        };
+        let (index, variant) = def
+            .variants()
+            .iter_enumerated()
+            .find(|(_, v)| name.is_empty() || v.name.as_str() == name)
+            .unwrap();
+        let operand = |field: &ty::FieldDef| {
+            let given = fields.iter().find(|(n, _)| *n == field.name.as_str());
+            given.unwrap().1.clone()
+        };
+        Rvalue::Aggregate(
+            Box::new(AggregateKind::Adt(def.did(), index, args, None, None)),
+            variant.fields.iter().map(operand).collect(),
         )
     }
     // Ends the current block.
@@ -1846,6 +1905,110 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     );
     body.assign_to(result, Rvalue::Cast(unsize, Operand::Move(boxed), error));
     body.finish()
+}
+// `StrSearcher::new`, which every search of a `str` for a `&str` calls and for
+// which rustc exports no MIR.
+fn str_searcher_new(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.def_path_str(def) == "std::str::pattern::StrSearcher::<'a, 'b>::new"
+}
+// The vector search `<&str as Pattern>::is_contained_in` tries first.
+fn simd_contains(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.def_path_str(def) == "std::str::pattern::simd_contains"
+}
+// `None`, by which the vector search leaves the answer to the `StrSearcher`.
+fn simd_contains_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let none = body.aggregate(body.sig.output(), "None", &[]);
+    body.assign_to(RETURN_PLACE.into(), none);
+    body.finish()
+}
+// The state core gives an empty needle; otherwise that of a Two-Way search which
+// tries every position: the forward search compares the last byte of the needle
+// first and the backward search the first one, and any mismatch moves the needle
+// by `period`, 1. Core's critical factorization only skips positions that cannot
+// match, so the matches are the same.
+fn str_searcher_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let usize_type = tcx.types.usize;
+    let result = body.sig.output();
+    let [haystack, needle] =
+        [1, 2].map(|i| Operand::Copy(rustc_middle::mir::Local::from_usize(i).into()));
+    let [end, length] = [&haystack, &needle].map(|text| {
+        let length = Rvalue::UnaryOp(UnOp::PtrMetadata, text.clone());
+        Operand::Copy(body.assign(usize_type, length))
+    });
+    let state = field_named(tcx, result, "searcher").1;
+    let [empty, two_way, done] = [1, 2, 3].map(BasicBlock::from_usize);
+    body.terminate(TerminatorKind::SwitchInt {
+        discr: length.clone(),
+        targets: SwitchTargets::static_if(0, empty, two_way),
+    });
+    let number = |value| body_constant(tcx, def, usize_type, value);
+    let flag = |value| body_constant(tcx, def, tcx.types.bool, value);
+    let maximum = || number(u64::MAX.into());
+    let last = Rvalue::BinaryOp(BinOp::Sub, Box::new((length, number(1))));
+    let cases = [
+        (
+            "Empty",
+            vec![
+                ("position", number(0)),
+                ("end", end.clone()),
+                ("is_match_fw", flag(1)),
+                ("is_match_bw", flag(1)),
+                ("is_finished", flag(0)),
+            ],
+        ),
+        (
+            "TwoWay",
+            vec![
+                ("crit_pos_back", number(1)),
+                ("period", number(1)),
+                // Every byte may be in the needle.
+                (
+                    "byteset",
+                    body_constant(tcx, def, tcx.types.u64, u64::MAX.into()),
+                ),
+                ("position", number(0)),
+                ("end", end),
+                // The mark of a search without memory.
+                ("memory", maximum()),
+                ("memory_back", maximum()),
+            ],
+        ),
+    ];
+    for (variant, mut fields) in cases {
+        if variant == "TwoWay" {
+            let last = body.assign(usize_type, last.clone());
+            fields.push(("crit_pos", Operand::Copy(last)));
+        }
+        let ty::Adt(states, args) = state.kind() else {
+            unreachable!()
+        };
+        let payload = states
+            .variants()
+            .iter()
+            .find(|v| v.name.as_str() == variant);
+        let payload = payload.unwrap().fields.iter().next().unwrap().ty(tcx, args);
+        let inner = body.aggregate(payload, "", &fields);
+        let inner = Operand::Copy(body.assign(payload, inner));
+        let searcher = body.aggregate(state, variant, &[("0", inner)]);
+        let searcher = Operand::Copy(body.assign(state, searcher));
+        let fields = [
+            ("haystack", haystack.clone()),
+            ("needle", needle.clone()),
+            ("searcher", searcher),
+        ];
+        let value = body.aggregate(result, "", &fields);
+        body.assign_to(RETURN_PLACE.into(), value);
+        body.terminate(TerminatorKind::Goto { target: done });
+    }
+    body.finish()
+}
+fn body_constant<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, t: Ty<'tcx>, value: u128) -> Operand<'tcx> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let size = tcx.layout_of(env.as_query_input(t)).unwrap().size;
+    let value = interpret::Scalar::from_uint(value, size);
+    Operand::const_from_scalar(tcx, t, value, tcx.def_span(def))
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
@@ -2411,6 +2574,15 @@ fn collection_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 tcx.def_kind(p).is_fn_like() && in_collection(def)
             }))
 }
+// An item of `BTreeMap` and `BTreeSet`, whose code is spread over free functions,
+// closures and impls for core's types.
+fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx
+            .def_path(def)
+            .to_string_no_crate_verbose()
+            .starts_with("::collections::btree::")
+}
 // A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
 // `Pattern for &String`), or of the `RawVec` a `Vec` holds. Their bodies are
 // field reads and pointer casts, except the growth and the free that the driver
@@ -2678,6 +2850,7 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
             | "std::vec::Vec::<T, A>::split_off"
     ) || core_sort_item(tcx, owner)
         || vec_drain_item(tcx, owner)
+        || btree_item(tcx, owner)
     {
         return thin_pointer(tcx, *src) && thin_pointer(tcx, *dst);
     }
@@ -3381,8 +3554,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
         }
     }
-    // A zero-sized closure value: one operand per upvar, each a closure
-    // constant, or none when it captures nothing.
+    // A zero-sized closure value: one operand per upvar, each zero-sized too
+    // (a closure or a fn item), or none when it captures nothing.
     fn closure_constant(&self, t: Ty<'tcx>) -> Option<FfiOperand> {
         let ty::Closure(_, args) = t.kind() else {
             return None;
@@ -3391,7 +3564,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .as_closure()
             .upvar_tys()
             .iter()
-            .map(|upvar| upvar.is_closure().then(|| self.closure_constant(upvar))?)
+            .map(|upvar| {
+                let zero_sized = upvar.is_closure() || upvar.is_fn();
+                zero_sized.then(|| self.materialize(ConstValue::ZeroSized, upvar))?
+            })
             .collect::<Option<Vec<_>>>()?;
         self.build_aggregate(t, operands.into())
     }
@@ -5457,6 +5633,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             }
         }
     }
+    types.record_dyn_sources(tcx)?;
     if let Some(rejection) = types.fn_address_read.filter(|_| types.fn_address) {
         return Err(rejection);
     }
@@ -5478,16 +5655,36 @@ fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
         _ => false,
     }
 }
+// Whether two `dyn` types differ at most in auto traits, which have no methods:
+// a value of one may be read as the other.
+fn same_vtable<'tcx>(tcx: TyCtxt<'tcx>, a: Ty<'tcx>, b: Ty<'tcx>) -> bool {
+    let methods = |t: Ty<'tcx>| match tcx.erase_and_anonymize_regions(t).kind() {
+        ty::Dynamic(bounds, ..) => bounds
+            .iter()
+            .filter(|b| !matches!(b.skip_binder(), ty::ExistentialPredicate::AutoTrait(_)))
+            .collect(),
+        _ => vec![],
+    };
+    a == b || methods(a) == methods(b)
+}
 // The concrete types coerced to `object`, each with its tag.
-fn dyn_cases<'tcx>(types: &Types<'tcx>, object: Ty<'tcx>) -> Vec<(usize, Ty<'tcx>)> {
+fn dyn_cases<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    types: &Types<'tcx>,
+    object: Ty<'tcx>,
+) -> Vec<(usize, Ty<'tcx>)> {
+    let coerced = |concrete| {
+        types
+            .dyn_sources
+            .iter()
+            .any(|&(t, c)| c == concrete && same_vtable(tcx, t, object))
+    };
     types
-        .dyn_sources
+        .dyn_tags
         .iter()
-        .filter(|(t, _)| *t == object)
-        .map(|&(_, concrete)| {
-            let tag = types.dyn_tags.iter().position(|&t| t == concrete);
-            (tag.unwrap(), concrete)
-        })
+        .copied()
+        .enumerate()
+        .filter(|&(_, concrete)| coerced(concrete))
         .collect()
 }
 // The body of `size_of_val` or `align_of_val` of a value that is or ends in a
@@ -5544,7 +5741,7 @@ fn dispatch_layout<'tcx>(
         line,
         ..Default::default()
     };
-    let cases = dyn_cases(types, object);
+    let cases = dyn_cases(tcx, types, object);
     let size = tcx.item_name(instance.def_id()).as_str() == "size_of_val";
     let mut returns = Vec::new();
     for &(_, concrete) in &cases {
@@ -5648,7 +5845,7 @@ fn dispatch<'tcx>(
             ..Default::default()
         });
     }
-    let cases = dyn_cases(types, object);
+    let cases = dyn_cases(tcx, types, object);
     let jump = |op: Op, target: usize| Terminator {
         op,
         line,
@@ -7692,6 +7889,20 @@ fn lower<'tcx>(
                         t.arg = ctx.operand(&value.node)?;
                         t.target = target.as_usize();
                     }
+                    // A node of a `BTreeMap`. alloc's body allocates bytes, through
+                    // which symex would not fold a node's length and height.
+                    ("alloc", "std::boxed::Box::<T, A>::new_uninit_in", [_], Some(target))
+                        if btree_item(tcx, body.source.def_id())
+                            && boxed(tcx, destination.ty(&body.local_decls, tcx).ty).is_some() =>
+                    {
+                        let (dst, mut projection) = ctx.place(*destination)?;
+                        projection.extend(BOX_POINTER);
+                        t.op = Op::BoxNew;
+                        t.expected = 1;
+                        t.otherwise = extent(tcx, fn_args.type_at(0));
+                        t.dst = ctx.slot(dst, projection);
+                        t.target = target.as_usize();
+                    }
                     // The node of a `LinkedList`: a `Box<T, &Global>`, made as
                     // `Box::new` makes a `Box<T>`, and its allocator.
                     ("alloc", "std::boxed::Box::<T, A>::new_in", [value, allocator], Some(target))
@@ -7799,6 +8010,16 @@ fn lower<'tcx>(
                     ("alloc", "std::alloc::handle_alloc_error", [_], None) => {
                         t.op = Op::Panic;
                         message = "memory allocation failed".into();
+                    }
+                    // A node of a `BTreeMap`. The layout is not checked: it has rustc's
+                    // size, which the frontend's type may not have.
+                    ("core", _, [_, pointer, _], Some(target))
+                        if tcx.item_name(id).as_str() == "deallocate"
+                            && btree_item(tcx, body.source.def_id()) =>
+                    {
+                        t.op = Op::Free;
+                        t.arg = ctx.raw_pointer(&pointer.node)?;
+                        t.target = target.as_usize();
                     }
                     // The global allocator's symbols, which `alloc::alloc`
                     // inlines. The C++ side models them as `malloc`, `realloc`
