@@ -500,6 +500,7 @@ impl<'tcx> Types<'tcx> {
         None
     }
     fn entry(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
+        let t = modelled(tcx, t);
         // `str` is `[u8]` holding UTF-8; core's `as_bytes` transmutes one
         // into the other.
         if t.is_str() {
@@ -880,6 +881,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let inner = |t| depth < 32 && rust_layout(tcx, t, depth + 1);
     match t.kind() {
         ty::Never => false,
+        ty::Adt(..) if std_map_type(tcx, t) => false,
         ty::Pat(base, _) => inner(*base),
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
         ty::Tuple(ts) => ts.iter().all(inner),
@@ -1548,7 +1550,149 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    path.starts_with("::format::")
+    path.starts_with("::format::") || path.starts_with("::collections::")
+}
+// An item of std's `HashMap`, its iterators and its entries.
+fn std_map_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "std"
+        && tcx
+            .def_path(def)
+            .to_string_no_crate_verbose()
+            .starts_with("::collections::hash::map::")
+}
+fn std_map_type(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _) if std_map_item(tcx, def.did()))
+}
+// The arguments for the generics of `to`, a type or function of `runtime.rs`:
+// those of the std item `from` with the same names. std's allocator has none.
+fn model_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    from: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+    to: DefId,
+) -> Option<ty::GenericArgsRef<'tcx>> {
+    let [from, to] = [from, to].map(|def| tcx.generics_of(def));
+    let arg = |i| {
+        let param = to.param_at(i, tcx);
+        if matches!(param.kind, ty::GenericParamDefKind::Lifetime) {
+            return Some(tcx.lifetimes.re_erased.into());
+        }
+        (0..from.count())
+            .find(|&j| from.param_at(j, tcx).name == param.name)
+            .map(|j| args[j])
+    };
+    Some(tcx.mk_args(&(0..to.count()).map(arg).collect::<Option<Vec<_>>>()?))
+}
+// The type of `runtime.rs` that stands for `t`, or `t` itself.
+fn modelled<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Ty<'tcx> {
+    let ty::Adt(def, args) = t.kind() else {
+        return t;
+    };
+    if !std_map_item(tcx, def.did()) {
+        return t;
+    }
+    runtime_item(tcx, &["collections", tcx.item_name(def.did()).as_str()])
+        .and_then(|model| {
+            let args = model_args(tcx, def.did(), args, model)?;
+            Some(Ty::new_adt(tcx, tcx.adt_def(model), args))
+        })
+        .unwrap_or(t)
+}
+// Whether a value of type `t` is or leads to a `HashMap`.
+fn holds_map<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let model = |t: Ty<'tcx>| modelled(tcx, t) != t;
+    model(t) || reaches(tcx, t, model) != Some(false)
+}
+// Whether the crate has an impl of one of `traits`, not a derived one, for `t` or
+// a type it leads to. A `dyn` may hide one.
+fn implements<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, traits: &[Option<DefId>]) -> bool {
+    let written = |t: Ty<'tcx>| {
+        let mut found = t.is_trait();
+        for &of in traits.iter().flatten() {
+            tcx.for_each_relevant_impl(of, t, |i| {
+                found |= i.is_local() && !tcx.is_automatically_derived(i)
+            });
+        }
+        found
+    };
+    written(t) || reaches(tcx, t, written) != Some(false)
+}
+// The function of `runtime.rs` to call instead of `callee`, the method of std's
+// `HashMap` or of one of its iterators or entries to which the call of `id` with
+// `args` resolves. None if there is none, or if the map's keys or hasher are not
+// modelled. Any other callee is returned.
+fn model_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    id: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+    callee: ty::Instance<'tcx>,
+) -> Option<ty::Instance<'tcx>> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let def = callee.def_id();
+    if !std_map_item(tcx, def) {
+        return Some(callee);
+    }
+    let generics = tcx.generics_of(def);
+    let generic = |name| {
+        (0..generics.count())
+            .find(|&i| generics.param_at(i, tcx).name.as_str() == name)
+            .and_then(|i| callee.args[i].as_type())
+    };
+    let random = |s: Ty<'tcx>| {
+        matches!(s.kind(), ty::Adt(state, _)
+            if tcx.def_path_str(state.did()) == "std::hash::RandomState")
+    };
+    // `K: Borrow<Q>` written in the crate may give keys and queries that are
+    // equal but hash differently.
+    let borrows = |k, q| {
+        let borrow = tcx.get_diagnostic_item(rustc_span::sym::Borrow)?;
+        let method = tcx.associated_item_def_ids(borrow)[0];
+        let args = tcx.mk_args(&[ty::GenericArg::from(k), ty::GenericArg::from(q)]);
+        let found = ty::Instance::try_resolve(tcx, env, method, args).ok()??;
+        Some(!found.def_id().is_local())
+    };
+    let key = generic("K")?;
+    let equal = tcx.lang_items().eq_trait();
+    let hash = tcx.get_diagnostic_item(rustc_span::sym::Hash);
+    // The model never hashes a key, and clones and compares the entries in its own
+    // order, which code of the crate could observe.
+    let observed = match tcx.item_name(def).as_str() {
+        "clone" | "clone_from" => tcx.lang_items().clone_trait(),
+        "eq" | "ne" => equal,
+        _ => None,
+    };
+    if implements(tcx, key, &[equal, hash, observed])
+        || generic("V").is_some_and(|v| observed.is_some() && implements(tcx, v, &[observed]))
+        || !generic("S").is_none_or(random)
+        || !generic("Q").is_none_or(|q| borrows(key, q) == Some(true))
+    {
+        return None;
+    }
+    let implementation = tcx.impl_of_assoc(def)?;
+    if tcx.trait_item_of(def).is_none() {
+        let owner = tcx.type_of(implementation).instantiate_identity();
+        let owner = tcx.item_name(owner.skip_normalization().ty_adt_def()?.did());
+        let model = runtime_item(tcx, &["collections", owner.as_str()])?;
+        let method = tcx
+            .inherent_impls(model)
+            .iter()
+            .flat_map(|&i| tcx.associated_items(i).in_definition_order())
+            .find(|item| item.name() == tcx.item_name(def))?
+            .def_id;
+        let args = model_args(tcx, def, callee.args, method)?;
+        return Some(ty::Instance::new_raw(method, args));
+    }
+    let args: Vec<ty::GenericArg<'tcx>> = args
+        .iter()
+        .map(|arg| match arg.as_type().map(|t| (t, t.kind())) {
+            Some((_, &ty::Ref(region, inner, mutability))) => {
+                Ty::new_ref(tcx, region, modelled(tcx, inner), mutability).into()
+            }
+            Some((t, _)) => modelled(tcx, t).into(),
+            None => arg,
+        })
+        .collect();
+    ty::Instance::try_resolve(tcx, env, id, tcx.mk_args(&args)).ok()?
 }
 // An intrinsic whose fallback body in core is plain Rust over the integer
 // types, which a backend may replace: `carrying_mul_add` (the body behind
@@ -4867,6 +5011,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         callee: ty::Instance<'tcx>,
         span: rustc_span::Span,
     ) -> Result<usize, String> {
+        let callee = match callee.def {
+            ty::InstanceKind::DropGlue(_, Some(t)) if std_map_type(self.tcx, t) => {
+                ty::Instance::resolve_drop_in_place(self.tcx, modelled(self.tcx, t))
+            }
+            _ => callee,
+        };
         // A closure's wrapper belongs to the closure's crate.
         let owner = match (
             callee.def,
@@ -6151,10 +6301,18 @@ fn dispatch<'tcx>(
     }];
     for &(_, concrete) in &cases {
         let mut args = instance.args.to_vec();
-        args[0] = concrete.into();
+        // A `HashMap` is dropped as its model.
+        args[0] = if tcx.is_lang_item(def, LangItem::DropInPlace) {
+            modelled(tcx, concrete).into()
+        } else {
+            concrete.into()
+        };
         // A fn item's `Fn` impl is rustc's shim, which calls the item; the
         // item takes no receiver.
-        let resolve = |id, args| ty::Instance::try_resolve(tcx, env, id, args).ok().flatten();
+        let resolve = |id, args| {
+            let callee = ty::Instance::try_resolve(tcx, env, id, args).ok()??;
+            model_instance(tcx, id, args, callee)
+        };
         let (callee, fn_item, by_ref) = match (resolve(def, tcx.mk_args(&args)), concrete.kind()) {
             (Some(callee), _) if lowerable(tcx, callee.def) => (callee, false, false),
             (
@@ -6466,7 +6624,9 @@ fn lower<'tcx>(
         // The bytes of a value without interior mutability are immutable once
         // assigned. Drop glue takes `&mut` to a local, which ends that, so one
         // with a destructor gets a marker below.
+        // The model of a `HashMap` chooses its order through a shared reference.
         let read_only = if !decl.ty.is_freeze(tcx, env)
+            || crate_unsafe && holds_map(tcx, decl.ty)
             || !(entry.is_none() && names[i].is_some() && decl.mutability.is_not()
                 || immutable_captures(tcx, body, i.into()))
         {
@@ -7123,8 +7283,12 @@ fn lower<'tcx>(
                 let mut by_ref = false;
                 let mut fn_item = false;
                 let receiver = fn_args.types().next().unwrap_or(tcx.types.unit);
-                let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
-                    Ok(Some(callee)) => match (callee.def, receiver.kind()) {
+                let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args)
+                    .ok()
+                    .flatten()
+                    .and_then(|callee| model_instance(tcx, id, fn_args, callee))
+                {
+                    Some(callee) => match (callee.def, receiver.kind()) {
                         (def, _) if lowerable(tcx, def) => Some(callee),
                         (ty::InstanceKind::Intrinsic(def), _) if fallback_intrinsic(tcx, def) => {
                             Some(ty::Instance::new_raw(def, fn_args))
@@ -7145,6 +7309,7 @@ fn lower<'tcx>(
                             ty::Instance::try_resolve(tcx, env, def, args)
                                 .ok()
                                 .flatten()
+                                .and_then(|item| model_instance(tcx, def, args, item))
                                 .filter(|item| {
                                     lowerable(tcx, item.def)
                                         || matches!(tcx.def_kind(item.def_id()), DefKind::Ctor(..))
@@ -7364,6 +7529,19 @@ fn lower<'tcx>(
                         if !formatted || !plain_format_arguments(tcx, body) {
                             return ctx.fail(term.source_info.span, "call");
                         }
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    ("esbmc", "esbmc::collections::drops_visibly", [], Some(target)) => {
+                        let visible = implements(tcx, receiver, &[tcx.lang_items().drop_trait()]);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: FfiOperand::bits(Type::Boolean, visible.into()),
+                            ..Default::default()
+                        });
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
@@ -8836,7 +9014,8 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
         "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
         "--extern".into(),
-        // Loaded even if the source does not name it: `expand_format` calls it.
+        // Loaded even if the source does not name it: `expand_format` and the
+        // model of `HashMap` call it.
         format!("force:esbmc={dir}/libesbmc.rlib"),
         "-Zunstable-options".into(),
     ];
