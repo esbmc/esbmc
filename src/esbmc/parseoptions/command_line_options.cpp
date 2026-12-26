@@ -560,6 +560,17 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
 // ESBMC stages but which are not available via CMD.
 //
 // \param options - the options object created and updated by this method.
+// --k-step-factor scales k between steps (#13445).
+static void check_k_step_factor(const cmdlinet &cmdline)
+{
+  const long factor = strtol(cmdline.getval("k-step-factor"), nullptr, 10);
+  if (factor < 1)
+  {
+    log_error("--k-step-factor ({}) must be at least 1.", factor);
+    exit(1);
+  }
+}
+
 void esbmc_parseoptionst::get_command_line_options(optionst &options)
 {
   if (config.set(cmdline))
@@ -690,6 +701,8 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "--unwind 0, which ESBMC treats as unlimited unwinding.");
     exit(1);
   }
+
+  check_k_step_factor(cmdline);
 
   // check the user's parameters to run incremental verification
   if (!cmdline.isset("unlimited-k-steps"))

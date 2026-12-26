@@ -504,6 +504,15 @@ static bool may_follow_base_case(const optionst &options, const tvt &base_case)
   return base_case.is_false() || options.get_bool_option("smt-formula-only");
 }
 
+// The bound after @p k: k * factor + inc, or the largest bound when that does
+// not fit. A base case at a bound covers every smaller one, so a factor above
+// 1 skips bounds without missing a violation (#13445).
+static uint64_t next_k_step(uint64_t k, uint64_t factor, uint64_t inc)
+{
+  constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
+  return k > (top - inc) / factor ? top : k * factor + inc;
+}
+
 // This method iteratively applies one of the verification strategies
 // for different unwinding bounds up to the specified maximum depth.
 //
@@ -533,8 +542,10 @@ int esbmc_parseoptionst::do_bmc_strategy(
                           ? std::numeric_limits<uint64_t>::max()
                           : strtoul(cmdline.getval("max-k-step"), nullptr, 10);
 
-  // Get the increment
+  // Get the increment, and the factor k is scaled by first (#13445)
   unsigned k_step_inc = strtoul(cmdline.getval("k-step"), nullptr, 10);
+  const uint64_t k_step_factor =
+    strtoul(cmdline.getval("k-step-factor"), nullptr, 10);
 
   // Get the start of the base-case, default 1
   unsigned k_step_base = strtoul(cmdline.getval("base-k-step"), nullptr, 10);
@@ -594,10 +605,11 @@ int esbmc_parseoptionst::do_bmc_strategy(
     return conclude();
   };
 
-  // Trying all bounds from 1 to "max_k_step" in "k_step_inc"
+  // Trying bounds from "k_step_base" to "max_k_step": each one is the last
+  // times "k_step_factor" plus "k_step_inc"
   uint64_t last_k_step = k_step_base;
   for (uint64_t k_step = k_step_base; k_step <= max_k_step;
-       k_step += k_step_inc)
+       k_step = next_k_step(k_step, k_step_factor, k_step_inc))
   {
     last_k_step = k_step;
     // k-induction
