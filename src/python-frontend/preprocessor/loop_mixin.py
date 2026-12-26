@@ -217,6 +217,26 @@ class LoopMixin:
         their `while ... orelse=[]` shape uniformly without each having to
         remember to preserve the original `orelse`.
         """
+        prefix = self._lower_nested_comprehensions(node)
+        result = self._visit_for(node)
+        if not prefix:
+            return result
+        return prefix + (result if isinstance(result, list) else [result])
+
+    def _lower_nested_comprehensions(self, node):
+        """Lower a list comprehension nested in the loop's iterable, such as an
+        argument of zip(), into statements that run once before the loop, as
+        the iterable does (#13414). An iterable that is itself a comprehension
+        is left to the loop's own lowering."""
+        if isinstance(node.iter,
+                      (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) or not any(
+                          isinstance(n, ast.ListComp) for n in ast.walk(node.iter)):
+            return []
+        prefix, node.iter, _ = self._lower_listcomp_in_expr(node.iter)
+        return prefix
+
+    def _visit_for(self, node):
+        """Lower a for loop once comprehensions nested in its iterable are."""
         node.iter = self._enum_members(node.iter)
         self._update_assignment_call_origins([node.target], None)
         self._forget_literals_changed_in_loop(node)

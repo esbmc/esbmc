@@ -133,7 +133,7 @@ selected. Its inputs are:
 | ----- | ------- | ------ |
 | `timeout` | `30` | Seconds per task, passed to BenchExec's `-T`; this overrides the 15 minutes in `esbmc.xml` |
 | `options` | empty | Exported as `ESBMC_OPTS`; ESBMC reads options from that variable with the lowest priority, below the command line and a configuration file (`src/util/config/cmdline.cpp`) |
-| `svbenchmarks` | `svcomp27-freeze` | Git branch, tag or commit of SV-Benchmarks |
+| `svbenchmarks` | `7d5d1ce45812…` (`main` of 23 December 2026) | Git branch, tag or commit of SV-Benchmarks |
 | `mode` | `Full` | `Full` (every run definition), `RunSet` or `Task` |
 | `runset`, `task` | | The run definition or task set for `RunSet` and `Task` mode |
 | `validate`, `validator`, `witness` | | Validate the witnesses afterwards with CPAchecker or ESBMC |

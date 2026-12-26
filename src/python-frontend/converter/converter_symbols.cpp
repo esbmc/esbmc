@@ -1247,11 +1247,11 @@ imported_module_name(const nlohmann::json &obj, const std::string &lookup_name)
   for (const auto &name : obj["names"])
   {
     const std::string &n = name["name"].get<std::string>();
-    if ((n == "*" && !module_dunder) || n == lookup_name)
+    // `from m import f as h` binds h, not f (#13183).
+    const bool aliased = name.contains("asname") && !name["asname"].is_null();
+    if ((n == "*" && !module_dunder) || (n == lookup_name && !aliased))
       return lookup_name;
-    if (
-      name.contains("asname") && !name["asname"].is_null() &&
-      name["asname"].get<std::string>() == lookup_name)
+    if (aliased && name["asname"].get<std::string>() == lookup_name)
       return n;
   }
   return std::nullopt;
