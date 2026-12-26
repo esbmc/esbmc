@@ -2096,8 +2096,8 @@ expr2tc convertert::tail_metadata(
 }
 
 // A pointer to a `dyn`, or to a struct that ends in one, as a pointer to a
-// `dyn` of a supertrait, where each concrete type has another tag. A tag that is
-// invalid for the source, such as that of an unrelated trait, stays invalid.
+// `dyn` of a supertrait, where each concrete type has another tag. A tag that
+// is invalid for the source, such as that of an unrelated trait, stays invalid.
 expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
 {
   const auto [source, source_type] = place(value.lhs);
