@@ -5790,8 +5790,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && thin_pointee(self.tcx, o.ty(&self.body.local_decls, self.tcx))
                         .is_some()) =>
             {
-                s.op = Op::Cast;
-                s.variant = slice_iter_length(self.tcx, self.body, o).into();
+                s.op = if slice_iter_length(self.tcx, self.body, o) {
+                    Op::IntToPtr
+                } else {
+                    Op::Cast
+                };
                 s.lhs = self.raw_pointer(o)?;
             }
             Rvalue::Cast(

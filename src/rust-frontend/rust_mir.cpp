@@ -2543,7 +2543,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
       cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
       this->kind(destination)};
   case rust_opt::int_to_ptr:
-    return {typecast2tc(types[destination], lhs), reference};
+    return {typecast2tc(types[destination], lhs), this->kind(destination)};
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
@@ -2853,8 +2853,6 @@ void convertert::lower_statement(const rust_statementt &object)
   // Only a u8 casts to char with `as`; core transmutes a u32 to char once it
   // has checked it, and an invalid char is undefined behaviour.
   case rust_opt::cast:
-    if (object.variant == 1)
-      break;
     if (
       dst_kind == rust_typet::char_ &&
       operand(object.lhs).second != rust_typet::u8)

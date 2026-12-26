@@ -205,7 +205,8 @@ enum class rust_opt : uint32_t
   // dst, an integer, is the float lhs truncated toward zero. The float must
   // not be NaN or infinite and its truncation must fit dst. Asserted.
   float_to_int_unchecked = 95,
-  // lhs, a usize, as the thin raw pointer type of the destination.
+  // lhs, a usize, as the thin raw pointer type of the destination, or a thin raw
+  // pointer that holds a number, not an address, as that usize.
   int_to_ptr = 96,
   // dst, a float, is a function of the float lhs: sin (variant 0), cos (1),
   // powi (2, by the i32 rhs), exp (3), exp2 (4), ln (5), log2 (6), log10 (7)
@@ -419,8 +420,7 @@ struct rust_statementt
   rust_slicet<rust_operandt> operands;
   // Variant of an enum aggregate, or the function_address target as an index
   // into rust_mirt::functions, or 1 for a `use` that only accesses the
-  // memory, whatever it holds, and for a `cast` of a pointer that holds a
-  // number, not an address.
+  // memory, whatever it holds.
   size_t variant;
 };
 
