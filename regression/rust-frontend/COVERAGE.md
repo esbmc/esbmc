@@ -199,8 +199,8 @@ limitations.
 | enums whose tag is a niche of one variant's payload (`Option<&T>`, `Option<Box<T>>`, `Option<NonZero<T>>`, `Option<char>`) laid out as rustc does (#12851) | the enum has no `discriminant` member. The driver sends the path to the payload's integer or pointer that holds the niche and its value for each other variant (`rust_type_infot::niche_path`, `niche_values`); reading the discriminant is an `if2t` over that member, building a variant without data writes it | supported (PR #13028) | `layout_niche_*`, `unsupported_layout_niche_*` | the values are rustc's, so a raw read or write of the niche agrees with native execution (`layout_niche_bits_*`). A pointer niche holds null only. For a niche in a `bool` see esbmc#13508's row. An uninhabited variant that rustc leaves out of the niche range has no tag value; the driver lists it in `absent` (esbmc#13541, `github_13541_*`, `absent_variant_*`). A niche in an array or in a `MaybeUninit`, and an enum with a sized field in a second variant, uninhabited or not, keep the old layout. The cast guard rejects a cast of a pointer to such an enum, but not a write to the niche through a pointer to the payload field, which the separate tag misses: a false proof |
 | `Box<dyn FnOnce(..) -> R>` of closures and fn items (and `&fn item`): coercion, call by value, drop | alloc's `Box<F>::call_once` MIR (`_8 = transmute(box) as *const F`; `call_once(move *_8, args)`; `Box::drop`, a `free` of the data pointer). The unsized operand `move *p` is passed as the fat pointer `p`; the dispatcher takes it as `*const dyn` and switches on the tag as for `Fn`, calling each concrete `call_once` with the value read through the data pointer (`dereference2t`), or for a closure whose kind is `Fn`/`FnMut` (rustc's `ClosureOnceShim`) its body on the pointer, or for a fn item the item | supported | `box_dyn_fn_once_*` | the call consumes the box and the box is freed after it, so `--memory-leak-check` passes after a call and still reports a forgotten box; a closure written as `FnOnce` drops its captures in its body (`box_dyn_fn_once_glue_call_pass`, `box_dyn_fn_once_boxed_fail`), one of kind `Fn` or `FnMut` with drop glue is rejected at the call (`unsupported_box_dyn_fn_once_shim_glue`); `&dyn FnOnce` cannot be called, and `Box<Box<dyn FnOnce>>` is rejected as an unsize coercion |
 | `<*const T>::as_ref`, `as_mut` of an unsized pointee (`dyn Trait`, `[T]`, `str`) called from the crate's `unsafe` code | core's own body (`is_null`, then `Some(&*self)`); a raw `dyn` or slice pointer cast to its thin pointer is `typecast2t` of the struct's `data` member (as `str::as_ptr`); before the call a raw slice pointer gets `ValidRange`: under `len != 0`, `code_expression2t` of `dereference2t(data)` and `dereference2t(data + len - 1)`, so symex checks null, dangling and out-of-bounds before the reference exists | supported (this PR) | `unsafe_unsized_as_ref_*`, `unsupported_unsized_as_ref_nonnull_slice` | creating a dangling or out-of-bounds reference is undefined behaviour even if it is never read (Miri confirms the slice `_dangling_fail` and `_oob_fail` fixtures and `dyn_dangling_fail`); a `dyn` pointee has no range check at the borrow, so a dangling `dyn` pointer is caught only when a method reads `self`, as for `&*p` (a method that ignores `self` reads SUCCESSFUL); `NonNull<[T]>::as_ref`/`as_mut` stay `unsupported Rust unsafe call` (the range is not checked); natively the three UB fixtures do not panic, Kani agrees on every verdict at its own check |
-| `Vec::set_len` called from the crate's `unsafe` code | alloc's own body (`self.len = new_len`) preceded by its `assert_unsafe_precondition!` `new_len <= capacity()`, a `code_assert2t` in `precondition_check` | supported (this PR) | `unsafe_vec_set_len_*`, `unsupported_unsafe_vec_from_raw_parts` | a read of an element between the old and new length that was never written is esbmc#12850's row |
-| `Vec::from_raw_parts` called from the crate's `unsafe` code | alloc's own body preceded by its allocation contract | in progress (PR vrs/vec-from-raw-parts) | | |
+| `Vec::set_len` called from the crate's `unsafe` code | alloc's own body (`self.len = new_len`) preceded by its `assert_unsafe_precondition!` `new_len <= capacity()`, a `code_assert2t` in `precondition_check` | supported (this PR) | `unsafe_vec_set_len_*` | a read of an element between the old and new length that was never written is esbmc#12850's row |
+| `Vec::from_raw_parts` called from the crate's `unsafe` code, of any lowered `T` | alloc's own body, preceded by a `vec_raw` statement (three `code_assert2t`): unless the size of `T` or the capacity is zero, `capacity <= isize::MAX / size` and the pointer is at offset zero of a live dynamic object (`__ESBMC_is_dynamic`, `valid_object2t`) with `dynamic_size2t == capacity * size`; `__ESBMC_alloc_align` equals `T`'s alignment; the address is a multiple of that alignment. alloc's body asserts `length <= capacity` and that the pointer is not null | supported (PR vrs/vec-from-raw-parts) | `unsafe_vec_from_raw_parts_*`, `unsupported_string_from_raw_parts` | the contract is "Memory layout" in `std::vec`; that the first `length` elements hold valid values is not asserted, as for `Vec::set_len`: only a read of one that does not is reported (`_uninit_fail`); two vectors of one buffer fail when the second is dropped (`_twice_fail`); `String::from_raw_parts` stays rejected, as its UTF-8 contract is not checked |
 | `compare_bytes` intrinsic (core's bytewise slice equality and `Ord::cmp` on `[u8]`: `Vec<u8> == Vec<u8>`, equality of slices of byte arrays) | one `u8` dereference loop: `result = 0`; for `i < count`, the first pair `left[i] != right[i]` sets `result = -1 or 1` (unsigned compare) and leaves the loop; `code_ifthenelse2t`, `code_goto2t`, `dereference2t` | supported (this PR) | `compare_bytes_{nested,vec_eq,cmp}_{pass,fail}` | each byte is read through a dereference symex checks, none when the count is zero (a dangling pointer is valid); only the sign of the result is meaningful (memcmp's magnitude is unspecified); needs `--incremental-bmc` when the length comes from a `Vec` |
 | lexicographic `<`, `<=`, `>`, `>=` of arrays, slices and `&str` | core's `chaining_*` bodies; a one-byte niche-tagged enum (`ControlFlow<bool>`) transmuted to `u8` is `Op::EnumBits` | supported | `array_lex_cmp_*`, `slice_lex_cmp_*`, `str_lex_cmp_*` | the byte of a niche variant is `niche_start + (index - niche_variants.start)`; any other enum transmute stays rejected |
 | enums whose discriminant values do not fit in 64 bits (`#[repr(i128)]`, `#[repr(u128)]`, `i128::MIN`, `u128::MAX`, `1 << 100`), their `as` casts, `match`, `==`, and `Option` of such an enum | the type table carries each discriminant as two 64-bit words (low, high), built into a 128-bit `constant_int2t` as the 128-bit scalar constants are, for variant literals, `Ordering` and single-variant layouts | supported (this PR) | `enum_wide_*` | before this, `u64::try_from(discr.val)` rejected the enum as `unsupported Rust local type`; dropping the high word reads SUCCESSFUL on `enum_wide_discriminant_fail` and `enum_wide_discriminant_unsigned_fail` (checked by mutation); `Option<Option<Unsigned>>` with a niche above `u64::MAX` stops at core's polymorphic recursion and `transmute::<Option<_>, u128>` stays rejected |
@@ -2760,11 +2760,11 @@ unsafe call; the driver lowers alloc's body like any other `alloc` callee. The
 precondition `new_len <= capacity()` is core's own `precondition_check`
 (`ASSERT 0 // unsafe precondition(s) violated: Vec::set_len requires that
 new_len <= capacity()` under `IF _3 == 0`), and the body is `ASSIGN self->len=new_len`.
-Other unsafe `Vec` calls (`from_raw_parts`) stay rejected. Driver change only:
+Other unsafe `Vec` calls stayed rejected (`from_raw_parts` is supported since PR vrs/vec-from-raw-parts). Driver change only:
 no FFI, C++ or irep2 change.
 
 - Fixtures: `unsafe_vec_set_len_{pass,nondet_pass,capacity_fail,len_fail,
-  index_fail,value_fail}` and `unsupported_unsafe_vec_from_raw_parts`.
+  index_fail,value_fail}` and `unsupported_unsafe_vec_from_raw_parts` (since removed).
   645/645 Rust fixtures pass under Z3; Bitwuzla was not built in this run
   (CaDiCaL download refused, apt's 1.7.4 is not accepted), so that column is
   not run.
@@ -6342,3 +6342,29 @@ extension, no FFI change, no C++ change and no shared code.
   2; the other 15 are spread over single constructs.
 - Next run: `Box::from` of a slice or `&str` (`Box::clone_from_ref_in`), then transmutes between `repr(C)`
   structs with equal fields and padding (`LayoutRandomization/should_succeed`).
+
+## `Vec::from_raw_parts` increment
+
+One new statement, `rust_opt::vec_raw`; no irep2 extension and no shared code. `box_raw` shares its
+condition (`allocation_start`).
+
+- Fixtures (new, 18): `unsafe_vec_from_raw_parts_*` and `unsupported_string_from_raw_parts`, which replaces
+  `unsupported_unsafe_vec_from_raw_parts`. Master rejects each.
+- GOTO (`unsafe_vec_from_raw_parts_value_fail`, casts left out): `ASSERT 2 == 0 || 2 <= 2305843009213693951 &&
+  is_dynamic[POINTER_OBJECT(_18)] && VALID_OBJECT(_18) && DYNAMIC_SIZE(_18) == 2 * 4 && POINTER_OFFSET(_18) == 0`,
+  `ASSERT 2 == 0 || alloc_align[POINTER_OBJECT(_18)] == 4`, `ASSERT (_18 & 3) == 0`, then the call.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2379/2379, Z3
+  4.13.3 2379/2379. Built with LLVM 18.1.3.
+- Miri (nightly-2026-05-01): 17/17 agree; it reports undefined behaviour, or alloc's precondition, for the 12
+  `_fail` fixtures that break the contract or read uninitialised memory.
+- Native oracle: 5/17 agree, the 4 passing ones and `_value_fail`. The 12 above do not panic on the line ESBMC
+  reports. Kani 0.69.0: the same 5 agree with the property too; it fails 10 of the 12 at a later line, and reads
+  SUCCESSFUL on `_align_fail` (it does not compare alignments) and `_uninit_fail` (needs `-Z uninit-checks`).
+- Mutation (Bitwuzla), each failing the fixtures named: without the statement `_align_fail`, `_capacity_fail`,
+  `_empty_align_fail`, `_freed_fail`, `_interior_fail`, `_stack_fail`, `_wrap_fail` and `_zero_sized_align_fail`;
+  without the allocation check `_capacity_fail`, `_freed_fail`, `_interior_fail` and `_stack_fail`; without the
+  bound on the capacity `_wrap_fail`; without the alignment of the allocation `_align_fail`; without that of the
+  address `_empty_align_fail` and `_zero_sized_align_fail`; without the case of capacity 0 `_empty_pass`. The
+  other fixtures rest on alloc's body and existing checks; master rejects them.
+- Coverage: unmeasured.
+- Next run: `into_iter` of a zero-sized `T`, `<[T; N]>::try_from(Vec<T>)`.
