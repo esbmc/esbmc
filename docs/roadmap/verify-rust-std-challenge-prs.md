@@ -4634,3 +4634,8 @@ and stay rejected. A loop over a `vec::IntoIter`, or its drop when elements with
 esbmc#13551; esbmc#13553 changes the fixture, and this PR takes that commit. Earlier entries measured with Z3 4.13.3.
 
 Next: `<[T; N]>::try_from(Vec<T>)` (4 crates), then `extend_from_within` of a zero-sized `T` of alignment 4 (2).
+
+### Challenge 23 (`Vec` part 1): iterators over slices of zero-sized elements (PR vrs/iterate-zero-sized-slices)
+
+Status: in progress (this PR). `extend_from_within` of a zero-sized `T` of alignment 4 (2 crates) stops where
+`slice::Iter` stores its length in a pointer (`ptr::without_provenance`).
