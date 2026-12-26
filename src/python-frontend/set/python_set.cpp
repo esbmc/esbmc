@@ -38,6 +38,24 @@ bool records_number(python_converter &converter, const exprt &e)
          registry.mixes_str_and_number(id);
 }
 
+// Records on @p result the one numeric element type @p a and @p b both
+// record, so a set operation on @p result also compares numbers by value.
+void record_shared_number(
+  python_converter &converter,
+  const symbolt &result,
+  const exprt &a,
+  const exprt &b)
+{
+  if (!a.is_symbol() || !b.is_symbol())
+    return;
+  auto &registry = converter.get_element_type_registry();
+  const typet type = registry.numeric_element_type(a.identifier().as_string());
+  if (
+    type != typet() &&
+    type == registry.numeric_element_type(b.identifier().as_string()))
+    registry.assign(result.id.as_string(), type);
+}
+
 // The function of `elem in set` for a PyObject *elem, and its arguments after
 // the set. __ESBMC_set_contains_obj equates 1, 1.0 and True. It is used only
 // when @p a or @p b records a number: an element read from a list has a
@@ -718,6 +736,7 @@ exprt python_set::build_set_union_call(
   loop.copy_to_operands(cond, body);
   converter_.add_instruction(loop);
 
+  record_shared_number(converter_, result_set, lhs, rhs);
   return build_symbol(result_set);
 }
 
