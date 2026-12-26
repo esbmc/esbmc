@@ -1776,7 +1776,8 @@ exprt python_converter::with_binding(code_blockt binding, const exprt &value)
 /// operand is never the result, so it is False and leaves the type to the
 /// other operands: `w or 1` is an int. A tuple's length is fixed by its type,
 /// so its truth is known: one that cannot be the result is dropped, and one
-/// that is the result ends the operands (`() or 1` is 1).
+/// that is the result ends the operands (`() or 1` is 1). Any other tuple
+/// operand is refused.
 void python_converter::type_none_operands_as_list(exprt &logical_expr) const
 {
   exprt::operandst &operands = logical_expr.operands();
@@ -1818,6 +1819,14 @@ void python_converter::type_none_operands_as_list(exprt &logical_expr) const
       break;
   }
   operands = kept;
+  // What is left may pick a tuple or a value of another type at run time.
+  if (
+    operands.size() > 1 &&
+    std::any_of(operands.begin(), operands.end(), [this](const exprt &e) {
+      return get_tuple_handler().is_tuple_type(e.type());
+    }))
+    throw std::runtime_error(
+      "an and/or whose value is a tuple or another value is not supported");
 }
 
 bool python_converter::is_list_value(const typet &type) const
