@@ -2302,9 +2302,10 @@ static bool name_only_indexed(const Json &node, const std::string &name)
 }
 
 /// Element type of `var_name[...]` when @p var_node binds it to a list literal
-/// of one immutable scalar type, or "Any". The name must be bound once in the
-/// whole module (a `global` or a shadowing local counts) and only ever be
-/// indexed, so no store, method call or alias can change the elements.
+/// of one immutable scalar type, or "Any". The name must be bound once in its
+/// scope and only ever be indexed there, so no store, method call or alias can
+/// change the elements. The scope is the current function when it binds the
+/// name once, with no `global` or `nonlocal` for it, and the module otherwise.
 template <class Json>
 std::string python_annotation<Json>::homogeneous_literal_subscript_type(
   const Json &var_node,
@@ -2313,10 +2314,15 @@ std::string python_annotation<Json>::homogeneous_literal_subscript_type(
 {
   static const std::set<std::string> scalars = {"bool", "int", "float", "str"};
   const Json value = var_node.value("value", Json());
+  const Json &scope =
+    current_func != nullptr &&
+        json_utils::count_name_bindings(*current_func, var_name) == 1
+      ? *current_func
+      : ast_;
   if (
     !value.is_object() || value.value("_type", "") != "List" ||
-    json_utils::count_name_bindings(ast_, var_name) != 1 ||
-    !name_only_indexed(ast_, var_name))
+    json_utils::count_name_bindings(scope, var_name) != 1 ||
+    !name_only_indexed(scope, var_name))
     return "Any";
   std::string elem;
   for (const Json &e : value["elts"])
