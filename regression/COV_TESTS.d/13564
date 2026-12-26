@@ -3,3 +3,5 @@ regression/esbmc/value_set_struct_element_fail
 regression/esbmc/value_set_struct_element_oob_fail
 regression/esbmc/value_set_struct_element_return
 regression/esbmc/value_set_struct_element_return_fail
+regression/esbmc/value_set_struct_element_packed
+regression/esbmc/value_set_struct_element_packed_fail
