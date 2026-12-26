@@ -351,6 +351,7 @@ void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
 void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
 {
   step_assigned = to_symbol2t(lhs).get_symbol_name();
+  note_heap_validity(lhs, rhs);
   // A byte store into a pointer held in an array or struct is a WITH around
   // the byte update.
   expr2tc stored = rhs, at = lhs;

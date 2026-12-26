@@ -521,6 +521,8 @@ struct validity_walkt
   unsigned used = 0;
   // Inside a `MaybeDangling`.
   bool may_dangle = false;
+  // Inside the pointer of a `Box`.
+  bool owner = false;
 };
 
 // type indexes rust_mirt::types.
@@ -675,6 +677,10 @@ private:
     const locationt &loc);
   void distance_precondition(const rust_statementt &object);
   void storage(const rust_statementt &object);
+  void mark_read_only(
+    typet &type,
+    const rust_slicet<rust_localt> &all,
+    const rust_localt &local) const;
   void allocation(const rust_terminatort &object);
   expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
@@ -733,6 +739,10 @@ private:
     size_t type,
     const validity_walkt &walk) const;
   expr2tc valid_reference(
+    const expr2tc &value,
+    size_t type,
+    const validity_walkt &walk) const;
+  expr2tc valid_pointee(
     const expr2tc &value,
     size_t type,
     const validity_walkt &walk) const;
@@ -4421,11 +4431,7 @@ expr2tc readable(const expr2tc &pointer, const expr2tc &offset)
     constant_int2tc(byte, BigInt(255)));
 }
 
-// A reference is not null, is aligned for its pointee and does not dangle: its
-// pointee's first and last bytes can be read. An alignment that `repr(align)`
-// raises is not required: a field of such a type may be placed at less (see
-// object_type). Of a pointee with a `dyn` or slice tail neither the alignment
-// nor the allocation is checked.
+// A reference is not null, is aligned for its pointee and does not dangle.
 expr2tc convertert::valid_reference(
   const expr2tc &value,
   size_t type,
@@ -4435,9 +4441,25 @@ expr2tc convertert::valid_reference(
   validate_slice(info.validity);
   if (!info.validity.size)
     return expr2tc();
+  return conjoin(
+    in_range(address(thin_pointer(value)), info.validity.data[0]),
+    valid_pointee(value, type, walk));
+}
+
+// Whether the pointer `value`, not null, is aligned for its pointee and does
+// not dangle: its pointee's first and last bytes can be read. Nil if no other
+// address is invalid. An alignment that `repr(align)` raises is not required: a
+// field of such a type may be placed at less (see object_type). Of a pointee
+// with a `dyn` or slice tail neither the alignment nor the allocation is
+// checked.
+expr2tc convertert::valid_pointee(
+  const expr2tc &value,
+  size_t type,
+  const validity_walkt &walk) const
+{
+  const auto &info = mir.types.data[type];
   const expr2tc pointer = thin_pointer(value);
-  const expr2tc bits = address(pointer);
-  expr2tc valid = in_range(bits, info.validity.data[0]);
+  expr2tc valid;
   const bool slice = kind(info.pointee) == rust_typet::slice;
   const size_t pointee =
     slice ? mir.types.data[info.pointee].pointee : info.pointee;
@@ -4446,7 +4468,7 @@ expr2tc convertert::valid_reference(
   if (align > 1)
   {
     const uint64_t placed = alignment_of(types[pointee]).to_uint64();
-    valid = and2tc(valid, is_aligned(bits, std::min(align, placed)));
+    valid = is_aligned(address(pointer), std::min(align, placed));
   }
   if (walk.may_dangle || !size)
     return valid;
@@ -4457,7 +4479,7 @@ expr2tc convertert::valid_reference(
     constant_int2tc(number, std::min(BigInt(size), lowered) - BigInt(1));
   const expr2tc first = readable(pointer, gen_zero(number));
   if (!slice)
-    return and2tc(valid, and2tc(first, readable(pointer, end)));
+    return conjoin(valid, and2tc(first, readable(pointer, end)));
   const expr2tc length = member2tc(number, value, "len");
   const expr2tc last = mul2tc(
     number,
@@ -4468,7 +4490,8 @@ expr2tc convertert::valid_reference(
   const expr2tc in_memory = and2tc(
     lessthanequal2tc(length, constant_int2tc(number, most)),
     and2tc(first, readable(pointer, add2tc(number, last, end))));
-  return and2tc(valid, or2tc(equality2tc(length, gen_zero(number)), in_memory));
+  return conjoin(
+    valid, or2tc(equality2tc(length, gen_zero(number)), in_memory));
 }
 
 expr2tc convertert::valid_fields(
@@ -4491,6 +4514,7 @@ expr2tc convertert::valid_fields(
     const expr2tc member = field(value, type, i);
     validity_walkt inner = walk;
     inner.may_dangle |= rule == rust_validity_kindt::may_dangle;
+    inner.owner |= rule == rust_validity_kindt::owner;
     valid = conjoin(valid, valid_value(member, member_type, inner));
     if (rule == rust_validity_kindt::range)
     {
@@ -4499,6 +4523,8 @@ expr2tc convertert::valid_fields(
                              ? address(thin_pointer(member))
                              : bit_pattern(member, k);
       valid = conjoin(valid, in_range(bits, info.validity.data[i]));
+      if (inner.owner && k == rust_typet::reference)
+        valid = conjoin(valid, valid_pointee(member, member_type, inner));
     }
   }
   return valid;
@@ -5086,6 +5112,28 @@ std::vector<size_t> block_order(const rust_functiont &input)
   return order;
 }
 
+// Symex reports a write through a pointer to an object whose type is marked.
+void convertert::mark_read_only(
+  typet &type,
+  const rust_slicet<rust_localt> &all,
+  const rust_localt &local) const
+{
+  if (local.is_static)
+  {
+    type.cmt_constant(local.read_only != 0);
+    return;
+  }
+  type.set("#immutable_binding", local.read_only != 0);
+  if (local.read_only <= 1)
+    return;
+  if (local.read_only >= all.size)
+    invalid("invalid immutability marker");
+  const auto &marker = all.data[local.read_only];
+  type.set(
+    "#immutable_while",
+    local_id(function_id, local.read_only, text(marker.name)));
+}
+
 void convertert::function(size_t which)
 {
   const auto &input = mir.functions.data[which];
@@ -5118,10 +5166,7 @@ void convertert::function(size_t which)
     // Assigned the borrowed constant before each borrow.
     symbol.static_lifetime = local.is_static != 0;
     typet symbol_type = object_type(type);
-    if (local.is_static)
-      symbol_type.cmt_constant(local.read_only != 0);
-    else
-      symbol_type.set("#immutable_binding", local.read_only != 0);
+    mark_read_only(symbol_type, input.locals, local);
     symbol.set_type(symbol_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);

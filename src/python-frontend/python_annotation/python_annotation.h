@@ -295,6 +295,10 @@ private:
   std::string get_type_from_call(const Json &element);
   std::optional<std::string> get_type_from_literal_method(const Json &call);
   std::string get_type_from_method(const Json &call);
+
+  /// The type a method on a receiver with no name returns: a BinOp such as
+  /// `(a - b).pop()`, or a list or set display; empty for any other receiver.
+  std::string temporary_receiver_type(const Json &call);
   std::string imported_call_type(const Json &call);
   std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);

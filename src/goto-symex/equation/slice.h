@@ -133,6 +133,11 @@ public:
    */
   std::unordered_set<std::string> depends;
 
+  /// Whether a step kept so far reads an object's address, or any step makes a
+  /// pointer from an integer. Either brings in the memory layout, which depends
+  /// on __ESBMC_alloc.
+  bool address_read = false;
+
   /// BLACK set (two-color DFS in collect_dependencies): nodes already fully
   /// collected into #depends. Persists across steps so the shared guard
   /// and-chain prefix is walked once overall (Θ(N²) -> O(N)). Collection is

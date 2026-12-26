@@ -310,8 +310,9 @@ public:
    *  int-to-pointer casts, so a model rarely overlaps it and most of those
    *  quadratic constraints are never asserted (#10796). */
   void convert_laid_out_lazily(const expr2tc &expr);
-  /** Assert the deferred non-overlap constraints the current model violates.
-   *  @return Whether any was asserted, i.e. whether the model is spurious. */
+  /** Assert the deferred non-overlap constraints the current model violates
+   *  and every range held back.
+   *  @return Whether any was asserted, i.e. whether to solve again. */
   bool assert_overlapping_layouts();
 
   /** Get the satisfying assignment using the type.
@@ -1048,21 +1049,26 @@ public:
   /** init_addr_space_array() starts the version count here; every other
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
-  void tie_base_addrspace(unsigned int idx, const expr2tc &val);
-  /** Gives the base version the range of every object a read may look up
-   *  before its store: those stored after the oldest read, those registered
-   *  from now on, and INVALID, which a cast may name. */
-  void tie_base_addrspace_to_objects();
-  /** The context level the base version was tied at; empty when no cast to a
-   *  pointer needed it. */
-  std::optional<unsigned int> base_addrspace_tied;
-  struct oldest_addrspace_readt
+  void tie_base_addrspace(unsigned int idx, const expr2tc &val, bool lazily);
+  /** A range tie_base_addrspace() holds back until a model is found or a
+   *  context is pushed: asserted at once, they slow Z3 down (#13449). */
+  struct lazy_tiet
   {
-    unsigned int version;
+    expr2tc tie;
     unsigned int level;
+    std::optional<unsigned int> asserted_at;
   };
-  /** The first read still live; versions only grow, so none is older. */
-  std::optional<oldest_addrspace_readt> oldest_addrspace_read;
+  std::vector<lazy_tiet> lazy_ties;
+  /** @return Whether any was still held back. */
+  bool assert_lazy_ties();
+  /** The context level of the first live read. It finds an object registered
+   *  later only in the base version, which is therefore given that object's
+   *  range. */
+  std::optional<unsigned int> base_addrspace_read_at;
+  /** Gives the base version INVALID's range, for a cast from an integer to
+   *  name it; done at the context level invalid_tied_at. */
+  void tie_base_addrspace_to_invalid();
+  std::optional<unsigned int> invalid_tied_at;
   /** The object of a pointer convert_typecast_to_ptr() made, the context
    *  level it was made at, and the one close_int_to_ptr_objects() closed it
    *  at. */
@@ -1074,6 +1080,32 @@ public:
   };
   std::vector<int_to_ptr_objectt> int_to_ptr_objects;
   void close_int_to_ptr_objects();
+
+  /** A heap object symex allocated: the guard of the step that marks it valid
+   *  in `__ESBMC_alloc`, the condition under which that step allocates it, and
+   *  whether a free precedes it. In program order. On a path that does not
+   *  allocate it, the object can still overlap a live one. */
+  struct heap_allocationt
+  {
+    unsigned int obj;
+    smt_astt guard;
+    expr2tc allocates;
+    bool may_reuse;
+    unsigned int level;
+  };
+  std::vector<heap_allocationt> heap_allocations;
+  /** The context level of the first free; empty before it. */
+  std::optional<unsigned int> heap_freed_at;
+  /** The number of the object @p address is the address of; none when it is not
+   *  the address of a known object, or realloc renumbered that object. */
+  std::optional<unsigned int> registered_object(const expr2tc &address);
+  void note_heap_validity(const expr2tc &lhs, const expr2tc &rhs);
+  /** Given which registered objects' ranges hold an integer, whether an object
+   *  allocated after each of them holds it too, having taken its address once
+   *  it was freed; null where none can. The integer names the newest one:
+   *  naming each would rule the execution out (#13403). */
+  std::vector<smt_astt>
+  held_by_newer_object(const std::vector<smt_astt> &is_in_range);
 
   /** A pointer (in)equality convert_ptr_eq() made, whose address clause
    *  close_ptr_eq_sites() defines once every int-to-pointer object is known. */
@@ -1194,6 +1226,9 @@ public:
     std::optional<unsigned int> asserted_at;
   };
   std::vector<lazy_layoutt> lazy_layouts;
+  /** Whether the solver can be asked again after a model, and no formula is
+   *  dumped that would lack the constraints held back. */
+  bool may_assert_lazily() const;
   bool registering_lazily = false;
 
   /** Typecast data to bools */
@@ -1215,6 +1250,7 @@ public:
     const expr2tc &ptr,
     const expr2tc &target,
     smt_astt not_matched,
+    smt_astt reused,
     bool from_byte_update);
   smt_astt address_holds(
     const expr2tc &ptr,

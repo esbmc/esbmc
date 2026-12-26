@@ -286,7 +286,10 @@ enum class rust_validity_kindt : uint32_t
   // type).
   range = 2,
   // As by_type, but a reference in the field may dangle (`MaybeDangling`).
-  may_dangle = 3
+  may_dangle = 3,
+  // As by_type, and the pointer in the field, whose own field is a range, is
+  // aligned and does not dangle, like a reference (the pointer of a `Box`).
+  owner = 4
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if
@@ -373,8 +376,10 @@ struct rust_operandt
 
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
 // borrowed constant and outlives the function; is_static 2 is the static
-// item named `name`, one global shared by every function. read_only (0 or 1)
-// says that the bytes of a static, or of a local once assigned, are immutable.
+// item named `name`, one global shared by every function. read_only 1 says that
+// the bytes of a static, or of a local once assigned, are immutable. A larger
+// value, only for a local, says that they are while the bool local with that
+// index is live: until drop glue may write them.
 struct rust_localt
 {
   size_t type;

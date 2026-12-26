@@ -9,6 +9,8 @@
 #include <python-frontend/python_annotation/annotation_intrinsics.h>
 #include <python-frontend/symbol_id.h>
 #include <algorithm>
+#include <cctype>
+#include <set>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/config/config.h>
@@ -509,6 +511,18 @@ std::vector<int> type_handler::get_array_type_shape(const typet &type) const
   return shape;
 }
 
+/// Whether @p name is a set annotation, held as a list: `set`, `frozenset`, or
+/// the typing alias `Set` or `FrozenSet` unless @p body defines a class of
+/// that name.
+static bool names_set_type(const std::string &name, const nlohmann::json &body)
+{
+  static const std::set<std::string> names = {
+    "set", "frozenset", "Set", "FrozenSet"};
+  return names.count(name) != 0 &&
+         (std::islower(static_cast<unsigned char>(name[0])) ||
+          json_utils::find_class(body, name).is_null());
+}
+
 /// `ast_type` may be a call-result tag the intrinsic map invents for a builtin
 /// rather than a name from the source (`iter` -> "iterator", `map` -> "map",
 /// `filter` -> "filter"). No such type is modelled, so resolution lands here --
@@ -791,7 +805,7 @@ typet type_handler::get_typet(const std::string &ast_type, size_t type_size)
     return get_dict_type();
 
   // Reuse list infrastructure for simplicity for now
-  if (ast_type == "set" || typing_alias("Set"))
+  if (names_set_type(ast_type, converter_.ast()["body"]))
     return get_list_type();
 
   // Custom user-defined types / classes
@@ -1783,7 +1797,13 @@ typet type_handler::class_value_type()
   return type;
 }
 
+bool type_handler::is_class_value_type(const type2tc &type)
+{
+  return is_struct_type(type) && to_struct_type(type).name == "__ESBMC_PyClass";
+}
+
 bool type_handler::is_class_value_type(const typet &type)
 {
-  return type.is_struct() && to_struct_type(type).tag() == "__ESBMC_PyClass";
+  return type.is_struct() &&
+         is_class_value_type(migrate_struct_name(to_struct_type(type)));
 }

@@ -1095,6 +1095,53 @@ void bmct::clear_verified_claims_in_goto(
 
 namespace
 {
+/// The instances of each assertion one multi-property run solves. A function
+/// called from two places raises its assertion twice, and an inductive step
+/// that proves one instance says nothing of the other, so the assertion may
+/// leave the program only once every instance is proved (#13211).
+class proof_tallyt
+{
+public:
+  /// An instance about to be solved.
+  void open(const claim_slicer &claim)
+  {
+    std::lock_guard lock(mutex);
+    ++unproved[key(claim)];
+  }
+
+  /// An instance the solver, or the proof cache, proved.
+  void close(const claim_slicer &claim)
+  {
+    std::lock_guard lock(mutex);
+    --unproved[key(claim)];
+    proved.push_back(claim);
+  }
+
+  /// Each proved claim no unproved instance of its assertion is left for.
+  template <class F>
+  void for_each_proved(F f) const
+  {
+    for (const claim_slicer &claim : proved)
+      if (unproved.at(key(claim)) == 0)
+        f(claim);
+  }
+
+private:
+  using keyt = std::pair<const goto_programt::instructiont *, std::string>;
+
+  // The assertion bmct::clear_verified_claims_in_goto matches.
+  static keyt key(const claim_slicer &claim)
+  {
+    if (claim.is_goto_cov)
+      return {nullptr, claim.claim_loc + '\t' + claim.claim_msg};
+    return {claim.claim_instruction, claim.claim_comment};
+  }
+
+  std::mutex mutex;
+  std::map<keyt, size_t> unproved;
+  std::vector<claim_slicer> proved;
+};
+
 /// Run one claim's job, mapping a thrown diagnostic to ERROR. An exception
 /// escaping a thread's entry function is std::terminate, with none of the
 /// handling bmct::run_thread gives the sequential path, so the parallel
@@ -3679,6 +3726,7 @@ smt_resultt bmct::multi_property_check(
   // multi-property doesn't burn the budget on spurious library-side dereference
   // / overflow checks ahead of the user's real bugs.
   std::vector<size_t> jobs;
+  proof_tallyt proof_tally;
 
   // For coverage info
   auto &reached_claims = symex->goto_functions.reached_claims;
@@ -3834,6 +3882,7 @@ smt_resultt bmct::multi_property_check(
                        &is,
                        &withhold_proofs,
                        &clears_proved_claims,
+                       &proof_tally,
                        &runtime_solver](const size_t &i) {
     //"multi-fail-fast n": stop after first n SATs found. A coverage run has
     // to identify the claim first: only instrumented probes count towards the
@@ -3864,6 +3913,7 @@ smt_resultt bmct::multi_property_check(
     const bool is_goto_cov = is_cov_run || is_dead_code;
     claim_slicer claim(i, false, is_goto_cov, ns);
     claim.run(slice.steps);
+    proof_tally.open(claim);
 
     const property_locationt &claim_ploc = claim.claim_ploc;
     const std::string claim_class =
@@ -3943,7 +3993,7 @@ smt_resultt bmct::multi_property_check(
       if (clears_proved_claims)
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        clear_verified_claims_in_goto(claim, is_goto_cov);
+        proof_tally.close(claim);
       }
       return;
     }
@@ -4376,7 +4426,7 @@ smt_resultt bmct::multi_property_check(
       if (clears_proved_claims)
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        clear_verified_claims_in_goto(claim, is_goto_cov);
+        proof_tally.close(claim);
       }
   };
 
@@ -4412,6 +4462,11 @@ smt_resultt bmct::multi_property_check(
         std::for_each(std::begin(jobs), std::end(jobs), job_function);
     },
     emit_partial);
+
+  // Only now is every instance of an assertion decided.
+  proof_tally.for_each_proved([this](const claim_slicer &claim) {
+    clear_verified_claims_in_goto(claim, claim.is_goto_cov);
+  });
 
   // A warm run solves nothing, so without this the report shows no solver
   // activity at all and gives no sign of where the verdicts came from.
