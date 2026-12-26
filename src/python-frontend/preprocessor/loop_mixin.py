@@ -3133,6 +3133,8 @@ class LoopMixin:
 
         # Handle subscript operations (e.g., d["key"], lst[0])
         if isinstance(value, ast.Subscript):
+            if self._is_str_slice(value):
+                return "str"
             return self._infer_type_from_subscript(value)
 
         # Handle constant values
