@@ -73,13 +73,14 @@ From the repository root:
 ctest --test-dir build -R '^regression/rust-frontend/' --output-on-failure
 ```
 
-To run each fixture with both solvers:
+To run each fixture with both solvers (one pinned to Bitwuzla runs once):
 
 ```sh
 ESBMC="$PWD/build/src/esbmc/esbmc"
 export LOG_DIR="$(mktemp -d)"
 for solver in "" --z3; do
   for descriptor in regression/rust-frontend/*/test.desc; do
+    [ -n "$solver" ] && grep -q -- --bitwuzla "$descriptor" && continue
     name=$(basename "$(dirname "$descriptor")")
     python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
       --regression=rust-frontend --file="$name" --modes CORE KNOWNBUG \
