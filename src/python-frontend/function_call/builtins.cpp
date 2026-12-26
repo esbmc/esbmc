@@ -3185,10 +3185,14 @@ exprt function_call_expr::handle_min_max(
   }
 
   // N >= 2 direct arguments: min(a, b, c, ...) — build a comparison chain.
+  // convert_argument keeps an earlier operand's value when a later one, such
+  // as a walrus, rebinds what it reads (#13231).
   std::vector<exprt> exprs;
   exprs.reserve(args.size());
   for (const auto &arg : args)
-    exprs.push_back(to_value_expr(converter_.get_expr(arg), converter_.ns));
+    exprs.push_back(to_value_expr(
+      converter_.convert_argument(call_, arg, exprs, exprs.size()),
+      converter_.ns));
 
   // With a key= keyword the comparison is on key(x), not the operands
   // themselves, so non-numeric operands (e.g. max(s1, s2, key=len)) are
