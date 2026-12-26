@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.rs
 
 ^  read of uninitialised memory$

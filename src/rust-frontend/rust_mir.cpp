@@ -524,12 +524,16 @@ expr2tc in_heap(const expr2tc &pointer)
 }
 
 // Reading memory that was never written is undefined behaviour ("Behavior
-// considered undefined", Rust reference). One arbitrary byte of the heap stands
-// for all: `uninit` says that it was allocated and not written since, and
-// `object` and `offset` say where it is.
+// considered undefined", Rust reference). One arbitrary byte of the heap or of
+// a `MaybeUninit` stands for all: `uninit` says that it was not written since
+// it was made, and `object` and `offset` say where it is.
 const char *const uninit_id = "c:@__ESBMC_rust_uninit";
 const char *const tracked_object_id = "c:@__ESBMC_rust_tracked_object";
 const char *const tracked_offset_id = "c:@__ESBMC_rust_tracked_offset";
+// The tracked byte is in this object between a call and the entry of the
+// callee, or a return and the assignment of the result, if it is passed by
+// value: arguments one after the other, or the result, at offset 0.
+const char *const passed_id = "c:@__ESBMC_rust_passed";
 
 expr2tc uninit()
 {
@@ -582,6 +586,9 @@ struct localt
 {
   size_t type;
   expr2tc symbol;
+  // Its reads and writes by name are followed: a pointer to it may exist, or it
+  // may hold uninitialised data.
+  bool followed;
 };
 
 class convertert
@@ -602,6 +609,9 @@ private:
   std::vector<type2tc> signatures;
   std::string function_id;
   std::vector<type2tc> types;
+  // Whether a value of each type may hold uninitialised bytes that are not
+  // padding: whether a `MaybeUninit` or a union is in it.
+  std::vector<bool> maybe_uninit;
   // The recursive types: those a pointer or slice entry precedes.
   std::set<size_t> recursive;
   // The declared indices of a struct's fields in memory order, by its tag.
@@ -614,8 +624,9 @@ private:
   bool fn_to_pointer = false;
   // Some statement offsets a pointer without staying inside its object.
   bool wrapping_offset = false;
-  // The crate has `unsafe` code and may allocate memory without writing it.
-  bool track_heap = false;
+  // The crate has `unsafe` code and may allocate memory without writing it, or
+  // make an uninitialised `MaybeUninit`.
+  bool track_uninit = false;
   // The functions whose address is taken, each with its fn pointer type.
   std::set<std::pair<size_t, size_t>> addressed;
   // Some union has a float field.
@@ -825,11 +836,29 @@ private:
     const expr2tc &pointer,
     const expr2tc &start,
     const locationt &loc);
+  void deinitialise(const rust_operandt &object, const locationt &loc);
   void copy_tracked(
     const expr2tc &source,
     const expr2tc &target,
     const expr2tc &size,
+    const locationt &loc,
+    bool moves = false);
+  void copy_value(
+    const rust_operandt &source,
+    const expr2tc &target,
+    size_t type,
     const locationt &loc);
+  void copy_values(const rust_statementt &object);
+  void find_maybe_uninit();
+  std::vector<bool> followed_locals(const rust_functiont &input) const;
+  expr2tc followed_address(const expr2tc &value, bool followed) const;
+  expr2tc followed_address(const rust_operandt &object) const;
+  expr2tc size_of(size_t type) const;
+  expr2tc passed(const expr2tc &offset) const;
+  void pass_arguments(const rust_terminatort &object);
+  void pass_result(const locationt &loc);
+  void receive_result(const rust_terminatort &object);
+  void receive_parameters(const rust_functiont &input);
   void swap_tracked(
     const expr2tc &x,
     const expr2tc &y,
@@ -2515,11 +2544,16 @@ void convertert::statement(const rust_statementt &object)
 {
   // `drop_in_place` needs no initialised pointee.
   const bool only_access = object.op == rust_opt::use && object.variant;
-  if (!only_access)
-    check_initialised(object);
+  if (only_access || object.op == rust_opt::live || object.op == rust_opt::dead)
+  {
+    lower_statement(object);
+    return;
+  }
+  check_initialised(object);
   lower_statement(object);
-  if (!only_access)
-    written(object.dst, object.line);
+  written(object.dst, object.line);
+  if (track_uninit)
+    copy_values(object);
 }
 
 void convertert::lower_statement(const rust_statementt &object)
@@ -2834,6 +2868,7 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::return_:
   {
     const auto &result = locals.front();
+    pass_result(location(object.line));
     body.push_back(code_return2tc(
       kind(result.type) == rust_typet::unit ? expr2tc() : result.symbol,
       location(object.line)));
@@ -2943,6 +2978,7 @@ void convertert::terminator(const rust_terminatort &object)
       pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
     body.push_back(
       code_assign2tc(dereference2tc(value->type, pointer), value, loc));
+    copy_value(object.arg, pointer, mir.types.data[pointer_type].pointee, loc);
     break;
   }
   case rust_opt::alloc:
@@ -2967,6 +3003,7 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   written(object.dst, object.line);
+  receive_result(object);
   if (object.target == SIZE_MAX)
   {
     body.push_back(code_assume2tc(gen_false_expr(), location(object.line)));
@@ -3053,12 +3090,14 @@ void convertert::scan_statements()
     {
       const auto &statements = blocks.data[j].statements;
       const rust_opt end = blocks.data[j].terminator.op;
-      track_heap |=
+      track_uninit |=
         mir.is_unsafe && (end == rust_opt::alloc || end == rust_opt::realloc);
       std::for_each(
         statements.data,
         statements.data + statements.size,
         [this](const rust_statementt &s) {
+          track_uninit |=
+            mir.is_unsafe && s.op == rust_opt::union_aggregate && !s.variant;
           identity |= s.op == rust_opt::offset_from && s.variant == 2;
           fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
           wrapping_offset |= s.op == rust_opt::offset && !s.variant;
@@ -3232,7 +3271,7 @@ void convertert::allocation(const rust_terminatort &object)
     check_layout(size, operand(object.args.data[1]).first, align, loc);
     arguments.push_back(size);
     arguments.push_back(new_size);
-    if (track_heap)
+    if (track_uninit)
     {
       moved = arbitrary(get_bool_type(), loc);
       body.push_back(
@@ -3253,7 +3292,7 @@ void convertert::allocation(const rust_terminatort &object)
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
   align_allocation(pointer, align, loc);
   record_extent(pointer, arguments.back(), loc);
-  if (track_heap && object.op != rust_opt::alloc_zeroed)
+  if (track_uninit && object.op != rust_opt::alloc_zeroed)
   {
     if (moved)
       track(moved, pointer, tracked_offset(), loc);
@@ -3437,6 +3476,7 @@ void convertert::call(const rust_terminatort &object)
   const auto [dst, dst_type] = place(object.dst);
   if (kind(dst_type) != kind(result) || dst->type != types[result])
     invalid("call result type mismatch");
+  pass_arguments(object);
   body.push_back(code_function_call2tc(
     kind(dst_type) == rust_typet::unit ? expr2tc() : dst,
     function,
@@ -4771,7 +4811,7 @@ void convertert::track(
 
 void convertert::initialise(const expr2tc &where, const locationt &loc)
 {
-  if (!track_heap)
+  if (!track_uninit)
     return;
   body.push_back(
     code_assign2tc(uninit(), and2tc(uninit(), not2tc(where)), loc));
@@ -4791,23 +4831,37 @@ void convertert::allocate_tracked(
   body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
 }
 
+// `MaybeUninit::uninit()` is assigned to the place `object`.
+void convertert::deinitialise(const rust_operandt &object, const locationt &loc)
+{
+  const expr2tc pointer = followed_address(object);
+  if (!pointer)
+    return;
+  const expr2tc offset = arbitrary(size_type2(), loc);
+  const expr2tc chosen = arbitrary(get_bool_type(), loc);
+  const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
+  const expr2tc when =
+    and2tc(chosen, lessthan2tc(distance, size_of(place(object).second)));
+  track(when, pointer, offset, loc);
+  body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
+}
+
 // A copy of `size` untyped bytes also copies that they are uninitialised: the
-// tracked byte may follow the copy. If it does not, the target's bytes count
-// as initialised, and so do bytes copied to a stack object, whose writes by
-// name are not followed.
+// tracked byte may follow the copy, and does if the source is not used again.
+// If it does not, the target's bytes count as initialised.
 void convertert::copy_tracked(
   const expr2tc &source,
   const expr2tc &target,
   const expr2tc &size,
-  const locationt &loc)
+  const locationt &loc,
+  bool moves)
 {
-  if (!track_heap)
+  if (!track_uninit || !source || !target)
     return;
   const expr2tc follow = arbitrary(get_bool_type(), loc);
+  const expr2tc within = tracked_within(source, size);
   body.push_back(code_assign2tc(
-    follow,
-    and2tc(follow, and2tc(tracked_within(source, size), in_heap(target))),
-    loc));
+    follow, moves ? within : expr2tc(and2tc(follow, within)), loc));
   body.push_back(code_assign2tc(
     uninit(),
     and2tc(uninit(), or2tc(follow, not2tc(tracked_within(target, size)))),
@@ -4827,7 +4881,7 @@ void convertert::swap_tracked(
   const expr2tc &size,
   const locationt &loc)
 {
-  if (!track_heap)
+  if (!track_uninit)
     return;
   const type2tc &number = size->type;
   const expr2tc from_x = arbitrary(get_bool_type(), loc);
@@ -4842,11 +4896,7 @@ void convertert::swap_tracked(
     lessthan2tc(sub2tc(number, to_x, offset_of(y)), size));
   body.push_back(code_assign2tc(
     uninit(),
-    and2tc(
-      uninit(),
-      and2tc(
-        or2tc(not2tc(from_x), in_heap(y)),
-        or2tc(not2tc(from_y), and2tc(in_heap(x), not2tc(overwritten))))),
+    and2tc(uninit(), or2tc(not2tc(from_y), not2tc(overwritten))),
     loc));
   track(from_x, y, to_y, loc);
   track(from_y, x, to_x, loc);
@@ -4916,32 +4966,258 @@ convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
   }
 }
 
-// Whether the tracked byte is uninitialised and holds data of the place
-// `object`, or nil if the place is not reached through a pointer.
-expr2tc
-convertert::tracked_data(const rust_operandt &object, bool is_write) const
+void convertert::find_maybe_uninit()
 {
-  if (!track_heap || object.is_local != 1)
-    return expr2tc();
-  const auto [value, type] = place(object);
-  if (is_unsized(kind(type)) || type_byte_size(types[type]).is_zero())
-    return expr2tc();
+  // A type held by value has an earlier entry.
+  const auto holds = [this](size_t member) {
+    return maybe_uninit[index(member, maybe_uninit.size())];
+  };
+  for (size_t i = 0; i < mir.types.size; ++i)
+  {
+    const auto &info = mir.types.data[i];
+    bool found = info.kind == rust_typet::union_;
+    if (info.kind == rust_typet::array)
+      found = holds(info.pointee);
+    else if (is_aggregate(info.kind) || info.kind == rust_typet::enum_)
+      found = std::any_of(
+                info.validity.data,
+                info.validity.data + info.validity.size,
+                [](const rust_validityt &validity) {
+                  return validity.kind == rust_validity_kindt::any;
+                }) ||
+              std::any_of(
+                info.fields.data, info.fields.data + info.fields.size, holds);
+    maybe_uninit.push_back(found);
+  }
+}
+
+// The locals of which the function takes the address, or that may hold
+// uninitialised data.
+std::vector<bool> convertert::followed_locals(const rust_functiont &input) const
+{
+  std::vector<bool> result;
+  for (size_t i = 0; i < input.locals.size; ++i)
+    result.push_back(maybe_uninit[type_index(input.locals.data[i].type)]);
+  for (size_t i = 0; i < input.blocks.size; ++i)
+  {
+    const auto &statements = input.blocks.data[i].statements;
+    validate_slice(statements);
+    for (size_t j = 0; j < statements.size; ++j)
+    {
+      const auto &object = statements.data[j].lhs;
+      if (statements.data[j].op != rust_opt::ref || object.is_local != 1)
+        continue;
+      const auto &projection = object.projection;
+      if (
+        std::none_of(
+          projection.data,
+          projection.data + projection.size,
+          [](const rust_projectiont &p) {
+            return p.kind == rust_projection_kindt::deref;
+          }))
+        result[index(object.value, result.size())] = true;
+    }
+  }
+  return result;
+}
+
+// The address of a place of a type with a size that is reached through a
+// pointer or in a local that is `followed`, otherwise nil.
+expr2tc convertert::followed_address(const expr2tc &value, bool followed) const
+{
   expr2tc base = value;
   while (is_member2t(base) || is_index2t(base))
     base = is_member2t(base) ? to_member2t(base).source_value
                              : to_index2t(base).source_value;
-  if (!is_dereference2t(base))
-    return expr2tc();
   const type2tc bytes = pointer_type2tc(get_uint8_type());
-  const expr2tc start =
-    typecast2tc(bytes, expr2tc(to_dereference2t(base).value));
+  expr2tc start;
+  if (is_dereference2t(base))
+    start = typecast2tc(bytes, expr2tc(to_dereference2t(base).value));
+  else if (followed && is_symbol2t(base))
+    start = typecast2tc(bytes, address_of2tc(base->type, base));
+  else
+    return expr2tc();
   expr2tc offset = compute_pointer_offset(value);
   simplify(offset);
-  const expr2tc pointer =
-    is_constant_int2t(offset) && to_constant_int2t(offset).value.is_zero()
-      ? start
-      : add2tc(bytes, start, offset);
-  return tracked_data(pointer, type, is_write);
+  return is_constant_int2t(offset) && to_constant_int2t(offset).value.is_zero()
+           ? start
+           : expr2tc(add2tc(bytes, start, offset));
+}
+
+expr2tc convertert::followed_address(const rust_operandt &object) const
+{
+  if (!track_uninit || object.is_local != 1)
+    return expr2tc();
+  const auto [value, type] = place(object);
+  if (is_unsized(kind(type)) || type_byte_size(types[type]).is_zero())
+    return expr2tc();
+  return followed_address(value, locals[object.value].followed);
+}
+
+expr2tc convertert::size_of(size_t type) const
+{
+  return constant_int2tc(size_type2(), type_byte_size(types[type]));
+}
+
+expr2tc convertert::passed(const expr2tc &offset) const
+{
+  const type2tc byte = get_uint8_type();
+  return add2tc(
+    pointer_type2tc(byte),
+    address_of2tc(byte, symbol2tc(byte, passed_id)),
+    offset);
+}
+
+// A `MaybeUninit` copied by value keeps its uninitialised bytes.
+void convertert::copy_value(
+  const rust_operandt &source,
+  const expr2tc &target,
+  size_t type,
+  const locationt &loc)
+{
+  if (maybe_uninit[type])
+    copy_tracked(followed_address(source), target, size_of(type), loc);
+}
+
+// The uninitialised bytes a statement gives its destination, all of whose bytes
+// count as written before.
+void convertert::copy_values(const rust_statementt &object)
+{
+  if (object.dst.is_local != 1)
+    return;
+  auto [dst, type] = place(object.dst);
+  if (!maybe_uninit[type])
+    return;
+  const auto loc = location(object.line);
+  const bool followed = locals[object.dst.value].followed;
+  const expr2tc start = followed_address(object.dst);
+  const auto &info = mir.types.data[type];
+  switch (object.op)
+  {
+  case rust_opt::use:
+    copy_value(object.lhs, start, type, loc);
+    return;
+  case rust_opt::union_aggregate:
+    if (info.kind == rust_typet::struct_ && !object.variant)
+      deinitialise(object.dst, loc);
+    return;
+  case rust_opt::repeat:
+  {
+    if (!start)
+      return;
+    const expr2tc size = size_of(info.pointee);
+    const expr2tc element = arbitrary(size_type2(), loc);
+    const expr2tc in_array =
+      lessthan2tc(element, constant_int2tc(size_type2(), info.length));
+    body.push_back(code_assume2tc(in_array, loc));
+    copy_value(
+      object.lhs,
+      add2tc(start->type, start, mul2tc(size_type2(), element, size)),
+      info.pointee,
+      loc);
+    return;
+  }
+  case rust_opt::aggregate:
+    break;
+  default:
+    return;
+  }
+  if (info.kind == rust_typet::enum_)
+  {
+    dst = field(dst, type, object.variant + 1);
+    type = info.fields.data[object.variant + 1];
+  }
+  const auto &members = mir.types.data[type];
+  for (size_t i = 0; i < object.operands.size; ++i)
+  {
+    const bool array = members.kind == rust_typet::array;
+    const size_t member = array ? members.pointee : members.fields.data[i];
+    if (!maybe_uninit[member])
+      continue;
+    const expr2tc target =
+      array ? expr2tc(index2tc(
+                types[member], dst, constant_int2tc(size_type2(), BigInt(i))))
+            : field(dst, type, i);
+    copy_value(
+      object.operands.data[i], followed_address(target, followed), member, loc);
+  }
+}
+
+void convertert::pass_arguments(const rust_terminatort &object)
+{
+  if (!track_uninit)
+    return;
+  BigInt start = 0;
+  for (size_t i = 0; i < object.args.size; ++i)
+  {
+    if (object.args.data[i].is_local != 1)
+      continue;
+    const size_t type = place(object.args.data[i]).second;
+    if (!maybe_uninit[type])
+      continue;
+    copy_value(
+      object.args.data[i],
+      passed(constant_int2tc(size_type2(), start)),
+      type,
+      location(object.line));
+    start += type_byte_size(types[type]);
+  }
+}
+
+void convertert::pass_result(const locationt &loc)
+{
+  const auto &result = locals.front();
+  if (track_uninit && maybe_uninit[result.type])
+    copy_tracked(
+      followed_address(result.symbol, true),
+      passed(gen_zero(size_type2())),
+      size_of(result.type),
+      loc,
+      true);
+}
+
+void convertert::receive_result(const rust_terminatort &object)
+{
+  if (object.op != rust_opt::call && object.op != rust_opt::call_indirect)
+    return;
+  const size_t type = place(object.dst).second;
+  if (maybe_uninit[type])
+    copy_tracked(
+      passed(gen_zero(size_type2())),
+      followed_address(object.dst),
+      size_of(type),
+      location(object.line),
+      true);
+}
+
+void convertert::receive_parameters(const rust_functiont &input)
+{
+  if (!track_uninit)
+    return;
+  BigInt start = 0;
+  for (size_t i = 1; i <= input.arg_count; ++i)
+  {
+    const size_t type = locals[i].type;
+    if (!maybe_uninit[type])
+      continue;
+    copy_tracked(
+      passed(constant_int2tc(size_type2(), start)),
+      followed_address(locals[i].symbol, true),
+      size_of(type),
+      location(0),
+      true);
+    start += type_byte_size(types[type]);
+  }
+}
+
+// Whether the tracked byte is uninitialised and holds data of the place
+// `object`, or nil if the place is not followed.
+expr2tc
+convertert::tracked_data(const rust_operandt &object, bool is_write) const
+{
+  const expr2tc pointer = followed_address(object);
+  return pointer ? tracked_data(pointer, place(object).second, is_write)
+                 : expr2tc();
 }
 
 // The same of the value of the type at `pointer`.
@@ -4958,7 +5234,7 @@ expr2tc convertert::tracked_data(
 
 void convertert::check_initialised(const expr2tc &where, const locationt &loc)
 {
-  if (!track_heap)
+  if (!track_uninit)
     return;
   auto check = loc;
   check.comment("read of uninitialised memory");
@@ -5432,12 +5708,13 @@ std::vector<expr2tc> convertert::add_symex_globals()
     {"__ESBMC_alloc_align", sizes},
     {"__ESBMC_rust_extent", sizes},
     {"__ESBMC_rounding_mode", get_int32_type()}};
-  if (track_heap)
+  if (track_uninit)
     globals.insert(
       globals.end(),
       {{"__ESBMC_rust_uninit", get_bool_type()},
        {"__ESBMC_rust_tracked_object", pointer_type2()},
-       {"__ESBMC_rust_tracked_offset", size_type2()}});
+       {"__ESBMC_rust_tracked_offset", size_type2()},
+       {"__ESBMC_rust_passed", get_uint8_type()}});
   for (const auto &[name, type] : globals)
   {
     symbolt symbol;
@@ -5587,6 +5864,7 @@ void convertert::function(size_t which)
   function_id = ids[which];
   locals.clear();
   body.clear();
+  const std::vector<bool> followed = followed_locals(input);
   for (size_t i = 0; i < input.locals.size; ++i)
   {
     const auto &local = input.locals.data[i];
@@ -5619,12 +5897,13 @@ void convertert::function(size_t which)
     symbol.location.set_function(function_id);
     if (context.move(symbol) && !global)
       invalid("duplicate local symbol");
-    locals.push_back({type, symbol2tc(local_type, id)});
+    locals.push_back({type, symbol2tc(local_type, id), followed[i]});
     // Symbolic execution declares parameters when it binds the arguments.
     if (!local.is_static && (i == 0 || i > input.arg_count))
       body.push_back(code_decl2tc(local_type, id));
   }
 
+  receive_parameters(input);
   block_count = input.blocks.size;
   for (const size_t i : block_order(input))
   {
@@ -5647,6 +5926,7 @@ void convertert::convert()
     invalid("expected an entry point without parameters");
   declare_types();
   scan_statements();
+  find_maybe_uninit();
   const auto is_float = [](const type2tc &t) { return is_floatbv_type(t); };
   float_union = std::ranges::any_of(types, [&](const type2tc &t) {
     return is_union_type(t) &&
