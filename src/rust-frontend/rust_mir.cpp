@@ -738,6 +738,7 @@ private:
     typet &type,
     const rust_slicet<rust_localt> &all,
     const rust_localt &local) const;
+  void box_new(const rust_terminatort &object);
   void allocation(const rust_terminatort &object);
   expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
@@ -2945,33 +2946,9 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::slice_eq:
     slice_equality(object);
     break;
-  // Box::new aborts when allocation fails, so its pointer is never null.
   case rust_opt::box_new:
-  {
-    const auto [pointer, pointer_type] = place(object.dst);
-    const expr2tc value = operand(object.arg).first;
-    if (pointee_of(pointer->type) != value->type)
-      invalid("box of a mismatched type");
-    const auto loc = location(object.line);
-    // GOTO conversion turns a call of `malloc` into an allocation of the
-    // type its sizeof measures, as it does for C.
-    const expr2tc size = sizeof2tc(
-      size_type2(),
-      constant_int2tc(size_type2(), type_byte_size(value->type)),
-      value->type);
-    body.push_back(code_function_call2tc(
-      pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
-    body.push_back(code_assume2tc(
-      notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-    const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
-    align_allocation(
-      pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
-    record_extent(
-      pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
-    body.push_back(
-      code_assign2tc(dereference2tc(value->type, pointer), value, loc));
+    box_new(object);
     break;
-  }
   case rust_opt::alloc:
   case rust_opt::alloc_zeroed:
   case rust_opt::realloc:
@@ -3081,7 +3058,9 @@ void convertert::scan_statements()
       const auto &statements = blocks.data[j].statements;
       const rust_opt end = blocks.data[j].terminator.op;
       track_heap |=
-        mir.is_unsafe && (end == rust_opt::alloc || end == rust_opt::realloc);
+        mir.is_unsafe &&
+        (end == rust_opt::alloc || end == rust_opt::realloc ||
+         (end == rust_opt::box_new && blocks.data[j].terminator.expected));
       std::for_each(
         statements.data,
         statements.data + statements.size,
@@ -3225,6 +3204,37 @@ expr2tc convertert::dangling(const expr2tc &align, const type2tc &pointer)
                    result);
   }
   return result;
+}
+
+// Box::new aborts when allocation fails, so its pointer is never null.
+void convertert::box_new(const rust_terminatort &object)
+{
+  const auto [pointer, pointer_type] = place(object.dst);
+  const type2tc content = pointee_of(pointer->type);
+  const expr2tc value = object.expected ? expr2tc() : operand(object.arg).first;
+  if (value && content != value->type)
+    invalid("box of a mismatched type");
+  const auto loc = location(object.line);
+  // GOTO conversion turns a call of `malloc` into an allocation of the
+  // type its sizeof measures, as it does for C.
+  const expr2tc size = sizeof2tc(
+    size_type2(),
+    constant_int2tc(size_type2(), type_byte_size(content)),
+    content);
+  body.push_back(code_function_call2tc(
+    pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
+  body.push_back(code_assume2tc(
+    notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+  const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
+  align_allocation(
+    pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
+  record_extent(
+    pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
+  if (value)
+    body.push_back(
+      code_assign2tc(dereference2tc(content, pointer), value, loc));
+  else if (track_heap)
+    allocate_tracked(pointer, gen_zero(size_type2()), loc);
 }
 
 // Allocation by the global allocator never fails here, as for a box.

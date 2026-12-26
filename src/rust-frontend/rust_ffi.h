@@ -104,7 +104,8 @@ enum class rust_opt : uint32_t
   // Rounds to an integer in the ieee_floatt::rounding_modet the variant holds.
   round_to_integral = 49,
   copysign = 50,
-  // Allocates the object the pointer dst points to and moves arg into it.
+  // Allocates the object the pointer dst points to and moves arg into it, or
+  // leaves it uninitialised if `expected` is 1.
   box_new = 51,
   // Frees the object the pointer arg points to; args, if any, are the size and
   // the alignment of the layout passed to `dealloc`, or of a dropped box.
