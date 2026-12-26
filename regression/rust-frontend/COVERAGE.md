@@ -6382,6 +6382,25 @@ code, no FFI change and no C++ change.
 - Next run: rustc's layout for an enum with a niche and data in a second variant (`enum E { A(u32, char),
   B(u8), C }`), whose separate tag misses a write to the niche, a false proof.
 
+## Arrays of pointers inside a struct increment (esbmc#13564)
+
+No irep2 extension, no driver, FFI or `rust_mir.cpp` change. Shared code: `value_set.cpp`.
+
+- Fixtures (new, 9): `github_13564_{fail,oob_fail,write_pass,write_fail}`, `struct_pointer_array_copy_{pass,oob_fail}`,
+  `vec_try_into_array_ref_{pass,fail}`, `vec_try_into_array_box_pass`; `github_13564_pass` is now `CORE`. In C, 7
+  `regression/esbmc/value_set_struct_element*`.
+- SSA of the store: `dynamic_1_array#1 == (dynamic_1_array#0 WITH [0:=(signed char)(byte_extract_little_endian(
+  (unsigned _ExtInt(128)){ &a, &a }, 0))])`.
+- Rust fixtures, `testing_tool.py --timeout 120`: Bitwuzla 0.9.0 2433/2433, Z3 4.13.3 2432/2433
+  (`binary_heap_concrete_pass` exceeded 120 s with 4 tests in parallel; with 2 it passes in 56 s, 87 s on master). Unit tests 995/995.
+  Bitwuzla only: `esbmc-cpp/cpp` 1580 pass, 1 skipped, 1 over 120 s as on master; `esbmc` 4629 pass, 44 skipped,
+  15 need Boolector, which this build lacks; `esbmc-unix` 1517 pass, the `FUTURE` `github_4435` as on master.
+- Kani 0.69.0: 10/10 agree. Native oracle: 8/10; the 2 `_oob_fail` are undefined behaviour without a panic, which
+  Miri reports.
+- Mutation, both solvers: without any one of the three changes a passing fixture fails; without the first or the
+  third an `_oob_fail` one reads SUCCESSFUL.
+- Coverage: unmeasured.
+
 ## `<[T; N]>::try_from(Vec<T>)` increment
 
 One condition of the driver: `vec_method` admits alloc's `try_from` for an array. No irep2 extension, no shared
