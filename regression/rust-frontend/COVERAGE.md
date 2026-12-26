@@ -6389,7 +6389,25 @@ tag of its own, which a write to the niche missed. No irep2 extension, no FFI ch
 - GOTO (`niche_shared_write_fail`, casts left out): `ASSERT _4->payload.A.1 >= 0 && _4->payload.A.1 <= 1114113 //
   read of an invalid value`, then `ASSIGN _5=_4->payload.A.1 == 1114113 ? 2 : _4->payload.A.1 == 1114112 ? 1 : 0`.
   Building `B(9, -2)` in `niche_shared_payload_pass`: `{ .payload={ .B={ .#tag=1114112, .1=-2, .0=9 } } }`.
-- Full Rust suite, unit tests, Kani suite and oracle on the final build: in progress.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2388/2389, Z3
+  4.13.3 2386/2389, with other jobs running. The others timed out; alone they verify as fast as on master
+  `baa6a2038`: `memrchr_rfind_pass` in 74 s (Bitwuzla) and 80 s (Z3), `binary_heap_concrete_pass` in 30 s (Z3) and
+  `hash_map_methods_pass` in 54 s (Z3). Unit tests: 995/995. Built with LLVM 18.1.3.
+- Native oracle: 18/21 agree; it does not check the `KNOWNBUG` one, which panics natively. Kani 0.69.0: 18/21. The
+  other three are undefined behaviour that does not panic at that point; Kani reports the out-of-bounds read of
+  `niche_shared_end_fail` on a line in core and does not check the other two. Miri (nightly-2026-05-01, 4 or 5 inputs each)
+  confirms them, and disagrees with no fixture.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `a2592be`, 809 harnesses, 319 dropped), Bitwuzla, 30 s, 3 GB.
+  No harness changes outcome.
+
+| Outcome (per harness) | master `baa6a2038` | this PR |
+|---|---|---|
+| verdict matches Kani | 319 (39.4%) | 319 (39.4%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 41 (5.1%) | 41 (5.1%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
 - Mutation, both solvers: with one tag for every variant 7 fixtures fail; with a zero tag for an enclosing `Option`
   `niche_shared_nested_pass`; without the check for pointers the 3 `unsupported_layout_niche_*`; with the new layout
   also in crates without `unsafe` code `niche_shared_loop_pass` does not end.
