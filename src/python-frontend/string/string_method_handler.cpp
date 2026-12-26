@@ -3336,6 +3336,35 @@ exprt string_handler::handle_string_splitlines(
   return result;
 }
 
+// The argument a str.format field names: the next positional one for `{}`,
+// the numbered one for `{0}`, else the keyword. Throws when there is none.
+static const nlohmann::json &format_field_argument(
+  const nlohmann::json &call,
+  const std::string &name,
+  size_t &next_auto)
+{
+  const nlohmann::json &args = call["args"];
+  if (name.empty())
+  {
+    if (next_auto >= args.size())
+      throw std::runtime_error("format() missing arguments");
+    return args[next_auto++];
+  }
+  if (std::all_of(name.begin(), name.end(), [](unsigned char c) {
+        return std::isdigit(c);
+      }))
+  {
+    const size_t idx = static_cast<size_t>(std::stoull(name));
+    if (idx >= args.size())
+      throw std::runtime_error("format() argument index out of range");
+    return args[idx];
+  }
+  for (const auto &kw : call["keywords"])
+    if (kw["arg"] == name)
+      return kw["value"];
+  throw std::runtime_error("format() missing keyword argument");
+}
+
 exprt string_handler::handle_string_format(
   const nlohmann::json &call,
   const exprt &string_obj,
@@ -3350,56 +3379,10 @@ exprt string_handler::handle_string_format(
     return build_nondet_string_fallback(location);
   }
 
-  std::vector<std::string> args;
-  std::unordered_map<std::string, std::string> keywords;
-  // Parallel AST nodes, kept so a `{:spec}` field can re-format the original
-  // value rather than the already-stringified one. call is a const ref held by
-  // the caller, so these pointers stay valid for this function.
-  std::vector<const nlohmann::json *> arg_nodes;
-  std::unordered_map<std::string, const nlohmann::json *> keyword_nodes;
-  try
-  {
-    if (call.contains("args") && call["args"].is_array())
-    {
-      for (const auto &arg : call["args"])
-      {
-        args.push_back(format_value_from_json(arg, converter_));
-        arg_nodes.push_back(&arg);
-      }
-    }
-
-    if (call.contains("keywords") && call["keywords"].is_array())
-    {
-      for (const auto &kw : call["keywords"])
-      {
-        if (!kw.contains("arg") || kw["arg"].is_null())
-          throw std::runtime_error("format() kwargs are not supported");
-        std::string key = kw["arg"].get<std::string>();
-        if (!kw.contains("value"))
-          throw std::runtime_error("format() keyword missing value");
-        keywords.emplace(key, format_value_from_json(kw["value"], converter_));
-        keyword_nodes.emplace(key, &kw["value"]);
-      }
-    }
-  }
-  catch (const python_int_overflow_excp &)
-  {
-    // Bignum diagnostic (#4642) must not be swallowed -- the test
-    // suite asserts on the exact error message. Re-throw.
-    throw;
-  }
-  catch (const std::runtime_error &e)
-  {
-    // Any non-constant format argument (line ~88) or unsupported
-    // keyword spec aborts the whole call. Fall back to a nondet string
-    // so GOTO conversion can proceed; the specific formatted value is
-    // not preserved (sound over-approximation). #4807.
-    log_debug(
-      "python-string",
-      "format() argument folding failed ({}): nondet string fallback",
-      e.what());
-    return build_nondet_string_fallback(location);
-  }
+  // `**mapping` may supply any field.
+  for (const auto &kw : call["keywords"])
+    if (kw["arg"].is_null())
+      return build_nondet_string_fallback(location);
 
   std::string result;
   result.reserve(format_str.size());
@@ -3434,68 +3417,31 @@ exprt string_handler::handle_string_format(
       }
 
       // !r/!s conversions and .attr/[idx] field access are not folded.
-      if (
-        name.find('!') != std::string::npos ||
-        name.find('.') != std::string::npos ||
-        name.find('[') != std::string::npos)
+      if (name.find_first_of("!.[") != std::string::npos)
         return build_nondet_string_fallback(location);
 
-      // Resolve the field name to its stringified value and AST node.
-      std::string str_val;
-      const nlohmann::json *node = nullptr;
-      if (name.empty())
+      const nlohmann::json &node = format_field_argument(call, name, arg_index);
+      // A non-constant value, or a spec feature apply_format_spec does not
+      // model, degrades the whole call to a sound nondet string (#4807).
+      try
       {
-        if (arg_index >= args.size())
-          throw std::runtime_error("format() missing arguments");
-        str_val = args[arg_index];
-        node = arg_nodes[arg_index];
-        ++arg_index;
+        result += fmt_spec.empty()
+                    ? format_value_from_json(node, converter_)
+                    : apply_format_spec(node, fmt_spec, converter_);
       }
-      else
+      catch (const python_int_overflow_excp &)
       {
-        bool all_digits = true;
-        for (char fc : name)
-          if (!std::isdigit(static_cast<unsigned char>(fc)))
-          {
-            all_digits = false;
-            break;
-          }
-
-        if (all_digits)
-        {
-          const size_t idx = static_cast<size_t>(std::stoull(name));
-          if (idx >= args.size())
-            throw std::runtime_error("format() argument index out of range");
-          str_val = args[idx];
-          node = arg_nodes[idx];
-        }
-        else
-        {
-          auto it = keywords.find(name);
-          if (it == keywords.end())
-            throw std::runtime_error("format() missing keyword argument");
-          str_val = it->second;
-          auto nit = keyword_nodes.find(name);
-          node = (nit != keyword_nodes.end()) ? nit->second : nullptr;
-        }
+        // Bignum diagnostic (#4642) must not be swallowed -- the test
+        // suite asserts on the exact error message. Re-throw.
+        throw;
       }
-
-      if (fmt_spec.empty())
-        result += str_val;
-      else
+      catch (const std::runtime_error &e)
       {
-        // Apply the format spec to the original value; an unsupported spec or
-        // non-constant value degrades the whole call to a sound nondet string.
-        try
-        {
-          if (node == nullptr)
-            throw std::runtime_error("format spec without a value node");
-          result += apply_format_spec(*node, fmt_spec, converter_);
-        }
-        catch (const std::runtime_error &)
-        {
-          return build_nondet_string_fallback(location);
-        }
+        log_debug(
+          "python-string",
+          "format() argument folding failed ({}): nondet string fallback",
+          e.what());
+        return build_nondet_string_fallback(location);
       }
 
       i = end + 1;
