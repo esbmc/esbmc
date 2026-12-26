@@ -921,17 +921,21 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
   }
 
-  std::vector<smt_astt> args;
-
-  if (converts_operands(expr, ir_ieee))
-  {
-    // Convert all the arguments and store them in 'args'.
-    args.reserve(expr->get_num_sub_exprs());
-    expr->foreach_operand(
-      [this, &args](const expr2tc &e) { args.push_back(convert_ast(e)); });
-  }
-
-  ir_ieee_api->uncarry_compared(expr, args);
+  // The converted operands, args[i] for sub-expression i, or none for a kind
+  // that converts its own. The arms below only read them: an arm that needs
+  // another AST builds it in a local (#7473).
+  const std::vector<smt_astt> args = [&] {
+    std::vector<smt_astt> ops;
+    if (converts_operands(expr, ir_ieee))
+    {
+      ops.reserve(expr->get_num_sub_exprs());
+      expr->foreach_operand(
+        [this, &ops](const expr2tc &e) { ops.push_back(convert_ast(e)); });
+      assert(ops.size() == expr->get_num_sub_exprs());
+    }
+    ir_ieee_api->uncarry_compared(expr, ops);
+    return ops;
+  }();
   ir_ieee_api->assert_monotone_rounding(expr, args);
 
   smt_astt a;
@@ -1065,10 +1069,10 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
       unsigned int fraction_bits = fbvt.width - fbvt.integer_bits;
 
-      args[0] = mk_sign_ext(convert_ast(mul.side_1), fraction_bits);
-      args[1] = mk_sign_ext(convert_ast(mul.side_2), fraction_bits);
+      smt_astt side_1 = mk_sign_ext(args[0], fraction_bits);
+      smt_astt side_2 = mk_sign_ext(args[1], fraction_bits);
 
-      a = mk_bvmul(args[0], args[1]);
+      a = mk_bvmul(side_1, side_2);
       a = mk_extract(a, fbvt.width + fraction_bits - 1, fraction_bits);
     }
     else if (int_encoding)
@@ -1092,15 +1096,13 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
       unsigned int fraction_bits = fbvt.width - fbvt.integer_bits;
 
-      args[1] = mk_sign_ext(convert_ast(d.side_2), fraction_bits);
+      smt_astt side_2 = mk_sign_ext(args[1], fraction_bits);
 
       smt_astt zero = mk_smt_bv(BigInt(0), fraction_bits);
-      smt_astt op0 = convert_ast(d.side_1);
-
-      args[0] = mk_concat(op0, zero);
+      smt_astt side_1 = mk_concat(args[0], zero);
 
       // Sorts.
-      a = mk_bvsdiv(args[0], args[1]);
+      a = mk_bvsdiv(side_1, side_2);
       a = mk_extract(a, fbvt.width - 1, 0);
     }
     else if (int_encoding)
@@ -1340,9 +1342,9 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   case expr2t::same_object_id:
   {
     // Two projects, then comparison.
-    args[0] = args[0]->project(this, 0);
-    args[1] = args[1]->project(this, 0);
-    a = mk_eq(args[0], args[1]);
+    smt_astt object_1 = args[0]->project(this, 0);
+    smt_astt object_2 = args[1]->project(this, 0);
+    a = mk_eq(object_1, object_2);
     break;
   }
   case expr2t::pointer_offset_id:
@@ -1466,11 +1468,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
   case expr2t::if_id:
   {
-    // Only attempt to handle struct.s
-    const if2t &if_ref = to_if2t(expr);
-    args[0] = convert_ast(if_ref.cond);
-    args[1] = convert_ast(if_ref.true_value);
-    args[2] = convert_ast(if_ref.false_value);
+    // args holds the condition, the true value and the false value.
     a = args[1]->ite(this, args[0], args[2]);
     if (ir_ieee && is_floatbv_type(expr->type))
       ir_ieee_api->merge_preds(a, args[0], args[1], args[2]);
@@ -1608,22 +1606,24 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   case expr2t::shl_id:
   {
     const shl2t &shl = to_shl2t(expr);
+    smt_astt count = args[1];
     if (shl.side_1->type->get_width() != shl.side_2->type->get_width())
-      args[1] = convert_ast(shift_count(shl.side_1, shl.side_2));
+      count = convert_ast(shift_count(shl.side_1, shl.side_2));
 
     if (int_encoding)
       a = mk_mul(args[0], int_shift_power(shl.side_2));
     else
     {
-      a = mk_bvshl(args[0], args[1]);
+      a = mk_bvshl(args[0], count);
     }
     break;
   }
   case expr2t::ashr_id:
   {
     const ashr2t &ashr = to_ashr2t(expr);
+    smt_astt count = args[1];
     if (ashr.side_1->type->get_width() != ashr.side_2->type->get_width())
-      args[1] = convert_ast(shift_count(ashr.side_1, ashr.side_2));
+      count = convert_ast(shift_count(ashr.side_1, ashr.side_2));
 
     if (int_encoding)
     {
@@ -1633,15 +1633,16 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
     else
     {
-      a = mk_bvashr(args[0], args[1]);
+      a = mk_bvashr(args[0], count);
     }
     break;
   }
   case expr2t::lshr_id:
   {
     const lshr2t &lshr = to_lshr2t(expr);
+    smt_astt count = args[1];
     if (lshr.side_1->type->get_width() != lshr.side_2->type->get_width())
-      args[1] = convert_ast(shift_count(lshr.side_1, lshr.side_2));
+      count = convert_ast(shift_count(lshr.side_1, lshr.side_2));
 
     if (int_encoding)
     {
@@ -1649,7 +1650,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
     else
     {
-      a = mk_bvlshr(args[0], args[1]);
+      a = mk_bvlshr(args[0], count);
     }
     break;
   }
