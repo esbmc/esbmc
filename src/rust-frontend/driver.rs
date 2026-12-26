@@ -1473,6 +1473,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         || rc_item(tcx, def)
                         || box_raw_item(tcx, def)
                         || box_init_item(tcx, def)
+                        || box_drop_method(tcx, def)
                         || box_error_from(tcx, def)
                         || vec_macro_helper(tcx, def)
                         || vec_iterator_item(tcx, def)
@@ -2010,6 +2011,16 @@ fn box_deref_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         tcx.is_lang_item(t, LangItem::Deref) || tcx.is_lang_item(t, LangItem::DerefMut)
     })
 }
+// `Drop::drop` of a box. It frees nothing when the contents, whose size it
+// computes, have none.
+fn box_drop_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    box_impl_trait(tcx, def).is_some_and(|t| tcx.is_lang_item(t, LangItem::Drop))
+}
+fn zero_sized<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    tcx.layout_of(env.as_query_input(t))
+        .is_ok_and(|layout| layout.is_zst())
+}
 // The size and alignment a box passes to `dealloc` when dropped. None for a
 // pointee that is unsized, zero-sized (never allocated) or whose size in the
 // frontend is not rustc's: that drop is not checked.
@@ -2030,6 +2041,14 @@ fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef
         && fn_args
             .type_at(0)
             .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+}
+// How to drop a box of a sized `T` once its contents are dropped: one of a
+// zero-sized `T` owns no memory, whatever pointer it was made from.
+fn free_op<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Op {
+    match freed_globally(tcx, t) {
+        Some(inner) if zero_sized(tcx, inner) => Op::Goto,
+        _ => Op::Free,
+    }
 }
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -6402,8 +6421,9 @@ fn lower<'tcx>(
             TerminatorKind::Return => t.op = Op::Return,
             // Dropping a box whose contents have no drop glue frees it.
             TerminatorKind::Drop { place, target, .. }
-                if freed_globally(tcx, place.ty(&body.local_decls, tcx).ty)
-                    .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
+                if freed_globally(tcx, place.ty(&body.local_decls, tcx).ty).is_some_and(
+                    |inner| !inner.needs_drop(tcx, env) && inner.is_sized(tcx, env),
+                ) =>
             {
                 call_args.extend(
                     box_layout(tcx, place.ty(&body.local_decls, tcx).ty)
@@ -6412,7 +6432,7 @@ fn lower<'tcx>(
                 );
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
-                t.op = Op::Free;
+                t.op = free_op(tcx, place.ty(&body.local_decls, tcx).ty);
                 t.arg = ctx.slot(id, projection);
                 t.target = target.as_usize();
             }
@@ -6784,7 +6804,9 @@ fn lower<'tcx>(
                     }
                 }
                 // `Box::from_raw` takes the pointer `into_raw` returned: the
-                // start of a heap object of `T`'s size and alignment.
+                // start of a heap object of `T`'s size and alignment, or, for
+                // a zero-sized `T`, any aligned address that is not null, which
+                // `NonNull` checks.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
                         let env = ty::TypingEnv::fully_monomorphized();
@@ -6792,18 +6814,20 @@ fn lower<'tcx>(
                             .layout_of(env.as_query_input(fn_args.type_at(0)))
                             .map_err(|_| ())
                             .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
-                        if layout.size.bytes() != 0 {
-                            let pointer = ctx.operand(&pointer.node)?;
-                            ctx.flush(&mut stmts, line);
-                            stmts.push(Statement {
+                        let pointer = ctx.operand(&pointer.node)?;
+                        let check = if layout.is_zst() {
+                            aligned(pointer, layout.align.abi)
+                        } else {
+                            Statement {
                                 op: Op::BoxRaw,
-                                line,
                                 lhs: pointer,
                                 rhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
                                 overflow: layout.size.bytes() as usize,
                                 ..Default::default()
-                            });
-                        }
+                            }
+                        };
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement { line, ..check });
                     }
                 }
                 // `as_ref` and `as_mut` of a raw slice pointer: the reference
@@ -7678,6 +7702,30 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // A box of a zero-sized value allocates nothing: it holds
+                    // the pointer `NonNull::dangling` returns.
+                    ("alloc", _, [_], Some(target))
+                        if tcx.is_diagnostic_item(rustc_span::sym::box_new, id)
+                            && boxed(tcx, destination.ty(&body.local_decls, tcx).ty)
+                                .is_some_and(|inner| zero_sized(tcx, inner)) =>
+                    {
+                        let layout = tcx
+                            .layout_of(env.as_query_input(fn_args.type_at(0)))
+                            .map_err(|_| ())
+                            .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
+                        let (dst, mut projection) = ctx.place(*destination)?;
+                        projection.extend(BOX_POINTER);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::Dangling,
+                            line,
+                            dst: ctx.slot(dst, projection),
+                            lhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
+                            ..Default::default()
+                        });
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
                     // alloc's body allocates through raw pointers; the C++ side
                     // allocates the box's object and moves the value into it.
                     ("alloc", _, [value], Some(target))
@@ -7717,16 +7765,18 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     // A drop shim drops a box's contents before calling its
-                    // destructor, which only frees the allocation.
+                    // destructor, which only frees the allocation. That of an
+                    // unsized pointee is alloc's own.
                     ("core", _, [boxed_ref], Some(target))
                         if tcx.is_lang_item(tcx.parent(id), LangItem::Drop)
-                            && freed_globally(tcx, receiver).is_some() =>
+                            && freed_globally(tcx, receiver)
+                                .is_some_and(|inner| inner.is_sized(tcx, env)) =>
                     {
                         call_args.extend(box_layout(tcx, receiver).into_iter().flatten());
                         let (local, mut projection) = ctx.operand_place(&boxed_ref.node)?;
                         projection.push(Projection::Deref);
                         projection.extend(BOX_POINTER);
-                        t.op = Op::Free;
+                        t.op = free_op(tcx, receiver);
                         t.arg = ctx.slot(local, projection);
                         t.target = target.as_usize();
                     }
