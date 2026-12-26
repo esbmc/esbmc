@@ -4525,3 +4525,8 @@ Bounded evidence; no challenge is solved.
 beside its niche keeps a tag of its own, which a write to the niche does not reach (esbmc#13541).
 
 Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Challenge 23 (`Vec` part 1): iterators over zero-sized elements (PR vrs/iterate-zero-sized)
+
+Status: in progress (this PR). Chosen as the next item of the entry for `Vec::from_raw_parts`
+(esbmc#13551): `into_iter` of a zero-sized `T` blocks 4 Ch23 crates at an expression in `ptr/mut_ptr.rs:150`.
