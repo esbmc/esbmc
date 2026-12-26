@@ -26,6 +26,50 @@ exprt build_size_inc(const exprt &v)
 {
   return build_add(v, gen_one(size_type()), size_type());
 }
+
+// Whether the set or list @p e records an int, float or bool element.
+bool records_number(python_converter &converter, const exprt &e)
+{
+  if (!e.is_symbol())
+    return false;
+  const std::string &id = e.identifier().as_string();
+  const auto &registry = converter.get_element_type_registry();
+  return registry.numeric_element_type(id) != typet() ||
+         registry.mixes_str_and_number(id);
+}
+
+// The function of `elem in set` for a PyObject *elem, and its arguments after
+// the set. __ESBMC_set_contains_obj equates 1, 1.0 and True. It is used only
+// when @p a or @p b records a number: an element read from a list has a
+// symbolic type, which would put every lookup through a floating-point compare.
+void set_contains_args(
+  python_converter &converter,
+  code_function_callt &call,
+  const exprt &elem,
+  const exprt &a,
+  const exprt &b)
+{
+  const bool by_number =
+    records_number(converter, a) || records_number(converter, b);
+  const symbolt *func = converter.symbol_table().find_symbol(
+    by_number ? "c:@F@__ESBMC_set_contains_obj" : "c:@F@__ESBMC_list_contains");
+  assert(func);
+  call.function() = build_symbol(*func);
+  if (!by_number)
+  {
+    call.arguments().push_back(
+      build_deref_member(elem, "value", pointer_typet(empty_typet())));
+    call.arguments().push_back(
+      build_deref_member(elem, "type_id", size_type()));
+    call.arguments().push_back(build_deref_member(elem, "size", size_type()));
+    return;
+  }
+  const type_handler &th = converter.get_type_handler();
+  call.arguments().push_back(elem);
+  call.arguments().push_back(th.tagged_scalar_type_id(long_long_int_type()));
+  call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
+  call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
+}
 } // namespace
 
 symbolt &python_set::create_set_list()
@@ -324,7 +368,6 @@ exprt python_set::get_from_iterable(
 
     exprt elem_expr;
     bool use_pyobject = false;
-    const symbolt *contains_func = nullptr;
     const symbolt *push_obj_func = nullptr;
     symbolt *elem_obj_sym = nullptr;
     if (type_handler::is_list_type(iterable.type()))
@@ -375,13 +418,10 @@ exprt python_set::get_from_iterable(
       if (python_expr::is_void_pointer(elem_type))
       {
         use_pyobject = true;
-        contains_func =
-          converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains");
         push_obj_func = converter_.symbol_table().find_symbol(
           "c:@F@__ESBMC_list_push_object");
-        if (!contains_func || !push_obj_func)
-          throw std::runtime_error(
-            "__ESBMC_list_contains/__ESBMC_list_push_object not found");
+        if (!push_obj_func)
+          throw std::runtime_error("__ESBMC_list_push_object not found");
 
         elem_obj_sym = &tmp_obj;
       }
@@ -442,7 +482,6 @@ exprt python_set::get_from_iterable(
       loop_body.copy_to_operands(contains_decl);
 
       code_function_callt contains_call;
-      contains_call.function() = build_symbol(*contains_func);
       contains_call.lhs() = build_symbol(contains_result);
       contains_call.arguments().push_back(
         is_pointer_type(migrate_symbol_type(set_symbol))
@@ -450,12 +489,8 @@ exprt python_set::get_from_iterable(
           : build_address_of(build_symbol(set_symbol)));
 
       const exprt elem_obj = build_symbol(*elem_obj_sym);
-      contains_call.arguments().push_back(
-        build_deref_member(elem_obj, "value", pointer_typet(empty_typet())));
-      contains_call.arguments().push_back(
-        build_deref_member(elem_obj, "type_id", size_type()));
-      contains_call.arguments().push_back(
-        build_deref_member(elem_obj, "size", size_type()));
+      set_contains_args(
+        converter_, contains_call, elem_obj, iterable, iterable);
 
       contains_call.type() = bool_type();
       contains_call.location() = loc;
@@ -580,12 +615,10 @@ exprt python_set::build_set_union_call(
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
   const symbolt *at_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_at");
-  const symbolt *contains_func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains");
   const symbolt *push_obj_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_push_object");
 
-  assert(size_func && at_func && contains_func && push_obj_func);
+  assert(size_func && at_func && push_obj_func);
 
   // Get size of RHS set
   symbolt &n_sym = converter_.create_tmp_symbol(
@@ -640,18 +673,12 @@ exprt python_set::build_set_union_call(
   body.copy_to_operands(contains_decl);
 
   code_function_callt contains_call;
-  contains_call.function() = build_symbol(*contains_func);
   contains_call.lhs() = build_symbol(contains_result);
   contains_call.arguments().push_back(build_symbol(result_set));
 
   // Extract element value/type_id/size from (*elem) (V.3).
   const exprt elem = build_symbol(elem_sym);
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "value", pointer_typet(empty_typet())));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "type_id", size_type()));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "size", size_type()));
+  set_contains_args(converter_, contains_call, elem, lhs, rhs);
 
   contains_call.type() = bool_type();
   contains_call.location() = loc;
@@ -710,11 +737,9 @@ void python_set::emit_filtered_extend(
   contextt &symtab = converter.symbol_table();
   const symbolt *size_func = symtab.find_symbol("c:@F@__ESBMC_list_size");
   const symbolt *at_func = symtab.find_symbol("c:@F@__ESBMC_list_at");
-  const symbolt *contains_func =
-    symtab.find_symbol("c:@F@__ESBMC_list_contains");
   const symbolt *push_obj_func =
     symtab.find_symbol("c:@F@__ESBMC_list_push_object");
-  assert(size_func && at_func && contains_func && push_obj_func);
+  assert(size_func && at_func && push_obj_func);
 
   locationt loc = converter.get_location_from_decl(element);
 
@@ -763,16 +788,10 @@ void python_set::emit_filtered_extend(
   body.copy_to_operands(code_declt(build_symbol(contains_result)));
 
   code_function_callt contains_call;
-  contains_call.function() = build_symbol(*contains_func);
   contains_call.lhs() = build_symbol(contains_result);
   contains_call.arguments().push_back(as_ptr(ref_expr));
   const exprt elem = build_symbol(elem_sym);
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "value", pointer_typet(empty_typet())));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "type_id", size_type()));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "size", size_type()));
+  set_contains_args(converter, contains_call, elem, source_expr, ref_expr);
   contains_call.type() = bool_type();
   contains_call.location() = loc;
   body.copy_to_operands(contains_call);
@@ -839,9 +858,7 @@ exprt python_set::build_set_relation_call(
 
   const symbolt *size_func = symtab.find_symbol("c:@F@__ESBMC_list_size");
   const symbolt *at_func = symtab.find_symbol("c:@F@__ESBMC_list_at");
-  const symbolt *contains_func =
-    symtab.find_symbol("c:@F@__ESBMC_list_contains");
-  assert(size_func && at_func && contains_func);
+  assert(size_func && at_func);
 
   symbolt &n_sym = converter_.create_tmp_symbol(
     element, "$" + method_name + "_n$", size_type(), gen_zero(size_type()));
@@ -884,16 +901,10 @@ exprt python_set::build_set_relation_call(
   body.copy_to_operands(code_declt(build_symbol(in)));
 
   code_function_callt contains_call;
-  contains_call.function() = build_symbol(*contains_func);
   contains_call.lhs() = build_symbol(in);
   contains_call.arguments().push_back(container);
   const exprt elem = build_symbol(elem_sym);
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "value", pointer_typet(empty_typet())));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "type_id", size_type()));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "size", size_type()));
+  set_contains_args(converter_, contains_call, elem, self, other);
   contains_call.type() = bool_type();
   contains_call.location() = loc;
   body.copy_to_operands(contains_call);

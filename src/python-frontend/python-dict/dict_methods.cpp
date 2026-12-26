@@ -16,14 +16,86 @@ exprt build_key_found(const symbolt &index_var)
   return migrate_expr_back(not2tc(equality2tc(idx2, max2)));
 }
 
-// An int value read with a float default gives an int or the float, which a
-// float holds either of; otherwise the default takes the value type (#12704).
+/// The Python name of @p t when it is None, a str or a number, else "".
+std::string scalar_name(const typet &t)
+{
+  if (type_utils::is_none_type(t))
+    return "None";
+  if (
+    (t.is_pointer() || t.is_array()) &&
+    type_utils::is_char_integer(t.subtype()))
+    return "str";
+  const type2tc probe = scalar_probe_type(t);
+  if (is_bool_type(probe))
+    return "bool";
+  if (is_floatbv_type(probe))
+    return "float";
+  return is_bv_type(probe) ? "int" : "";
+}
+
+std::string with_article(const std::string &name)
+{
+  return (name == "int" ? "an " : "a ") + name;
+}
+
+/// A number value read with a wider number default gives either, which the
+/// wider type holds: an int or a bool with a float default, a bool with an int
+/// one. Otherwise the default takes the value type (#12704).
 typet result_type_with_default(const typet &value_type, const exprt &dflt)
 {
-  return is_bv_type(scalar_probe_type(value_type)) &&
-             is_floatbv_type(scalar_probe_type(dflt.type()))
-           ? dflt.type()
-           : value_type;
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  const bool wider =
+    (given == "float" && (value == "int" || value == "bool")) ||
+    (given == "int" && value == "bool");
+  return wider ? dflt.type() : value_type;
+}
+
+/// No type holds both a str and a number, so a default of the one kind for a
+/// dict of the other would be converted to the value type (#12704).
+void reject_str_number_default(
+  const std::string &method,
+  const typet &value_type,
+  const exprt &dflt)
+{
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  if (
+    value.empty() || given.empty() || value == "None" || given == "None" ||
+    (value == "str") == (given == "str"))
+    return;
+  throw std::runtime_error(
+    "unsupported: dict." + method + "() with " + with_article(given) +
+    " default on a dict of " + value + " values; the result may be either");
+}
+
+/// setdefault() stores its default among the values, which are read back at
+/// the value type, so it must convert to that type exactly: an int or a bool
+/// to a float, a bool to an int (#12704).
+void reject_setdefault_default(const typet &value_type, const exprt &dflt)
+{
+  reject_str_number_default("setdefault", value_type, dflt);
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  if (
+    value.empty() || given.empty() || given == "None" || value == given ||
+    value == "float" || (value == "int" && given == "bool"))
+    return;
+  throw std::runtime_error(
+    "unsupported: dict.setdefault() with " + with_article(given) +
+    " default on a dict of " + value + " values; it would be stored as " +
+    with_article(value));
+}
+
+/// The default setdefault() stores: a number one that
+/// reject_setdefault_default allows is converted to the value type.
+exprt stored_default(const typet &value_type, const exprt &dflt)
+{
+  const std::string value = scalar_name(value_type);
+  const std::string given = scalar_name(dflt.type());
+  const bool widened = value != given && (value == "float" || value == "int") &&
+                       (given == "int" || given == "bool");
+  return widened ? build_typecast(dflt, value_type) : dflt;
 }
 
 exprt as_result_type(const exprt &value, const typet &result_type)
@@ -80,6 +152,7 @@ exprt python_dict_handler::handle_dict_get(
         long_int_type(); // Default to int when returning None or unknown
   }
   const typet value_type = result_type;
+  reject_str_number_default("get", value_type, default_value);
   result_type = result_type_with_default(value_type, default_value);
 
   // When no explicit default is given, dict.get() returns Optional[T]:
@@ -201,7 +274,8 @@ exprt python_dict_handler::handle_dict_get(
   {
     exprt value_as_bool_ptr =
       build_typecast(obj_value, pointer_typet(bool_type()));
-    retrieved_value = build_dereference(value_as_bool_ptr, bool_type());
+    retrieved_value = as_result_type(
+      build_dereference(value_as_bool_ptr, bool_type()), result_type);
   }
   else if (type_utils::is_none_type(result_type))
   {
@@ -332,7 +406,8 @@ exprt python_dict_handler::handle_dict_setdefault(
   if (is_dict_type(result_type))
     throw std::runtime_error("setdefault(): dict value type is not supported");
   const typet value_type = result_type;
-  result_type = result_type_with_default(value_type, default_value);
+  reject_setdefault_default(value_type, default_value);
+  default_value = stored_default(value_type, default_value);
 
   default_value = converter_.wrap_if_optional(default_value, result_type);
 
@@ -733,6 +808,7 @@ exprt python_dict_handler::handle_dict_pop(
   if (is_string_result)
     result_type = gen_pointer_type(char_type());
   const typet value_type = result_type;
+  reject_str_number_default("pop", value_type, default_value);
   result_type = result_type_with_default(value_type, default_value);
 
   exprt keys_member = build_member(dict_expr, "keys", list_type);

@@ -1108,6 +1108,54 @@ static bool is_builtin_class(const std::string &name, const nlohmann::json &ast)
          count_bindings(ast, name) == 0 && !is_class(name, ast);
 }
 
+bool function_call_expr::builds_exception_from_non_str() const
+{
+  if (
+    call_["func"].value("_type", "") != "Name" ||
+    call_.contains("esbmc_exception_message"))
+    return false;
+  const std::string name = call_["func"]["id"].get<std::string>();
+  if (
+    !type_utils::is_python_exceptions(name) ||
+    !is_builtin_class(name, converter_.ast()) || call_["args"].empty() ||
+    !call_["keywords"].empty())
+    return false;
+  const nlohmann::json &args = call_["args"];
+  if (args.size() > 1)
+    return true;
+  const std::string kind = args[0].value("_type", "");
+  if (kind == "Constant")
+    return !args[0]["value"].is_string();
+  // Reading a name has no side effect, so its type is the converted one.
+  if (kind == "Name")
+    return !type_utils::is_string_type(converter_.get_expr(args[0]).type());
+  // Converting any other argument twice would run it twice.
+  const std::string type = type_handler_.get_operand_type(args[0]);
+  return type == "int" || type == "float" || type == "bool";
+}
+
+exprt function_call_expr::build_exception_from_message()
+{
+  nlohmann::json message =
+    converter_.get_exception_handler().message_argument(call_["args"]);
+  if (call_["args"].size() == 1 && message.value("_type", "") != "Constant")
+  {
+    nlohmann::json str = {
+      {"_type", "Call"},
+      {"func",
+       {{"_type", "Name"}, {"id", "str"}, {"ctx", {{"_type", "Load"}}}}},
+      {"args", nlohmann::json::array({message})},
+      {"keywords", nlohmann::json::array()}};
+    converter_.copy_location_fields_from_decl(message, str);
+    converter_.copy_location_fields_from_decl(message, str["func"]);
+    message = str;
+  }
+  nlohmann::json call = call_;
+  call["args"] = nlohmann::json::array({message});
+  call["esbmc_exception_message"] = true;
+  return converter_.get_expr(call);
+}
+
 /// Whether @p name is a class defined once at the top level of @p ast whose
 /// construction yields an instance of it: no decorator or metaclass on it or
 /// its bases, and no __new__ anywhere in the module. The preprocessor names
@@ -5959,6 +6007,10 @@ function_call_expr::get_dispatch_table()
      [this]() { return build_fresh_object(); },
      "object()"},
 
+    {[this]() { return builds_exception_from_non_str(); },
+     [this]() { return build_exception_from_message(); },
+     "builtin exception from non-str arguments"},
+
     // Built-in type constructors (int, float, str, bool, etc.)
     {[this]() {
        const std::string &func_name = function_id_.get_function();
@@ -8762,6 +8814,19 @@ void function_call_expr::refuse_float_to_int_argument(
       "passing a float to an int parameter is not supported");
 }
 
+// An unannotated parameter called with a number and with a list is typed as a
+// list, so the number would be read as a list pointer.
+void function_call_expr::refuse_number_to_list_argument(
+  const exprt &arg,
+  const typet &param_type) const
+{
+  if (
+    type_handler_.is_numeric_scalar_type(arg.type()) &&
+    type_handler::is_list_type(param_type))
+    throw std::runtime_error(
+      "passing a number to a list parameter is not supported");
+}
+
 // An operational model's complex parameter, such as cmath.sqrt's, takes an
 // int, float or bool as complex(x), as the C module converts it in CPython. A
 // program's own function sees the argument unconverted, so it is left alone.
@@ -9114,6 +9179,7 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
     {
       arg = int_power_of_two_argument(arg_node, arg, params[param_idx].type());
       refuse_float_to_int_argument(arg, params[param_idx].type(), *func_symbol);
+      refuse_number_to_list_argument(arg, params[param_idx].type());
       converter_.reject_retyped_argument(arg, params[param_idx].type());
       arg = coerce_tagged_argument(arg, params[param_idx].type(), location);
     }
@@ -9596,6 +9662,7 @@ void function_call_expr::forward_keyword_arguments(
           kw_val =
             int_power_of_two_argument(kw["value"], kw_val, params[i].type());
           refuse_float_to_int_argument(kw_val, params[i].type(), func_symbol);
+          refuse_number_to_list_argument(kw_val, params[i].type());
           kw_val = coerce_tagged_argument(kw_val, params[i].type(), location);
           call.arguments()[i] = kw_val;
           break;

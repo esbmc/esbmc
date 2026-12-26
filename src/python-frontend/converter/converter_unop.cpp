@@ -43,7 +43,8 @@ exprt python_converter::build_emptiness_check(
   // binding's type when rebound (x = (1,); x = ()), so its length is unknown.
   if (tuple_handler_->is_tuple_type(value.type()))
   {
-    if (!value.is_constant())
+    // A literal comes back from IREP2 as a struct expression.
+    if (!value.is_constant() && value.id() != irep_idt("struct"))
       throw std::runtime_error(
         "truthiness of a tuple that is not a literal is not yet supported");
     return value.operands().empty() ? exprt(true_exprt())

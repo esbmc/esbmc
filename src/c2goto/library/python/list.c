@@ -829,7 +829,12 @@ bool __ESBMC_list_eq_tagged(
 }
 
 // Order-insensitive set equality: compare by value only.
-bool __ESBMC_list_set_eq(const PyListObject *l1, const PyListObject *l2)
+bool __ESBMC_list_set_eq(
+  const PyListObject *l1,
+  const PyListObject *l2,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id)
 {
   if (!l1 || !l2)
     return false;
@@ -855,6 +860,8 @@ bool __ESBMC_list_set_eq(const PyListObject *l1, const PyListObject *l2)
   while (i < n)
   {
     const PyObject *a = &l1->items[i];
+    const bool a_num =
+      a->type_id == int_id || a->type_id == float_id || a->type_id == bool_id;
     bool found = false;
 
     size_t j = 0;
@@ -866,17 +873,18 @@ bool __ESBMC_list_set_eq(const PyListObject *l1, const PyListObject *l2)
         continue;
       }
 
+      // 1, 1.0 and True are one element; anything else matches by its bytes.
       const PyObject *b = &l2->items[j];
-      if (a->size != b->size)
-      {
-        ++j;
-        continue;
-      }
-
+      const bool b_num =
+        b->type_id == int_id || b->type_id == float_id || b->type_id == bool_id;
       if (
-        a->type_id == b->type_id
-          ? __ESBMC_elem_equal(a->value, b->value, a->type_id, a->size)
-          : __ESBMC_values_equal(a->value, b->value, a->size))
+        a->type_id == float_id && b->type_id == float_id
+          ? __ESBMC_float_is_or_eq(
+              *(const double *)a->value, *(const double *)b->value)
+        : a_num || b_num
+          ? __python_scalar_eq_obj(a, b, int_id, bool_id, float_id)
+          : a->size == b->size &&
+              __ESBMC_values_equal(a->value, b->value, a->size))
       {
         matched[j] = true;
         found = true;
@@ -1824,6 +1832,36 @@ size_t __ESBMC_list_find_number(
     ++i;
   }
   return SIZE_MAX;
+}
+
+// `o in s` for an element o read from another set: 1, 1.0 and True are one
+// element. One loop for both kinds, as o's type is often symbolic.
+bool __ESBMC_set_contains_obj(
+  const PyListObject *s,
+  const PyObject *o,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id)
+{
+  if (!s)
+    return false;
+  const bool is_float = o->type_id == float_id;
+  const bool is_number =
+    o->size == 8 && (is_float || o->type_id == int_id || o->type_id == bool_id);
+  size_t i = 0;
+  while (i < s->size)
+  {
+    const PyObject *e = &s->items[i];
+    // A NULL value is None, stored with size 0.
+    if (
+      is_number
+        ? __ESBMC_number_eq(e, o->value, is_float, int_id, float_id, bool_id)
+        : e->type_id == o->type_id && e->size == o->size &&
+            (!o->value || __ESBMC_values_equal(e->value, o->value, o->size)))
+      return true;
+    ++i;
+  }
+  return false;
 }
 
 // How many elements of l equal an int, bool or float item.
