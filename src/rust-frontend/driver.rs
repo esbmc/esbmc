@@ -701,6 +701,9 @@ impl<'tcx> Types<'tcx> {
         };
         if kind == Type::Struct {
             info.validity = field_validity(tcx, t, &fields);
+            let element = raw_vec_element(tcx, t).filter(|&e| !rust_layout(tcx, e, 0));
+            let element = element.and_then(|e| self.entry(tcx, e));
+            info.discriminants.extend(element.map(|index| index as u64));
         }
         for (name, ty) in fields {
             info.fields.push(self.entry(tcx, ty)?);
@@ -808,6 +811,15 @@ impl<'tcx> Types<'tcx> {
         }
         Some(info)
     }
+}
+// The element type of a `RawVec`, the buffer of a `Vec` or `VecDeque`.
+fn raw_vec_element<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    (tcx.crate_name(def.did().krate).as_str() == "alloc"
+        && tcx.def_path(def.did()).to_string_no_crate_verbose() == "::raw_vec::RawVec")
+        .then(|| args.type_at(0))
 }
 // Whether some bit pattern of a value of type `t` may be invalid.
 fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
@@ -1556,6 +1568,44 @@ fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && tcx.crate_name(def.krate).as_str() == "core"
         && !tcx.is_mir_available(def)
         && tcx.is_const_fn(def)
+}
+// For alloc's `from_iter_in_place`, which collects into the source's buffer, the
+// ordinary `from_iter` that alloc takes when the elements do not fit there. It
+// decides by rustc's sizes, which say nothing of types laid out differently here.
+fn collect_fallback<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: ty::Instance<'tcx>,
+) -> Option<ty::Instance<'tcx>> {
+    let id = instance.def_id();
+    if tcx.crate_name(id.krate).as_str() != "alloc"
+        || tcx.def_path(id).to_string_no_crate_verbose()
+            != "::vec::in_place_collect::from_iter_in_place"
+    {
+        return None;
+    }
+    let env = ty::TypingEnv::fully_monomorphized();
+    let (iterator, element) = (instance.args.type_at(0), instance.args.type_at(1));
+    let alloc_trait = |path: &str| {
+        let mut traits = tcx.traits(id.krate).iter().copied();
+        traits.find(|&t| tcx.def_path(t).to_string_no_crate_verbose() == path)
+    };
+    let item = |of: DefId| tcx.associated_item_def_ids(of).first().copied();
+    let source = item(alloc_trait("::vec::in_place_collect::InPlaceCollect")?)?;
+    let source = Ty::new_projection(tcx, source, [iterator]);
+    let source = tcx
+        .try_normalize_erasing_regions(env, ty::Unnormalized::new(source))
+        .ok();
+    if rust_layout(tcx, element, 0) && source.is_some_and(|t| rust_layout(tcx, t, 0)) {
+        return None;
+    }
+    let nested = alloc_trait("::vec::spec_from_iter_nested::SpecFromIterNested")?;
+    let vec = tcx.fn_sig(id).instantiate(tcx, instance.args);
+    let vec = tcx
+        .normalize_erasing_regions(env, vec)
+        .output()
+        .skip_binder();
+    let args = tcx.mk_args(&[vec.into(), element.into(), iterator.into()]);
+    ty::Instance::try_resolve(tcx, env, item(nested)?, args).ok()?
 }
 fn instance_body<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -6145,6 +6195,7 @@ fn lower<'tcx>(
     types: &mut Types<'tcx>,
 ) -> Result<Function, String> {
     let (instance, _, entry) = ids[index];
+    let instance = collect_fallback(tcx, instance).unwrap_or(instance);
     let env = ty::TypingEnv::fully_monomorphized();
     let body = &instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,

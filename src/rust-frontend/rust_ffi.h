@@ -321,7 +321,9 @@ struct rust_validityt
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 // A dyn has, for each concrete type coerced to it, the vtable tag and the index
-// of that type, of any entry, as two words of discriminants.
+// of that type, of any entry, as two words of discriminants. A `RawVec<T>`, a
+// struct, has the index of T as its only discriminant if T is not laid out as
+// rustc does.
 // align and size are rustc's, in bytes, or 0 for an unsized type.
 // validity, if not empty, restricts each field of a struct, the address in a
 // reference (a raw pointer, which has the same kind, has none) or the niche

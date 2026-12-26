@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  index out of bounds$
+^VERIFICATION FAILED$
