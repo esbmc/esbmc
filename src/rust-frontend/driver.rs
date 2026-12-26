@@ -943,6 +943,11 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
     let ty::Adt(def, args) = t.kind() else {
         return None;
     };
+    // Constants do not propagate through a union, and the loops of a search end
+    // only if the searcher's position is one. No code sees this enum's bytes.
+    if tcx.def_path_str(def.did()) == "std::str::pattern::StrSearcherImpl" {
+        return None;
+    }
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     let Variants::Multiple {
         tag, tag_encoding, ..
@@ -1457,6 +1462,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_clone_method(tcx, def)
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || box_error_from_text(tcx, def)
+        || str_searcher_new(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1523,6 +1529,8 @@ fn instance_body<'tcx>(
             forwarding_body(tcx, id, "iter")
         }
         ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
+        ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
+        ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -1629,6 +1637,26 @@ impl<'tcx> BodyBuilder<'tcx> {
         self.assign(
             Ty::new_ref(self.tcx, erased, t, mutability),
             Rvalue::Ref(erased, kind, place),
+        )
+    }
+    // A value of the ADT `t`: the variant of that name, or the struct if `name`
+    // is empty, with every field given by name.
+    fn aggregate(&self, t: Ty<'tcx>, name: &str, fields: &[(&str, Operand<'tcx>)]) -> Rvalue<'tcx> {
+        let ty::Adt(def, args) = t.kind() else {
+            unreachable!()
+        };
+        let (index, variant) = def
+            .variants()
+            .iter_enumerated()
+            .find(|(_, v)| name.is_empty() || v.name.as_str() == name)
+            .unwrap();
+        let operand = |field: &ty::FieldDef| {
+            let given = fields.iter().find(|(n, _)| *n == field.name.as_str());
+            given.unwrap().1.clone()
+        };
+        Rvalue::Aggregate(
+            Box::new(AggregateKind::Adt(def.did(), index, args, None, None)),
+            variant.fields.iter().map(operand).collect(),
         )
     }
     // Ends the current block.
@@ -1846,6 +1874,110 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     );
     body.assign_to(result, Rvalue::Cast(unsize, Operand::Move(boxed), error));
     body.finish()
+}
+// `StrSearcher::new`, which every search of a `str` for a `&str` calls and for
+// which rustc exports no MIR.
+fn str_searcher_new(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.def_path_str(def) == "std::str::pattern::StrSearcher::<'a, 'b>::new"
+}
+// The vector search `<&str as Pattern>::is_contained_in` tries first.
+fn simd_contains(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.def_path_str(def) == "std::str::pattern::simd_contains"
+}
+// `None`, by which the vector search leaves the answer to the `StrSearcher`.
+fn simd_contains_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let none = body.aggregate(body.sig.output(), "None", &[]);
+    body.assign_to(RETURN_PLACE.into(), none);
+    body.finish()
+}
+// The state core gives an empty needle; otherwise that of a Two-Way search which
+// tries every position: the forward search compares the last byte of the needle
+// first and the backward search the first one, and any mismatch moves the needle
+// by `period`, 1. Core's critical factorization only skips positions that cannot
+// match, so the matches are the same.
+fn str_searcher_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let usize_type = tcx.types.usize;
+    let result = body.sig.output();
+    let [haystack, needle] =
+        [1, 2].map(|i| Operand::Copy(rustc_middle::mir::Local::from_usize(i).into()));
+    let [end, length] = [&haystack, &needle].map(|text| {
+        let length = Rvalue::UnaryOp(UnOp::PtrMetadata, text.clone());
+        Operand::Copy(body.assign(usize_type, length))
+    });
+    let state = field_named(tcx, result, "searcher").1;
+    let [empty, two_way, done] = [1, 2, 3].map(BasicBlock::from_usize);
+    body.terminate(TerminatorKind::SwitchInt {
+        discr: length.clone(),
+        targets: SwitchTargets::static_if(0, empty, two_way),
+    });
+    let number = |value| body_constant(tcx, def, usize_type, value);
+    let flag = |value| body_constant(tcx, def, tcx.types.bool, value);
+    let maximum = || number(u64::MAX.into());
+    let last = Rvalue::BinaryOp(BinOp::Sub, Box::new((length, number(1))));
+    let cases = [
+        (
+            "Empty",
+            vec![
+                ("position", number(0)),
+                ("end", end.clone()),
+                ("is_match_fw", flag(1)),
+                ("is_match_bw", flag(1)),
+                ("is_finished", flag(0)),
+            ],
+        ),
+        (
+            "TwoWay",
+            vec![
+                ("crit_pos_back", number(1)),
+                ("period", number(1)),
+                // Every byte may be in the needle.
+                (
+                    "byteset",
+                    body_constant(tcx, def, tcx.types.u64, u64::MAX.into()),
+                ),
+                ("position", number(0)),
+                ("end", end),
+                // The mark of a search without memory.
+                ("memory", maximum()),
+                ("memory_back", maximum()),
+            ],
+        ),
+    ];
+    for (variant, mut fields) in cases {
+        if variant == "TwoWay" {
+            let last = body.assign(usize_type, last.clone());
+            fields.push(("crit_pos", Operand::Copy(last)));
+        }
+        let ty::Adt(states, args) = state.kind() else {
+            unreachable!()
+        };
+        let payload = states
+            .variants()
+            .iter()
+            .find(|v| v.name.as_str() == variant);
+        let payload = payload.unwrap().fields.iter().next().unwrap().ty(tcx, args);
+        let inner = body.aggregate(payload, "", &fields);
+        let inner = Operand::Copy(body.assign(payload, inner));
+        let searcher = body.aggregate(state, variant, &[("0", inner)]);
+        let searcher = Operand::Copy(body.assign(state, searcher));
+        let fields = [
+            ("haystack", haystack.clone()),
+            ("needle", needle.clone()),
+            ("searcher", searcher),
+        ];
+        let value = body.aggregate(result, "", &fields);
+        body.assign_to(RETURN_PLACE.into(), value);
+        body.terminate(TerminatorKind::Goto { target: done });
+    }
+    body.finish()
+}
+fn body_constant<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, t: Ty<'tcx>, value: u128) -> Operand<'tcx> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let size = tcx.layout_of(env.as_query_input(t)).unwrap().size;
+    let value = interpret::Scalar::from_uint(value, size);
+    Operand::const_from_scalar(tcx, t, value, tcx.def_span(def))
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.

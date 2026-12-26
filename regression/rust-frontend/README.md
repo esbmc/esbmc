@@ -14,7 +14,7 @@ mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
 core's iterator adaptors, `sort`, `sort_by`, `sort_by_key` and their `_unstable`
 forms, the stable ones on at most 20 elements unless they are scalars), string slices (`&str` literals, `len`, `as_bytes`,
-`bytes`, `chars`, range slicing, `char::encode_utf8`, `split` and `match_indices` with a `char` pattern), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address
+`bytes`, `chars`, range slicing, `char::encode_utf8`, `split` and `match_indices` with a `char` or `&str` pattern, `find`, `rfind`, `contains`), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address
 (`==` and `!=` also between different live objects, `ptr::eq`, `Rc::ptr_eq`), constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
