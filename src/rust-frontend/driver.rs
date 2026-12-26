@@ -23,9 +23,12 @@ use rustc_middle::{
 
 struct Driver {
     result: Option<Result<(Vec<Function>, Vec<TypeInfo>), String>>,
+    // Whether the crate has `unsafe` code.
+    crate_unsafe: bool,
 }
 impl Callbacks for Driver {
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
+        self.crate_unsafe = crate_unsafe(tcx);
         self.result = Some(match tcx.entry_fn(()) {
             Some((id, _)) if tcx.generics_of(id).count() == 0 => lower_program(tcx, id),
             _ => Err("unsupported Rust missing or generic entry point".into()),
@@ -1279,6 +1282,11 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     let mut visitor = UserUnsafe { tcx, found: false };
     visitor.visit_body(body);
     visitor.found
+}
+// Whether the crate has `unsafe` code.
+fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
+    tcx.hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()))
 }
 // The size of a local, static or box of type t, or 0 if a pointer into it may
 // lie at another offset than in Rust, or if it is zero-sized.
@@ -5873,9 +5881,7 @@ fn lower<'tcx>(
             }
         }
     }
-    let crate_unsafe = tcx
-        .hir_body_owners()
-        .any(|id| user_unsafe(tcx, id.to_def_id()));
+    let crate_unsafe = crate_unsafe(tcx);
     let mut locals = Vec::new();
     let mut declarations = Vec::new();
     let mut names = vec![None; body.local_decls.len()];
@@ -7110,6 +7116,7 @@ fn lower<'tcx>(
                             line,
                             dst: ctx.slot(scratch, vec![]),
                             lhs: place.clone(),
+                            variant: 1,
                             ..Default::default()
                         });
                         stmts.push(Statement {
@@ -7117,6 +7124,7 @@ fn lower<'tcx>(
                             line,
                             dst: place,
                             lhs: ctx.slot(scratch, vec![]),
+                            variant: 1,
                             ..Default::default()
                         });
                         let glue = ty::Instance::resolve_drop_in_place(tcx, pointee);
@@ -8227,13 +8235,17 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         "--extern".into(),
         format!("esbmc={dir}/libesbmc.rlib"),
     ];
-    let mut driver = Driver { result: None };
+    let mut driver = Driver {
+        result: None,
+        crate_unsafe: false,
+    };
     rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
         .map_err(|_| "Rust compilation failed")?;
     let (functions, types) = driver.result.ok_or("unsupported Rust compilation")??;
     let mut out = b"ESBMCMIR".to_vec();
     functions.encode(&mut out);
     types.encode(&mut out);
+    driver.crate_unsafe.encode(&mut out);
     write("mir", &out)
 }
 

@@ -24,8 +24,8 @@ public:
   {
     if (take(magic.size()) != magic)
       malformed();
-    auto &[functions, types] = value;
-    fields(functions, types);
+    auto &[functions, types, is_unsafe] = value;
+    fields(functions, types, is_unsafe);
     if (!rest.empty())
       malformed();
   }
