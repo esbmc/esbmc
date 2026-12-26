@@ -525,6 +525,23 @@ expr2tc in_heap(const expr2tc &pointer)
     pointer_object2tc(pointer_type2(), pointer));
 }
 
+// Whether `pointer` is the start of a live heap object of `size` bytes.
+expr2tc allocation_start(const expr2tc &pointer, const expr2tc &size)
+{
+  const auto as_size = [](const expr2tc &value) {
+    return typecast2tc(size_type2(), value);
+  };
+  return and2tc(
+    in_heap(pointer),
+    and2tc(
+      valid_object2tc(pointer),
+      and2tc(
+        equality2tc(as_size(dynamic_size2tc(pointer)), size),
+        equality2tc(
+          as_size(pointer_offset2tc(signed_size_type2(), pointer)),
+          gen_zero(size_type2())))));
+}
+
 // Reading memory that was never written is undefined behaviour ("Behavior
 // considered undefined", Rust reference). One arbitrary byte of the heap or of
 // a `MaybeUninit` stands for all: `uninit` says that it was not written since
@@ -893,6 +910,7 @@ private:
   void count_chars(const rust_statementt &object);
   void rc_raw(const rust_statementt &object);
   void box_raw(const rust_statementt &object);
+  void vec_raw(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -2736,6 +2754,9 @@ void convertert::lower_statement(const rust_statementt &object)
   }
   case rust_opt::box_raw:
     box_raw(object);
+    return;
+  case rust_opt::vec_raw:
+    vec_raw(object);
     return;
   case rust_opt::live:
   case rust_opt::dead:
@@ -5693,23 +5714,57 @@ void convertert::box_raw(const rust_statementt &object)
     invalid("box_raw of a non-pointer");
   const expr2tc size = constant_int2tc(size_type2(), BigInt(object.overflow));
   body.push_back(assertion(
-    and2tc(
-      in_heap(pointer),
-      and2tc(
-        valid_object2tc(pointer),
-        and2tc(
-          equality2tc(
-            typecast2tc(size_type2(), dynamic_size2tc(pointer)), size),
-          equality2tc(
-            typecast2tc(
-              size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
-            gen_zero(size_type2()))))),
+    allocation_start(pointer, size),
     "the pointer is not the start of a heap allocation of the box's size",
     location(object.line)));
   body.push_back(assertion(
     equality2tc(allocated_alignment(pointer), operand(object.rhs).first),
     "the layout's alignment differs from the allocation's",
     location(object.line)));
+}
+
+// `Vec::from_raw_parts` ("Memory layout" in `std::vec`): the pointer is
+// aligned and, unless the element size or the capacity is zero, the start of an
+// allocation with the layout of an array of `capacity` elements, which is at
+// most `isize::MAX` bytes. alloc's body checks the length and the null pointer.
+// That the first elements are valid is not asserted: as for `Vec::set_len`,
+// reading one that is not fails.
+void convertert::vec_raw(const rust_statementt &object)
+{
+  const expr2tc pointer = operand(object.lhs).first;
+  const expr2tc capacity = operand(object.rhs).first;
+  if (!is_pointer_type(pointer->type) || capacity->type != size_type2())
+    invalid("vec_raw operands");
+  const auto loc = location(object.line);
+  if (object.overflow)
+  {
+    const auto number = [](const BigInt &value) {
+      return constant_int2tc(size_type2(), value);
+    };
+    const BigInt size(object.overflow);
+    const expr2tc empty = equality2tc(capacity, gen_zero(size_type2()));
+    // `capacity * size` must not wrap.
+    const expr2tc bounded =
+      lessthanequal2tc(capacity, number((BigInt::power2(63) - 1) / size));
+    body.push_back(assertion(
+      or2tc(
+        empty,
+        and2tc(
+          bounded,
+          allocation_start(
+            pointer, mul2tc(size_type2(), capacity, number(size))))),
+      "the pointer is not the start of a heap allocation of the vector's "
+      "capacity",
+      loc));
+    body.push_back(assertion(
+      or2tc(
+        empty,
+        equality2tc(
+          allocated_alignment(pointer), number(BigInt(object.variant)))),
+      "the layout's alignment differs from the allocation's",
+      loc));
+  }
+  check_aligned(pointer, object.variant, "vector of a misaligned pointer", loc);
 }
 
 // `core::str::count::{do_count_chars, char_count_general_case}(text)`: the
