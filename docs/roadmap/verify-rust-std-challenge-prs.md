@@ -4525,3 +4525,7 @@ Bounded evidence; no challenge is solved.
 beside its niche keeps a tag of its own, which a write to the niche does not reach (esbmc#13541).
 
 Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
+
+### Challenge 23 (`Vec` part 1): `Vec::from_raw_parts` (PR vrs/vec-from-raw-parts)
+
+Status: in progress (this PR).
