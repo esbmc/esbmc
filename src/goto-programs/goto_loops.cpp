@@ -700,11 +700,50 @@ static bool is_unassigned_parameter(
          !modified.count(ptr);
 }
 
+/// Whether \p ptr is, or is cast from, a pointer to storage that can hold a
+/// data address.
+static bool casts_address_holder(const expr2tc &ptr)
+{
+  for (expr2tc e = ptr; is_typecast2t(e); e = to_typecast2t(e).from)
+  {
+    const type2tc &from = to_typecast2t(e).from->type;
+    if (
+      is_pointer_type(from) &&
+      carries_address(to_pointer_type(from).subtype, false))
+      return true;
+  }
+  return false;
+}
+
+/// Whether a store to \p target may change a pointer kept in memory: its type
+/// can hold an address, or it overlaps storage that can, a member of a union
+/// with a pointer member or a write through a cast of a pointer to a pointer.
+/// Such a store of an integer changes the pointer too (#13354).
+static bool may_store_address(const expr2tc &target)
+{
+  if (carries_address(target->type, false))
+    return true;
+  for (expr2tc e = target;;)
+  {
+    if (is_member2t(e))
+    {
+      e = to_member2t(e).source_value;
+      if (is_union_type(e->type) && carries_address(e->type, false))
+        return true;
+    }
+    else if (is_index2t(e))
+      e = to_index2t(e).source_value;
+    else
+      return is_dereference2t(e) &&
+             casts_address_holder(to_dereference2t(e).value);
+  }
+}
+
 void pointer_storest::add(
   const expr2tc &target,
   const std::unordered_set<irep_idt, irep_id_hash> &unaliased)
 {
-  if (is_nil_expr(target) || !carries_address(target->type, false))
+  if (is_nil_expr(target) || !may_store_address(target))
     return;
   const expr2tc object = whole_object(target);
   if (!is_symbol2t(object))

@@ -636,6 +636,14 @@ static inline bool __ESBMC_int_float_eq(int64_t n, double d)
   return d >= -0x1p63 && d < 0x1p63 && (int64_t)d == n && d == (double)n;
 }
 
+// Whether two lists have one size and are both tuples or both lists: a tuple
+// never equals a list, whatever their elements.
+static inline bool
+__ESBMC_list_same_shape(const PyListObject *a, const PyListObject *b)
+{
+  return a->size == b->size && a->is_tuple == b->is_tuple;
+}
+
 bool __ESBMC_list_eq(
   const PyListObject *l1,
   const PyListObject *l2,
@@ -649,7 +657,7 @@ bool __ESBMC_list_eq(
     return false;
   if (__ESBMC_same_object(l1, l2))
     return true;
-  if (l1->size != l2->size)
+  if (!__ESBMC_list_same_shape(l1, l2))
     return false;
 
   const size_t depth_limit = __ESBMC_list_eq_depth_limit(max_depth);
@@ -745,7 +753,7 @@ bool __ESBMC_list_eq(
         return false;
       if (__ESBMC_same_object(nested_a, nested_b))
         continue;
-      if (nested_a->size != nested_b->size)
+      if (!__ESBMC_list_same_shape(nested_a, nested_b))
         return false;
 
       // Check depth limit and report if exceeded

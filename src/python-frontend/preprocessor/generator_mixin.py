@@ -260,7 +260,8 @@ class GeneratorMixin:
 
     @staticmethod
     def _outer_stored_names(module):
-        """The names that @p module stores other than as a comprehension target."""
+        """The names that @p module binds other than as a comprehension target:
+        by assignment, import, def or class (#12901)."""
         in_comprehension = {}
         stored = {}
         for node in ast.walk(module):
@@ -270,6 +271,11 @@ class GeneratorMixin:
                         in_comprehension[name.id] = in_comprehension.get(name.id, 0) + 1
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 stored[node.id] = stored.get(node.id, 0) + 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stored[node.name] = stored.get(node.name, 0) + 1
+            elif isinstance(node, ast.alias) and node.name != "*":
+                bound = node.asname or node.name.split(".")[0]
+                stored[bound] = stored.get(bound, 0) + 1
         return {name for name, count in stored.items() if count > in_comprehension.get(name, 0)}
 
     def _rename_shadowing_targets(self, node):

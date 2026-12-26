@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --multi-property --max-k-step 6 --smt-during-symex --smt-symex-guard
+^VERIFICATION SUCCESSFUL$

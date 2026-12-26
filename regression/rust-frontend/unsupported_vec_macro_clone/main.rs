@@ -1,4 +1,5 @@
 fn main() {
-    let v = vec![(1u8, 2u8); 2];
-    assert!(v[1].1 == 2);
+    let b: Box<[u8]> = Box::new([1, 2]);
+    let v = vec![b; 2];
+    assert!(v[1][1] == 2);
 }

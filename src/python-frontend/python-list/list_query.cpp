@@ -369,13 +369,25 @@ exprt python_list::compare(
     expr2tc retyped;
     migrate_expr(build_symbol(*retyped_sym), retyped);
     const expr2tc not_retyped = not2tc(retyped);
+    // A tuple never equals a list, whatever their elements.
+    auto same_kind = [&](const exprt &lhs, const exprt &rhs) {
+      expr2tc lhs_tuple, rhs_tuple;
+      migrate_expr(build_is_tuple_call(lhs), lhs_tuple);
+      migrate_expr(build_is_tuple_call(rhs), rhs_tuple);
+      return equality2tc(lhs_tuple, rhs_tuple);
+    };
     auto unless_resized = [&](const expr2tc &fast, const expr2tc &sizes_ok) {
       const code_function_callt call = build_list_eq_call(BigInt(0));
       expr2tc slow;
       migrate_expr(
         build_call(call.function(), bool_type(), call.arguments()), slow);
-      const expr2tc eq =
-        if2tc(get_bool_type(), and2tc(not_retyped, sizes_ok), fast, slow);
+      const expr2tc eq = if2tc(
+        get_bool_type(),
+        and2tc(not_retyped, sizes_ok),
+        and2tc(
+          fast,
+          same_kind(build_symbol(*lhs_symbol), build_symbol(*rhs_symbol))),
+        slow);
       return migrate_expr_back(op == "NotEq" ? not2tc(eq) : eq);
     };
 
@@ -509,7 +521,7 @@ exprt python_list::compare(
       if (lhs_size > 64)
         return false;
 
-      result = gen_true_expr();
+      result = same_kind(lhs_expr, rhs_expr);
       for (std::size_t i = 0; i < lhs_size; ++i)
       {
         const std::string lhs_elem_id = elem_types().element_id(lhs_list_id, i);

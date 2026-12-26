@@ -78,6 +78,8 @@ PROPERTY = re.compile(
 
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "box_error_from_send_sync_pass": 3,
+    "box_error_from_send_sync_fail": 3,
     "slice_sort_runs_fail": 4098,
     "slice_sort_pass": 4,
     "slice_sort_fail": 4,
@@ -212,6 +214,10 @@ KANI_UNWIND = {
     "linked_list_unit_fail": 4,
     "linked_list_symbolic_pass": 6,
     "linked_list_symbolic_fail": 6,
+    "tuple_clone_heap_pass": 4,
+    "tuple_clone_value_pass": 4,
+    "vec_macro_tuple_pass": 4,
+    "vec_macro_tuple_fail": 4,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)

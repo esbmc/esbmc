@@ -41,12 +41,16 @@ public:
 
   // Forward each element, so an rvalue argument is moved into the tuple
   // ([tuple.cnstr]); make_tuple reaches this through std::forward (#13289).
+  // A one-element tuple leaves its own type to the copy and move
+  // constructors, as [tuple.cnstr]/12 requires.
   template <
     typename UHead,
     typename... UTail,
     typename = std::enable_if_t<
       sizeof...(UTail) == sizeof...(Tail) &&
-      std::is_constructible<Head, UHead &&>::value>>
+      std::is_constructible<Head, UHead &&>::value &&
+      (sizeof...(Tail) != 0 ||
+       !std::is_same<std::remove_cvref_t<UHead>, tuple>::value)>>
   constexpr tuple(UHead &&h, UTail &&...t)
     : head(std::forward<UHead>(h)), tail(std::forward<UTail>(t)...)
   {
@@ -61,12 +65,18 @@ public:
   {
   }
 
+  // A one-element tuple whose element can be built from the whole source
+  // tuple takes it through the forwarding constructor ([tuple.cnstr]/19).
   template <
     typename UHead,
     typename... UTail,
     typename = std::enable_if_t<
       std::is_convertible<UHead, Head>::value &&
-      (... && std::is_convertible<UTail, Tail>::value)>>
+      (... && std::is_convertible<UTail, Tail>::value) &&
+      (sizeof...(Tail) != 0 ||
+       !(std::is_convertible<const tuple<UHead> &, Head>::value ||
+         std::is_constructible<Head, const tuple<UHead> &>::value ||
+         std::is_same<Head, UHead>::value))>>
   constexpr tuple(const tuple<UHead, UTail...> &other)
     : head(other.head), tail(other.tail)
   {
@@ -105,6 +115,13 @@ public:
     this->tail.swap(other.tail);
   }
 };
+
+#if __cplusplus >= 201703L
+// Implicit guides come only from the primary template, which declares no
+// constructor, so `std::tuple t(1, 2L)` needs this one ([tuple.syn]).
+template <typename... UTypes>
+tuple(UTypes...) -> tuple<UTypes...>;
+#endif
 
 template <std::size_t I, typename Tuple>
 struct tuple_element;
