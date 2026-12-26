@@ -3365,6 +3365,29 @@ static const nlohmann::json &format_field_argument(
   throw std::runtime_error("format() missing keyword argument");
 }
 
+// An f-string part located at \p call: the text \p text, or the field
+// `{value:spec}` when \p value is given.
+static nlohmann::json fstring_part(
+  const nlohmann::json &call,
+  const std::string &text,
+  const nlohmann::json *value = nullptr)
+{
+  nlohmann::json part = {{"_type", value ? "FormattedValue" : "Constant"}};
+  json_utils::copy_location(call, part);
+  if (!value)
+  {
+    part["value"] = text;
+    return part;
+  }
+  part["value"] = *value;
+  part["conversion"] = -1;
+  if (!text.empty())
+    part["format_spec"] = {
+      {"_type", "JoinedStr"},
+      {"values", nlohmann::json::array({fstring_part(call, text)})}};
+  return part;
+}
+
 exprt string_handler::handle_string_format(
   const nlohmann::json &call,
   const exprt &string_obj,
@@ -3387,6 +3410,12 @@ exprt string_handler::handle_string_format(
   std::string result;
   result.reserve(format_str.size());
   size_t arg_index = 0;
+  // The call as an f-string, taken when a field's value is a name: the text
+  // folded up to `folded` is already in it.
+  nlohmann::json joined = {{"_type", "JoinedStr"}, {"values", nullptr}};
+  json_utils::copy_location(call, joined);
+  size_t folded = 0;
+  bool at_run_time = false;
 
   for (size_t i = 0; i < format_str.size();)
   {
@@ -3421,6 +3450,9 @@ exprt string_handler::handle_string_format(
         return build_nondet_string_fallback(location);
 
       const nlohmann::json &node = format_field_argument(call, name, arg_index);
+      if (result.size() > folded)
+        joined["values"].push_back(fstring_part(call, result.substr(folded)));
+      joined["values"].push_back(fstring_part(call, fmt_spec, &node));
       // A non-constant value, or a spec feature apply_format_spec does not
       // model, degrades the whole call to a sound nondet string (#4807).
       try
@@ -3437,12 +3469,17 @@ exprt string_handler::handle_string_format(
       }
       catch (const std::runtime_error &e)
       {
-        log_debug(
-          "python-string",
-          "format() argument folding failed ({}): nondet string fallback",
-          e.what());
-        return build_nondet_string_fallback(location);
+        at_run_time = node.value("_type", "") == "Name";
+        if (!at_run_time)
+        {
+          log_debug(
+            "python-string",
+            "format() argument folding failed ({}): nondet string fallback",
+            e.what());
+          return build_nondet_string_fallback(location);
+        }
       }
+      folded = result.size();
 
       i = end + 1;
       continue;
@@ -3460,6 +3497,13 @@ exprt string_handler::handle_string_format(
 
     result.push_back(ch);
     ++i;
+  }
+
+  if (at_run_time)
+  {
+    if (result.size() > folded)
+      joined["values"].push_back(fstring_part(call, result.substr(folded)));
+    return converter_.get_expr(joined);
   }
 
   if (!string_builder_)
