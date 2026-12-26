@@ -730,3 +730,27 @@ TEST_CASE("invariant answers are read from the last block only", "[llm]")
   CHECK(lines[1].expression == "s <= n");
   CHECK(llm::parse_invariant_answer("main L1: i <= n").empty());
 }
+
+TEST_CASE("invariant answers may name functions of any language", "[llm]")
+{
+  const std::string next =
+    "rust::<std::slice::Iter<'_, u8> as std::iter::Iterator>::next";
+  const std::vector<llm::invariant_linet> lines = llm::parse_invariant_answer(
+    "<invariants>\n"
+    "rust::main L1: s == i\n"
+    "`" +
+    next +
+    " L2: i <= n`\n"
+    "main L3: c ? x L4 : y\n"
+    "</invariants>\n");
+  REQUIRE(lines.size() == 3);
+  CHECK(lines[0].function == "rust::main");
+  CHECK(lines[0].loop == "L1");
+  CHECK(lines[0].expression == "s == i");
+  CHECK(lines[1].function == next);
+  CHECK(lines[1].loop == "L2");
+  CHECK(lines[1].expression == "i <= n");
+  // The loop is the first one named, whatever the expression holds.
+  CHECK(lines[2].function == "main");
+  CHECK(lines[2].loop == "L3");
+}
