@@ -597,6 +597,46 @@ bool python_exception_handler::raises_instance_variable(
          converter_.find_symbol("tag-" + exc_name) == nullptr;
 }
 
+nlohmann::json
+python_exception_handler::message_argument(const nlohmann::json &args) const
+{
+  const nlohmann::json folded = constant_exception_message(args);
+  if (!folded.is_null() || args.size() == 1)
+    return folded.is_null() ? args[0] : folded;
+
+  // Each argument is read once, left to right, as the tuple would be.
+  auto text = [&](const std::string &s) {
+    nlohmann::json c = {{"_type", "Constant"}, {"value", s}};
+    converter_.copy_location_fields_from_decl(args[0], c);
+    return c;
+  };
+  auto concat = [&](const nlohmann::json &l, const nlohmann::json &r) {
+    nlohmann::json add = {
+      {"_type", "BinOp"},
+      {"left", l},
+      {"op", {{"_type", "Add"}}},
+      {"right", r}};
+    converter_.copy_location_fields_from_decl(args[0], add);
+    return add;
+  };
+  nlohmann::json message = text("(");
+  for (size_t i = 0; i < args.size(); ++i)
+  {
+    nlohmann::json repr = {
+      {"_type", "Call"},
+      {"func",
+       {{"_type", "Name"}, {"id", "repr"}, {"ctx", {{"_type", "Load"}}}}},
+      {"args", nlohmann::json::array({args[i]})},
+      {"keywords", nlohmann::json::array()}};
+    converter_.copy_location_fields_from_decl(args[i], repr);
+    converter_.copy_location_fields_from_decl(args[i], repr["func"]);
+    if (i > 0)
+      message = concat(message, text(", "));
+    message = concat(message, repr);
+  }
+  return concat(message, text(")"));
+}
+
 exprt python_exception_handler::build_builtin_exception(
   const nlohmann::json &exc,
   const typet &type) const
@@ -605,10 +645,14 @@ exprt python_exception_handler::build_builtin_exception(
   exprt arg;
   if (exc.contains("args") && !exc["args"].empty() && !exc["args"][0].is_null())
   {
-    const nlohmann::json folded = constant_exception_message(exc["args"]);
-    const auto &json_arg = folded.is_null() ? exc["args"][0] : folded;
+    const nlohmann::json json_arg = message_argument(exc["args"]);
     exprt tmp = converter_.get_expr(json_arg);
-    if (tmp.type().is_array())
+    const bool built_repr =
+      exc["args"].size() > 1 && json_arg.value("_type", "") == "BinOp";
+    if (tmp.type().is_array() && built_repr)
+      // The repr of several arguments, built at run time.
+      arg = converter_.get_string_handler().get_array_base_address(tmp);
+    else if (tmp.type().is_array())
       arg = build_address_of(string_constantt(
         converter_.get_string_handler().process_format_spec(json_arg),
         tmp.type(),

@@ -4386,6 +4386,42 @@ value, and padding that a typed write makes uninitialised again.
 Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
 esbmc#13400 and `Vec::from_raw_parts`. esbmc#13361 is claimed (esbmc#13503).
 
+### Native frontend: invalid values in `bool` objects (esbmc#13361)
+
+Status: done in this PR (`vrs/fix-13361-invalid-bool`, esbmc#13503). Chosen by the rule that a wrong
+verdict outranks a missing feature: 28 of the 31 files in `doc/src/challenges` exclude "Producing an
+invalid value". The other entry of the previous "Next", esbmc#12850, is claimed (esbmc#13497).
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `bc108fd23` with and without this PR, Linux x86_64,
+LLVM 22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged) except the Ch8 and Ch30 crates' code. CBMC was not run on
+these crates.
+
+`scripts/vrs/invalid_local_harnesses.py` gains 32 crates: `bool` and `(bool,)`, whose byte is written
+through a pointer, read in 8 ways. Miri agrees with the 32 expected verdicts. Plain `esbmc main.rs`,
+20 s:
+
+| Result (32 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 14 (43.8%) | 28 (87.5%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 14 (43.8%) | 0 |
+| rejected (`MaybeUninit::assume_init`, esbmc#13400) | 4 (12.5%) | 4 (12.5%) |
+
+False alarms: none found. The 1521 other crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), 10 s each: no verdict changes under either solver. Without a verdict
+in 10 s are 80 on master and 79 with this PR under Bitwuzla, 103 and 101 under Z3; 101 are rejected.
+Five Ch3 `_fail` crates report another of their violated properties first under Bitwuzla.
+
+Bounded evidence (arrays of 3 elements); no challenge is solved.
+
+**Found on the way, not fixed, false proofs, also on master.** A write to the `bool` niche of an
+`Option<bool>` (esbmc#13508), and a read of the discriminant of an enum with an invalid niche tag
+(esbmc#13509).
+
+Next: initialisation tracking on the stack (esbmc#13501), esbmc#13509 and esbmc#13508, all false
+proofs; then `MaybeUninit::assume_init` (esbmc#13400), which needs esbmc#13501
+to be sound, and `Vec::from_raw_parts`.
+
 ### Native frontend: discriminant reads of an invalid niche tag (esbmc#13509)
 
 Status: done in this PR (`vrs/fix-13509-niche-tag-range`, esbmc#13511). Chosen by the rule that a wrong
