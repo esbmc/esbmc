@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^  file .*main\.py line 2 column 15 function size$
+^  uncaught exception: TypeError$
+^VERIFICATION FAILED$
