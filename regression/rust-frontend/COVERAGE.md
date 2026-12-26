@@ -6263,6 +6263,7 @@ extension, no FFI change, no C++ change and no shared code.
   `THOROUGH` ones included. The other is `memrchr_rfind_pass`, which verifies in 124 s (Bitwuzla, with
   master's driver) and 135 s (Z3). 2225 of master's 2226 fixtures have the same GOTO program as with
   master's driver; the other is the changed one. Unit tests: 995/995. Built with LLVM 18.
+  After merging master `cab8f1b8b` the same holds for 2278 of 2279.
 - Native oracle: 15/17 agree; `boxed_slice_shrunk_fail` and `boxed_slice_stale_pointer_fail` are undefined
   behaviour that does not panic. Miri (nightly-2026-05-01, inputs 0, 7 and 255 for the `_pass` ones): 17/17.
   Kani 0.69.0: 10/10 verdicts, of which those two fail at the same line under another name; the other 7
