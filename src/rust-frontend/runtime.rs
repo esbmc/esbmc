@@ -203,9 +203,123 @@ pub mod collections {
             }
         }
     }
-    pub struct Node<K, V> {
+    // The driver replaces a call with whether the crate has `unsafe` code, which
+    // could keep a raw pointer to an entry while the table grows.
+    pub fn entries_move() -> bool {
+        true
+    }
+    // Where an entry is stored: in the node, or in a box of its own if entries move.
+    // The nodes themselves never move, so that symex knows their number.
+    pub struct Place<K, V> {
         slot: Slot<K, V>,
+        boxed: Option<Box<Slot<K, V>>>,
+    }
+    impl<K, V> Place<K, V> {
+        fn new(slot: Slot<K, V>) -> Self {
+            if entries_move() {
+                Place {
+                    slot: Slot::Empty,
+                    boxed: Some(Box::new(slot)),
+                }
+            } else {
+                Place { slot, boxed: None }
+            }
+        }
+        fn get(&self) -> &Slot<K, V> {
+            match &self.boxed {
+                Some(slot) => slot,
+                None => &self.slot,
+            }
+        }
+        fn get_mut(&mut self) -> &mut Slot<K, V> {
+            match &mut self.boxed {
+                Some(slot) => slot,
+                None => &mut self.slot,
+            }
+        }
+    }
+    pub struct Node<K, V> {
+        place: Place<K, V>,
         next: Link<K, V>,
+    }
+    impl<K, V> Node<K, V> {
+        fn slot(&self) -> &Slot<K, V> {
+            self.place.get()
+        }
+    }
+
+    // The numbers of entries for which hashbrown's table has room in all and until
+    // it grows, kept only if entries move. A larger one than `u32::MAX` counts as that.
+    #[derive(Clone, Copy)]
+    pub struct Table {
+        capacity: u32,
+        left: u32,
+    }
+    impl Table {
+        // The bytes hashbrown compares at once (`Group::WIDTH`).
+        const GROUP: u32 = if cfg!(target_feature = "sse2") { 16 } else { 8 };
+
+        // `capacity_to_buckets` and `bucket_mask_to_capacity`, for `len` entries.
+        fn with_capacity<T>(capacity: usize, len: usize) -> Self {
+            let least = match (Self::GROUP, size_of::<T>()) {
+                (16, 0..=1) => 14,
+                (16, 2..=3) | (8, 0..=1) => 7,
+                _ => 3,
+            };
+            let capacity = if capacity == 0 {
+                0
+            } else if capacity <= least {
+                least
+            } else if capacity < 8 {
+                7
+            } else if capacity < 15 {
+                14
+            } else {
+                (capacity.saturating_mul(8) / 7).next_power_of_two() / 8 * 7
+            };
+            let capacity = if capacity > u32::MAX as usize {
+                u32::MAX
+            } else {
+                capacity as u32
+            };
+            Table {
+                capacity,
+                left: capacity - len as u32,
+            }
+        }
+        // `reserve_rehash` of a table with `len` entries: whether the entries move.
+        fn reserve<T>(&mut self, len: usize, additional: usize) -> bool {
+            if additional <= self.left as usize {
+                return false;
+            }
+            let needed = len + additional;
+            // Otherwise the entries change places in the same buckets. A table as small
+            // as a group has no tombstones.
+            if self.capacity < Self::GROUP || needed > self.capacity as usize / 2 {
+                let next = self.capacity as usize + 1;
+                // `needed` may be symbolic, but one more entry needs at most `next`.
+                let capacity = if additional == 1 { next } else { needed.max(next) };
+                *self = Self::with_capacity::<T>(capacity, len);
+            } else {
+                self.left = self.capacity - len as u32;
+            }
+            true
+        }
+        // A removed entry leaves a tombstone, whose room only an entry with a fitting
+        // hash can use, if a whole group around it is in use.
+        #[inline]
+        fn erase(&mut self) {
+            if self.capacity - self.left < Self::GROUP || !crate::any_bool() {
+                self.left += 1;
+            }
+        }
+        #[inline]
+        fn fill(&mut self, len: usize) {
+            let tombstones = (self.capacity - self.left) as usize > len;
+            if !tombstones || !crate::any_bool() {
+                self.left -= 1;
+            }
+        }
     }
     type Link<K, V> = Option<Box<Node<K, V>>>;
 
@@ -223,11 +337,10 @@ pub mod collections {
         // arbitrary, chosen at the first iteration after a change: the positions
         // of the full nodes first, then arbitrary ones.
         order: OnceCell<Vec<usize>>,
-        // Pads the model to the size of std's map, by which rustc lays out a type
-        // that holds one.
-        padding: usize,
+        table: Table,
         hasher: PhantomData<S>,
     }
+    // rustc lays out a type that holds a map by the size of std's.
     const _: () = assert!(
         size_of::<HashMap<u8, u8, RandomState>>() == size_of::<std::collections::HashMap<u8, u8>>()
     );
@@ -255,7 +368,8 @@ pub mod collections {
         k: &Q,
     ) -> Option<&'a mut Slot<K, V>> {
         while let Some(node) = link {
-            let Node { slot, next } = &mut **node;
+            let Node { place, next } = &mut **node;
+            let slot = place.get_mut();
             if matches!(&*slot, Slot::Full(key, _) if key.borrow() == k) {
                 return Some(slot);
             }
@@ -270,7 +384,7 @@ pub mod collections {
         let mut i = 0;
         while let Some(node) = link {
             if i == position {
-                found = &node.slot;
+                found = node.slot();
             }
             i += 1;
             link = &node.next;
@@ -284,14 +398,39 @@ pub mod collections {
         }
         pub fn with_capacity(capacity: usize) -> Self {
             check_capacity::<(K, V)>(Some(capacity));
-            Self::default()
+            let mut map = Self::default();
+            if entries_move() {
+                map.table = Table::with_capacity::<(K, V)>(capacity, 0);
+            }
+            map
         }
     }
     impl<K, V, S> HashMap<K, V, S> {
         fn push(&mut self, slot: Slot<K, V>) {
             let next = self.head.take();
-            self.head = Some(Box::new(Node { slot, next }));
+            let place = Place::new(slot);
+            self.head = Some(Box::new(Node { place, next }));
             self.nodes += 1;
+        }
+        // Makes room for `additional` entries if they are `wanted`. Returns the number
+        // of entries if they move.
+        fn grow(&mut self, wanted: bool, additional: usize) -> usize {
+            if !entries_move() {
+                return 0;
+            }
+            let len = self.len();
+            let moved = wanted && self.table.reserve::<(K, V)>(len, additional);
+            self.relocate(moved);
+            len
+        }
+        fn relocate(&mut self, moved: bool) {
+            let mut link = &mut self.head;
+            while let Some(node) = link {
+                if moved {
+                    node.place = Place::new(std::mem::replace(node.place.get_mut(), Slot::Empty));
+                }
+                link = &mut node.next;
+            }
         }
         fn reserve_for<I: Iterator>(&mut self, iter: &I) {
             let hint = iter.size_hint().0;
@@ -315,7 +454,7 @@ pub mod collections {
                 let mut i = 0;
                 let mut link = &self.head;
                 while let Some(node) = link {
-                    valid |= i == next && matches!(node.slot, Slot::Full(..));
+                    valid |= i == next && matches!(node.slot(), Slot::Full(..));
                     i += 1;
                     link = &node.next;
                 }
@@ -358,7 +497,7 @@ pub mod collections {
                 let mut link = &mut self.head;
                 while let Some(node) = link {
                     if position < len && i == old[position] {
-                        std::mem::swap(&mut slot, &mut node.slot);
+                        std::mem::swap(&mut slot, node.place.get_mut());
                     }
                     i += 1;
                     link = &mut node.next;
@@ -384,7 +523,7 @@ pub mod collections {
             let mut len = 0;
             let mut link = &self.head;
             while let Some(node) = link {
-                len += usize::from(matches!(node.slot, Slot::Full(..)));
+                len += usize::from(matches!(node.slot(), Slot::Full(..)));
                 link = &node.next;
             }
             len
@@ -393,7 +532,12 @@ pub mod collections {
             self.len() == 0
         }
         pub fn clear(&mut self) {
+            let mut table = self.table;
+            if entries_move() && !self.is_empty() {
+                table.left = table.capacity;
+            }
             *self = Self::default();
+            self.table = table;
         }
         pub fn iter(&self) -> Iter<'_, K, V> {
             Iter {
@@ -429,8 +573,11 @@ pub mod collections {
             IntoValues { inner: self.take() }
         }
         pub fn drain(&mut self) -> Drain<'_, K, V> {
+            let capacity = self.table.capacity;
             Drain {
                 inner: self.take(),
+                capacity,
+                table: &mut self.table,
                 map: PhantomData,
             }
         }
@@ -442,9 +589,13 @@ pub mod collections {
             self.order = OnceCell::new();
             let mut link = &mut self.head;
             while let Some(node) = link {
-                if let Slot::Full(k, v) = &mut node.slot {
+                let slot = node.place.get_mut();
+                if let Slot::Full(k, v) = slot {
                     if !f(k, v) {
-                        node.slot = Slot::Empty;
+                        *slot = Slot::Empty;
+                        if entries_move() {
+                            self.table.erase();
+                        }
                     }
                 }
                 link = &mut node.next;
@@ -453,9 +604,19 @@ pub mod collections {
         pub fn reserve(&mut self, additional: usize) {
             check_capacity::<(K, V)>(self.len().checked_add(additional));
             self.order = OnceCell::new();
+            self.grow(true, additional);
         }
         pub fn shrink_to_fit(&mut self) {
             self.order = OnceCell::new();
+            if entries_move() {
+                let len = self.len();
+                let table = Table::with_capacity::<(K, V)>(len, len);
+                let moved = table.capacity < self.table.capacity;
+                if moved {
+                    self.table = table;
+                }
+                self.relocate(moved);
+            }
         }
         pub fn get<Q: Eq + ?Sized>(&self, k: &Q) -> Option<&V>
         where
@@ -472,7 +633,7 @@ pub mod collections {
         {
             let mut link = &self.head;
             while let Some(node) = link {
-                if let Slot::Full(key, v) = &node.slot {
+                if let Slot::Full(key, v) = node.slot() {
                     if key.borrow() == k {
                         return Some((key, v));
                     }
@@ -501,7 +662,11 @@ pub mod collections {
             K: Borrow<Q>,
         {
             self.order = OnceCell::new();
-            find(&mut self.head, k)?.take()
+            let entry = find(&mut self.head, k)?.take();
+            if entries_move() && entry.is_some() {
+                self.table.erase();
+            }
+            entry
         }
         pub fn remove<Q: Eq + ?Sized>(&mut self, k: &Q) -> Option<V>
         where
@@ -513,11 +678,12 @@ pub mod collections {
             }
         }
     }
-    // std may grow the table before it looks for the key, so an insertion
-    // changes the order even if the key is present.
+    // `insert` makes room before it looks for the key, so it changes the order even
+    // if the key is present; `entry` only if the key is not.
     impl<K: Eq, V, S> HashMap<K, V, S> {
         pub fn insert(&mut self, k: K, v: V) -> Option<V> {
-            match self.entry(k) {
+            let len = self.grow(true, 1);
+            match self.find_entry(k, len) {
                 Entry::Occupied(mut entry) => Some(entry.insert(v)),
                 Entry::Vacant(entry) => {
                     entry.insert(v);
@@ -526,15 +692,33 @@ pub mod collections {
             }
         }
         pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
+            let len = self.make_room(&key);
+            self.find_entry(key, len)
+        }
+        // Makes room for `key` if it is not present. Returns the number of entries
+        // if they move.
+        fn make_room(&mut self, key: &K) -> usize {
+            if !entries_move() {
+                return 0;
+            }
+            self.grow(!self.contains_key(key), 1)
+        }
+        fn find_entry(&mut self, key: K, len: usize) -> Entry<'_, K, V> {
             self.order = OnceCell::new();
             self.push(Slot::Empty);
+            let table = &mut self.table;
             let Some(node) = &mut self.head else {
                 unreachable!()
             };
-            let Node { slot, next } = &mut **node;
+            let Node { place, next } = &mut **node;
             match find(next, &key) {
-                Some(slot) => Entry::Occupied(OccupiedEntry { slot }),
-                None => Entry::Vacant(VacantEntry { slot, key }),
+                Some(slot) => Entry::Occupied(OccupiedEntry { slot, table }),
+                None => Entry::Vacant(VacantEntry {
+                    slot: place.get_mut(),
+                    key,
+                    table,
+                    len,
+                }),
             }
         }
     }
@@ -555,9 +739,10 @@ pub mod collections {
     impl<K: Clone, V: Clone, S> Clone for HashMap<K, V, S> {
         fn clone(&self) -> Self {
             let mut map = Self::default();
+            map.table = self.table;
             let mut link = &self.head;
             while let Some(node) = link {
-                map.push(node.slot.clone());
+                map.push(node.slot().clone());
                 link = &node.next;
             }
             map
@@ -573,7 +758,7 @@ pub mod collections {
             let mut same = self.len() == other.len();
             let mut link = &self.head;
             while let Some(node) = link {
-                if let Slot::Full(k, v) = &node.slot {
+                if let Slot::Full(k, v) = node.slot() {
                     same = same
                         && match other.get(k) {
                             Some(w) => *v == *w,
@@ -591,7 +776,10 @@ pub mod collections {
                 head: None,
                 nodes: 0,
                 order: OnceCell::new(),
-                padding: 0,
+                table: Table {
+                    capacity: 0,
+                    left: 0,
+                },
                 hasher: PhantomData,
             }
         }
@@ -699,13 +887,13 @@ pub mod collections {
     impl<'a, K, V> Iterator for IterMut<'a, K, V> {
         type Item = (&'a K, &'a mut V);
         fn next(&mut self) -> Option<(&'a K, &'a mut V)> {
-            let Node { slot, next } = self.node.take()?;
+            let Node { place, next } = self.node.take()?;
             self.node = next.as_deref_mut();
             self.next += 1;
             if self.next > self.len {
                 return None;
             }
-            match slot {
+            match place.get_mut() {
                 Slot::Full(k, v) => Some((k, v)),
                 Slot::Empty => unreachable!(),
             }
@@ -729,7 +917,7 @@ pub mod collections {
             if self.next > self.len {
                 return None;
             }
-            match node.slot.take() {
+            match node.place.get_mut().take() {
                 Some(entry) => Some(entry),
                 None => unreachable!(),
             }
@@ -741,7 +929,18 @@ pub mod collections {
     }
     pub struct Drain<'a, K, V> {
         inner: IntoIter<K, V>,
+        // The map gets its table back when this is dropped.
+        capacity: u32,
+        table: &'a mut Table,
         map: PhantomData<&'a mut (K, V)>,
+    }
+    impl<K, V> Drop for Drain<'_, K, V> {
+        fn drop(&mut self) {
+            *self.table = Table {
+                capacity: self.capacity,
+                left: self.capacity,
+            };
+        }
     }
     impl<K, V> Iterator for Drain<'_, K, V> {
         type Item = (K, V);
@@ -811,10 +1010,14 @@ pub mod collections {
     // Its slot is in use.
     pub struct OccupiedEntry<'a, K, V> {
         slot: &'a mut Slot<K, V>,
+        table: &'a mut Table,
     }
     pub struct VacantEntry<'a, K, V> {
         slot: &'a mut Slot<K, V>,
         key: K,
+        table: &'a mut Table,
+        // The number of entries.
+        len: usize,
     }
     impl<'a, K, V> Entry<'a, K, V> {
         pub fn or_insert(self, default: V) -> &'a mut V {
@@ -892,6 +1095,9 @@ pub mod collections {
             std::mem::replace(self.get_mut(), value)
         }
         pub fn remove_entry(self) -> (K, V) {
+            if entries_move() {
+                self.table.erase();
+            }
             match self.slot.take() {
                 Some(entry) => entry,
                 None => unreachable!(),
@@ -909,6 +1115,9 @@ pub mod collections {
             self.key
         }
         pub fn insert(self, value: V) -> &'a mut V {
+            if entries_move() {
+                self.table.fill(self.len);
+            }
             *self.slot = Slot::Full(self.key, value);
             match self.slot {
                 Slot::Full(_, v) => v,
@@ -919,7 +1128,7 @@ pub mod collections {
 
     /// `std::collections::HashSet`: the keys of a `HashMap`, as in std.
     pub mod set {
-        use super::{HashMap, Slot};
+        use super::{entries_move, HashMap, Slot, Table};
         use std::borrow::Borrow;
         use std::cell::OnceCell;
         use std::hash::RandomState;
@@ -1007,6 +1216,7 @@ pub mod collections {
                 self.map.insert(value, ()).is_none()
             }
             pub fn replace(&mut self, value: T) -> Option<T> {
+                let len = self.map.make_room(&value);
                 self.map.order = OnceCell::new();
                 self.map.push(Slot::Empty);
                 let Some(node) = &mut self.map.head else {
@@ -1015,7 +1225,10 @@ pub mod collections {
                 match super::find(&mut node.next, &value) {
                     Some(Slot::Full(k, _)) => Some(std::mem::replace(k, value)),
                     _ => {
-                        node.slot = Slot::Full(value, ());
+                        if entries_move() {
+                            self.map.table.fill(len);
+                        }
+                        *node.place.get_mut() = Slot::Full(value, ());
                         None
                     }
                 }
@@ -1026,9 +1239,9 @@ pub mod collections {
                 let mut equal = &Slot::Empty;
                 let mut link = &self.map.head;
                 while let Some(node) = link {
-                    if matches!((slot, &node.slot), (Slot::Full(a, _), Slot::Full(b, _)) if a == b)
+                    if matches!((slot, node.slot()), (Slot::Full(a, _), Slot::Full(b, _)) if a == b)
                     {
-                        equal = &node.slot;
+                        equal = node.slot();
                     }
                     link = &node.next;
                 }
@@ -1050,7 +1263,7 @@ pub mod collections {
                 let mut subset = true;
                 let mut link = &self.map.head;
                 while let Some(node) = link {
-                    subset &= matches!(node.slot, Slot::Empty) | other.has(&node.slot);
+                    subset &= matches!(node.slot(), Slot::Empty) | other.has(node.slot());
                     link = &node.next;
                 }
                 subset
@@ -1062,7 +1275,7 @@ pub mod collections {
                 let mut disjoint = true;
                 let mut link = &self.map.head;
                 while let Some(node) = link {
-                    disjoint &= !other.has(&node.slot);
+                    disjoint &= !other.has(node.slot());
                     link = &node.next;
                 }
                 disjoint
@@ -1102,14 +1315,14 @@ pub mod collections {
             fn copy(&mut self, from: &Self, other: &Self, wanted: Option<bool>, swapped: bool) {
                 let mut link = &from.map.head;
                 while let Some(node) = link {
-                    let equal = other.equal(&node.slot);
+                    let equal = other.equal(node.slot());
                     let has = matches!(equal, Slot::Full(..));
                     let slot = if wanted.is_some_and(|wanted| wanted != has) {
                         &Slot::Empty
                     } else if swapped && has {
                         equal
                     } else {
-                        &node.slot
+                        node.slot()
                     };
                     self.map.push(slot.clone());
                     link = &node.next;
@@ -1187,6 +1400,10 @@ pub mod collections {
                     fn $method(self, rhs: &HashSet<T, S>) -> HashSet<T, S> {
                         let ($a, $b, mut $set) = (self, rhs, HashSet::default());
                         $body;
+                        if entries_move() {
+                            let len = $set.len();
+                            $set.map.table = Table::with_capacity::<(T, ())>(len, len);
+                        }
                         $set
                     }
                 }

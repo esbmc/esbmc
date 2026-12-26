@@ -7754,8 +7754,18 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
-                    ("esbmc", "esbmc::collections::drops_visibly", [], Some(target)) => {
-                        let visible = implements(tcx, receiver, &[tcx.lang_items().drop_trait()]);
+                    (
+                        "esbmc",
+                        model @ ("esbmc::collections::drops_visibly"
+                        | "esbmc::collections::entries_move"),
+                        [],
+                        Some(target),
+                    ) => {
+                        let visible = if model.ends_with("entries_move") {
+                            ctx.crate_unsafe
+                        } else {
+                            implements(tcx, receiver, &[tcx.lang_items().drop_trait()])
+                        };
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
                             op: Op::Use,
