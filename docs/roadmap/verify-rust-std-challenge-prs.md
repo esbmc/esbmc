@@ -4516,7 +4516,8 @@ discriminant alone is read in 7 ways. Plain `esbmc main.rs`, 60 s:
 Miri agrees with the 56 expected verdicts on 6 boundary inputs each. On master the wrong verdicts need
 a write through a pointer to the payload, as in esbmc#13508.
 
-Lowering of the other generators' crates compared with master: pending.
+None of the 1777 other generated crates with `unsafe` (without `immutable_static_harnesses.py`) is lowered
+differently (`--goto-functions-only`), so no verdict on them can change.
 
 Bounded evidence; no challenge is solved.
 

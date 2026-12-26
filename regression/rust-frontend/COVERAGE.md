@@ -6234,11 +6234,12 @@ change.
 - GOTO (`github_13508_fail`): `ASSERT self->Some.0 >= 0 && self->Some.0 <= 2 // read of an invalid value`,
   then `ASSIGN _2=self->Some.0 == 2 ? 0 : 1` (casts left out). On master the tag was read from a
   `discriminant` member.
-- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2226/2226, Z3 4.13.3 pending. Unit tests:
-  pending. Built with LLVM 18.1.3.
-- Miri (nightly-2026-05-01), 1 to 6 inputs each: 12/12 agree. Native oracle: 11/12; the out-of-bounds read
-  of `bool_niche_end_fail` does not panic. Kani 0.69.0: 11/12 on the same check; it fails that one with
-  `pointer outside object bounds`, on a line in core.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2238/2238, Z3 4.13.3
+  2238/2238 (`memrchr_rfind_pass` takes 66 s with and without this PR). Unit tests: 995/995. Built with LLVM 18.1.3.
+- Miri (nightly-2026-05-01), 1 to 6 inputs each: 12/12 agree. Native oracle and Kani 0.69.0: 10/12 each.
+  The out-of-bounds read of `bool_niche_end_fail` does not panic natively, and Kani fails it with `pointer
+  outside object bounds` on a line in core. The invalid value of `bool_niche_write_fail` panics two lines
+  after ESBMC's report, and Kani fails it only with `-Z valid-value-checks`.
 - Mutation (Bitwuzla): with the niche of a `bool` written as 0, 9 of the 12 fail; without the new case
   of `Op::EnumBits` both `bool_niche_order_*`; with the new layout also in crates without `unsafe` code
   `const_aggregate_pass` and `slice_lex_cmp_pass`. Master rejects `bool_niche_end_fail`.
