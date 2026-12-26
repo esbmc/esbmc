@@ -803,6 +803,11 @@ private:
     const expr2tc &value,
     size_t type,
     const validity_walkt &walk) const;
+  expr2tc valid_pointee_of(
+    const expr2tc &value,
+    size_t pointee,
+    bool slice,
+    const validity_walkt &walk) const;
   expr2tc valid_fields(
     const expr2tc &value,
     size_t type,
@@ -4679,28 +4684,54 @@ expr2tc convertert::valid_reference(
   validate_slice(info.validity);
   if (!info.validity.size)
     return expr2tc();
+  if (info.validity.data[0].kind == rust_validity_kindt::none)
+    return gen_false_expr();
   return conjoin(
     in_range(address(thin_pointer(value)), info.validity.data[0]),
     valid_pointee(value, type, walk));
 }
 
 // Whether the pointer `value`, not null, is aligned for its pointee and does
-// not dangle: its pointee's first and last bytes can be read. Nil if no other
-// address is invalid. An alignment that `repr(align)` raises is not required: a
-// field of such a type may be placed at less (see object_type). Of a pointee
-// with a `dyn` or slice tail neither the alignment nor the allocation is
-// checked.
+// not dangle. Nil if no other address is invalid. Of a struct with a `dyn` or
+// slice tail neither the alignment nor the allocation is checked.
 expr2tc convertert::valid_pointee(
   const expr2tc &value,
   size_t type,
   const validity_walkt &walk) const
 {
-  const auto &info = mir.types.data[type];
+  const size_t pointee = mir.types.data[type].pointee;
+  const auto &info = mir.types.data[pointee];
+  if (info.kind == rust_typet::slice)
+    return valid_pointee_of(value, info.pointee, true, walk);
+  if (info.kind != rust_typet::dyn_)
+    return valid_pointee_of(value, pointee, false, walk);
+  // The vtable names one of the concrete types coerced to the `dyn`.
+  const type2tc tag = get_uint64_type();
+  expr2tc valid = gen_false_expr();
+  for (size_t i = 0; i + 1 < info.discriminants.size; i += 2)
+  {
+    const expr2tc coerced = equality2tc(
+      member2tc(tag, value, "vtable"),
+      constant_int2tc(tag, BigInt(info.discriminants.data[i])));
+    const size_t concrete = type_index(info.discriminants.data[i + 1]);
+    valid = or2tc(
+      valid, conjoin(coerced, valid_pointee_of(value, concrete, false, walk)));
+  }
+  return valid;
+}
+
+// valid_pointee() for a pointee, or for the elements of a slice, of the type
+// `pointee`: its first and last bytes can be read. An alignment that
+// `repr(align)` raises is not required: a field of such a type may be placed at
+// less (see object_type).
+expr2tc convertert::valid_pointee_of(
+  const expr2tc &value,
+  size_t pointee,
+  bool slice,
+  const validity_walkt &walk) const
+{
   const expr2tc pointer = thin_pointer(value);
   expr2tc valid;
-  const bool slice = kind(info.pointee) == rust_typet::slice;
-  const size_t pointee =
-    slice ? mir.types.data[info.pointee].pointee : info.pointee;
   const auto &[align, size] =
     std::tie(mir.types.data[pointee].align, mir.types.data[pointee].size);
   if (align > 1)
@@ -4748,6 +4779,8 @@ expr2tc convertert::valid_fields(
                                          : rust_validity_kindt::by_type;
     if (rule == rust_validity_kindt::any)
       continue;
+    if (rule == rust_validity_kindt::none)
+      return gen_false_expr();
     const size_t member_type = info.fields.data[i];
     const expr2tc member = field(value, type, i);
     validity_walkt inner = walk;
