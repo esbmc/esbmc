@@ -295,7 +295,8 @@ class TypeInferenceMixin:
         return "Any"
 
     def _get_iterable_type_annotation(self, iterable):
-        if isinstance(iterable, ast.Constant) and isinstance(iterable.value, str):
+        if (isinstance(iterable, ast.Constant) and isinstance(iterable.value, str)
+                or self._is_str_slice(iterable)):
             return "str"
         if isinstance(iterable, ast.List):
             return "list"
