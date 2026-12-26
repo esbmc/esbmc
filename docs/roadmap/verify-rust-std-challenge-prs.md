@@ -4526,6 +4526,38 @@ beside its niche keeps a tag of its own, which a write to the niche does not rea
 
 Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
 
+### Challenge 23 (`Vec` part 1): `<[T; N]>::try_from(Vec<T>)` (PR vrs/vec-try-into-array)
+
+Status: done in this PR (`vrs/vec-try-into-array`, esbmc#13563). Chosen from the entry below: with `into_iter`
+of a zero-sized `T` (esbmc#13556, open), it blocks the most Ch23 crates, 4.
+
+The driver now admits alloc's own body, which needs nothing new: `set_len(0)`, a `ptr::read` of the array
+from the buffer, and the drop of the emptied vector.
+
+Measured 2026-12-26 on ESBMC 8.9.0, master `0fa7b1b09` with this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, the crates and flags of the entry below; its column is
+repeated as "before", not run again:
+
+| Result (180 crates), the same under Bitwuzla and Z3 | Before | This PR |
+|---|---|---|
+| expected verdict | 166 (92.2%) | 170 (94.4%) |
+| wrong verdict | 0 | 0 |
+| UNKNOWN at bound 8 | 4 (2.2%) | 4 (2.2%) |
+| rejected by the frontend | 10 (5.6%) | 6 (3.3%) |
+
+The 4 `try_from` crates change; Kani 0.69.0 (CBMC 6.11.0) gives the same verdict on them. Still rejected:
+`into_iter` of a zero-sized `T` (4) and `extend_from_within` of a zero-sized `T` of alignment 4 (2).
+
+**Bounded evidence**: 3 elements of `u8` and `u32`. The challenge requires arbitrary length and a generic
+`T`, so it is not solved.
+
+**Found on the way, not fixed, a false alarm, also on master.** Pointers copied out of a `Vec` buffer inside
+an array or struct lose their target (esbmc#13564, `github_13564_pass`), so `try_from` of a `Vec<Box<T>>` or
+`Vec<&T>` can read an invalid object. Dereferences of such a pointer are not proved: a read is
+nondeterministic, a write reports `invalid pointer`.
+
+Next: esbmc#13564, then `extend_from_within` of a zero-sized `T` of alignment 4.
+
 ### Challenge 23 (`Vec` part 1): `Vec::from_raw_parts` (PR vrs/vec-from-raw-parts)
 
 Status: done in this PR (`vrs/vec-from-raw-parts`, esbmc#13551). Chosen as the next item of the entry
