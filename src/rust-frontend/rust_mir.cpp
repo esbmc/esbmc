@@ -19,6 +19,7 @@
 #include <numbers>
 #include <numeric>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -1549,6 +1550,17 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
   return padded_value(types[type], members);
 }
 
+// The rule for field i of a struct or enum.
+rust_validity_kindt field_rule(const rust_type_infot &info, size_t i)
+{
+  validate_slice(info.validity);
+  if (!info.validity.size)
+    return rust_validity_kindt::by_type;
+  if (info.validity.size != info.fields.size)
+    invalid("field validity count mismatch");
+  return info.validity.data[i].kind;
+}
+
 // The integer a niche in a value of this kind is read and written as, since the
 // tag it holds is not a valid char or bool.
 rust_typet niche_kind(rust_typet kind)
@@ -1637,7 +1649,9 @@ expr2tc convertert::discriminant(
   expr2tc active = number(info.untagged);
   for (size_t v = 0; v + 1 < info.fields.size; ++v)
   {
-    if (v == info.untagged)
+    if (
+      v == info.untagged ||
+      field_rule(info, v + 1) == rust_validity_kindt::tagless)
       continue;
     const expr2tc held = is_pointer_type(tag)
                            ? gen_zero(tag->type)
@@ -4713,24 +4727,27 @@ convertert::has_variant(const expr2tc &value, size_t type, size_t variant) const
 }
 
 // Whether the tag of the enum `value` may be read, or nil if it always may. A
-// tag of its own must be that of a variant. A niche must be in the range of
-// rustc's layout, which can hold bits that are no value of the payload.
+// tag of its own must be that of an inhabited variant. A niche must be in the
+// range of rustc's layout, which can hold bits that are no value of the
+// payload, and not be the tag of an uninhabited variant.
 expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
-  if (info.niche_path.size)
-  {
-    validate_slice(info.validity);
-    if (!info.validity.size)
-      return expr2tc();
-    const auto [tag, at] = niche_tag(value, type);
-    return in_range(
-      bit_pattern(tag, niche_kind(kind(at))), info.validity.data[0]);
-  }
-  std::vector<expr2tc> variants;
+  const auto rules = std::span(info.validity.data, info.validity.size);
+  const bool always =
+    info.niche_path.size &&
+    !std::ranges::count(
+      rules, rust_validity_kindt::none, &rust_validityt::kind);
+  std::vector<expr2tc> variants{gen_false_expr()};
   for (size_t v = 0; v + 1 < info.fields.size; ++v)
-    variants.push_back(has_variant(value, type, v));
-  return disjunction(variants);
+    if (field_rule(info, v + 1) == rust_validity_kindt::by_type)
+      variants.push_back(has_variant(value, type, v));
+  const expr2tc inhabited = always ? expr2tc() : disjunction(variants);
+  if (field_rule(info, 0) != rust_validity_kindt::range)
+    return inhabited;
+  const auto [tag, at] = niche_tag(value, type);
+  return conjoin(
+    in_range(bit_pattern(tag, niche_kind(kind(at))), rules[0]), inhabited);
 }
 
 // An enum holds the tag of a variant and a valid payload of that variant. A
@@ -4884,14 +4901,10 @@ expr2tc convertert::valid_fields(
   const validity_walkt &walk) const
 {
   const auto &info = mir.types.data[type];
-  validate_slice(info.validity);
-  if (info.validity.size && info.validity.size != info.fields.size)
-    invalid("field validity count mismatch");
   expr2tc valid;
   for (size_t i = 0; i < info.fields.size; ++i)
   {
-    const auto rule = info.validity.size ? info.validity.data[i].kind
-                                         : rust_validity_kindt::by_type;
+    const auto rule = field_rule(info, i);
     if (rule == rust_validity_kindt::any)
       continue;
     if (rule == rust_validity_kindt::none)

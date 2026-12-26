@@ -252,6 +252,7 @@ enum ValidityKind {
     MayDangle = 3,
     Owner = 4,
     None = 5,
+    Tagless = 6,
 }
 // The values a field may hold beyond what its type says.
 #[derive(Clone, Copy)]
@@ -725,7 +726,7 @@ impl<'tcx> Types<'tcx> {
     }
     // The discriminant comes first, then one struct per variant, named after
     // it; Downcast(v) selects field v + 1. An enum without variants has no
-    // values, so code holding one is unreachable.
+    // bytes and no values: it is a struct of a field that is never valid.
     fn enumeration(
         &mut self,
         tcx: TyCtxt<'tcx>,
@@ -733,6 +734,16 @@ impl<'tcx> Types<'tcx> {
         def: ty::AdtDef<'tcx>,
         args: ty::GenericArgsRef<'tcx>,
     ) -> Option<TypeInfo> {
+        if def.variants().is_empty() {
+            return Some(TypeInfo {
+                kind: Type::Struct,
+                name: t.to_string(),
+                fields: vec![self.entry(tcx, tcx.types.unit)?],
+                field_names: vec!["never".into()],
+                validity: vec![Validity::new(ValidityKind::None, 0, 0)],
+                ..Default::default()
+            });
+        }
         let placed = enum_layout(tcx, t, 0);
         let tag = placed
             .as_ref()
@@ -800,13 +811,19 @@ impl<'tcx> Types<'tcx> {
                 info.niche_values.push((value >> 64) as u64);
             }
         }
-        if let Some(EnumLayout { layout, niche, .. }) = placed {
+        if let Some(EnumLayout {
+            layout,
+            niche,
+            validity,
+            ..
+        }) = placed
+        {
             info.length = layout.size.bytes();
             info.offsets.insert(0, 0);
+            info.validity = validity;
             if let Some(niche) = niche {
                 info.untagged = niche.untagged;
                 info.niche_path = niche.path;
-                info.validity.extend(niche.valid);
             }
         }
         Some(info)
@@ -898,7 +915,9 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
         ty::Adt(_, args) if maybe_uninit(tcx, t) => inner(args.type_at(0)),
         ty::Adt(def, args) if def.is_union() => union_fields(tcx, t, *def, args).is_some(),
-        ty::Adt(def, _) if def.is_enum() => enum_layout(tcx, t, depth).is_some(),
+        ty::Adt(def, _) if def.is_enum() => {
+            def.variants().is_empty() || enum_layout(tcx, t, depth).is_some()
+        }
         ty::Adt(def, args) => {
             !def.repr().simd()
                 && def.all_fields().all(|f| inner(f.ty(tcx, args)))
@@ -968,15 +987,16 @@ struct EnumLayout<'tcx> {
     // The type of a tag of its own; None if the tag is a niche.
     tag: Option<Ty<'tcx>>,
     niche: Option<NicheTag>,
+    // The rules for the tag and each variant.
+    validity: Vec<Validity>,
     layout: ty::layout::TyAndLayout<'tcx>,
 }
 // A tag held in a field of the variant `untagged`: the value the field has for
-// each other variant, and the fields that lead to it from that payload. `valid`
-// is the range of a tag that has invalid bits.
+// each other variant, and the fields that lead to it from that payload. The
+// value is meaningless for a variant whose rule is `Tagless`.
 struct NicheTag {
     untagged: usize,
     values: Vec<u128>,
-    valid: Option<Validity>,
     path: Vec<usize>,
 }
 // None if the frontend lays the enum out in its own way. The payloads of
@@ -1017,6 +1037,33 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
         }
     }
     let offset = layout.fields.offset(0);
+    let cx = ty::layout::LayoutCx::new(tcx, env);
+    // The niche of an enum has no value for an uninhabited variant outside the
+    // range of the others.
+    let tagged = |v| match tag_encoding {
+        TagEncoding::Direct => true,
+        TagEncoding::Niche {
+            untagged_variant,
+            niche_variants,
+            ..
+        } => v == *untagged_variant || niche_variants.contains(&v),
+    };
+    let rules = def.variants().indices().map(|v| {
+        let kind = match layout.for_variant(&cx, v).is_uninhabited() {
+            false => ValidityKind::ByType,
+            true if tagged(v) => ValidityKind::None,
+            true => ValidityKind::Tagless,
+        };
+        Validity::new(kind, 0, 0)
+    });
+    let valid = match tag_encoding {
+        TagEncoding::Niche { .. } if !tag.is_always_valid(&tcx) => {
+            let range = tag.valid_range(&tcx);
+            Validity::new(ValidityKind::Range, range.start, range.end)
+        }
+        _ => Validity::new(ValidityKind::ByType, 0, 0),
+    };
+    let validity = std::iter::once(valid).chain(rules).collect();
     match tag_encoding {
         TagEncoding::Direct => {
             let Primitive::Int(tag, signed) = tag.primitive() else {
@@ -1026,6 +1073,7 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
                 EnumLayout {
                     tag: Some(ty::layout::IntegerExt::to_ty(&tag, tcx, signed)),
                     niche: None,
+                    validity,
                     layout,
                 }
             })
@@ -1035,12 +1083,9 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
             niche_variants,
             niche_start,
         } => {
-            // A variant outside the range is uninhabited and has no tag value.
-            let tagged = |v| v == *untagged_variant || niche_variants.contains(&v);
-            if payloads != [*untagged_variant] || !def.variants().indices().all(tagged) {
+            if payloads != [*untagged_variant] {
                 return None;
             }
-            let cx = ty::layout::LayoutCx::new(tcx, env);
             let payload = layout.for_variant(&cx, *untagged_variant);
             let first = niche_variants.start().as_u32() as u128;
             let values: Vec<_> = (0..def.variants().len() as u128)
@@ -1051,7 +1096,7 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
                 .collect();
             // Null is the only invalid value of a pointer the frontend writes.
             if matches!(tag.primitive(), Primitive::Pointer(_))
-                && (values.len() != 2 || *niche_start != 0)
+                && (niche_variants.start() != niche_variants.end() || *niche_start != 0)
             {
                 return None;
             }
@@ -1060,12 +1105,9 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
                 niche: Some(NicheTag {
                     untagged: untagged_variant.as_usize(),
                     values,
-                    valid: (!tag.is_always_valid(&tcx)).then(|| {
-                        let range = tag.valid_range(&tcx);
-                        Validity::new(ValidityKind::Range, range.start, range.end)
-                    }),
                     path: niche_field(tcx, payload, offset)?,
                 }),
+                validity,
                 layout,
             })
         }
@@ -2821,9 +2863,13 @@ fn retyped<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<[Ty<
 
 // A raw pointer cast between pointees of different types where the layout of
 // either is not rustc's (esbmc#12851): an access through the new type could pass
-// a bounds check that Rust's layout fails.
+// a bounds check that Rust's layout fails. Nor is a pointee without values
+// allowed: `&*p` of one is undefined, and only a read of `*p` is checked.
 fn foreign_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
-    retyped(tcx, from, to).is_some_and(|ts| ts.iter().any(|&t| !rust_layout(tcx, t, 0)))
+    retyped(tcx, from, to).is_some_and(|ts| {
+        ts.iter()
+            .any(|&t| !rust_layout(tcx, t, 0) || no_value(tcx, t).is_some())
+    })
 }
 
 // `<[T]>::get_disjoint_unchecked_mut::<I, N>`: the index type `I` is the
@@ -2975,11 +3021,13 @@ fn aligned(pointer: FfiOperand, align: rustc_abi::Align) -> Statement {
         ..Default::default()
     }
 }
-// Size 0 and alignment 1: an access reads no byte and every address will do.
+// Size 0 and alignment 1: an access reads no byte and every address will do. Not
+// a type without values, which no access may read.
 fn byteless<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
-    tcx.layout_of(env.as_query_input(t))
-        .is_ok_and(|layout| layout.is_zst() && layout.align.abi.bytes() == 1)
+    tcx.layout_of(env.as_query_input(t)).is_ok_and(|layout| {
+        layout.is_zst() && layout.align.abi.bytes() == 1 && !layout.is_uninhabited()
+    })
 }
 // A raw pointer or `NonNull` to such a type.
 fn byteless_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -5599,6 +5647,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         rustc_abi::Variants::Single { index } => {
                             t.discriminant_for_variant(self.tcx, index)
                         }
+                        // No value exists to read it from.
+                        rustc_abi::Variants::Empty => Some(ty::util::Discr {
+                            val: 0,
+                            ty: t.discriminant_ty(self.tcx),
+                        }),
                         _ => None,
                     },
                     Err(_) => None,

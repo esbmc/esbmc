@@ -291,8 +291,11 @@ enum class rust_validity_kindt : uint32_t
   // As by_type, and the pointer in the field, whose own field is a range, is
   // aligned and does not dangle, like a reference (the pointer of a `Box`).
   owner = 4,
-  // No value is valid: a reference or box to an uninhabited type.
-  none = 5
+  // No value is valid: a reference or box to an uninhabited type, or an
+  // uninhabited variant of an enum.
+  none = 5,
+  // As none, of a variant that no value of the enum's tag stands for.
+  tagless = 6
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if
@@ -325,9 +328,10 @@ struct rust_validityt
 // struct, has the index of T as its only discriminant if T is not laid out as
 // rustc does.
 // align and size are rustc's, in bytes, or 0 for an unsized type.
-// validity, if not empty, restricts each field of a struct, the address in a
-// reference (a raw pointer, which has the same kind, has none) or the niche
-// that holds the tag of an enum.
+// validity, if not empty, restricts each field of a struct or enum, or the
+// address in a reference (a raw pointer, which has the same kind, has none).
+// The rule for field 0 of an enum without a tag of its own is that of the
+// niche.
 struct rust_type_infot
 {
   rust_typet kind;
