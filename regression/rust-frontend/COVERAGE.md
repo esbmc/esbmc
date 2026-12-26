@@ -5953,7 +5953,8 @@ code.
   pass under Bitwuzla 0.9.0 and Z3 4.8.12, and so do the 12 new ones. Built with LLVM 18.1.3.
 - Native oracle: 11/13 agree with each solver's counterexamples. The other two are undefined behaviour:
   `box_zero_sized_misaligned_fail` does not panic, `box_zero_sized_null_fail` panics in std. Miri
-  (nightly-2026-05-01, one input each): 13/13. Kani not run on the fixtures.
+  (nightly-2026-05-01, one input each): 13/13. Kani 0.69.0 (`unwind(3)`): 8/10; it checks neither the null nor
+  the misaligned box, and the leak fixtures are not given to it.
 - Mutation (Bitwuzla): master fails `github_13521_*`, `box_zero_sized_address_*`, `_leak_pass` and
   `_misaligned_fail`. A `free` of every unsized box fails `box_slice_empty_drop_*` and `box_zero_sized_dyn_pass`; no
   `free` of any, the two `_pass` ones of these; without the alignment check `_misaligned_fail` fails, and with an
