@@ -1,0 +1,4 @@
+CORE
+main.c
+--no-assertions --summarize-array-loops
+^VERIFICATION SUCCESSFUL$
