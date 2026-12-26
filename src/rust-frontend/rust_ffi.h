@@ -104,7 +104,8 @@ enum class rust_opt : uint32_t
   // Rounds to an integer in the ieee_floatt::rounding_modet the variant holds.
   round_to_integral = 49,
   copysign = 50,
-  // Allocates the object the pointer dst points to and moves arg into it.
+  // Allocates the object the pointer dst points to and moves arg into it, or
+  // leaves it uninitialised if `expected` is 1.
   box_new = 51,
   // Frees the object the pointer arg points to; args, if any, are the size and
   // the alignment of the layout passed to `dealloc`, or of a dropped box.
@@ -289,7 +290,9 @@ enum class rust_validity_kindt : uint32_t
   may_dangle = 3,
   // As by_type, and the pointer in the field, whose own field is a range, is
   // aligned and does not dangle, like a reference (the pointer of a `Box`).
-  owner = 4
+  owner = 4,
+  // No value is valid: a reference or box to an uninhabited type.
+  none = 5
 };
 
 // The values start to end of the field's unsigned bits, wrapping around if
@@ -317,6 +320,8 @@ struct rust_validityt
 // or a pointer that holds niche_values[v] (two words, as a discriminant) for
 // each other variant v.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
+// A dyn has, for each concrete type coerced to it, the vtable tag and the index
+// of that type, of any entry, as two words of discriminants.
 // align and size are rustc's, in bytes, or 0 for an unsized type.
 // validity, if not empty, restricts each field of a struct, or the address in a
 // reference; a raw pointer, which has the same kind, has none.

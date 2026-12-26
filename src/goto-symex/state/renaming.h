@@ -1,6 +1,7 @@
 #ifndef _GOTO_SYMEX_RENAMING_H_
 #define _GOTO_SYMEX_RENAMING_H_
 
+#include <functional>
 #include <set>
 #include <util/persistent_map.h>
 #include <goto-symex/symex_invariant.h>
@@ -27,7 +28,12 @@ public:
   //  protected:
   //  XXX: should leave protected enabled, but g++ 5.4 on ubuntu 16.04 does not
   //  appear to honor the following friend directive?
-  static void get_original_name(expr2tc &expr, symbol2t::renaming_level lev);
+  /// Symbols @p keep accepts stay at their current level.
+  using keep_symbolt = std::function<bool(const symbol2t &)>;
+  static void get_original_name(
+    expr2tc &expr,
+    symbol2t::renaming_level lev,
+    const keep_symbolt &keep = {});
   friend void build_goto_symex_classes();
 };
 

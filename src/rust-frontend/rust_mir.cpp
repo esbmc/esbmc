@@ -738,6 +738,7 @@ private:
     typet &type,
     const rust_slicet<rust_localt> &all,
     const rust_localt &local) const;
+  void box_new(const rust_terminatort &object);
   void allocation(const rust_terminatort &object);
   expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
@@ -802,6 +803,11 @@ private:
   expr2tc valid_pointee(
     const expr2tc &value,
     size_t type,
+    const validity_walkt &walk) const;
+  expr2tc valid_pointee_of(
+    const expr2tc &value,
+    size_t pointee,
+    bool slice,
     const validity_walkt &walk) const;
   expr2tc valid_fields(
     const expr2tc &value,
@@ -2940,33 +2946,9 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::slice_eq:
     slice_equality(object);
     break;
-  // Box::new aborts when allocation fails, so its pointer is never null.
   case rust_opt::box_new:
-  {
-    const auto [pointer, pointer_type] = place(object.dst);
-    const expr2tc value = operand(object.arg).first;
-    if (pointee_of(pointer->type) != value->type)
-      invalid("box of a mismatched type");
-    const auto loc = location(object.line);
-    // GOTO conversion turns a call of `malloc` into an allocation of the
-    // type its sizeof measures, as it does for C.
-    const expr2tc size = sizeof2tc(
-      size_type2(),
-      constant_int2tc(size_type2(), type_byte_size(value->type)),
-      value->type);
-    body.push_back(code_function_call2tc(
-      pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
-    body.push_back(code_assume2tc(
-      notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-    const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
-    align_allocation(
-      pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
-    record_extent(
-      pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
-    body.push_back(
-      code_assign2tc(dereference2tc(value->type, pointer), value, loc));
+    box_new(object);
     break;
-  }
   case rust_opt::alloc:
   case rust_opt::alloc_zeroed:
   case rust_opt::realloc:
@@ -3076,7 +3058,9 @@ void convertert::scan_statements()
       const auto &statements = blocks.data[j].statements;
       const rust_opt end = blocks.data[j].terminator.op;
       track_heap |=
-        mir.is_unsafe && (end == rust_opt::alloc || end == rust_opt::realloc);
+        mir.is_unsafe &&
+        (end == rust_opt::alloc || end == rust_opt::realloc ||
+         (end == rust_opt::box_new && blocks.data[j].terminator.expected));
       std::for_each(
         statements.data,
         statements.data + statements.size,
@@ -3220,6 +3204,37 @@ expr2tc convertert::dangling(const expr2tc &align, const type2tc &pointer)
                    result);
   }
   return result;
+}
+
+// Box::new aborts when allocation fails, so its pointer is never null.
+void convertert::box_new(const rust_terminatort &object)
+{
+  const auto [pointer, pointer_type] = place(object.dst);
+  const type2tc content = pointee_of(pointer->type);
+  const expr2tc value = object.expected ? expr2tc() : operand(object.arg).first;
+  if (value && content != value->type)
+    invalid("box of a mismatched type");
+  const auto loc = location(object.line);
+  // GOTO conversion turns a call of `malloc` into an allocation of the
+  // type its sizeof measures, as it does for C.
+  const expr2tc size = sizeof2tc(
+    size_type2(),
+    constant_int2tc(size_type2(), type_byte_size(content)),
+    content);
+  body.push_back(code_function_call2tc(
+    pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
+  body.push_back(code_assume2tc(
+    notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+  const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
+  align_allocation(
+    pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
+  record_extent(
+    pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
+  if (value)
+    body.push_back(
+      code_assign2tc(dereference2tc(content, pointer), value, loc));
+  else if (track_heap)
+    allocate_tracked(pointer, gen_zero(size_type2()), loc);
 }
 
 // Allocation by the global allocator never fails here, as for a box.
@@ -4679,28 +4694,54 @@ expr2tc convertert::valid_reference(
   validate_slice(info.validity);
   if (!info.validity.size)
     return expr2tc();
+  if (info.validity.data[0].kind == rust_validity_kindt::none)
+    return gen_false_expr();
   return conjoin(
     in_range(address(thin_pointer(value)), info.validity.data[0]),
     valid_pointee(value, type, walk));
 }
 
 // Whether the pointer `value`, not null, is aligned for its pointee and does
-// not dangle: its pointee's first and last bytes can be read. Nil if no other
-// address is invalid. An alignment that `repr(align)` raises is not required: a
-// field of such a type may be placed at less (see object_type). Of a pointee
-// with a `dyn` or slice tail neither the alignment nor the allocation is
-// checked.
+// not dangle. Nil if no other address is invalid. Of a struct with a `dyn` or
+// slice tail neither the alignment nor the allocation is checked.
 expr2tc convertert::valid_pointee(
   const expr2tc &value,
   size_t type,
   const validity_walkt &walk) const
 {
-  const auto &info = mir.types.data[type];
+  const size_t pointee = mir.types.data[type].pointee;
+  const auto &info = mir.types.data[pointee];
+  if (info.kind == rust_typet::slice)
+    return valid_pointee_of(value, info.pointee, true, walk);
+  if (info.kind != rust_typet::dyn_)
+    return valid_pointee_of(value, pointee, false, walk);
+  // The vtable names one of the concrete types coerced to the `dyn`.
+  const type2tc tag = get_uint64_type();
+  expr2tc valid = gen_false_expr();
+  for (size_t i = 0; i + 1 < info.discriminants.size; i += 2)
+  {
+    const expr2tc coerced = equality2tc(
+      member2tc(tag, value, "vtable"),
+      constant_int2tc(tag, BigInt(info.discriminants.data[i])));
+    const size_t concrete = type_index(info.discriminants.data[i + 1]);
+    valid = or2tc(
+      valid, conjoin(coerced, valid_pointee_of(value, concrete, false, walk)));
+  }
+  return valid;
+}
+
+// valid_pointee() for a pointee, or for the elements of a slice, of the type
+// `pointee`: its first and last bytes can be read. An alignment that
+// `repr(align)` raises is not required: a field of such a type may be placed at
+// less (see object_type).
+expr2tc convertert::valid_pointee_of(
+  const expr2tc &value,
+  size_t pointee,
+  bool slice,
+  const validity_walkt &walk) const
+{
   const expr2tc pointer = thin_pointer(value);
   expr2tc valid;
-  const bool slice = kind(info.pointee) == rust_typet::slice;
-  const size_t pointee =
-    slice ? mir.types.data[info.pointee].pointee : info.pointee;
   const auto &[align, size] =
     std::tie(mir.types.data[pointee].align, mir.types.data[pointee].size);
   if (align > 1)
@@ -4748,6 +4789,8 @@ expr2tc convertert::valid_fields(
                                          : rust_validity_kindt::by_type;
     if (rule == rust_validity_kindt::any)
       continue;
+    if (rule == rust_validity_kindt::none)
+      return gen_false_expr();
     const size_t member_type = info.fields.data[i];
     const expr2tc member = field(value, type, i);
     validity_walkt inner = walk;
