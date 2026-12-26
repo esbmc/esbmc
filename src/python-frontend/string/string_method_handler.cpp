@@ -3336,16 +3336,37 @@ exprt string_handler::handle_string_splitlines(
   return result;
 }
 
+// CPython raises ValueError when a str.format call mixes `{}` and `{0}`.
+static void raise_numbering_switch(
+  python_converter &converter,
+  const locationt &location,
+  const std::string &message)
+{
+  if (!converter.can_emit_operand_statement())
+    throw std::runtime_error("format() " + message);
+  converter.emit_guarded_raise(true_exprt(), "ValueError", message, location);
+}
+
 // The argument a str.format field names: the next positional one for `{}`,
 // the numbered one for `{0}`, else the keyword. Throws when there is none.
+// \p manual records whether a field has been numbered.
 static const nlohmann::json &format_field_argument(
   const nlohmann::json &call,
   const std::string &name,
-  size_t &next_auto)
+  size_t &next_auto,
+  bool &manual,
+  python_converter &converter,
+  const locationt &location)
 {
   const nlohmann::json &args = call["args"];
   if (name.empty())
   {
+    if (manual)
+      raise_numbering_switch(
+        converter,
+        location,
+        "cannot switch from manual field specification to automatic field "
+        "numbering");
     if (next_auto >= args.size())
       throw std::runtime_error("format() missing arguments");
     return args[next_auto++];
@@ -3354,6 +3375,13 @@ static const nlohmann::json &format_field_argument(
         return std::isdigit(c);
       }))
   {
+    if (next_auto > 0)
+      raise_numbering_switch(
+        converter,
+        location,
+        "cannot switch from automatic field numbering to manual field "
+        "specification");
+    manual = true;
     const size_t idx = static_cast<size_t>(std::stoull(name));
     if (idx >= args.size())
       throw std::runtime_error("format() argument index out of range");
@@ -3410,6 +3438,7 @@ exprt string_handler::handle_string_format(
   std::string result;
   result.reserve(format_str.size());
   size_t arg_index = 0;
+  bool manual_numbering = false;
   // The call as an f-string, taken when a field's value is a name: the text
   // folded up to `folded` is already in it.
   nlohmann::json joined = {{"_type", "JoinedStr"}, {"values", nullptr}};
@@ -3449,7 +3478,8 @@ exprt string_handler::handle_string_format(
       if (name.find_first_of("!.[") != std::string::npos)
         return build_nondet_string_fallback(location);
 
-      const nlohmann::json &node = format_field_argument(call, name, arg_index);
+      const nlohmann::json &node = format_field_argument(
+        call, name, arg_index, manual_numbering, converter_, location);
       if (result.size() > folded)
         joined["values"].push_back(fstring_part(call, result.substr(folded)));
       joined["values"].push_back(fstring_part(call, fmt_spec, &node));
