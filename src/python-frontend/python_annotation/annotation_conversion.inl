@@ -3935,6 +3935,35 @@ std::string python_annotation<Json>::imported_call_type(const Json &call)
                 : "";
 }
 
+/// "list" or "set" for a list or set display, else @p other.
+template <class Json>
+std::string
+display_container_type(const Json &node, const std::string &other = "")
+{
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  return kind == "List" ? "list" : kind == "Set" ? "set" : other;
+}
+
+template <class Json>
+std::string python_annotation<Json>::temporary_receiver_type(const Json &call)
+{
+  // A temporary such as ({1, 2, 3} - {1}) or [1, 2] has no symbol name, so
+  // object lookup fails.
+  const Json receiver = call["func"].value("value", Json());
+  if (receiver.is_object() && receiver.value("_type", "") == "BinOp")
+  {
+    const std::string type = get_type_from_binary_expr(receiver, ast_);
+    return type.empty() ? "Any" : type;
+  }
+  const std::string display = display_container_type(receiver);
+  const std::string method = call["func"].value("attr", "");
+  if (display.empty())
+    return "";
+  if (method == "pop")
+    return "Any";
+  return method == "count" || method == "index" ? "int" : display;
+}
+
 template <class Json>
 std::string python_annotation<Json>::get_type_from_method(const Json &call)
 {
@@ -4429,17 +4458,8 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
 
   if (obj_node.empty())
   {
-    // Method call on temporary expression (e.g., ({1,2,3}-{1}).pop()).
-    // Such values have no symbol name, so object lookup fails.
-    if (
-      obj.empty() && call["func"].contains("value") &&
-      call["func"]["value"].contains("_type") &&
-      call["func"]["value"]["_type"] == "BinOp")
-    {
-      std::string inferred_expr_type =
-        get_type_from_binary_expr(call["func"]["value"], ast_);
-      return inferred_expr_type.empty() ? "Any" : inferred_expr_type;
-    }
+    if (const std::string type = temporary_receiver_type(call); !type.empty())
+      return type;
 
     // Check if obj is a class name
     Json class_node = json_utils::find_class(ast_["body"], obj);
@@ -4514,7 +4534,8 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
     (obj_type.empty() || obj_type == called))
     constructed = called;
   if (obj_type.empty())
-    obj_type = constructed.empty() ? "Any" : constructed;
+    obj_type =
+      constructed.empty() ? display_container_type(value, "Any") : constructed;
 
   // Handle built-in types
   if (type_utils::is_builtin_type(obj_type))
@@ -4554,10 +4575,11 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
        call["func"]["attr"] == "count" || call["func"]["attr"] == "find" ||
        call["func"]["attr"] == "rfind"))
       return "int";
-    // list.pop() returns an element, never the list (#4797).
+    // list.pop() and set.pop() return an element, never the container
+    // (#4797).
     if (
-      obj_type == "list" && call["func"].contains("attr") &&
-      call["func"]["attr"] == "pop")
+      (obj_type == "list" || obj_type == "set") &&
+      call["func"].contains("attr") && call["func"]["attr"] == "pop")
       return "Any";
     // setdefault/get/pop return the value, not the dict — recover its
     // container shape from the default arg when the dict is untyped.
