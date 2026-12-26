@@ -573,8 +573,9 @@ public:
   }
 
   /** Overwrite (merge=false) or union-into (merge=true) the object map
-   *  recorded for the given entry. Only a genuine change writes the map, so a
-   *  no-op update never breaks the record's structural sharing. */
+   *  recorded for the given entry; a carried one is always merged. Only a
+   *  genuine change writes the map, so a no-op update never breaks the
+   *  record's structural sharing. */
   bool update_object_map(const entryt &e, const object_mapt &om, bool merge)
   {
     irep_idt key = entry_key(e);
@@ -590,7 +591,7 @@ public:
     // superseded (overwrite) or unioned into a fresh copy (merge), so copying
     // it off `cur` would be wasted.
     entryt upd(cur->identifier, cur->suffix);
-    if (merge)
+    if (merge || carried.count(id2string(key)))
     {
       upd.object_map = cur->object_map;
       if (!make_union(upd.object_map, om))

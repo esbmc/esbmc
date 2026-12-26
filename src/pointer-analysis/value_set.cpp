@@ -2124,10 +2124,7 @@ void value_sett::assign_rec(
   {
     std::string identifier = to_symbol2t(lhs).get_symbol_name();
 
-    update_object_map(
-      entryt(identifier, suffix),
-      values_rhs,
-      add_to_sets || carried.count(identifier + suffix));
+    update_object_map(entryt(identifier, suffix), values_rhs, add_to_sets);
   }
   else if (is_dynamic_object2t(lhs))
   {
