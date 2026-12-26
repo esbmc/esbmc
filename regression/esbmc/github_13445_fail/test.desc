@@ -1,0 +1,5 @@
+CORE
+main.c
+--64 --k-induction --k-step-factor 2 --max-inductive-step 3 --max-k-step 2000
+^Bug found \(k = 1023\)$
+^VERIFICATION FAILED$

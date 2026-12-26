@@ -182,7 +182,7 @@ UNIT_CRATES = (
     ("dedup_by", SMALL + "    v.dedup_by(|_, _| true);\n", "v.len() == n.min(1)", "v.len() == n"),
     ("deref", UNIT + "    let s: &[()] = &v;\n", "s.len() == n", "s.is_empty()"),
     ("leak", UNIT + "    let s = v.leak();\n", "s.len() == n", "s.is_empty()"),
-    ("into_iter", SMALL + "    let mut it = v.into_iter();\n    let x = it.next();\n",
+    ("into_iter", UNIT + "    let mut it = v.into_iter();\n    let x = it.next();\n",
      "x.is_some() == (n > 0) && it.len() == n.saturating_sub(1)", "it.len() == n"),
     ("extend_trusted", SMALL + "    v.extend((0..2).map(|_| ()));\n", "v.len() == n + 2",
      "v.len() == n"),

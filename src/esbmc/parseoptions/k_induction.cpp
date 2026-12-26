@@ -187,6 +187,19 @@ int esbmc_parseoptionst::build_k_induction_child_program(optionst &options)
   return -1;
 }
 
+// The base case catches up to a k another process reached, which a k that
+// skips values could jump past, so the processes keep the plain increment
+// (#13445).
+#ifndef _WIN32
+static void require_plain_k_step(const cmdlinet &cmdline)
+{
+  if (strtol(cmdline.getval("k-step-factor"), nullptr, 10) == 1)
+    return;
+  log_error("--k-step-factor is not supported with --k-induction-parallel");
+  exit(1);
+}
+#endif
+
 // This is the parallel version of k-induction algorithm.
 // This is an old implementation and should be revisited sometime in the
 // future.
@@ -196,6 +209,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   log_error("Windows does not support parallel kind");
   abort();
 #else
+  require_plain_k_step(cmdline);
+
   // Pipes for communication between processes
   int forward_pipe[2], backward_pipe[2];
 
@@ -830,9 +845,12 @@ void esbmc_parseoptionst::record_base_case_cut_loops(
   base.set_option("multi-property", false);
   base.set_option("smt-during-symex", false);
   // The equation below is not a runtime_encoded_equationt, which these probes
-  // dereference (#12458).
+  // dereference (#12458, #13210).
   for (const char *probe :
-       {"smt-symex-guard", "smt-symex-assert", "smt-symex-assume"})
+       {"smt-symex-guard",
+        "smt-symex-assert",
+        "smt-symex-assume",
+        "smt-thread-guard"})
     base.set_option(probe, false);
 
   const namespacet ns(context);

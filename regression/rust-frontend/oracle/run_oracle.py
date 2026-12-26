@@ -30,8 +30,9 @@ for FAILED the check ESBMC reported (same line and message).
 A FAILED fixture whose source contains `esbmc-oracle: enclosure draws` may
 have extra values after its inputs in ESBMC's counterexample: the nondet
 results ESBMC draws for enclosures such as `powi`, which natively the library
-computes, and for the bits of a NaN stored in a union, which natively the
-hardware picks.
+computes, for the bits of a NaN stored in a union, which natively the
+hardware picks, and for the iteration order of a hash table, if the failure
+does not depend on it.
 
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
@@ -152,6 +153,10 @@ KANI_UNWIND = {
     "vec_drop_into_iter_pass": 4,
     "vec_drop_into_iter_fail": 4,
     "vec_into_iter_box_pass": 4,
+    "vec_into_iter_zst_for_pass": 4,
+    "vec_into_iter_zst_for_fail": 4,
+    "vec_into_iter_zst_drop_pass": 4,
+    "vec_into_iter_zst_drop_fail": 4,
     "vec_for_ref_pass": 4,
     "vec_for_ref_last_fail": 4,
     "vec_for_ref_wide_pass": 4,
