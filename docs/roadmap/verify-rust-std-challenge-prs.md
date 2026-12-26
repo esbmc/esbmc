@@ -4528,7 +4528,7 @@ Next: esbmc#13541; then `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_
 
 ### Challenge 23 (`Vec` part 1): `into_iter` of zero-sized elements (PR vrs/iterate-zero-sized)
 
-Status: in progress (`vrs/iterate-zero-sized`, esbmc#13556): the full Rust suite is still running. Chosen as the next item of the entry for
+Status: done in this PR (`vrs/iterate-zero-sized`, esbmc#13556). Chosen as the next item of the entry for
 `Vec::from_raw_parts` (esbmc#13551).
 
 `vec::IntoIter` counts elements of size zero by the distance between two pointers, one of them a `NonNull`
@@ -4559,6 +4559,6 @@ and stay rejected. A loop over a `vec::IntoIter`, or its drop when elements with
 `--incremental-bmc`.
 
 **CI.** `vec_option_bool_mixed_pass` exceeds 120 s under Z3 4.8.12 on master, which fails the Rust job of
-esbmc#13551; esbmc#13553 changes the fixture. Earlier entries measured with Z3 4.13.3.
+esbmc#13551; esbmc#13553 changes the fixture, and this PR takes that commit. Earlier entries measured with Z3 4.13.3.
 
 Next: `<[T; N]>::try_from(Vec<T>)` (4 crates), then `extend_from_within` of a zero-sized `T` of alignment 4 (2).
