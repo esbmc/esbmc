@@ -361,15 +361,9 @@ exprt python_list::build_list_from_range(
     return std::nullopt;
   };
 
-  // Extract all arguments
-  std::optional<long long> arg0 = extract_constant(range_args[0]);
-  std::optional<long long> arg1;
-  std::optional<long long> arg2;
-
-  if (range_args.size() > 1)
-    arg1 = extract_constant(range_args[1]);
-  if (range_args.size() > 2)
-    arg2 = extract_constant(range_args[2]);
+  std::optional<long long> args[3];
+  for (size_t i = 0; i < range_args.size(); ++i)
+    args[i] = extract_constant(range_args[i]);
 
   // A float would be read as the integer its bits spell.
   if (float_arg && converter.can_emit_operand_statement())
@@ -382,10 +376,10 @@ exprt python_list::build_list_from_range(
     return python_list(converter, element).build_list_from_exprs({});
   }
 
-  // Check if all required arguments are constant
-  const bool all_constant = arg0.has_value() &&
-                            (range_args.size() <= 1 || arg1.has_value()) &&
-                            (range_args.size() <= 2 || arg2.has_value());
+  const bool all_constant = std::all_of(
+    args, args + range_args.size(), [](const std::optional<long long> &arg) {
+      return arg.has_value();
+    });
 
   // Handle symbolic (non-constant) case
   if (!all_constant)
@@ -395,7 +389,8 @@ exprt python_list::build_list_from_range(
   }
 
   // All arguments are constant
-  return build_concrete_range(converter, range_args, element, arg0, arg1, arg2);
+  return build_concrete_range(
+    converter, range_args, element, args[0], args[1], args[2]);
 }
 
 exprt python_list::build_list_from_tuple(
