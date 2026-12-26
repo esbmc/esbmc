@@ -4385,3 +4385,7 @@ value, and padding that a typed write makes uninitialised again.
 
 Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
 esbmc#13400 and `Vec::from_raw_parts`. esbmc#13361 is claimed (esbmc#13503).
+
+### Native frontend: reads of uninitialised stack memory (esbmc#13501)
+
+Status: in progress (this PR, `vrs/fix-13501-uninit-stack`).
