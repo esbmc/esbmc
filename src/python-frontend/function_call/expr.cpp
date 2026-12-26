@@ -8087,6 +8087,9 @@ static typet forward_return_type(
   const nlohmann::json &ast,
   const type_handler &types)
 {
+  // A def the preprocessor marked returns a tagged value (#13314).
+  if (func_node.contains("esbmc_tagged_return"))
+    return types.get_tagged_object_type();
   if (ret_cls == "str")
     return gen_pointer_type(char_type());
   const typet type = types.get_typet(ret_cls);
