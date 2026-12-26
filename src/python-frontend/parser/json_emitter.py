@@ -90,20 +90,20 @@ def _node_bound_names(node: ast.stmt) -> set[str]:
     return set()
 
 
-def _filter_nodes_for_import(tree: ast.Module, elements_to_import) -> list[ast.stmt]:
-    """Return the subset of ``tree.body`` selected by ``elements_to_import``.
+def _is_module_level_call(node: ast.stmt) -> bool:
+    """Whether ``node`` is a call statement, which runs whenever the module is
+    imported, whatever names the import binds, and may rebind one of them
+    through ``global`` (#13444)."""
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
 
-    Beyond the explicitly imported names, retain every top-level definition or
-    global *transitively* referenced by them, computed as a fixpoint over
-    ``get_referenced_names``. An imported class whose method reads a module
-    global — or calls a sibling helper that itself reads one — keeps that
-    global in the emitted body, matching CPython's rule that the global resolves
-    against its defining module at call time (GitHub #4984). The closure only
-    ever adds nodes, so it cannot drop anything the previous one-hop scan kept."""
-    if not elements_to_import:
-        return []
 
+def _required_names(tree: ast.Module, elements_to_import) -> set[str]:
+    """The imported names, those that the module's call statements read, and
+    every top-level name they transitively reference."""
     required = {elem_info.name for elem_info in elements_to_import}
+    for node in tree.body:
+        if _is_module_level_call(node):
+            required |= get_referenced_names(node)
     worklist = list(required)
     while worklist:
         name = worklist.pop()
@@ -114,7 +114,25 @@ def _filter_nodes_for_import(tree: ast.Module, elements_to_import) -> list[ast.s
                 if ref not in required:
                     required.add(ref)
                     worklist.append(ref)
+    return required
 
+
+def _filter_nodes_for_import(tree: ast.Module, elements_to_import) -> list[ast.stmt]:
+    """Return the subset of ``tree.body`` selected by ``elements_to_import``.
+
+    Beyond the explicitly imported names, retain every top-level definition or
+    global *transitively* referenced by them, computed as a fixpoint over
+    ``get_referenced_names``. An imported class whose method reads a module
+    global — or calls a sibling helper that itself reads one — keeps that
+    global in the emitted body, matching CPython's rule that the global resolves
+    against its defining module at call time (GitHub #4984). The closure only
+    ever adds nodes, so it cannot drop anything the previous one-hop scan kept.
+    A call statement is kept too, with what it reads, since CPython runs it on
+    import (#13444)."""
+    if not elements_to_import:
+        return []
+
+    required = _required_names(tree, elements_to_import)
     filtered_nodes = []
     for node in tree.body:
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -124,7 +142,7 @@ def _filter_nodes_for_import(tree: ast.Module, elements_to_import) -> list[ast.s
         elif isinstance(node, (ast.AnnAssign, ast.Assign)):
             if _node_bound_names(node) & required:
                 filtered_nodes.append(node)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        elif isinstance(node, (ast.Import, ast.ImportFrom)) or _is_module_level_call(node):
             filtered_nodes.append(node)
     return filtered_nodes
 
@@ -199,8 +217,7 @@ def generate_ast_json(
         # rejects the whole file with a byte offset rather than a location.
         # tag_nonfinite_floats rewrites every one a Constant carries, so
         # reaching here means a later pass produced one; fail at the source.
-        json.dump(
-            ast_json, json_file, indent=4, ensure_ascii=False, allow_nan=False)
+        json.dump(ast_json, json_file, indent=4, ensure_ascii=False, allow_nan=False)
 
 
 def emit_file_as_json(
