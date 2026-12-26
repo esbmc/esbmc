@@ -4634,3 +4634,8 @@ and stay rejected. A loop over a `vec::IntoIter`, or its drop when elements with
 esbmc#13551; esbmc#13553 changes the fixture, and this PR takes that commit. Earlier entries measured with Z3 4.13.3.
 
 Next: `<[T; N]>::try_from(Vec<T>)` (4 crates), then `extend_from_within` of a zero-sized `T` of alignment 4 (2).
+
+### Challenge 10 (`String`): `from_utf16le`, `from_utf16be` and their `_lossy` forms (PR vrs/string-from-utf16)
+
+Status: in progress (this PR). 16 of the 24 Ch10 crates still rejected on master stop at the call in the crate:
+rustc exports no MIR for these functions.
