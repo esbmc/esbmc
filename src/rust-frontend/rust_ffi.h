@@ -323,8 +323,9 @@ struct rust_validityt
 // A dyn has, for each concrete type coerced to it, the vtable tag and the index
 // of that type, of any entry, as two words of discriminants.
 // align and size are rustc's, in bytes, or 0 for an unsized type.
-// validity, if not empty, restricts each field of a struct, or the address in a
-// reference; a raw pointer, which has the same kind, has none.
+// validity, if not empty, restricts each field of a struct, the address in a
+// reference (a raw pointer, which has the same kind, has none) or the niche
+// that holds the tag of an enum.
 struct rust_type_infot
 {
   rust_typet kind;

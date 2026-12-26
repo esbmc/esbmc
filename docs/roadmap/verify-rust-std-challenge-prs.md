@@ -4380,7 +4380,7 @@ crates keep these verdicts and all 2015 Rust fixtures pass under both solvers.
 Bounded evidence (3 elements); no challenge is solved.
 
 **Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
-(esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum; padding of a `Box::new`
+(esbmc#13501, fixed below); an uninitialised payload of an enum; padding of a `Box::new`
 value, and padding that a typed write makes uninitialised again.
 
 Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
@@ -4421,3 +4421,75 @@ Bounded evidence (arrays of 3 elements); no challenge is solved.
 Next: initialisation tracking on the stack (esbmc#13501), esbmc#13509 and esbmc#13508, all false
 proofs; then `MaybeUninit::assume_init` (esbmc#13400), which needs esbmc#13501
 to be sound, and `Vec::from_raw_parts`.
+
+### Native frontend: reads of uninitialised stack memory (esbmc#13501)
+
+Status: done in this PR (`vrs/fix-13501-uninit-stack`, esbmc#13529). Chosen by the rule that a wrong verdict
+outranks a missing feature; `MaybeUninit::assume_init` (esbmc#13400) also needs it to be sound.
+
+The byte that esbmc#12850 follows may now also be one of a `MaybeUninit::uninit()`. It moves with copies by
+value, arguments, results and `Box::new`, and writes to a local by name initialise it.
+
+Measured 2026-12-26 on ESBMC 8.9.0, master `cc025a420` with and without this PR, Linux x86_64, LLVM 18.1.3,
+Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged) except the Ch8 and Ch30 crates' code. CBMC was run only through Kani 0.69.0 on
+the fixtures.
+
+52 fixtures, 49 of them new: master fails the 25 that read uninitialised memory, this PR passes all under
+both solvers, and Miri agrees with all.
+
+False alarms: none found. Of the 1745 crates of the generators with `unsafe` (without
+`immutable_static_harnesses.py`), 280 are lowered differently. Plain `esbmc main.rs`, 20 s:
+
+| Crates lowered differently | Bitwuzla and Z3, the same on master and with this PR |
+|---|---|
+| `uninit_vec` (224) | 224 as expected |
+| Ch23 (30) | 24 as expected, 6 without a verdict |
+| Ch17 `get_disjoint_unchecked_mut` (4) | 4 as expected |
+| Ch8 (22) | no verdict in the 12 (Bitwuzla) and 9 (Z3) measured before the last change; the others were not run |
+
+The time for the first three rows grows by 5% under Z3 and by less than 1% under Bitwuzla.
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, false proofs.** Bytes of a union outside the field it was built with (esbmc#13531, found on
+the way), an uninitialised payload of an enum, and padding, as for the heap.
+
+Next: `MaybeUninit::assume_init` (esbmc#13400), then `Vec::from_raw_parts`.
+
+### Native frontend: discriminant reads of an invalid niche tag (esbmc#13509)
+
+Status: done in this PR (`vrs/fix-13509-niche-tag-range`, esbmc#13511). Chosen by the rule that a wrong
+verdict outranks a missing feature: 28 of the 31 files in `doc/src/challenges` exclude "Producing an
+invalid value". Of the other open false proofs, esbmc#12850 (esbmc#13497) and esbmc#13361
+(esbmc#13503) are claimed, and esbmc#13501 and esbmc#13508 build on those PRs.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `bc108fd23` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla and Z3 4.13.3; nothing is copied from
+verify-rust-std (`583ec8f9c776`, unchanged) except the Ch8 and Ch30 crates' code. CBMC was not run on
+these crates: Kani 0.69.0 does not support the check for `Option<char>`.
+
+`scripts/vrs/niche_tag_harnesses.py` writes 70 crates: 5 enums (`Option<char>`,
+`Option<Option<char>>`, three variants over a `char`, `Option` of an enum with a gap between its
+discriminants, `Option<Ordering>`) whose bits are nondeterministic and whose discriminant alone is read
+in 7 ways. Miri agrees with the 70 expected verdicts on 6 to 9 boundary inputs each. Plain
+`esbmc main.rs`, 60 s:
+
+| Result (70 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 42 (60%) | 70 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 21 (30%) | 0 |
+| wrong verdict (FAILED, expected SUCCESSFUL) | 7 (10%) | 0 |
+
+The false alarms were the `Option` of the enum with a gap: rustc reads its tag anywhere in the range of
+the inner discriminants. None found in the other generators' crates: of the 1521 with `unsafe` (without
+`immutable_static_harnesses.py`), none is lowered differently.
+
+Bounded evidence; no challenge is solved.
+
+**Not covered, false proofs.** An enum that has a niche in Rust but a tag of its own here, which the write
+does not reach (esbmc#13508): `Option<bool>`, `Option<(char, ())>`, an enum with an uninhabited variant.
+
+Next: esbmc#13501 and esbmc#13508 once esbmc#13497 and esbmc#13503 are merged, both false proofs; then
+`MaybeUninit::assume_init` (esbmc#13400, 28 crates of `invalid_local_harnesses.py`) and
+`Vec::from_raw_parts`.

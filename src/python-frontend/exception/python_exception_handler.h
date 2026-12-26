@@ -159,6 +159,11 @@ public:
   exprt
   gen_exception_raise(const std::string &exc, const std::string &message) const;
 
+  /// The one argument whose str() is the message of a builtin exception built
+  /// from @p args: their text when all are constants, the lone argument
+  /// itself, else `"(" + repr(a) + ", " + ... + ")"` (#12711).
+  nlohmann::json message_argument(const nlohmann::json &args) const;
+
 private:
   python_converter &converter_;
   type_handler &type_handler_;

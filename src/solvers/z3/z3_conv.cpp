@@ -87,30 +87,45 @@ static z3::config &context_config(z3::config &&cfg, const optionst &options)
   return static_cast<z3::config &>(cfg);
 }
 
+/// How long `qfbv`, then `smt`, has to decide a bit-vector goal before the
+/// next tactic takes it. `qfbv` decides builtin_overflow_generic in under
+/// 0.1 s, and `smt` the loop invariant of github_12552 in about 2 s.
+static constexpr unsigned bv_tactic_time_limit_ms = 10000;
+
 z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   : smt_solver_baset(_ns, _options),
     array_iface(true, true),
     fp_convt(this),
     z3_ctx(context_config(z3::config(), _options)),
-    /* A goal in pure bit-vector logic goes to the `qfbv` tactic: the lazy
-     * bit-blasting of `smt` does not finish on a widening multiplication
-     * overflow check (builtin_overflow_generic). Otherwise `smt` is incomplete
-     * for nonlinear real arithmetic, which the integer/real encoding (--ir)
-     * produces from a float multiplication, and the relevancy=0 below makes it
-     * give up rather than grind: it reports "incomplete (theory arithmetic)",
-     * which reaches the user as "SMT solver failed" with no verdict. Fall back
-     * to the complete NRA procedure, which declines any goal outside QF_NRA and
-     * leaves the result unknown exactly as before. */
-    solver((z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
-            z3::tactic(z3_ctx, "simplify") &
-            z3::tactic(
-              z3_ctx,
-              Z3_tactic_cond(
-                z3_ctx,
-                z3::probe(z3_ctx, "is-qfbv"),
-                z3::tactic(z3_ctx, "qfbv"),
-                z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
-             .mk_solver())
+    /* A goal in pure bit-vector logic goes to `qfbv`: the lazy bit-blasting
+     * of `smt` does not finish on a widening multiplication overflow check
+     * (builtin_overflow_generic). `qfbv` does not finish on the loop invariant
+     * of github_12552, which `smt` answers in seconds, so a goal `qfbv` has
+     * not decided within bv_tactic_time_limit_ms goes to `smt` instead. One
+     * `smt` has not decided in that time either goes back to `qfbv`, now with
+     * no limit: `qfbv` takes 18 s on the base case of the Rust test
+     * binary_heap_concrete_pass, which `smt` does not finish.
+     *
+     * Otherwise `smt` is incomplete for nonlinear real arithmetic, which the
+     * integer/real encoding (--ir) produces from a float multiplication, and
+     * the relevancy=0 below makes it give up rather than grind: it reports
+     * "incomplete (theory arithmetic)", which reaches the user as "SMT solver
+     * failed" with no verdict. Fall back to the complete NRA procedure, which
+     * declines any goal outside QF_NRA and leaves the result unknown exactly
+     * as before. */
+    solver(
+      (z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
+       z3::tactic(z3_ctx, "simplify") &
+       z3::tactic(
+         z3_ctx,
+         Z3_tactic_cond(
+           z3_ctx,
+           z3::probe(z3_ctx, "is-qfbv"),
+           z3::try_for(z3::tactic(z3_ctx, "qfbv"), bv_tactic_time_limit_ms) |
+             z3::try_for(z3::tactic(z3_ctx, "smt"), bv_tactic_time_limit_ms) |
+             z3::tactic(z3_ctx, "qfbv"),
+           z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
+        .mk_solver())
 {
   if (_options.get_bool_option("smt-assumptions"))
     solver = z3::solver(z3_ctx);
