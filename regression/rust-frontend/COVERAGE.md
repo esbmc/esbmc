@@ -6529,3 +6529,40 @@ Named by the `HashMap` increment (#13542). No irep2 extension, no FFI change, no
 - Limitations: those in the matrix row.
 - Next run: the growth of the table (`hash_map_growth_dangling_fail`, `hash_set_growth_dangling_fail`), a false
   proof; then `{:x}` and `{:04}` of `format!`.
+
+## `format!` options increment
+
+Named next by the `format!` increment. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 18): `format_width_*`, `format_radix_*`, `format_hex_symbolic_*`, `format_align_*`, `format_options_pass`,
+  `unsupported_format_precision`, `_fill` and `_debug_hex`. Master rejects the 15 with a verdict.
+  `unsupported_format_width` now takes the width from an argument, and `unsupported_closure_fn_pointer_body` a precision, as
+  their old `{:>4}` is supported.
+- GOTO of `format!("{n:x}")`: `_24=1610612768` (`3 << 29 | ' '`, no alignment), `_25=0`, then
+  `<u8 as esbmc::format::Radix>::lower_hex_with(_22, _23, _24, _25)`, whose `pad_integral` keeps an overflow assertion on
+  each length.
+- `oracle/format_options.rs`: 3771339 comparisons of the runtime with std agree. The oracle now reads literals with leading
+  zeros, such as the `04` of `{:04}`.
+- Rust fixtures, `testing_tool.py --timeout 120`, 4 jobs, `CORE`, `KNOWNBUG` and `THOROUGH`, after merging master
+  `87af3f57a`: Bitwuzla 2491/2491, Z3 2491/2491. Unit tests: 995/995. Built with LLVM 22.1.6.
+- Native oracle: 15/15 agree. Kani 0.69.0: 3/15 agree (`format_align_text_fail`, `format_hex_symbolic_*`), the other 12
+  give no verdict in 120 s.
+- Mutation (Bitwuzla): each of 22 mutants fails at least one fixture. Dropped: `0`, `+`, `#`, the fill of numbers, the fill of
+  text, the width. Wrong: the default alignment of numbers, that of text, the centre, bytes counted for characters, the sign or
+  the prefix not counted, the digits of `{:x}` or `{}` miscounted, zeros after the digits, spaces for zeros, one length for every
+  `char`, `{:X}` or `{:o}` as `{:x}`. Accepted by the driver: a precision, another fill, `{:x?}`.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped), Bitwuzla, 30 s, 3 GB.
+  No harness changes outcome.
+
+| Outcome (per harness) | master `87af3f57a` | this PR |
+|---|---|---|
+| verdict matches Kani | 319 (39.4%) | 319 (39.4%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 41 (5.1%) | 41 (5.1%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. `{}` of a symbolic `char` or `bool` without options still does not end in plain BMC,
+  since only the methods with options branch on the length.
+- Next run: that branch for plain `{}`; then `write!` to a `String` and user `Display` impls.
