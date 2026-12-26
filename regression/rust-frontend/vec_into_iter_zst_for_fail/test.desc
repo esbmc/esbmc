@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+^  assertion failed: n < 2$
+^VERIFICATION FAILED$
