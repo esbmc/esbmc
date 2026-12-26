@@ -1,2 +1,3 @@
 regression/python/operator_index
 regression/python/operator_index_fail
+regression/python/operator_index_float_fail
