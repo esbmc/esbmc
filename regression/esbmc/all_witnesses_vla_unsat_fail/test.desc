@@ -1,0 +1,5 @@
+CORE
+main.c
+--all-witnesses
+UNSAT after 4 witnesses
+^VERIFICATION FAILED$

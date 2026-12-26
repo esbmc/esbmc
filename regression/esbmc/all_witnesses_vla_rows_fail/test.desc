@@ -1,0 +1,7 @@
+CORE
+main.c
+--all-witnesses
+WITH \[1:=ARRAY_OF\(0\) WITH \[1400:=5\]\]$
+WITH \[1:=ARRAY_OF\(0\) WITH \[1400:=6\]\]$
+UNSAT after 4 witnesses
+^VERIFICATION FAILED$
