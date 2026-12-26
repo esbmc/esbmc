@@ -1,2 +1,3 @@
 regression/python/list_str_slice
 regression/python/list_str_slice_fail
+regression/python/list_str_slice_name_fail
