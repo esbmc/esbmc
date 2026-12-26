@@ -188,6 +188,7 @@ enum Op {
     Aligned = 113,
     FloatMin = 114,
     FloatMax = 115,
+    VecRaw = 116,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -2488,6 +2489,11 @@ fn free_op<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Op {
         Some(inner) if zero_sized(tcx, inner) => Op::Goto,
         _ => Op::Free,
     }
+}
+// `Vec::from_raw_parts`, whose element type is always sized.
+fn vec_from_raw_parts(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.def_path_str(def) == "std::vec::Vec::<T>::from_raw_parts"
 }
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -7325,7 +7331,8 @@ fn lower<'tcx>(
                 // `unchecked_mul`, `unchecked_neg`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
                 // are lowered in place with its checks, `Vec::set_len` runs alloc's
-                // body with its capacity check, the atomic types'
+                // body with its capacity check, `Vec::from_raw_parts` asserts its
+                // allocation contract (`VecRaw` below), the atomic types'
                 // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
@@ -7337,6 +7344,7 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
+                    && !vec_from_raw_parts(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !box_from_raw(tcx, id, fn_args)
                     && !assume_init_method(tcx, id)
@@ -7541,16 +7549,18 @@ fn lower<'tcx>(
                         });
                     }
                 }
+                // The layout of `T` for the raw-pointer methods below.
+                let element_layout = |fn_args: ty::GenericArgsRef<'tcx>| {
+                    let env = ty::TypingEnv::fully_monomorphized();
+                    tcx.layout_of(env.as_query_input(fn_args.type_at(0)))
+                        .or_else(|_| ctx.fail(term.source_info.span, "layout"))
+                };
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
                 // then the value), which alloc's body does not check.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && rc_raw_method(tcx, id, fn_args) {
-                        let env = ty::TypingEnv::fully_monomorphized();
-                        let layout = tcx
-                            .layout_of(env.as_query_input(fn_args.type_at(0)))
-                            .map_err(|_| ())
-                            .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
+                        let layout = element_layout(fn_args)?;
                         let align = layout.align.abi.bytes().max(8);
                         let offset = 16u64.next_multiple_of(layout.align.abi.bytes());
                         let size = (offset + layout.size.bytes()).next_multiple_of(align);
@@ -7573,15 +7583,11 @@ fn lower<'tcx>(
                 // `NonNull` checks. No box of a `T` without values is valid.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
-                        let env = ty::TypingEnv::fully_monomorphized();
-                        let boxed = fn_args.type_at(0);
-                        let layout = tcx
-                            .layout_of(env.as_query_input(boxed))
-                            .map_err(|_| ())
-                            .or_else(|_| ctx.fail(term.source_info.span, "layout"))?;
+                        let layout = element_layout(fn_args)?;
                         if layout.is_uninhabited() {
                             let (local, mut projection) = ctx.operand_place(&pointer.node)?;
                             projection.push(Projection::Deref);
+                            let boxed = fn_args.type_at(0);
                             ctx.push_validity(ctx.slot(local, projection), boxed, false)?;
                         }
                         let pointer = ctx.operand(&pointer.node)?;
@@ -7598,6 +7604,26 @@ fn lower<'tcx>(
                         };
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement { line, ..check });
+                    }
+                }
+                // `Vec::from_raw_parts` takes the parts of another `Vec`, or an
+                // allocation made for one: alloc's body checks only that the
+                // pointer is not null and that the length fits the capacity.
+                if let [pointer, _, capacity] = &args[..] {
+                    if ctx.user_unsafe && vec_from_raw_parts(tcx, id) {
+                        let layout = element_layout(fn_args)?;
+                        let pointer = ctx.operand(&pointer.node)?;
+                        let capacity = ctx.operand(&capacity.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::VecRaw,
+                            line,
+                            lhs: pointer,
+                            rhs: capacity,
+                            overflow: layout.size.bytes() as usize,
+                            variant: layout.align.abi.bytes() as usize,
+                            ..Default::default()
+                        });
                     }
                 }
                 // `as_ref` and `as_mut` of a raw slice pointer: the reference
