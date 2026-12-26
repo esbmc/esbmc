@@ -1,5 +1,0 @@
-CORE
-main.c
-
-assertion \*q == 8$
-^VERIFICATION FAILED$

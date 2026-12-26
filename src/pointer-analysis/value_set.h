@@ -474,6 +474,19 @@ public:
     return !carried.count(name) && values.erase(name);
   }
 
+  /** Record the current set of @p sym under the SSA name @p generation too,
+   *  when it is a pointer-width integer that holds an object's address: a
+   *  propagated copy of that generation outlives the set of @p sym (#13398). */
+  void record_generation(const expr2tc &sym, const expr2tc &generation);
+
+  /** Whether record_generation() stored a set for @p sym. */
+  bool has_generation(const symbol2t &sym) const
+  {
+    return (sym.rlevel == symbol2t::renaming_level::level2 ||
+            sym.rlevel == symbol2t::renaming_level::level2_global) &&
+           values.find(sym.get_symbol_name()) != nullptr;
+  }
+
   /** Remove the value sets of an object of @p type named @p id: its own and
    *  those of its members and elements, keyed by @p id plus a `.member` or
    *  `[]` suffix. Linear in the type, where scanning the map for @p id would

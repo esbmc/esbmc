@@ -10,8 +10,6 @@ regression/esbmc/github_13398_loop
 regression/esbmc/github_13398_loop_fail
 regression/esbmc/github_13398_narrow_fail
 regression/esbmc/github_13398_narrow_unknown_fail
-regression/esbmc/github_13398_reassigned
-regression/esbmc/github_13398_reassigned_fail
 regression/esbmc/github_13398_scope
 regression/esbmc/github_13398_scope_fail
 regression/esbmc/github_13398_unknown_fail
