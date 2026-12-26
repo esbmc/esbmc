@@ -143,9 +143,13 @@ static bool is_aggregate_address(const type2tc &from, const type2tc &to)
           (is_bv_type(to) && to->get_width() == config.ansi_c.pointer_width()));
 }
 
-/// The paths of the members at the start of @p from that can hold an address.
-static std::vector<std::string>
-leading_address_paths(const type2tc &from, const namespacet &ns)
+/// The paths of the members of @p from that can hold an address and start at an
+/// offset in [@p first, @p last]. No member starts at a negative offset.
+static std::vector<std::string> address_paths(
+  const type2tc &from,
+  const BigInt &first,
+  const BigInt &last,
+  const namespacet &ns)
 {
   const unsigned width = config.ansi_c.pointer_width();
   std::vector<std::string> paths;
@@ -153,8 +157,10 @@ leading_address_paths(const type2tc &from, const namespacet &ns)
        {pointer_type2tc(get_empty_type()),
         get_uint_type(width),
         get_int_type(width)})
-    for (std::string &path : member_paths_at_offset(from, 0, target, ns, true))
-      paths.push_back(std::move(path));
+    for (BigInt offset = first; offset <= last; ++offset)
+      for (std::string &path :
+           member_paths_at_offset(from, offset, target, ns, true))
+        paths.push_back(std::move(path));
   return paths;
 }
 
@@ -176,9 +182,13 @@ void value_sett::get_cast_value_set(
   const bool from_aggregate = is_aggregate_address(from->type, expr->type);
   std::vector<std::string> paths;
   if (from_aggregate && suffix.empty())
-    paths = leading_address_paths(from->type, ns);
+    paths = address_paths(from->type, 0, 0, ns);
   if (paths.empty())
     paths.push_back(suffix);
+  // An aggregate read back from a byte buffer is a cast of its stitched bytes
+  // to it (#13564): any of its members may hold any address among those bytes.
+  if (is_scalar_type(from) && !is_scalar_type(expr))
+    paths.push_back("");
   for (const std::string &path : paths)
     get_value_set_rec_cached(from, cast_set, path, original_type, under_deref);
   // The address may also have been stored in pieces, which no member's set
@@ -1459,6 +1469,19 @@ void value_sett::get_byte_extract_value_set(
          ns))
     get_value_set_rec_cached(
       be.source_value, dest, path + suffix, original_type);
+
+  /* A store of an aggregate into a byte buffer extracts each byte from a cast
+   * of the whole to one integer (#13564). The byte may be part of any address
+   * that covers it. */
+  expr2tc whole = be.source_value;
+  while (is_bitcast2t(whole))
+    whole = to_bitcast2t(whole).from;
+  if (whole == be.source_value || is_scalar_type(whole) || !offset_known)
+    return;
+  const BigInt offset = to_constant_int2t(be.source_offset).value;
+  const BigInt first = offset + 1 - config.ansi_c.pointer_width() / 8;
+  for (const std::string &path : address_paths(whole->type, first, offset, ns))
+    get_value_set_rec_cached(whole, dest, path + suffix, original_type);
 }
 
 void value_sett::get_byte_stitching_value_set(
@@ -2487,7 +2510,9 @@ void value_sett::carry(
   }
   else if (is_array_type(t))
     carry(id, to_array_type(t).subtype, suffix + "[]");
-  else if (is_bv_type(t) || is_vector_type(t))
+  else if (
+    is_bv_type(t) || is_vector_type(t) ||
+    (is_pointer_type(t) && suffix.find("[]") != std::string::npos))
     carried.insert(id + suffix);
 }
 
