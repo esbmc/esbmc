@@ -2,4 +2,4 @@ CORE
 main.py
 
 ^VERIFICATION FAILED$
-Counter with a non-empty argument is not modelled
+main.py line 4 column 0$
