@@ -6258,8 +6258,8 @@ no FFI change and no shared code.
   `format_closure_pointer_pass` is its old program.
 - GOTO of `let n = 1u8; format!("a{n}")`: `_20=Vec::<u8>::new()`, `Vec::<u8>::extend_from_slice(_23, _22)`,
   `<u8 as esbmc::format::Display>::display(_25, _26)`.
-- Rust fixtures, `testing_tool.py --timeout 120`: on the branch with both
-  increments, Bitwuzla 0.9.0 2277/2277 and Z3 4.8.12 2277/2277, `KNOWNBUG` ones included. Built with LLVM 18.
+- Rust fixtures, `testing_tool.py --timeout 120`: after merging master `e2a764c89`, with both
+  increments, Bitwuzla 0.9.0 2289/2289 and Z3 4.8.12 2289/2289, `KNOWNBUG` ones included. Built with LLVM 18.
 - Native oracle: 12/12 agree. Kani 0.69.0: 5/12 agree (`github_13467_*`, `format_symbolic_*`,
   `format_closure_pointer_pass`), the other 7 give no verdict in 120 s.
 - Mutation (Bitwuzla): with every placeholder taken as plain `unsupported_format_width` fails; without the last
@@ -6278,8 +6278,8 @@ has a model instead. No irep2 extension, no FFI change and no shared code.
 - Fixtures (new, 37): those in the matrix row. Master rejects each.
 - GOTO (`github_13468_pass`): `m=esbmc::collections::HashMap::<u8, u8, std::hash::RandomState>::new()`,
   `_2=...::insert(_3, 1, 2)`, `_6=...::len(_7)`.
-- Rust fixtures, `testing_tool.py --timeout 120`: on the branch with both
-  increments, Bitwuzla 0.9.0 2277/2277 and Z3 4.8.12 2277/2277, `KNOWNBUG` ones included. Built with LLVM 18.
+- Rust fixtures, `testing_tool.py --timeout 120`: after merging master `e2a764c89`, with both
+  increments, Bitwuzla 0.9.0 2289/2289 and Z3 4.8.12 2289/2289, `KNOWNBUG` ones included. Built with LLVM 18.
 - Native oracle: 26/32 agree. std's order is random, so `hash_map_order_fail`, `hash_map_order_changed_fail` and
   `hash_map_drop_order_fail` cannot be replayed; `hash_map_dangling_fail` does not panic; `hash_map_capacity_fail`
   panics with the same message inside hashbrown; the native run reports no leak for `hash_map_leak_fail`. The
