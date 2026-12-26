@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property
+PASSED .*q is not at the live address$
+^VERIFICATION SUCCESSFUL$

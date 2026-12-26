@@ -23,9 +23,12 @@ use rustc_middle::{
 
 struct Driver {
     result: Option<Result<(Vec<Function>, Vec<TypeInfo>), String>>,
+    // Whether the crate has `unsafe` code.
+    crate_unsafe: bool,
 }
 impl Callbacks for Driver {
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
+        self.crate_unsafe = crate_unsafe(tcx);
         self.result = Some(match tcx.entry_fn(()) {
             Some((id, _)) if tcx.generics_of(id).count() == 0 => lower_program(tcx, id),
             _ => Err("unsupported Rust missing or generic entry point".into()),
@@ -837,7 +840,7 @@ fn field_validity<'tcx>(
     ranges.into_iter().map(|r| r.unwrap_or(by_type)).collect()
 }
 // Whether the frontend gives `t` the size and the field offsets rustc does
-// (esbmc#12851). `()` and the other zero-sized scalars take a byte.
+// (esbmc#12851).
 fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     let t = tcx
@@ -845,10 +848,10 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         .unwrap_or(t);
     let inner = |t| depth < 32 && rust_layout(tcx, t, depth + 1);
     match t.kind() {
-        ty::Never | ty::FnDef(..) => false,
+        ty::Never => false,
         ty::Pat(base, _) => inner(*base),
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
-        ty::Tuple(ts) => !ts.is_empty() && ts.iter().all(inner),
+        ty::Tuple(ts) => ts.iter().all(inner),
         ty::Closure(_, args) => args.as_closure().upvar_tys().iter().all(inner),
         ty::Adt(_, args) if maybe_uninit(tcx, t) => inner(args.type_at(0)),
         ty::Adt(def, args) if def.is_union() => union_fields(tcx, t, *def, args).is_some(),
@@ -1117,7 +1120,7 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, floats, `()` (one byte there) and arrays of integers are accepted,
+// integers, floats, `()` and arrays of integers are accepted,
 // and only when rustc's layout has that size. An array of floats is not: the
 // solver has one NaN, so the array would not keep the bits of its elements.
 fn union_fields<'tcx>(
@@ -1135,7 +1138,7 @@ fn union_fields<'tcx>(
         ty::Int(_) | ty::Uint(_) | ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => {
             Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes())
         }
-        ty::Tuple(ts) if ts.is_empty() => Some(1),
+        ty::Tuple(ts) if ts.is_empty() => Some(0),
         ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
             tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
                 * n.try_to_target_usize(tcx)?,
@@ -1280,8 +1283,13 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     visitor.visit_body(body);
     visitor.found
 }
+// Whether the crate has `unsafe` code.
+fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
+    tcx.hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()))
+}
 // The size of a local, static or box of type t, or 0 if a pointer into it may
-// lie at another offset than in Rust: it is zero-sized or holds a `()`.
+// lie at another offset than in Rust, or if it is zero-sized.
 fn extent<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> usize {
     if !rust_layout(tcx, t, 0) {
         return 0;
@@ -1432,6 +1440,10 @@ fn box_forwarding_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // intrinsics have none, or a fallback body a backend may replace. std's
 // inherent `f32`/`f64` methods forward to core or to an intrinsic.
 fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
+    // `Clone` of a tuple, closure, fn item or fn pointer: rustc builds the MIR.
+    if matches!(def, ty::InstanceKind::CloneShim(..)) {
+        return true;
+    }
     let ty::InstanceKind::Item(def) = def else {
         return false;
     };
@@ -2524,42 +2536,6 @@ fn byte_offset_method(tcx: TyCtxt<'_>, id: DefId) -> bool {
         )
 }
 
-// A type that is or contains `()` or another zero-sized type. The frontend
-// gives `()` one byte, so such an object is larger than Rust's and a byte
-// offset past its end would pass the bounds check (esbmc#12258).
-fn holds_unit<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
-    let env = ty::TypingEnv::fully_monomorphized();
-    depth > 8
-        || tcx
-            .layout_of(env.as_query_input(t))
-            .map_or(true, |layout| layout.is_zst())
-        || match t.kind() {
-            ty::Tuple(elements) => elements.iter().any(|e| holds_unit(tcx, e, depth + 1)),
-            ty::Array(element, _) => holds_unit(tcx, *element, depth + 1),
-            ty::Adt(def, args) => def
-                .all_fields()
-                .any(|field| holds_unit(tcx, field.ty(tcx, args), depth + 1)),
-            _ => false,
-        }
-}
-
-// A type that is or contains a `()` as a tuple, array or struct member. The
-// frontend gives `()` one byte (a union's `()` field is omitted).
-fn holds_unit_member<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
-    depth > 8
-        || t.is_unit()
-        || match t.kind() {
-            ty::Tuple(elements) => elements
-                .iter()
-                .any(|e| holds_unit_member(tcx, e, depth + 1)),
-            ty::Array(element, _) => holds_unit_member(tcx, *element, depth + 1),
-            ty::Adt(def, args) if !def.is_union() => def
-                .all_fields()
-                .any(|field| holds_unit_member(tcx, field.ty(tcx, args), depth + 1)),
-            _ => false,
-        }
-}
-
 // The pointees of a raw pointer cast that changes them; a slice pointer's is
 // its element. The alignment check rustc inserts at a dereference casts to
 // `*const ()` and takes the address; a `()` pointee reads no byte.
@@ -2575,16 +2551,9 @@ fn retyped<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<[Ty<
         .then_some([from, to])
 }
 
-// A raw pointer cast between pointees of different types where either holds a
-// `()`. The frontend gives `()` one byte, so the
-// object behind the pointer is larger than Rust's, and an access through the
-// new type could pass a bounds check Rust's layout fails (esbmc#12622).
-fn zst_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
-    retyped(tcx, from, to).is_some_and(|ts| ts.iter().any(|&t| holds_unit_member(tcx, t, 0)))
-}
-
-// The same for any type whose layout is not rustc's (esbmc#12851), such as
-// `Option<&T>`, whose tag is a niche of its payload in Rust.
+// A raw pointer cast between pointees of different types where the layout of
+// either is not rustc's (esbmc#12851): an access through the new type could pass
+// a bounds check that Rust's layout fails.
 fn foreign_layout_cast<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     retyped(tcx, from, to).is_some_and(|ts| ts.iter().any(|&t| !rust_layout(tcx, t, 0)))
 }
@@ -3075,8 +3044,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     })
             })
     }
-    // A `()` field of a union has no bytes in Rust but one in ESBMC's union, so
-    // reading it gives `()`, writing it does nothing, and nothing else may name it.
+    // A `()` field of a union has no bytes, so reading it gives `()`, writing it
+    // does nothing, and nothing else may name it.
     fn unit_union_field(&self, p: Place<'tcx>) -> bool {
         p.iter_projections().last().is_some_and(|(base, e)| {
             matches!(e, ProjectionElem::Field(_, ty) if ty.is_unit())
@@ -3172,9 +3141,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     // The element count of a copy to, or fill of, the raw pointer (or
     // `NonNull`) `dst`. A zero-sized element has no bytes, and an access of
-    // size zero is valid at every address (`core::ptr`, "Safety"), but the
-    // frontend gives `()` one byte: copy none. Alignment is required even so;
-    // an element that needs more than a byte keeps its count, and so its checks.
+    // size zero is valid at every address (`core::ptr`, "Safety"), but symex
+    // checks the pointer of each element copied: copy none. Alignment is
+    // required even so; an element that needs more than a byte keeps its count,
+    // and so its checks.
     fn copy_count(&self, dst: &Operand<'tcx>, count: &Operand<'tcx>) -> Result<FfiOperand, String> {
         let dst = dst.ty(&self.body.local_decls, self.tcx);
         if byteless_pointee(self.tcx, dst) {
@@ -4061,7 +4031,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if slice_tail(self.tcx, t).is_none() {
             let slice = slice_newtype(self.tcx, t).unwrap_or(t);
             let element = env.as_query_input(slice_element(self.tcx, slice));
-            // Reading a zero-sized element reads no byte, but ESBMC's `()` has one.
+            // Reading a zero-sized element reads no byte.
             if self.tcx.layout_of(element).ok()?.is_zst() {
                 return Some(vec![]);
             }
@@ -4676,12 +4646,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         if let Rvalue::Cast(CastKind::PtrToPtr | CastKind::Transmute, o, to) = rv {
             let from = o.ty(&self.body.local_decls, self.tcx);
-            if matches!(from.kind(), ty::RawPtr(..))
-                && matches!(to.kind(), ty::RawPtr(..))
-                && zst_layout_cast(self.tcx, from, *to)
-            {
-                return self.fail(span, "raw pointer cast of a type that holds a ()");
-            }
             // alloc's own casts serve accesses of the allocation's type.
             if self.body.source.def_id().is_local()
                 && matches!(from.kind(), ty::RawPtr(..))
@@ -5990,9 +5954,7 @@ fn lower<'tcx>(
             }
         }
     }
-    let crate_unsafe = tcx
-        .hir_body_owners()
-        .any(|id| user_unsafe(tcx, id.to_def_id()));
+    let crate_unsafe = crate_unsafe(tcx);
     let mut locals = Vec::new();
     let mut declarations = Vec::new();
     let mut names = vec![None; body.local_decls.len()];
@@ -6647,7 +6609,7 @@ fn lower<'tcx>(
                     && !(byte_offset_method(tcx, id)
                         && !fn_args
                             .types()
-                            .any(|t| holds_unit(tcx, t, 0) || !rust_layout(tcx, t, 0)))
+                            .any(|t| !rust_layout(tcx, t, 0)))
                     // `align_to` and `align_to_mut` transmute the aligned middle
                     // of the slice, which is sound for any bit pattern only
                     // between integers (no padding, no invalid values).
@@ -7227,6 +7189,7 @@ fn lower<'tcx>(
                             line,
                             dst: ctx.slot(scratch, vec![]),
                             lhs: place.clone(),
+                            variant: 1,
                             ..Default::default()
                         });
                         stmts.push(Statement {
@@ -7234,6 +7197,7 @@ fn lower<'tcx>(
                             line,
                             dst: place,
                             lhs: ctx.slot(scratch, vec![]),
+                            variant: 1,
                             ..Default::default()
                         });
                         let glue = ty::Instance::resolve_drop_in_place(tcx, pointee);
@@ -8344,13 +8308,17 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         "--extern".into(),
         format!("esbmc={dir}/libesbmc.rlib"),
     ];
-    let mut driver = Driver { result: None };
+    let mut driver = Driver {
+        result: None,
+        crate_unsafe: false,
+    };
     rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
         .map_err(|_| "Rust compilation failed")?;
     let (functions, types) = driver.result.ok_or("unsupported Rust compilation")??;
     let mut out = b"ESBMCMIR".to_vec();
     functions.encode(&mut out);
     types.encode(&mut out);
+    driver.crate_unsafe.encode(&mut out);
     write("mir", &out)
 }
 

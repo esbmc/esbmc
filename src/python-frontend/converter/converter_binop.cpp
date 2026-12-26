@@ -6436,7 +6436,8 @@ exprt python_converter::concat_tuple_with_list(
 
 /// `==` or `!=` of a list and a tuple. The list may hold what tuple(...)
 /// builds: they are equal when it is marked as a tuple and holds the same
-/// elements, since a list never equals a tuple.
+/// elements, since a list never equals a tuple. The tuple is copied to a list
+/// marked as a tuple, which the list comparison tells apart from a list.
 exprt python_converter::compare_tuple_with_list(
   const std::string &op,
   const exprt &lhs,
@@ -6452,11 +6453,8 @@ exprt python_converter::compare_tuple_with_list(
   const exprt held = hoist_side_effecting_operand(list, element, "$cmp$");
   const exprt tuple_list = python_list::build_list_from_tuple(
     *this, list_on_left ? rhs : lhs, element);
-  const exprt is_tuple = hoist_side_effecting_operand(
-    helper.build_is_tuple_call(held), element, "$is_tuple$");
-  const exprt equal =
-    and_exprt(is_tuple, helper.compare(held, tuple_list, "Eq"));
-  return op == "Eq" ? equal : exprt(not_exprt(equal));
+  helper.build_mark_tuple_call(tuple_list);
+  return helper.compare(held, tuple_list, op);
 }
 
 /// Strings, lists, dicts and tuples compare by content, numbers by value. A
