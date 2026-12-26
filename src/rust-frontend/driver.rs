@@ -251,6 +251,7 @@ enum ValidityKind {
     Range = 2,
     MayDangle = 3,
     Owner = 4,
+    None = 5,
 }
 // The values a field may hold beyond what its type says.
 #[derive(Clone, Copy)]
@@ -457,6 +458,27 @@ impl<'tcx> Types<'tcx> {
             name
         }
     }
+    // Lists in each dyn type's entry the concrete types coerced to it.
+    fn record_dyn_sources(&mut self, tcx: TyCtxt<'tcx>) -> Result<(), String> {
+        let mut objects: Vec<_> = self
+            .ids
+            .iter()
+            .filter(|(t, _)| t.is_trait())
+            .map(|(&t, &entry)| (t, entry))
+            .collect();
+        objects.sort_by_key(|&(_, entry)| entry);
+        for (object, entry) in objects {
+            for (tag, concrete) in dyn_cases(tcx, self, object) {
+                let concrete = tcx.erase_and_anonymize_regions(concrete);
+                let concrete = self
+                    .index(tcx, concrete)
+                    .ok_or("unsupported Rust dyn coercion")?;
+                let sources = &mut self.list[entry].discriminants;
+                sources.extend([tag as u64, concrete as u64]);
+            }
+        }
+        Ok(())
+    }
     // None for a type the frontend cannot represent; the table is then left
     // as it was, without entries whose pointee is missing.
     fn index(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
@@ -586,7 +608,7 @@ impl<'tcx> Types<'tcx> {
                     pointee: self.pointee_entry(tcx, t)?,
                     validity: t
                         .is_ref()
-                        .then(|| scalar_range(tcx, t))
+                        .then(|| no_value(tcx, *inner).or_else(|| scalar_range(tcx, t)))
                         .flatten()
                         .into_iter()
                         .collect(),
@@ -810,6 +832,13 @@ fn scalar_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Validity> {
         _ => None,
     }
 }
+// The rule for a reference or box to a `t` that has no values.
+fn no_value<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Validity> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    tcx.layout_of(env.as_query_input(t))
+        .is_ok_and(|layout| layout.is_uninhabited())
+        .then(|| Validity::new(ValidityKind::None, 0, 0))
+}
 // What the fields of the struct `t` may hold where their entries do not say it:
 // a pattern type shares the entry of its base type, and a `MaybeUninit` that of
 // a struct of its value. A `Box` points at its value, though the `NonNull` in it
@@ -826,8 +855,9 @@ fn field_validity<'tcx>(
         return vec![Validity::new(ValidityKind::MayDangle, 0, 0)];
     }
     let by_type = Validity::new(ValidityKind::ByType, 0, 0);
-    if t.is_box() {
-        return vec![Validity::new(ValidityKind::Owner, 0, 0), by_type];
+    if let Some(boxed) = t.boxed_ty() {
+        let owner = Validity::new(ValidityKind::Owner, 0, 0);
+        return vec![no_value(tcx, boxed).unwrap_or(owner), by_type];
     }
     let range = |t: Ty<'tcx>| match t.kind() {
         ty::Pat(..) => scalar_range(tcx, t),
@@ -5457,6 +5487,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             }
         }
     }
+    types.record_dyn_sources(tcx)?;
     if let Some(rejection) = types.fn_address_read.filter(|_| types.fn_address) {
         return Err(rejection);
     }
@@ -5478,16 +5509,36 @@ fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
         _ => false,
     }
 }
+// Whether two `dyn` types differ at most in auto traits, which have no methods:
+// a value of one may be read as the other.
+fn same_vtable<'tcx>(tcx: TyCtxt<'tcx>, a: Ty<'tcx>, b: Ty<'tcx>) -> bool {
+    let methods = |t: Ty<'tcx>| match tcx.erase_and_anonymize_regions(t).kind() {
+        ty::Dynamic(bounds, ..) => bounds
+            .iter()
+            .filter(|b| !matches!(b.skip_binder(), ty::ExistentialPredicate::AutoTrait(_)))
+            .collect(),
+        _ => vec![],
+    };
+    a == b || methods(a) == methods(b)
+}
 // The concrete types coerced to `object`, each with its tag.
-fn dyn_cases<'tcx>(types: &Types<'tcx>, object: Ty<'tcx>) -> Vec<(usize, Ty<'tcx>)> {
+fn dyn_cases<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    types: &Types<'tcx>,
+    object: Ty<'tcx>,
+) -> Vec<(usize, Ty<'tcx>)> {
+    let coerced = |concrete| {
+        types
+            .dyn_sources
+            .iter()
+            .any(|&(t, c)| c == concrete && same_vtable(tcx, t, object))
+    };
     types
-        .dyn_sources
+        .dyn_tags
         .iter()
-        .filter(|(t, _)| *t == object)
-        .map(|&(_, concrete)| {
-            let tag = types.dyn_tags.iter().position(|&t| t == concrete);
-            (tag.unwrap(), concrete)
-        })
+        .copied()
+        .enumerate()
+        .filter(|&(_, concrete)| coerced(concrete))
         .collect()
 }
 // The body of `size_of_val` or `align_of_val` of a value that is or ends in a
@@ -5544,7 +5595,7 @@ fn dispatch_layout<'tcx>(
         line,
         ..Default::default()
     };
-    let cases = dyn_cases(types, object);
+    let cases = dyn_cases(tcx, types, object);
     let size = tcx.item_name(instance.def_id()).as_str() == "size_of_val";
     let mut returns = Vec::new();
     for &(_, concrete) in &cases {
@@ -5648,7 +5699,7 @@ fn dispatch<'tcx>(
             ..Default::default()
         });
     }
-    let cases = dyn_cases(types, object);
+    let cases = dyn_cases(tcx, types, object);
     let jump = |op: Op, target: usize| Terminator {
         op,
         line,
