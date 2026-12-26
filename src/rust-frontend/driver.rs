@@ -1400,6 +1400,21 @@ fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
     tcx.hir_body_owners()
         .any(|id| user_unsafe(tcx, id.to_def_id()))
 }
+// Whether an expression or binding of the crate has a type with a raw pointer in
+// it. Safe code can compare its address with that of another object.
+fn crate_raw_pointers(tcx: TyCtxt<'_>) -> bool {
+    let raw = |t: Ty<'_>| {
+        t.is_raw_ptr()
+            || matches!(t.kind(), ty::Adt(def, _)
+                if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
+    };
+    tcx.hir_body_owners().any(|id| {
+        let types = tcx.typeck(id).node_types().items_in_stable_order();
+        types
+            .iter()
+            .any(|(_, t)| t.walk().filter_map(|arg| arg.as_type()).any(raw))
+    })
+}
 // The size of a local, static or box of type t, or 0 if a pointer into it may
 // lie at another offset than in Rust, or if it is zero-sized.
 fn extent<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> usize {
@@ -7762,7 +7777,7 @@ fn lower<'tcx>(
                         Some(target),
                     ) => {
                         let visible = if model.ends_with("entries_move") {
-                            ctx.crate_unsafe
+                            ctx.crate_unsafe || crate_raw_pointers(tcx)
                         } else {
                             implements(tcx, receiver, &[tcx.lang_items().drop_trait()])
                         };

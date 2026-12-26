@@ -203,8 +203,8 @@ pub mod collections {
             }
         }
     }
-    // The driver replaces a call with whether the crate has `unsafe` code, which
-    // could keep a raw pointer to an entry while the table grows.
+    // The driver replaces a call with whether the crate has `unsafe` code or raw
+    // pointers, which could observe that the table moves its entries.
     pub fn entries_move() -> bool {
         true
     }
