@@ -4344,6 +4344,48 @@ FAILED (`invalid pointer freed`), also on master: a false alarm. `*b` of a `Box<
 Next: initialisation tracking (esbmc#12850) and esbmc#13361, both false proofs; then
 `MaybeUninit::assume_init` (esbmc#13400) and `Vec::from_raw_parts`.
 
+### Native frontend: reads of uninitialised heap memory (esbmc#12850)
+
+Status: done in this PR (`vrs/fix-12850-uninit-heap-read`, esbmc#13497). Chosen by the rule that a wrong
+verdict outranks a missing feature: Challenge 23 requires that no uninitialised memory is read, and its
+entry above says that no SUCCESSFUL there excludes it.
+
+The lowering follows one arbitrary heap byte, as Kani's `-Z uninit-checks` does, and asserts at each read
+through a pointer that it is not an uninitialised byte of the value read.
+
+Measured 2026-12-25 on ESBMC 8.9.0, master `c79b2301c` with and without this PR, Linux x86_64,
+LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3; nothing is copied from verify-rust-std
+(`583ec8f9c776`, unchanged). CBMC was run only through Kani 0.69.0 on the fixtures.
+
+`scripts/vrs/uninit_vec_harnesses.py` writes 224 crates: 4 element types, 4 ways to write the first `n` of
+at most 3 elements of a `Vec`, `set_len`, and 7 ways to read an element at a nondeterministic position; a
+`_fail` twin sets the length to `n + 1`. Miri agrees with the 224 expected verdicts on 4 inputs each. Plain
+`esbmc main.rs`, 20 s:
+
+| Result (224 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 112 (50%) | 224 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 112 (50%) | 0 |
+
+False alarms: none found. Of the 2333 crates of the other generators with `unsafe`, 28 are lowered
+differently, all of Ch23 (`set_len`, `spare_capacity_mut` and those of zero-sized elements). They keep their
+verdicts under both solvers: 22 as expected, 6 (`append`, `insert` and `split_off` of `aligned` elements)
+without a verdict in 20 s before and after. The time for all 252 crates is the same within 7%.
+
+51 new fixtures, two of them `KNOWNBUG`: Miri agrees with the 51 expected verdicts on the inputs tried.
+Kani 0.69.0 with `-Z uninit-checks` agrees on 37; it alarms on 10 programs that Miri accepts, stops at an
+unsupported construct in 3 and gives no verdict on one in 100 s. After merging master `bc108fd23`, the 252
+crates keep these verdicts and all 2015 Rust fixtures pass under both solvers.
+
+Bounded evidence (3 elements); no challenge is solved.
+
+**Not covered, false proofs.** Uninitialised stack memory, also when copied there from the heap
+(esbmc#13501, two `KNOWNBUG` fixtures); an uninitialised payload of an enum; padding of a `Box::new`
+value, and padding that a typed write makes uninitialised again.
+
+Next: esbmc#13501, a false proof whose fix `MaybeUninit::assume_init` (esbmc#13400) needs; then
+esbmc#13400 and `Vec::from_raw_parts`. esbmc#13361 is claimed (esbmc#13503).
+
 ### Native frontend: invalid values in `bool` objects (esbmc#13361)
 
 Status: done in this PR (`vrs/fix-13361-invalid-bool`, esbmc#13503). Chosen by the rule that a wrong
@@ -4376,6 +4418,6 @@ Bounded evidence (arrays of 3 elements); no challenge is solved.
 `Option<bool>` (esbmc#13508), and a read of the discriminant of an enum with an invalid niche tag
 (esbmc#13509).
 
-Next: initialisation tracking (esbmc#12850 on the heap, esbmc#13501 on the stack), esbmc#13509 and
-esbmc#13508, all false proofs; then `MaybeUninit::assume_init` (esbmc#13400), which needs esbmc#13501
+Next: initialisation tracking on the stack (esbmc#13501), esbmc#13509 and esbmc#13508, all false
+proofs; then `MaybeUninit::assume_init` (esbmc#13400), which needs esbmc#13501
 to be sound, and `Vec::from_raw_parts`.

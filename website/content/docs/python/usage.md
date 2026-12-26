@@ -124,6 +124,11 @@ ints). Under `--ir` and `--ir-ieee` both are accepted up to 512 bits, so
 [#12424](https://github.com/esbmc/esbmc/pull/12424),
 [#12934](https://github.com/esbmc/esbmc/pull/12934)).
 
+`int()` of a text parses any length under `--ir` and `--ir-ieee`. In the default
+mode a value outside the 64-bit range is reported as the violated property
+`int() conversion overflow`. `--overflow-check` applies the 64-bit limits in
+every mode.
+
 **What each mode gets wrong.** Constant float expressions are folded with IEEE
 754 double semantics in all three modes, so `0.1 + 0.2 == 0.30000000000000004`
 holds everywhere. The modes differ on values known only at run time, such as

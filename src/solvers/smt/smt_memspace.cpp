@@ -903,6 +903,7 @@ smt_astt smt_solver_baset::init_pointer_obj(
   }
 
   addr_space_data.back()[obj_num] = may_be_freed;
+  address_reusable |= may_be_freed & heap_freed;
   register_layout(obj_num, reserved_extent(the_size, a));
 
   membs.clear();
@@ -1045,6 +1046,68 @@ void smt_solver_baset::finalize_pointer_chain(
     deferred);
 }
 
+void smt_solver_baset::note_heap_validity(
+  const expr2tc &lhs,
+  const expr2tc &rhs)
+{
+  if (to_symbol2t(lhs).thename != "c:@__ESBMC_alloc")
+    return;
+
+  // A store under a condition; the step's guard carries the condition too.
+  const expr2tc &value = is_if2t(rhs) ? to_if2t(rhs).true_value : rhs;
+  if (!is_with2t(value))
+    return;
+
+  const with2t &store = to_with2t(value);
+  if (!is_true(store.update_value))
+  {
+    if (!heap_freed_at)
+      heap_freed_at = ctx_level;
+    return;
+  }
+
+  // The object, in the arm of each conditional that is not NULL.
+  expr2tc ptr = store.update_field;
+  while (is_typecast2t(ptr) || is_pointer_object2t(ptr) || is_if2t(ptr))
+    ptr = is_typecast2t(ptr)         ? to_typecast2t(ptr).from
+          : is_pointer_object2t(ptr) ? to_pointer_object2t(ptr).ptr_obj
+          : is_symbol2t(to_if2t(ptr).true_value) ? to_if2t(ptr).false_value
+                                                 : to_if2t(ptr).true_value;
+  const std::optional<unsigned int> id = registered_object(ptr);
+  if (!id)
+    return;
+
+  heap_allocations.push_back(
+    {*id,
+     step_guard ? step_guard : mk_smt_bool(true),
+     equality2tc(
+       store.update_field,
+       constant_int2tc(store.update_field->type, BigInt(*id))),
+     heap_freed_at.has_value(),
+     ctx_level});
+}
+
+std::vector<smt_astt>
+smt_solver_baset::held_by_newer_object(const std::vector<smt_astt> &is_in_range)
+{
+  const std::map<unsigned, bool> &objects = addr_space_data.back();
+  std::vector<smt_astt> newer_holds(is_in_range.size(), nullptr);
+  smt_astt newer = nullptr;
+  for (auto a = heap_allocations.rbegin(); a != heap_allocations.rend(); ++a)
+  {
+    const auto it = objects.find(a->obj);
+    assert(it != objects.end());
+    const size_t i = std::distance(objects.begin(), it);
+    newer_holds[i] = newer;
+    if (!a->may_reuse)
+      continue;
+    smt_astt holds =
+      mk_and(is_in_range[i], mk_and(a->guard, convert_ast(a->allocates)));
+    newer = newer ? mk_or(newer, holds) : holds;
+  }
+  return newer_holds;
+}
+
 void smt_solver_baset::convert_laid_out_lazily(const expr2tc &expr)
 {
   registering_lazily = true;
@@ -1087,6 +1150,33 @@ bool smt_solver_baset::assert_overlapping_layouts()
   return assert_lazy_ties() || !overlapping.empty();
 }
 
+/* The member/index chain @p obj rebuilt over each arm of the conditional at its
+ * base, (c ? x : y).t.h as (c ? x.t.h : y.t.h), or nil if there is none. */
+static expr2tc split_chain_over_if(const expr2tc &obj)
+{
+  if (is_if2t(obj))
+    return obj;
+  if (!is_member2t(obj) && !is_index2t(obj))
+    return expr2tc();
+  const expr2tc &source = is_member2t(obj) ? to_member2t(obj).source_value
+                                           : to_index2t(obj).source_value;
+  const expr2tc split = split_chain_over_if(source);
+  if (is_nil_expr(split))
+    return expr2tc();
+
+  const if2t &i = to_if2t(split);
+  expr2tc arms[2] = {obj, obj};
+  for (int k = 0; k < 2; k++)
+  {
+    const expr2tc &value = k == 0 ? i.true_value : i.false_value;
+    if (is_member2t(arms[k]))
+      to_member2t(arms[k]).source_value = value;
+    else
+      to_index2t(arms[k]).source_value = value;
+  }
+  return if2tc(obj->type, i.cond, arms[0], arms[1]);
+}
+
 smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
 {
   const address_of2t &obj = to_address_of2t(expr);
@@ -1095,6 +1185,13 @@ smt_astt smt_solver_baset::convert_addr_of(const expr2tc &expr)
 
   if (is_index2t(obj.ptr_obj) || is_member2t(obj.ptr_obj))
   {
+    // A conditional at the base of the chain, as in `(c ? x : y).m`, has no
+    // single offset: take the address over each arm instead, as for
+    // `&(c ? x : y)` below.
+    const expr2tc split = split_chain_over_if(obj.ptr_obj);
+    if (!is_nil_expr(split))
+      return convert_ast(address_of2tc(obj.type, split));
+
     // This might be a composite index/member/blah chain
     expr2tc offs = compute_pointer_offset(obj.ptr_obj);
     expr2tc base = get_base_object(obj.ptr_obj);

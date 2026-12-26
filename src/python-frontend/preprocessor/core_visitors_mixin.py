@@ -785,6 +785,38 @@ class CoreVisitorsMixin:
                 self.list_literal_values.pop(arg.id, None)
                 self.dict_literal_values.pop(arg.id, None)
 
+    def _is_sorted_over_str(self, node):
+        """Whether node is sorted(s), with no key, of a str constant or name."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id
+                == "sorted" and len(node.args) == 1 and all(kw.arg != "key"
+                                                            for kw in node.keywords)):
+            return False
+        arg = node.args[0]
+        if isinstance(arg, ast.Constant):
+            return isinstance(arg.value, str)
+        return isinstance(arg, ast.Name) and self.known_variable_types.get(arg.id) == "str"
+
+    def _maybe_rewrite_sorted_over_str(self, node):
+        """sorted(s) of a str -> sorted([c for c in s]).
+
+        sorted() reads its argument as a list, so a str's bytes were read as
+        list items (an array bounds violation).
+        """
+        if not self._is_sorted_over_str(node):
+            return None
+        arg = node.args[0]
+        elem = f"__esbmc_sorted_char_{node.lineno}_{node.col_offset}"
+        node.args[0] = ast.ListComp(elt=self._load_name(elem),
+                                    generators=[
+                                        ast.comprehension(target=self._load_name(elem, ast.Store()),
+                                                          iter=arg,
+                                                          ifs=[],
+                                                          is_async=0)
+                                    ])
+        ast.copy_location(node.args[0], arg)
+        ast.fix_missing_locations(node)
+        return self.visit(node)
+
     def _maybe_rewrite_newtype_call(self, node):
         if (isinstance(node.func, ast.Name) and node.func.id in self.newtype_vars
                 and len(node.args) == 1 and not node.keywords):
@@ -2111,21 +2143,14 @@ class CoreVisitorsMixin:
         if rewritten_nondet is not None:
             self.generic_visit(rewritten_nondet)
             return rewritten_nondet
-        rewritten_dunder = self._maybe_rewrite_operator_dunder_call(node)
-        if rewritten_dunder is not None:
-            return rewritten_dunder
-        rewritten_dict_list = self._maybe_rewrite_dict_to_list_call(node)
-        if rewritten_dict_list is not None:
-            return rewritten_dict_list
-        rewritten_iter_list = self._maybe_rewrite_list_over_iterator(node)
-        if rewritten_iter_list is not None:
-            return rewritten_iter_list
-        rewritten_instance_list = self._maybe_rewrite_list_over_instance(node)
-        if rewritten_instance_list is not None:
-            return rewritten_instance_list
-        rewritten_newtype = self._maybe_rewrite_newtype_call(node)
-        if rewritten_newtype is not None:
-            return rewritten_newtype
+        for rewrite in (self._maybe_rewrite_operator_dunder_call,
+                        self._maybe_rewrite_dict_to_list_call,
+                        self._maybe_rewrite_list_over_iterator,
+                        self._maybe_rewrite_list_over_instance, self._maybe_rewrite_newtype_call,
+                        self._maybe_rewrite_sorted_over_str):
+            rewritten_call = rewrite(node)
+            if rewritten_call is not None:
+                return rewritten_call
 
         rewritten = self._rewrite_dataclass_api_call(node)
         if rewritten is not node:

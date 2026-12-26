@@ -60,7 +60,8 @@ std::string program(uint64_t is_local = 1)
   out.numbers({1, 92}).numbers({1, 93}).numbers({94, 95});
   out.numbers({1, 96}).numbers({1, 97}).numbers({1, 2, 98, 99, 100, 101});
   out.number(102);
-  out.number(103);
+  // Whether the crate has unsafe code.
+  out.number(1);
   return out.bytes;
 }
 } // namespace
@@ -143,7 +144,7 @@ TEST_CASE("Every field of a program is read back", "[rust]")
   CHECK(type.validity.data[0].end == 100);
   CHECK(type.validity.data[0].end_high == 101);
   CHECK(type.size == 102);
-  CHECK(file.mir.unsafe_code == 103);
+  CHECK(file.mir.is_unsafe == 1);
 }
 
 TEST_CASE("Malformed driver output is rejected", "[rust]")

@@ -401,7 +401,8 @@ struct rust_statementt
   // Fields of an aggregate, in declaration order.
   rust_slicet<rust_operandt> operands;
   // Variant of an enum aggregate, or the function_address target as an index
-  // into rust_mirt::functions.
+  // into rust_mirt::functions, or 1 for a `use` that only accesses the
+  // memory, whatever it holds.
   size_t variant;
 };
 
@@ -446,12 +447,13 @@ struct rust_functiont
   rust_slicet<rust_blockt> blocks;
 };
 
-// functions[0] is the entry point. unsafe_code says that the crate has some.
+// functions[0] is the entry point.
 struct rust_mirt
 {
   rust_slicet<rust_functiont> functions;
   rust_slicet<rust_type_infot> types;
-  uint32_t unsafe_code;
+  // Whether the crate has `unsafe` code.
+  uint32_t is_unsafe;
 };
 
 #endif

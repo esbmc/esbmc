@@ -1493,20 +1493,62 @@ static std::vector<expr2tc> read_flattened_elements(
   return elems;
 }
 
-/// Whether an array has too many elements to read them all from the model, let
-/// alone to print or block them: each costs several KB.
-static bool is_large_array(const type2tc &type)
+static constexpr int max_witness_elements = 1 << 17;
+
+/// Whether a witness holds only the elements the trace reads of an array: it
+/// has too many to read them all from the model, let alone to print or block
+/// them (each costs several KB), or smt_convt::get cannot tell how many.
+static bool is_read_sparsely(const type2tc &type)
 {
   if (!is_array_type(type))
     return false;
-  const array_type2t &at = to_array_type(type);
-  return !at.size_is_infinite && is_constant_int2t(at.array_size) &&
-         to_constant_int2t(at.array_size).value > (1 << 17);
+  for (type2tc t = type; is_array_type(t); t = to_array_type(t).subtype)
+  {
+    if (to_array_type(t).size_is_infinite)
+      return false;
+    if (!is_constant_int2t(to_array_type(t).array_size))
+      return true;
+  }
+  return to_constant_int2t(to_array_type(type).array_size).value >
+         max_witness_elements;
+}
+
+/// Whether two types are the same, taking a size that is not a constant to
+/// match any: a VLA's row can spell its size in more than one way.
+static bool may_be_same_type(const type2tc &a, const type2tc &b)
+{
+  if (a == b || !is_array_type(a) || !is_array_type(b))
+    return a == b;
+  const array_type2t &x = to_array_type(a);
+  const array_type2t &y = to_array_type(b);
+  if (x.size_is_infinite || y.size_is_infinite)
+    return false;
+  return (!is_constant_int2t(x.array_size) ||
+          !is_constant_int2t(y.array_size) || x.array_size == y.array_size) &&
+         may_be_same_type(x.subtype, y.subtype);
+}
+
+/// Whether `expr` reads an array of type `array_type`.
+static bool reads_array(
+  const expr2tc &expr,
+  const type2tc &array_type,
+  std::unordered_set<expr2tc, irep2_hash> &visited)
+{
+  if (!expr || !visited.insert(expr).second)
+    return false;
+  bool found =
+    is_index2t(expr) &&
+    may_be_same_type(to_index2t(expr).source_value->type, array_type);
+  expr->foreach_operand([&](const expr2tc &e) {
+    found = found || reads_array(e, array_type, visited);
+  });
+  return found;
 }
 
 /// Adds to `reads` the model's value of each index at which `expr` reads an
-/// array of type `array_type`.
-static void collect_read_indices(
+/// array of type `array_type`. False if one has no single value: the model
+/// gives none, or it is under a quantifier.
+static bool collect_read_indices(
   const expr2tc &expr,
   const type2tc &array_type,
   smt_convt &smt_conv,
@@ -1514,21 +1556,32 @@ static void collect_read_indices(
   std::set<BigInt> &reads)
 {
   if (!expr || !visited.insert(expr).second)
-    return;
-  if (is_index2t(expr) && to_index2t(expr).source_value->type == array_type)
+    return true;
+  if (is_forall2t(expr) || is_exists2t(expr))
+  {
+    std::unordered_set<expr2tc, irep2_hash> quantified;
+    return !reads_array(expr, array_type, quantified);
+  }
+  bool complete = true;
+  if (
+    is_index2t(expr) &&
+    may_be_same_type(to_index2t(expr).source_value->type, array_type))
   {
     const expr2tc index = smt_conv.get(to_index2t(expr).index);
     if (index && is_constant_int2t(index))
       reads.insert(to_constant_int2t(index).value);
+    else
+      complete = false;
   }
   expr->foreach_operand([&](const expr2tc &e) {
-    collect_read_indices(e, array_type, smt_conv, visited, reads);
+    complete &= collect_read_indices(e, array_type, smt_conv, visited, reads);
   });
+  return complete;
 }
 
-/// The value of a large array: zero, updated with the elements the trace
-/// reads. The program runs the same way whatever the others hold.
-static expr2tc read_large_array(
+/// The value of an array read sparsely: zero, updated with the elements the
+/// trace reads. The program runs the same way whatever the others hold.
+static expr2tc read_sparse_array(
   const type2tc &type,
   const expr2tc &root_expr,
   const symex_target_equationt &target,
@@ -1537,11 +1590,12 @@ static expr2tc read_large_array(
   const array_type2t &at = to_array_type(type);
   std::set<BigInt> reads;
   std::unordered_set<expr2tc, irep2_hash> visited;
+  bool complete = true;
   for (const auto &step : target.SSA_steps)
   {
     if (step.ignore || !smt_conv.l_get(step.guard).is_true())
       continue;
-    collect_read_indices(
+    complete &= collect_read_indices(
       step.is_assignment() ? step.rhs : step.cond,
       type,
       smt_conv,
@@ -1549,10 +1603,26 @@ static expr2tc read_large_array(
       reads);
   }
 
+  const expr2tc size = smt_conv.get(at.array_size);
+  if (!complete)
+  {
+    if (
+      size && is_constant_int2t(size) &&
+      to_constant_int2t(size).value <= max_witness_elements)
+      for (BigInt i = 0; i < to_constant_int2t(size).value; ++i)
+        reads.insert(i);
+    else
+      log_warning(
+        "cannot tell which elements of {} the program reads: the witnesses may "
+        "lack some, and more may exist",
+        from_expr(root_expr));
+  }
   expr2tc value = gen_zero(type, true);
   for (const BigInt &i : reads)
   {
-    if (i.is_negative() || i >= to_constant_int2t(at.array_size).value)
+    if (
+      i.is_negative() ||
+      (size && is_constant_int2t(size) && i >= to_constant_int2t(size).value))
       continue;
     const expr2tc index = constant_int2tc(index_type2(), i);
     const expr2tc elem = index2tc(at.subtype, root_expr, index);
@@ -1574,8 +1644,8 @@ static expr2tc zero_fill_array(
   const symex_target_equationt &target,
   smt_convt &smt_conv)
 {
-  if (is_large_array(expected_type))
-    return read_large_array(expected_type, root_expr, target, smt_conv);
+  if (is_read_sparsely(expected_type))
+    return read_sparse_array(expected_type, root_expr, target, smt_conv);
 
   const array_type2t &at = to_array_type(expected_type);
   std::vector<expr2tc> elems;
@@ -1818,7 +1888,7 @@ static std::optional<BigInt> little_endian_bits(const expr2tc &value)
 // little_endian_bits for an array.
 static std::optional<BigInt> little_endian_array_bits(const expr2tc &value)
 {
-  if (is_large_array(value->type))
+  if (is_read_sparsely(value->type))
   {
     const uint64_t width =
       type_byte_size_bits(to_array_type(value->type).subtype).to_uint64();
@@ -2116,8 +2186,8 @@ static expr2tc same_value(const expr2tc &sym, const expr2tc &value)
     return equality2tc(bitcast2tc(bv_type, sym), bitcast2tc(bv_type, value));
   }
 
-  // read_large_array: two inputs that agree on the elements read are the same.
-  if (is_large_array(sym->type))
+  // read_sparse_array: two inputs that agree on the elements read are the same.
+  if (is_read_sparsely(sym->type))
   {
     const type2tc &subtype = to_array_type(sym->type).subtype;
     expr2tc conj = gen_true_expr();

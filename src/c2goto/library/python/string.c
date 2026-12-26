@@ -1385,13 +1385,16 @@ __ESBMC_HIDE:;
   return *s >= '1' && *s <= '9';
 }
 
-/// Folds the digits at @p *sp into @p *result, advancing @p *sp past them and
-/// any trailing whitespace; returns the parse status (see __python_int).
-static int __python_parse_digits(
+/// Folds the digits at @p *sp, times @p sign, into @p *result, advancing @p *sp
+/// past them and any trailing whitespace. Sets @p *overflow if a long long is
+/// too narrow for the value; returns whether the digits are well formed.
+static _Bool __python_parse_digits(
   const char **sp,
   int base,
+  int sign,
   _Bool prefix_consumed,
-  long long *result)
+  long long *result,
+  _Bool *overflow)
 {
 __ESBMC_HIDE:;
   const char *s = *sp;
@@ -1408,7 +1411,7 @@ __ESBMC_HIDE:;
     {
       const int next = __python_digit_value((unsigned char)*(s + 1));
       if ((!found_digit && !prefix_consumed) || next < 0 || next >= base)
-        return 1;
+        return 0;
       s++;
       continue;
     }
@@ -1420,37 +1423,37 @@ __ESBMC_HIDE:;
     if (digit_value < 0 && __python_is_space(c))
       break;
     if (digit_value < 0)
-      return 1;
+      return 0;
     if (digit_value >= base)
     {
       if (found_digit)
         break;
-      return 1;
+      return 0;
     }
 
     found_digit = 1;
-    if (*result > (LLONG_MAX / base))
-      return 2;
-    *result = *result * base + digit_value;
+    *overflow |= __builtin_mul_overflow(*result, base, result);
+    *overflow |= __builtin_add_overflow(*result, sign * digit_value, result);
     s++;
   }
 
   *sp = __python_skip_space(s);
-  return found_digit ? 0 : 1;
+  return found_digit;
 }
 
-static long long __python_int_parse(const char *s, int base, int *status)
+/// Parses int(s, base) into @p *result and returns whether Python accepts the
+/// text; for @p *overflow see __python_parse_digits.
+static _Bool
+__python_int_parse(const char *s, int base, long long *result, _Bool *overflow)
 {
 __ESBMC_HIDE:;
-  *status = 0;
+  *result = 0;
+  *overflow = 0;
   if (!s)
-    return 0;
+    return 1;
 
   if (base != 0 && (base < 2 || base > 36))
-  {
-    *status = 1;
     return 0;
-  }
 
   s = __python_skip_space(s);
 
@@ -1465,28 +1468,22 @@ __ESBMC_HIDE:;
   const _Bool base_zero = base == 0;
   s = __python_base_prefix(s, &base);
   if (base_zero && s == number_begin && __python_zero_led_nonzero(s))
-  {
-    *status = 1;
     return 0;
-  }
 
-  long long result = 0;
-  *status =
-    *s ? __python_parse_digits(&s, base, s != number_begin, &result) : 1;
-  if (*status == 0 && *s != '\0')
-    *status = 1;
-  return *status == 0 ? sign * result : 0;
+  return __python_parse_digits(
+           &s, base, sign, s != number_begin, result, overflow) &&
+         *s == '\0';
 }
 
-/* Parse status: 0 ok, 1 an invalid literal (ValueError in Python), 2 a value
- * the model's long long cannot hold. */
-long long __python_int(const char *s, int base)
+/* A long long is unbounded under --ir, where the frontend clears @p bounded. */
+long long __python_int(const char *s, int base, _Bool bounded)
 {
 __ESBMC_HIDE:;
-  int status;
-  long long result = __python_int_parse(s, base, &status);
-  __ESBMC_assert(status != 2, "int() conversion overflow");
-  __ESBMC_assert(status != 1, "invalid literal for int()");
+  long long result;
+  _Bool overflow;
+  const _Bool valid = __python_int_parse(s, base, &result, &overflow);
+  __ESBMC_assert(valid, "invalid literal for int()");
+  __ESBMC_assert(!bounded || !overflow, "int() conversion overflow");
   return result;
 }
 
@@ -1495,9 +1492,9 @@ __ESBMC_HIDE:;
 _Bool __python_str_is_int(const char *s, int base)
 {
 __ESBMC_HIDE:;
-  int status;
-  __python_int_parse(s, base, &status);
-  return status != 1;
+  long long result;
+  _Bool overflow;
+  return __python_int_parse(s, base, &result, &overflow);
 }
 
 /// Scan a run of decimal digits starting at s[*i], folding them into *value and
