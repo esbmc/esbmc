@@ -418,7 +418,9 @@ class Fixture:
             int(code.replace("_", ""), 16) if code else ord(c)
             for code, c in CHAR_LITERAL.findall(text)
         }
-        ints = {int(m.replace("_", ""), 0) for m in LITERAL.findall(text)}
+        # Python rejects the leading zeros of a decimal literal such as `04`.
+        literals = [m.replace("_", "") for m in LITERAL.findall(text)]
+        ints = {int(re.sub(r"^0+(?=\d)", "", m), 0) for m in literals}
         self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.cex = None

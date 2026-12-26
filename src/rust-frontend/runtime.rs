@@ -56,15 +56,170 @@ pub fn assume(condition: bool) {
 
 /// What `format!` appends for each argument. The driver replaces a call of
 /// `alloc::fmt::format` with calls of these, since rustc exports no MIR for
-/// core's formatting code. An argument without an impl here is rejected.
+/// core's formatting code. An argument without an impl here is rejected. The
+/// `*_with` methods take the `flags` and `width` of core's `FormattingOptions`;
+/// the driver rejects a fill that is not ASCII, and a precision.
 pub mod format {
     pub trait Display {
         fn display(&self, out: &mut Vec<u8>);
+        fn display_with(&self, out: &mut Vec<u8>, flags: u32, width: u16);
     }
     pub trait Debug {
         fn debug(&self, out: &mut Vec<u8>);
+        fn debug_with(&self, out: &mut Vec<u8>, flags: u32, width: u16);
+    }
+    pub trait Radix {
+        fn lower_hex_with(&self, out: &mut Vec<u8>, flags: u32, width: u16);
+        fn upper_hex_with(&self, out: &mut Vec<u8>, flags: u32, width: u16);
+        fn octal_with(&self, out: &mut Vec<u8>, flags: u32, width: u16);
+        fn binary_with(&self, out: &mut Vec<u8>, flags: u32, width: u16);
     }
 
+    const PLUS: u32 = 1 << 21;
+    const ALTERNATE: u32 = 1 << 23;
+    const ZERO_PAD: u32 = 1 << 24;
+    const LEFT: u32 = 0;
+    const RIGHT: u32 = 1;
+    const CENTER: u32 = 2;
+
+    // How much of `padding` goes before the text.
+    #[inline]
+    fn before(padding: usize, flags: u32, default: u32) -> usize {
+        let align = match flags >> 29 & 3 {
+            3 => default,
+            align => align,
+        };
+        match align {
+            LEFT => 0,
+            CENTER => padding / 2,
+            _ => padding,
+        }
+    }
+    // core's `Formatter::pad`.
+    #[inline]
+    fn pad(text: &[u8], out: &mut Vec<u8>, flags: u32, width: u16) {
+        let width = usize::from(width);
+        let mut chars = 0;
+        for byte in text {
+            chars += usize::from(byte & 0xC0 != 0x80);
+        }
+        let padding = if width > chars { width - chars } else { 0 };
+        let mut at = out.len() + before(padding, flags, LEFT);
+        let end = out.len() + padding + text.len();
+        out.extend_from_slice(&vec![flags as u8; width + text.len()]);
+        for &byte in text {
+            out[at] = byte;
+            at += 1;
+        }
+        out.truncate(end);
+    }
+    // core's `Formatter::pad_integral`, but for the digits, of which there are
+    // `digits <= most`. Returns where to write them and the length to cut `out` to.
+    #[inline]
+    fn pad_integral(
+        out: &mut Vec<u8>,
+        negative: bool,
+        prefix: &str,
+        (digits, most): (usize, usize),
+        flags: u32,
+        width: u16,
+    ) -> (usize, usize) {
+        let width = usize::from(width);
+        let prefix = if flags & ALTERNATE != 0 { prefix } else { "" };
+        let sign = negative || flags & PLUS != 0;
+        let zeros = flags & ZERO_PAD != 0;
+        let len = usize::from(sign) + prefix.len() + digits;
+        let padding = if width > len { width - len } else { 0 };
+        let left = if zeros {
+            0
+        } else {
+            before(padding, flags, RIGHT)
+        };
+        let mut at = out.len() + left;
+        let end = out.len() + len + padding;
+        let most = 1 + prefix.len() + most;
+        let room = if width > most { width } else { most };
+        out.extend_from_slice(&vec![if zeros { b'0' } else { flags as u8 }; room]);
+        if sign {
+            out[at] = if negative { b'-' } else { b'+' };
+        }
+        at += usize::from(sign);
+        for &byte in prefix.as_bytes() {
+            out[at] = byte;
+            at += 1;
+        }
+        (if zeros { end - digits } else { at }, end)
+    }
+
+    trait Decimal: Sized {
+        const DIGITS: usize;
+        // The power of ten with as many digits as the largest value.
+        const POWER: Self;
+        fn count(self) -> usize;
+        // Writes the digits at `at` and returns the index after them.
+        fn write(self, out: &mut [u8], at: usize) -> usize;
+    }
+    macro_rules! decimal {
+        ($($t:ty)*) => {$(
+            impl Decimal for $t {
+                const DIGITS: usize = <$t>::MAX.ilog10() as usize + 1;
+                const POWER: $t = (10 as $t).pow(<$t>::MAX.ilog10());
+                #[inline]
+                fn count(self) -> usize {
+                    let mut digits = 1;
+                    let mut power = Self::POWER;
+                    while power > 1 {
+                        digits += usize::from(self >= power);
+                        power /= 10;
+                    }
+                    digits
+                }
+                #[inline]
+                fn write(self, out: &mut [u8], mut at: usize) -> usize {
+                    let mut rest = self;
+                    let mut power = Self::POWER;
+                    let mut started = false;
+                    while power > 0 {
+                        let digit = (rest / power) as u8;
+                        rest %= power;
+                        started |= digit != 0 || power == 1;
+                        out[at] = b'0' | digit;
+                        at += usize::from(started);
+                        power /= 10;
+                    }
+                    at
+                }
+            }
+        )*};
+    }
+    decimal! { u8 u16 u32 u64 u128 usize }
+
+    macro_rules! radix {
+        ($unsigned:ty: $($name:ident, $bits:literal, $prefix:literal, $table:literal;)*) => {$(
+            #[inline]
+            fn $name(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+                const MOST: usize = <$unsigned>::BITS.div_ceil($bits) as usize;
+                let n = *self as $unsigned;
+                let mut digits = 1;
+                let mut i = 1;
+                while i < MOST {
+                    digits += usize::from(n >> (i * $bits) != 0);
+                    i += 1;
+                }
+                let (mut at, end) =
+                    pad_integral(out, false, $prefix, (digits, MOST), flags, width);
+                while i > 0 {
+                    i -= 1;
+                    let digit = (n >> (i * $bits)) as usize & ((1 << $bits) - 1);
+                    if i < digits {
+                        out[at] = $table[digit];
+                    }
+                    at += usize::from(i < digits);
+                }
+                out.truncate(end);
+            }
+        )*};
+    }
     macro_rules! integers {
         ($($t:ty => $unsigned:ty, $magnitude:ident;)*) => {$(
             impl Display for $t {
@@ -72,25 +227,21 @@ pub mod format {
                 fn display(&self, out: &mut Vec<u8>) {
                     // Room for every digit at once: a `push` at a symbolic length
                     // would have symex reallocate at each of them.
-                    const POWER: $unsigned = (10 as $unsigned).pow(<$unsigned>::MAX.ilog10());
-                    const DIGITS: usize = <$unsigned>::MAX.ilog10() as usize + 1;
                     #[allow(unused_comparisons)]
                     if *self < 0 {
                         out.push(b'-');
                     }
-                    let mut end = out.len();
-                    out.extend_from_slice(&[b'0'; DIGITS]);
-                    let mut rest: $unsigned = $magnitude!(*self);
-                    let mut power = POWER;
-                    let mut started = false;
-                    while power > 0 {
-                        let digit = (rest / power) as u8;
-                        rest %= power;
-                        started |= digit != 0 || power == 1;
-                        out[end] = b'0' | digit;
-                        end += usize::from(started);
-                        power /= 10;
-                    }
+                    let at = out.len();
+                    out.extend_from_slice(&[b'0'; <$unsigned>::DIGITS]);
+                    let end = $magnitude!(*self).write(out, at);
+                    out.truncate(end);
+                }
+                #[inline]
+                fn display_with(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+                    let digits = ($magnitude!(*self).count(), <$unsigned>::DIGITS);
+                    #[allow(unused_comparisons)]
+                    let (at, end) = pad_integral(out, *self < 0, "", digits, flags, width);
+                    $magnitude!(*self).write(out, at);
                     out.truncate(end);
                 }
             }
@@ -98,6 +249,18 @@ pub mod format {
                 #[inline]
                 fn debug(&self, out: &mut Vec<u8>) {
                     self.display(out);
+                }
+                #[inline]
+                fn debug_with(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+                    self.display_with(out, flags, width);
+                }
+            }
+            impl Radix for $t {
+                radix! { $unsigned:
+                    lower_hex_with, 4, "0x", b"0123456789abcdef";
+                    upper_hex_with, 4, "0x", b"0123456789ABCDEF";
+                    octal_with, 3, "0o", b"01234567";
+                    binary_with, 1, "0b", b"01";
                 }
             }
         )*};
@@ -133,11 +296,24 @@ pub mod format {
             let text = if *self { "true" } else { "false" };
             out.extend_from_slice(text.as_bytes());
         }
+        #[inline]
+        fn display_with(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+            // One call for each, so that the length of the text is not symbolic.
+            if *self {
+                pad(b"true", out, flags, width);
+            } else {
+                pad(b"false", out, flags, width);
+            }
+        }
     }
     impl Debug for bool {
         #[inline]
         fn debug(&self, out: &mut Vec<u8>) {
             self.display(out);
+        }
+        #[inline]
+        fn debug_with(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+            self.display_with(out, flags, width);
         }
     }
     impl Display for char {
@@ -145,11 +321,26 @@ pub mod format {
         fn display(&self, out: &mut Vec<u8>) {
             out.extend_from_slice(self.encode_utf8(&mut [0; 4]).as_bytes());
         }
+        #[inline]
+        fn display_with(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+            let mut buffer = [0; 4];
+            // A constant length for each call, as for `bool`.
+            match self.encode_utf8(&mut buffer).len() {
+                1 => pad(&buffer[..1], out, flags, width),
+                2 => pad(&buffer[..2], out, flags, width),
+                3 => pad(&buffer[..3], out, flags, width),
+                _ => pad(&buffer, out, flags, width),
+            }
+        }
     }
     impl Display for str {
         #[inline]
         fn display(&self, out: &mut Vec<u8>) {
             out.extend_from_slice(self.as_bytes());
+        }
+        #[inline]
+        fn display_with(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+            pad(self.as_bytes(), out, flags, width);
         }
     }
     impl Display for String {
@@ -157,26 +348,29 @@ pub mod format {
         fn display(&self, out: &mut Vec<u8>) {
             out.extend_from_slice(self.as_bytes());
         }
-    }
-    impl<T: Display + ?Sized> Display for &T {
-        fn display(&self, out: &mut Vec<u8>) {
-            (**self).display(out);
+        #[inline]
+        fn display_with(&self, out: &mut Vec<u8>, flags: u32, width: u16) {
+            pad(self.as_bytes(), out, flags, width);
         }
     }
-    impl<T: Display + ?Sized> Display for &mut T {
-        fn display(&self, out: &mut Vec<u8>) {
-            (**self).display(out);
-        }
+    macro_rules! references {
+        ($($trait:ident: $($method:ident($($option:ident: $u:ty),*)),*;)*) => {$(
+            references! { @impl $trait, &T, $($method($($option: $u),*)),* }
+            references! { @impl $trait, &mut T, $($method($($option: $u),*)),* }
+        )*};
+        (@impl $trait:ident, $r:ty, $($method:ident($($option:ident: $u:ty),*)),*) => {
+            impl<T: $trait + ?Sized> $trait for $r {$(
+                fn $method(&self, out: &mut Vec<u8>, $($option: $u),*) {
+                    (**self).$method(out, $($option),*);
+                }
+            )*}
+        };
     }
-    impl<T: Debug + ?Sized> Debug for &T {
-        fn debug(&self, out: &mut Vec<u8>) {
-            (**self).debug(out);
-        }
-    }
-    impl<T: Debug + ?Sized> Debug for &mut T {
-        fn debug(&self, out: &mut Vec<u8>) {
-            (**self).debug(out);
-        }
+    references! {
+        Display: display(), display_with(flags: u32, width: u16);
+        Debug: debug(), debug_with(flags: u32, width: u16);
+        Radix: lower_hex_with(flags: u32, width: u16), upper_hex_with(flags: u32, width: u16),
+            octal_with(flags: u32, width: u16), binary_with(flags: u32, width: u16);
     }
 }
 
