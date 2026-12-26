@@ -2941,7 +2941,13 @@ bool function_call_expr::is_tuple_method_call() const
   if (method_name != "count" && method_name != "index")
     return false;
 
-  exprt receiver = converter_.get_expr(call_["func"]["value"]);
+  const nlohmann::json &receiver_node = call_["func"]["value"];
+  if (
+    converter_.is_module_receiver(
+      receiver_node.value("id", ""), receiver_node, call_))
+    return false;
+
+  exprt receiver = converter_.get_expr(receiver_node);
   return converter_.get_tuple_handler().is_tuple_type(receiver.type());
 }
 

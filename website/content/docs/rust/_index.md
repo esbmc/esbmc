@@ -250,7 +250,7 @@ downcasts.
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`
 and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` of elements
 without drop glue, `LinkedList`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `HashMap`
-with the default hasher, basic `String` operations, `format!` with plain `{}`
+and `HashSet` with the default hasher, basic `String` operations, `format!` with plain `{}`
 and `{:?}` placeholders of common types, `Rc` and `rc::Weak`, `Arc` (without
 `downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
 single-threaded atomics, drop glue and user `Drop` impls. On macOS, `Mutex` and

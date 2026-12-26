@@ -1663,6 +1663,21 @@ class LoopMixin:
             step = node.iter.args[2]
             if isinstance(step, ast.Constant) and step.value == 0:
                 raise ValueError("range() arg 3 must not be zero")
+        # A float would otherwise reach the int parameters of the range helpers.
+        # Only a literal: a name's type here ignores control flow and annotations.
+        if any(
+                isinstance(arg, ast.Constant) and isinstance(arg.value, float)
+                for arg in node.iter.args):
+            raise_stmt = ast.Raise(
+                exc=ast.Call(
+                    func=ast.Name(id="TypeError", ctx=ast.Load()),
+                    args=[ast.Constant(value="'float' object cannot be interpreted as an integer")],
+                    keywords=[],
+                ),
+                cause=None,
+            )
+            self.ensure_all_locations(raise_stmt, node)
+            return [raise_stmt]
         # Generate unique variable names for this loop level
         loop_id = self.range_loop_counter
         self.range_loop_counter += 1

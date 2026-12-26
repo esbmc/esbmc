@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  Hash table capacity overflow
+^VERIFICATION FAILED$

@@ -1,0 +1,4 @@
+CORE
+main.rs
+--incremental-bmc
+^VERIFICATION SUCCESSFUL$

@@ -778,14 +778,27 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
-            if let Some(EnumLayout { layout, .. }) = &placed {
+            if let Some(EnumLayout { layout, niche, .. }) = &placed {
+                // The tag of a variant that shares the enum's bytes with the payload
+                // whose niche holds it is a field of that variant.
+                let shared = niche
+                    .as_ref()
+                    .filter(|niche| index.as_usize() != niche.untagged)
+                    .and_then(|niche| niche.shared);
                 let variant = layout.for_variant(&cx, index);
                 // A payload without a sized field takes no space.
-                if (0..variant.fields.count()).any(|i| !variant.field(&cx, i).is_zst()) {
+                if shared.is_some()
+                    || (0..variant.fields.count()).any(|i| !variant.field(&cx, i).is_zst())
+                {
                     payload.length = layout.size.bytes() - start;
                     payload.offsets = (0..payload.fields.len())
                         .map(|i| variant.fields.offset(i).bytes().saturating_sub(start))
                         .collect();
+                }
+                if let Some((tag, offset)) = shared {
+                    payload.fields.push(self.entry(tcx, tag)?);
+                    payload.field_names.push("#tag".into());
+                    payload.offsets.push(offset - start);
                 }
                 info.offsets.push(start);
             }
@@ -986,20 +999,22 @@ fn pointer_free<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
 struct EnumLayout<'tcx> {
     // The type of a tag of its own; None if the tag is a niche.
     tag: Option<Ty<'tcx>>,
-    niche: Option<NicheTag>,
+    niche: Option<NicheTag<'tcx>>,
     layout: ty::layout::TyAndLayout<'tcx>,
 }
 // A tag held in a field of the variant `untagged`: the value the field has for
 // each other variant, and the fields that lead to it from that payload. `valid`
 // is the range of a tag that has invalid bits. The `absent` variants are
 // uninhabited and have no tag value: theirs in `values` may be one of the
-// payload.
-struct NicheTag {
+// payload. `shared`, if another variant also holds data, is the tag's integer
+// type and its byte offset.
+struct NicheTag<'tcx> {
     untagged: usize,
     absent: Vec<usize>,
     values: Vec<u128>,
     valid: Option<Validity>,
     path: Vec<usize>,
+    shared: Option<(Ty<'tcx>, u64)>,
 }
 // None if the frontend lays the enum out in its own way. The payloads of
 // several variants overlap in a union, which cannot track what a pointer in it
@@ -1057,9 +1072,19 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
             niche_variants,
             niche_start,
         } => {
-            if payloads != [*untagged_variant] {
+            let shares = payloads != [*untagged_variant];
+            // Only `unsafe` code can write to the niche. A tag in a union does not
+            // propagate as a constant, which a loop over the enum may need to end.
+            if shares && !(crate_unsafe(tcx) && pointer_free(tcx, t, 0)) {
                 return None;
             }
+            let shared = match tag.primitive() {
+                Primitive::Int(tag, _) if shares => {
+                    let tag = ty::layout::IntegerExt::to_ty(&tag, tcx, false);
+                    Some((tag, offset.bytes()))
+                }
+                _ => None,
+            };
             let absent = def
                 .variants()
                 .indices()
@@ -1092,6 +1117,7 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
                         Validity::new(ValidityKind::Range, range.start, range.end)
                     }),
                     path: niche_field(tcx, payload, offset)?,
+                    shared,
                 }),
                 layout,
             })
@@ -1595,16 +1621,28 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
     path.starts_with("::format::") || path.starts_with("::collections::")
 }
-// An item of std's `HashMap`, its iterators and its entries.
-fn std_map_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.crate_name(def.krate).as_str() == "std"
-        && tcx
-            .def_path(def)
-            .to_string_no_crate_verbose()
-            .starts_with("::collections::hash::map::")
+// The module of `runtime.rs` with the model of `def`, an item of std's `HashMap`
+// or `HashSet`, of their iterators or of the entries of a map.
+fn hash_model(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static [&'static str]> {
+    if tcx.crate_name(def.krate).as_str() != "std" {
+        return None;
+    }
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
+    if path.starts_with("::collections::hash::map::") {
+        Some(&["collections"])
+    } else if path.starts_with("::collections::hash::set::") {
+        Some(&["collections", "set"])
+    } else {
+        None
+    }
 }
 fn std_map_type(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
-    matches!(t.kind(), ty::Adt(def, _) if std_map_item(tcx, def.did()))
+    matches!(t.kind(), ty::Adt(def, _) if hash_model(tcx, def.did()).is_some())
+}
+// The type of `runtime.rs` that stands for `def` of std.
+fn hash_model_type(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    let name = tcx.item_name(def);
+    runtime_item(tcx, &[hash_model(tcx, def)?, &[name.as_str()]].concat())
 }
 // The arguments for the generics of `to`, a type or function of `runtime.rs`:
 // those of the std item `from` with the same names. std's allocator has none.
@@ -1631,17 +1669,14 @@ fn modelled<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Ty<'tcx> {
     let ty::Adt(def, args) = t.kind() else {
         return t;
     };
-    if !std_map_item(tcx, def.did()) {
-        return t;
-    }
-    runtime_item(tcx, &["collections", tcx.item_name(def.did()).as_str()])
+    hash_model_type(tcx, def.did())
         .and_then(|model| {
             let args = model_args(tcx, def.did(), args, model)?;
             Some(Ty::new_adt(tcx, tcx.adt_def(model), args))
         })
         .unwrap_or(t)
 }
-// Whether a value of type `t` is or leads to a `HashMap`.
+// Whether a value of type `t` is or leads to a `HashMap` or `HashSet`.
 fn holds_map<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let model = |t: Ty<'tcx>| modelled(tcx, t) != t;
     model(t) || reaches(tcx, t, model) != Some(false)
@@ -1661,9 +1696,9 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, traits: &[Option<DefId>]) ->
     written(t) || reaches(tcx, t, written) != Some(false)
 }
 // The function of `runtime.rs` to call instead of `callee`, the method of std's
-// `HashMap` or of one of its iterators or entries to which the call of `id` with
-// `args` resolves. None if there is none, or if the map's keys or hasher are not
-// modelled. Any other callee is returned.
+// `HashMap` or `HashSet` or of one of their iterators or entries to which the call
+// of `id` with `args` resolves. None if there is none, or if the keys or hasher are
+// not modelled. Any other callee is returned.
 fn model_instance<'tcx>(
     tcx: TyCtxt<'tcx>,
     id: DefId,
@@ -1672,7 +1707,7 @@ fn model_instance<'tcx>(
 ) -> Option<ty::Instance<'tcx>> {
     let env = ty::TypingEnv::fully_monomorphized();
     let def = callee.def_id();
-    if !std_map_item(tcx, def) {
+    if hash_model(tcx, def).is_none() {
         return Some(callee);
     }
     let generics = tcx.generics_of(def);
@@ -1694,13 +1729,16 @@ fn model_instance<'tcx>(
         let found = ty::Instance::try_resolve(tcx, env, method, args).ok()??;
         Some(!found.def_id().is_local())
     };
-    let key = generic("K")?;
+    // std names the element of a `HashSet` `T`, and `K` in its iterators.
+    let key = generic("K").or_else(|| generic("T"))?;
     let equal = tcx.lang_items().eq_trait();
     let hash = tcx.get_diagnostic_item(rustc_span::sym::Hash);
     // The model never hashes a key, and clones and compares the entries in its own
     // order, which code of the crate could observe.
     let observed = match tcx.item_name(def).as_str() {
-        "clone" | "clone_from" => tcx.lang_items().clone_trait(),
+        "clone" | "clone_from" | "bitor" | "bitand" | "bitxor" | "sub" => {
+            tcx.lang_items().clone_trait()
+        }
         "eq" | "ne" => equal,
         _ => None,
     };
@@ -1714,8 +1752,7 @@ fn model_instance<'tcx>(
     let implementation = tcx.impl_of_assoc(def)?;
     if tcx.trait_item_of(def).is_none() {
         let owner = tcx.type_of(implementation).instantiate_identity();
-        let owner = tcx.item_name(owner.skip_normalization().ty_adt_def()?.did());
-        let model = runtime_item(tcx, &["collections", owner.as_str()])?;
+        let model = hash_model_type(tcx, owner.skip_normalization().ty_adt_def()?.did())?;
         let method = tcx
             .inherent_impls(model)
             .iter()
@@ -2899,9 +2936,9 @@ fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .starts_with("::collections::btree::")
 }
 // A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
-// `Pattern for &String`), or of the `RawVec` a `Vec` holds. Their bodies are
-// field reads and pointer casts, except the growth and the free that the driver
-// replaces.
+// `Pattern for &String`), of the `RawVec` a `Vec` holds, or the conversion of a
+// `Vec` to an array. Their bodies are field reads and pointer casts, except the
+// growth and the free that the driver replaces.
 fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.impl_of_assoc(def).is_some_and(|i| {
         let self_ty = tcx
@@ -2910,7 +2947,10 @@ fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .skip_normalization()
             .peel_refs();
         let ty::Adt(adt, _) = self_ty.kind() else {
-            return false;
+            // `TryFrom<Vec<T>> for [T; N]`; core's impls for an array are not alloc's.
+            return self_ty.is_array()
+                && tcx.item_name(def).as_str() == "try_from"
+                && tcx.crate_name(def.krate).as_str() == "alloc";
         };
         tcx.crate_name(adt.did().krate).as_str() == "alloc"
             && (matches!(
@@ -5714,19 +5754,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.lhs = self.operand(o)?;
             }
             // Thin raw pointers to and from each other, and to their address
-            // (a `Box` dereference's null and alignment checks).
+            // (a `Box` dereference's null and alignment checks). The address may
+            // also be a `NonNull`'s: `vec::IntoIter` counts elements of size zero
+            // by the distance of two.
             Rvalue::Cast(
                 kind @ (CastKind::PtrToPtr
                 | CastKind::Transmute
                 | CastKind::PointerExposeProvenance),
                 o,
                 to,
-            ) if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
-                && (thin_pointer(self.tcx, *to)
-                    || (*kind != CastKind::PtrToPtr && *to == self.tcx.types.usize)) =>
+            ) if (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                && thin_pointer(self.tcx, *to))
+                || (*kind != CastKind::PtrToPtr
+                    && *to == self.tcx.types.usize
+                    && thin_pointee(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                        .is_some()) =>
             {
                 s.op = Op::Cast;
-                s.lhs = self.operand(o)?;
+                s.lhs = self.raw_pointer(o)?;
             }
             Rvalue::Cast(
                 CastKind::FnPtrToPtr | CastKind::PointerExposeProvenance | CastKind::Transmute,
@@ -6450,7 +6495,7 @@ fn dispatch<'tcx>(
     }];
     for &(_, concrete) in &cases {
         let mut args = instance.args.to_vec();
-        // A `HashMap` is dropped as its model.
+        // A `HashMap` or `HashSet` is dropped as its model.
         args[0] = if tcx.is_lang_item(def, LangItem::DropInPlace) {
             modelled(tcx, concrete).into()
         } else {
@@ -9192,7 +9237,7 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
-        // model of `HashMap` call it.
+        // models of `HashMap` and `HashSet` call it.
         format!("force:esbmc={dir}/libesbmc.rlib"),
         "-Zunstable-options".into(),
     ];
