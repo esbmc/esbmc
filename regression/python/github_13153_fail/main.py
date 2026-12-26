@@ -1,4 +1,5 @@
 class P:
+
     def __init__(self) -> None:
         self.t = (3, 0)
 
