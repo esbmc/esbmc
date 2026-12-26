@@ -13,6 +13,6 @@ def f(e: dict[str, int]) -> float:
 
 assert f({"j": 3}) == 0.5
 
-s = {"a": 1}
-assert s.setdefault("b", 2.5) == 2.5
-assert s.setdefault("a", 2.5) == 1
+s = {"a": 1.5}
+assert s.setdefault("b", 2) == 2
+assert s.setdefault("a", 2) == 1.5

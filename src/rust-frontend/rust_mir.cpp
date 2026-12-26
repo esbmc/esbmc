@@ -370,6 +370,8 @@ expr2tc population_count(const expr2tc &operand, rust_typet kind)
 // address of its data.
 expr2tc cast(const type2tc &to, const expr2tc &from)
 {
+  if (is_bool_type(from) && is_bool_type(to))
+    return from;
   if (is_floatbv_type(to))
     return typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_EVEN));
   if (is_struct_type(from) && is_struct_type(to))
@@ -524,12 +526,16 @@ expr2tc in_heap(const expr2tc &pointer)
 }
 
 // Reading memory that was never written is undefined behaviour ("Behavior
-// considered undefined", Rust reference). One arbitrary byte of the heap stands
-// for all: `uninit` says that it was allocated and not written since, and
-// `object` and `offset` say where it is.
+// considered undefined", Rust reference). One arbitrary byte of the heap or of
+// a `MaybeUninit` stands for all: `uninit` says that it was not written since
+// it was made, and `object` and `offset` say where it is.
 const char *const uninit_id = "c:@__ESBMC_rust_uninit";
 const char *const tracked_object_id = "c:@__ESBMC_rust_tracked_object";
 const char *const tracked_offset_id = "c:@__ESBMC_rust_tracked_offset";
+// The tracked byte is in this object between a call and the entry of the
+// callee, or a return and the assignment of the result, if it is passed by
+// value: arguments one after the other, or the result, at offset 0.
+const char *const passed_id = "c:@__ESBMC_rust_passed";
 
 expr2tc uninit()
 {
@@ -582,6 +588,9 @@ struct localt
 {
   size_t type;
   expr2tc symbol;
+  // Its reads and writes by name are followed: a pointer to it may exist, or it
+  // may hold uninitialised data.
+  bool followed;
 };
 
 class convertert
@@ -602,6 +611,9 @@ private:
   std::vector<type2tc> signatures;
   std::string function_id;
   std::vector<type2tc> types;
+  // Whether a value of each type may hold uninitialised bytes that are not
+  // padding: whether a `MaybeUninit` or a union is in it.
+  std::vector<bool> maybe_uninit;
   // The recursive types: those a pointer or slice entry precedes.
   std::set<size_t> recursive;
   // The declared indices of a struct's fields in memory order, by its tag.
@@ -614,8 +626,9 @@ private:
   bool fn_to_pointer = false;
   // Some statement offsets a pointer without staying inside its object.
   bool wrapping_offset = false;
-  // The crate has `unsafe` code and may allocate memory without writing it.
-  bool track_heap = false;
+  // The crate has `unsafe` code and may allocate memory without writing it, or
+  // make an uninitialised `MaybeUninit`.
+  bool track_uninit = false;
   // The functions whose address is taken, each with its fn pointer type.
   std::set<std::pair<size_t, size_t>> addressed;
   // Some union has a float field.
@@ -648,6 +661,7 @@ private:
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
   expr2tc slice_pointer(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
+  std::pair<expr2tc, size_t> niche_tag(const expr2tc &value, size_t type) const;
   expr2tc niche_value(
     size_t type,
     size_t depth,
@@ -736,6 +750,7 @@ private:
     typet &type,
     const rust_slicet<rust_localt> &all,
     const rust_localt &local) const;
+  void box_new(const rust_terminatort &object);
   void allocation(const rust_terminatort &object);
   expr2tc object_entry(const std::string &id, const expr2tc &pointer) const;
   expr2tc allocated_alignment(const expr2tc &pointer) const;
@@ -801,6 +816,11 @@ private:
     const expr2tc &value,
     size_t type,
     const validity_walkt &walk) const;
+  expr2tc valid_pointee_of(
+    const expr2tc &value,
+    size_t pointee,
+    bool slice,
+    const validity_walkt &walk) const;
   expr2tc valid_fields(
     const expr2tc &value,
     size_t type,
@@ -825,11 +845,29 @@ private:
     const expr2tc &pointer,
     const expr2tc &start,
     const locationt &loc);
+  void deinitialise(const rust_operandt &object, const locationt &loc);
   void copy_tracked(
     const expr2tc &source,
     const expr2tc &target,
     const expr2tc &size,
+    const locationt &loc,
+    bool moves = false);
+  void copy_value(
+    const rust_operandt &source,
+    const expr2tc &target,
+    size_t type,
     const locationt &loc);
+  void copy_values(const rust_statementt &object);
+  void find_maybe_uninit();
+  std::vector<bool> followed_locals(const rust_functiont &input) const;
+  expr2tc followed_address(const expr2tc &value, bool followed) const;
+  expr2tc followed_address(const rust_operandt &object) const;
+  expr2tc size_of(size_t type) const;
+  expr2tc passed(const expr2tc &offset) const;
+  void pass_arguments(const rust_terminatort &object);
+  void pass_result(const locationt &loc);
+  void receive_result(const rust_terminatort &object);
+  void receive_parameters(const rust_functiont &input);
   void swap_tracked(
     const expr2tc &x,
     const expr2tc &y,
@@ -862,7 +900,8 @@ type2tc convertert::type(rust_typet kind) const
   switch (kind)
   {
   case rust_typet::boolean:
-    return get_bool_type();
+    // `unsafe` code can write a bool's byte, of which IREP2's bool keeps a bit.
+    return mir.is_unsafe ? get_uint8_type() : get_bool_type();
   case rust_typet::unit:
     return struct_type2tc(
       std::vector<type2tc>(),
@@ -1535,6 +1574,24 @@ expr2tc convertert::niche_value(
   return constant_struct2tc(types[type], members);
 }
 
+// The niche that holds the tag of an enum without a tag of its own, and its
+// type.
+std::pair<expr2tc, size_t>
+convertert::niche_tag(const expr2tc &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  size_t at = info.fields.data[info.untagged + 1];
+  expr2tc tag = field(value, type, info.untagged + 1);
+  for (size_t i = 0; i < info.niche_path.size; ++i)
+  {
+    const auto &step = mir.types.data[at];
+    const size_t number = index(info.niche_path.data[i], step.fields.size);
+    tag = field(tag, at, number);
+    at = step.fields.data[number];
+  }
+  return {tag, at};
+}
+
 // The discriminant of an enum value. A niche that holds no other variant's tag
 // means the untagged variant.
 expr2tc convertert::discriminant(
@@ -1545,16 +1602,8 @@ expr2tc convertert::discriminant(
   const auto &info = mir.types.data[type];
   if (!info.niche_path.size)
     return cast(result, field(value, type, 0));
-  size_t at = info.fields.data[info.untagged + 1];
-  expr2tc tag = field(value, type, info.untagged + 1);
-  for (size_t i = 0; i < info.niche_path.size; ++i)
-  {
-    const auto &step = mir.types.data[at];
-    const size_t number = index(info.niche_path.data[i], step.fields.size);
-    tag = field(tag, at, number);
-    at = step.fields.data[number];
-  }
-  tag = thin_pointer(tag);
+  const auto [niche, at] = niche_tag(value, type);
+  const expr2tc tag = thin_pointer(niche);
   const auto number = [&](size_t v) {
     return cast(
       result,
@@ -2075,7 +2124,8 @@ convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
   {
     if (value > 1)
       invalid("invalid boolean constant");
-    return value ? gen_true_expr() : gen_false_expr();
+    return is_bool_type(t) ? constant_bool2tc(value)
+                           : constant_int2tc(t, BigInt(value));
   }
   const unsigned width = t->get_width();
   BigInt number = BigInt(high) * BigInt::power2(64) + BigInt(value);
@@ -2115,11 +2165,25 @@ convertert::operand(const rust_operandt &value) const
   return {constant(value.type, value.value, value.high), value.type};
 }
 
+// The condition a bool, which may be stored as its byte, stands for.
+expr2tc truth(const expr2tc &value)
+{
+  return is_bool_type(value) ? value : cast(get_bool_type(), value);
+}
+
+// An arbitrary value of a type of kind `kind`; a bool stored as its byte is
+// still 0 or 1.
+expr2tc arbitrary_value(const type2tc &type, rust_typet kind)
+{
+  return kind == rust_typet::boolean ? cast(type, gen_nondet(get_bool_type()))
+                                     : gen_nondet(type);
+}
+
 std::pair<expr2tc, rust_typet>
 unary(rust_opt op, const expr2tc &value, rust_typet kind)
 {
   if (op == rust_opt::not_ && kind == rust_typet::boolean)
-    return {not2tc(value), kind};
+    return {not2tc(truth(value)), kind};
   if (op == rust_opt::not_ && is_integer(kind))
     return {bitnot2tc(value->type, value), kind};
   if (op == rust_opt::neg && (is_signed(kind) || is_float(kind)))
@@ -2428,7 +2492,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     if (kind != rhs_kind)
       break;
     if (kind == boolean)
-      return {logical(value.op, lhs, rhs), boolean};
+      return {logical(value.op, truth(lhs), truth(rhs)), boolean};
     if (is_integer(kind))
       return arithmetic(value.op, lhs, rhs, kind);
     if (is_float(kind))
@@ -2515,11 +2579,16 @@ void convertert::statement(const rust_statementt &object)
 {
   // `drop_in_place` needs no initialised pointee.
   const bool only_access = object.op == rust_opt::use && object.variant;
-  if (!only_access)
-    check_initialised(object);
+  if (only_access || object.op == rust_opt::live || object.op == rust_opt::dead)
+  {
+    lower_statement(object);
+    return;
+  }
+  check_initialised(object);
   lower_statement(object);
-  if (!only_access)
-    written(object.dst, object.line);
+  written(object.dst, object.line);
+  if (track_uninit)
+    copy_values(object);
 }
 
 void convertert::lower_statement(const rust_statementt &object)
@@ -2534,8 +2603,8 @@ void convertert::lower_statement(const rust_statementt &object)
       invalid("condition must be bool");
     auto check = location(object.line);
     check.comment("assumption of intrinsics::assume violated");
-    body.push_back(code_assert2tc(condition, check));
-    body.push_back(code_assume2tc(condition, location(object.line)));
+    body.push_back(code_assert2tc(truth(condition), check));
+    body.push_back(code_assume2tc(truth(condition), location(object.line)));
     return;
   }
   case rust_opt::write_bytes:
@@ -2657,6 +2726,8 @@ void convertert::lower_statement(const rust_statementt &object)
   rust_statementt value = object;
   value.op = wrapping(object.op);
   auto [rhs, rhs_kind] = expression(value, dst_type);
+  if (rhs_kind == rust_typet::boolean)
+    rhs = cast(type(rhs_kind), rhs);
   if (rhs_kind != dst_kind || rhs->type != dst->type)
     invalid("assignment type mismatch");
   switch (object.op)
@@ -2668,7 +2739,8 @@ void convertert::lower_statement(const rust_statementt &object)
     const auto &overflow = locals[index(object.overflow, locals.size())];
     if (kind(overflow.type) != rust_typet::boolean)
       invalid("assignment type mismatch");
-    body.push_back(code_assign2tc(overflow.symbol, overflow2tc(rhs), loc));
+    body.push_back(code_assign2tc(
+      overflow.symbol, cast(overflow.symbol->type, overflow2tc(rhs)), loc));
     break;
   }
   case rust_opt::unchecked_add:
@@ -2740,7 +2812,7 @@ void convertert::lower_statement(const rust_statementt &object)
     break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:
-    rhs = gen_nondet(rhs->type);
+    rhs = arbitrary_value(rhs->type, rhs_kind);
     break;
   case rust_opt::select:
   {
@@ -2751,7 +2823,7 @@ void convertert::lower_statement(const rust_statementt &object)
     const auto [condition, condition_kind] = operand(object.operands.data[0]);
     if (condition_kind != rust_typet::boolean)
       invalid("condition must be bool");
-    rhs = if2tc(rhs->type, condition, rhs, otherwise);
+    rhs = if2tc(rhs->type, truth(condition), rhs, otherwise);
     break;
   }
   case rust_opt::saturating_add:
@@ -2834,6 +2906,7 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::return_:
   {
     const auto &result = locals.front();
+    pass_result(location(object.line));
     body.push_back(code_return2tc(
       kind(result.type) == rust_typet::unit ? expr2tc() : result.symbol,
       location(object.line)));
@@ -2879,7 +2952,8 @@ void convertert::terminator(const rust_terminatort &object)
     if (!is_scalar(kind(type)))
       invalid("nondet of a non-scalar");
     const auto loc = location(object.line);
-    body.push_back(code_assign2tc(dst, gen_nondet(dst->type), loc));
+    body.push_back(
+      code_assign2tc(dst, arbitrary_value(dst->type, kind(type)), loc));
     if (kind(type) == rust_typet::char_)
       body.push_back(code_assume2tc(valid_char(dst), loc));
     break;
@@ -2897,7 +2971,7 @@ void convertert::terminator(const rust_terminatort &object)
     const auto arg = operand(object.arg);
     if (arg.second != rust_typet::boolean)
       invalid("condition must be bool");
-    expr2tc condition = arg.first;
+    expr2tc condition = truth(arg.first);
     if (op == rust_opt::assert_)
     {
       if (object.expected > 1)
@@ -2918,33 +2992,9 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::slice_eq:
     slice_equality(object);
     break;
-  // Box::new aborts when allocation fails, so its pointer is never null.
   case rust_opt::box_new:
-  {
-    const auto [pointer, pointer_type] = place(object.dst);
-    const expr2tc value = operand(object.arg).first;
-    if (pointee_of(pointer->type) != value->type)
-      invalid("box of a mismatched type");
-    const auto loc = location(object.line);
-    // GOTO conversion turns a call of `malloc` into an allocation of the
-    // type its sizeof measures, as it does for C.
-    const expr2tc size = sizeof2tc(
-      size_type2(),
-      constant_int2tc(size_type2(), type_byte_size(value->type)),
-      value->type);
-    body.push_back(code_function_call2tc(
-      pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
-    body.push_back(code_assume2tc(
-      notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-    const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
-    align_allocation(
-      pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
-    record_extent(
-      pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
-    body.push_back(
-      code_assign2tc(dereference2tc(value->type, pointer), value, loc));
+    box_new(object);
     break;
-  }
   case rust_opt::alloc:
   case rust_opt::alloc_zeroed:
   case rust_opt::realloc:
@@ -2967,6 +3017,7 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   written(object.dst, object.line);
+  receive_result(object);
   if (object.target == SIZE_MAX)
   {
     body.push_back(code_assume2tc(gen_false_expr(), location(object.line)));
@@ -3053,12 +3104,16 @@ void convertert::scan_statements()
     {
       const auto &statements = blocks.data[j].statements;
       const rust_opt end = blocks.data[j].terminator.op;
-      track_heap |=
-        mir.is_unsafe && (end == rust_opt::alloc || end == rust_opt::realloc);
+      track_uninit |=
+        mir.is_unsafe &&
+        (end == rust_opt::alloc || end == rust_opt::realloc ||
+         (end == rust_opt::box_new && blocks.data[j].terminator.expected));
       std::for_each(
         statements.data,
         statements.data + statements.size,
         [this](const rust_statementt &s) {
+          track_uninit |=
+            mir.is_unsafe && s.op == rust_opt::union_aggregate && !s.variant;
           identity |= s.op == rust_opt::offset_from && s.variant == 2;
           fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
           wrapping_offset |= s.op == rust_opt::offset && !s.variant;
@@ -3200,6 +3255,40 @@ expr2tc convertert::dangling(const expr2tc &align, const type2tc &pointer)
   return result;
 }
 
+// Box::new aborts when allocation fails, so its pointer is never null.
+void convertert::box_new(const rust_terminatort &object)
+{
+  const auto [pointer, pointer_type] = place(object.dst);
+  const type2tc content = pointee_of(pointer->type);
+  const expr2tc value = object.expected ? expr2tc() : operand(object.arg).first;
+  if (value && content != value->type)
+    invalid("box of a mismatched type");
+  const auto loc = location(object.line);
+  // GOTO conversion turns a call of `malloc` into an allocation of the
+  // type its sizeof measures, as it does for C.
+  const expr2tc size = sizeof2tc(
+    size_type2(),
+    constant_int2tc(size_type2(), type_byte_size(content)),
+    content);
+  body.push_back(code_function_call2tc(
+    pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
+  body.push_back(code_assume2tc(
+    notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+  const auto &pointee = mir.types.data[mir.types.data[pointer_type].pointee];
+  align_allocation(
+    pointer, constant_int2tc(size_type2(), BigInt(pointee.align)), loc);
+  record_extent(
+    pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
+  if (value)
+  {
+    body.push_back(
+      code_assign2tc(dereference2tc(content, pointer), value, loc));
+    copy_value(object.arg, pointer, mir.types.data[pointer_type].pointee, loc);
+  }
+  else if (track_uninit)
+    allocate_tracked(pointer, gen_zero(size_type2()), loc);
+}
+
 // Allocation by the global allocator never fails here, as for a box.
 void convertert::allocation(const rust_terminatort &object)
 {
@@ -3232,7 +3321,7 @@ void convertert::allocation(const rust_terminatort &object)
     check_layout(size, operand(object.args.data[1]).first, align, loc);
     arguments.push_back(size);
     arguments.push_back(new_size);
-    if (track_heap)
+    if (track_uninit)
     {
       moved = arbitrary(get_bool_type(), loc);
       body.push_back(
@@ -3253,7 +3342,7 @@ void convertert::allocation(const rust_terminatort &object)
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
   align_allocation(pointer, align, loc);
   record_extent(pointer, arguments.back(), loc);
-  if (track_heap && object.op != rust_opt::alloc_zeroed)
+  if (track_uninit && object.op != rust_opt::alloc_zeroed)
   {
     if (moved)
       track(moved, pointer, tracked_offset(), loc);
@@ -3364,7 +3453,8 @@ void convertert::slice_equality(const rust_terminatort &object)
   const auto loc = location(object.line);
   const std::string label =
     "slice_eq" + std::to_string(object.args.data[1].value);
-  body.push_back(code_assign2tc(result, equality2tc(len(lhs), len(rhs)), loc));
+  body.push_back(code_assign2tc(
+    result, cast(result->type, equality2tc(len(lhs), len(rhs))), loc));
   // core compares slices of equal length by `compare_bytes`, which reads all
   // their bytes, except those of floats.
   const bool bytewise = !is_floatbv_type(element);
@@ -3376,20 +3466,22 @@ void convertert::slice_equality(const rust_terminatort &object)
     for (const expr2tc &slice : {lhs, rhs})
       check_initialised(
         and2tc(
-          result, tracked_within(member2tc(members[0], slice, "data"), bytes)),
+          truth(result),
+          tracked_within(member2tc(members[0], slice, "data"), bytes)),
         loc);
   body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
   body.push_back(
     code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
   body.push_back(code_ifthenelse2tc(
-    or2tc(not2tc(result), greaterthanequal2tc(index, len(lhs))),
+    or2tc(not2tc(truth(result)), greaterthanequal2tc(index, len(lhs))),
     code_goto2tc(label + "_end", loc),
     expr2tc(),
     loc));
   if (!bytewise)
     for (const expr2tc &slice : {lhs, rhs})
       check_element(at(slice), loc);
-  body.push_back(code_assign2tc(result, equality2tc(at(lhs), at(rhs)), loc));
+  body.push_back(code_assign2tc(
+    result, cast(result->type, equality2tc(at(lhs), at(rhs))), loc));
   body.push_back(code_assign2tc(
     index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
   body.push_back(code_goto2tc(label, loc));
@@ -3437,6 +3529,7 @@ void convertert::call(const rust_terminatort &object)
   const auto [dst, dst_type] = place(object.dst);
   if (kind(dst_type) != kind(result) || dst->type != types[result])
     invalid("call result type mismatch");
+  pass_arguments(object);
   body.push_back(code_function_call2tc(
     kind(dst_type) == rust_typet::unit ? expr2tc() : dst,
     function,
@@ -4203,6 +4296,17 @@ void convertert::check_aligned(
   body.push_back(assertion(is_aligned(address(pointer), align), message, loc));
 }
 
+// Whether a value of the type is integers and padding only, so that a copy of
+// its bytes is a copy of the value.
+bool is_plain_integers(const type2tc &type)
+{
+  if (is_array_type(type))
+    return is_plain_integers(to_array_type(type).subtype);
+  if (is_struct_type(type))
+    return std::ranges::all_of(to_struct_type(type).members, is_plain_integers);
+  return is_bv_type(type);
+}
+
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
 // unsafe code: undefined behaviour unless both ranges are valid for `count`
 // elements of `T`; `copy_nonoverlapping` also requires that they do not
@@ -4231,6 +4335,14 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     constant_int2tc(size_type2(), type_byte_size(element)));
   for (const expr2tc &pointer : {source, target})
     check_aligned(pointer, object.variant, "copy of a misaligned pointer", loc);
+  const BigInt size = type_byte_size(element);
+  // `bytes` must not wrap: no object is larger than isize::MAX bytes.
+  if (!size.is_zero())
+    body.push_back(assertion(
+      lessthanequal2tc(
+        count, constant_int2tc(size_type2(), (BigInt::power2(63) - 1) / size)),
+      "copy of more than isize::MAX bytes",
+      loc));
   if (!overlapping)
   {
     const expr2tc from = offset_of(source);
@@ -4246,28 +4358,64 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
       check));
   }
   copy_tracked(source, target, bytes, loc);
-  if (is_bv_type(element) && !type_byte_size(element).is_zero())
+  // symex copies the range in one assignment, whatever the count
+  const auto copy_bytes =
+    [&](const expr2tc &from, const expr2tc &to, const expr2tc &length) {
+      read_range_ends(from, length, loc);
+      read_range_ends(to, length, loc);
+      const type2tc untyped = pointer_type2tc(get_empty_type());
+      body.push_back(code_function_call2tc(
+        expr2tc(),
+        copy_function(overlapping),
+        std::vector<expr2tc>{
+          typecast2tc(untyped, to), typecast2tc(untyped, from), bytes},
+        loc));
+    };
+  if (is_bv_type(element) && !size.is_zero())
   {
-    // symex copies the range in one assignment, whatever the count
-    read_range_ends(source, count, loc);
-    read_range_ends(target, count, loc);
-    const type2tc untyped = pointer_type2tc(get_empty_type());
-    body.push_back(code_function_call2tc(
-      expr2tc(),
-      copy_function(overlapping),
-      std::vector<expr2tc>{
-        typecast2tc(untyped, target), typecast2tc(untyped, source), bytes},
-      loc));
+    copy_bytes(source, target, count);
     return;
+  }
+  const std::string label =
+    "copy" + std::to_string(object.operands.data[1].value);
+  // symex reads a struct through `source + i` only where one starts in the
+  // object, but the range may start inside an element (esbmc#13242).
+  const bool by_bytes = size > 1 && is_plain_integers(element);
+  if (by_bytes)
+  {
+    const auto inside = [&](const expr2tc &pointer) {
+      return notequal2tc(
+        modulus2tc(
+          size_type2(),
+          offset_of(pointer),
+          constant_int2tc(size_type2(), size)),
+        gen_zero(size_type2()));
+    };
+    body.push_back(code_ifthenelse2tc(
+      or2tc(inside(source), inside(target)),
+      code_goto2tc(label + "_bytes", loc),
+      expr2tc(),
+      loc));
   }
   copy_loop(
     target,
     source,
     count,
     place(object.operands.data[1]).first,
-    "copy" + std::to_string(object.operands.data[1].value),
+    label,
     overlapping,
     loc);
+  if (!by_bytes)
+    return;
+  const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
+  const type2tc byte_pointer = pointer_type2tc(get_uint8_type());
+  body.push_back(code_goto2tc(label + "_done", loc));
+  body.push_back(code_label2tc(label + "_bytes", empty(), loc));
+  copy_bytes(
+    typecast2tc(byte_pointer, source),
+    typecast2tc(byte_pointer, target),
+    bytes);
+  body.push_back(code_label2tc(label + "_done", empty(), loc));
 }
 
 // Copies `count` elements one at a time, each through its own dereferences. An
@@ -4504,33 +4652,24 @@ convertert::has_variant(const expr2tc &value, size_t type, size_t variant) const
       info.discriminants.data[2 * variant + 1]));
 }
 
-// Whether the tag of the enum `value` is one of a variant, or nil if it always
-// is. A niche in the tag of an inner enum holds another variant's value or a
-// tag of that enum.
+// Whether the tag of the enum `value` may be read, or nil if it always may. A
+// tag of its own must be that of a variant. A niche must be in the range of
+// rustc's layout, which can hold bits that are no value of the payload.
 expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
-  if (!info.niche_path.size)
+  if (info.niche_path.size)
   {
-    std::vector<expr2tc> variants;
-    for (size_t v = 0; v + 1 < info.fields.size; ++v)
-      variants.push_back(has_variant(value, type, v));
-    return disjunction(variants);
+    validate_slice(info.validity);
+    if (!info.validity.size)
+      return expr2tc();
+    const auto [tag, at] = niche_tag(value, type);
+    return in_range(bit_pattern(tag, kind(at)), info.validity.data[0]);
   }
-  size_t at = info.fields.data[info.untagged + 1];
-  expr2tc inner = field(value, type, info.untagged + 1);
-  for (size_t i = 0; i < info.niche_path.size && kind(at) != rust_typet::enum_;
-       ++i)
-  {
-    const size_t number = info.niche_path.data[i];
-    inner = field(inner, at, number);
-    at = mir.types.data[at].fields.data[number];
-  }
-  const expr2tc valid =
-    kind(at) == rust_typet::enum_ ? valid_tag(inner, at) : expr2tc();
-  if (is_nil_expr(valid))
-    return valid;
-  return or2tc(not2tc(has_variant(value, type, info.untagged)), valid);
+  std::vector<expr2tc> variants;
+  for (size_t v = 0; v + 1 < info.fields.size; ++v)
+    variants.push_back(has_variant(value, type, v));
+  return disjunction(variants);
 }
 
 // An enum holds the tag of a variant and a valid payload of that variant. A
@@ -4599,28 +4738,54 @@ expr2tc convertert::valid_reference(
   validate_slice(info.validity);
   if (!info.validity.size)
     return expr2tc();
+  if (info.validity.data[0].kind == rust_validity_kindt::none)
+    return gen_false_expr();
   return conjoin(
     in_range(address(thin_pointer(value)), info.validity.data[0]),
     valid_pointee(value, type, walk));
 }
 
 // Whether the pointer `value`, not null, is aligned for its pointee and does
-// not dangle: its pointee's first and last bytes can be read. Nil if no other
-// address is invalid. An alignment that `repr(align)` raises is not required: a
-// field of such a type may be placed at less (see object_type). Of a pointee
-// with a `dyn` or slice tail neither the alignment nor the allocation is
-// checked.
+// not dangle. Nil if no other address is invalid. Of a struct with a `dyn` or
+// slice tail neither the alignment nor the allocation is checked.
 expr2tc convertert::valid_pointee(
   const expr2tc &value,
   size_t type,
   const validity_walkt &walk) const
 {
-  const auto &info = mir.types.data[type];
+  const size_t pointee = mir.types.data[type].pointee;
+  const auto &info = mir.types.data[pointee];
+  if (info.kind == rust_typet::slice)
+    return valid_pointee_of(value, info.pointee, true, walk);
+  if (info.kind != rust_typet::dyn_)
+    return valid_pointee_of(value, pointee, false, walk);
+  // The vtable names one of the concrete types coerced to the `dyn`.
+  const type2tc tag = get_uint64_type();
+  expr2tc valid = gen_false_expr();
+  for (size_t i = 0; i + 1 < info.discriminants.size; i += 2)
+  {
+    const expr2tc coerced = equality2tc(
+      member2tc(tag, value, "vtable"),
+      constant_int2tc(tag, BigInt(info.discriminants.data[i])));
+    const size_t concrete = type_index(info.discriminants.data[i + 1]);
+    valid = or2tc(
+      valid, conjoin(coerced, valid_pointee_of(value, concrete, false, walk)));
+  }
+  return valid;
+}
+
+// valid_pointee() for a pointee, or for the elements of a slice, of the type
+// `pointee`: its first and last bytes can be read. An alignment that
+// `repr(align)` raises is not required: a field of such a type may be placed at
+// less (see object_type).
+expr2tc convertert::valid_pointee_of(
+  const expr2tc &value,
+  size_t pointee,
+  bool slice,
+  const validity_walkt &walk) const
+{
   const expr2tc pointer = thin_pointer(value);
   expr2tc valid;
-  const bool slice = kind(info.pointee) == rust_typet::slice;
-  const size_t pointee =
-    slice ? mir.types.data[info.pointee].pointee : info.pointee;
   const auto &[align, size] =
     std::tie(mir.types.data[pointee].align, mir.types.data[pointee].size);
   if (align > 1)
@@ -4668,6 +4833,8 @@ expr2tc convertert::valid_fields(
                                          : rust_validity_kindt::by_type;
     if (rule == rust_validity_kindt::any)
       continue;
+    if (rule == rust_validity_kindt::none)
+      return gen_false_expr();
     const size_t member_type = info.fields.data[i];
     const expr2tc member = field(value, type, i);
     validity_walkt inner = walk;
@@ -4689,7 +4856,7 @@ expr2tc convertert::valid_fields(
 }
 
 // Whether the place `value` holds a valid value of its type, or nil if every
-// bit pattern is one. A bool has no third value in IREP2, so its byte is read.
+// bit pattern is one.
 expr2tc convertert::valid_value(
   const expr2tc &value,
   size_t type,
@@ -4698,14 +4865,7 @@ expr2tc convertert::valid_value(
   switch (kind(type))
   {
   case rust_typet::boolean:
-  {
-    const type2tc byte = get_uint8_type();
-    return lessthanequal2tc(
-      dereference2tc(
-        byte,
-        typecast2tc(pointer_type2tc(byte), address_of2tc(value->type, value))),
-      gen_one(byte));
-  }
+    return lessthanequal2tc(value, gen_one(value->type));
   case rust_typet::char_:
     return valid_char(value);
   case rust_typet::enum_:
@@ -4771,7 +4931,7 @@ void convertert::track(
 
 void convertert::initialise(const expr2tc &where, const locationt &loc)
 {
-  if (!track_heap)
+  if (!track_uninit)
     return;
   body.push_back(
     code_assign2tc(uninit(), and2tc(uninit(), not2tc(where)), loc));
@@ -4791,23 +4951,37 @@ void convertert::allocate_tracked(
   body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
 }
 
+// `MaybeUninit::uninit()` is assigned to the place `object`.
+void convertert::deinitialise(const rust_operandt &object, const locationt &loc)
+{
+  const expr2tc pointer = followed_address(object);
+  if (!pointer)
+    return;
+  const expr2tc offset = arbitrary(size_type2(), loc);
+  const expr2tc chosen = arbitrary(get_bool_type(), loc);
+  const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
+  const expr2tc when =
+    and2tc(chosen, lessthan2tc(distance, size_of(place(object).second)));
+  track(when, pointer, offset, loc);
+  body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
+}
+
 // A copy of `size` untyped bytes also copies that they are uninitialised: the
-// tracked byte may follow the copy. If it does not, the target's bytes count
-// as initialised, and so do bytes copied to a stack object, whose writes by
-// name are not followed.
+// tracked byte may follow the copy, and does if the source is not used again.
+// If it does not, the target's bytes count as initialised.
 void convertert::copy_tracked(
   const expr2tc &source,
   const expr2tc &target,
   const expr2tc &size,
-  const locationt &loc)
+  const locationt &loc,
+  bool moves)
 {
-  if (!track_heap)
+  if (!track_uninit || !source || !target)
     return;
   const expr2tc follow = arbitrary(get_bool_type(), loc);
+  const expr2tc within = tracked_within(source, size);
   body.push_back(code_assign2tc(
-    follow,
-    and2tc(follow, and2tc(tracked_within(source, size), in_heap(target))),
-    loc));
+    follow, moves ? within : expr2tc(and2tc(follow, within)), loc));
   body.push_back(code_assign2tc(
     uninit(),
     and2tc(uninit(), or2tc(follow, not2tc(tracked_within(target, size)))),
@@ -4827,7 +5001,7 @@ void convertert::swap_tracked(
   const expr2tc &size,
   const locationt &loc)
 {
-  if (!track_heap)
+  if (!track_uninit)
     return;
   const type2tc &number = size->type;
   const expr2tc from_x = arbitrary(get_bool_type(), loc);
@@ -4842,11 +5016,7 @@ void convertert::swap_tracked(
     lessthan2tc(sub2tc(number, to_x, offset_of(y)), size));
   body.push_back(code_assign2tc(
     uninit(),
-    and2tc(
-      uninit(),
-      and2tc(
-        or2tc(not2tc(from_x), in_heap(y)),
-        or2tc(not2tc(from_y), and2tc(in_heap(x), not2tc(overwritten))))),
+    and2tc(uninit(), or2tc(not2tc(from_y), not2tc(overwritten))),
     loc));
   track(from_x, y, to_y, loc);
   track(from_y, x, to_x, loc);
@@ -4916,32 +5086,268 @@ convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
   }
 }
 
-// Whether the tracked byte is uninitialised and holds data of the place
-// `object`, or nil if the place is not reached through a pointer.
-expr2tc
-convertert::tracked_data(const rust_operandt &object, bool is_write) const
+void convertert::find_maybe_uninit()
 {
-  if (!track_heap || object.is_local != 1)
-    return expr2tc();
-  const auto [value, type] = place(object);
-  if (is_unsized(kind(type)) || type_byte_size(types[type]).is_zero())
-    return expr2tc();
+  // A type held by value has an earlier entry.
+  const auto holds = [this](size_t member) {
+    return maybe_uninit[index(member, maybe_uninit.size())];
+  };
+  for (size_t i = 0; i < mir.types.size; ++i)
+  {
+    const auto &info = mir.types.data[i];
+    bool found = info.kind == rust_typet::union_;
+    if (info.kind == rust_typet::array)
+      found = holds(info.pointee);
+    else if (is_aggregate(info.kind) || info.kind == rust_typet::enum_)
+      found |= std::any_of(
+                 info.validity.data,
+                 info.validity.data + info.validity.size,
+                 [](const rust_validityt &validity) {
+                   return validity.kind == rust_validity_kindt::any;
+                 }) ||
+               std::any_of(
+                 info.fields.data, info.fields.data + info.fields.size, holds);
+    maybe_uninit.push_back(found);
+  }
+}
+
+// The locals of which the function takes the address, or that may hold
+// uninitialised data.
+std::vector<bool> convertert::followed_locals(const rust_functiont &input) const
+{
+  std::vector<bool> result;
+  for (size_t i = 0; i < input.locals.size; ++i)
+    result.push_back(maybe_uninit[type_index(input.locals.data[i].type)]);
+  for (size_t i = 0; i < input.blocks.size; ++i)
+  {
+    const auto &statements = input.blocks.data[i].statements;
+    validate_slice(statements);
+    for (size_t j = 0; j < statements.size; ++j)
+    {
+      const auto &object = statements.data[j].lhs;
+      if (statements.data[j].op != rust_opt::ref || object.is_local != 1)
+        continue;
+      const auto &projection = object.projection;
+      if (
+        std::none_of(
+          projection.data,
+          projection.data + projection.size,
+          [](const rust_projectiont &p) {
+            return p.kind == rust_projection_kindt::deref;
+          }))
+        result[index(object.value, result.size())] = true;
+    }
+  }
+  return result;
+}
+
+// The address of a place of a type with a size that is reached through a
+// pointer or in a local that is `followed`, otherwise nil.
+expr2tc convertert::followed_address(const expr2tc &value, bool followed) const
+{
   expr2tc base = value;
   while (is_member2t(base) || is_index2t(base))
     base = is_member2t(base) ? to_member2t(base).source_value
                              : to_index2t(base).source_value;
-  if (!is_dereference2t(base))
-    return expr2tc();
   const type2tc bytes = pointer_type2tc(get_uint8_type());
-  const expr2tc start =
-    typecast2tc(bytes, expr2tc(to_dereference2t(base).value));
+  expr2tc start;
+  if (is_dereference2t(base))
+    start = typecast2tc(bytes, expr2tc(to_dereference2t(base).value));
+  else if (followed && is_symbol2t(base))
+    start = typecast2tc(bytes, address_of2tc(base->type, base));
+  else
+    return expr2tc();
   expr2tc offset = compute_pointer_offset(value);
   simplify(offset);
-  const expr2tc pointer =
-    is_constant_int2t(offset) && to_constant_int2t(offset).value.is_zero()
-      ? start
-      : add2tc(bytes, start, offset);
-  return tracked_data(pointer, type, is_write);
+  return is_constant_int2t(offset) && to_constant_int2t(offset).value.is_zero()
+           ? start
+           : expr2tc(add2tc(bytes, start, offset));
+}
+
+expr2tc convertert::followed_address(const rust_operandt &object) const
+{
+  if (!track_uninit || object.is_local != 1)
+    return expr2tc();
+  const auto [value, type] = place(object);
+  if (is_unsized(kind(type)) || type_byte_size(types[type]).is_zero())
+    return expr2tc();
+  return followed_address(value, locals[object.value].followed);
+}
+
+expr2tc convertert::size_of(size_t type) const
+{
+  return constant_int2tc(size_type2(), type_byte_size(types[type]));
+}
+
+expr2tc convertert::passed(const expr2tc &offset) const
+{
+  const type2tc byte = get_uint8_type();
+  return add2tc(
+    pointer_type2tc(byte),
+    address_of2tc(byte, symbol2tc(byte, passed_id)),
+    offset);
+}
+
+// A `MaybeUninit` copied by value keeps its uninitialised bytes.
+void convertert::copy_value(
+  const rust_operandt &source,
+  const expr2tc &target,
+  size_t type,
+  const locationt &loc)
+{
+  if (maybe_uninit[type])
+    copy_tracked(followed_address(source), target, size_of(type), loc);
+}
+
+// The uninitialised bytes a statement gives its destination, all of whose bytes
+// count as written before.
+void convertert::copy_values(const rust_statementt &object)
+{
+  if (object.dst.is_local != 1)
+    return;
+  auto [dst, type] = place(object.dst);
+  const auto loc = location(object.line);
+  if (!maybe_uninit[type])
+    return;
+  const bool followed = locals[object.dst.value].followed;
+  const expr2tc start = followed_address(object.dst);
+  const auto &info = mir.types.data[type];
+  switch (object.op)
+  {
+  case rust_opt::use:
+  case rust_opt::maybe_uninit_array:
+    copy_value(object.lhs, start, type, loc);
+    return;
+  case rust_opt::union_aggregate:
+  {
+    const bool is_union = info.kind == rust_typet::union_;
+    if (!is_union && !object.variant)
+      deinitialise(object.dst, loc);
+    else
+      copy_value(
+        object.operands.data[0],
+        start,
+        info.fields.data[is_union ? object.variant : 0],
+        loc);
+    return;
+  }
+  case rust_opt::repeat:
+  {
+    if (!start)
+      return;
+    const expr2tc size = size_of(info.pointee);
+    const expr2tc element = arbitrary(size_type2(), loc);
+    const expr2tc in_array =
+      lessthan2tc(element, constant_int2tc(size_type2(), info.length));
+    body.push_back(code_assume2tc(in_array, loc));
+    copy_value(
+      object.lhs,
+      add2tc(start->type, start, mul2tc(size_type2(), element, size)),
+      info.pointee,
+      loc);
+    return;
+  }
+  case rust_opt::aggregate:
+    break;
+  default:
+    return;
+  }
+  if (info.kind == rust_typet::enum_)
+  {
+    dst = field(dst, type, object.variant + 1);
+    type = info.fields.data[object.variant + 1];
+  }
+  const auto &members = mir.types.data[type];
+  for (size_t i = 0; i < object.operands.size; ++i)
+  {
+    const bool array = members.kind == rust_typet::array;
+    const size_t member = array ? members.pointee : members.fields.data[i];
+    if (!maybe_uninit[member])
+      continue;
+    const expr2tc target =
+      array ? expr2tc(index2tc(
+                types[member], dst, constant_int2tc(size_type2(), BigInt(i))))
+            : field(dst, type, i);
+    copy_value(
+      object.operands.data[i], followed_address(target, followed), member, loc);
+  }
+}
+
+void convertert::pass_arguments(const rust_terminatort &object)
+{
+  if (!track_uninit)
+    return;
+  BigInt start = 0;
+  for (size_t i = 0; i < object.args.size; ++i)
+  {
+    if (object.args.data[i].is_local != 1)
+      continue;
+    const size_t type = place(object.args.data[i]).second;
+    if (!maybe_uninit[type])
+      continue;
+    copy_value(
+      object.args.data[i],
+      passed(constant_int2tc(size_type2(), start)),
+      type,
+      location(object.line));
+    start += type_byte_size(types[type]);
+  }
+}
+
+void convertert::pass_result(const locationt &loc)
+{
+  const auto &result = locals.front();
+  if (track_uninit && maybe_uninit[result.type])
+    copy_tracked(
+      followed_address(result.symbol, true),
+      passed(gen_zero(size_type2())),
+      size_of(result.type),
+      loc,
+      true);
+}
+
+void convertert::receive_result(const rust_terminatort &object)
+{
+  if (object.op != rust_opt::call && object.op != rust_opt::call_indirect)
+    return;
+  const size_t type = place(object.dst).second;
+  if (maybe_uninit[type])
+    copy_tracked(
+      passed(gen_zero(size_type2())),
+      followed_address(object.dst),
+      size_of(type),
+      location(object.line),
+      true);
+}
+
+void convertert::receive_parameters(const rust_functiont &input)
+{
+  if (!track_uninit)
+    return;
+  BigInt start = 0;
+  for (size_t i = 1; i <= input.arg_count; ++i)
+  {
+    const size_t type = locals[i].type;
+    if (!maybe_uninit[type])
+      continue;
+    copy_tracked(
+      passed(constant_int2tc(size_type2(), start)),
+      followed_address(locals[i].symbol, true),
+      size_of(type),
+      location(0),
+      true);
+    start += type_byte_size(types[type]);
+  }
+}
+
+// Whether the tracked byte is uninitialised and holds data of the place
+// `object`, or nil if the place is not followed.
+expr2tc
+convertert::tracked_data(const rust_operandt &object, bool is_write) const
+{
+  const expr2tc pointer = followed_address(object);
+  return pointer ? tracked_data(pointer, place(object).second, is_write)
+                 : expr2tc();
 }
 
 // The same of the value of the type at `pointer`.
@@ -4958,7 +5364,7 @@ expr2tc convertert::tracked_data(
 
 void convertert::check_initialised(const expr2tc &where, const locationt &loc)
 {
-  if (!track_heap)
+  if (!track_uninit)
     return;
   auto check = loc;
   check.comment("read of uninitialised memory");
@@ -5432,12 +5838,13 @@ std::vector<expr2tc> convertert::add_symex_globals()
     {"__ESBMC_alloc_align", sizes},
     {"__ESBMC_rust_extent", sizes},
     {"__ESBMC_rounding_mode", get_int32_type()}};
-  if (track_heap)
+  if (track_uninit)
     globals.insert(
       globals.end(),
       {{"__ESBMC_rust_uninit", get_bool_type()},
        {"__ESBMC_rust_tracked_object", pointer_type2()},
-       {"__ESBMC_rust_tracked_offset", size_type2()}});
+       {"__ESBMC_rust_tracked_offset", size_type2()},
+       {"__ESBMC_rust_passed", get_uint8_type()}});
   for (const auto &[name, type] : globals)
   {
     symbolt symbol;
@@ -5587,6 +5994,7 @@ void convertert::function(size_t which)
   function_id = ids[which];
   locals.clear();
   body.clear();
+  const std::vector<bool> followed = followed_locals(input);
   for (size_t i = 0; i < input.locals.size; ++i)
   {
     const auto &local = input.locals.data[i];
@@ -5619,12 +6027,13 @@ void convertert::function(size_t which)
     symbol.location.set_function(function_id);
     if (context.move(symbol) && !global)
       invalid("duplicate local symbol");
-    locals.push_back({type, symbol2tc(local_type, id)});
+    locals.push_back({type, symbol2tc(local_type, id), followed[i]});
     // Symbolic execution declares parameters when it binds the arguments.
     if (!local.is_static && (i == 0 || i > input.arg_count))
       body.push_back(code_decl2tc(local_type, id));
   }
 
+  receive_parameters(input);
   block_count = input.blocks.size;
   for (const size_t i : block_order(input))
   {
@@ -5647,6 +6056,7 @@ void convertert::convert()
     invalid("expected an entry point without parameters");
   declare_types();
   scan_statements();
+  find_maybe_uninit();
   const auto is_float = [](const type2tc &t) { return is_floatbv_type(t); };
   float_union = std::ranges::any_of(types, [&](const type2tc &t) {
     return is_union_type(t) &&
