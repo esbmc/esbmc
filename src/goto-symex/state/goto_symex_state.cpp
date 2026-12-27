@@ -7,6 +7,7 @@
 #include <optional>
 #include <sstream>
 #include <utility>
+#include <unordered_map>
 #include <unordered_set>
 #include <util/expr/expr_util.h>
 #include <util/base/i2string.h>
@@ -378,6 +379,52 @@ static bool is_pointer_width_member_read(const expr2tc &e)
          (*b)->type->get_width() >= config.ansi_c.pointer_width();
 }
 
+namespace
+{
+/// constant_propagation verdicts on `with` update values, live for one
+/// outermost call. A nested member write `y.t.h = v` stores
+/// `y WITH [t := y.t WITH [h := v]]`, where `y.t` folds to the update an
+/// earlier write stored, so every later update shares it. Walked as a tree,
+/// the chain costs a visit per path through the shared updates: symex time
+/// doubled about every two assignments of a nested std::tuple (#13257). Each
+/// entry holds its key, so no address is reused while the table is live.
+struct update_verdict_memot
+{
+  std::unordered_map<const expr2t *, std::pair<expr2tc, bool>> by_node;
+  unsigned depth = 0;
+};
+thread_local update_verdict_memot update_verdict_memo;
+
+struct update_verdict_scopet
+{
+  update_verdict_scopet()
+  {
+    ++update_verdict_memo.depth;
+  }
+  ~update_verdict_scopet()
+  {
+    if (--update_verdict_memo.depth == 0)
+      update_verdict_memo.by_node.clear();
+  }
+};
+} // namespace
+
+/// state.constant_propagation(@p value), asked once per `with` node in an
+/// outermost call (see update_verdict_memot).
+static bool
+update_propagates(const goto_symex_statet &state, const expr2tc &value)
+{
+  if (!is_with2t(value))
+    return state.constant_propagation(value);
+  const update_verdict_scopet scope;
+  auto &memo = update_verdict_memo.by_node;
+  if (auto hit = memo.find(value.get()); hit != memo.end())
+    return hit->second.second;
+  const bool verdict = state.constant_propagation(value);
+  memo.emplace(value.get(), std::make_pair(value, verdict));
+  return verdict;
+}
+
 /// Whether a `with` update value may be carried, counting in @p symbolic the
 /// ones only is_immutable_value accepts -- the class #7597 admits, and the one
 /// symbolic_chain_bound caps.
@@ -388,7 +435,7 @@ static bool update_may_propagate(
 {
   if (is_pointer_width_member_read(value))
     return false;
-  if (state.constant_propagation(value))
+  if (update_propagates(state, value))
     return true;
   if (!is_immutable_value(value))
     return false;
@@ -522,6 +569,7 @@ static bool incremental_strategy_active()
 
 bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 {
+  const update_verdict_scopet memo_scope;
   if (no_propagation)
     return false;
 
