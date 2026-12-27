@@ -6897,3 +6897,41 @@ extension, no FFI change, no C++ change and no shared code.
 - Kani suite (checkout `25d30eb`, 809 harnesses): the MIR differs for one, which rustc rejects before and after. No harness
   changes outcome.
 - Coverage: no C++ line is added; the driver's is unmeasured.
+
+## User `Display` and `Debug` impls increment
+
+Part of esbmc#13627. `format!`, `to_string` and `write!` to a `String` rejected a value whose type has its own `Display`,
+`Debug` or radix impl. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 32): `format_user_*` (16), `string_write_user_*` (6), `to_string_user_*` (4) and 6 rejections. Removed: `unsupported_format_user_display` and `unsupported_write_user_display`, which now get a verdict
+  (`format_user_assert_*`, `string_write_user_assert_*`). `unsupported_box_error_to_string` is rejected at another place.
+- GOTO (`string_write_user_error_pass`): `_59=esbmc::format::display::<Even>(_65, _64, _66, _67)`, `_68=_59.discriminant`,
+  `IF _68 == 0 THEN GOTO 18`, `GOTO 19`, where 18 writes the next text and 19 is the end.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 2714/2714, Z3 4.8.12
+  2705/2705; 9 are pinned to Bitwuzla. `memrchr_rfind_pass` exceeded 120 s beside other jobs with Bitwuzla and passes
+  alone. The driver writes the same MIR as master for 2662 of the 2682 older fixtures; the others are 19 `string_write_*` and
+  the rejection above. Unit tests: 995/995. Built with LLVM 18.1.3.
+- Native oracle: 24/26 agree. `to_string_user_error_fail` panics with the same message at a line of alloc. The undefined
+  behaviour of `string_write_user_dangling_fail` does not panic; Miri reports it.
+- Kani 0.69.0: 11/26 agree, 3 of them with another message (`format_user_error_fail`, `to_string_user_error_fail`,
+  `string_write_user_dangling_fail`); the other 15 give no verdict in 120 s.
+- Mutation (Bitwuzla): each of 15 mutants fails a fixture: an `Err` that does not end the text, that `format!` or `to_string`
+  ignores, or that `write!` does not return; options dropped for the impl, or for a type of core called from it; `pad` without a
+  width; `{:x}` as `{}`; `write_str` that writes nothing; wrong `width`, `align` or `alternate`; `Debug` as `Display`; another
+  first capacity; a precision accepted.
+- Kani suite (Kani checkout `25d30eb`, 809 harnesses, 319 dropped): the MIR differs for one, a `derive(Debug)` enum without
+  fields in `FmtDerive/derive_debug.rs`, which was rejected and now verifies under both solvers.
+
+| Outcome (per harness) | master `b589456d2` | this PR |
+|---|---|---|
+| verdict matches Kani | 321 (39.7%) | 322 (39.8%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 39 (4.8%) | 38 (4.7%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- The master column is that of the previous increments; only the harnesses with another MIR were run again.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. A symbolic integer that also selects the text takes minutes. A `#![no_std]` crate that
+  calls `core::fmt::Display::fmt` itself, and `to_string` of a `Box` or `Rc` of such a type, are rejected.
+- Next run: derived `Debug` of types with fields (`debug_struct_field1_finish` and the like), then a precision and floats.
