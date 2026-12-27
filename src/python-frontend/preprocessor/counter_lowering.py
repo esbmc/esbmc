@@ -8,7 +8,7 @@ The Counter model has one key type and cannot iterate an argument whose
 element type it does not know, so it refuses a non-empty one; at the call
 the converter knows it. Only an argument that is no mapping is taken: a list
 display or a str constant. `Counter` must be imported from
-`collections` under its own name and bound once. Each loop gets its own
+`collections` once, and the name it is bound to bound nowhere else. Each loop gets its own
 variable, as a variable bound to an int and then to a str loses its type.
 """
 
@@ -19,17 +19,21 @@ from preprocessor.binding_sites import binding_sites
 _LOOP_VARIABLE = "_esbmc_counted"
 
 
-def _imports_counter(module, sites):
-    return sites["Counter"] == 1 and any(
-        isinstance(n, ast.ImportFrom) and n.module == "collections" and any(
-            a.name == "Counter" and a.asname is None for a in n.names) for n in ast.walk(module))
+def _counter_name(module, sites):
+    """The name `Counter` is imported as, when that import alone binds it, else None."""
+    names = [
+        a.asname or a.name for n in ast.walk(module)
+        if isinstance(n, ast.ImportFrom) and n.module == "collections" for a in n.names
+        if a.name == "Counter"
+    ]
+    return names[0] if len(names) == 1 and sites[names[0]] == 1 else None
 
 
-def _counted_iterable(stmt):
-    """The argument of `name = Counter(iterable)`, when it is no mapping, else None."""
+def _counted_iterable(stmt, counter):
+    """The argument of `name = counter(iterable)`, when it is no mapping, else None."""
     if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Call)
-            and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "Counter"
+            and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == counter
             and len(stmt.value.args) == 1 and not stmt.value.keywords):
         return None
     arg = stmt.value.args[0]
@@ -53,8 +57,8 @@ def _counting_loop(stmt, iterable, variable):
 def lower_counter_iterables(module):
     """Rewrite each such `Counter(iterable)` (see above)."""
     sites = binding_sites(module)
-    if not _imports_counter(module, sites) or any(
-            name.startswith(_LOOP_VARIABLE) for name in sites):
+    counter = _counter_name(module, sites)
+    if counter is None or any(name.startswith(_LOOP_VARIABLE) for name in sites):
         return
     loops = 0
     for node in ast.walk(module):
@@ -66,7 +70,7 @@ def lower_counter_iterables(module):
                 continue
             i = 0
             while i < len(block):
-                iterable = _counted_iterable(block[i])
+                iterable = _counted_iterable(block[i], counter)
                 if iterable is not None:
                     block[i].value.args = []
                     variable = f"{_LOOP_VARIABLE}_{loops}"
