@@ -452,7 +452,8 @@ class Fixture:
         if "--rust-edition" in self.flags:
             edition = self.flags[self.flags.index("--rust-edition") + 1]
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern", f"esbmc={rlib}", "-o",
+            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern",
+            f"esbmc={rlib}", "-o",
             str(binary),
             str(self.source_path(workdir))
         ],
@@ -676,8 +677,8 @@ def main():
         Path(args.leak_rlib).parent.mkdir()
         for rlib, sanitizer in ((args.rlib, []), (args.leak_rlib, ["-Zsanitizer=leak"])):
             subprocess.run([
-                args.rustc, *RUSTFLAGS, "--edition=2021", *sanitizer, "--crate-type=rlib", "--crate-name=esbmc",
-                "-o", rlib,
+                args.rustc, *RUSTFLAGS, "--edition=2021", *sanitizer, "--crate-type=rlib",
+                "--crate-name=esbmc", "-o", rlib,
                 str(ORACLE_DIR / "esbmc.rs")
             ],
                            check=True)
