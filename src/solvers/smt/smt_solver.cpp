@@ -1066,6 +1066,8 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
   case expr2t::mul_id:
   {
+    if ((a = abstract_nonlinear(expr, args)))
+      break;
     // Fixedbvs are handled separately
     if (is_fixedbv_type(expr) && !int_encoding)
     {
@@ -1092,6 +1094,8 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
   case expr2t::div_id:
   {
+    if ((a = abstract_nonlinear(expr, args)))
+      break;
     auto d = to_div2t(expr);
 
     // Fixedbvs are handled separately
@@ -1286,7 +1290,9 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     break;
   }
   case expr2t::modulus_id:
-    a = convert_modulus(to_modulus2t(expr), args[0], args[1]);
+    a = abstract_nonlinear(expr, args);
+    if (!a)
+      a = convert_modulus(to_modulus2t(expr), args[0], args[1]);
     break;
   case expr2t::index_id:
   {
@@ -2161,6 +2167,32 @@ smt_solver_baset::mk_truncated_rem(const type2tc &type, smt_astt a, smt_astt b)
   if (!is_signedbv_type(type) || a->sort->id != SMT_SORT_INT)
     return mk_mod(a, b);
   return with_dividend_sign(*this, a, mk_mod(abs_int(*this, a), b));
+}
+
+smt_astt smt_solver_baset::abstract_nonlinear(
+  const expr2tc &expr,
+  const std::vector<smt_astt> &args)
+{
+  if (
+    int_encoding || !is_bv_type(expr) ||
+    !options.get_bool_option("abstract-nonlinear"))
+    return nullptr;
+  for (std::size_t i = 0; i < 2; i++)
+  {
+    const expr2tc &side = *expr->get_sub_expr(i);
+    if (!is_bv_type(side) || is_constant_int2t(strip_typecasts(side)))
+      return nullptr;
+  }
+  abstracted_nonlinear = true;
+  // Signed and unsigned division differ, so each has its own function.
+  return mk_smt_uninterpreted_function(
+    fmt::format(
+      "__ESBMC_{}_{}{}",
+      get_expr_id(expr),
+      is_signedbv_type(expr) ? "s" : "u",
+      expr->type->get_width()),
+    args,
+    convert_sort(expr->type));
 }
 
 void smt_solver_baset::note_division_operands(
