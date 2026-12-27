@@ -1352,6 +1352,11 @@ void goto_convertt::end_lifetime_with_scope(
 {
   if (!decl_location.get_bool("#unscoped"))
     targets.destructor_stack.push_back(code_deadt(symbol));
+
+  if (
+    const symbolt *cleanup =
+      context.find_symbol(id2string(symbol.get_identifier()) + "$cleanup"))
+    targets.destructor_stack.push_back(to_code(cleanup->get_value()));
 }
 
 void goto_convertt::convert_decl(const codet &code, goto_programt &dest)

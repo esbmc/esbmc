@@ -814,7 +814,74 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   }
 
   new_expr = decl;
+  return add_cleanup(vd, *added_symbol);
+}
+
+/// GCC's cleanup attribute: the call of the cleanup function with @p var's
+/// address, which goto_convert runs wherever @p var's scope ends. Like the
+/// init guard, it is kept in the symbol table so it survives the
+/// declaration's round trip through IREP2.
+bool clang_c_convertert::add_cleanup(
+  const clang::VarDecl &vd,
+  const symbolt &var)
+{
+  const auto *attr = vd.getAttr<clang::CleanupAttr>();
+  if (attr == nullptr)
+    return false;
+
+  const clang::FunctionDecl &fd = *attr->getFunctionDecl();
+  code_function_callt call;
+  typet parameter;
+  if (
+    get_decl_ref(fd, call.function()) ||
+    get_type(fd.getParamDecl(0)->getType(), parameter))
+    return true;
+
+  exprt argument = address_of_exprt(symbol_expr(var));
+  gen_typecast(ns, argument, parameter);
+  call.arguments().push_back(argument);
+  call.location() = var.location;
+
+  symbolt cleanup;
+  cleanup.id = var.id.as_string() + "$cleanup";
+  cleanup.name = var.name.as_string() + "$cleanup";
+  cleanup.set_type(empty_typet());
+  cleanup.mode = var.mode;
+  cleanup.module = var.module;
+  cleanup.location = var.location;
+  cleanup.file_local = true;
+  cleanup.set_value(call);
+  context.move_symbol_to_context(cleanup);
   return false;
+}
+
+// Clang 22 keeps a constructor/destructor priority as an expression, older
+// releases as an int.
+[[maybe_unused]] static long
+attribute_priority(int priority, const clang::ASTContext &)
+{
+  return priority;
+}
+
+[[maybe_unused]] static long
+attribute_priority(const clang::Expr *priority, const clang::ASTContext &ctx)
+{
+  if (priority == nullptr)
+    return clang::ConstructorAttr::DefaultPriority;
+  return priority->EvaluateKnownConstInt(ctx).getExtValue();
+}
+
+// GCC calls a constructor function before main and a destructor function
+// after main returns or exit() is called, by priority (clang_c_maint).
+static void annotate_constructor_destructor(
+  const clang::FunctionDecl &fd,
+  const clang::ASTContext &ctx,
+  code_typet &type)
+{
+  if (const auto *attr = fd.getAttr<clang::ConstructorAttr>())
+    type.set("#constructor", attribute_priority(attr->getPriority(), ctx));
+  if (const auto *attr = fd.getAttr<clang::DestructorAttr>())
+    type.set("#destructor", attribute_priority(attr->getPriority(), ctx));
 }
 
 bool clang_c_convertert::get_function_signature(
@@ -851,6 +918,8 @@ bool clang_c_convertert::get_function_signature(
       }
     }
   }
+
+  annotate_constructor_destructor(fd, *ASTContext, type);
 
   // Record the C++ exception specification (noexcept / dynamic throw(...)) as
   // function-boundary metadata on the type. No-op for C.
