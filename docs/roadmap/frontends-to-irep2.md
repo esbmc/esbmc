@@ -8032,3 +8032,34 @@ Unit tests 1107/1107. Of the 467 tests where one of these answers is true or the
 KNOWNBUG and still fail. Under Bitwuzla or the solver their flags name the others pass, except `list5`, which crashes on master too. Under Z3
 eight more give no verdict within 100 s and 15 GB, on master either. After a move to a newer master the unit tests, the Bitwuzla run and, under
 Z3, only the new tests were repeated, with the same result. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 265. The comparisons of two struct names read the IREP2 type (2026-12-27)
+
+Entry 262 left the comparisons of two tags and the `Optional_` search in `python_lambda.cpp`. Three places compared legacy tags: the test that
+an operand fits the annotated parameter of a dunder method, the identity test of an instance held by value with one held by pointer, and
+`wrap_in_optional`. They now compare the names of the IREP2 structs through the new `struct_name_of`, which also replaces two copies of the same
+lookup. The lambda code calls `type_utils::is_optional_struct`. Entries 263 (#13642) and 264 (#13649) are in open pull requests. Still legacy: the
+callers, which hold a `typet`, and the code that reads the tag with its prefix.
+
+One answer changes, towards a refusal. The `Optional_` search also matched a class with that in its name, so a lambda returning a member of an
+Enum called `Optional_kind` was converted, and `int()` of the result, a TypeError in Python, verified. It is now refused as for an Enum of any
+other name (`irep2_lambda_enum_named_like_optional_unsupported`). Taking the body's type for every struct was tried and not kept: lambdas that
+return an Enum member, a dict or a complex then convert, but `int()` of the result verifies.
+
+Evidence: an instrumented build compared the old and new answer at each of the four places over 1571 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 721 a grep for lambdas, binary dunder methods and `None` selects, 700 that define a class
+and compare, and 150 of the rest. 221 reach one of the places, and none of 521 calls disagrees. The `--goto-functions-only` output of all of them
+is identical to master's, apart from timings, temporary paths, `__file__` and `unpack` and `compvar` names. After the lambda code was narrowed to
+its final form, only the 333 programs with a lambda were compared again.
+
+The answers were then forced one at a time. Existing tests change result for both answers of the identity test (`github_3642`, `class7`) and of
+`wrap_in_optional` (`optional_int_param`, `github_8017`), for a dunder operand that fits (`github_12982_kinds{,_fail}`) and for a lambda that
+returns an `Optional` or a tuple (`github_12913_fail`). A dunder operand that does not fit is not pinned: ESBMC then tries the reflected method,
+where Python calls the first one, and `NotImplemented` is not supported. A unit test covers `struct_name_of`.
+
+Defects on master too, not fixed here: `int()` of a complex, a dict or an Enum member held directly or returned by a `def` verifies, and so does
+`assert f()` where a `def` returns `0j`.
+
+Unit tests 1109/1109. Of the 221 tests and the new one, two are KNOWNBUG and still fail; the other 220 pass under Bitwuzla or the solver their
+flags name, and under Z3, `github_8966_str` in more than 60 s on a loaded machine. Not run: the full python and numpy labels, SV-COMP, an
+instrumented coverage build.

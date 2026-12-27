@@ -4325,14 +4325,10 @@ exprt python_converter::get_binary_operator_expr(
   {
     exprt &struct_side = lhs.type().is_pointer() ? rhs : lhs;
     exprt &ptr_side = lhs.type().is_pointer() ? lhs : rhs;
-    auto class_tag = [&](const typet &t) -> irep_idt {
-      typet r = t;
-      if (r.id() == "symbol")
-        r = ns.follow(r);
-      return r.is_struct() ? to_struct_type(r).tag() : irep_idt();
-    };
-    const irep_idt s_tag = class_tag(struct_side.type());
-    if (!s_tag.empty() && s_tag == class_tag(ptr_side.type().subtype()))
+    const irep_idt struct_name = struct_name_of(ns.follow(struct_side.type()));
+    if (
+      !struct_name.empty() &&
+      struct_name == struct_name_of(ns.follow(ptr_side.type().subtype())))
     {
       // struct_side is a by-value instance of the same class as *ptr_side.
       // Normally take its address so both compare as references (github #4116).
