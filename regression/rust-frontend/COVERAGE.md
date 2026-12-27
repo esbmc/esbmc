@@ -268,8 +268,8 @@ limitations.
 | `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
 | `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
 | the lifetime of a local whose scope starts or ends on several MIR edges, in a crate with `unsafe`: bindings of or-patterns (`E::A(x) \| E::B(x)`), also with guards | `StorageLive` is a `code_decl2t` marked `#unscoped`, for which goto conversion schedules no `code_dead2t` at the end of a block; the `code_dead2t` of a `StorageDead`, marked too, ends every instance of the local in the frame | supported (this PR) | `github_13151_*`, `or_pattern_*`, `storage_loop_*` | before this, a jump between the arms declared the binding again and lost its value: valid assertions failed (esbmc#13151). A pointer to a local of an earlier loop iteration, read after a `break`, was not reported as dangling |
-| a reference or box to a `dyn` whose vtable is that of another trait, of the same concrete type: another trait, a subtrait, or another instance of a generic trait | the tag numbers each (`dyn` type without auto traits, concrete type) pair; the assertion is that of the row on references and boxes to a `dyn`. `dyn_upcast` maps each tag of the source to the target's by the concrete type, from the tables of both `dyn` types; in a pointer to a struct with a `dyn` tail it keeps the alignment above the tag | supported, except the cases under Notes (this PR) | `dyn_vtable_*` | auto traits do not count (`dyn_vtable_same_type_pass`). Not reported at the read, but when a method is called: a raw pointer with another trait's vtable (`dyn_vtable_upcast_invalid_fail`), invalid in Rust as soon as it is read. Not reported at the read either: one to a struct with a `dyn` tail, also in `Rc` and `Arc` |
-| a raw pointer to a `dyn`, and any pointer to a struct with a `dyn` tail (also in `Rc` and `Arc`), whose vtable is that of another trait | the assertion of the row above | in progress (this PR) | `dyn_vtable_raw_*` | |
+| a reference or box to a `dyn` whose vtable is that of another trait, of the same concrete type: another trait, a subtrait, or another instance of a generic trait | the tag numbers each (`dyn` type without auto traits, concrete type) pair; the assertion is that of the row on references and boxes to a `dyn`. `dyn_upcast` maps each tag of the source to the target's by the concrete type, from the tables of both `dyn` types; in a pointer to a struct with a `dyn` tail it keeps the alignment above the tag | supported, except the cases under Notes (this PR) | `dyn_vtable_*` | auto traits do not count (`dyn_vtable_same_type_pass`). Raw pointers and structs with a `dyn` tail are in the next row |
+| a raw pointer or `NonNull` to a `dyn`, and any pointer to a struct with a `dyn` tail (also in `Rc` and `Arc`), whose vtable is that of another trait | the same assertion, for a raw pointer only `vtable == tag` for one of the tags; behind a struct, the tag is compared together with the alignment of its concrete type in the bits above, or alone if the tail starts at the same place without that alignment (`ManuallyDrop<dyn T>`), as such a pointer may be read from one to the `dyn` | supported (this PR) | `dyn_vtable_{raw,non_null,tail,rc,arc,transparent}_*`, `dyn_vtable_upcast_invalid_fail` | a raw pointer may still be null or dangle (`dyn_vtable_raw_dangling_pass`). False alarms (`KNOWNBUG`, on master too): a pointer to a `dyn` read from one to such a wrapper (`dyn_vtable_unwrapped_pass`), and one to a struct whose tail moves with its alignment read from one to the `dyn` (`dyn_vtable_tail_from_dyn_pass`). Not reported: a vtable made from an integer that equals the tag of a type, as the tags are small numbers; a struct with a `dyn` tail that is misaligned or dangles. False alarm, on master too: a reference or `Rc` to such a struct read through a pointer cast that changes the auto traits of its `dyn` (`incompatible base type`) |
 | `String::from_utf16`, and with `str_from_utf16_endian` `from_utf16le`, `from_utf16be` and their `_lossy` forms | alloc's bodies, for which rustc exports no MIR, from `runtime.rs`; `FromUtf16Error(())` is a `constant_struct2t` the driver builds. `align_to`, `decode_utf16` and `push` are rustc's MIR | supported (PR vrs/string-from-utf16) | `string_from_utf16_*`, `string_from_utf16be_*`, `string_from_utf16le_*` | core's checks of `align_to` (alignment, `from_raw_parts`) stay. The little-endian forms need `--incremental-bmc` for an even length, as the alignment of the slice is symbolic; `from_utf16le_lossy` lowers but no crate tried got a verdict within 60 s. `from_utf16_lossy` already worked (`string_from_utf16_lossy_*`) |
 
 ## Kani suite
@@ -6897,3 +6897,37 @@ extension, no FFI change, no C++ change and no shared code.
 - Kani suite (checkout `25d30eb`, 809 harnesses): the MIR differs for one, which rustc rejects before and after. No harness
   changes outcome.
 - Coverage: no C++ line is added; the driver's is unmeasured.
+
+## Vtable of raw pointers to `dyn` increment
+
+A false proof, named by the increment on a vtable per trait: Rust requires a valid vtable in a raw pointer to a `dyn` as soon
+as it is read, and the check looked only at references and boxes to a plain `dyn`. No irep2 extension, no FFI change and no
+shared code.
+
+- Fixtures (new, 18): those in the matrix row. `dyn_vtable_upcast_invalid_fail` is still `FAILED`, now at the read and not at a
+  later call. Master proves each of the 10 new `_fail` ones about an invalid vtable.
+- GOTO (`dyn_vtable_tail_pass`), absent on master: `ASSERT 0 || _15->vtable == 0 || _15->vtable == 8589934593 // read of an
+  invalid value`: tag 1 with alignment 4 is `1 | 2 << 32`.
+- Rust fixtures: `testing_tool.py --timeout 300`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2702/2702, Z3 4.13.3
+  2693/2693; 9 are pinned to Bitwuzla. All but the last 4 ran before the last change to the check, which changes the GOTO
+  program of no other fixture. Unit tests: 995/995. Built with LLVM 22.1.6.
+- Miri (nightly-2026-05-01, Tree Borrows; inputs 0 and 1 for a `bool`, 42 for `_raw_symbolic_fail`): 19/19 agree with Rust's
+  rules; the two `KNOWNBUG` ones are valid programs.
+- Native oracle: 6/17 agree under both solvers, `dyn_vtable_transparent_fail` and the 5 `_pass` ones. The undefined
+  behaviour of the other 11 does not panic. The oracle skips the `KNOWNBUG` ones.
+- Kani 0.69.0: 5/17 agree. It does not check vtables, so it proves those 11, and it fails `dyn_vtable_tail_pass`
+  because it places an unsized tail without its alignment, as for `struct_dyn_tail_*`.
+- Mutation (Bitwuzla), each failing the fixtures named: raw pointers not checked by the driver 6 (`_raw_*_fail`, `_tail_raw_fail`,
+  `_upcast_invalid_fail`), or on the C++ side 9; the address of a raw pointer checked `_raw_dangling_pass`; tails skipped 5
+  (`_tail_*_fail`, `_rc_fail`, `_arc_fail`); the alignment ignored `_tail_pass`; raw pointers to a tail not checked
+  `_tail_raw_fail`; a `Box` not checked `_tail_box_fail`; one concrete type left out 23, among them `_raw_pass`, and
+  `_raw_option_pass`; a tag without alignment refused `_transparent_*`, or one with it `_transparent_pass`. One survives: a tag
+  without alignment always accepted, since the tail is then read at a misaligned address, which is reported at its use.
+- Coverage (gcov, Bitwuzla, these fixtures): 40 of 40 added C++ lines. The driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped): the GOTO program differs for two,
+  `Drop/drop_after_move_closure_call.rs` and `Drop/drop_nested_boxed_dyn.rs`, which verify as on master under both solvers. The
+  frontend rejects 39 (4.8%) and rustc 434 (53.6%), as in the table of the `format!` capacity increment; the harnesses with the
+  same GOTO program were not run again.
+- Limitations: those in the matrix row.
+- Next run: a reference or `Rc` to a struct with a `dyn` tail read with other auto traits (the false alarm above); then derived `Debug` in `format!`
+  (esbmc#13627) or `BTreeMap::range` over two leaves (esbmc#13657).

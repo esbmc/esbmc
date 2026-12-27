@@ -737,6 +737,7 @@ private:
   size_t tail(size_t type) const;
   rust_typet tail_kind(size_t type) const;
   expr2tc tail_start(size_t type, const expr2tc &metadata) const;
+  bool is_tail_fixed(size_t type, uint64_t align) const;
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
   std::pair<expr2tc, rust_typet>
@@ -2220,6 +2221,20 @@ expr2tc convertert::tail_start(size_t type, const expr2tc &metadata) const
     last = value;
   }
   return offset;
+}
+
+// Whether the `dyn` that ends `type` starts where a tail of alignment 1 does if
+// its alignment is `align`.
+bool convertert::is_tail_fixed(size_t type, uint64_t align) const
+{
+  while (kind(type) == rust_typet::tail_struct)
+  {
+    if (tail_offset(type, align) != tail_offset(type, 1))
+      return false;
+    const auto &fields = mir.types.data[type].fields;
+    type = fields.data[fields.size - 1];
+  }
+  return true;
 }
 
 // Field `field` of the tail_struct `base`. A sized field is read through the
@@ -5035,8 +5050,12 @@ expr2tc convertert::valid_pointee(
     return valid_pointee_of(value, info.pointee, true, walk);
   if (tail_kind(pointee) != rust_typet::dyn_)
     return valid_pointee_of(value, pointee, false, walk);
-  // The vtable names one of the concrete types coerced to the `dyn`.
+  // The vtable names one of the concrete types coerced to the `dyn`. A pointer
+  // to a struct such as `ManuallyDrop<dyn Trait>` may be read from one to the
+  // `dyn`, which has no alignment; that is accepted if the tail is found
+  // without it.
   const type2tc number = get_uint64_type();
+  const expr2tc vtable = member2tc(number, value, "vtable");
   const bool has_align = info.kind == rust_typet::tail_struct;
   const auto &coerced = mir.types.data[tail(pointee)].discriminants;
   expr2tc valid = gen_false_expr();
@@ -5044,10 +5063,17 @@ expr2tc convertert::valid_pointee(
   {
     const uint64_t tag = coerced.data[i];
     const size_t concrete = type_index(coerced.data[i + 1]);
-    const expr2tc named = equality2tc(
-      member2tc(number, value, "vtable"),
-      constant_int2tc(
-        number, BigInt(has_align ? dyn_metadata(tag, types[concrete]) : tag)));
+    expr2tc named = equality2tc(vtable, constant_int2tc(number, BigInt(tag)));
+    if (has_align)
+    {
+      const uint64_t align = alignment_of(types[concrete]).to_uint64();
+      const expr2tc aligned = equality2tc(
+        vtable,
+        constant_int2tc(number, BigInt(dyn_metadata(tag, types[concrete]))));
+      named = align > 1 && is_tail_fixed(pointee, align)
+                ? expr2tc(or2tc(named, aligned))
+                : aligned;
+    }
     valid = or2tc(
       valid,
       conjoin(
