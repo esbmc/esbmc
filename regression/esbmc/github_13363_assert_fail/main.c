@@ -1,9 +1,7 @@
-#include <assert.h>
-
 int main(void)
 {
   int x = 1;
   int *p = &x;
-  assert(*p == 0 && "dereference failure");
+  __ESBMC_assert(*p == 0, "dereference failure: not a memory error");
   return 0;
 }

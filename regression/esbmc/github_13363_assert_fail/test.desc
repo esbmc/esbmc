@@ -2,6 +2,6 @@ CORE
 main.c
 --witness-output-yaml - --witness-output-graphml -
 ^VERIFICATION FAILED$
-assertion
+dereference failure: not a memory error
 ^\s*specification: "G ! call\(reach_error\(\)\)"$
 CHECK\( init\(main\(\)\), LTL\(G ! call\(__VERIFIER_error\(\)\)\) \)
