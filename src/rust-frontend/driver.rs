@@ -1587,7 +1587,10 @@ fn frozen_captures<'tcx>(
     instance: ty::Instance<'tcx>,
 ) -> Vec<Place<'tcx>> {
     let closure = match instance.def {
-        ty::InstanceKind::Item(id) if tcx.is_closure_like(id) => id.as_local(),
+        // An `async` body is closure-like too, but gets its environment pinned.
+        ty::InstanceKind::Item(id) if tcx.is_closure_like(id) && !tcx.is_coroutine(id) => {
+            id.as_local()
+        }
         _ => None,
     };
     let Some(closure) = closure else {
