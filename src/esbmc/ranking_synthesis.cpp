@@ -1565,23 +1565,34 @@ bool recognize_loop(
         else
         {
           // Fall back to pure havoc + raw `!G_inner` path-cond.
-          if (inner.writes_memory)
+          std::map<irep_idt, expr2tc> havoced = inner.modified_vars;
+          for (auto bp = std::next(it); bp != inner.back; ++bp)
           {
-            if (!deref_map.empty())
-              return false; // the summary would miss a write to a `*p` scalar
-            out.unresolved_write = true;
+            if (bp->is_assign())
+            {
+              const expr2tc &target = to_code_assign2t(bp->code).target;
+              auto cell = deref_map.find(target);
+              std::set<expr2tc> derefs;
+              collect_derefs(target, derefs);
+              if (cell != deref_map.end())
+                havoced.emplace(to_symbol2t(cell->second).thename, target);
+              else if (!derefs.empty() && !is_dereference2t(target))
+                return false; // writes part of a `*p` scalar
+            }
+            else if (bp->is_function_call() && inner.writes_memory)
+            {
+              if (!deref_map.empty())
+                return false; // the callee may write a `*p` scalar
+              out.unresolved_write = true;
+            }
           }
-          for (const auto &kv : inner.modified_vars)
+          for (const auto &kv : havoced)
           {
             const expr2tc &v = kv.second;
-            // `modified_vars` is populated only with symbol2t entries
-            // (see the entry point); kept as `assert`-equivalent via
-            // the `size != modified.size()` check above.
             char buf[64];
             std::snprintf(
               buf, sizeof(buf), "$rank_nest$%u$", it->location_number);
-            std::string sym_name =
-              std::string(buf) + id2string(to_symbol2t(v).thename);
+            std::string sym_name = std::string(buf) + id2string(kv.first);
             expr2tc fresh = symbol2tc(v->type, sym_name);
             assignt a;
             a.lhs = v;
