@@ -1675,6 +1675,16 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       }
       if (all_lists && !list_type.empty())
         return list_type;
+      // An Optional[T] next to T: an `or` ending in a T gives a T, and any
+      // other may give the Optional operand itself.
+      for (const char *scalar : {"int", "float", "bool", "str"})
+        if (
+          operand_types ==
+          std::set<std::string>{scalar, "Optional[" + std::string(scalar) + "]"})
+          return arg["op"].value("_type", "") == "Or" &&
+                     get_argument_type(arg["values"].back()) == scalar
+                   ? scalar
+                   : "Optional[" + std::string(scalar) + "]";
       return python_annotation_utils::boolop_numeric_type(operand_types);
     }
     return "bool";
