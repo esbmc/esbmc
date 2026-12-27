@@ -1053,8 +1053,10 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
   const optionst &options,
   goto_functionst &goto_functions)
 {
-  // No step will assume the bounds.
-  if (options.get_bool_option("disable-inductive-step"))
+  // With the inductive step disabled nothing assumes the bounds.
+  if (
+    !options.get_bool_option("check-interval-bounds") ||
+    options.get_bool_option("disable-inductive-step"))
     return;
 
   interval_bound_checkst checks =

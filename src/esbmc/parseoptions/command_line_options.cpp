@@ -571,6 +571,21 @@ static void check_k_step_factor(const cmdlinet &cmdline)
   }
 }
 
+// The parallel driver runs no check of the bounds (#13765).
+static void check_interval_bounds_option(const cmdlinet &cmdline)
+{
+  if (
+    cmdline.isset("check-interval-bounds") &&
+    (!cmdline.isset("interval-analysis") || !cmdline.isset("k-induction") ||
+     cmdline.isset("k-induction-parallel")))
+  {
+    log_error(
+      "--check-interval-bounds needs --interval-analysis and --k-induction, "
+      "without --k-induction-parallel");
+    exit(1);
+  }
+}
+
 void esbmc_parseoptionst::get_command_line_options(optionst &options)
 {
   if (config.set(cmdline))
@@ -704,16 +719,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   check_k_step_factor(cmdline);
 
-  if (
-    cmdline.isset("check-interval-bounds") &&
-    (!cmdline.isset("interval-analysis") || !cmdline.isset("k-induction") ||
-     cmdline.isset("k-induction-parallel")))
-  {
-    log_error(
-      "--check-interval-bounds needs --interval-analysis and --k-induction, "
-      "without --k-induction-parallel");
-    exit(1);
-  }
+  check_interval_bounds_option(cmdline);
 
   // check the user's parameters to run incremental verification
   if (!cmdline.isset("unlimited-k-steps"))

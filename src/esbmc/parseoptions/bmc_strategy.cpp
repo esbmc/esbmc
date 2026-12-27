@@ -571,8 +571,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // verdict.
   bool any_violation_found = false;
 
-  if (options.get_bool_option("check-interval-bounds"))
-    drop_unproved_interval_bounds(options, goto_functions);
+  drop_unproved_interval_bounds(options, goto_functions);
 
   // One property table for the whole run, rather than one per k step with the
   // ids renumbered per equation. The calls to
