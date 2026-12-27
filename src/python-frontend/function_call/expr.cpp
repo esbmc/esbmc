@@ -9979,10 +9979,7 @@ function_call_expr::find_possible_class_types(const symbolt *obj_symbol) const
     // If type is a struct, extract the class name from the struct tag
     if (obj_type.is_struct())
     {
-      const struct_typet &struct_type = to_struct_type(obj_type);
-      std::string tag = struct_type.tag().as_string();
-      std::string actual_class = (tag.find("tag-") == 0) ? tag.substr(4) : tag;
-      possible_classes.push_back(actual_class);
+      possible_classes.push_back(converter_.class_name_of(obj_type));
       converter_.get_function_call_cache().set_possible_class_types(
         cache_key, possible_classes);
       return possible_classes;

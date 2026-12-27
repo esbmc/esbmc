@@ -798,6 +798,13 @@ exprt python_list::compare(
 
   // ── Equality operators: Eq, NotEq ─────────────────────────────────────────
 
+  // A tuple built by tuple(...) is a list marked as a tuple, whose type id
+  // __ESBMC_list_eq tells apart from a tuple struct's: compare the structs as
+  // such lists.
+  const symbolt *const lhs_tuples = lhs_symbol;
+  lhs_symbol = &tuples_as_marked_lists(*lhs_symbol, *rhs_symbol);
+  rhs_symbol = &tuples_as_marked_lists(*rhs_symbol, *lhs_tuples);
+
   symbolt &eq_ret = converter_.create_tmp_symbol(
     list_value_, "eq_tmp", bool_type(), migrate_expr_back(gen_false_expr()));
   code_declt eq_ret_decl(build_symbol(eq_ret));
@@ -811,8 +818,8 @@ exprt python_list::compare(
   // element's width compared 8 bytes of an 11-byte string in
   // `[1, "abcdefghij"] == [1, "abcdefghix"]` and proved two different lists
   // equal (#7699). 0 keeps the model on its per-element a->size read.
-  const BigInt lhs_elem_size = uniform_elem_size(converted_l1);
-  const BigInt rhs_elem_size = uniform_elem_size(converted_l2);
+  const BigInt lhs_elem_size = uniform_elem_size(build_symbol(*lhs_symbol));
+  const BigInt rhs_elem_size = uniform_elem_size(build_symbol(*rhs_symbol));
   const BigInt eq_elem_size_bytes =
     (lhs_elem_size != 0 && lhs_elem_size == rhs_elem_size) ? lhs_elem_size
                                                            : BigInt(0);
@@ -827,6 +834,36 @@ exprt python_list::compare(
   migrate_expr(build_symbol(eq_ret), leqr2);
   return migrate_expr_back(
     equality2tc(leqr2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
+}
+
+const symbolt &
+python_list::tuples_as_marked_lists(const symbolt &tuples, const symbolt &other)
+{
+  const auto *rows = elem_types().find(tuples.id.as_string());
+  const auto *others = elem_types().find(other.id.as_string());
+  const tuple_handler &th = converter_.get_tuple_handler();
+  if (
+    !rows || !others || rows->empty() || others->empty() ||
+    !std::all_of(
+      rows->begin(),
+      rows->end(),
+      [&](const auto &e) { return th.is_tuple_type(e.second); }) ||
+    !std::all_of(others->begin(), others->end(), [](const auto &e) {
+      return type_handler::is_list_type(e.second);
+    }))
+    return tuples;
+  std::vector<exprt> lists;
+  for (std::size_t i = 0; i < rows->size(); ++i)
+  {
+    const exprt at = build_list_at_call(
+      build_symbol(tuples), from_integer(BigInt(i), size_type()), list_value_);
+    const exprt row = build_list_from_tuple(
+      converter_, extract_pyobject_value(at, (*rows)[i].second), list_value_);
+    build_mark_tuple_call(row);
+    lists.push_back(row);
+  }
+  return *converter_.find_symbol(
+    build_list_from_exprs(lists).identifier().as_string());
 }
 
 // Lists, tuples, dicts and class instances share one element type id, so the

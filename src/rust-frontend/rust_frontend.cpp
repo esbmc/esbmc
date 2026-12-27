@@ -139,6 +139,7 @@ bool rust_languaget::typecheck(contextt &context, const std::string &)
       !inherited.empty())
       libraries += ":" + inherited;
     const auto dir = file_operations::create_tmp_dir("esbmc-rust-%%%%-%%%%");
+    const std::string edition = config.options.get_option("rust-edition");
     // A group of its own, so that --timeout can kill the compiler.
     bp::group group;
     bp::child driver(
@@ -146,6 +147,7 @@ bool rust_languaget::typecheck(contextt &context, const std::string &)
       sysroot,
       source,
       dir.path(),
+      edition.empty() ? "2021" : edition,
       bp::env[library_path] = libraries,
       group);
     const long pgid = group.native_handle();

@@ -1,5 +1,6 @@
 #include "python_dict_internal.h"
 #include <python-frontend/converter/converter_internal.h>
+#include <python-frontend/function_call/expr.h>
 
 using namespace python_expr;
 
@@ -444,6 +445,9 @@ exprt python_dict_handler::build_range_dict_comprehension(
     start_expr = converter_.get_expr(range_args[0]);
     stop_arg = converter_.get_expr(range_args[1]);
   }
+  // A call converts to a call statement; as a value, goto-convert runs it
+  // ahead of the assignment below that reads it (#8965).
+  stop_arg = to_value_expr(stop_arg, converter_.name_space());
   start_expr = build_typecast(start_expr, idx_type);
   stop_arg = build_typecast(stop_arg, idx_type);
 

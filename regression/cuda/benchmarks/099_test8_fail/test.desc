@@ -1,0 +1,7 @@
+CORE
+main.cu
+--context-bound 2 --force-malloc-success --state-hashing --unwind 9 --data-races-check
+
+^VERIFICATION FAILED$
+^  file .*main\.cu line 11 column 2 function foo$
+^  W/W data race on .*ptr_a

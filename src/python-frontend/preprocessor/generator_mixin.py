@@ -2943,23 +2943,20 @@ class GeneratorMixin:
             )
         ]
 
+        # A whole row is compared, so a row that is a list or of another
+        # length is not equal to the tuple.
         for row_idx, tuple_node in enumerate(tuple_rows):
-            for col_idx, value_node in enumerate(tuple_node.elts):
-                lhs = ast.Subscript(
-                    value=ast.Subscript(
-                        value=ast.Name(id=left_side.id, ctx=ast.Load()),
-                        slice=ast.Constant(value=row_idx),
-                        ctx=ast.Load(),
-                    ),
-                    slice=ast.Constant(value=col_idx),
-                    ctx=ast.Load(),
-                )
-                checks.append(
-                    ast.Compare(
-                        left=lhs,
-                        ops=[ast.Eq()],
-                        comparators=[copy.deepcopy(value_node)],
-                    ))
+            lhs = ast.Subscript(
+                value=ast.Name(id=left_side.id, ctx=ast.Load()),
+                slice=ast.Constant(value=row_idx),
+                ctx=ast.Load(),
+            )
+            checks.append(
+                ast.Compare(
+                    left=lhs,
+                    ops=[ast.Eq()],
+                    comparators=[copy.deepcopy(tuple_node)],
+                ))
 
         # An empty literal (``x == []``) yields a single ``len(x) == 0`` check.
         # A one-value ``BoolOp(And)`` is degenerate AST that lowers to a

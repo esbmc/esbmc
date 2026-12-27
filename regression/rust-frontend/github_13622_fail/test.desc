@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: !matches!\(k, K::C\)$
+^VERIFICATION FAILED$

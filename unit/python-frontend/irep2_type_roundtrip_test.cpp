@@ -995,6 +995,57 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "should_skip_type_assertion skips only an annotation without a check",
+  "[python-frontend][irep2][optional-struct]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto tagged = [](const char *tag) {
+    struct_typet t;
+    t.components().push_back(struct_typet::componentt("v", "v", int_type()));
+    t.tag(tag);
+    return t;
+  };
+
+  for (const typet &t : std::vector<typet>{
+         typet(),
+         static_cast<const typet &>(get_nil_irep()),
+         empty_typet(),
+         any_type(),
+         tagged("tag-Optional_signedbv_64")})
+  {
+    INFO(t.pretty());
+    REQUIRE(type_utils::should_skip_type_assertion(t));
+    REQUIRE(should_skip_type_assertion(migrate_type(t)));
+  }
+  REQUIRE(should_skip_type_assertion(type2tc()));
+
+  for (const typet &t : std::vector<typet>{
+         none_type(),
+         long_long_int_type(),
+         bool_typet(),
+         double_type(),
+         gen_pointer_type(char_type()),
+         array_typet(char_type(), from_integer(4, size_type())),
+         tagged("tag-tuple_int"),
+         tagged("Optional_pair"),
+         symbol_typet("tag-Optional_signedbv_64"),
+         pointer_typet(tagged("tag-Optional_signedbv_64")),
+         pointer_typet(symbol_typet("tag-Point"))})
+  {
+    INFO(t.pretty());
+    REQUIRE_FALSE(type_utils::should_skip_type_assertion(t));
+    REQUIRE_FALSE(should_skip_type_assertion(migrate_type(t)));
+  }
+
+  // migrate_type crashes on an array without a size.
+  const array_typet unsized(char_type(), nil_exprt());
+  REQUIRE_FALSE(type_utils::should_skip_type_assertion(unsized));
+  REQUIRE_FALSE(type_utils::should_skip_type_assertion(pointer_typet(unsized)));
+}
+
+TEST_CASE(
   "the class value and mask rows tests accept only their own struct",
   "[python-frontend][irep2][model-struct]")
 {
@@ -1197,6 +1248,41 @@ TEST_CASE(
     REQUIRE(type_handler::is_list_model(t) == (t == list_type.subtype()));
     REQUIRE(t != list_type);
   }
+}
+
+TEST_CASE(
+  "class_name_of reads the name of a struct and of a reference to one",
+  "[python-frontend][irep2][class-name]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto name = [](const typet &t) {
+    const std::string cls = python_converter::class_name_of(t);
+    REQUIRE(python_converter::class_name_of(migrate_type(t)) == cls);
+    return cls;
+  };
+  struct_typet point;
+  REQUIRE(name(point).empty());
+  point.tag("Point");
+  REQUIRE(name(point) == "Point");
+  REQUIRE(name(symbol_typet("tag-Point")) == "Point");
+  REQUIRE(name(symbol_typet("Point")) == "Point");
+  point.tag("tag-Point");
+  REQUIRE(name(point) == "Point");
+  point.tag("Pointtag-");
+  REQUIRE(name(point) == "Pointtag-");
+
+  REQUIRE(name(pointer_typet(symbol_typet("tag-Point"))).empty());
+  REQUIRE(name(long_long_int_type()).empty());
+  REQUIRE(python_converter::class_name_of(typet()).empty());
+
+  // migrate_type crashes on an array without a size.
+  struct_typet holds_unsized;
+  holds_unsized.tag("Holder");
+  holds_unsized.components().emplace_back(
+    "a", "a", array_typet(char_type(), nil_exprt()));
+  REQUIRE(python_converter::class_name_of(holds_unsized) == "Holder");
 }
 
 TEST_CASE(
