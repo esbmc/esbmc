@@ -4363,9 +4363,10 @@ static void narrow_by_condition(
   bool &have_hi,
   bool relations);
 
-/// The `?:` that \p cond is, negates, or, as C does, compares with zero; null
-/// if there is none. \p holds is whether \p cond asks for it to be true.
-static const if2t *tested_choice(const expr2tc &cond, bool &holds)
+/// The `?:`, or the cast of a boolean, that \p cond is, negates, or, as C does,
+/// compares with zero; null if there is none. \p holds is whether \p cond asks
+/// for it to be true.
+static const expr2tc *tested_value(const expr2tc &cond, bool &holds)
 {
   const expr2tc *tested = &cond;
   holds = !is_not2t(cond) && !is_equality2t(cond);
@@ -4378,15 +4379,17 @@ static const if2t *tested_choice(const expr2tc &cond, bool &holds)
       return nullptr;
     tested = cond->get_sub_expr(0);
   }
-  return is_if2t(*tested) ? &to_if2t(*tested) : nullptr;
+  const bool cast =
+    is_typecast2t(*tested) && is_bool_type(to_typecast2t(*tested).from);
+  return cast || is_if2t(*tested) ? tested : nullptr;
 }
 
 /// Whether narrow_by_condition would read a `?:` in \p cond.
 static bool reads_choice(const expr2tc &cond)
 {
   bool holds;
-  if (tested_choice(cond, holds))
-    return true;
+  if (const expr2tc *tested = tested_value(cond, holds))
+    return is_if2t(*tested) || reads_choice(to_typecast2t(*tested).from);
   if (is_not2t(cond))
     return reads_choice(to_not2t(cond).value);
   return (is_and2t(cond) || is_or2t(cond)) &&
@@ -4496,12 +4499,16 @@ static void narrow_by_condition(
   bool relations)
 {
   bool holds;
-  if (const if2t *choice = tested_choice(cond, holds))
+  const expr2tc *tested = tested_value(cond, holds);
+  if (tested && is_typecast2t(*tested))
+    narrow_by_condition(
+      arm_condition(*tested, holds), e, lo, hi, have_lo, have_hi, relations);
+  else if (tested)
     narrow_by_either(
-      choice->cond,
-      arm_condition(choice->true_value, holds),
-      not2tc(choice->cond),
-      arm_condition(choice->false_value, holds),
+      to_if2t(*tested).cond,
+      arm_condition(to_if2t(*tested).true_value, holds),
+      not2tc(to_if2t(*tested).cond),
+      arm_condition(to_if2t(*tested).false_value, holds),
       e,
       lo,
       hi,
@@ -4585,15 +4592,15 @@ static void narrow_by_assumptions(
   bool &have_hi);
 
 /// The largest value v of \p e when \p upper, otherwise the least one. Either
-/// may be negative when e is a symbol.
+/// may be negative unless non_negative_bound bounds e.
 static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
   BigInt lo = 0, hi;
-  bool have_lo, have_hi;
-  if (!is_symbol2t(e))
-    have_lo = have_hi = non_negative_bound(e, lo, hi);
-  else
+  bool have_lo = !is_symbol2t(e) && non_negative_bound(e, lo, hi);
+  bool have_hi = have_lo;
+  if (!have_lo)
   {
+    lo = 0;
     have_lo = is_unsignedbv_type(e);
     have_hi = have_lo || is_signedbv_type(e);
     if (have_hi)
