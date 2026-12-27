@@ -2067,6 +2067,14 @@ class CoreVisitorsMixin:
     def _is_str_name(self, node):
         return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "str"
 
+    def _is_str_slice(self, node):
+        """Whether node is a slice, such as `s[::-1]`, of a str constant or name."""
+        if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)):
+            return False
+        value = node.value
+        return (isinstance(value, ast.Constant) and isinstance(value.value, str)
+                or self._is_str_name(value) or self._is_str_slice(value))
+
     def _unwrap_list_of_str(self, iterable):
         """`s` for the loop iterable `list(s)` with s a str: both yield its
         characters, and the comprehension list(s) is rewritten to is not a loop
@@ -2093,6 +2101,7 @@ class CoreVisitorsMixin:
             return None
         plain_classes = getattr(self, "plain_user_classes", ())
         if not (self._is_bytes_operand(node.args[0]) or self._is_str_name(node.args[0])
+                or self._is_str_slice(node.args[0])
                 or self._element_instance_class(node.args[0]) in plain_classes):
             return None
         elem = f"__esbmc_list_elem_{node.lineno}_{node.col_offset}"
