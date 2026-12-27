@@ -333,6 +333,7 @@ struct Function {
     arg_count: usize,
     locals: Vec<Local>,
     blocks: Vec<Block>,
+    frozen: Vec<FfiOperand>,
     _arena: Arena,
 }
 #[derive(Default)]
@@ -1462,6 +1463,41 @@ fn immutable_captures<'tcx>(
             capture.mutability.is_not()
                 || matches!(capture.info.capture_kind, ty::UpvarCapture::ByRef(_))
         })
+}
+// The immutable variables that a closure of the crate captured by value, as
+// places in the environment its body gets. Only drop glue may write them, and
+// only in a body that owns the environment.
+fn frozen_captures<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    instance: ty::Instance<'tcx>,
+) -> Vec<Place<'tcx>> {
+    let closure = match instance.def {
+        ty::InstanceKind::Item(id) if tcx.is_closure_like(id) => id.as_local(),
+        _ => None,
+    };
+    let Some(closure) = closure else {
+        return Vec::new();
+    };
+    let env = ty::TypingEnv::fully_monomorphized();
+    let environment = rustc_middle::mir::Local::from_usize(1);
+    let borrowed = body.local_decls[environment].ty.is_ref();
+    let mut place = Place::from(environment);
+    if borrowed {
+        place = tcx.mk_place_deref(place);
+    }
+    let types = instance.args.as_closure().upvar_tys();
+    std::iter::zip(tcx.closure_captures(closure), types)
+        .enumerate()
+        .filter_map(|(i, (capture, t))| {
+            (capture.mutability.is_not()
+                && matches!(capture.info.capture_kind, ty::UpvarCapture::ByValue)
+                && t.is_freeze(tcx, env)
+                && !holds_map(tcx, t)
+                && (borrowed || !t.needs_drop(tcx, env)))
+            .then(|| tcx.mk_place_field(place, i.into(), t))
+        })
+        .collect()
 }
 // The borrowed locals a statement or call moves a value out of.
 struct MovedOut<'a>(&'a [bool], Vec<rustc_middle::mir::Local>);
@@ -6490,6 +6526,7 @@ fn dispatch_layout<'tcx>(
         arg_count: 1,
         locals,
         blocks,
+        frozen: Vec::new(),
         _arena: arena,
     })
 }
@@ -6719,6 +6756,7 @@ fn dispatch<'tcx>(
         arg_count: inputs.len(),
         locals,
         blocks,
+        frozen: Vec::new(),
         _arena: arena,
     })
 }
@@ -6824,6 +6862,7 @@ fn closure_pointer_shim<'tcx>(
         arg_count: inputs.len(),
         locals,
         blocks,
+        frozen: Vec::new(),
         _arena: arena,
     })
 }
@@ -9177,12 +9216,22 @@ fn lower<'tcx>(
         });
     }
     blocks[0].statements.splice(0..0, init);
+    let frozen = if crate_unsafe {
+        frozen_captures(tcx, body, instance)
+    } else {
+        Vec::new()
+    };
+    let frozen = frozen
+        .into_iter()
+        .map(|p| ctx.local(p))
+        .collect::<Result<_, _>>()?;
     declarations.extend(ctx.temps.into_inner());
     Ok(Function {
         name: tcx.def_path_str_with_args(instance.def_id(), instance.args),
         arg_count: body.arg_count,
         locals: declarations,
         blocks,
+        frozen,
         _arena: ctx.arena.into_inner(),
     })
 }
@@ -9303,12 +9352,14 @@ impl Encode for Function {
             arg_count,
             locals,
             blocks,
+            frozen,
             _arena,
         } = self;
         name.encode(out);
         arg_count.encode(out);
         locals.encode(out);
         blocks.encode(out);
+        frozen.encode(out);
     }
 }
 
