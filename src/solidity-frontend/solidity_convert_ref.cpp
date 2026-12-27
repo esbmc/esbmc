@@ -510,7 +510,9 @@ bool solidity_convertert::get_sol_builtin_ref(
           get_type_description(expr["expression"]["typeDescriptions"], base_t))
           return true;
         SolidityGrammar::SolType solt = get_sol_type(base_t);
-        if (
+        if (is_mapping_array_handle(base_t))
+          new_expr = get_mapping_array_member(base, base_t, name, l);
+        else if (
           solt == SolidityGrammar::SolType::ARRAY ||
           solt == SolidityGrammar::SolType::ARRAY_LITERAL ||
           solt == SolidityGrammar::SolType::DYNARRAY)
@@ -598,7 +600,9 @@ bool solidity_convertert::get_sol_builtin_ref(
         locationt l;
         get_location_from_node(expr, l);
 
-        if (
+        if (is_mapping_array_handle(base_t))
+          new_expr = get_mapping_array_member(base, base_t, name, l);
+        else if (
           solt == SolidityGrammar::SolType::DYNARRAY &&
           get_sol_mapping_array(base_t))
         {
