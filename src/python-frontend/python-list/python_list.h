@@ -647,6 +647,11 @@ public:
     const std::string &list_id,
     bool if_unrecorded,
     int depth) const;
+  /// A list of @p tuples' tuples, each copied to a list marked as a tuple,
+  /// when @p tuples records only tuple structs and @p other only lists;
+  /// @p tuples otherwise.
+  const symbolt &
+  tuples_as_marked_lists(const symbolt &tuples, const symbolt &other);
   bool compares_as_lists(
     const exprt &item,
     const symbolt &item_copy,

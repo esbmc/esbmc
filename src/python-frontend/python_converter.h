@@ -599,6 +599,11 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  std::optional<exprt> cross_type_comparison(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
   // Whether the members @p li and @p ri of two tuples are equal; nil when
   // their types never compare equal.
   expr2tc
@@ -1482,6 +1487,7 @@ private:
   static bool may_write(const exprt &code, const exprt &read, bool shared);
   static exprt with_binding(code_blockt binding, const exprt &value);
   exprt current_storage(const exprt &value, bool hoist);
+  exprt read_stored_str(const exprt &value);
   void keep_argument(
     const nlohmann::json &call,
     exprt &arg,
@@ -4336,6 +4342,14 @@ private:
     const exprt &logical_expr,
     const typet &result_type,
     const nlohmann::json &element) const;
+  bool boolop_takes_tagged_value(
+    const exprt &logical_expr,
+    const typet &result_type,
+    const nlohmann::json &element) const;
+  exprt build_tagged_boolop(
+    const exprt &logical_expr,
+    const std::function<exprt(const exprt &)> &truthy,
+    const locationt &location);
   void refuse_lossy_instance_boolop_operand(
     const exprt &logical_expr,
     const typet &result_type,

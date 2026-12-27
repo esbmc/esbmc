@@ -112,7 +112,7 @@ exprt tuple_handler::hold_value(
   code_declt decl(tmp);
   decl.location() = loc;
   block.copy_to_operands(decl);
-  code_assignt assign(tmp, value);
+  code_assignt assign(tmp, converter_.read_stored_str(value));
   assign.location() = loc;
   block.copy_to_operands(assign);
   return tmp;

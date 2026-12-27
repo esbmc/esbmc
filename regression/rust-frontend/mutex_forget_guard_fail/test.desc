@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+deadlock: Mutex locked by the current thread$
+^VERIFICATION FAILED$

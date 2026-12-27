@@ -3498,10 +3498,39 @@ class LoopMixin:
             return elem_node.id
         return f"_nondet_list_{resolve(elem_node, self._NONDET_LIST_ELEM_TYPES, 'elem_type')}"
 
-    @staticmethod
-    def _nondet_builder_call(builder, max_size_node):
+    @classmethod
+    def _nondet_dict_comprehension(cls, key_type, generator, max_size_node):
+        """``{key(i): generator() for i in range(_nondet_dict_size(bound))}``, which calls a
+        user value generator once per entry (#8965). The keys and the bound are those of
+        the ``_nondet_dict_<key>_<value>`` builders."""
+
+        def call(func, *args):
+            return ast.Call(func=ast.Name(id=func, ctx=ast.Load()), args=list(args), keywords=[])
+
+        index = ast.Name(id="_nondet_dict_index", ctx=ast.Load())
+        key, bound = index, max_size_node
+        if key_type == "str":
+            # The builders' str keys "0" to "7", one character of this table each.
+            table = "".join(str(i) for i in range(cls._MAX_NONDET_STR_KEYS))
+            key = ast.Subscript(value=ast.Constant(value=table), slice=index, ctx=ast.Load())
+            bound = call("_nondet_str_key_bound", max_size_node)
+        elif key_type == "bool":
+            key = ast.Compare(left=ast.BinOp(left=index, op=ast.Mod(), right=ast.Constant(value=2)),
+                              ops=[ast.Eq()],
+                              comparators=[ast.Constant(value=0)])
+            bound = call("_nondet_bool_key_bound", max_size_node)
+        loop = ast.comprehension(target=ast.Name(id="_nondet_dict_index", ctx=ast.Store()),
+                                 iter=call("range", call("_nondet_dict_size", bound)),
+                                 ifs=[],
+                                 is_async=0)
+        return ast.DictComp(key=key, value=call(generator), generators=[loop])
+
+    @classmethod
+    def _nondet_builder_call(cls, builder, max_size_node):
         """``builder(max_size)``, or ``[builder() for _ in range(_nondet_size(max_size))]``
-        for a user function."""
+        for a user function, or a dict comprehension for a ``(key_type, user function)``."""
+        if isinstance(builder, tuple):
+            return cls._nondet_dict_comprehension(*builder, max_size_node)
         if builder.startswith(("_nondet_list_", "_nondet_dict_")):
             return ast.Call(func=ast.Name(id=builder, ctx=ast.Load()),
                             args=[max_size_node],
@@ -3559,7 +3588,8 @@ class LoopMixin:
 
         Returns ``(builder_name, max_size_node)`` naming the monomorphic builder
         in models/nondet.py that produces the requested element types, or None
-        when `call` is not one of these generators.
+        when `call` is not one of these generators. A user generator stands in
+        for the builder: its name for a list, ``(key_type, name)`` for a dict.
         """
         if not isinstance(call, ast.Call):
             return None
@@ -3606,9 +3636,13 @@ class LoopMixin:
             return self._nondet_list_builder(slot(0, "elem_type"), resolve), max_size_node
 
         key = resolve(slot(0, "key_type"), self._NONDET_DICT_KEY_TYPES, "key_type")
-        val = resolve(slot(1, "value_type"), self._NONDET_DICT_VALUE_TYPES, "value_type")
+        val_node = slot(1, "value_type")
         if key == "str" and default_bound:
             self._warn_str_key_cap(call)
+        # A user function is called once per entry, as nondet_list does (#8965).
+        if self._is_user_nondet_generator(val_node):
+            return (key, val_node.id), max_size_node
+        val = resolve(val_node, self._NONDET_DICT_VALUE_TYPES, "value_type")
         return f"_nondet_dict_{key}_{val}", max_size_node
 
     def _warn_str_key_cap(self, call):
@@ -3716,7 +3750,7 @@ class LoopMixin:
             if annotation is not None:
                 return annotation
         parsed = self._parse_nondet_collection_call(call_node)
-        if parsed is None:
+        if parsed is None or not isinstance(parsed[0], str):
             return None
         return self._nondet_builder_annotation(parsed[0])
 
