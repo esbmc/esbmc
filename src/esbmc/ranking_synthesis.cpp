@@ -212,17 +212,25 @@ bool try_inline_pure_helper(
   expr2tc result;
   for (const auto &cins : callee.body.instructions)
   {
+    switch (cins.type)
+    {
+    case SKIP:
+    case LOCATION:
+    case DEAD:
+    case DECL:
+    case END_FUNCTION:
+      continue;
+    case ASSIGN:
+    case RETURN:
+      break;
+    default:
+      return false;
+    }
     if (cins.is_return())
     {
       result = to_code_return2t(cins.code).operand;
       break;
     }
-    if (
-      cins.is_skip() || cins.is_location() || cins.type == DEAD ||
-      cins.type == DECL || cins.type == END_FUNCTION)
-      continue;
-    if (!cins.is_assign())
-      return false;
     const code_assign2t &ca = to_code_assign2t(cins.code);
     if (
       touches_memory(ca.target, exempt_derefs) ||
@@ -558,26 +566,21 @@ prefix_defst scan_prefix_defs(
       auto tgt = it->targets.front();
       bool fall_reaches = reaches_head(std::next(it), head, it);
       bool jump_reaches = reaches_head(tgt, head, it);
-      if (!fall_reaches && !jump_reaches)
+      // If both branches reach the head, two assignments before the merge
+      // could disagree on a tracked pointer's value. Bail.
+      if (fall_reaches == jump_reaches)
       {
         out.has_invalid = true;
         return out;
       }
-      if (fall_reaches && !jump_reaches)
+      if (fall_reaches)
       {
         ++it; // follow fall-through
         continue;
       }
-      if (jump_reaches && !fall_reaches)
-      {
-        justified_targets.insert(tgt->location_number);
-        it = tgt; // follow the jump
-        continue;
-      }
-      // Both branches reach the head: a merge before the loop where two
-      // assignments could disagree on a tracked pointer's value. Bail.
-      out.has_invalid = true;
-      return out;
+      justified_targets.insert(tgt->location_number);
+      it = tgt; // follow the jump
+      continue;
     }
     // FUNCTION_CALL, OTHER, RETURN, back-edge, multi-target GOTO, etc.:
     // any of these may mutate memory or break the single-path walk in a
@@ -690,10 +693,8 @@ bool try_emit_inner_summary_assigns(
     if (!bp->is_assign())
       return false;
     const code_assign2t &a = to_code_assign2t(bp->code);
-    expr2tc lhs_s =
-      deref_map.empty() ? a.target : subst_parallel(a.target, deref_map);
-    expr2tc rhs_s =
-      deref_map.empty() ? a.source : subst_parallel(a.source, deref_map);
+    expr2tc lhs_s = subst_parallel(a.target, deref_map);
+    expr2tc rhs_s = subst_parallel(a.source, deref_map);
     if (!is_symbol2t(lhs_s))
       return false;
     const irep_idt &lname = to_symbol2t(lhs_s).thename;
@@ -729,8 +730,7 @@ bool try_emit_inner_summary_assigns(
     return false;
 
   // 3. Anchor must be modified with step -1.
-  expr2tc anchor_rewritten =
-    deref_map.empty() ? anchor_orig : subst_parallel(anchor_orig, deref_map);
+  expr2tc anchor_rewritten = subst_parallel(anchor_orig, deref_map);
   if (!is_symbol2t(anchor_rewritten))
     return false;
   const irep_idt &anchor_name = to_symbol2t(anchor_rewritten).thename;
@@ -742,9 +742,7 @@ bool try_emit_inner_summary_assigns(
   char salt[64];
   std::snprintf(salt, sizeof(salt), "$rank_nest_pre$%u$", it->location_number);
   expr2tc anchor_orig_lhs = var_orig[anchor_name];
-  expr2tc anchor_s = deref_map.empty()
-                       ? anchor_orig_lhs
-                       : subst_parallel(anchor_orig_lhs, deref_map);
+  expr2tc anchor_s = subst_parallel(anchor_orig_lhs, deref_map);
   type2tc anchor_t = anchor_s->type;
 
   std::vector<assignt> assigns;
@@ -753,8 +751,7 @@ bool try_emit_inner_summary_assigns(
   {
     const irep_idt &name = kv.first;
     expr2tc v_orig_lhs = var_orig[name];
-    expr2tc v_s =
-      deref_map.empty() ? v_orig_lhs : subst_parallel(v_orig_lhs, deref_map);
+    expr2tc v_s = subst_parallel(v_orig_lhs, deref_map);
     std::string pre_name = std::string(salt) + id2string(name);
     expr2tc pre_sym = symbol2tc(v_s->type, pre_name);
     pre_map[name] = pre_sym;
@@ -771,8 +768,7 @@ bool try_emit_inner_summary_assigns(
     const irep_idt &name = kv.first;
     int k = kv.second;
     expr2tc v_orig_lhs = var_orig[name];
-    expr2tc v_s =
-      deref_map.empty() ? v_orig_lhs : subst_parallel(v_orig_lhs, deref_map);
+    expr2tc v_s = subst_parallel(v_orig_lhs, deref_map);
     expr2tc v_pre = pre_map[name];
     expr2tc anchor_cast = (anchor_t == v_s->type)
                             ? anchor_pre
@@ -899,6 +895,57 @@ bool collect_straight_line(
   return true;
 }
 
+/// Variables the loop body may change.
+struct changed_varst
+{
+  // Pointers in this set are NOT loop-invariant, so their read derefs are
+  // unsafe to substitute with scalars. Write-only targets don't care (they get
+  // elided, not substituted).
+  std::set<irep_idt> assigned;
+  // Pointers assigned something other than an offset from themselves, which is
+  // all that keeps them in the same object (C17 6.5.6p8).
+  std::set<irep_idt> repointed;
+};
+
+changed_varst find_changed_vars(
+  const loopst &loop,
+  goto_programt::const_targett body_begin,
+  goto_programt::const_targett back,
+  const loop_skipt *loop_skip)
+{
+  changed_varst out;
+  for (auto it = body_begin; it != back; ++it)
+  {
+    if (!it->is_assign())
+      continue;
+    const code_assign2t &a = to_code_assign2t(it->code);
+    if (!is_symbol2t(a.target))
+      continue;
+    const irep_idt &name = to_symbol2t(a.target).thename;
+    out.assigned.insert(name);
+    const expr2tc &src = peel_typecasts(a.source);
+    if (
+      !(is_add2t(src) && (to_add2t(src).side_1 == a.target ||
+                          to_add2t(src).side_2 == a.target)) &&
+      !(is_sub2t(src) && to_sub2t(src).side_1 == a.target))
+      out.repointed.insert(name);
+  }
+  // A callee, or a write through a pointer to the pointer, may repoint it too.
+  std::set<irep_idt> indirect;
+  const bool calls = std::any_of(body_begin, back, [](const auto &ins) {
+    return ins.is_function_call() && !is_termination_irrelevant_call(ins);
+  });
+  if (calls)
+    for (const expr2tc &v : loop.get_modified_loop_vars())
+      collect_symbol_names(v, indirect);
+  if (loop.writes_memory())
+    indirect.insert(
+      loop_skip->address_taken.begin(), loop_skip->address_taken.end());
+  out.assigned.insert(indirect.begin(), indirect.end());
+  out.repointed.insert(indirect.begin(), indirect.end());
+  return out;
+}
+
 /// Inspect every expression mentioned in the loop body (instructions
 /// (head, back)) plus the loop's guard; collect all dereference2t
 /// subexpressions; check that EVERY dereference is of the shape `*p`
@@ -970,59 +1017,15 @@ bool compute_safe_derefs(
   // A deref that appears both as a read AND as a write-target is NOT
   // write-only -- the read constrains the rank/guard. Promote it back
   // to read_derefs.
-  for (auto it = write_only_targets.begin(); it != write_only_targets.end();)
-  {
-    if (read_derefs.count(*it))
-      it = write_only_targets.erase(it);
-    else
-      ++it;
-  }
+  std::erase_if(write_only_targets, [&](const expr2tc &d) {
+    return read_derefs.count(d) != 0;
+  });
 
   if (read_derefs.empty() && write_only_targets.empty())
     return true; // nothing to do; existing pipeline handles it
 
-  // Identify every body-assigned scalar symbol — pointers in this set
-  // are NOT loop-invariant, so their read derefs are unsafe to
-  // substitute with scalars. Write-only targets don't care (they get
-  // elided, not substituted).
-  std::set<irep_idt> body_assigned;
-  // Pointers assigned something other than an offset from themselves, which is
-  // all that keeps them in the same object (C17 6.5.6p8).
-  std::set<irep_idt> repointed;
-  for (auto it = body_begin; it != back; ++it)
-  {
-    if (!it->is_assign())
-      continue;
-    const code_assign2t &a = to_code_assign2t(it->code);
-    if (!is_symbol2t(a.target))
-      continue;
-    const irep_idt &name = to_symbol2t(a.target).thename;
-    body_assigned.insert(name);
-    const expr2tc &src = peel_typecasts(a.source);
-    if (
-      !(is_add2t(src) && (to_add2t(src).side_1 == a.target ||
-                          to_add2t(src).side_2 == a.target)) &&
-      !(is_sub2t(src) && to_sub2t(src).side_1 == a.target))
-      repointed.insert(name);
-  }
-  // A callee, or a write through a pointer to the pointer, may repoint it too.
-  const bool calls = std::any_of(body_begin, back, [](const auto &ins) {
-    return ins.is_function_call() && !is_termination_irrelevant_call(ins);
-  });
-  if (calls)
-    for (const expr2tc &v : loop.get_modified_loop_vars())
-    {
-      std::set<irep_idt> names;
-      collect_symbol_names(v, names);
-      body_assigned.insert(names.begin(), names.end());
-      repointed.insert(names.begin(), names.end());
-    }
-  if (loop.writes_through_pointer() || loop.unnamed_pointer_write())
-    for (const irep_idt &n : loop_skip->address_taken)
-    {
-      body_assigned.insert(n);
-      repointed.insert(n);
-    }
+  const changed_varst changed =
+    find_changed_vars(loop, body_begin, back, loop_skip);
 
   // Validate each READ deref: pointer must be a plain symbol, loop-
   // invariant, have distinct-allocation provenance in the prefix, AND
@@ -1041,7 +1044,7 @@ bool compute_safe_derefs(
     if (!is_symbol2t(deref.value))
       return false;
     const irep_idt &p = to_symbol2t(deref.value).thename;
-    if (body_assigned.count(p))
+    if (changed.assigned.count(p))
       return false;
     std::string cell = pointer_cell_identity(p, defs);
     if (cell.empty())
@@ -1061,8 +1064,9 @@ bool compute_safe_derefs(
     if (!is_symbol2t(deref.value))
       return false;
     const irep_idt &p = to_symbol2t(deref.value).thename;
-    const std::string cell =
-      repointed.count(p) ? std::string() : pointer_cell_identity(p, defs);
+    const std::string cell = changed.repointed.count(p)
+                               ? std::string()
+                               : pointer_cell_identity(p, defs);
     if (cell.empty() ? !seen_cells.empty() : seen_cells.count(cell) != 0)
       return false;
     if (cell.empty())
@@ -1215,8 +1219,7 @@ bool recognize_loop(
     !is_relational(pos_guard) && !is_disequality(pos_guard) &&
     !is_and2t(pos_guard))
     return false;
-  out.guard =
-    deref_map.empty() ? pos_guard : subst_parallel(pos_guard, deref_map);
+  out.guard = subst_parallel(pos_guard, deref_map);
   // Stash the map so the supporting-invariant synthesiser can rewrite
   // prefix `*p = c` assigns into seed constraints on the fresh scalar.
   out.deref_map = deref_map;
@@ -1227,21 +1230,34 @@ bool recognize_loop(
   // head and back-edge. (For bottom-test loops, the back edge IS an
   // IF -- but it's the loop-exit conditional, not a body branch. We
   // already pinned body_begin above so we only iterate the body.)
-  bool has_internal_goto = false;
-  for (auto it = body_begin; it != out.back; ++it)
-    if (it->is_goto())
-    {
-      has_internal_goto = true;
-      break;
-    }
+  const bool has_internal_goto = std::any_of(
+    body_begin, out.back, [](const auto &ins) { return ins.is_goto(); });
   auto rewrite = [&](std::vector<assignt> &path) {
-    if (deref_map.empty())
-      return;
     for (assignt &a : path)
     {
       a.lhs = subst_parallel(a.lhs, deref_map);
       a.rhs = subst_parallel(a.rhs, deref_map);
     }
+  };
+
+  // Add @p cond, or its negation, to the path condition. It holds after
+  // @p path, so apply_body expresses it over the pre-iteration state. An atom
+  // with a sideeffect can't be handed to the solver and is dropped, which only
+  // weakens the condition.
+  auto push_cond_atom = [&](
+                          const expr2tc &cond,
+                          bool negate,
+                          const std::vector<assignt> &path,
+                          std::vector<expr2tc> &cond_atoms) {
+    if (is_nil_expr(cond))
+      return;
+    expr2tc atom = apply_body(cond, path);
+    if (negate)
+      make_not(atom);
+    simplify(atom);
+    atom = subst_parallel(atom, deref_map);
+    if (!contains_sideeffect(atom))
+      cond_atoms.push_back(atom);
   };
 
   // Move the path's ASSUMEs into its condition, over the pre-iteration state.
@@ -1250,16 +1266,10 @@ bool recognize_loop(
       std::vector<assignt> assigns;
       for (assignt &a : path)
       {
-        if (!is_nil_expr(a.lhs))
-        {
+        if (is_nil_expr(a.lhs))
+          push_cond_atom(a.rhs, false, assigns, cond_atoms);
+        else
           assigns.push_back(std::move(a));
-          continue;
-        }
-        expr2tc atom = apply_body(a.rhs, assigns);
-        if (!deref_map.empty())
-          atom = subst_parallel(atom, deref_map);
-        if (!contains_sideeffect(atom))
-          cond_atoms.push_back(atom);
       }
       path = std::move(assigns);
     };
@@ -1470,12 +1480,8 @@ bool recognize_loop(
               break;
             }
             const code_assign2t &a = to_code_assign2t(bp->code);
-            expr2tc lhs_s = deref_map.empty()
-                              ? a.target
-                              : subst_parallel(a.target, deref_map);
-            expr2tc rhs_s = deref_map.empty()
-                              ? a.source
-                              : subst_parallel(a.source, deref_map);
+            expr2tc lhs_s = subst_parallel(a.target, deref_map);
+            expr2tc rhs_s = subst_parallel(a.source, deref_map);
             // After substitution every write must land on a plain
             // symbol — otherwise we have an unexempt deref / member
             // / index write that the refinement can't model.
@@ -1491,14 +1497,12 @@ bool recognize_loop(
             {
               const add2t &ad = to_add2t(rhs_s);
               if (
-                is_symbol2t(ad.side_1) &&
-                to_symbol2t(ad.side_1).thename == lname &&
+                is_symbol_named(ad.side_1, lname) &&
                 is_constant_int2t(ad.side_2) &&
                 to_constant_int2t(ad.side_2).value == 1)
                 step = 1;
               else if (
-                is_symbol2t(ad.side_2) &&
-                to_symbol2t(ad.side_2).thename == lname &&
+                is_symbol_named(ad.side_2, lname) &&
                 is_constant_int2t(ad.side_1) &&
                 to_constant_int2t(ad.side_1).value == 1)
                 step = 1;
@@ -1507,8 +1511,7 @@ bool recognize_loop(
             {
               const sub2t &sb = to_sub2t(rhs_s);
               if (
-                is_symbol2t(sb.side_1) &&
-                to_symbol2t(sb.side_1).thename == lname &&
+                is_symbol_named(sb.side_1, lname) &&
                 is_constant_int2t(sb.side_2) &&
                 to_constant_int2t(sb.side_2).value == 1)
                 step = -1;
@@ -1538,9 +1541,7 @@ bool recognize_loop(
           // 3. Anchor must be among the body-modified scalars with
           //    step -1. Compute anchor_name in the rewritten-scalar
           //    namespace (same as `steps`).
-          expr2tc anchor_rewritten = deref_map.empty()
-                                       ? anchor_orig
-                                       : subst_parallel(anchor_orig, deref_map);
+          expr2tc anchor_rewritten = subst_parallel(anchor_orig, deref_map);
           if (!is_symbol2t(anchor_rewritten))
             break;
           const irep_idt &anchor_name = to_symbol2t(anchor_rewritten).thename;
@@ -1559,9 +1560,7 @@ bool recognize_loop(
           // Determine the anchor's rewritten BV type by looking up
           // its original lhs in var_orig and substituting.
           expr2tc anchor_orig_lhs = var_orig[anchor_name];
-          expr2tc anchor_s = deref_map.empty()
-                               ? anchor_orig_lhs
-                               : subst_parallel(anchor_orig_lhs, deref_map);
+          expr2tc anchor_s = subst_parallel(anchor_orig_lhs, deref_map);
           type2tc anchor_t = anchor_s->type;
           // Pre-capture: seed pre_sym := v_orig for every modified
           // scalar. The capture assigns must come first so the
@@ -1571,9 +1570,7 @@ bool recognize_loop(
           {
             const irep_idt &name = kv.first;
             expr2tc v_orig_lhs = var_orig[name];
-            expr2tc v_s = deref_map.empty()
-                            ? v_orig_lhs
-                            : subst_parallel(v_orig_lhs, deref_map);
+            expr2tc v_s = subst_parallel(v_orig_lhs, deref_map);
             std::string pre_name = std::string(salt) + id2string(name);
             expr2tc pre_sym = symbol2tc(v_s->type, pre_name);
             pre_map[name] = pre_sym;
@@ -1590,9 +1587,7 @@ bool recognize_loop(
             const irep_idt &name = kv.first;
             int k = kv.second;
             expr2tc v_orig_lhs = var_orig[name];
-            expr2tc v_s = deref_map.empty()
-                            ? v_orig_lhs
-                            : subst_parallel(v_orig_lhs, deref_map);
+            expr2tc v_s = subst_parallel(v_orig_lhs, deref_map);
             expr2tc v_pre = pre_map[name];
             // Width-match anchor_pre to v_s's BV width.
             expr2tc anchor_cast =
@@ -1977,24 +1972,6 @@ bool recognize_loop(
 
     std::vector<assignt> path;
     std::vector<expr2tc> cond_atoms;
-    auto push_summary_cond = [&](const expr2tc &cond_in) {
-      // Inner-loop summary: `cond_in` is the inner's `IF !G_inner`
-      // guard (so the condition that holds after the inner exits IS
-      // `cond_in` — same convention as the IF-derived path atoms).
-      // Run it through apply_body so it's expressed in the same
-      // pre-iteration namespace as the rest of the path, then
-      // simplify, substitute exempt-deref scalars, and silently
-      // drop if it contains a sideeffect (matches the
-      // existing push_cond_atom contract).
-      if (is_nil_expr(cond_in))
-        return;
-      expr2tc atom = apply_body(cond_in, path);
-      simplify(atom);
-      if (deref_map.size())
-        atom = subst_parallel(atom, deref_map);
-      if (!contains_sideeffect(atom))
-        cond_atoms.push_back(atom);
-    };
     for (size_t i = 0; i < blocks.size(); ++i)
     {
       const block_t &b = blocks[i];
@@ -2002,71 +1979,29 @@ bool recognize_loop(
       {
         path.insert(path.end(), b.span.begin(), b.span.end());
         // Summary blocks ride on `is_span=true` with an extra
-        // post-condition (`!G_inner`); attach it after the havoc
-        // assigns are in the path so apply_body's substitution sees
-        // the right pre-inner-loop state.
-        if (!is_nil_expr(b.summary_cond))
-          push_summary_cond(b.summary_cond);
+        // post-condition (`!G_inner`, the guard of the inner's exit IF);
+        // attach it after the havoc assigns are in the path so apply_body's
+        // substitution sees the right post-inner-loop state.
+        push_cond_atom(b.summary_cond, false, path, cond_atoms);
         continue;
       }
       // Find which choice slot corresponds to this if/else.
       size_t which =
         std::find(if_indices.begin(), if_indices.end(), i) - if_indices.begin();
       size_t choice = choices[which];
-      const std::vector<assignt> *arm = nullptr;
-      if (b.is_three_way)
-      {
-        if (choice == 0)
-          arm = &b.then_arm;
-        else if (choice == 1)
-          arm = &b.else_arm;
-        else
-          arm = &b.arm_c;
-      }
-      else
-      {
-        arm = (choice == 1) ? &b.else_arm : &b.then_arm;
-      }
+      const std::vector<assignt> &arm = choice == 0   ? b.then_arm
+                                        : choice == 1 ? b.else_arm
+                                                      : b.arm_c;
 
       // Path-condition atoms. For a two-arm block, conjoin `if_cond`
       // (else) or `!if_cond` (then). For a three-way block:
       //   choice 0 (then_arm):       !if_cond
       //   choice 1 (else_arm):        if_cond ∧ !inner_if_cond
       //   choice 2 (arm_c):           if_cond ∧  inner_if_cond
-      // Each atom is substituted via apply_body so it's expressed in
-      // pre-iteration state (see the deeper comment below).
-      auto push_cond_atom = [&](const expr2tc &cond_in, bool negate) {
-        if (is_nil_expr(cond_in))
-          return;
-        expr2tc atom = apply_body(cond_in, path);
-        if (negate)
-          make_not(atom);
-        simplify(atom);
-        if (deref_map.size())
-          atom = subst_parallel(atom, deref_map);
-        if (!contains_sideeffect(atom))
-          cond_atoms.push_back(atom);
-      };
-
-      if (b.is_three_way)
-      {
-        if (choice == 0)
-          push_cond_atom(b.if_cond, true); // !if_cond
-        else
-        {
-          push_cond_atom(b.if_cond, false); // if_cond
-          if (choice == 1)
-            push_cond_atom(b.inner_if_cond, true); // !inner
-          else
-            push_cond_atom(b.inner_if_cond, false); // inner
-        }
-      }
-      else
-      {
-        bool take_else = (choice == 1);
-        push_cond_atom(b.if_cond, !take_else);
-      }
-      path.insert(path.end(), arm->begin(), arm->end());
+      push_cond_atom(b.if_cond, choice == 0, path, cond_atoms);
+      if (b.is_three_way && choice != 0)
+        push_cond_atom(b.inner_if_cond, choice == 1, path, cond_atoms);
+      path.insert(path.end(), arm.begin(), arm.end());
     }
     extract_assumes(path, cond_atoms);
     rewrite(path);
@@ -2134,9 +2069,12 @@ expr2tc widen_arith(const expr2tc &e)
   if (is_nil_expr(e))
     return expr2tc();
   type2tc wide = get_int_type(64);
-  if (is_symbol2t(e) || is_constant_int2t(e))
+  switch (e->expr_id)
+  {
+  case expr2t::symbol_id:
+  case expr2t::constant_int_id:
     return typecast2tc(wide, e);
-  if (is_typecast2t(e))
+  case expr2t::typecast_id:
   {
     const expr2tc &from = to_typecast2t(e).from;
     expr2tc v = widen_arith(from);
@@ -2144,42 +2082,32 @@ expr2tc widen_arith(const expr2tc &e)
              ? v
              : typecast2tc(wide, e);
   }
-  if (
-    is_unsignedbv_type(e) &&
-    (is_add2t(e) || is_sub2t(e) || is_mul2t(e) || is_neg2t(e)))
-  {
-    bool ok = true;
-    e->foreach_operand(
-      [&](const expr2tc &op) { ok = ok && !is_nil_expr(widen_arith(op)); });
-    return ok ? typecast2tc(wide, e) : expr2tc();
-  }
-  auto rec2 =
-    [&](const expr2tc &a, const expr2tc &b) -> std::pair<expr2tc, expr2tc> {
-    return {widen_arith(a), widen_arith(b)};
-  };
-  if (is_add2t(e))
-  {
-    auto [l, r] = rec2(to_add2t(e).side_1, to_add2t(e).side_2);
-    return (is_nil_expr(l) || is_nil_expr(r)) ? expr2tc() : add2tc(wide, l, r);
-  }
-  if (is_sub2t(e))
-  {
-    auto [l, r] = rec2(to_sub2t(e).side_1, to_sub2t(e).side_2);
-    return (is_nil_expr(l) || is_nil_expr(r)) ? expr2tc() : sub2tc(wide, l, r);
-  }
-  if (is_mul2t(e))
-  {
-    auto [l, r] = rec2(to_mul2t(e).side_1, to_mul2t(e).side_2);
-    return (is_nil_expr(l) || is_nil_expr(r)) ? expr2tc() : mul2tc(wide, l, r);
-  }
-  if (is_neg2t(e))
+  case expr2t::neg_id:
   {
     expr2tc v = widen_arith(to_neg2t(e).value);
-    return is_nil_expr(v) ? expr2tc() : neg2tc(wide, v);
+    if (is_nil_expr(v))
+      return expr2tc();
+    return is_unsignedbv_type(e) ? typecast2tc(wide, e) : neg2tc(wide, v);
   }
-  // Anything else (NONDET sideeffect, function call, dereference, etc.):
-  // we cannot faithfully widen, so signal "skip this atom".
-  return expr2tc();
+  case expr2t::add_id:
+  case expr2t::sub_id:
+  case expr2t::mul_id:
+  {
+    expr2tc l = widen_arith(*e->get_sub_expr(0));
+    expr2tc r = widen_arith(*e->get_sub_expr(1));
+    if (is_nil_expr(l) || is_nil_expr(r))
+      return expr2tc();
+    if (is_unsignedbv_type(e))
+      return typecast2tc(wide, e);
+    if (is_add2t(e))
+      return add2tc(wide, l, r);
+    return is_sub2t(e) ? sub2tc(wide, l, r) : mul2tc(wide, l, r);
+  }
+  default:
+    // Anything else (NONDET sideeffect, function call, dereference, etc.):
+    // we cannot faithfully widen, so signal "skip this atom".
+    return expr2tc();
+  }
 }
 
 /// Build the loop body's transition as a parallel substitution and apply
@@ -2530,6 +2458,24 @@ prefix_seedst collect_seeds(
     invalidate_pending_by(reachable);
   };
 
+  auto add_pending = [&](const expr2tc &cond) {
+    std::vector<expr2tc> conjuncts;
+    flatten_and(cond, conjuncts);
+    for (const expr2tc &c : conjuncts)
+    {
+      std::vector<expr2tc> atoms;
+      if (!decompose_relational(c, atoms))
+        continue;
+      for (const expr2tc &a : atoms)
+      {
+        std::set<irep_idt> fv;
+        collect_symbol_names(a, fv);
+        if (!fv.empty())
+          pending.push_back({a, std::move(fv)});
+      }
+    }
+  };
+
   // We walk a single live path from entry to the loop head, advancing one
   // instruction at a time except at conditional IFs where we may have to
   // jump to the target if the fall-through doesn't lead to the head. The
@@ -2587,24 +2533,7 @@ prefix_seedst collect_seeds(
       if (
         !is_nil_expr(it->guard) && !is_true(it->guard) &&
         !touches_memory(it->guard))
-      {
-        std::vector<expr2tc> conjuncts;
-        flatten_and(it->guard, conjuncts);
-        for (const expr2tc &c : conjuncts)
-        {
-          std::vector<expr2tc> atoms;
-          if (!decompose_relational(c, atoms))
-            continue;
-          for (const expr2tc &a : atoms)
-          {
-            std::set<irep_idt> fv;
-            collect_symbol_names(a, fv);
-            if (fv.empty())
-              continue;
-            pending.push_back({a, std::move(fv)});
-          }
-        }
-      }
+        add_pending(it->guard);
       ++it;
       continue;
     }
@@ -2685,22 +2614,7 @@ prefix_seedst collect_seeds(
         // stay sound. (Such shapes are rare and handled by future work.)
         return {};
       }
-      std::vector<expr2tc> conjuncts;
-      flatten_and(seed_cond, conjuncts);
-      for (const expr2tc &c : conjuncts)
-      {
-        std::vector<expr2tc> atoms;
-        if (!decompose_relational(c, atoms))
-          continue;
-        for (const expr2tc &a : atoms)
-        {
-          std::set<irep_idt> fv;
-          collect_symbol_names(a, fv);
-          if (fv.empty())
-            continue;
-          pending.push_back({a, std::move(fv)});
-        }
-      }
+      add_pending(seed_cond);
       it = next;
       continue;
     }
@@ -2835,27 +2749,8 @@ expr2tc synthesize_invariant(
     // in int64 (avoids spurious wrap when the post-state side has +1 etc).
     if (!is_relational(a))
       continue;
-    expr2tc lhs, rhs;
-    if (is_greaterthan2t(a))
-    {
-      lhs = to_greaterthan2t(a).side_1;
-      rhs = to_greaterthan2t(a).side_2;
-    }
-    else if (is_greaterthanequal2t(a))
-    {
-      lhs = to_greaterthanequal2t(a).side_1;
-      rhs = to_greaterthanequal2t(a).side_2;
-    }
-    else if (is_lessthan2t(a))
-    {
-      lhs = to_lessthan2t(a).side_1;
-      rhs = to_lessthan2t(a).side_2;
-    }
-    else
-    {
-      lhs = to_lessthanequal2t(a).side_1;
-      rhs = to_lessthanequal2t(a).side_2;
-    }
+    const expr2tc &lhs = *a->get_sub_expr(0);
+    const expr2tc &rhs = *a->get_sub_expr(1);
     if (
       !is_bv_type(lhs->type) || !is_bv_type(rhs->type) ||
       lhs->type->get_width() > 32 || rhs->type->get_width() > 32)
@@ -3578,33 +3473,27 @@ tvt try_prove_termination_by_ranking(
   // instructions directly and refuse to certify termination if any are
   // present — the verdict belongs to the non-termination pass /
   // k-induction's forward condition, not to us.
-  Forall_goto_functions (f_it, goto_functions)
-  {
-    if (!f_it->second.body_available || f_it->second.body.hide)
-      continue;
-    for (const auto &instr : f_it->second.body.instructions)
-    {
-      if (!instr.is_backwards_goto() || instr.targets.size() != 1)
-        continue;
-      auto tgt = instr.targets.front();
-      // Bare self-loop: `1: GOTO 1` (target == this instruction itself).
-      // Use location_number for identity since goto_programt iterators
-      // are unstable across some passes; identical location_number on a
-      // backwards goto's target is the definition the frontend uses.
-      if (tgt->location_number == instr.location_number)
-        return tvt(tvt::TV_UNKNOWN);
-    }
-  }
-
   std::unordered_set<irep_idt, irep_id_hash> address_taken;
   forall_goto_functions (f_it, goto_functions)
+  {
+    const bool analysed =
+      f_it->second.body_available && !f_it->second.body.hide;
     for (const auto &instr : f_it->second.body.instructions)
     {
       get_address_taken(instr.code, address_taken);
       get_address_taken(instr.guard, address_taken);
+      // Bare self-loop: `1: GOTO 1` (target == this instruction itself).
+      // Use location_number for identity since goto_programt iterators
+      // are unstable across some passes; identical location_number on a
+      // backwards goto's target is the definition the frontend uses.
+      if (
+        analysed && instr.targets.size() == 1 &&
+        instr.targets.front()->location_number == instr.location_number)
+        return tvt(tvt::TV_UNKNOWN);
     }
+  }
 
-  bool all_proved = true;
+  tvt result(tvt::TV_TRUE);
   Forall_goto_functions (f_it, goto_functions)
   {
     if (!f_it->second.body_available)
@@ -3645,16 +3534,15 @@ tvt try_prove_termination_by_ranking(
           e.modified.insert(n);
           e.modified_vars.emplace(n, v);
         }
-      e.writes_memory =
-        loop.writes_through_pointer() || loop.unnamed_pointer_write();
+      e.writes_memory = loop.writes_memory();
       // The inner-loop body parser needs the head IF's guard in its
       // *positive* form (`G`, the continue-condition), so it can attach
       // `!G` as a post-summary path condition. The head is `IF !G THEN
       // GOTO exit`; the stored guard is the IR's `!G`.
       // A do-while whose body starts with an IF has no such head.
       if (
-        head->is_goto() && !is_nil_expr(head->guard) && is_true(back->guard) &&
-        head->targets.front()->location_number > back->location_number)
+        e.exit_target_locnum > back->location_number &&
+        !is_nil_expr(head->guard) && is_true(back->guard))
         e.guard = head->guard;
       all_loops.by_head_locnum[head->location_number] = std::move(e);
     }
@@ -3674,12 +3562,8 @@ tvt try_prove_termination_by_ranking(
       // Including loops irrelevant to one consumer is safe as long
       // as that consumer filters; the consumer-side guard is the
       // source of truth.
-      loop_skipt skip;
-      skip.address_taken = address_taken;
-      auto cur_head = loop.effective_loop_head();
-      for (const auto &kv : all_loops.by_head_locnum)
-        if (kv.first != cur_head->location_number)
-          skip.by_head_locnum.insert(kv);
+      loop_skipt skip = all_loops;
+      skip.by_head_locnum.erase(loop.effective_loop_head()->location_number);
 
       ranking_loopt rl;
       std::vector<expr2tc> measures;
@@ -3690,7 +3574,7 @@ tvt try_prove_termination_by_ranking(
         !prove_loop_terminates(
           rl, f_it->second.body, options, ns, measures, &skip))
       {
-        all_proved = false;
+        result = tvt(tvt::TV_UNKNOWN);
         continue;
       }
       terminating_loops.push_back(loop.get_original_loop_head()->location);
@@ -3726,5 +3610,5 @@ tvt try_prove_termination_by_ranking(
   // All loops proven terminating. With recursion ruled out above and
   // every natural loop ranked, no non-termination source remains
   // (vacuously true if there are no loops).
-  return all_proved ? tvt(tvt::TV_TRUE) : tvt(tvt::TV_UNKNOWN);
+  return result;
 }
