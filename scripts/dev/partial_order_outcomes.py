@@ -210,9 +210,8 @@ def main():
     wrong = [r for r in results if r[2] != r[3]]
     for name, source, wanted, got in wrong:
         print(f"MISMATCH {name}: expected {wanted}, got {got}\n{source}")
-    failing = len({r[0] for r in wrong})
     print(f"programs: {len(programs)}, reachable tuples: {tuples}, runs: {len(results)}")
-    print(f"mismatches: {len(wrong)} in {failing} programs")
+    print(f"mismatches: {len(wrong)} in {len({r[0] for r in wrong})} programs")
     return 1 if wrong else 0
 
 
