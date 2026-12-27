@@ -2392,6 +2392,8 @@ private:
   exprt get_class_dunder_attribute(const nlohmann::json &element);
   exprt get_class_attribute(const nlohmann::json &element);
   exprt get_class_name(const nlohmann::json &value);
+  bool is_hoisted_class(const std::string &name) const;
+  exprt caught_class_name(const nlohmann::json &value);
   exprt get_function_name(const nlohmann::json &value);
   exprt
   get_module_member(const std::string &var_name, const nlohmann::json &element);

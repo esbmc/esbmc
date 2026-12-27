@@ -1637,6 +1637,11 @@ exprt function_call_expr::handle_str_of_type_call() const
     converter_.type_compared_operands_ = {&call_["args"][0], nullptr};
   exprt cls = converter_.get_expr(call_["args"][0]);
   converter_.type_compared_operands_ = saved_compared;
+  // str() of a variable's class is not modelled, nor is it of a caught
+  // exception's, which is chosen at run time.
+  if (converter_.get_exception_handler().is_caught_class(cls))
+    return converter_.get_string_handler().build_nondet_string_fallback(
+      converter_.get_location_from_decl(call_));
   if (type_handler::is_class_value_type(cls.type()))
     throw std::runtime_error(
       "Unsupported: str() of a class that is only known at run time");
@@ -1661,6 +1666,10 @@ exprt function_call_expr::handle_type_call() const
   refuse_on_path_dependent_number(args[0], "type");
   refuse_int_check_with_sklearn(
     "type", is_signedbv_type(python_expr::scalar_probe_type(arg_expr.type())));
+  const exprt caught =
+    converter_.get_exception_handler().caught_class(arg_expr);
+  if (caught.is_not_nil())
+    return caught;
   if (python_converter::is_class_object(arg_expr))
     return converter_.make_class_object("type");
   const std::string instance_class = exact_instance_class(args[0], arg_expr);

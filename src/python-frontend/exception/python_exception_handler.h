@@ -102,6 +102,20 @@ public:
   std::string
   raised_class_name(const nlohmann::json &exc, const nlohmann::json &use) const;
 
+  /// type(@p operand) when @p operand is the variable of an enclosing except
+  /// clause whose class has subclasses: the class of the exception it caught,
+  /// chosen at run time. Nil otherwise.
+  exprt caught_class(const exprt &operand) const;
+
+  /// Whether @p value is a class caught_class chose.
+  bool is_caught_class(const exprt &value) const;
+
+  /// @p text of the class caught_class chooses, as a str. Nil when it chooses
+  /// none.
+  exprt caught_class_text(
+    const exprt &operand,
+    const std::function<std::string(const std::string &)> &text) const;
+
   // -----------------------------------------------------------------------
   // Assertion helpers (previously python_converter private methods)
   // -----------------------------------------------------------------------
@@ -231,6 +245,31 @@ private:
   // `raise`, the handler binding the variable for `raise var`.
   const handled_exceptiont *handled_by(const nlohmann::json &exc) const;
   bool reraises_handled(const nlohmann::json &exc) const;
+
+  // The variable of an enclosing handler whose body reads its class, and the
+  // class of the exception it caught, saved on entry: the variable holds a
+  // copy cast to the handler's class, which no longer tells a subclass apart.
+  struct caught_exceptiont
+  {
+    std::string function;
+    irep_idt var;
+    std::string cls;                  // the handler's class
+    std::vector<std::string> derived; // the classes derived from it
+    exprt class_id; // the caught exception's runtime class value id
+  };
+  std::vector<caught_exceptiont> caught_;
+
+  // Pushes onto @p caught_stack the variable @p var of handler @p element of
+  // class @p cls when its body reads the variable's class, and returns the
+  // statements saving the caught exception's class.
+  code_blockt save_caught_exception(
+    const nlohmann::json &element,
+    const symbolt *var,
+    const std::string &cls,
+    std::vector<caught_exceptiont> &caught_stack);
+  const caught_exceptiont *caught_by(const exprt &operand) const;
+  // The classes derived from @p cls, each after every class it derives from.
+  std::vector<std::string> derived_classes(const std::string &cls) const;
   void restore_handled_exception(
     const nlohmann::json &exc,
     const locationt &location,
