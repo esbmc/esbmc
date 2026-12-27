@@ -967,24 +967,11 @@ def _adopt_type_specializations(entry_tree: ast.Module, parsed_trees: ParsedTree
                 ]
 
 
-def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
-                         entry_preprocessor: object) -> None:
-    """Rename each imported def named like a builtin, with what reads it."""
+def _follow_builtin_renames(pending: list, importers: dict, changed: set) -> None:
+    """Have each importer follow each rename of `pending`, a module, a name it
+    binds and the new name. A module that imports the name renames it in turn."""
     # pylint: disable-next=import-outside-toplevel
-    from preprocessor.builtin_named_defs import follow_renamed_def, rename_builtin_defs
-    modules = {
-        name: (tree, preprocessor)
-        for name, (tree, _filename, preprocessor) in parsed_trees.items()
-        if not is_imported_model(_base_module_name(name))
-    }
-    pending = [
-        (module_name, name, renamed) for module_name, (tree, _pp) in modules.items()
-        for name, renamed in rename_builtin_defs(tree, "__esbmc_user_" +
-                                                 module_name.replace(".", "_")).items()
-    ]
-    changed = {module_name for module_name, _name, _renamed in pending}
-    # The last importer is the program, which no module imports.
-    importers = {**modules, "": (entry_tree, entry_preprocessor)}
+    from preprocessor.builtin_named_defs import follow_renamed_def
     for module_name, name, renamed in pending:
         if name in module_imports[module_name]['specific_names']:
             module_imports[module_name]['specific_names'] ^= {name, renamed}
@@ -994,6 +981,46 @@ def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
                 changed.add(importer)
                 if importer:
                     pending.append((importer, name, renamed))
+
+
+def _bind_builtin_imports(importers: dict, modules: dict, changed: set) -> list:
+    """Import under a name of its own each function that an importer imports
+    from one of `modules` under the name of a builtin. Return the renames that
+    the importers of a module follow."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.builtin_named_defs import bind_builtin_imports
+    pending = []
+    for importer, (tree, preprocessor) in importers.items():
+        suffix = "__esbmc_import_" + importer.replace(".", "_") if importer else "__esbmc_import"
+        for scope, name, renamed in bind_builtin_imports(tree, preprocessor.module_name, modules,
+                                                         suffix):
+            changed.add(importer)
+            if importer and scope is tree:
+                pending.append((importer, name, renamed))
+    return pending
+
+
+def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
+                         entry_preprocessor: object) -> None:
+    """Rename each imported def named like a builtin, with what reads it, and
+    each function imported under the name of a builtin."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.builtin_named_defs import rename_builtin_defs
+    modules = {
+        name: (tree, preprocessor)
+        for name, (tree, _filename, preprocessor) in parsed_trees.items()
+        if not is_imported_model(_base_module_name(name))
+    }
+    pending = [
+        (module_name, name, renamed) for module_name, (tree, pp) in modules.items()
+        for name, renamed in rename_builtin_defs(tree, pp.module_name, "__esbmc_user_" +
+                                                 module_name.replace(".", "_")).items()
+    ]
+    changed = {module_name for module_name, _name, _renamed in pending}
+    # The last importer is the program, which no module imports.
+    importers = {**modules, "": (entry_tree, entry_preprocessor)}
+    _follow_builtin_renames(pending, importers, changed)
+    _follow_builtin_renames(_bind_builtin_imports(importers, modules, changed), importers, changed)
     for importer in changed:
         importers[importer][1].rescan_renamed(importers[importer][0])
 
