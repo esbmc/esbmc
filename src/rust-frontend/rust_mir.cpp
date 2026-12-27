@@ -827,6 +827,7 @@ private:
   void valid_range(const rust_statementt &object);
   expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
   expr2tc valid_tag(const expr2tc &value, size_t type) const;
+  void check_payload(const rust_operandt &value, const locationt &loc);
   expr2tc valid_enum(
     const expr2tc &value,
     size_t type,
@@ -1164,6 +1165,12 @@ type2tc convertert::struct_type(
 {
   const std::string tag = "tag-" + text(info.name);
   validate_slice(info.offsets);
+  validate_slice(info.niche_values);
+  validate_slice(info.absent);
+  validate_slice(info.uninhabited);
+  validate_slice(info.niche_path);
+  if (info.niche_path.size)
+    index(info.untagged + 1, fields.size());
   std::vector<uint64_t> offsets = natural_offsets(fields);
   if (info.offsets.size)
   {
@@ -1171,22 +1178,19 @@ type2tc convertert::struct_type(
       invalid("field offset count mismatch");
     offsets.assign(info.offsets.data, info.offsets.data + info.offsets.size);
     offsets.push_back(info.length);
-    validate_slice(info.niche_values);
-    validate_slice(info.absent);
-    validate_slice(info.uninhabited);
-    validate_slice(info.niche_path);
-    if (info.niche_path.size)
-      index(info.untagged + 1, fields.size());
     if (info.kind == rust_typet::enum_)
       overlap_payloads(tag, fields, field_names, offsets);
-    if (info.niche_path.size)
-    {
-      if (info.niche_values.size != info.discriminants.size)
-        invalid("malformed niche");
-      fields.erase(fields.begin());
-      field_names.erase(field_names.begin());
+  }
+  if (info.niche_path.size)
+  {
+    if (info.niche_values.size != info.discriminants.size)
+      invalid("malformed niche");
+    fields.erase(fields.begin());
+    field_names.erase(field_names.begin());
+    if (info.offsets.size)
       offsets.erase(offsets.begin());
-    }
+    else
+      offsets = natural_offsets(fields);
   }
   field_order[tag] = memory_order(offsets, fields);
   // Only `repr(packed)` aligns a struct of rustc's layout less than its fields.
@@ -1552,6 +1556,14 @@ convertert::slice_pointer(const rust_statementt &value, size_t type) const
     types[type], std::vector<expr2tc>{cast(data_type, data), len});
 }
 
+// Whether the payload of a variant ends in a flag that building it sets.
+bool has_built_flag(const rust_type_infot &payload)
+{
+  return payload.field_names.size &&
+         text(payload.field_names.data[payload.field_names.size - 1]) ==
+           "#built";
+}
+
 // The inactive payloads are zero; they are never read.
 expr2tc convertert::variant(const rust_statementt &value, size_t type) const
 {
@@ -1565,8 +1577,11 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
       info.discriminants.data[2 * (active - 1)],
       info.discriminants.data[2 * (active - 1) + 1]));
   expr2tc tag;
-  const auto &fields = mir.types.data[info.fields.data[active]].fields;
-  if (
+  const auto &built = mir.types.data[info.fields.data[active]];
+  const auto &fields = built.fields;
+  if (has_built_flag(built))
+    tag = constant(rust_typet::boolean, 1);
+  else if (
     niche && active != info.untagged + 1 &&
     struct_union_get_component_number(types[type], "payload"))
     tag = constant(
@@ -2864,6 +2879,9 @@ void convertert::lower_statement(const rust_statementt &object)
     invalid("assignment type mismatch");
   switch (object.op)
   {
+  case rust_opt::discriminant:
+    check_payload(object.lhs, loc);
+    break;
   case rust_opt::checked_add:
   case rust_opt::checked_sub:
   case rust_opt::checked_mul:
@@ -4854,6 +4872,31 @@ expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
     if (!is_uninhabited(info, v))
       variants.push_back(has_variant(value, type, v));
   return variants.empty() ? gen_false_expr() : disjunction(variants);
+}
+
+// Asserts that the payload of the active variant was built, if the payloads
+// each have a place of their own. In Rust they overlap, so a write to the niche
+// of one that makes another active leaves bytes in it that are not there here.
+void convertert::check_payload(
+  const rust_operandt &object,
+  const locationt &loc)
+{
+  const auto [value, type] = place(object);
+  const auto &info = mir.types.data[type];
+  for (size_t v = 0; v + 1 < info.fields.size; ++v)
+  {
+    const size_t payload = info.fields.data[v + 1];
+    const auto &variant = mir.types.data[payload];
+    if (!has_built_flag(variant) || is_uninhabited(info, v))
+      continue;
+    auto check = loc;
+    check.comment(
+      "write to a niche activates a variant that holds data (unsupported)");
+    const expr2tc built =
+      field(field(value, type, v + 1), payload, variant.fields.size - 1);
+    body.push_back(code_assert2tc(
+      or2tc(not2tc(has_variant(value, type, v)), truth(built)), check));
+  }
 }
 
 // An enum holds the tag of an inhabited variant and a valid payload of it. A

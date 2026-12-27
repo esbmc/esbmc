@@ -326,17 +326,18 @@ struct rust_validityt
 // or a pointer that holds niche_values[v] (two words, as a discriminant) for
 // each other variant v that is not in `absent`, the uninhabited variants
 // without a tag value. `uninhabited` lists every variant that has no value.
-// If another variant also has a sized field, the payloads overlap, and that of
-// each variant but `untagged` ends in a field for the bits of that integer.
-// Field and pointee indices refer to earlier entries of rust_mirt::types.
-// A dyn has, for each concrete type coerced to it, the vtable tag and the index
-// of that type, of any entry, as two words of discriminants. A `RawVec<T>`, a
-// struct, has the index of T as its only discriminant if T is not laid out as
-// rustc does.
-// align and size are rustc's, in bytes, or 0 for an unsized type.
-// validity, if not empty, restricts each field of a struct, the address in a
-// reference (a raw pointer, which has the same kind, has none) or the niche
-// that holds the tag of an enum.
+// If another variant also has a sized field and offsets is not empty, the
+// payloads overlap, and that of each variant but `untagged` ends in a field
+// `#tag` for the bits of that integer. If offsets is empty, they do not, and
+// each payload with a sized field ends in a bool `#built`, set when it is
+// built. Field and pointee indices refer to earlier entries of
+// rust_mirt::types. A dyn has, for each concrete type coerced to it, the vtable
+// tag and the index of that type, of any entry, as two words of discriminants.
+// A `RawVec<T>`, a struct, has the index of T as its only discriminant if T is
+// not laid out as rustc does. align and size are rustc's, in bytes, or 0 for an
+// unsized type. validity, if not empty, restricts each field of a struct, the
+// address in a reference (a raw pointer, which has the same kind, has none) or
+// the niche that holds the tag of an enum.
 struct rust_type_infot
 {
   rust_typet kind;
