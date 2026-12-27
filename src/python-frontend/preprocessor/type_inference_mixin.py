@@ -336,6 +336,17 @@ class TypeInferenceMixin:
             return "str"
         return None
 
+    @staticmethod
+    def _is_uniform_sequence_literal(node):
+        """Whether node is a list literal, or a tuple literal whose elements are
+        constants of one type: a tuple may mix types, so only then does its
+        first element give the type of all of them."""
+        if isinstance(node, ast.List):
+            return True
+        return isinstance(node, ast.Tuple) and len(
+            {type(getattr(e, "value", e))
+             for e in node.elts}) == 1 and all(isinstance(e, ast.Constant) for e in node.elts)
+
     def _get_element_type_from_container(self, container_type, iterable_node=None):  # pylint: disable=too-many-branches,too-many-nested-blocks
         dict_method_type = self._extract_dict_method_element_type(iterable_node)
         if dict_method_type is not None:
@@ -359,7 +370,7 @@ class TypeInferenceMixin:
             list_var_class = getattr(self, "list_var_element_classes", {}).get(iterable_node.id)
             if list_var_class:
                 return list_var_class
-        if isinstance(iterable_node, ast.List) and iterable_node.elts:
+        if self._is_uniform_sequence_literal(iterable_node) and iterable_node.elts:
             first_elem = iterable_node.elts[0]
             if isinstance(first_elem, ast.Constant):
                 return type(first_elem.value).__name__
