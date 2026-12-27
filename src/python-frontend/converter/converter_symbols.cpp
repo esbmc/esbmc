@@ -1302,6 +1302,37 @@ symbolt *python_converter::find_symbol_in_module(
   return symbol_table_.find_symbol(imported_sid.to_string().c_str());
 }
 
+// `m.f` where m binds f by `from lib import f` reads lib's f (#13081). A
+// chain of such modules is followed, at most once through each module.
+symbolt *python_converter::find_reexported_symbol(
+  const std::string &symbol_id,
+  const std::string &module_file,
+  const std::string &name) const
+{
+  std::string file = module_file;
+  std::string defined = name;
+  for (std::size_t hops = 0; hops < module_ast_pool_.size(); ++hops)
+  {
+    const auto module = std::find_if(
+      module_ast_pool_.begin(), module_ast_pool_.end(), [&file](const auto &m) {
+        return m.second.value("filename", "") == file;
+      });
+    if (module == module_ast_pool_.end())
+      return nullptr;
+    const auto [origin, origin_name] =
+      from_import_binding(module->second, defined);
+    if (origin.empty() || origin == file)
+      return nullptr;
+    if (
+      symbolt *symbol =
+        find_symbol_in_module(symbol_id, origin, name, origin_name))
+      return symbol;
+    file = origin;
+    defined = origin_name;
+  }
+  return nullptr;
+}
+
 // The symbol `symbol_id` names in the module the import statement `obj`
 // imports, as `lookup_name`; nullptr when it does not import it.
 symbolt *python_converter::find_symbol_in_import(
@@ -1435,7 +1466,9 @@ python_converter::find_symbol_through_module(const std::string &sym_id) const
   if (!file.empty() && file != current_python_file && at != std::string::npos)
   {
     const std::string name = sym_id.substr(at + 1);
-    return find_symbol_in_module(sym_id, file, name, name);
+    if (symbolt *symbol = find_symbol_in_module(sym_id, file, name, name))
+      return symbol;
+    return find_reexported_symbol(sym_id, file, name);
   }
 
   // Every module has its own __name__ and __file__, which no import rebinds.

@@ -3551,6 +3551,27 @@ fn assigned<'a, 'tcx>(body: &'a Body<'tcx>, p: Place<'tcx>) -> Option<&'a Rvalue
             _ => None,
         })
 }
+// Whether a pointer in a core body is the `end_or_len` of a slice iterator over
+// elements of size zero, which is their number and not an address.
+fn slice_iter_length<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'tcx>) -> bool {
+    if body.source.def_id().is_local() || !zst_pointee(tcx, op.ty(&body.local_decls, tcx)) {
+        return false;
+    }
+    let mut op = op.clone();
+    while let Operand::Copy(p) | Operand::Move(p) = op {
+        if let Some((base, ProjectionElem::Field(field, _))) = p.as_ref().last_projection() {
+            return matches!(base.ty(&body.local_decls, tcx).ty.kind(), ty::Adt(def, _)
+                if tcx.crate_name(def.did().krate).as_str() == "core"
+                    && def.is_struct()
+                    && def.non_enum_variant().fields[field].name.as_str() == "end_or_len");
+        }
+        let Some(Rvalue::Use(next)) = assigned(body, p) else {
+            return false;
+        };
+        op = next.clone();
+    }
+    false
+}
 // The `&str` constant a pointer was derived from, through the
 // temporaries of `str::as_ptr` and its casts.
 fn traced_str<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'tcx>) -> Option<String> {
@@ -5817,7 +5838,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && thin_pointee(self.tcx, o.ty(&self.body.local_decls, self.tcx))
                         .is_some()) =>
             {
-                s.op = Op::Cast;
+                s.op = if slice_iter_length(self.tcx, self.body, o) {
+                    Op::IntToPtr
+                } else {
+                    Op::Cast
+                };
                 s.lhs = self.raw_pointer(o)?;
             }
             Rvalue::Cast(
@@ -5833,6 +5858,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && to.is_fn_ptr() =>
             {
                 s.op = Op::PointerToFn;
+                s.lhs = self.operand(o)?;
+            }
+            // `ptr::without_provenance` inlined in core's slice iterators, which
+            // hold the number of elements of size zero left in a pointer. Called
+            // from the crate it is rejected: a read through a pointer without
+            // provenance is undefined behaviour, which is not checked.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if !self.body.source.def_id().is_local()
+                    && !self
+                        .tcx
+                        .item_name(self.tcx.typeck_root_def_id(self.body.source.def_id()))
+                        .as_str()
+                        .starts_with("without_provenance")
+                    && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize
+                    && thin_pointer(self.tcx, *to)
+                    && zst_pointee(self.tcx, *to) =>
+            {
+                s.op = Op::IntToPtr;
                 s.lhs = self.operand(o)?;
             }
             // `usize as *const T`: the address is the integer, and an address

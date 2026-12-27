@@ -1016,7 +1016,31 @@ def _hold_rebound_values(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
             preprocessor.rescan_renamed(tree)
 
 
+def _unalias_imported_classes(entry_tree: ast.Module, parsed_trees: ParsedTreeState) -> None:
+    """Read `from m import Cls as A` as `from m import Cls`, with each `A` read
+    as `Cls`, when `m` defines the class `Cls` and `A` and `Cls` name nothing
+    else: the converter finds an imported class by its own name only."""
+    bound = Counter(name for node in ast.walk(entry_tree) for name in _bound_names(node))
+    names = [node for node in ast.walk(entry_tree) if isinstance(node, ast.Name)]
+    taken = set(bound) | {node.id for node in names}
+    renamed = {}
+    for stmt in entry_tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.module in parsed_trees:
+            classes = {
+                node.name
+                for node in parsed_trees[stmt.module][0].body if isinstance(node, ast.ClassDef)
+            }
+            for alias in stmt.names:
+                if bound[alias.asname] == 1 and alias.name in classes - taken:
+                    renamed[alias.asname] = alias.name
+                    alias.asname = None
+    for node in names:
+        node.id = renamed.get(node.id, node.id)
+
+
 def _finalize_parsed_trees(parsed_trees: ParsedTreeState, entry_tree: ast.Module | None) -> None:
+    if entry_tree is not None:
+        _unalias_imported_classes(entry_tree, parsed_trees)
     _qualify_imported_nested_classes(parsed_trees, entry_tree)
     if entry_tree is not None:
         _request_vararg_specializations(entry_tree, parsed_trees)

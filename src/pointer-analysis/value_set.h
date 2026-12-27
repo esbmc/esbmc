@@ -864,6 +864,15 @@ protected:
     const std::string &suffix,
     const type2tc &original_type) const;
 
+  /// The objects a pointer among the bytes of @p value, of type @p type and
+  /// reached by @p suffix, may point to, with unknown offsets.
+  void get_written_bytes_value_set(
+    const expr2tc &value,
+    const type2tc &type,
+    const std::string &suffix,
+    object_mapt &dest,
+    const type2tc &original_type) const;
+
   /// Returns false, leaving dest alone, when no source member lies under
   /// the suffix.
   bool get_reshaped_aggregate_value_set(
