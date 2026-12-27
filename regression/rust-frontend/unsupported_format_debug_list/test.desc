@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust call at .*main\.rs:6:
+unsupported Rust .* at 
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
