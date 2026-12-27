@@ -3,4 +3,4 @@ FLAG = True
 if FLAG:
     from lib import abs_ as abs
 
-assert abs(-3) == 3
+assert abs(-3) == 7

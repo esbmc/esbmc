@@ -6,4 +6,4 @@ if FLAG:
         return 7
 
 
-assert abs(-3) == 3
+assert abs(-3) == 7
