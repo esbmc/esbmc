@@ -5151,21 +5151,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         Ok(())
     }
     // Whether a comparison in this body asks if two pointers are the same: in
-    // the crate, `ptr::eq`, `ptr::addr_eq`, `Rc::ptr_eq` and its like, or
-    // `NonNull`'s `==` and `!=` called by the crate. Core's own compare the
-    // ends of one object.
+    // the crate, `==` and `!=` of pointers called as methods (by std on the
+    // elements of a collection, say), `ptr::eq`, `ptr::addr_eq`, `Rc::ptr_eq` and
+    // its like. std's other bodies compare the ends of one object.
     fn identity(&self) -> bool {
-        let ids = self.ids.borrow();
-        let named = |i: usize, names: &[&str]| {
-            names.contains(&self.tcx.item_name(ids[i].0.def_id()).as_str())
-        };
-        let mut caller = self.index;
-        while ids[caller].2.is_some() && named(caller, &["eq", "ne"]) {
-            caller = ids[caller].1;
-        }
-        ids[caller].2.is_none()
-            || named(self.index, &["ptr_eq", "addr_eq"])
-            || self.tcx.def_path_str(self.body.source.def_id()) == "std::ptr::eq"
+        let name = self.tcx.opt_item_name(self.body.source.def_id());
+        self.entry.is_none()
+            || name.is_some_and(|n| matches!(n.as_str(), "eq" | "ne" | "ptr_eq" | "addr_eq"))
     }
     // Whether core's sorts called this `wrapping_*` method. They step at most one
     // element out of the slice, and symex folds their pointers only if it sees
