@@ -6596,3 +6596,28 @@ which now also has a `usize` destination. No irep2 extension and no shared code.
   `unsupported_without_provenance`.
 - Coverage: one C++ line changes; unmeasured, as is the driver's.
 - Next run: a fold of a constant read through a pointer cast, so that `next_back` loops end under plain BMC.
+
+## Niche tags beside a pointer payload increment
+
+esbmc#13622, a false proof that the increment of the `niche_shared_*` fixtures left. No irep2 extension and no shared
+code; the FFI's type table may now have a niche without offsets.
+
+- Fixtures (new, 13): `github_13622_*` and `niche_separate_*`. `niche_shared_reference_fail` was a `KNOWNBUG`. Master proves
+  it, `github_13622_fail` and `niche_separate_nested_fail`.
+- GOTO (`github_13622_fail`): `ASSERT !((_6->A.1 == 1114113 ? 2 : _6->A.1 == 1114112 ? 1 : 0) == 1) || _6->B.#built //
+  write to a niche activates a variant that holds data (unsupported)`, casts left out.
+- Why not a union: with `pointer_free` dropped from `enum_layout`, so that the payloads overlap, the four
+  `niche_separate_loop_*` and `niche_separate_recursive_*` do not end in 15 s under either solver. They take a second here
+  and on master.
+- Rust fixtures (`testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`, before merging master `b790b0945`): Bitwuzla
+  0.9.0 2491/2493; `btree_map_remove_pass` and `memrchr_rfind_pass` exceed the limit, as on master. Z3: 135/135 of the
+  fixtures whose GOTO program changed; that of the others is the same as on master `8699abd7e`. Built with LLVM 18.1.3.
+- Native oracle: 13/14 agree. `niche_separate_activate_fail` fails on the same line, with the program's own assertion.
+  64 generated programs that write to a niche (four niche types, four pointer types, in an `Option` or not) were
+  compared with their native result: 22 verify, 36 write an invalid value, which is reported, and 6 activate a variant with
+  data, which is reported as unsupported. Kani not run.
+- Mutation: without the check of `#built` `niche_separate_activate_fail` fails; without a niche for an enclosing `Option`
+  `niche_separate_nested_*`; with `#built` never set `niche_separate_value_*` and `niche_separate_string_*`.
+- Kani suite (checkout `25d30eb`, 809 harnesses, 319 dropped), Bitwuzla: the MIR differs for 8 harnesses, and none changes
+  outcome.
+- Coverage: unmeasured.
