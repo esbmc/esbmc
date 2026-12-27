@@ -644,8 +644,7 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
 
     // For self.data[key], look up the dict value type from the class
     // annotation before falling back to the usual symbol-based path.
-    const std::string class_name = converter_.extract_class_name_from_tag(
-      to_struct_type(class_type).tag().as_string());
+    const std::string class_name = converter_.class_name_of(class_type);
     const nlohmann::json class_node =
       json_utils::find_class(converter_.get_ast_json()["body"], class_name);
 

@@ -1023,7 +1023,7 @@ private:
     const std::string &presentation,
     int width,
     char align,
-    bool zero_pad);
+    char fill);
 
   /**
    * @brief Create a character array expression
