@@ -1,7 +1,7 @@
 # Experimental Rust frontend regressions
 
-This experimental frontend supports standalone Rust 2021 files on native
-Linux x86_64 and macOS arm64. ESBMC runs the pinned Rust compiler in a separate
+This experimental frontend supports standalone Rust files on native
+Linux x86_64 and macOS arm64. `--rust-edition` sets their edition, 2021 by default. ESBMC runs the pinned Rust compiler in a separate
 process, `esbmc-rust-driver`, which writes the typed MIR to a temporary file.
 The frontend lowers that MIR to IREP2 function
 bodies for shared GOTO conversion. It is off by default.

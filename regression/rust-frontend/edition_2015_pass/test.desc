@@ -1,0 +1,4 @@
+CORE
+main.rs
+--rust-edition 2015
+^VERIFICATION SUCCESSFUL$
