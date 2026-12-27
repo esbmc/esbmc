@@ -1829,6 +1829,24 @@ exprt python_converter::list_truthiness(
   return cond;
 }
 
+// A truthy operand of `or` is not None, so an Optional scalar one that `or`
+// can yield gives its value: type it so.
+static exprt or_yielded_types(const exprt &logical_expr)
+{
+  exprt typed = logical_expr;
+  exprt::operandst &ops = typed.operands();
+  for (std::size_t i = 0; typed.is_or() && i + 1 < ops.size(); ++i)
+  {
+    if (!type_utils::is_optional_struct(ops[i].type()))
+      continue;
+    const typet &value =
+      to_struct_type(ops[i].type()).get_component("value").type();
+    if (type_utils::is_optional_scalar(value))
+      ops[i] = gen_zero(value);
+  }
+  return typed;
+}
+
 exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
 {
   // `and`/`or` short-circuit: a later operand may not execute. get_named_expr
@@ -1893,7 +1911,8 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
   if (contains_non_boolean)
   {
     type_none_operands_as_list(logical_expr);
-    typet t = extract_type_from_boolean_op(logical_expr).type();
+    const exprt yielded = or_yielded_types(logical_expr);
+    typet t = extract_type_from_boolean_op(yielded).type();
     // Are we dealing with an actual bool expression?
     if (is_bool_type(scalar_probe_type(t)))
       return build_boolean_chain(logical_expr);
@@ -1906,9 +1925,12 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
     for (int i = logical_expr.operands().size() - 2; i >= 0; i--)
     {
       code_blockt binding;
-      const exprt current =
+      const exprt bound =
         bind_boolop_operand(logical_expr.operands()[i], element, binding);
-      exprt current_cond = get_truthy_condition(current);
+      exprt current_cond = get_truthy_condition(bound);
+      const exprt current = yielded.operands()[i].type() == bound.type()
+                              ? bound
+                              : unwrap_optional_if_needed(bound, element);
       // V.3: build the short-circuit select in IREP2 when both branches
       // share the result type-id. A mixed-type BoolOp keeps the result type
       // as any_type() while the operands stay concrete (extract_type_from_
