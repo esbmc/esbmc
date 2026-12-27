@@ -1191,7 +1191,7 @@ bool interval_domaint::join_intervals(
   joined.join(*after);
   if (before != joined)
   {
-    if (widening_extrapolate && can_extrapolate)
+    if (can_extrapolate)
       joined = extrapolate_intervals(before, joined);
 
     dst = std::make_shared<Interval>(joined);
@@ -1334,11 +1334,18 @@ bool interval_domaint::join(
     (from->is_goto() && to->location_number <= from->location_number) ||
     (from->is_function_call() && std::next(from) != to);
 
-  // Prevent short-circuit
-  bool result = join(
-    *intervals, *b.intervals, closes_cycle && cycle_changes >= fixpoint_limit);
-  if (result && closes_cycle)
-    ++cycle_changes;
+  // A recursive call also closes one where it returns. Most calls that return
+  // are not recursive, so they must not use up the limit of a loop head.
+  unsigned *const changes = closes_cycle              ? &cycle_changes
+                            : from->is_end_function() ? &return_changes
+                                                      : nullptr;
+  const unsigned limit =
+    widening_extrapolate && closes_cycle ? fixpoint_limit : last_resort_limit;
+
+  const bool result =
+    join(*intervals, *b.intervals, changes && *changes >= limit);
+  if (result && changes)
+    ++*changes;
   return result;
 }
 

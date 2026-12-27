@@ -285,6 +285,14 @@ public:
   /// fixpoint_limit of them, so a variable with few values keeps its bounds.
   unsigned cycle_changes = 0;
 
+  /// Times a join where a call returns changed this state.
+  unsigned return_changes = 0;
+
+  /// Changes after which a cycle is widened even without
+  /// --interval-analysis-extrapolate, as interval arithmetic can keep it
+  /// changing without end.
+  static constexpr unsigned last_resort_limit = 10000;
+
   static std::shared_ptr<interval_map> get_empty()
   {
     static std::shared_ptr<interval_map> map = std::make_shared<interval_map>();
