@@ -30,16 +30,20 @@ file(GLOB rustc_library RELATIVE "${rust_sysroot}/lib"
 if(NOT rustc_library)
   message(FATAL_ERROR "No librustc_driver in ${rust_sysroot}/lib")
 endif()
+set(rust_flags --edition=2021)
+if(ENABLE_WERROR)
+  list(APPEND rust_flags -D warnings)
+endif()
 # Next to esbmc, as when installed.
 set(rust_driver "${CMAKE_BINARY_DIR}/src/esbmc/esbmc-rust-driver")
 set(rust_runtime "${CMAKE_CURRENT_BINARY_DIR}/libesbmc.rlib")
 add_custom_command(OUTPUT "${rust_driver}"
   COMMAND env "ESBMC_RUST_RUNTIME=${rust_runtime}"
-    "${RUSTC}" --edition=2021 --crate-name esbmc_rust_driver
+    "${RUSTC}" ${rust_flags} --crate-name esbmc_rust_driver
     "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs" -o "${rust_driver}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs" "${rust_runtime}" VERBATIM)
 add_custom_command(OUTPUT "${rust_runtime}"
-  COMMAND "${RUSTC}" --edition=2021 --crate-name esbmc --crate-type rlib
+  COMMAND "${RUSTC}" ${rust_flags} --crate-name esbmc --crate-type rlib
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs" -o "${rust_runtime}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime.rs"
     "${CMAKE_CURRENT_SOURCE_DIR}/collections.rs" VERBATIM)

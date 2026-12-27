@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  unreachable MIR block reached$
+^  read of an invalid value$
 ^VERIFICATION FAILED$

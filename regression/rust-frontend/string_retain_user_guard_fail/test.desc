@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: self\.idx \+ self\.del_bytes \+ self\.s\.vec\.len\(\) == 1$
+^VERIFICATION FAILED$
