@@ -1,0 +1,4 @@
+CORE
+main.c
+--incremental-bmc --k-step-max-jump 100
+^ERROR: --k-step-max-jump \(100\) must be at least 1 and needs --k-step-factor above 1.$

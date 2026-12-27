@@ -560,13 +560,25 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
 // ESBMC stages but which are not available via CMD.
 //
 // \param options - the options object created and updated by this method.
-// --k-step-factor scales k between steps (#13445).
+// --k-step-factor scales k between steps (#13445), and --k-step-max-jump
+// limits where and by how much (#13762).
 static void check_k_step_factor(const cmdlinet &cmdline)
 {
   const long factor = strtol(cmdline.getval("k-step-factor"), nullptr, 10);
   if (factor < 1)
   {
     log_error("--k-step-factor ({}) must be at least 1.", factor);
+    exit(1);
+  }
+  if (!cmdline.isset("k-step-max-jump"))
+    return;
+  const long jump = strtol(cmdline.getval("k-step-max-jump"), nullptr, 10);
+  if (jump < 1 || factor == 1)
+  {
+    log_error(
+      "--k-step-max-jump ({}) must be at least 1 and needs --k-step-factor "
+      "above 1.",
+      jump);
     exit(1);
   }
 }
