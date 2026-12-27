@@ -587,15 +587,15 @@ int main(void)
 ```
 
 ```
-goto-loop Loop 3 (main:0):
+goto-loop Loop 2 (main:0):
  file file.c line 4 column 3 function main
 
-goto-loop Loop 4 (main:1):
+goto-loop Loop 3 (main:1):
  file file.c line 6 column 3 function main
 ```
 
 `--unwind 4` is enough for the first loop, but the unwinding assertion of the
-second fails. `--unwindset 4:11` raises the bound of loop 4 alone;
+second fails. `--unwindset 3:11` raises the bound of loop 3 alone;
 `--unwindsetname main:1:11` names the same loop by function and position, a
 name that stays the same when loops are added elsewhere, such as in the C
 library models. Both runs verify:
