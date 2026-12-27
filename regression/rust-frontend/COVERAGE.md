@@ -262,6 +262,7 @@ limitations.
 | `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
 | the lifetime of a local whose scope starts or ends on several MIR edges, in a crate with `unsafe`: bindings of or-patterns (`E::A(x) \| E::B(x)`), also with guards | `StorageLive` is a `code_decl2t` marked `#unscoped`, for which goto conversion schedules no `code_dead2t` at the end of a block; the `code_dead2t` of a `StorageDead`, marked too, ends every instance of the local in the frame | supported (this PR) | `github_13151_*`, `or_pattern_*`, `storage_loop_*` | before this, a jump between the arms declared the binding again and lost its value: valid assertions failed (esbmc#13151). A pointer to a local of an earlier loop iteration, read after a `break`, was not reported as dangling |
 | a reference or box to a `dyn` whose vtable is that of another trait, of the same concrete type: another trait, a subtrait, or another instance of a generic trait | the tag numbers each (`dyn` type without auto traits, concrete type) pair; the assertion is that of the row on references and boxes to a `dyn`. `dyn_upcast` maps each tag of the source to the target's by the concrete type, from the tables of both `dyn` types; in a pointer to a struct with a `dyn` tail it keeps the alignment above the tag | supported, except the cases under Notes (this PR) | `dyn_vtable_*` | auto traits do not count (`dyn_vtable_same_type_pass`). Not reported at the read, but when a method is called: a raw pointer with another trait's vtable (`dyn_vtable_upcast_invalid_fail`), invalid in Rust as soon as it is read. Not reported at the read either: one to a struct with a `dyn` tail, also in `Rc` and `Arc` |
+| `String::from_utf16`, and with `str_from_utf16_endian` `from_utf16le`, `from_utf16be` and their `_lossy` forms | alloc's bodies, for which rustc exports no MIR, from `runtime.rs`; `FromUtf16Error(())` is a `constant_struct2t` the driver builds. `align_to`, `decode_utf16` and `push` are rustc's MIR | supported (PR vrs/string-from-utf16) | `string_from_utf16_*`, `string_from_utf16be_*`, `string_from_utf16le_*` | core's checks of `align_to` (alignment, `from_raw_parts`) stay. The little-endian forms need `--incremental-bmc` for an even length, as the alignment of the slice is symbolic; `from_utf16le_lossy` lowers but no crate tried got a verdict within 60 s. `from_utf16_lossy` already worked (`string_from_utf16_lossy_*`) |
 
 ## Kani suite
 
@@ -6636,3 +6637,25 @@ ranking, touches the code of the then open #13573, and the reuse of a hash table
 - Limitations: those in the matrix row.
 - Next run: the validity of the vtable in a raw pointer to a `dyn` and in a pointer to a struct with a `dyn` tail; or `write!` to a
   `String`.
+## `String::from_utf16` increment
+
+Driver and `runtime.rs`: no C++ and no irep2 change. `-Zallow-features` lists `str_from_utf16_endian`. The bodies
+are those of alloc in the pinned toolchain; `runtime.rs` allows `unsafe` in the four that call `align_to`.
+
+- Fixtures (new, 16): `string_from_utf16{,_lone,_odd}_{pass,fail}`, `string_from_utf16be{,_lone,_lossy}_{pass,fail}`
+  and `string_from_utf16le_{pass,fail}`, the last pair pinned to Bitwuzla: Z3 has no verdict in 60 s.
+  `string_from_utf16_lossy_{pass,fail}` cover a form that master already lowered.
+- GOTO (`string_from_utf16le_pass`, in `from_utf16le`): `_9 = align_to::<u16>(v)`, then `IF` on the lengths of the
+  prefix and suffix, then `from_utf16(v)` or `as_chunks`, `copied`, `map(from_le_bytes)`, `decode_utf16`, `collect`.
+  `ASSERT 0 // unsafe precondition(s) violated: slice::from_raw_parts requires the pointer to be aligned` is there.
+- Mutation: with master's driver all but the lossy pair are rejected. Seven changes of the bodies (byte order, a
+  dropped remainder, a skipped lone half, an ignored odd length, another replacement char, a lost error, a wrong
+  aligned slice) each fail a fixture; four of them make a `_fail` fixture read SUCCESSFUL.
+- Every other fixture lowers to the same MIR as with master's driver (2352) or is rejected alike (139).
+- Native oracle: 16/16 agree with Bitwuzla, the 7 `_fail` ones not pinned also with Z3. Kani 0.69.0: 16/16.
+  The oracle no longer passes `--generate-testcase` for a source without nondet input: that option turns off the
+  splitting of structs, without which the big-endian loops do not fold.
+- Rust fixtures, `testing_tool.py --timeout 120`, 4 jobs: Bitwuzla 0.9.0 2505/2505, Z3 4.13.3 2502/2502 (3 are
+  pinned to Bitwuzla), then the lossy pair 2/2 under each. Unit tests: 995/995.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: see the matrix row. `retain` and `replace_range` stay rejected.

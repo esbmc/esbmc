@@ -1047,8 +1047,75 @@ bool python_list::may_equal_other_number_type(
          may_alias(converter_.ast(), id.substr(id.rfind('@') + 1));
 }
 
+bool python_list::compares_optional_str(const exprt &item, const exprt &list)
+  const
+{
+  const auto str_or_none = [](const typet &t) {
+    return type_utils::is_string_type(t) || type_utils::is_none_type(t);
+  };
+  if (!str_or_none(item.type()) || converter_.may_hold_nul_str())
+    return false;
+  bool optional = type_utils::is_optional_str_pointer(item.type());
+  const auto *recorded = list.is_symbol()
+                           ? elem_types().find(list.identifier().as_string())
+                           : nullptr;
+  if (!recorded)
+    return optional;
+  for (const auto &entry : *recorded)
+  {
+    if (!str_or_none(entry.second))
+      return false;
+    optional = optional || type_utils::is_optional_str_pointer(entry.second);
+  }
+  return optional;
+}
+
+exprt python_list::contains_optional_str(const exprt &item, const exprt &list)
+{
+  const locationt loc = converter_.get_location_from_decl(list_value_);
+  const exprt value = to_value_expr(item, converter_.name_space());
+  symbolt &item_sym = converter_.create_tmp_symbol(
+    list_value_, "$str_item$", value.type(), value);
+  code_declt item_decl(build_symbol(item_sym));
+  item_decl.copy_to_operands(value);
+  item_decl.location() = loc;
+  converter_.add_instruction(item_decl);
+
+  symbolt &ret = converter_.create_tmp_symbol(
+    list_value_,
+    "contains_tmp",
+    bool_type(),
+    migrate_expr_back(gen_false_expr()));
+  code_declt ret_decl(build_symbol(ret));
+  ret_decl.location() = loc;
+  converter_.add_instruction(ret_decl);
+
+  const symbolt *func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains_opt_str");
+  assert(func);
+  const type_handler &th = converter_.get_type_handler();
+  const typet char_ptr = pointer_typet(char_type());
+  code_function_callt call;
+  call.function() = build_symbol(*func);
+  call.lhs() = build_symbol(ret);
+  call.arguments() = {
+    list,
+    build_typecast(
+      converter_.get_string_handler().get_array_base_address(
+        build_symbol(item_sym)),
+      char_ptr),
+    th.tagged_scalar_type_id(pointer_typet(empty_typet())),
+    th.tagged_scalar_type_id(char_ptr)};
+  call.type() = bool_type();
+  call.location() = loc;
+  converter_.add_instruction(call);
+  return build_symbol(ret);
+}
+
 exprt python_list::contains(const exprt &item, const exprt &list)
 {
+  if (compares_optional_str(item, list))
+    return contains_optional_str(item, list);
   if (!may_equal_other_number_type(item, list))
     return contains_same_type(item, list);
   return not_exprt(is_absent(find_number(
