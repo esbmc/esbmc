@@ -1926,26 +1926,23 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, traits: &[Option<DefId>]) ->
 // that calls an impl of the crate; the trait; and the `style` for `Append::append`.
 const FORMATS: [(&str, &str, u8); 6] = [
     ("display", "Display", b'd'),
-    ("debug", "Debug", b'd'),
+    ("debug", "Debug", b'?'),
     ("lower_hex", "LowerHex", b'x'),
     ("upper_hex", "UpperHex", b'X'),
     ("octal", "Octal", b'o'),
     ("binary", "Binary", b'b'),
 ];
-// Whether `Append` of `runtime.rs` formats a `t` as the `format` trait does.
-fn appends<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
+// Whether `runtime.rs` has an impl of `Append` for `t`.
+fn appends<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
-    // The runtime does not escape text.
-    let escaped = format == "Debug" && !matches!(t.kind(), ty::Bool | ty::Int(_) | ty::Uint(_));
     // The impl does not depend on the output, for which any type will do.
     let generics = tcx.mk_args(&[t.into(), tcx.types.unit.into()]);
-    !escaped
-        && runtime_item(tcx, &["format", "Append", "append"]).is_some_and(|append| {
-            matches!(
-                ty::Instance::try_resolve(tcx, env, append, generics),
-                Ok(Some(_))
-            )
-        })
+    runtime_item(tcx, &["format", "Append", "append"]).is_some_and(|append| {
+        matches!(
+            ty::Instance::try_resolve(tcx, env, append, generics),
+            Ok(Some(_))
+        )
+    })
 }
 // The inherent method of the type `t` with that name.
 fn named_method(tcx: TyCtxt<'_>, t: DefId, name: &str) -> Option<DefId> {
@@ -1988,7 +1985,7 @@ fn format_instance<'tcx>(
         FORMATS.into_iter().find(|format| format.1 == name)
     });
     match format {
-        Some((_, name, style)) if !owner.is_ref() && appends(tcx, name, owner) => {
+        Some((_, _, style)) if !owner.is_ref() && appends(tcx, owner) => {
             let style = ty::Const::from_bits(
                 tcx,
                 style.into(),
@@ -4175,7 +4172,7 @@ fn format_steps<'tcx>(
         let constructor = tcx.item_name(constructor);
         let name = constructor.as_str().strip_prefix("new_")?;
         let (format, of, style) = FORMATS.into_iter().find(|format| format.0 == name)?;
-        let style = appends(tcx, of, t.peel_refs()).then_some(style);
+        let style = appends(tcx, t.peel_refs()).then_some(style);
         if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
             return None;
         }
