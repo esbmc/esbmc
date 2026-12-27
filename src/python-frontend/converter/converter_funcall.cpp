@@ -1633,6 +1633,17 @@ python_converter::call_returned_function(const nlohmann::json &element)
   else
   {
     exprt callee = call_as_value(get_expr(inner));
+    // The preprocessor found the functions this call may reach, which return
+    // a tagged value; the type of a function of another module returning
+    // them does not say so (#10342). guard_tagged_callee reads the callee
+    // ahead of the call, so a call returning it runs once, into a temporary.
+    if (element.contains("esbmc_tagged_call"))
+    {
+      callee_type->return_type() = type_handler_.get_tagged_object_type();
+      if (can_emit_operand_statement())
+        callee =
+          hoist_side_effecting_operand(callee, element, "$tagged_callee$");
+    }
     const typet callee_pointer = pointer_typet(*callee_type);
     if (callee.type() != callee_pointer)
       callee = typecast_exprt(callee, callee_pointer);
