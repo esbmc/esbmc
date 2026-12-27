@@ -1,0 +1,4 @@
+regression/k-induction/github_1092_4_false
+regression/k-induction/multi_property_inductive_sibling_unknown
+regression/loop-invariants/cpp_sum_class
+regression/loop-invariants/cpp_sum_class_fail
