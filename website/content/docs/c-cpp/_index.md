@@ -107,9 +107,9 @@ These `<arm_neon.h>` intrinsics are modelled, with their `q` forms:
   `float`/`double` lanes, `vbsl`, `vext`, `vzip`, `vuzp`, `vtrn`, and the table
   lookups `vtbl`, `vqtbl` and `vqtbx`
 - arithmetic: `vmax`/`vmin` on 8- to 32-bit integer and `float`/`double`
-  lanes, the reductions `vaddv`, `vmaxv` and `vminv`, the pairwise sums `vpadd`,
-  `vpaddl`, `vpadal` and `vpaddd`, `vabs`, `vqabs`, `vabd`, `vqadd`, `vqsub`,
-  `vfma`, `vqdmulh` and `vqrdmulh`
+  lanes, the reductions `vaddv`, `vmaxv` and `vminv`, the widening sum
+  `vaddlv`, the pairwise sums `vpadd`, `vpaddl`, `vpadal` and `vpaddd`, `vabs`,
+  `vqabs`, `vabd`, `vqadd`, `vqsub`, `vfma`, `vqdmulh` and `vqrdmulh`
 - compares: `vceqz`, `vcgtz`, `vcltz`, `vtst`, and the absolute compares
   `vcagt`, `vcage`, `vcalt` and `vcale`
 - widening, narrowing and shifts: `vmovl`, `vshll_n`, the 8- to 32-bit integer
