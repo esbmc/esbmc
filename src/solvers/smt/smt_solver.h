@@ -989,11 +989,10 @@ public:
   void assert_expr(const expr2tc &e);
   /** Under the abstract-nonlinear option, @p expr -- a product, quotient or
    *  remainder of two non-constant integers -- as an uninterpreted function of
-   *  its converted operands; null for any other expression or without the
+   *  its operands; null for any other expression or without the
    *  option. Unsatisfiability of the result carries over to the exact formula,
    *  satisfiability does not. */
-  smt_astt
-  abstract_nonlinear(const expr2tc &expr, const std::vector<smt_astt> &args);
+  smt_astt abstract_nonlinear(const expr2tc &expr);
   /** Whether abstract_nonlinear replaced anything. */
   bool abstracted_nonlinear = false;
 
