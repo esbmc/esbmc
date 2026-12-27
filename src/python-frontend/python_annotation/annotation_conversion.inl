@@ -6924,6 +6924,26 @@ bool python_annotation<Json>::preprocess_constructor_calls(Json &node)
   return annotated;
 }
 
+/// The index of the parameter that receives the first argument of a call to
+/// @p method made on an instance, or on its class when @p on_class: past the
+/// `self` or `cls` the call binds. None when the call binds no argument the
+/// way the parameters read, as for a plain method called on its class.
+template <class Json>
+static std::optional<size_t>
+first_passed_param(const Json &method, bool on_class)
+{
+  const Json &decorators = method["decorator_list"];
+  if (json_utils::is_staticmethod_def(method) && decorators.size() == 1)
+    return 0;
+  if (
+    decorators.size() == 1 && decorators[0].value("_type", "") == "Name" &&
+    decorators[0].value("id", "") == "classmethod")
+    return 1;
+  if (decorators.empty() && !on_class)
+    return 1;
+  return std::nullopt;
+}
+
 template <class Json>
 void python_annotation<Json>::preprocess_method_calls(
   const Json &node,
@@ -6966,9 +6986,10 @@ void python_annotation<Json>::preprocess_method_calls(
               member["args"].contains("args"))
             {
               Json &params = member["args"]["args"];
-              // Skip self (index 0); match remaining params to call args
-              for (size_t i = 1;
-                   i < params.size() && (i - 1) < call_args.size();
+              const size_t first =
+                first_passed_param(member, false).value_or(params.size());
+              for (size_t i = first;
+                   i < params.size() && (i - first) < call_args.size();
                    ++i)
               {
                 Json &param = params[i];
@@ -6977,7 +6998,7 @@ void python_annotation<Json>::preprocess_method_calls(
                   param.contains("annotation") &&
                   !param["annotation"].is_null())
                   continue;
-                const Json &arg = call_args[i - 1];
+                const Json &arg = call_args[i - first];
                 if (is_dynamically_typed_name(arg, ast_["body"]))
                   continue;
                 std::string arg_type = get_argument_type(arg);
