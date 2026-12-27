@@ -454,10 +454,10 @@ pub mod format {
 /// by `==` alone, so the driver admits only keys whose `Hash` agrees with it.
 ///
 /// If the crate has `unsafe` code or raw pointers, it could observe that the table
-/// moves its entries when it grows. The driver then takes `moving_collections`,
-/// where each entry has a box of its own. Its nodes do not move, so that symex
-/// knows their number. That box makes Z3 much slower, so the other crates do not
-/// have it.
+/// moves its entries when it grows, or stores one where another was removed. The
+/// driver then takes `moving_collections`, where each entry has a box of its own.
+/// Its nodes do not move, so that symex knows their number. That box makes Z3 much
+/// slower, so the other crates do not have it.
 pub mod collections {
     type Place<K, V> = Slot<K, V>;
     fn place<K, V>(slot: Slot<K, V>) -> Place<K, V> {
