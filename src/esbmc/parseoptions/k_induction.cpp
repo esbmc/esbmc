@@ -1121,8 +1121,9 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
         drop(n);
         continue;
       }
-    while (!open.empty())
-      drop(*open.begin());
+    const std::set<std::size_t> unproved = open;
+    for (const std::size_t n : unproved)
+      drop(n);
   }
   goto_functionst::property_verdicts.clear();
   goto_functionst::reported_verdicts.clear();
