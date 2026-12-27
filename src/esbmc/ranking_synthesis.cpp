@@ -125,6 +125,8 @@ struct loop_skipt
     bool writes_memory = false;
   };
   std::map<unsigned, entry> by_head_locnum;
+  // Variables a write through a pointer may change.
+  std::unordered_set<irep_idt, irep_id_hash> address_taken;
 };
 
 // Forward declarations: subst_parallel and apply_body are used by the
@@ -139,8 +141,7 @@ subst_parallel(const expr2tc &e, const std::map<expr2tc, expr2tc> &post);
 bool reaches_head(
   goto_programt::const_targett start,
   goto_programt::const_targett head,
-  goto_programt::const_targett end_it,
-  const loop_skipt *skip = nullptr);
+  goto_programt::const_targett branch);
 void flatten_and(const expr2tc &e, std::vector<expr2tc> &out);
 expr2tc apply_body(const expr2tc &e, const std::vector<assignt> &body);
 bool touches_memory(
@@ -183,12 +184,8 @@ bool is_disequality(const expr2tc &e)
 ///
 /// The caller's actual arguments are substituted for the callee's
 /// formal parameters via a prefix of synthesized assigns: each formal
-/// `f_i` gets `f_i = actual_i` prepended before the body. The call's
-/// own lhs (if any) is ignored — pure helpers that compute a value
-/// would need a synthesised return-value scratch, which we don't
-/// build in this MVP. Helpers used for their side effects only (the
-/// common SV-COMP pattern: `foo(); bar();` where foo mutates a
-/// global) are the target.
+/// `f_i` gets `f_i = actual_i` prepended before the body, and the call's own
+/// lhs is assigned the returned expression after it.
 bool try_inline_pure_helper(
   const goto_programt::instructiont &call_instr,
   const goto_functionst &goto_functions,
@@ -208,16 +205,21 @@ bool try_inline_pure_helper(
   if (!callee.body_available || callee.body.hide)
     return false;
 
-  // Walk the callee body, collecting ASSIGNs. Accept a trailing RETURN
-  // (its value is discarded — pure helpers are absorbed for their
-  // side effects, not their return value), but reject anything else
+  // Walk the callee body up to its RETURN, collecting ASSIGNs, but reject
+  // anything else
   // (GOTO/inner FUNCTION_CALL/ASSERT/ASSUME/OTHER/THROW).
   std::vector<assignt> body_assigns;
+  expr2tc result;
   for (const auto &cins : callee.body.instructions)
   {
+    if (cins.is_return())
+    {
+      result = to_code_return2t(cins.code).operand;
+      break;
+    }
     if (
       cins.is_skip() || cins.is_location() || cins.type == DEAD ||
-      cins.type == DECL || cins.type == END_FUNCTION || cins.is_return())
+      cins.type == DECL || cins.type == END_FUNCTION)
       continue;
     if (!cins.is_assign())
       return false;
@@ -229,6 +231,17 @@ bool try_inline_pure_helper(
     body_assigns.push_back({ca.target, ca.source});
     if (body_assigns.size() > kMaxInlineAssigns)
       return false;
+  }
+  if (!is_nil_expr(c.ret))
+  {
+    if (
+      is_nil_expr(result) || touches_memory(c.ret, exempt_derefs) ||
+      touches_memory(result, exempt_derefs))
+      return false;
+    body_assigns.push_back(
+      {c.ret,
+       result->type == c.ret->type ? result
+                                   : typecast2tc(c.ret->type, result)});
   }
   if (body_assigns.empty())
     return true; // pure no-op helper (e.g. an empty `void` body)
@@ -301,6 +314,19 @@ bool is_termination_irrelevant_call(const goto_programt::instructiont &instr)
     if (fname == nm)
       return true;
   return false;
+}
+
+/// Whether @p instr calls a library function that does not return.
+bool ends_program(const goto_programt::instructiont &instr)
+{
+  if (!instr.is_function_call())
+    return false;
+  const expr2tc &function = to_code_function_call2t(instr.code).function;
+  if (!is_symbol2t(function))
+    return false;
+  const irep_idt &name = to_symbol2t(function).thename;
+  return name == "c:@F@abort" || name == "c:@F@exit" ||
+         name == "c:@F@__assert_fail";
 }
 
 /// True if @p e contains a memory-dependent subexpression (dereference,
@@ -383,6 +409,16 @@ struct prefix_defst
 {
   std::map<irep_idt, expr2tc> defs;
   bool has_invalid = false;
+
+  /// Forget what a write through a pointer may have changed.
+  void write_memory(const loop_skipt *skip)
+  {
+    if (!skip)
+      defs.clear();
+    else
+      for (const irep_idt &n : skip->address_taken)
+        defs.erase(n);
+  }
 };
 prefix_defst scan_prefix_defs(
   const goto_programt &body,
@@ -390,7 +426,6 @@ prefix_defst scan_prefix_defs(
   const loop_skipt *skip = nullptr)
 {
   prefix_defst out;
-  auto end_it = body.instructions.end();
   std::set<unsigned> justified_targets;
   // Loop heads in this function are always justified targets on a
   // forward walk: their only "extra" incoming edge is the back-edge,
@@ -442,6 +477,8 @@ prefix_defst scan_prefix_defs(
       {
         for (const irep_idt &n : skip_it->second.modified)
           out.defs.erase(n);
+        if (skip_it->second.writes_memory)
+          out.write_memory(skip);
         if (skip_it->second.back->location_number < head->location_number)
         {
           // The loop's exit-target label is the natural landing point
@@ -496,7 +533,21 @@ prefix_defst scan_prefix_defs(
     {
       const code_assign2t &a = to_code_assign2t(it->code);
       if (is_symbol2t(a.target))
-        out.defs[to_symbol2t(a.target).thename] = peel_typecasts(a.source);
+      {
+        // A copy takes the value the source has here, which may change later.
+        expr2tc value = peel_typecasts(a.source);
+        if (is_symbol2t(value))
+        {
+          auto def = out.defs.find(to_symbol2t(value).thename);
+          value = def == out.defs.end() ? expr2tc() : def->second;
+        }
+        if (is_nil_expr(value))
+          out.defs.erase(to_symbol2t(a.target).thename);
+        else
+          out.defs[to_symbol2t(a.target).thename] = value;
+      }
+      else
+        out.write_memory(skip);
       ++it;
       continue;
     }
@@ -505,8 +556,8 @@ prefix_defst scan_prefix_defs(
       it->targets.size() == 1)
     {
       auto tgt = it->targets.front();
-      bool fall_reaches = reaches_head(std::next(it), head, end_it, skip);
-      bool jump_reaches = reaches_head(tgt, head, end_it, skip);
+      bool fall_reaches = reaches_head(std::next(it), head, it);
+      bool jump_reaches = reaches_head(tgt, head, it);
       if (!fall_reaches && !jump_reaches)
       {
         out.has_invalid = true;
@@ -537,56 +588,32 @@ prefix_defst scan_prefix_defs(
   return out;
 }
 
-/// Trace pointer @p p back through the prefix's symbol chain to its
-/// "memory-cell identity" — the address-of'd local's name, or the
-/// allocation sideeffect expression's address (uniquely identified by the
-/// expr2tc pointer value). Returns a string identifier if successful, or
-/// empty string if the chain doesn't reduce to a fresh allocation.
-/// Follows up to a small fixed depth so it stays linear.
+/// Name the object pointer @p p points to at the loop head: a local whose
+/// address was taken, or the allocation expression, identified by its address.
+/// Empty if the prefix does not say.
 std::string pointer_cell_identity(const irep_idt &p, const prefix_defst &defs)
 {
-  if (defs.has_invalid)
+  auto it = defs.defs.find(p);
+  if (defs.has_invalid || it == defs.defs.end())
     return {};
-  irep_idt cur = p;
-  for (int depth = 0; depth < 8; ++depth)
+  const expr2tc &src = it->second;
+  if (is_sideeffect2t(src))
   {
-    auto it = defs.defs.find(cur);
-    if (it == defs.defs.end())
+    auto k = to_sideeffect2t(src).kind;
+    if (
+      k != sideeffect2t::allockind::malloc &&
+      k != sideeffect2t::allockind::realloc &&
+      k != sideeffect2t::allockind::alloca)
       return {};
-    const expr2tc &src = it->second; // typecast-peeled
-    if (is_sideeffect2t(src))
-    {
-      auto k = to_sideeffect2t(src).kind;
-      if (
-        k != sideeffect2t::allockind::malloc &&
-        k != sideeffect2t::allockind::realloc &&
-        k != sideeffect2t::allockind::alloca)
-        return {};
-      // The sideeffect's expression pointer is a unique id for the
-      // allocation site (no two prefix instructions share the same
-      // expr2tc object).
-      char buf[32];
-      std::snprintf(
-        buf, sizeof(buf), "alloc:%p", static_cast<const void *>(src.get()));
-      return buf;
-    }
-    if (is_address_of2t(src))
-    {
-      const expr2tc &target = to_address_of2t(src).ptr_obj;
-      // Identity is the address-of'd object's printable form. For a plain
-      // local symbol that's its name; richer lvalues (a[i].f) are not
-      // pointer-disjoint in general — refuse them.
-      if (!is_symbol2t(target))
-        return {};
-      return "local:" + id2string(to_symbol2t(target).thename);
-    }
-    if (is_symbol2t(src))
-    {
-      cur = to_symbol2t(src).thename;
-      continue;
-    }
-    return {};
+    char buf[32];
+    std::snprintf(
+      buf, sizeof(buf), "alloc:%p", static_cast<const void *>(src.get()));
+    return buf;
   }
+  // Richer lvalues (a[i].f) are not pointer-disjoint in general.
+  if (is_address_of2t(src) && is_symbol2t(to_address_of2t(src).ptr_obj))
+    return "local:" +
+           id2string(to_symbol2t(to_address_of2t(src).ptr_obj).thename);
   return {};
 }
 
@@ -891,6 +918,7 @@ bool collect_straight_line(
 /// cannot alias each other by C semantics, so substituting each `*p` with
 /// a DISTINCT fresh symbol is sound even when several derefs appear.
 bool compute_safe_derefs(
+  const loopst &loop,
   goto_programt::const_targett head,
   goto_programt::const_targett body_begin,
   goto_programt::const_targett back,
@@ -977,6 +1005,24 @@ bool compute_safe_derefs(
       !(is_sub2t(src) && to_sub2t(src).side_1 == a.target))
       repointed.insert(name);
   }
+  // A callee, or a write through a pointer to the pointer, may repoint it too.
+  const bool calls = std::any_of(body_begin, back, [](const auto &ins) {
+    return ins.is_function_call() && !is_termination_irrelevant_call(ins);
+  });
+  if (calls)
+    for (const expr2tc &v : loop.get_modified_loop_vars())
+    {
+      std::set<irep_idt> names;
+      collect_symbol_names(v, names);
+      body_assigned.insert(names.begin(), names.end());
+      repointed.insert(names.begin(), names.end());
+    }
+  if (loop.writes_through_pointer() || loop.unnamed_pointer_write())
+    for (const irep_idt &n : loop_skip->address_taken)
+    {
+      body_assigned.insert(n);
+      repointed.insert(n);
+    }
 
   // Validate each READ deref: pointer must be a plain symbol, loop-
   // invariant, have distinct-allocation provenance in the prefix, AND
@@ -1146,6 +1192,7 @@ bool recognize_loop(
   std::map<expr2tc, expr2tc> deref_map;
   std::set<expr2tc> elidable_write_targets;
   if (!compute_safe_derefs(
+        loop,
         out.head,
         body_begin,
         out.back,
@@ -1320,6 +1367,21 @@ bool recognize_loop(
           return false;
         if (inner.modified_vars.size() != inner.modified.size())
           return false; // some modified entry wasn't a plain symbol
+        // The summary continues after the inner loop, so its exits must lead
+        // there or out of the outer loop. A `break` skips the guard.
+        bool guard_exits = true;
+        for (auto bp = it; bp != inner.back; ++bp)
+          for (const auto &target : bp->targets)
+          {
+            const unsigned to = target->location_number;
+            if (to > back_it->location_number)
+              continue;
+            if (to == std::next(inner.back)->location_number)
+              guard_exits &= bp == it;
+            else if (
+              to < it->location_number || to > inner.back->location_number)
+              return false;
+          }
 
         // Attempt monotone-counter refinement before falling back to
         // pure havoc. The refinement matches the conservative shape:
@@ -1599,7 +1661,7 @@ bool recognize_loop(
             a.rhs = fresh;
             b.span.push_back(std::move(a));
           }
-          if (!is_nil_expr(inner.guard))
+          if (guard_exits && !is_nil_expr(inner.guard))
             b.summary_cond = inner.guard;
         }
         blocks.push_back(std::move(b));
@@ -1692,6 +1754,8 @@ bool recognize_loop(
         // another in-body IF). Cap the continue span at the next
         // control transfer — the outer Shape B loop picks up from
         // there.
+        if (if_target->location_number > out.back->location_number)
+          return false;
         auto cont_begin = if_target;
         auto cont_end = cont_begin;
         while (cont_end != out.back && !cont_end->is_goto() &&
@@ -2343,83 +2407,35 @@ struct prefix_seedst
   std::vector<expr2tc> path_atoms;
 };
 
-/// Walk forward from @p start (a candidate branch of an IF) following the
-/// single-successor edges that the prefix scanner accepts, and report
-/// whether the walk reaches @p head. The walk follows fall-through on
-/// straight-line instructions, follows unconditional GOTOs, and traverses
-/// conditional IFs by exploring both successors (bounded by the prefix
-/// span). Stops on RETURN/END_FUNCTION (the path exits) or on hitting
-/// @p head (success). Returns false on anything else (FUNCTION_CALL,
-/// memory-touching assign, back-edge, multi-target GOTO) — we treat those
-/// the same as exits since we wouldn't accept them anyway. The check is
-/// purely structural; we use it only to decide which IF branch carries
-/// the seed condition into the loop.
+/// Whether control can get from @p start, a successor of the IF @p branch, to
+/// @p head without passing @p branch again. Calls are assumed to return, except
+/// to the functions that end the program.
 bool reaches_head(
   goto_programt::const_targett start,
   goto_programt::const_targett head,
-  goto_programt::const_targett end_it,
-  const loop_skipt *skip)
+  goto_programt::const_targett branch)
 {
   std::set<unsigned> visited;
-  std::vector<goto_programt::const_targett> stack;
-  stack.push_back(start);
+  std::vector<goto_programt::const_targett> stack = {start};
   while (!stack.empty())
   {
     auto it = stack.back();
     stack.pop_back();
-    if (it == end_it)
+    if (it->location_number <= branch->location_number)
       continue;
     if (!visited.insert(it->location_number).second)
       continue;
     if (it == head)
       return true;
-    if (it->is_skip() || it->is_location() || it->type == DECL)
-    {
-      stack.push_back(std::next(it));
+    if (it->is_return() || it->is_end_function() || ends_program(*it))
       continue;
-    }
-    // ASSUMEs from --interval-analysis. Don't affect reachability.
-    if (it->is_assume())
+    if (it->is_goto())
     {
-      stack.push_back(std::next(it));
-      continue;
-    }
-    if (it->is_assign())
-    {
-      const code_assign2t &a = to_code_assign2t(it->code);
-      if (touches_memory(a.target) || touches_memory(a.source))
+      stack.insert(stack.end(), it->targets.begin(), it->targets.end());
+      if (is_true(it->guard))
         continue;
-      stack.push_back(std::next(it));
-      continue;
     }
-    // If we hit an earlier loop's head, skip past its back-edge — the
-    // loop's body is not on the dominator path from `start` to the
-    // analysed loop's head; only the loop's entry and exit are. Walking
-    // its body would loop indefinitely or follow inner edges that
-    // aren't relevant to dominator reachability.
-    //
-    // "Earlier" means back-edge strictly before the analysed head:
-    // see the matching guard in scan_prefix_defs. Containing loops
-    // must NOT be skipped (their back is past `head`).
-    if (skip)
-    {
-      auto skip_it = skip->by_head_locnum.find(it->location_number);
-      if (
-        skip_it != skip->by_head_locnum.end() &&
-        skip_it->second.back->location_number < head->location_number)
-      {
-        stack.push_back(std::next(skip_it->second.back));
-        continue;
-      }
-    }
-    if (it->is_goto() && !it->is_backwards_goto() && it->targets.size() == 1)
-    {
-      stack.push_back(it->targets.front());
-      if (!is_true(it->guard))
-        stack.push_back(std::next(it));
-      continue;
-    }
-    // RETURN/END_FUNCTION/FUNCTION_CALL/anything else: path exits.
+    stack.push_back(std::next(it));
   }
   return false;
 }
@@ -2453,8 +2469,8 @@ bool reaches_head(
 prefix_seedst collect_seeds(
   const goto_programt &body,
   goto_programt::const_targett head,
-  const loop_skipt *loop_skip = nullptr,
-  const std::map<expr2tc, expr2tc> *deref_map = nullptr)
+  const ranking_loopt &rl,
+  const loop_skipt *loop_skip = nullptr)
 {
   prefix_seedst seeds;
   // Targets we've justified by an earlier accepted IF jump (so meeting one
@@ -2480,7 +2496,6 @@ prefix_seedst collect_seeds(
     std::set<irep_idt> free_vars;
   };
   std::vector<pending_atom> pending;
-  auto end_it = body.instructions.end();
 
   auto invalidate_pending_by = [&](const std::set<irep_idt> &names) {
     pending.erase(
@@ -2496,6 +2511,23 @@ prefix_seedst collect_seeds(
       pending.end());
     for (const irep_idt &n : names)
       seeds.constants.erase(n);
+  };
+  // `*p` and the variables p may point to have separate names, so a write to
+  // one, or to p, drops the facts about the others.
+  auto invalidate_cells = [&](const std::function<bool(const expr2tc &)> &of) {
+    std::set<irep_idt> cells;
+    for (const auto &kv : rl.deref_map)
+      if (of(kv.first))
+        cells.insert(to_symbol2t(kv.second).thename);
+    invalidate_pending_by(cells);
+  };
+  auto invalidate_memory = [&]() {
+    invalidate_cells([](const expr2tc &) { return true; });
+    std::set<irep_idt> reachable = rl.pointees;
+    if (loop_skip)
+      reachable.insert(
+        loop_skip->address_taken.begin(), loop_skip->address_taken.end());
+    invalidate_pending_by(reachable);
   };
 
   // We walk a single live path from entry to the loop head, advancing one
@@ -2520,6 +2552,17 @@ prefix_seedst collect_seeds(
       if (skip_it != loop_skip->by_head_locnum.end())
       {
         invalidate_pending_by(skip_it->second.modified);
+        if (skip_it->second.writes_memory)
+          invalidate_memory();
+        else
+          invalidate_cells([&](const expr2tc &d) {
+            std::set<irep_idt> names = rl.pointees;
+            collect_symbol_names(d, names);
+            return std::any_of(
+              names.begin(), names.end(), [&](const irep_idt &n) {
+                return skip_it->second.modified.count(n);
+              });
+          });
         if (skip_it->second.back->location_number < head->location_number)
         {
           it = std::next(skip_it->second.back);
@@ -2573,24 +2616,18 @@ prefix_seedst collect_seeds(
       // fresh scalar were assigned -- the synthesiser sees a seed
       // constraint for the substituted scalar exactly as it would
       // for a scalar-typed `p`.
-      if (
-        deref_map != nullptr && is_dereference2t(a.target) &&
-        !touches_memory(a.source))
+      if (is_dereference2t(a.target) && !touches_memory(a.source))
       {
-        auto map_it = deref_map->find(a.target);
-        if (map_it != deref_map->end() && is_symbol2t(map_it->second))
+        auto map_it = rl.deref_map.find(a.target);
+        if (map_it != rl.deref_map.end())
         {
+          // The cells are disjoint, so the other scalars keep their values.
           const irep_idt &fname = to_symbol2t(map_it->second).thename;
+          std::set<irep_idt> changed = rl.pointees;
+          changed.insert(fname);
+          invalidate_pending_by(changed);
           if (is_constant_int2t(a.source))
             seeds.constants[fname] = to_constant_int2t(a.source).value;
-          else
-            seeds.constants.erase(fname);
-          pending.erase(
-            std::remove_if(
-              pending.begin(),
-              pending.end(),
-              [&](const pending_atom &p) { return p.free_vars.count(fname); }),
-            pending.end());
           ++it;
           continue;
         }
@@ -2600,16 +2637,14 @@ prefix_seedst collect_seeds(
       if (!is_symbol2t(a.target))
         return {};
       const irep_idt &name = to_symbol2t(a.target).thename;
+      invalidate_pending_by({name});
+      invalidate_cells([&](const expr2tc &d) {
+        std::set<irep_idt> names = rl.pointees;
+        collect_symbol_names(d, names);
+        return names.count(name) != 0;
+      });
       if (is_constant_int2t(a.source))
         seeds.constants[name] = to_constant_int2t(a.source).value;
-      else
-        seeds.constants.erase(name);
-      pending.erase(
-        std::remove_if(
-          pending.begin(),
-          pending.end(),
-          [&](const pending_atom &p) { return p.free_vars.count(name); }),
-        pending.end());
       ++it;
       continue;
     }
@@ -2619,8 +2654,8 @@ prefix_seedst collect_seeds(
     {
       auto tgt = it->targets.front();
       // Determine which branch carries control to the loop head.
-      bool fall_reaches = reaches_head(std::next(it), head, end_it, loop_skip);
-      bool jump_reaches = reaches_head(tgt, head, end_it, loop_skip);
+      bool fall_reaches = reaches_head(std::next(it), head, it);
+      bool jump_reaches = reaches_head(tgt, head, it);
       if (!fall_reaches && !jump_reaches)
         return {}; // loop head unreachable through this IF: bail
       expr2tc seed_cond;
@@ -2693,7 +2728,7 @@ expr2tc synthesize_invariant(
   const namespacet &ns,
   const loop_skipt *loop_skip = nullptr)
 {
-  prefix_seedst seeds = collect_seeds(body, rl.head, loop_skip, &rl.deref_map);
+  prefix_seedst seeds = collect_seeds(body, rl.head, rl, loop_skip);
   if (seeds.constants.empty() && seeds.path_atoms.empty())
     return gen_true_expr();
 
@@ -3184,6 +3219,19 @@ bool prove_loop_terminates(
   return false;
 }
 
+/// Whether an instruction outside @p loop jumps past its head into the body.
+bool has_second_entry(const loopst &loop, const goto_programt &body)
+{
+  const unsigned head = loop.get_original_loop_head()->location_number;
+  const unsigned back = loop.get_original_loop_exit()->location_number;
+  for (const auto &ins : body.instructions)
+    if (ins.location_number < head || ins.location_number > back)
+      for (const auto &target : ins.targets)
+        if (target->location_number > head && target->location_number <= back)
+          return true;
+  return false;
+}
+
 /// Whether the loop model names a variable that a dereference in the body may
 /// also reach, so that a write to one would not be seen through the other.
 bool names_a_pointee(
@@ -3574,6 +3622,7 @@ tvt try_prove_termination_by_ranking(
     // loop must NOT be in its own skip map — otherwise the prefix
     // walker would step right past the loop we're trying to analyse).
     loop_skipt all_loops;
+    all_loops.address_taken = address_taken;
     for (const auto &loop : loops.get_loops())
     {
       // Map key: effective head locnum (the IF after any
@@ -3602,7 +3651,10 @@ tvt try_prove_termination_by_ranking(
       // *positive* form (`G`, the continue-condition), so it can attach
       // `!G` as a post-summary path condition. The head is `IF !G THEN
       // GOTO exit`; the stored guard is the IR's `!G`.
-      if (head->is_goto() && !is_nil_expr(head->guard))
+      // A do-while whose body starts with an IF has no such head.
+      if (
+        head->is_goto() && !is_nil_expr(head->guard) && is_true(back->guard) &&
+        head->targets.front()->location_number > back->location_number)
         e.guard = head->guard;
       all_loops.by_head_locnum[head->location_number] = std::move(e);
     }
@@ -3623,6 +3675,7 @@ tvt try_prove_termination_by_ranking(
       // as that consumer filters; the consumer-side guard is the
       // source of truth.
       loop_skipt skip;
+      skip.address_taken = address_taken;
       auto cur_head = loop.effective_loop_head();
       for (const auto &kv : all_loops.by_head_locnum)
         if (kv.first != cur_head->location_number)
@@ -3631,8 +3684,9 @@ tvt try_prove_termination_by_ranking(
       ranking_loopt rl;
       std::vector<expr2tc> measures;
       if (
+        has_second_entry(loop, f_it->second.body) ||
         !recognize_loop(loop, f_it->second.body, rl, &goto_functions, &skip) ||
-        names_a_pointee(rl, address_taken) ||
+        names_a_pointee(rl, all_loops.address_taken) ||
         !prove_loop_terminates(
           rl, f_it->second.body, options, ns, measures, &skip))
       {
