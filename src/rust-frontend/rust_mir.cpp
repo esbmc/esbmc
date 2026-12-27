@@ -5613,6 +5613,8 @@ void convertert::written(const rust_operandt &dst, size_t line)
     initialise(where, location(line));
 }
 
+// A function that chooses one of its places replaces the one another function
+// chose: the program is also checked for its not choosing.
 void convertert::freeze(const rust_functiont &input)
 {
   chosen.clear();
@@ -5620,14 +5622,12 @@ void convertert::freeze(const rust_functiont &input)
   const auto loc = location(0);
   const type2tc byte = get_uint8_type();
   const expr2tc start = symbol2tc(pointer_type2tc(byte), frozen_id);
-  const expr2tc none = equality2tc(frozen_size(), gen_zero(size_type2()));
   for (size_t i = 0; i < input.frozen.size; ++i)
   {
     const auto [value, type] = place(input.frozen.data[i]);
     if (type_byte_size(types[type]).is_zero())
       continue;
     const expr2tc choice = arbitrary(get_bool_type(), loc);
-    body.push_back(code_assign2tc(choice, and2tc(choice, none), loc));
     body.push_back(code_assign2tc(
       start,
       if2tc(start->type, choice, followed_address(value, true), start),
@@ -5674,8 +5674,8 @@ void convertert::check_frozen(
   body.push_back(code_assert2tc(
     not2tc(and2tc(
       and2tc(
-        notequal2tc(frozen_size(), gen_zero(size_type2())),
-        notequal2tc(size, gen_zero(size_type2()))),
+        greaterthan2tc(frozen_size(), gen_zero(size_type2())),
+        greaterthan2tc(size, gen_zero(size_type2()))),
       and2tc(same_object2tc(pointer, start), overlap))),
     check));
 }
