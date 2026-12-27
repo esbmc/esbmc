@@ -73,6 +73,11 @@ public:
     const expr2tc &idx_expr = expr2tc()) const override;
   smt_astt select(smt_solver_baset *ctx, const expr2tc &idx) const override;
 
+  bool constrained_at_recorded_indexes() const override
+  {
+    return is_unbounded_array(sort);
+  }
+
   void dump() const override
   {
     log_status("name: {}", symname);
