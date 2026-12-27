@@ -4195,27 +4195,8 @@ exprt python_converter::get_binary_operator_expr(
   if (const auto compared = numpy_equality_result(op, element, lhs, rhs))
     return *compared;
 
-  // Python rule: cross-type `==`/`!=` returns False/True without coercion,
-  // except within the numeric tower (bool/int/float/complex). Fold here, before
-  // the dict/list/tuple/SMT-encoding paths that otherwise crash on mismatched
-  // operands (e.g. float vs bytes, dict vs int, list vs int — issue #4628).
-  if (op == "Eq" || op == "NotEq")
-  {
-    const std::string lc = get_python_type_category(lhs.type());
-    const std::string rc = get_python_type_category(rhs.type());
-    if (!lc.empty() && !rc.empty() && lc != rc)
-    {
-      // A tuple built by tuple(<list>) is modelled as a list object, so a
-      // list-vs-tuple pair may actually be tuple-vs-tuple; folding it to a
-      // constant would wrongly decide the comparison (e.g. `tuple([1, 2])
-      // != (1, 2)` folding to True).
-      if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
-        return compare_tuple_with_list(op, lhs, rhs, element);
-      // V.3: constant fold built in IREP2.
-      return migrate_expr_back(
-        op == "NotEq" ? gen_true_expr() : gen_false_expr());
-    }
-  }
+  if (const auto compared = cross_type_comparison(op, lhs, rhs, element))
+    return *compared;
 
   if (op == "Eq" || op == "NotEq")
   {
@@ -6518,10 +6499,40 @@ exprt python_converter::concat_tuple_with_list(
   return guarded;
 }
 
-/// `==` or `!=` of a list and a tuple. The list may hold what tuple(...)
+/// A comparison of values of two different Python types, before the
+/// dict/list/tuple/SMT-encoding paths that crash on mismatched operands (e.g.
+/// float vs bytes, dict vs int, list vs int — issue #4628). `==`/`!=` fold to
+/// False/True without coercion, except within the numeric tower
+/// (bool/int/float/complex). A list and a tuple are compared, as tuple(<list>)
+/// is modelled as a list object: folding `tuple([1, 2]) != (1, 2)` to True
+/// would be wrong. Empty for any other pair or operator.
+std::optional<exprt> python_converter::cross_type_comparison(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  static const std::set<std::string> ordering = {"Lt", "LtE", "Gt", "GtE"};
+  const bool equality = op == "Eq" || op == "NotEq";
+  const std::string lc = get_python_type_category(lhs.type());
+  const std::string rc = get_python_type_category(rhs.type());
+  if (
+    (!equality && !ordering.count(op)) || lc.empty() || rc.empty() || lc == rc)
+    return std::nullopt;
+  if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
+    return compare_tuple_with_list(op, lhs, rhs, element);
+  if (!equality)
+    return std::nullopt;
+  // V.3: constant fold built in IREP2.
+  return migrate_expr_back(op == "NotEq" ? gen_true_expr() : gen_false_expr());
+}
+
+/// A comparison of a list and a tuple. The list may hold what tuple(...)
 /// builds: they are equal when it is marked as a tuple and holds the same
-/// elements, since a list never equals a tuple. The tuple is copied to a list
-/// marked as a tuple, which the list comparison tells apart from a list.
+/// elements, since a list never equals a tuple, and only then ordered, as
+/// Python raises TypeError ordering a list against a tuple. The tuple is copied
+/// to a list marked as a tuple, which the list comparison tells apart from a
+/// list.
 exprt python_converter::compare_tuple_with_list(
   const std::string &op,
   const exprt &lhs,
@@ -6538,7 +6549,20 @@ exprt python_converter::compare_tuple_with_list(
   const exprt tuple_list = python_list::build_list_from_tuple(
     *this, list_on_left ? rhs : lhs, element);
   helper.build_mark_tuple_call(tuple_list);
-  return helper.compare(held, tuple_list, op);
+  if (op == "Eq" || op == "NotEq")
+    return helper.compare(held, tuple_list, op);
+
+  std::string lower_op = op;
+  std::transform(lower_op.begin(), lower_op.end(), lower_op.begin(), ::tolower);
+  emit_guarded_raise(
+    not_exprt(helper.build_is_tuple_call(held)),
+    "TypeError",
+    "'" + python_frontend::operator_map().at(lower_op) +
+      "' not supported between instances of '" +
+      (list_on_left ? "list' and 'tuple'" : "tuple' and 'list'"),
+    get_location_from_decl(element));
+  return list_on_left ? helper.compare(held, tuple_list, op)
+                      : helper.compare(tuple_list, held, op);
 }
 
 /// Strings, lists, dicts and tuples compare by content, numbers by value. A

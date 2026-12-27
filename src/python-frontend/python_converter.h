@@ -599,6 +599,11 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  std::optional<exprt> cross_type_comparison(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
   // Whether the members @p li and @p ri of two tuples are equal; nil when
   // their types never compare equal.
   expr2tc
