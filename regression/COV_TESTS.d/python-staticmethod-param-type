@@ -1,3 +1,4 @@
 regression/python/staticmethod_param_type
 regression/python/staticmethod_param_type_fail
 regression/python/staticmethod_two_params_fail
+regression/python/classmethod_param_type_fail
