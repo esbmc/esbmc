@@ -6837,7 +6837,9 @@ No irep2 extension, no FFI change, no C++ change and no shared code.
 - GOTO (`string_retain_stateful_pass`, in the guard's `drop`): `_2=_1->idx - _1->del_bytes`, `_3=&_1->s->vec`,
   `Vec::<u8>::set_len(_3, _2)`. In `move_tail` (`vec_splice_pass`): `do_reserve_and_handle`, `ASSERT ((unsigned long int)src & 3)
   == 0 // copy of a misaligned pointer`, the same for `dst`, `ASSERT count <= 2305843009213693951`, `memmove(dst, src, count * 4)`.
-- Rust fixtures: the new ones under Bitwuzla 0.9.0 and Z3 4.8.12: 28/28 each. The full run is in progress. Unit tests: 995/995. Built with LLVM 18.1.3.
+- Rust fixtures: the new ones under Bitwuzla 0.9.0 and Z3 4.8.12: 28/28 each. All, `testing_tool.py --timeout 120`, 4 jobs,
+  before the check of the crate was added: Bitwuzla 2683/2685, Z3 2676/2676 (9 are pinned to Bitwuzla). `memrchr_rfind_pass` and
+  `hash_set_growth_tombstone_fail` (`THOROUGH`) exceeded 120 s beside other jobs and pass afterwards in 74 s and 98 s. Unit tests: 995/995. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master's for every older fixture that it lowers.
 - Native oracle: 24/28 agree. The two `_oob_fail` fail the same check, but the panic names the library's line; the undefined
   behaviour of the two `_dangling_fail` does not panic, and Miri reports a dangling pointer for both. Kani 0.69.0: 13/28 agree, 5 fail

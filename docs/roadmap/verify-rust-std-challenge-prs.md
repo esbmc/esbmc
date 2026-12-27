@@ -4754,7 +4754,7 @@ the `next_back` and `nth` loops of Ch18.
 
 ### Challenge 10 (`String`): `retain` and `replace_range` (PR vrs/string-retain-replace-range)
 
-Status: in progress (`vrs/string-retain-replace-range`, esbmc#13686). Chosen by the ranking of the `from_utf16` entry: these
+Status: done in this PR (`vrs/string-retain-replace-range`, esbmc#13686). Chosen by the ranking of the `from_utf16` entry: these
 two functions block the last 8 of the 60 Ch10 crates the frontend rejects.
 
 The driver admits alloc's module `vec::splice`, which `replace_range` calls, and builds the `drop` of the guard in `retain`,
