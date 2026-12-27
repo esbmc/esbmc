@@ -1,2 +1,3 @@
 regression/python/in_list_concat_and
 regression/python/in_list_concat_and_fail
+regression/python/in_list_copy_in_branch
