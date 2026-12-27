@@ -4889,3 +4889,8 @@ again.
 Bounded evidence (12 keys, concrete); no challenge is solved.
 
 Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
+
+### Loop invariants written in the source: `esbmc::loop_invariant` (PR vrs/loop-invariant)
+
+Status: in progress (this PR). Third in the order of work of "Loop invariants for unbounded loops": the crate's own loops,
+for any number of iterations.
