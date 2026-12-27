@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  end of range should be a character boundary$
+^VERIFICATION FAILED$

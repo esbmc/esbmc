@@ -1,6 +1,7 @@
 // #11170: the NEON reductions across the lanes, called directly so the test
-// also runs on hosts whose clang has no <arm_neon.h>. An integer sum wraps,
-// a float sum is pairwise as FADDP is, and float max/min follow FMAXV/FMINV.
+// also runs on hosts whose clang has no <arm_neon.h>. An integer sum wraps
+// (vaddlv widens instead), a float sum is pairwise as FADDP is, and float
+// max/min follow FMAXV/FMINV.
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
@@ -18,6 +19,9 @@ int8_t __ESBMC_neon_vaddv_s8(s8x8);
 uint8_t __ESBMC_neon_vaddvq_u8(u8x16);
 uint16_t __ESBMC_neon_vaddv_u16(u16x4);
 int64_t __ESBMC_neon_vaddvq_s64(s64x2);
+uint16_t __ESBMC_neon_vaddlvq_u8(u8x16);
+int32_t __ESBMC_neon_vaddlvq_s16(s16x8);
+int64_t __ESBMC_neon_vaddlv_s32(s32x2);
 float __ESBMC_neon_vaddvq_f32(f32x4);
 double __ESBMC_neon_vaddvq_f64(f64x2);
 int8_t __ESBMC_neon_vmaxv_s8(s8x8);
@@ -40,6 +44,7 @@ int main(void)
   u8x16 b = {200, 200, 200, 200, 200, 200, 200, 200,
              200, 200, 200, 200, 200, 200, 200, 200};
   assert(__ESBMC_neon_vaddvq_u8(b) == 128);
+  assert(__ESBMC_neon_vaddlvq_u8(b) == 3200);
   b[9] = 255;
   b[15] = 3;
   assert(__ESBMC_neon_vmaxvq_u8(b) == 255 && __ESBMC_neon_vminvq_u8(b) == 3);
@@ -47,8 +52,10 @@ int main(void)
   assert(__ESBMC_neon_vaddv_u16(c) == 3);
   s16x8 d = {-5, -32768, 7, 32767, 0, 1, 2, 3};
   assert(__ESBMC_neon_vmaxvq_s16(d) == 32767);
+  assert(__ESBMC_neon_vaddlvq_s16(d) == 7);
   s32x2 e = {-2147483647 - 1, 5};
   assert(__ESBMC_neon_vminv_s32(e) == -2147483647 - 1);
+  assert(__ESBMC_neon_vaddlv_s32(e) == -2147483643ll);
   u32x4 g = {1, 4294967295u, 3, 0};
   assert(__ESBMC_neon_vmaxvq_u32(g) == 4294967295u);
   s64x2 h = {9223372036854775807ll, 5};

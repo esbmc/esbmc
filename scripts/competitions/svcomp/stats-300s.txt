@@ -1,12 +1,13 @@
-Statistics:          41176 Files
-  correct:           30318
-    correct true:    19866
-    correct false:   10452
-  incorrect:            18
-    incorrect true:      0
-    incorrect false:    18
-  unknown:           10840
-  Score:             49896 (max: 68982)
+Statistics:          41246 Files
+  correct:           30243
+    correct true:    19837
+    correct false:   10406
+  incorrect:             6
+    incorrect true:      1
+    incorrect false:     5
+  unknown:           10997
+  Score:             49968 (max: 69051)
 
-C and Python tasks, master b67b05ae93, 7 GB per task, AWS r7a.16xlarge.
-The same setup scored 49855 on master 568dc22801.
+C and Python tasks, v9.0 (c4628c0840), 7 GB per task, AWS r7a.16xlarge.
+sv-benchmarks 7d5d1ce458, which corrects tasks after svcomp27-freeze.
+On svcomp27-freeze, v9.0 scored 49808 and master b67b05ae93 scored 49896.
