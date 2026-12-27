@@ -1,7 +1,7 @@
 //! Compares the formatting of `runtime.rs` with std's, for the options of a
 //! `format!` placeholder: every 8-bit integer, the boundaries of the wider types,
-//! `bool`, `char` and text. For `write!` to a `String` it also compares the capacity
-//! that is left. Link it with the runtime:
+//! `bool`, `char` and text. It also compares the capacity of the `String`, and that of
+//! one that `write!` appends to. Link it with the runtime:
 //!
 //!     rustc --edition=2021 --crate-name esbmc --crate-type rlib \
 //!       src/rust-frontend/runtime.rs --out-dir build/oracle
@@ -9,16 +9,36 @@
 //!       regression/rust-frontend/oracle/format_options.rs -o build/oracle/format_options
 //!     build/oracle/format_options
 
-use esbmc::format::{Append, Debug, Display, Radix};
+use esbmc::format::{size, string, text, Append, Output};
 use std::fmt::Write;
 
 const WIDTHS: [u16; 11] = [0, 1, 2, 3, 4, 5, 6, 9, 10, 20, 140];
 
-fn compare(expected: &str, runtime: impl Fn(&mut Vec<u8>), what: &str) -> usize {
-    // Text before the placeholder, which must stay.
-    let mut out = b"ab".to_vec();
-    runtime(&mut out);
-    assert_eq!(out, format!("ab{expected}").as_bytes(), "{what}");
+fn style(end: &str) -> u8 {
+    match end {
+        "" | "?" => b'd',
+        radix => radix.as_bytes()[0],
+    }
+}
+
+// `expected` is `ab` and the placeholder, for which std first makes room for 4 bytes.
+fn compare(
+    expected: &String,
+    value: &(impl Append + ?Sized),
+    end: &str,
+    flags: u32,
+    width: u16,
+    what: &str,
+) -> usize {
+    let mut size = size(4, 2);
+    size.write(b"ab");
+    value.append(&mut size, style(end), flags, width);
+    let mut text = text(size);
+    text.write(b"ab");
+    value.append(&mut text, style(end), flags, width);
+    let out = string(text);
+    assert_eq!(&out, expected, "{what}");
+    assert_eq!(out.capacity(), expected.capacity(), "{what}");
     1
 }
 
@@ -30,17 +50,13 @@ fn compare_write(
     width: u16,
     what: &str,
 ) -> usize {
-    let style = match end {
-        "" | "?" => b'd',
-        radix => radix.as_bytes()[0],
-    };
     for room in [0, 1, 2, 3, 4, 8, 20] {
         let mut string = String::with_capacity(2 + room);
         string.push_str("ab");
         let mut out = Vec::with_capacity(2 + room);
         out.extend_from_slice(b"ab");
         expected(&mut string);
-        value.append(&mut out, style, flags, width);
+        value.append(&mut out, style(end), flags, width);
         assert_eq!(out, string.as_bytes(), "{what}");
         assert_eq!(out.capacity(), string.capacity(), "{what}, room {room}");
     }
@@ -50,7 +66,7 @@ fn compare_write(
 // Every placeholder `$prefix$options$suffix` of the list, whose width is `w`. The
 // flags are those that rustc encodes for the options.
 macro_rules! placeholders {
-    ($v:expr, $method:path, $end:literal) => {{
+    ($v:expr, $end:literal) => {{
         let v = &$v;
         const NONE: u32 = 3 << 29;
         const PLUS: u32 = 1 << 21;
@@ -63,9 +79,9 @@ macro_rules! placeholders {
             macro_rules! check {
                 ($format:literal, $fill:literal, $align:expr, $flags:expr) => {{
                     let flags = $fill as u32 | $align | $flags | WIDTH;
-                    let expected = format!(concat!("{:", $format, "w$", $end, "}"), v, w = w);
+                    let expected = format!(concat!("ab{:", $format, "w$", $end, "}"), v, w = w);
                     let what = format!("{expected:?} {} {width}", $format);
-                    checked += compare(&expected, |out| $method(v, out, flags, width), &what);
+                    checked += compare(&expected, v, $end, flags, width, &what);
                     let write = |out: &mut String| {
                         write!(out, concat!("{:", $format, "w$", $end, "}"), v, w = w).unwrap()
                     };
@@ -93,16 +109,16 @@ macro_rules! placeholders {
 fn integer<T>(values: Vec<T>) -> usize
 where
     T: std::fmt::Display + std::fmt::Debug + std::fmt::LowerHex + std::fmt::UpperHex,
-    T: std::fmt::Octal + std::fmt::Binary + Display + Debug + Radix + Append,
+    T: std::fmt::Octal + std::fmt::Binary + Append,
 {
     let mut checked = 0;
     for v in values {
-        checked += placeholders!(v, Display::display_with, "");
-        checked += placeholders!(v, Debug::debug_with, "?");
-        checked += placeholders!(v, Radix::lower_hex_with, "x");
-        checked += placeholders!(v, Radix::upper_hex_with, "X");
-        checked += placeholders!(v, Radix::octal_with, "o");
-        checked += placeholders!(v, Radix::binary_with, "b");
+        checked += placeholders!(v, "");
+        checked += placeholders!(v, "?");
+        checked += placeholders!(v, "x");
+        checked += placeholders!(v, "X");
+        checked += placeholders!(v, "o");
+        checked += placeholders!(v, "b");
     }
     checked
 }
@@ -120,17 +136,17 @@ fn main() {
         .iter()
         .sum::<usize>();
     for v in [false, true] {
-        checked += placeholders!(v, Display::display_with, "");
-        checked += placeholders!(v, Debug::debug_with, "?");
+        checked += placeholders!(v, "");
+        checked += placeholders!(v, "?");
     }
     for v in ['a', '\0', 'é', '→', '😀'] {
-        checked += placeholders!(v, Display::display_with, "");
+        checked += placeholders!(v, "");
     }
     for v in ["", "a", "é→", "abc😀", "a longer text"] {
-        checked += placeholders!(v, Display::display_with, "");
-        checked += placeholders!(String::from(v), Display::display_with, "");
+        checked += placeholders!(v, "");
+        checked += placeholders!(String::from(v), "");
     }
-    checked += placeholders!(&&7i32, Display::display_with, "");
-    checked += placeholders!(&mut 7u8, Radix::binary_with, "b");
+    checked += placeholders!(&&7i32, "");
+    checked += placeholders!(&mut 7u8, "b");
     println!("{checked} comparisons agree");
 }

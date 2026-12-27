@@ -1779,6 +1779,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::collections::",
         "::moving_collections::",
         "::utf16::",
+        "::locks::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
@@ -2141,6 +2142,10 @@ impl<'tcx> BodyBuilder<'tcx> {
             self.source_info,
             StatementKind::Assign(Box::new((place, value))),
         ));
+    }
+    fn constant(&mut self, t: Ty<'tcx>, bits: u128) -> Place<'tcx> {
+        let constant = body_constant(self.tcx, self.def, t, bits);
+        self.assign(t, Rvalue::Use(constant))
     }
     fn borrow(&mut self, t: Ty<'tcx>, mutability: Mutability, place: Place<'tcx>) -> Place<'tcx> {
         let kind = match mutability {
@@ -3083,6 +3088,28 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             )
         })
 }
+// macOS's `pthread_mutex_t`, whose destructor frees nothing.
+fn is_pthread_mutex<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _)
+        if tcx.def_path_str(def.did()) == "std::sys::pal::unix::sync::mutex::Mutex")
+}
+// The `pthread_mutex_t` of macOS's `Mutex` if `t` is a reference to one or to the
+// `OnceBox` in it.
+fn pthread_mutex_of<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = *t.builtin_deref(true)?.kind() else {
+        return None;
+    };
+    match tcx.def_path_str(def.did()).as_str() {
+        "std::sys::sync::mutex::pthread::Mutex" => {
+            let field = def.non_enum_variant().fields[rustc_abi::FieldIdx::ZERO].ty(tcx, args);
+            pthread_mutex_of(tcx, Ty::new_imm_ptr(tcx, field))
+        }
+        "std::sys::sync::once_box::OnceBox" => {
+            Some(args.type_at(0)).filter(|&t| is_pthread_mutex(tcx, t))
+        }
+        _ => None,
+    }
+}
 // A method of std's `LocalKey` or of the storage `thread_local!` declares.
 fn thread_local_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
@@ -3888,30 +3915,46 @@ fn assigning_call<'a, 'tcx>(
     calls.next().filter(|_| calls.next().is_none())
 }
 // A step of a `format!`: text to append, or the call of `Argument::new_display`
-// or the like in `block` whose value of type `t` the runtime's `method` appends,
-// given the constant `options`.
+// or the like in `block` whose value of type `t` the runtime appends, given the
+// other parameters of its `Append::append`.
 enum FormatStep<'tcx> {
     Text(String),
     Argument {
         block: BasicBlock,
-        method: DefId,
         t: Ty<'tcx>,
-        options: Vec<(Ty<'tcx>, u128)>,
+        style: u8,
+        flags: u32,
+        width: u16,
     },
 }
-// The steps that build the `String` of the `fmt::Arguments` in `arguments`, or
-// append to one the user has `written` to. None if the runtime does not format
-// one of them.
+// The capacity that std's `format!` first gives its `String` for these pieces: core's
+// `Arguments::estimated_capacity`.
+fn estimated_capacity(pieces: &[Piece]) -> usize {
+    let length: usize = pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => text.len(),
+            Piece::Argument { .. } => 0,
+        })
+        .sum();
+    if length < 16 && matches!(pieces.first(), Some(Piece::Argument { .. })) {
+        0
+    } else {
+        length * 2
+    }
+}
+// The steps that append the `fmt::Arguments` in `arguments` to a `String`, after the
+// capacity `format!` starts with. None if the runtime does not format one of them.
 fn format_steps<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     arguments: &Operand<'tcx>,
-    written: bool,
-) -> Option<Vec<FormatStep<'tcx>>> {
+) -> Option<(usize, Vec<FormatStep<'tcx>>)> {
     let (_, constructor, _, operands) = assigning_call(tcx, body, arguments.place()?)?;
     let (template, array) = match (tcx.item_name(constructor).as_str(), &operands[..]) {
         ("from_str" | "from_str_nonconst", [text]) => {
-            return Some(vec![FormatStep::Text(constant_str(tcx, text)?)])
+            let text = constant_str(tcx, text)?;
+            return Some((text.len(), vec![FormatStep::Text(text)]));
         }
         ("new", [template, array]) => (template, array),
         _ => return None,
@@ -3929,6 +3972,7 @@ fn format_steps<'tcx>(
         }
     };
     let env = ty::TypingEnv::fully_monomorphized();
+    let append = runtime_item(tcx, &["format", "Append", "append"])?;
     let step = |piece| {
         let (index, options) = match piece {
             Piece::Text(text) => return Some(FormatStep::Text(text)),
@@ -3936,52 +3980,121 @@ fn format_steps<'tcx>(
         };
         let argument = arguments.iter().nth(index)?.place()?;
         let (block, constructor, generics, _) = assigning_call(tcx, body, argument)?;
-        let (of, method, style) = match tcx.item_name(constructor).as_str() {
-            "new_display" => ("Display", "display", b'd'),
-            "new_debug" => ("Debug", "debug", b'd'),
-            "new_lower_hex" => ("Radix", "lower_hex", b'x'),
-            "new_upper_hex" => ("Radix", "upper_hex", b'X'),
-            "new_octal" => ("Radix", "octal", b'o'),
-            "new_binary" => ("Radix", "binary", b'b'),
+        let t = generics.types().next()?;
+        let style = match tcx.item_name(constructor).as_str() {
+            "new_display" => b'd',
+            // The runtime does not escape text.
+            "new_debug" if matches!(t.peel_refs().kind(), ty::Bool | ty::Int(_) | ty::Uint(_)) => {
+                b'd'
+            }
+            "new_lower_hex" => b'x',
+            "new_upper_hex" => b'X',
+            "new_octal" => b'o',
+            "new_binary" => b'b',
             _ => return None,
         };
-        let types = &tcx.types;
+        // The impl does not depend on the output, for which any type will do.
+        let generics = tcx.mk_args(&[t.peel_refs().into(), tcx.types.unit.into()]);
+        ty::Instance::try_resolve(tcx, env, append, generics).ok()??;
         let (flags, width) = options;
-        let mut constants = vec![(types.u32, flags.into()), (types.u16, width.into())];
-        let mut suffix = "_with";
-        if of != "Radix" && options == PLAIN_FORMAT {
-            constants.clear();
-            suffix = "";
-        }
-        let mut method = runtime_item(tcx, &["format", of, &format!("{method}{suffix}")])?;
-        let t = generics.types().next()?;
-        let base = tcx.mk_args(&[t.peel_refs().into()]);
-        ty::Instance::try_resolve(tcx, env, method, base).ok()??;
-        if written {
-            method = runtime_item(tcx, &["format", "Append", "append"])?;
-            constants = vec![
-                (types.u8, style.into()),
-                (types.u32, flags.into()),
-                (types.u16, width.into()),
-            ];
-        }
         Some(FormatStep::Argument {
             block,
-            method,
             t,
-            options: constants,
+            style,
+            flags,
+            width,
         })
     };
     let pieces = format_pieces(tcx, body, template)?;
-    pieces.into_iter().map(step).collect()
+    let capacity = estimated_capacity(&pieces);
+    let steps = pieces.into_iter().map(step).collect::<Option<_>>()?;
+    Some((capacity, steps))
+}
+// Copies the reference of each argument where `Argument` captured it, which may be
+// before its local's scope ends.
+fn capture_arguments<'tcx>(
+    new: &mut BodyBuilder<'tcx>,
+    body: &Body<'tcx>,
+    steps: &[FormatStep<'tcx>],
+) -> Vec<Option<Place<'tcx>>> {
+    let capture = |step: &FormatStep<'tcx>| {
+        let &FormatStep::Argument { block, t, .. } = step else {
+            return None;
+        };
+        let TerminatorKind::Call { args, .. } = &body.basic_blocks[block].terminator().kind else {
+            unreachable!()
+        };
+        let value = new.local(Ty::new_imm_ref(new.tcx, new.tcx.lifetimes.re_erased, t));
+        let source = Rvalue::Use(Operand::Copy(args[0].node.place().unwrap()));
+        let assign = StatementKind::Assign(Box::new((value, source)));
+        new.blocks[block.as_usize()]
+            .statements
+            .push(rustc_middle::mir::Statement::new(new.source_info, assign));
+        Some(value)
+    };
+    steps.iter().map(capture).collect()
+}
+// Calls that write the `steps` to `out`, an `Output` of the runtime of type `output`.
+fn write_steps<'tcx>(
+    new: &mut BodyBuilder<'tcx>,
+    steps: &[FormatStep<'tcx>],
+    captured: &[Option<Place<'tcx>>],
+    output: Ty<'tcx>,
+    out: Place<'tcx>,
+) {
+    let tcx = new.tcx;
+    let item = |path: &[&str]| runtime_item(tcx, &[&["format"], path].concat()).unwrap();
+    for (step, value) in steps.iter().zip(captured) {
+        let unit = new.local(tcx.types.unit);
+        let out = new.borrow(output, Mutability::Mut, out);
+        match step {
+            FormatStep::Text(text) => {
+                let u8s = Ty::new_slice(tcx, tcx.types.u8);
+                let slice = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, u8s);
+                let value = ConstValue::Slice {
+                    alloc_id: tcx.allocate_bytes_dedup(text.as_bytes(), 0),
+                    meta: text.len() as u64,
+                };
+                let text = Operand::Constant(Box::new(ConstOperand {
+                    span: new.source_info.span,
+                    user_ty: None,
+                    const_: Const::Val(value, slice),
+                }));
+                let text = new.assign(slice, Rvalue::Use(text));
+                let write = item(&["Output", "write"]);
+                new.call(write, [output.into()], vec![out, text], unit);
+            }
+            &FormatStep::Argument {
+                t,
+                style,
+                flags,
+                width,
+                ..
+            } => {
+                let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
+                let value = new.assign(reference, Rvalue::Use(Operand::Copy(value.unwrap())));
+                let operands = vec![
+                    value,
+                    out,
+                    new.constant(tcx.types.u8, style.into()),
+                    new.constant(tcx.types.u32, flags.into()),
+                    new.constant(tcx.types.u16, width.into()),
+                ];
+                let append = item(&["Append", "append"]);
+                new.call(append, [t.into(), output.into()], operands, unit);
+            }
+        }
+    }
 }
 // Replaces each `alloc::fmt::format(arguments)` whose arguments the runtime
 // formats with
-//     let mut bytes = Vec::new();
-//     bytes.extend_from_slice(b"text"); // or <T as Display>::display(argument, &mut bytes);
-//     String { vec: bytes }
-// and each `fmt::Write::write_fmt(string, arguments)` of a `String` with such calls
-// on `string.vec`, those of `Append`, then `Ok(())`: a `String` never fails to grow.
+//     let mut size = size(estimated_capacity, literal_length);
+//     size.write(b"text"); // or argument.append(&mut size, ..);
+//     let mut text = text(size);
+//     text.write(b"text"); // or argument.append(&mut text, ..);
+//     string(text)
+// and each `fmt::Write::write_fmt(string, arguments)` of a `String` with the calls
+// that write to `string.vec`, then `Ok(())`: a `String` never fails to grow.
 fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     for id in body.basic_blocks.indices() {
         let terminator = body.basic_blocks[id].terminator();
@@ -4009,7 +4122,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             }
             _ => continue,
         };
-        let Some(steps) = format_steps(tcx, body, &arguments.node, written.is_some()) else {
+        let Some((capacity, steps)) = format_steps(tcx, body, &arguments.node) else {
             continue;
         };
         let mut new = BodyBuilder::new(tcx, callee);
@@ -4018,96 +4131,46 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         new.blocks = body.basic_blocks.iter().cloned().collect();
         let first = BasicBlock::from_usize(new.blocks.len());
         new.blocks[id.as_usize()].terminator_mut().kind = TerminatorKind::Goto { target: first };
-        let result = destination.ty(&body.local_decls, tcx).ty;
-        let string = written.map_or(result, |_| generics.type_at(0));
-        let (projection, vec) = field_named(tcx, string, "vec");
-        let ty::Adt(_, vec_args) = vec.kind() else {
-            unreachable!()
-        };
-        let bytes = if let Some(string) = written {
+        let captured = capture_arguments(&mut new, body, &steps);
+        let item = |name| runtime_item(tcx, &["format", name]).unwrap();
+        if let Some(string) = written {
+            let (projection, vec) = field_named(tcx, generics.type_at(0), "vec");
             let reference = string.ty(&body.local_decls, tcx);
             let string = new.assign(reference, Rvalue::Use(string.clone()));
-            tcx.mk_place_deref(string)
-                .project_deeper(&[projection], tcx)
-        } else {
-            let bytes = new.local(vec);
-            new.call(
-                inherent_method(tcx, vec, "new"),
-                [vec_args[0]],
-                vec![],
-                bytes,
-            );
-            bytes
-        };
-        for step in steps {
-            let unit = new.local(tcx.types.unit);
-            match step {
-                FormatStep::Text(text) => {
-                    let slice = Ty::new_imm_ref(
-                        tcx,
-                        tcx.lifetimes.re_erased,
-                        Ty::new_slice(tcx, tcx.types.u8),
-                    );
-                    let value = ConstValue::Slice {
-                        alloc_id: tcx.allocate_bytes_dedup(text.as_bytes(), 0),
-                        meta: text.len() as u64,
-                    };
-                    let text = Operand::Constant(Box::new(ConstOperand {
-                        span: source_info.span,
-                        user_ty: None,
-                        const_: Const::Val(value, slice),
-                    }));
-                    let text = new.assign(slice, Rvalue::Use(text));
-                    let out = new.borrow(vec, Mutability::Mut, bytes);
-                    let append = inherent_method(tcx, vec, "extend_from_slice");
-                    new.call(append, vec_args.iter(), vec![out, text], unit);
-                }
-                FormatStep::Argument {
-                    block,
-                    method,
-                    t,
-                    options,
-                } => {
-                    // The reference is read where `Argument` captured it, which
-                    // may be before its local's scope ends.
-                    let TerminatorKind::Call { args, .. } =
-                        &body.basic_blocks[block].terminator().kind
-                    else {
-                        unreachable!()
-                    };
-                    let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
-                    let value = new.local(reference);
-                    let source = args[0].node.place().unwrap();
-                    new.blocks[block.as_usize()].statements.push(
-                        rustc_middle::mir::Statement::new(
-                            source_info,
-                            StatementKind::Assign(Box::new((
-                                value,
-                                Rvalue::Use(Operand::Copy(source)),
-                            ))),
-                        ),
-                    );
-                    let out = new.borrow(vec, Mutability::Mut, bytes);
-                    let mut operands = vec![value, out];
-                    for (t, bits) in options {
-                        let constant = body_constant(tcx, callee, t, bits);
-                        operands.push(new.assign(t, Rvalue::Use(constant)));
-                    }
-                    new.call(method, [t.into()], operands, unit);
-                }
-            }
-        }
-        let value = if written.is_some() {
+            let bytes = tcx
+                .mk_place_deref(string)
+                .project_deeper(&[projection], tcx);
+            write_steps(&mut new, &steps, &captured, vec, bytes);
             let unit = Operand::Constant(Box::new(ConstOperand {
                 span: source_info.span,
                 user_ty: None,
                 const_: Const::zero_sized(tcx.types.unit),
             }));
-            new.aggregate(result, "Ok", &[("0", unit)])
+            let result = destination.ty(&body.local_decls, tcx).ty;
+            let value = new.aggregate(result, "Ok", &[("0", unit)]);
+            new.assign_to(destination, value);
         } else {
-            new.aggregate(string, "", &[("vec", Operand::Move(bytes))])
-        };
-        new.assign_to(destination, value);
+            let literal = steps.iter().map(|step| match step {
+                FormatStep::Text(text) => text.len(),
+                FormatStep::Argument { .. } => 0,
+            });
+            let mut operands = [capacity, literal.sum()]
+                .map(|n| new.constant(tcx.types.usize, n as u128))
+                .to_vec();
+            for constructor in ["size", "text"] {
+                let constructor = item(constructor);
+                let sig = tcx
+                    .fn_sig(constructor)
+                    .instantiate_identity()
+                    .skip_normalization();
+                let t = sig.output().skip_binder();
+                let out = new.local(t);
+                new.call(constructor, [], operands, out);
+                write_steps(&mut new, &steps, &captured, t, out);
+                operands = vec![out];
+            }
+            new.call(item("string"), [], operands, destination);
+        }
         new.terminate(TerminatorKind::Goto { target });
         for &t in &new.locals[body.local_decls.len()..] {
             body.local_decls
@@ -4535,8 +4598,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
-        // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`).
+        // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`). A
+        // `*mut ()` may be the state of macOS's `RwLock`: an integer, which symex
+        // propagates through the cast back only if it is made by one.
         if thin_pointer(self.tcx, t)
+            && t.builtin_deref(true) != Some(self.tcx.types.unit)
             && value
                 .try_to_scalar_int()
                 .is_some_and(|v| v.to_bits(v.size()) == 0)
@@ -5348,7 +5414,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         ]);
         Ok(statements)
     }
-    // The function being lowered was reached from std's futex `RwLock`, whose
+    // The function being lowered was reached from std's `RwLock`, whose
     // weak compare-exchanges sit in retry loops: a spurious failure only adds
     // a retry, so it is not modelled (it would make the loops unbounded).
     fn in_rwlock(&self) -> bool {
@@ -5356,7 +5422,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let mut index = self.index;
         loop {
             let (instance, parent, _) = ids[index];
+            // Code of the crate that std calls, such as `T::default`, is not the lock's.
+            if instance.def_id().is_local() {
+                return false;
+            }
+            // A method of a trait impl is `<RwLockWriteGuard<'_, T> as Drop>::drop`.
             let path = self.tcx.def_path_str(instance.def_id());
+            let path = path.trim_start_matches('<');
             if path.starts_with("std::sys::sync::rwlock::") || path.starts_with("std::sync::RwLock")
             {
                 return true;
@@ -5385,6 +5457,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         // others compare it by address or do arithmetic on it. `atomic_umax`
         // compares unsigned, `atomic_max` signed.
         let moves = matches!(name, "atomic_load" | "atomic_store" | "atomic_xchg");
+        if !moves && thin_pointer(self.tcx, element) && self.in_rwlock() {
+            return self.lock_state(name, args, destination, span);
+        }
         if !(moves || element.is_integral())
             || ordered && name.starts_with("atomic_u") == element.is_signed()
         {
@@ -5500,6 +5575,97 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             _ => Err(error()),
         }
+    }
+    // An atomic intrinsic on the state of macOS's `RwLock`, a pointer that holds
+    // flags and a count of readers. With one thread no waiter queues, so it is
+    // never the address of an object, and it is compared and changed as one.
+    fn lock_state(
+        &self,
+        name: &str,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+        destination: Place<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<Vec<Statement>, String> {
+        let error = || self.fail::<()>(span, "atomic operation").unwrap_err();
+        let usize = self.tcx.types.usize;
+        let (id, mut projection) = self.operand_place(&args[0].node)?;
+        projection.push(Projection::Deref);
+        let state = self.slot(id, projection);
+        let (dst_id, dst_projection) = self.place(destination)?;
+        let field = |i| {
+            let projection = [&dst_projection[..], &[Projection::Field(i)]].concat();
+            self.slot(dst_id, projection)
+        };
+        let address = |pointer| self.build(usize, 0, Op::Cast, pointer).ok_or_else(error);
+        let statement = |op, dst, lhs, rhs| Statement {
+            op,
+            dst,
+            lhs,
+            rhs,
+            ..Default::default()
+        };
+        let unit = FfiOperand::default();
+        let old = address(state)?;
+        match (name, args) {
+            ("atomic_or", [_, bits]) => {
+                let next = self.build(usize, 0, Op::BitOr, old).ok_or_else(error)?;
+                self.pending.borrow_mut().last_mut().unwrap().rhs = self.operand(&bits.node)?;
+                let dst = self.slot(dst_id, dst_projection.clone());
+                Ok(vec![
+                    statement(Op::Use, dst, state, unit),
+                    statement(Op::IntToPtr, state, next, unit),
+                ])
+            }
+            ("atomic_cxchg" | "atomic_cxchgweak", [_, expected, new]) => {
+                let expected = address(self.operand(&expected.node)?)?;
+                let operands: Box<[FfiOperand]> = Box::new([field(1)]);
+                let store = Statement {
+                    operands: Slice::from_slice(&operands),
+                    ..statement(Op::Select, state, self.operand(&new.node)?, field(0))
+                };
+                self.arena.borrow_mut().operands.push(operands);
+                Ok(vec![
+                    statement(Op::Use, field(0), state, unit),
+                    statement(Op::Eq, field(1), old, expected),
+                    store,
+                ])
+            }
+            _ => Err(error()),
+        }
+    }
+    // A call of `lock`, `try_lock` or `unlock` on macOS's `pthread_mutex_t`, whose
+    // first word is 1 while it is locked and 0 otherwise. Returns whether it was
+    // unlocked before.
+    fn pthread_mutex(
+        &self,
+        method: &str,
+        mutex: &Operand<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<FfiOperand, String> {
+        let error = || self.fail::<()>(span, "call").unwrap_err();
+        let (id, mut projection) = self.operand_place(mutex)?;
+        let mut t = mutex.ty(&self.body.local_decls, self.tcx);
+        while !t.is_integral() {
+            let (step, next) = match t.kind() {
+                ty::Adt(..) => (Projection::Field(0), components(self.tcx, t)[0]),
+                _ => (Projection::Deref, t.builtin_deref(true).ok_or_else(error)?),
+            };
+            projection.push(step);
+            t = next;
+        }
+        let word = self.slot(id, projection);
+        let ty = scalar(t).ok_or_else(error)?;
+        let unlocked = self
+            .build(self.tcx.types.bool, 0, Op::Eq, word)
+            .ok_or_else(error)?;
+        let mut pending = self.pending.borrow_mut();
+        pending.last_mut().unwrap().rhs = FfiOperand::bits(ty, 0);
+        pending.push(Statement {
+            dst: word,
+            lhs: FfiOperand::bits(ty, u128::from(method != "unlock")),
+            ..Default::default()
+        });
+        Ok(unlocked)
     }
     fn untuple(&self, op: &Operand<'tcx>) -> Result<Vec<FfiOperand>, String> {
         let ty::Tuple(fields) = op.ty(&self.body.local_decls, self.tcx).kind() else {
@@ -6156,9 +6322,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             // `usize as *const T`: the address is the integer, and an address
             // that is no live object's fails the dereference's validity check.
-            Rvalue::Cast(CastKind::PointerWithExposedProvenance, o, to)
-                if thin_pointer(self.tcx, *to)
-                    && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
+            // `ptr::without_provenance` makes one by a transmute; macOS's `RwLock`
+            // keeps its state in it.
+            Rvalue::Cast(
+                kind @ (CastKind::PointerWithExposedProvenance | CastKind::Transmute),
+                o,
+                to,
+            ) if (*kind != CastKind::Transmute || self.in_rwlock())
+                && thin_pointer(self.tcx, *to)
+                && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
             {
                 if !matches!(to.kind(), ty::RawPtr(t, _) if t.is_unit()) {
                     self.fn_address_read(span);
@@ -7658,7 +7830,8 @@ fn lower<'tcx>(
             // Generic bodies drop their by-value parameters; the drop of a
             // type without drop glue does nothing.
             TerminatorKind::Drop { place, target, .. }
-                if !place.ty(&body.local_decls, tcx).ty.needs_drop(tcx, env) =>
+                if !place.ty(&body.local_decls, tcx).ty.needs_drop(tcx, env)
+                    || is_pthread_mutex(tcx, place.ty(&body.local_decls, tcx).ty) =>
             {
                 t.op = Op::Goto;
                 t.target = target.as_usize();
@@ -8105,6 +8278,34 @@ fn lower<'tcx>(
                     }
                 }
                 match (krate, name.as_str(), &args[..], target) {
+                    // The first use of a macOS `Mutex` allocates its `pthread_mutex_t`.
+                    // Its destructor frees it, unless a forgotten guard left it locked.
+                    ("std", "std::sys::sync::once_box::OnceBox::<T>::get_or_init", [once, _], Some(target))
+                    | ("core", "std::ops::Drop::drop", [once], Some(target))
+                        if pthread_mutex_of(tcx, once.node.ty(&body.local_decls, tcx)).is_some() =>
+                    {
+                        let mutex = pthread_mutex_of(tcx, once.node.ty(&body.local_decls, tcx)).unwrap();
+                        let model = if args.len() == 1 { "drop" } else { "get_or_init" };
+                        let slot = Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, Ty::new_mut_ptr(tcx, mutex));
+                        let span = term.source_info.span;
+                        let once = ctx.build(slot, 0, Op::Cast, ctx.operand(&once.node)?);
+                        let (Some(once), Some(model)) =
+                            (once, runtime_item(tcx, &["locks", model]))
+                        else {
+                            return ctx.fail(span, "call");
+                        };
+                        let args = tcx.mk_args(&[mutex.into()]);
+                        call_args.push(once);
+                        t.op = Op::Call;
+                        t.dst = ctx.local(*destination)?;
+                        t.callee = ctx.function_index(ty::Instance::new_raw(model, args), span)?;
+                        t.target = target.as_usize();
+                    }
+                    // `*mut T::mask`, which macOS's `RwLock` applies to a node of its
+                    // queue of waiting threads.
+                    ("core", "std::intrinsics::ptr_mask", [_, _], _) if ctx.in_rwlock() => {
+                        t.op = Op::Unreachable;
+                    }
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
                         t.dst = ctx.local(*destination)?;
@@ -9087,6 +9288,36 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "deadlock: Mutex locked by the current thread".into();
                     }
+                    (
+                        "std",
+                        path @ ("std::sys::pal::unix::sync::mutex::Mutex::lock"
+                        | "std::sys::pal::unix::sync::mutex::Mutex::try_lock"
+                        | "std::sys::pal::unix::sync::mutex::Mutex::unlock"),
+                        [mutex],
+                        Some(target),
+                    ) => {
+                        let method = path.rsplit("::").next().unwrap_or_default();
+                        let unlocked =
+                            ctx.pthread_mutex(method, &mutex.node, term.source_info.span)?;
+                        ctx.flush(&mut stmts, line);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                        match method {
+                            "lock" => {
+                                t.op = Op::Assert;
+                                t.arg = unlocked;
+                                t.expected = 1;
+                                message = "deadlock: Mutex locked by the current thread".into();
+                            }
+                            "try_lock" => stmts.push(Statement {
+                                line,
+                                dst: ctx.local(*destination)?,
+                                lhs: unlocked,
+                                ..Default::default()
+                            }),
+                            _ => {}
+                        }
+                    }
                     // Reached only when the panic count is non-zero; a panic aborts
                     // (`-Cpanic=abort`), so no thread is panicking and a mutex is
                     // never poisoned.
@@ -9114,13 +9345,25 @@ fn lower<'tcx>(
                     (
                         "std",
                         "std::sys::sync::rwlock::futex::RwLock::read_contended"
-                        | "std::sys::sync::rwlock::futex::RwLock::write_contended",
-                        [_],
+                        | "std::sys::sync::rwlock::futex::RwLock::write_contended"
+                        | "std::sys::sync::rwlock::queue::RwLock::lock_contended",
+                        [..],
                         _,
                     ) => {
                         t.op = Op::Panic;
                         message = "deadlock: RwLock locked by the current thread".into();
                     }
+                    // `RwLockWriteGuard::downgrade` with readers waiting, and macOS's slow
+                    // paths for a lock with threads queued on it.
+                    (
+                        "std",
+                        "std::sys::pal::unix::futex::futex_wake_all"
+                        | "std::sys::sync::rwlock::queue::RwLock::read_unlock_contended"
+                        | "std::sys::sync::rwlock::queue::RwLock::unlock_contended"
+                        | "std::sys::sync::rwlock::queue::RwLock::downgrade_slow",
+                        [..],
+                        _,
+                    ) => t.op = Op::Unreachable,
                     // Reached only with a waiting bit set, which only the slow paths
                     // above set.
                     ("std", "std::sys::sync::rwlock::futex::RwLock::wake_writer_or_readers", [_, _], Some(target)) => {

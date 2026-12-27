@@ -4743,19 +4743,20 @@ InferResult python_annotation<Json>::infer_type_from_ifexp(
   // If both branches have the same type, return that type
   if (body_result == InferResult::OK && orelse_result == InferResult::OK)
   {
+    // Two list arms give `list[T]` when both hold T, as a single list does,
+    // and a bare list otherwise.
+    if (body_type.rfind("list", 0) == 0 && orelse_type.rfind("list", 0) == 0)
+    {
+      const std::string body_list = get_argument_type(ifexp_node["body"]);
+      inferred_type = body_list.rfind("list[", 0) == 0 &&
+                          body_list == get_argument_type(ifexp_node["orelse"])
+                        ? body_list
+                        : "list";
+      return InferResult::OK;
+    }
     if (body_type == orelse_type)
     {
       inferred_type = body_type;
-      // Two list literals of one element type give `list[T]`, as a single
-      // list literal does.
-      if (body_type == "list")
-      {
-        const std::string body_list = get_argument_type(ifexp_node["body"]);
-        if (
-          body_list.rfind("list[", 0) == 0 &&
-          body_list == get_argument_type(ifexp_node["orelse"]))
-          inferred_type = body_list;
-      }
       return InferResult::OK;
     }
 

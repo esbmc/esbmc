@@ -1,5 +1,5 @@
-// `format!` leaves more room than std does, so that this `push_str` does not move
-// the text and the read of the old buffer is not reported.
+// std gives a text that starts with a placeholder no room in advance, so that this
+// `push_str` moves it.
 fn main() {
     let n = 5u32;
     let mut s = format!("{n}");
