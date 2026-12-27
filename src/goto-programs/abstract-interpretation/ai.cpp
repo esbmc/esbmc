@@ -179,7 +179,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
         const auto f = goto_functions.function_map.find(name);
         if (f == goto_functions.function_map.end() || !f->second.body_available)
           for (const expr2tc &arg : call.operands)
-            w.through_pointer |= is_pointer_type(arg);
+            w.through_pointer |= !is_nil_expr(arg) && is_pointer_type(arg);
         break;
       }
       case GOTO:

@@ -1,6 +1,7 @@
 /// \file
 /// Interval Domain
 // TODO: Ternary operators, lessthan into lessthanequal for integers
+#include <algorithm>
 #include <goto-programs/abstract-interpretation/interval_domain.h>
 #include <goto-programs/abstract-interpretation/bitwise_bounds.h>
 #include <util/arith/arith_tools.h>
@@ -924,6 +925,8 @@ void interval_domaint::output(std::ostream &out) const
 
 bool contains_float(const expr2tc &e)
 {
+  if (is_nil_expr(e))
+    return false;
   if (is_floatbv_type(e->type))
     return true;
 
@@ -941,6 +944,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
   assert(is_code_type(call.function->type));
   const code_type2t &function = to_code_type(call.function->type);
 
+  std::unordered_set<irep_idt, irep_id_hash> assigned;
   for (size_t i = 0; i < function.arguments.size(); i++)
   {
     // Only a prototype with no definition leaves a parameter unnamed, and
@@ -956,6 +960,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     if (i >= call.operands.size() || is_nil_expr(call.operands[i]))
     {
       havoc_rec(arg_symbol);
+      assigned.insert(function.argument_names[i]);
       continue;
     }
 
@@ -964,6 +969,18 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
     // Are we dealing with a recursive function?
     std::unordered_set<expr2tc, irep2_hash> symbols;
     get_symbols(arg_value, symbols);
+
+    // f(b, a) inside f(a, b) reads the a of before the call.
+    const bool overwritten =
+      std::any_of(symbols.begin(), symbols.end(), [&](const expr2tc &symbol) {
+        return assigned.count(to_symbol2t(symbol).thename);
+      });
+    assigned.insert(function.argument_names[i]);
+    if (overwritten)
+    {
+      havoc_rec(arg_symbol);
+      continue;
+    }
 
     bool is_recursive_arg = symbols.count(arg_symbol);
     assign(code_assign2tc(arg_symbol, arg_value), is_recursive_arg);
@@ -1056,11 +1073,16 @@ void interval_domaint::transform(
     havoc_written_arguments(to_code_function_call2t(instruction.code), &ai);
     break;
 
+  case OTHER:
+    // A %n conversion writes through its argument.
+    if (is_code_printf2t(instruction.code))
+      havoc_through_pointer(&ai);
+    break;
+
   case END_FUNCTION:
   case ATOMIC_BEGIN:
   case ATOMIC_END:
   case NO_INSTRUCTION_TYPE:
-  case OTHER:
   case SKIP:
   case LOCATION:
   case THROW: // TODO: try/catch intervals
@@ -1731,6 +1753,11 @@ void interval_domaint::assume_rec(const expr2tc &cond, bool negation)
 
     if (negation) // !x<y  ---> x>=y
     {
+      // Both x<y and x>=y are false when an operand is NaN.
+      if (
+        is_floatbv_type(*cond->get_sub_expr(0)) && !is_equality2t(cond) &&
+        !is_notequal2t(cond))
+        return;
       if (is_lessthan2t(cond))
         assume_rec(
           *cond->get_sub_expr(0),
