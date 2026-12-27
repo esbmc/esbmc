@@ -1218,8 +1218,7 @@ std::string python_converter::user_class_of(const typet &type)
   const typet &held = ns.follow(raw);
   if (!held.is_struct())
     return "";
-  const std::string name =
-    extract_class_name_from_tag(to_struct_type(held).tag().as_string());
+  const std::string name = class_name_of(held);
   return json_utils::is_class(name, *ast_json) ? name : "";
 }
 
@@ -4934,11 +4933,7 @@ std::string python_converter::infer_type_from_any_annotation(
     if (obj_sym)
     {
       typet obj_type = ns.follow(obj_sym->get_type());
-      std::string class_name;
-      if (obj_type.is_struct())
-        class_name = to_struct_type(obj_type).tag().as_string();
-      if (class_name.rfind("tag-", 0) == 0)
-        class_name = class_name.substr(4);
+      const std::string class_name = class_name_of(obj_type);
       if (!class_name.empty())
       {
         symbol_id method_sid(current_python_file, class_name, func_name);
@@ -10674,8 +10669,7 @@ exprt python_converter::apply_bool_dunder(exprt cond, const locationt &location)
   if (!value_type.is_struct())
     return cond;
 
-  const std::string class_name =
-    extract_class_name_from_tag(to_struct_type(value_type).tag().as_string());
+  const std::string class_name = class_name_of(value_type);
   if (class_name.empty())
     return cond;
 
@@ -12846,7 +12840,7 @@ void python_converter::get_delete_statement(
 
       const struct_typet &struct_type = to_struct_type(resolved);
       const std::string class_tag = struct_type.tag().as_string();
-      const std::string class_name = extract_class_name_from_tag(class_tag);
+      const std::string class_name = class_name_of(resolved);
 
       // Look up the authoritative class-type symbol so we see any dynamically
       // added components (e.g. added during a.x = 2 processing).

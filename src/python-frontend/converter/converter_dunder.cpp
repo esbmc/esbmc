@@ -439,17 +439,24 @@ static bool is_other_param_compatible(
   return true;
 }
 
-std::string python_converter::class_name_of(const typet &t)
+std::string python_converter::class_name_of(const type2tc &t)
 {
   // Read the class tag directly from a struct or an unresolved `tag-<Class>`
   // symbol reference — do not require the struct to be built yet (function
   // signatures are typed before some referenced classes are completed).
-  if (t.id() == "symbol")
+  if (is_symbol_type(t))
     return extract_class_name_from_tag(
-      to_symbol_type(t).get_identifier().as_string());
-  if (t.is_struct())
-    return extract_class_name_from_tag(to_struct_type(t).tag().as_string());
+      to_symbol_type(t).symbol_name.as_string());
+  if (is_struct_type(t))
+    return extract_class_name_from_tag(to_struct_type(t).name.as_string());
   return {};
+}
+
+std::string python_converter::class_name_of(const typet &t)
+{
+  if (t.is_struct())
+    return class_name_of(migrate_struct_name(to_struct_type(t)));
+  return t.is_symbol() ? class_name_of(migrate_type(t)) : std::string();
 }
 
 bool python_converter::is_user_class_struct_type(const typet &t)
@@ -703,14 +710,13 @@ exprt python_converter::dispatch_dunder_operator(
   if (lhs_type.is_struct())
   {
     const struct_typet &lhs_struct = to_struct_type(lhs_type);
-    std::string lhs_tag = lhs_struct.tag().as_string();
 
     if (!is_excluded_struct_tag(lhs_struct))
     {
       std::string dunder = op_to_dunder(op);
       if (!dunder.empty())
       {
-        std::string class_name = extract_class_name_from_tag(lhs_tag);
+        std::string class_name = class_name_of(lhs_type);
         symbolt *method = find_dunder_method(class_name, dunder);
         if (method)
         {
@@ -737,14 +743,13 @@ exprt python_converter::dispatch_dunder_operator(
     !(lhs_defines_dunder && type_utils::is_relational_op(op)))
   {
     const struct_typet &rhs_struct = to_struct_type(rhs_type);
-    std::string rhs_tag = rhs_struct.tag().as_string();
 
     if (!is_excluded_struct_tag(rhs_struct))
     {
       std::string rdunder = op_to_rdunder(op);
       if (!rdunder.empty())
       {
-        std::string class_name = extract_class_name_from_tag(rhs_tag);
+        std::string class_name = class_name_of(rhs_type);
         symbolt *method = find_dunder_method(class_name, rdunder);
         if (method)
         {
@@ -1020,7 +1025,6 @@ exprt python_converter::dispatch_unary_dunder_operator(
     return nil_exprt();
 
   const struct_typet &struct_type = to_struct_type(operand_type);
-  std::string tag = struct_type.tag().as_string();
 
   if (is_excluded_struct_tag(struct_type))
     return nil_exprt();
@@ -1046,7 +1050,7 @@ exprt python_converter::dispatch_unary_dunder_operator(
   if (it == unary_dunder_map.end())
     return nil_exprt();
 
-  std::string class_name = extract_class_name_from_tag(tag);
+  std::string class_name = class_name_of(operand_type);
   symbolt *method = op == "bool" ? truth_dunder(class_name)
                                  : find_dunder_method(class_name, it->second);
   if (!method)

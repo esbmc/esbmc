@@ -289,11 +289,7 @@ bool python_typechecking::build_type_assertion(
     if (type_label.empty())
     {
       if (annotated_type.id() == "struct")
-      {
-        const auto &struct_type = to_struct_type(annotated_type);
-        type_label = python_converter::extract_class_name_from_tag(
-          struct_type.tag().as_string());
-      }
+        type_label = python_converter::class_name_of(annotated_type);
       else if (annotated_type.id() == "symbol")
       {
         type_label = annotated_type.identifier().as_string();

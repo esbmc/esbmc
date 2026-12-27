@@ -1198,3 +1198,38 @@ TEST_CASE(
     REQUIRE(t != list_type);
   }
 }
+
+TEST_CASE(
+  "class_name_of reads the name of a struct and of a reference to one",
+  "[python-frontend][irep2][class-name]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const auto name = [](const typet &t) {
+    const std::string cls = python_converter::class_name_of(t);
+    REQUIRE(python_converter::class_name_of(migrate_type(t)) == cls);
+    return cls;
+  };
+  struct_typet point;
+  REQUIRE(name(point).empty());
+  point.tag("Point");
+  REQUIRE(name(point) == "Point");
+  REQUIRE(name(symbol_typet("tag-Point")) == "Point");
+  REQUIRE(name(symbol_typet("Point")) == "Point");
+  point.tag("tag-Point");
+  REQUIRE(name(point) == "Point");
+  point.tag("Pointtag-");
+  REQUIRE(name(point) == "Pointtag-");
+
+  REQUIRE(name(pointer_typet(symbol_typet("tag-Point"))).empty());
+  REQUIRE(name(long_long_int_type()).empty());
+  REQUIRE(python_converter::class_name_of(typet()).empty());
+
+  // migrate_type crashes on an array without a size.
+  struct_typet holds_unsized;
+  holds_unsized.tag("Holder");
+  holds_unsized.components().emplace_back(
+    "a", "a", array_typet(char_type(), nil_exprt()));
+  REQUIRE(python_converter::class_name_of(holds_unsized) == "Holder");
+}
