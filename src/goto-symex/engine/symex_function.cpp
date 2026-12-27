@@ -233,6 +233,49 @@ void goto_symext::havoc_bodyless_call_writes(
   }
 }
 
+void goto_symext::havoc_bodyless_targets(
+  const code_function_call2t &call,
+  const std::list<std::pair<guard2tc, expr2tc>> &targets)
+{
+  if (!options.get_bool_option("havoc-undefined-functions"))
+  {
+    for (const auto &target : targets)
+    {
+      const std::string &id = to_symbol2t(target.second).thename.as_string();
+      log_warning(
+        "no body for function {}", id.substr(id.find_last_of('@') + 1));
+    }
+    return;
+  }
+
+  // Each target writes under its own guard, so this state stays the one
+  // where the pointer reaches none of them.
+  const guard2tc entry = cur_state->guard;
+  expr2tc reached = gen_false_expr();
+  for (const auto &[guard, target] : targets)
+  {
+    expr2tc g = guard.as_expr();
+    cur_state->rename(g);
+    do_simplify(g);
+    cur_state->guard.add(g);
+    code_function_call2t direct = call;
+    direct.function = target;
+    havoc_bodyless_call_writes(direct, to_symbol2t(target).thename);
+    assign_nondet_call_result(call.ret, cur_state->guard);
+    cur_state->guard = entry;
+    reached = or2tc(reached, g);
+  }
+
+  // With no target that has a body, the call goes on in this state.
+  if (targets.empty() || cur_state->top().cur_function_ptr_targets.empty())
+    return;
+  statet::merge_state_listt &merge_state_list =
+    cur_state->top().merge_state_map[std::next(cur_state->source.pc)];
+  merge_state_list.emplace_back(*cur_state);
+  snapshot_interval_domain(merge_state_list.back());
+  merge_state_list.back().guard.add(reached);
+}
+
 void goto_symext::recursion_bound(
   const goto_functiont &goto_function,
   const irep_idt &identifier)
@@ -946,13 +989,19 @@ get_function_list(const expr2tc &expr)
   return l;
 }
 
-void goto_symext::assign_nondet_call_result(const expr2tc &ret)
+void goto_symext::assign_nondet_call_result(
+  const expr2tc &ret,
+  const guard2tc &guard)
 {
   if (is_nil_expr(ret))
     return;
-  symex_assign(code_assign2tc(
-    ret,
-    symbol2tc(ret->type, "nondet$symex::" + i2string(get_nondet_counter()++))));
+  symex_assign(
+    code_assign2tc(
+      ret,
+      symbol2tc(
+        ret->type, "nondet$symex::" + i2string(get_nondet_counter()++))),
+    false,
+    guard);
 }
 
 void goto_symext::claim_compatible_target(const guard2tc &guard)
@@ -1118,18 +1167,16 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   assert(std::all_of(l.begin(), l.end(), maybe_called_symbol_is_code));
 
   // Store.
+  std::list<std::pair<guard2tc, expr2tc>> bodiless;
   for (auto &it : l)
   {
     const symbol2t &sym = to_symbol2t(it.second);
     goto_functionst::function_mapt::const_iterator fit =
       goto_functions.function_map.find(sym.thename);
 
-    const std::string pretty_name = sym.thename.as_string().substr(
-      sym.thename.as_string().find_last_of('@') + 1);
-
     if (fit == goto_functions.function_map.end() || !fit->second.body_available)
     {
-      log_warning("no body for function {}", pretty_name);
+      bodiless.push_back(it);
 
       continue; // XXX, find out why this fires on SV-COMP 14 benchmark
       // 32_7a_cilled_true_linux-3.8-rc1-drivers--ata--pata_legacy.ko-main.cil.out.c
@@ -1152,6 +1199,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     do_simplify(guardexpr);
     new_state.guard.add(guardexpr);
   }
+  havoc_bodyless_targets(call, bodiless);
 
   cur_state->top().function_ptr_call_loc = cur_state->source.pc;
   cur_state->top().function_ptr_combine_target = cur_state->source.pc;
