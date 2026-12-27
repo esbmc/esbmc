@@ -5124,6 +5124,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let mut index = self.index;
         loop {
             let (instance, parent, _) = ids[index];
+            // Code of the crate that std calls, such as `T::default`, is not the lock's.
+            if instance.def_id().is_local() {
+                return false;
+            }
             // A method of a trait impl is `<RwLockWriteGuard<'_, T> as Drop>::drop`.
             let path = self.tcx.def_path_str(instance.def_id());
             let path = path.trim_start_matches('<');

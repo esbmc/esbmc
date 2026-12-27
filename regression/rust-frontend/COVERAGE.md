@@ -6601,14 +6601,14 @@ which now also has a `usize` destination. No irep2 extension and no shared code.
 esbmc#13629: std implements both without futexes on macOS, and the driver knew only the futex functions. No irep2
 extension, no FFI change, no C++ change and no shared code.
 
-- Fixtures (new, 4): `mutex_forget_guard_*` and `rwlock_downgrade_*`. The second pair also needed Linux's
+- Fixtures (new, 6): `mutex_forget_guard_*`, `rwlock_downgrade_*` and `rwlock_default_weak_*`. The second pair also needed Linux's
   `futex_wake_all`. `rwlock_read_while_write_fail` no longer names a module of Linux's std.
 - macOS was checked from Linux: the pinned toolchain has `aarch64-apple-darwin`'s std
   (`rustup target add aarch64-apple-darwin`), so `runtime.rs` built with `--target aarch64-apple-darwin` and a `driver.rs`
-  that adds the same option to `rustc_args` give the MIR of macOS. All 29 fixtures named `*mutex*` or `*rwlock*` have
+  that adds the same option to `rustc_args` give the MIR of macOS. All 31 fixtures named `*mutex*` or `*rwlock*` have
   the expected verdict under Bitwuzla and Z3; before, those that lock were rejected. The change has not run on a Mac.
 - Linux: the driver writes the same MIR as before for all but 7 of the 2491 older fixtures, those with a null `*mut ()`;
-  they and the 29 pass under Bitwuzla 0.9.0 and Z3. Built with LLVM 18.1.3.
+  they and the 31 pass under Bitwuzla 0.9.0 and Z3. Built with LLVM 18.1.3.
 - Native oracle (Linux): `mutex_forget_guard_pass` and `rwlock_downgrade_pass` agree. The `_fail` ones deadlock, so the
   binary does not end; the same holds for `mutex_relock_fail`. Kani not run.
 - Mutation (macOS MIR): `lock` that does not lock fails 4 fixtures; `unlock` that does not unlock 7; an `atomic_or`
