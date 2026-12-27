@@ -80,6 +80,46 @@ bool keeps_state(
   return true;
 }
 
+/// Whether calling f can fail an assertion: its body, or that of a function
+/// it calls, holds an ASSERT. Without one (an empty reach_error(), or
+/// --no-assertions, which drops every assert at conversion), the abort() in
+/// __VERIFIER_assert only assumes its condition, and the summary would assume
+/// it for one index instead of every index (#13379).
+bool may_fail(
+  const irep_idt &f,
+  const goto_functionst &goto_functions,
+  unsigned depth = 0)
+{
+  auto it = goto_functions.function_map.find(f);
+  if (
+    depth > 4 || it == goto_functions.function_map.end() ||
+    !it->second.body_available)
+    return false;
+  for (const auto &ins : it->second.body.instructions)
+  {
+    if (ins.is_assert())
+      return true;
+    if (!ins.is_function_call())
+      continue;
+    const expr2tc &callee = to_code_function_call2t(ins.code).function;
+    if (
+      is_symbol2t(callee) &&
+      may_fail(to_symbol2t(callee).thename, goto_functions, depth + 1))
+      return true;
+  }
+  return false;
+}
+
+/// Whether the summary may run a __VERIFIER_assert call for one index only:
+/// the call changes no lasting state and can fail an assertion.
+bool asserts_alone(
+  const goto_functionst &goto_functions,
+  const contextt &context)
+{
+  return keeps_state(verifier_assert, goto_functions, context) &&
+         may_fail(verifier_assert, goto_functions);
+}
+
 bool is_verifier_assert(const goto_programt::instructiont &ins)
 {
   if (!ins.is_function_call())
@@ -602,8 +642,7 @@ unsigned goto_array_loop_summary(
                        options.get_bool_option("ub-shift-check") ||
                        options.get_bool_option("nan-check") ||
                        options.get_bool_option("clz-zero-check");
-  const bool assert_keeps_state =
-    keeps_state(verifier_assert, goto_functions, context);
+  const bool assert_keeps_state = asserts_alone(goto_functions, context);
   // Closed forms count in unsigned arithmetic: an overflow check would flag
   // it, and --ir does not wrap it.
   const bool exact_wrap = !options.get_bool_option("overflow-check") &&

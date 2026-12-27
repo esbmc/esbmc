@@ -178,6 +178,7 @@ public:
   /// `get()()`: a call through the function pointer that `get()` returns.
   /// `(lambda x: ...)(a)`: a call of the lambda, typed by its arguments.
   std::optional<exprt> call_returned_function(const nlohmann::json &element);
+  exprt call_walrus_callee(const nlohmann::json &call);
   void convert_lambda_call(
     const nlohmann::json &element,
     side_effect_expr_function_callt &call);
@@ -3098,6 +3099,13 @@ private:
     const std::string &module_file,
     const std::string &lookup_name,
     const std::string &name) const;
+  /// The symbol @p symbol_id names when the module in @p module_file binds
+  /// its last component, @p name, only by a top-level `from` import; null
+  /// otherwise.
+  symbolt *find_reexported_symbol(
+    const std::string &symbol_id,
+    const std::string &module_file,
+    const std::string &name) const;
   bool import_hides_builtin(
     const nlohmann::json &import,
     const std::string &symbol_id,
@@ -4054,6 +4062,12 @@ private:
   /// size `len(lhs) + len(rhs)`, indexing each source in turn. Returns
   /// nil_exprt if either side's length is not a compile-time constant.
   exprt build_bytes_concat(const exprt &lhs, const exprt &rhs);
+  /// `bytes * n` for a literal int n, as a fresh array literal of the bytes
+  /// n times over (#13385); nil_exprt otherwise.
+  exprt build_bytes_repeat(const exprt &bytes, const exprt &count);
+  /// `bytes + bytes` or a bytes repetition; nil_exprt for any other operands.
+  exprt
+  bytes_operation(const std::string &op, const exprt &lhs, const exprt &rhs);
 
   // A right operand of list + that is never a list: a scalar, a str, or a
   // tuple outside `+=` (which extends the list).

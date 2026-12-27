@@ -104,10 +104,9 @@ static void guard_symbolic_padding_width(
 // or non-bytes receiver.
 static bool extract_constant_bytes(
   python_converter &converter,
-  const nlohmann::json &node,
+  exprt recv,
   std::vector<uint8_t> &out)
 {
-  exprt recv = converter.get_expr(node);
   if (recv.is_symbol())
   {
     const symbolt *s =
@@ -134,6 +133,49 @@ static bool extract_constant_bytes(
     out.push_back(static_cast<uint8_t>(v.to_int64() & 0xff));
   }
   return true;
+}
+
+// decode() of a bytes value that does not fold to a constant, such as a slice
+// (b"abcde"[0:3]): the str holds the same bytes as chars. Only ASCII decodes
+// byte-wise, so a byte >= 0x80 is reported as unsupported where it can be
+// checked. Returns nil for a bytes value of unknown length.
+static exprt decode_bytes_runtime(
+  python_converter &converter,
+  const exprt &recv,
+  const nlohmann::json &call_json)
+{
+  BigInt length;
+  if (
+    !type_utils::is_bytes_array(recv.type()) ||
+    to_integer(to_array_type(recv.type()).size(), length))
+    return nil_exprt();
+  // The guard cannot run where the call may not (an and/or tail, a lambda);
+  // a type probe only needs the result's type.
+  const bool guard = converter.can_emit_runtime_guard();
+  if (!guard && !converter.in_type_probe())
+    return nil_exprt();
+
+  const typet &elem_type = recv.type().subtype();
+  std::vector<exprt> chars;
+  exprt all_ascii = true_exprt();
+  for (long long i = 0; i < length.to_int64(); ++i)
+  {
+    const exprt byte =
+      build_index(recv, from_integer(i, size_type()), elem_type);
+    chars.push_back(build_typecast(byte, char_type()));
+    all_ascii = build_and(
+      all_ascii, build_less_than(byte, from_integer(0x80, elem_type)));
+  }
+  if (guard)
+  {
+    code_assertt check(all_ascii);
+    check.location() = converter.get_location_from_decl(call_json);
+    check.location().user_provided(true);
+    check.location().comment("Unsupported: decode() of non-ASCII bytes");
+    converter.add_instruction(check);
+    converter.add_instruction(code_assumet(all_ascii));
+  }
+  return converter.get_string_builder().build_null_terminated_string(chars);
 }
 
 static bool is_ascii(const std::string &s)
@@ -1311,16 +1353,20 @@ std::optional<exprt> dispatch_decode_join_method(
     // Standalone b"...".decode(): a constant bytes object decodes to the str
     // of its byte values as characters. ASCII only — UTF-8 multi-byte decoding
     // is deferred, so non-ASCII bytes fall through to the clean error.
+    if (!decode_utf8)
+      return nil_exprt();
+    const exprt recv = converter.get_expr(receiver_json);
     std::vector<uint8_t> bytes;
-    if (decode_utf8 && extract_constant_bytes(converter, receiver_json, bytes))
+    if (extract_constant_bytes(converter, recv, bytes))
     {
       if (std::all_of(bytes.begin(), bytes.end(), [](uint8_t b) {
             return b < 0x80;
           }))
         return converter.get_string_builder().build_string_literal(
           std::string(bytes.begin(), bytes.end()));
+      return nil_exprt();
     }
-    return nil_exprt();
+    return decode_bytes_runtime(converter, recv, call_json);
   }
 
   if (method_name == "encode")

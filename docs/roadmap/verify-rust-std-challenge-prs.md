@@ -4635,6 +4635,52 @@ esbmc#13551; esbmc#13553 changes the fixture, and this PR takes that commit. Ear
 
 Next: `<[T; N]>::try_from(Vec<T>)` (4 crates), then `extend_from_within` of a zero-sized `T` of alignment 4 (2).
 
+### Challenges 18 and 23: iterators over slices of zero-sized elements (PR vrs/iterate-zero-sized-slices)
+
+Status: done in this PR (`vrs/iterate-zero-sized-slices`, esbmc#13597). Chosen from the entry for
+`<[T; N]>::try_from(Vec<T>)`: esbmc#13564 is claimed by esbmc#13578, and `extend_from_within` of a zero-sized `T`
+of alignment 4 was the last construct Ch23 crates stopped at. It stops where `slice::Iter` stores the number of
+elements left in a pointer (`ptr::without_provenance`), which also blocked the zero-sized arms of Ch18's Part 1.
+
+Measured 2026-12-26 on ESBMC 9.0.0, master `6602829f0` with and without this PR, Linux x86_64, LLVM 18.1.3,
+Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged, for the
+challenge text only: nothing is copied).
+
+`scripts/vrs/ch18_harnesses.py` gains 80 crates: 20 methods over `()` and a zero-sized type of alignment 4, each
+with a `_fail` twin. 14 are methods of `Iter`, with `next`, `next_back` and `into_slice` of `IterMut` and one call
+each of `Chunks`, `ChunksMut`, `RChunks` and `Windows`. The slice has any length up to `usize::MAX`, except for
+`fold`, `for_each`, `position` and `rposition`, which loop and take at most 3 elements.
+
+| Ch18, zero-sized `T` (80 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict, plain BMC | 16 (20.0%) | 72 (90.0%) | 68 (85.0%) |
+| expected verdict, only with `--incremental-bmc --max-k-step 8` (`fold`, `for_each`) | 0 | 8 (10.0%) | 8 (10.0%) |
+| wrong verdict | 0 | 0 | 0 |
+| no verdict | 0 | 0 | 4 (5.0%): `nth`, `nth_back`, 300 s |
+| rejected by the frontend | 64 (80.0%) | 0 | 0 |
+
+Kani 0.69.0 (`#[kani::unwind(5)]`) gives the expected verdict on 80 of 80.
+
+| Ch23 (180 crates) | Master | This PR |
+|---|---|---|
+| rejected by the frontend | 2 (1.1%) | 0 |
+| lowered | 178 (98.9%) | 180 (100%) |
+
+The 178 crates have the same GOTO program with this PR, so they were not run again. The 2 new ones
+(`extend_from_within_aligned` and its `_fail` twin) give the expected verdict with `--incremental-bmc --max-k-step 8`
+in at most 4 s (Bitwuzla) and 19 s (Z3), not with plain BMC in 60 s; Kani agrees on both.
+
+**Evidence.** For two zero-sized types, 16 of the 20 methods are checked for every length (`nth` and `nth_back`
+under Bitwuzla only). The challenges ask for a generic `T`; for a `T` with bytes the lengths stay bounded (8
+elements in Ch18, 3 in Ch23). Neither is solved.
+
+**Not covered.** `advance_by` and `advance_back_by` (unstable), and Part 2 for zero-sized `T` beyond the four calls
+above. A loop over `next_back` or `nth` needs `--incremental-bmc`: they write the number through a `&mut usize`,
+which symex does not fold. `ptr::without_provenance` called from the crate stays rejected.
+
+Next: no Ch23 crate is rejected any more. By the ranking of the Ch10 entry, `from_utf16{le,be}{,_lossy}` (16 crates),
+to be re-measured first; then a fold of a constant read through a pointer cast, for the loops above.
+
 ### Challenge 10 (`String`): `from_utf16le`, `from_utf16be` and their `_lossy` forms (PR vrs/string-from-utf16)
 
 Status: done in this PR (`vrs/string-from-utf16`, esbmc#13606). Chosen by the ranking of the Ch10 entry, measured
