@@ -4751,3 +4751,8 @@ variable with a destructor in a closure called by value, and one to a variable t
 
 Next: `from_utf16{le,be}{,_lossy}` of Ch10 is claimed (esbmc#13606); then a fold of a constant read through a pointer cast, for
 the `next_back` and `nth` loops of Ch18.
+
+### Challenge 4 (`btree::node`): ranges across leaf nodes (esbmc#13657)
+
+Status: in progress (this PR, `vrs/fix-13657-btree-range-nodes`). A wrong verdict in `alloc::collections::btree`, the module
+Challenge 4 is about.
