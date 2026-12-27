@@ -942,7 +942,12 @@ const struct group_opt_templ all_cmd_options[] = {
      "Check assertion statements during symbolic execution"},
     {"smt-symex-assume",
      NULL,
-     "Check assume statements during symbolic execution"}}},
+     "Check assume statements during symbolic execution"},
+    {"smt-symex-probe-time-limit",
+     boost::program_options::value<int>()->value_name("ms"),
+     "Give up on each solver check the options above make after ms "
+     "milliseconds and keep both outcomes (Bitwuzla and Z3 only; the final "
+     "check has no limit)"}}},
   {"Property checking",
    {{"multi-property",
      NULL,

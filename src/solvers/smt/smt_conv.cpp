@@ -33,6 +33,11 @@ smt_resultt smt_convt::dec_solve()
   return solve_laying_out([this] { return solver_impl->dec_solve(); });
 }
 
+smt_resultt smt_convt::dec_solve_within(unsigned ms)
+{
+  return solve_laying_out([&] { return solver_impl->dec_solve_within(ms); });
+}
+
 smt_resultt
 smt_convt::dec_solve_assuming(const std::vector<expr2tc> &assumptions)
 {

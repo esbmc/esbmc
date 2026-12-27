@@ -37,6 +37,8 @@ public:
   void push_ctx();
   void pop_ctx();
   smt_resultt dec_solve();
+  /** dec_solve within @p ms milliseconds, where the solver can limit it. */
+  smt_resultt dec_solve_within(unsigned ms);
   /** Solve with each boolean expression in @p assumptions held true for this
    *  query only. */
   smt_resultt dec_solve_assuming(const std::vector<expr2tc> &assumptions);

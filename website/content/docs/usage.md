@@ -2535,6 +2535,15 @@ does not recognise is reported as a Bitwuzla error
 (`relevancy=0`, `model=true`, `proof=false`), so it can override them, and a
 parameter Z3 does not recognise is reported as a Z3 error.
 
+`--smt-symex-probe-time-limit ms` gives each solver check that symbolic
+execution makes under `--smt-thread-guard`, `--smt-symex-guard`,
+`--smt-symex-assert` or `--smt-symex-assume` at most `ms` milliseconds. A check
+that runs out of time keeps both of its outcomes, as one the solver cannot
+decide does, so only its pruning is lost; the final check has no such limit.
+Bitwuzla and Z3 apply it, and the other backends ignore it. A time limit given
+with `--bitwuzla-opt` or `--z3-opt` still applies to every check. The option is
+off by default ([#12432](https://github.com/esbmc/esbmc/issues/12432)).
+
 Floating-point arithmetic is encoded with the SMT floating-point theory
 (`fp.add`, `fp.lt`, …) on every backend that offers it — Bitwuzla, Z3, MathSAT,
 CVC4/CVC5 — and lowered to bit-vectors elsewhere. `--fp2bv` forces the
