@@ -672,8 +672,10 @@ protected:
   virtual void symex_function_call_code(const expr2tc &call);
 
   /** Assign a fresh nondet value to @p ret, the result of a call that symex
-   *  skips; a nil @p ret is left alone. */
-  void assign_nondet_call_result(const expr2tc &ret);
+   *  skips, where @p guard holds; a nil @p ret is left alone. */
+  void assign_nondet_call_result(
+    const expr2tc &ret,
+    const guard2tc &guard = guard2tc());
 
   /** Report a call to @p identifier, which has no body, and model what it
    *  writes: nothing by default, or under --havoc-undefined-functions a nondet
@@ -681,6 +683,15 @@ protected:
   void havoc_bodyless_call_writes(
     const code_function_call2t &call,
     const irep_idt &identifier);
+
+  /** Reports the @p targets of a function-pointer @p call that have no body.
+   *  Under --havoc-undefined-functions, also models the call reaching each as
+   *  a direct call to it under its guard: the writes of
+   *  havoc_bodyless_call_writes and a nondet result. The paths that reach
+   *  them join the call's other targets after the call (#12005). */
+  void havoc_bodyless_targets(
+    const code_function_call2t &call,
+    const std::list<std::pair<guard2tc, expr2tc>> &targets);
 
   /**
    *  Model a call to a "__ESBMC_uninterpreted_*" or "__CPROVER_uninterpreted_*"

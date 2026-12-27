@@ -2302,9 +2302,11 @@ static bool name_only_indexed(const Json &node, const std::string &name)
 }
 
 /// Element type of `var_name[...]` when @p var_node binds it to a list literal
-/// of one immutable scalar type, or "Any". The name must be bound once in the
-/// whole module (a `global` or a shadowing local counts) and only ever be
-/// indexed, so no store, method call or alias can change the elements.
+/// of one immutable scalar type, or "Any". The name must be bound once in its
+/// scope and only ever be indexed there, so no store, method call or alias can
+/// change the elements. The scope is the current function when @p var_node is
+/// its only binding of the name, so no `global` or `nonlocal` declares it, and
+/// the module otherwise.
 template <class Json>
 std::string python_annotation<Json>::homogeneous_literal_subscript_type(
   const Json &var_node,
@@ -2313,10 +2315,16 @@ std::string python_annotation<Json>::homogeneous_literal_subscript_type(
 {
   static const std::set<std::string> scalars = {"bool", "int", "float", "str"};
   const Json value = var_node.value("value", Json());
+  const Json &scope =
+    current_func != nullptr &&
+        json_utils::count_name_bindings(*current_func, var_name) == 1 &&
+        json_utils::find_var_in_function(var_name, *current_func) == var_node
+      ? *current_func
+      : ast_;
   if (
     !value.is_object() || value.value("_type", "") != "List" ||
-    json_utils::count_name_bindings(ast_, var_name) != 1 ||
-    !name_only_indexed(ast_, var_name))
+    json_utils::count_name_bindings(scope, var_name) != 1 ||
+    !name_only_indexed(scope, var_name))
     return "Any";
   std::string elem;
   for (const Json &e : value["elts"])
@@ -6924,6 +6932,26 @@ bool python_annotation<Json>::preprocess_constructor_calls(Json &node)
   return annotated;
 }
 
+/// The index of the parameter that receives the first argument of a call to
+/// @p method made on an instance, or on its class when @p on_class: past the
+/// `self` or `cls` the call binds. None when the call binds no argument the
+/// way the parameters read, as for a plain method called on its class.
+template <class Json>
+static std::optional<size_t>
+first_passed_param(const Json &method, bool on_class)
+{
+  const Json &decorators = method["decorator_list"];
+  if (json_utils::is_staticmethod_def(method) && decorators.size() == 1)
+    return 0;
+  if (
+    decorators.size() == 1 && decorators[0].value("_type", "") == "Name" &&
+    decorators[0].value("id", "") == "classmethod")
+    return 1;
+  if (decorators.empty() && !on_class)
+    return 1;
+  return std::nullopt;
+}
+
 template <class Json>
 void python_annotation<Json>::preprocess_method_calls(
   const Json &node,
@@ -6966,9 +6994,10 @@ void python_annotation<Json>::preprocess_method_calls(
               member["args"].contains("args"))
             {
               Json &params = member["args"]["args"];
-              // Skip self (index 0); match remaining params to call args
-              for (size_t i = 1;
-                   i < params.size() && (i - 1) < call_args.size();
+              const size_t first =
+                first_passed_param(member, false).value_or(params.size());
+              for (size_t i = first;
+                   i < params.size() && (i - first) < call_args.size();
                    ++i)
               {
                 Json &param = params[i];
@@ -6977,7 +7006,7 @@ void python_annotation<Json>::preprocess_method_calls(
                   param.contains("annotation") &&
                   !param["annotation"].is_null())
                   continue;
-                const Json &arg = call_args[i - 1];
+                const Json &arg = call_args[i - first];
                 if (is_dynamically_typed_name(arg, ast_["body"]))
                   continue;
                 std::string arg_type = get_argument_type(arg);
@@ -7152,21 +7181,25 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
       receiver.value("_type", "") == "Name" &&
       !is_rebound_in_scope(receiver["id"].template get<std::string>()))
     {
+      const std::string name = receiver["id"].template get<std::string>();
+      const bool on_class = !json_utils::find_class(ast_["body"], name).empty();
       for (const std::string &cls :
-           get_class_ancestors(get_argument_type(receiver)))
+           get_class_ancestors(on_class ? name : get_argument_type(receiver)))
         if (Json *method = class_method(cls, attr))
         {
-          // A static or class method has no `self` to skip.
-          if (!(*method)["decorator_list"].empty())
+          const std::optional<size_t> first =
+            first_passed_param(*method, on_class);
+          if (!first)
             break;
           const Json &params = (*method)["args"]["args"];
           owner[method] = {cls, attr};
-          for (size_t i = 1; i < params.size(); ++i)
+          for (size_t i = *first; i < params.size(); ++i)
           {
+            const size_t a = i - *first;
             const std::string type =
-              i - 1 < args.size() &&
-                  !is_dynamically_typed_name(args[i - 1], ast_["body"])
-                ? get_argument_type(args[i - 1])
+              a < args.size() &&
+                  !is_dynamically_typed_name(args[a], ast_["body"])
+                ? get_argument_type(args[a])
                 : std::string();
             seen[{method, i}].insert(is_unresolved_arg_type(type) ? "" : type);
           }

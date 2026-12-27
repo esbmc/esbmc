@@ -1356,6 +1356,10 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     if (func.isVariadic())
       type.make_ellipsis();
 
+    // A prototype fixes the arity even when it is empty: `int (*)(void)` takes
+    // no argument, where an unprototyped `int (*)()` takes any (#40).
+    type.set("#prototyped", true);
+
     new_type = type;
     break;
   }
