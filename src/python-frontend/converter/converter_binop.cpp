@@ -2577,6 +2577,10 @@ exprt python_converter::nullable_item_in_list(
   exprt item = lhs;
   convert_function_call_to_side_effect(item);
   item = hoist_side_effecting_operand(item, element, "$in_item$");
+  python_list items(*this, element);
+  // __ESBMC_list_contains_opt_str tells a None from a str itself.
+  if (items.compares_optional_str(item, list))
+    return items.contains(item, list);
   const exprt is_none =
     store(handle_none_comparison("Is", item, none), "$is_none$");
   item = unwrap_optional_if_needed(item, element);
@@ -2591,7 +2595,6 @@ exprt python_converter::nullable_item_in_list(
     item = if_exprt(is_none, typecast_exprt(address_of_exprt(nul), type), item);
   }
 
-  python_list items(*this, element);
   const exprt found = items.contains(item, list);
   // A null list holds nothing, so the search for None ends at once.
   const exprt nones = if_exprt(is_none, list, gen_zero(list.type()));

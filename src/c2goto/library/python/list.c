@@ -11,6 +11,7 @@ int __python_scalar_eq_obj(
   size_t num_type_id,
   size_t bool_type_id,
   size_t float_type_id);
+int __python_str_cmp(const char *a, const char *b);
 
 // Allocate a Python object instance. The frontend emits a call to this for
 // `ClassName(...)` so class instances get CPython reference semantics (a
@@ -1675,6 +1676,40 @@ bool __ESBMC_list_contains(
         return true;
     }
 
+    ++i;
+  }
+  return false;
+}
+
+// `s in l` for a str or None s (NULL) and a list l of str and None values. A
+// `str | None` value is held in a pointer cell, whose bytes
+// __ESBMC_list_contains would compare instead of the str or None in it
+// (#13474, #13475).
+bool __ESBMC_list_contains_opt_str(
+  const PyListObject *l,
+  const char *s,
+  size_t ptr_type_id,
+  size_t str_type_id)
+{
+  if (!l)
+    return false;
+
+  size_t i = 0;
+  while (i < l->size)
+  {
+    const PyObject *elem = &l->items[i];
+    const bool is_str = elem->type_id == str_type_id;
+    // A None is stored with size 0, a `str | None` as a cell.
+    const bool is_ptr = elem->type_id == ptr_type_id &&
+                        (elem->size == 0 || elem->size == sizeof(char *));
+    const char *e =
+      is_str ? (const char *)elem->value
+      : is_ptr && elem->size != 0
+        ? (const char *)((const struct __ESBMC_pointer_cell *)elem->value)->ptr
+        : NULL;
+    if (
+      (is_str || is_ptr) && (e == s || (e && s && __python_str_cmp(e, s) == 0)))
+      return true;
     ++i;
   }
   return false;
