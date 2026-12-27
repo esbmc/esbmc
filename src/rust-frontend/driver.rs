@@ -1852,7 +1852,10 @@ fn is_format_type(tcx: TyCtxt<'_>, def: DefId) -> bool {
         || tcx.crate_name(def.krate).as_str() == "core"
             && matches!(
                 tcx.def_path(def).to_string_no_crate_verbose().as_str(),
-                "::fmt::builders::DebugStruct" | "::fmt::builders::DebugTuple"
+                "::fmt::builders::DebugStruct"
+                    | "::fmt::builders::DebugTuple"
+                    | "::fmt::builders::DebugList"
+                    | "::fmt::builders::DebugSet"
             )
 }
 // The type of `runtime.rs` that stands for `def`, a type of std.
@@ -4530,7 +4533,7 @@ fn split_debug_array<'tcx>(
 }
 // Replaces the calls of core's `Formatter` and builder methods that take fields as `&dyn
 // Debug`, if the types behind them are known, with calls of the generic
-// `DebugStruct::field` or `DebugTuple::field` of the runtime. A derived impl makes
+// `field` or `entry` of the builders of the runtime. A derived impl makes
 //     debug_struct_field2_finish(f, "S", "x", &self.x, "y", &self.y)
 // which becomes
 //     let mut builder = debug_struct(f, "S");
@@ -4567,7 +4570,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         // The builder, and where the operands for the fields start.
         let name = tcx.item_name(callee);
         let (builder_type, first) = match name.as_str() {
-            "field" => (tcx.item_name(owner).to_string(), 1),
+            "field" | "entry" => (tcx.item_name(owner).to_string(), 1),
             name if name.starts_with("debug_struct_field") => ("DebugStruct".into(), 2),
             name if name.starts_with("debug_tuple_field") => ("DebugTuple".into(), 2),
             _ => continue,
@@ -4604,7 +4607,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             (method, generics)
         };
         if first == 1 {
-            let (field, generics) = method(&builder_type, "field", values[0].1);
+            let (field, generics) = method(&builder_type, name.as_str(), values[0].1);
             let terminator = body.basic_blocks_mut()[id].terminator_mut();
             let span = terminator.source_info.span;
             if let TerminatorKind::Call { func, .. } = &mut terminator.kind {
