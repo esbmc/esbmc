@@ -4151,27 +4151,8 @@ exprt python_converter::get_binary_operator_expr(
   if (const auto compared = numpy_equality_result(op, element, lhs, rhs))
     return *compared;
 
-  // Python rule: cross-type `==`/`!=` returns False/True without coercion,
-  // except within the numeric tower (bool/int/float/complex). Fold here, before
-  // the dict/list/tuple/SMT-encoding paths that otherwise crash on mismatched
-  // operands (e.g. float vs bytes, dict vs int, list vs int — issue #4628).
-  if (op == "Eq" || op == "NotEq")
-  {
-    const std::string lc = get_python_type_category(lhs.type());
-    const std::string rc = get_python_type_category(rhs.type());
-    if (!lc.empty() && !rc.empty() && lc != rc)
-    {
-      // A tuple built by tuple(<list>) is modelled as a list object, so a
-      // list-vs-tuple pair may actually be tuple-vs-tuple; folding it to a
-      // constant would wrongly decide the comparison (e.g. `tuple([1, 2])
-      // != (1, 2)` folding to True).
-      if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
-        return compare_tuple_with_list(op, lhs, rhs, element);
-      // V.3: constant fold built in IREP2.
-      return migrate_expr_back(
-        op == "NotEq" ? gen_true_expr() : gen_false_expr());
-    }
-  }
+  if (const auto compared = cross_type_comparison(op, lhs, rhs, element))
+    return *compared;
 
   if (op == "Eq" || op == "NotEq")
   {
@@ -6476,6 +6457,31 @@ exprt python_converter::concat_tuple_with_list(
   guarded.copy_to_operands(lazy_block);
   guarded.location() = value.location();
   return guarded;
+}
+
+/// `==`/`!=` of values of two different Python types return False/True
+/// without coercion, except within the numeric tower (bool/int/float/complex).
+/// Folded before the dict/list/tuple/SMT-encoding paths that otherwise crash on
+/// mismatched operands (e.g. float vs bytes, dict vs int, list vs int — issue
+/// #4628). Empty for any other pair or operator.
+std::optional<exprt> python_converter::cross_type_comparison(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  const std::string lc = get_python_type_category(lhs.type());
+  const std::string rc = get_python_type_category(rhs.type());
+  if ((op != "Eq" && op != "NotEq") || lc.empty() || rc.empty() || lc == rc)
+    return std::nullopt;
+  // A tuple built by tuple(<list>) is modelled as a list object, so a
+  // list-vs-tuple pair may actually be tuple-vs-tuple; folding it to a
+  // constant would wrongly decide the comparison (e.g. `tuple([1, 2])
+  // != (1, 2)` folding to True).
+  if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
+    return compare_tuple_with_list(op, lhs, rhs, element);
+  // V.3: constant fold built in IREP2.
+  return migrate_expr_back(op == "NotEq" ? gen_true_expr() : gen_false_expr());
 }
 
 /// `==` or `!=` of a list and a tuple. The list may hold what tuple(...)
