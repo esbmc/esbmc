@@ -4680,3 +4680,7 @@ which symex does not fold. `ptr::without_provenance` called from the crate stays
 
 Next: no Ch23 crate is rejected any more. By the ranking of the Ch10 entry, `from_utf16{le,be}{,_lossy}` (16 crates),
 to be re-measured first; then a fold of a constant read through a pointer cast, for the loops above.
+
+### Native frontend: writes to immutable captured variables of any environment (esbmc#13630)
+
+Status: in progress (this PR, `vrs/fix-13630-captured-write`).
