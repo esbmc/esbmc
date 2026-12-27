@@ -742,6 +742,8 @@ exprt python_converter::get_call_expr(const nlohmann::json &element)
     return get_expr(*folded);
   if (std::optional<exprt> call = call_returned_function(element))
     return *call;
+  if (element["func"].value("_type", "") == "NamedExpr")
+    return call_walrus_callee(element);
   if (is_inline_numpy_generator_call(element, *ast_json))
     throw std::runtime_error(
       "TypeError: numpy.random.default_rng() chained generator calls are "
@@ -759,6 +761,25 @@ exprt python_converter::get_call_expr(const nlohmann::json &element)
     is_numpy_random_generator_call(element))
     return numpy_random(*this, element).get();
   return get_function_call(element);
+}
+
+/// `(g := f)(x)`: CPython binds g, then evaluates the arguments and calls the
+/// function g holds (#13375). An argument that also has a walrus could rebind
+/// g before the call reads it, so that is refused.
+exprt python_converter::call_walrus_callee(const nlohmann::json &call)
+{
+  if (
+    contains_named_expr(call.value("args", nlohmann::json::array())) ||
+    contains_named_expr(call.value("keywords", nlohmann::json::array())))
+    throw std::runtime_error(
+      "calling the result of a walrus whose arguments also use a walrus is "
+      "not supported");
+  const nlohmann::json &walrus = call["func"];
+  nlohmann::json through = call;
+  // With no block to bind into (a type probe), call the value itself.
+  through["func"] = current_block ? walrus["target"] : walrus["value"];
+  get_expr(walrus);
+  return get_call_expr(through);
 }
 
 /// The parser marks a call of a class from a module with no model, whose
