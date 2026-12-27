@@ -2,6 +2,7 @@
 
 #include <goto-programs/abstract-interpretation/interval_domain.h>
 #include <irep2/irep2_utils.h>
+#include <util/base/prefix.h>
 #include <util/symtab/namespace.h>
 
 #include <fmt/format.h>
@@ -67,8 +68,6 @@ void keep_expression(
   goto_programt::targett position,
   const expr2tc &expr)
 {
-  if (is_nil_expr(expr))
-    return;
   const goto_programt::targett kept = body.insert(position);
   kept->make_other();
   kept->code = code_expression2tc(expr);
@@ -86,7 +85,6 @@ void resolve_pointer_calls(goto_functionst &functions, contextt &context)
   const expr2tc call = code_function_call2tc(
     expr2tc(), symbol2tc(type, name), std::vector<expr2tc>());
 
-  bool found = false;
   Forall_goto_functions (f_it, functions)
   {
     goto_programt &body = f_it->second.body;
@@ -96,7 +94,6 @@ void resolve_pointer_calls(goto_functionst &functions, contextt &context)
         !it->is_function_call() ||
         is_symbol2t(to_code_function_call2t(it->code).function))
         continue;
-      found = true;
       const code_function_call2t original = to_code_function_call2t(it->code);
       it->code = call;
       keep_expression(body, it, original.function);
@@ -113,9 +110,6 @@ void resolve_pointer_calls(goto_functionst &functions, contextt &context)
       it = body.instructions.insert(std::next(it), assign);
     }
   }
-  if (!found)
-    return;
-
   goto_functiont dispatch;
   dispatch.type = type;
   dispatch.body_available = true;
@@ -155,6 +149,8 @@ irep_idt unmodelled_pointer_target(const goto_functionst &functions)
     if (
       !functions.function_map.at(id).body_available &&
       (id == "c:@F@reach_error" || id == "c:@F@__VERIFIER_error" ||
+       has_prefix(id.as_string(), "c:@F@__assert") ||
+       id.as_string().find("printf") != std::string::npos ||
        first_written_argument(id)))
       return id;
   return irep_idt();
