@@ -779,11 +779,11 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
-            // Data beside the payload whose niche holds the tag.
-            let separate = placed.as_ref().filter(|p| !p.exact);
-            let separate = separate.and_then(|p| p.niche.as_ref());
-            if separate.is_some_and(|niche| niche.untagged != index.as_usize())
-                && !payload_is_empty(tcx, variant, args)
+            // One of several payloads that overlap in Rust but not here.
+            let holds_data = |v: &ty::VariantDef| !payload_is_empty(tcx, v, args);
+            if placed.as_ref().is_some_and(|p| !p.exact)
+                && holds_data(variant)
+                && def.variants().iter().filter(|v| holds_data(v)).count() > 1
             {
                 payload.fields.push(self.entry(tcx, tcx.types.bool)?);
                 payload.field_names.push("#built".into());
@@ -1201,6 +1201,8 @@ fn niche_field<'tcx>(
                 None => vec![0],
             }
         }
+        // The model of a `HashMap` has other fields than std's.
+        ty::Adt(..) if std_map_type(tcx, t) => return None,
         ty::Adt(def, _) if !def.is_struct() || maybe_uninit(tcx, t) => return None,
         ty::Adt(..) | ty::Tuple(_) | ty::Closure(..) => niche_field(tcx, field, offset)?,
         _ => return None,
