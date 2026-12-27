@@ -655,6 +655,7 @@ impl<'tcx> Types<'tcx> {
                     .map(|(i, f)| (i.to_string(), f))
                     .collect(),
             ),
+            ty::Coroutine(def, args) => (Type::Struct, coroutine_fields(tcx, *def, args)?),
             ty::Adt(def, args) if def.is_enum() => return self.enumeration(tcx, t, *def, args),
             // Only `value` is represented: a `MaybeUninit` is never read as
             // its `uninit` member, and its size is its value's.
@@ -699,7 +700,15 @@ impl<'tcx> Types<'tcx> {
             name: t.to_string(),
             ..Default::default()
         };
-        if kind == Type::Struct {
+        if let ty::Coroutine(_, args) = t.kind() {
+            // A saved local holds a value only in some states.
+            let captures = args.as_coroutine().upvar_tys().len();
+            let rule = |i| match i <= captures {
+                true => Validity::new(ValidityKind::ByType, 0, 0),
+                false => Validity::new(ValidityKind::Any, 0, 0),
+            };
+            info.validity = (0..fields.len()).map(rule).collect();
+        } else if kind == Type::Struct {
             info.validity = field_validity(tcx, t, &fields);
             let element = raw_vec_element(tcx, t).filter(|&e| !rust_layout(tcx, e, 0));
             let element = element.and_then(|e| self.entry(tcx, e));
@@ -934,7 +943,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         .unwrap_or(t);
     let inner = |t| depth < 32 && rust_layout(tcx, t, depth + 1);
     match t.kind() {
-        ty::Never => false,
+        ty::Never | ty::Coroutine(..) => false,
         ty::Adt(..) if std_map_type(tcx, t) => false,
         ty::Pat(base, _) => inner(*base),
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
@@ -1213,6 +1222,32 @@ fn pointee<'tcx>(t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
+// The state of an `async` body as a struct: the number of the state it is
+// suspended in, its captures, then the locals that live across an `.await`, each
+// once although several states may use it. None if the body is not `async`.
+fn coroutine_fields<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+) -> Option<Vec<(String, Ty<'tcx>)>> {
+    use rustc_hir::{CoroutineDesugaring, CoroutineKind};
+    let CoroutineKind::Desugared(CoroutineDesugaring::Async, _) = tcx.coroutine_kind(def)? else {
+        return None;
+    };
+    let coroutine = args.as_coroutine();
+    let layout = tcx.coroutine_layout(def, args).ok()?;
+    let env = ty::TypingEnv::fully_monomorphized();
+    let mut fields = vec![("state".to_string(), tcx.types.u32)];
+    for (i, t) in coroutine.upvar_tys().iter().enumerate() {
+        fields.push((format!("capture{i}"), t));
+    }
+    for (local, saved) in layout.field_tys.iter_enumerated() {
+        let t = ty::EarlyBinder::bind(saved.ty).instantiate(tcx, args);
+        let t = tcx.try_normalize_erasing_regions(env, t).ok()?;
+        fields.push((format!("local{}", local.as_usize()), t));
+    }
+    Some(fields)
+}
 // The types the representation of `t` is built from, as `Types::info` visits
 // them.
 fn components<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Vec<Ty<'tcx>> {
@@ -1221,6 +1256,11 @@ fn components<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Vec<Ty<'tcx>> {
         ty::Pat(base, _) => vec![*base],
         ty::Tuple(fields) => fields.to_vec(),
         ty::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
+        ty::Coroutine(def, args) => coroutine_fields(tcx, *def, args)
+            .into_iter()
+            .flatten()
+            .map(|(_, t)| t)
+            .collect(),
         ty::FnPtr(..) => tcx
             .instantiate_bound_regions_with_erased(t.fn_sig(tcx))
             .inputs_and_output
@@ -4255,6 +4295,25 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .map(|layout| layout.align.abi.bytes() as usize)
             .map_or_else(|| self.fail(self.body.span, "layout"), Ok)
     }
+    // The field of the entry of `base` that holds its field `field`: another one
+    // only in a coroutine, whose variants are the states it is suspended in.
+    fn coroutine_field(&self, base: PlaceTy<'tcx>, field: rustc_abi::FieldIdx) -> Option<u32> {
+        let ty::Coroutine(def, args) = *base.ty.kind() else {
+            return Some(field.as_u32());
+        };
+        let Some(variant) = base.variant_index else {
+            return Some(1 + field.as_u32());
+        };
+        let layout = self.tcx.coroutine_layout(def, args).ok()?;
+        let captures = args.as_coroutine().upvar_tys().len() as u32;
+        Some(1 + captures + layout.variant_fields[variant][field].as_u32())
+    }
+    // The number of the state the coroutine at `p` is suspended in.
+    fn coroutine_state(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
+        let (id, mut projection) = self.place(p)?;
+        projection.push(Projection::Field(0));
+        Ok(self.slot(id, projection))
+    }
     // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
@@ -4283,8 +4342,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let projection = p
             .iter_projections()
             .filter(|(base, e)| {
-                !(matches!(e, ProjectionElem::Field(..))
-                    && slice_newtype(self.tcx, base.ty(self.body, self.tcx).ty).is_some())
+                let t = base.ty(self.body, self.tcx).ty;
+                !(matches!(e, ProjectionElem::Field(..)) && slice_newtype(self.tcx, t).is_some())
+                    && !(matches!(e, ProjectionElem::Downcast(..)) && t.is_coroutine())
             })
             .map(|(base, e)| match e {
                 ProjectionElem::Deref => Ok(Projection::Deref),
@@ -4297,7 +4357,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         _ => self.fail(span, "place"),
                     }
                 }
-                ProjectionElem::Field(field, _) => Ok(Projection::Field(field.as_u32())),
+                ProjectionElem::Field(field, _) => {
+                    let base = base.ty(self.body, self.tcx);
+                    match self.coroutine_field(base, field) {
+                        Some(field) => Ok(Projection::Field(field)),
+                        None => self.fail(span, "place"),
+                    }
+                }
                 ProjectionElem::Index(i) => match self.locals[i.as_usize()] {
                     (id, None) => Ok(Projection::Index(id as u32)),
                     _ => self.fail(span, "place"),
@@ -5664,7 +5730,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
         }
         match rv {
-            Rvalue::Use(o) => {
+            // The types differ only in lifetimes.
+            Rvalue::Use(o) | Rvalue::Cast(CastKind::Subtype, o, _) => {
                 s.op = Op::Use;
                 s.lhs = self.operand(o)?;
             }
@@ -5765,6 +5832,18 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 ) =>
             {
                 s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
+            // `Context::from_waker` keeps a `&Waker` as a `&LocalWaker` as well: a
+            // struct of the same fields, which only unstable methods read.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if !self.body.source.def_id().is_local()
+                    && to.builtin_deref(true).is_some_and(|t| {
+                        matches!(t.kind(), ty::Adt(def, _)
+                            if self.tcx.def_path_str(def.did()) == "std::task::LocalWaker")
+                    }) =>
+            {
+                s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
             // `Box::new_uninit`: the allocator's `*mut u8` becomes the box's
@@ -6320,6 +6399,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 s.op = Op::Use;
             }
+            // A new coroutine: its saved locals are not initialised.
+            Rvalue::Aggregate(kind, fields) if matches!(**kind, AggregateKind::Coroutine(..)) => {
+                for (i, field) in fields.iter().enumerate() {
+                    let (id, mut projection) = self.place(dst)?;
+                    projection.push(Projection::Field(1 + i as u32));
+                    let capture = Statement {
+                        dst: self.slot(id, projection),
+                        lhs: self.operand(field)?,
+                        ..Default::default()
+                    };
+                    self.pending.borrow_mut().push(capture);
+                }
+                s.dst = self.coroutine_state(dst)?;
+                s.lhs = FfiOperand::bits(Type::U32, 0);
+            }
             Rvalue::Aggregate(kind, fields) => {
                 s.op = Op::Aggregate;
                 match **kind {
@@ -6362,6 +6456,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             // A type laid out as a single variant (`Option<Infallible>`) has
             // that variant's discriminant without reading the value, which
             // core's `?` on an `Option` reads uninitialised.
+            Rvalue::Discriminant(p) if p.ty(&self.body.local_decls, self.tcx).ty.is_coroutine() => {
+                s.lhs = self.coroutine_state(*p)?;
+            }
             Rvalue::Discriminant(p) => {
                 let t = p.ty(&self.body.local_decls, self.tcx).ty;
                 let env = ty::TypingEnv::fully_monomorphized();
@@ -6671,13 +6768,29 @@ fn dispatch<'tcx>(
     );
     let inputs = sig.inputs();
     let receiver = inputs.first().ok_or_else(fail)?;
+    // `Future::poll` takes a `Pin<&mut dyn Future>`: its only field is the pointer.
+    let pin = match receiver.kind() {
+        ty::Adt(pin, _) if tcx.is_lang_item(pin.did(), LangItem::Pin) => Some(*pin),
+        _ => None,
+    };
+    let receiver = match receiver.kind() {
+        ty::Adt(_, args) if pin.is_some() => args.type_at(0),
+        _ => *receiver,
+    };
+    let pointer = |rest: &[Projection]| {
+        let field = pin.map(|_| Projection::Field(0));
+        field
+            .into_iter()
+            .chain(rest.iter().copied())
+            .collect::<Vec<_>>()
+    };
     // `FnOnce::call_once` takes the receiver by value: an unsized `dyn`,
     // passed as the pointer to it.
     let (object, mutability, by_value) = match receiver.kind() {
         &ty::Ref(_, object, mutability) | &ty::RawPtr(object, mutability) if object.is_trait() => {
             (object, mutability, false)
         }
-        _ if receiver.is_trait() => (*receiver, ty::Mutability::Mut, true),
+        _ if receiver.is_trait() => (receiver, ty::Mutability::Mut, true),
         _ => return Err(fail()),
     };
     let line = tcx.sess.source_map().lookup_char_pos(span.lo()).line;
@@ -6722,7 +6835,7 @@ fn dispatch<'tcx>(
         terminator: Terminator {
             op: Op::Switch,
             line,
-            arg: slot(1, vec![Projection::Deref, Projection::Field(1)]),
+            arg: slot(1, pointer(&[Projection::Deref, Projection::Field(1)])),
             otherwise: unreachable,
             ..Default::default()
         },
@@ -6799,13 +6912,12 @@ fn dispatch<'tcx>(
             _ => return Err(fail()),
         };
         let data = locals.len();
+        let reference = Ty::new_ref(tcx, tcx.lifetimes.re_erased, concrete, mutability);
+        let argument = pin.map_or(reference, |pin| {
+            Ty::new_adt(tcx, pin, tcx.mk_args(&[reference.into()]))
+        });
         locals.push(Local {
-            ty: types
-                .index(
-                    tcx,
-                    Ty::new_ref(tcx, tcx.lifetimes.re_erased, concrete, mutability),
-                )
-                .ok_or_else(fail)?,
+            ty: types.index(tcx, argument).ok_or_else(fail)?,
             name: format!("_{data}"),
             ..Default::default()
         });
@@ -6834,8 +6946,8 @@ fn dispatch<'tcx>(
                 .then(|| Statement {
                     op: Op::Unsize,
                     line,
-                    dst: slot(data, vec![]),
-                    lhs: slot(1, vec![Projection::Deref, Projection::Field(0)]),
+                    dst: slot(data, pointer(&[])),
+                    lhs: slot(1, pointer(&[Projection::Deref, Projection::Field(0)])),
                     ..Default::default()
                 })
                 .into_iter()
@@ -7455,6 +7567,17 @@ fn lower<'tcx>(
                         }
                     }
                 }
+                StatementKind::SetDiscriminant {
+                    place,
+                    variant_index,
+                } if place.ty(&body.local_decls, tcx).ty.is_coroutine() => {
+                    stmts.push(Statement {
+                        line,
+                        dst: ctx.coroutine_state(**place)?,
+                        lhs: FfiOperand::bits(Type::U32, variant_index.as_u32().into()),
+                        ..Default::default()
+                    });
+                }
                 _ => return ctx.fail(s.source_info.span, "statement"),
             }
         }
@@ -7574,6 +7697,9 @@ fn lower<'tcx>(
                     AssertKind::RemainderByZero(..) => {
                         "attempt to calculate the remainder with a divisor of zero"
                     }
+                    AssertKind::ResumedAfterReturn(..) => "`async fn` resumed after completion",
+                    AssertKind::ResumedAfterPanic(..) => "`async fn` resumed after panicking",
+                    AssertKind::ResumedAfterDrop(..) => "`async fn` resumed after async drop",
                     // rustc's checks before a raw pointer dereference (a `Box`'s).
                     AssertKind::NullPointerDereference => "null pointer dereference occurred",
                     AssertKind::MisalignedPointerDereference { .. } => {
@@ -9305,7 +9431,8 @@ fn lower<'tcx>(
                         // A closure body or fn item takes the tuple of a
                         // Fn-trait call's arguments untupled; a fn item has
                         // no receiver.
-                        let closure = tcx.def_kind(callee.def_id()) == DefKind::Closure;
+                        let closure = tcx.def_kind(callee.def_id()) == DefKind::Closure
+                            && !tcx.is_coroutine(callee.def_id());
                         for (i, a) in args.iter().enumerate() {
                             match (i, &a.node) {
                                 (0, op) if ctx.unsized_operand(op) => {
