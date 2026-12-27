@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "N \{ a: \(\), b: true, c: \(\), d: \(\), f: \(\), e: \(\) \}"
+^VERIFICATION FAILED$
