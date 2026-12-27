@@ -8124,3 +8124,30 @@ Defects on master too, not fixed here: `int()` of a complex, a dict or an Enum m
 Unit tests 1109/1109. Of the 221 tests and the new one, two are KNOWNBUG and still fail; the other 220 pass under Bitwuzla or the solver their
 flags name, and under Z3, `github_8966_str` in more than 60 s on a loaded machine. Not run: the full python and numpy labels, SV-COMP, an
 instrumented coverage build.
+
+## 266. The remaining reads of a class tag read the IREP2 type (2026-12-27)
+
+Entry 263 left the places that use the tag of a struct with its prefix. The reads in the attribute, call, `del`, class and tuple code now
+ask `struct_name_of` (entry 265), and `get_members` asks `class_name_of`. The object of an attribute access gives its class from the struct or
+symbol type that was migrated already, instead of a search of the legacy type for an `identifier`. No refusal changed. Still legacy: the
+callers, which hold a `typet`, and the catch block in `python_exception_handler.cpp`, which writes the legacy `exception_id` from the tag.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2594 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 2354 that define a class, THOROUGH tests left out, and 240 of the rest. None of
+28979 calls disagrees. The `--goto-functions-only` output of all of them is identical to master's, apart from timings, temporary paths, names
+made from an address and `compvar` numbers. Four places are not reached: the three errors for a struct that is not a tuple, and the class name
+in `get_members`.
+
+The answer was then replaced by a wrong name at one place at a time. Existing tests change result for a method call (`class-binding`), a class
+attribute in a chain (`class10`), a class attribute of a new instance (`github_8243_class_attr{,_fail}`), the object of an attribute access
+(`github_10365_type_fail`, `github_6243_dict_placeholder_no_crash`), `repr` (`str_default_object_repr{,_fail}`), the refusal of a misaligned
+`self` (`github_8408_later_base_unsupported`) and of a tuple read at a variable index (`github_12446{,_fail}`). New tests:
+`irep2_new_instance_class_attribute{,_fail}` and `irep2_str_calls_class_repr{,_fail}`. No test was found for three places: the class that
+keys the attributes of `self`, the class symbol of `del`, which falls back to the type of the instance, and `get_var_classname`, which the
+corpus reaches with a dict only.
+
+Unit tests 1111/1111. Of the 2112 tests that reach one of the places, the new ones included, 22 are KNOWNBUG or FUTURE and still fail. Under
+Bitwuzla or the solver their flags name the other 2090 pass. Under Z3 five give no verdict in 100 s, on master either (`github_10624_nondet`,
+`github_8877_pow2_iterator_fail`, `tagged_arg_staticmethod_fail`, `tagged_attr_store_fail`, `tagged_attr_store_nested`). The dumps and the
+calls were compared before a move to a newer master, the tests were run after it. Not run: the THOROUGH tests, the python and numpy tests
+outside these, SV-COMP, an instrumented coverage build.

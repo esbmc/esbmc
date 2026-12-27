@@ -13015,7 +13015,7 @@ void python_converter::get_delete_statement(
       }
 
       const struct_typet &struct_type = to_struct_type(resolved);
-      const std::string class_tag = struct_type.tag().as_string();
+      const std::string class_tag = struct_name_of(resolved).as_string();
       const std::string class_name = class_name_of(resolved);
 
       // Look up the authoritative class-type symbol so we see any dynamically
