@@ -1125,6 +1125,21 @@ exprt python_converter::current_storage(const exprt &value, bool hoist)
     "type or length");
 }
 
+/// \p value as a temporary holding it reads it: through the address of its
+/// first element if it is a str or bytes variable stored as an array. A later
+/// assignment that resizes the variable retypes it to a pointer, and every read
+/// of it takes that final type, this one too; an array cannot hold a pointer,
+/// but the elements it points to read the same either way (#13229).
+exprt python_converter::read_stored_str(const exprt &value)
+{
+  if (!value.is_symbol() || !is_immutable_array(value.type()))
+    return value;
+  const pointer_typet pointer(value.type());
+  return dereference_exprt(
+    typecast_exprt(string_handler_.get_array_base_address(value), pointer),
+    pointer);
+}
+
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
 /// where \p arg stands, or in \p before_next for an array argument.
 /// \p before_next is null when code planted ahead of it may change the array.
@@ -1154,7 +1169,7 @@ void python_converter::keep_argument(
     create_tmp_symbol(call, "$arg$", value.type(), exprt()));
   code_declt decl(tmp);
   decl.location() = location;
-  code_assignt assign(tmp, value);
+  code_assignt assign(tmp, read_stored_str(value));
   assign.location() = location;
 
   code_blockt binding;
@@ -1692,6 +1707,17 @@ python_converter::call_returned_function(const nlohmann::json &element)
   else
   {
     exprt callee = call_as_value(get_expr(inner));
+    // The preprocessor found the functions this call may reach, which return
+    // a tagged value; the type of a function of another module returning
+    // them does not say so (#10342). guard_tagged_callee reads the callee
+    // ahead of the call, so a call returning it runs once, into a temporary.
+    if (element.contains("esbmc_tagged_call"))
+    {
+      callee_type->return_type() = type_handler_.get_tagged_object_type();
+      if (can_emit_operand_statement())
+        callee =
+          hoist_side_effecting_operand(callee, element, "$tagged_callee$");
+    }
     const typet callee_pointer = pointer_typet(*callee_type);
     if (callee.type() != callee_pointer)
       callee = typecast_exprt(callee, callee_pointer);
