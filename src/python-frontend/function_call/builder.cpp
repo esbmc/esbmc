@@ -594,6 +594,17 @@ void function_call_builder::check_clause_planted_nothing(
         call_.value("lineno", 0)));
 }
 
+// The call built after the len() fast paths converts the argument again, so
+// what converting it for them planted would run twice: a walrus in it, and the
+// operands read ahead of the walrus (#13228).
+void function_call_builder::drop_len_argument_statements(size_t planted) const
+{
+  if (
+    converter_.current_block &&
+    converter_.contains_named_expr(call_["args"][0]))
+    converter_.current_block->operands().resize(planted);
+}
+
 function_call_builder::function_call_builder(
   python_converter &converter,
   const nlohmann::json &call)
@@ -2287,6 +2298,7 @@ exprt function_call_builder::build() const
   symbol_id function_id = build_function_id();
   if (is_len_call(function_id) && !call_["args"].empty())
   {
+    const size_t planted = converter_.current_block_statement_count();
     exprt arg_expr = converter_.optional_tuple_payload(
       converter_.get_expr(call_["args"][0]),
       call_["args"][0],
@@ -2331,6 +2343,7 @@ exprt function_call_builder::build() const
         call_, arg_expr);
     if (!len_string_fast_path.is_nil())
       return len_string_fast_path;
+    drop_len_argument_statements(planted);
   }
 
   if (function_id.get_function() == "__ESBMC_len_tuple")

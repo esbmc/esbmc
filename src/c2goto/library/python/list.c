@@ -11,6 +11,7 @@ int __python_scalar_eq_obj(
   size_t num_type_id,
   size_t bool_type_id,
   size_t float_type_id);
+int __python_str_cmp(const char *a, const char *b);
 
 // Allocate a Python object instance. The frontend emits a call to this for
 // `ClassName(...)` so class instances get CPython reference semantics (a
@@ -1680,6 +1681,40 @@ bool __ESBMC_list_contains(
   return false;
 }
 
+// `s in l` for a str or None s (NULL) and a list l of str and None values. A
+// `str | None` value is held in a pointer cell, whose bytes
+// __ESBMC_list_contains would compare instead of the str or None in it
+// (#13474, #13475).
+bool __ESBMC_list_contains_opt_str(
+  const PyListObject *l,
+  const char *s,
+  size_t ptr_type_id,
+  size_t str_type_id)
+{
+  if (!l)
+    return false;
+
+  size_t i = 0;
+  while (i < l->size)
+  {
+    const PyObject *elem = &l->items[i];
+    const bool is_str = elem->type_id == str_type_id;
+    // A None is stored with size 0, a `str | None` as a cell.
+    const bool is_ptr = elem->type_id == ptr_type_id &&
+                        (elem->size == 0 || elem->size == sizeof(char *));
+    const char *e =
+      is_str ? (const char *)elem->value
+      : is_ptr && elem->size != 0
+        ? (const char *)((const struct __ESBMC_pointer_cell *)elem->value)->ptr
+        : NULL;
+    if (
+      (is_str || is_ptr) && (e == s || (e && s && __python_str_cmp(e, s) == 0)))
+      return true;
+    ++i;
+  }
+  return false;
+}
+
 // `item in l` for a list-valued item: an element matches when it is a list
 // equal to item, not when its stored pointer bytes match (#9960).
 bool __ESBMC_list_contains_list(
@@ -2118,12 +2153,25 @@ PyObject *__ESBMC_list_pop(PyListObject *l, int64_t index)
   return popped;
 }
 
+// Whether o is an int, bool or float, each held in 8 bytes.
+static inline bool __ESBMC_is_number(
+  const PyObject *o,
+  size_t int_id,
+  size_t float_id,
+  size_t bool_id)
+{
+  return o->size == 8 && (o->type_id == int_id || o->type_id == float_id ||
+                          o->type_id == bool_id);
+}
+
 bool __ESBMC_dict_eq(
   const PyListObject *lhs_keys,
   const PyListObject *lhs_values,
   const PyListObject *rhs_keys,
   const PyListObject *rhs_values,
-  size_t float_type_id)
+  size_t int_type_id,
+  size_t float_type_id,
+  size_t bool_type_id)
 {
   if (!lhs_keys || !lhs_values || !rhs_keys || !rhs_values)
     return false;
@@ -2179,20 +2227,19 @@ bool __ESBMC_dict_eq(
         return false;
     }
     else if (
-      float_type_id != 0 && lhs_value->size == 8 && rhs_value->size == 8 &&
-      (lhs_value->type_id == float_type_id) !=
-        (rhs_value->type_id == float_type_id))
+      lhs_value->type_id != rhs_value->type_id &&
+      __ESBMC_is_number(rhs_value, int_type_id, float_type_id, bool_type_id))
     {
-      // int-vs-float: Python compares numerically (1 == 1.0), but the two
-      // store different bit patterns, so a byte compare would wrongly
-      // differ. Mirrors __ESBMC_list_eq's int/float fallback.
-      const double lv = (lhs_value->type_id == float_type_id)
-                          ? *(const double *)lhs_value->value
-                          : (double)*(const int64_t *)lhs_value->value;
-      const double rv = (rhs_value->type_id == float_type_id)
-                          ? *(const double *)rhs_value->value
-                          : (double)*(const int64_t *)rhs_value->value;
-      if (lv != rv)
+      // Python compares numbers by value (1 == 1.0 == True), but an int, a
+      // float and a bool differ in type_id and a float also in its bits, so
+      // the byte compare below would wrongly differ.
+      if (!__ESBMC_number_eq(
+            lhs_value,
+            rhs_value->value,
+            rhs_value->type_id == float_type_id,
+            int_type_id,
+            float_type_id,
+            bool_type_id))
         return false;
     }
     else

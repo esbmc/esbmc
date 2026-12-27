@@ -60,7 +60,7 @@ n = 0
 r = t() <= t() <= 1
 assert not r and n == 2
 
-# Nothing is bound ahead of an arm or a test of a conditional expression.
+# A test of a conditional expression is ordered like any other (#13153).
 n = 0
 x = 1 if 0 <= add(n, t()) <= 9 else 2
 assert x == 1 and n == 1

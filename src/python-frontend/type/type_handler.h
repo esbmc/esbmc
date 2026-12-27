@@ -78,6 +78,14 @@ inline type2tc migrate_struct_name(const struct_typet &type)
   return migrate_type(named);
 }
 
+/// The IREP2 name of the struct @p type, empty for any other type.
+inline irep_idt struct_name_of(const typet &type)
+{
+  return type.is_struct()
+           ? to_struct_type(migrate_struct_name(to_struct_type(type))).name
+           : irep_idt();
+}
+
 inline bool is_complex_type(const typet &type)
 {
   if (type.id() == typet::t_symbol)
