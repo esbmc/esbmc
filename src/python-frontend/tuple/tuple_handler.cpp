@@ -471,7 +471,8 @@ exprt tuple_handler::handle_tuple_subscript(
   if (!is_tuple_type(tuple_type))
   {
     throw std::runtime_error(
-      "Subscript on non-tuple struct type: " + tuple_type.tag().as_string());
+      "Subscript on non-tuple struct type: " +
+      struct_name_of(tuple_type).as_string());
   }
 
   // Slicing: t[lower:upper:step]. Build a fresh sub-tuple at compile time.
@@ -764,7 +765,8 @@ void tuple_handler::handle_tuple_unpacking(
   if (!is_tuple_type(tuple_type))
   {
     throw std::runtime_error(
-      "Cannot unpack non-tuple type: " + tuple_type.tag().as_string());
+      "Cannot unpack non-tuple type: " +
+      struct_name_of(tuple_type).as_string());
   }
 
   const auto &targets = target["elts"];
@@ -1173,7 +1175,7 @@ exprt tuple_handler::handle_tuple_membership(
   {
     throw std::runtime_error(
       "Membership test on non-tuple struct type: " +
-      tuple_type.tag().as_string());
+      struct_name_of(tuple_type).as_string());
   }
 
   const auto &components = tuple_type.components();
