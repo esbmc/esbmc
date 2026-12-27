@@ -44,6 +44,8 @@ struct ranking_loopt
   // Guard, expressed positively (loop continues while this holds):
   // i.e. the negation of the IF guard. A relational compare a REL b.
   expr2tc guard;
+  // Whether the guard also holds on the first iteration (not in a do-while).
+  bool guarded_entry = true;
   // The body's set of straight-line execution paths. A non-branching body
   // produces exactly one path (the assignment sequence). A body with N
   // sequential `if (cond)`/`if (cond) else` blocks produces up to 2^N
@@ -1100,22 +1102,27 @@ bool recognize_loop(
   // when G).
   bool bottom_test = false;
   expr2tc pos_guard;
-  if (out.head->is_goto())
+  if (!out.back->is_goto() || !out.back->is_backwards_goto())
+    return false;
+  if (is_true(out.back->guard))
   {
-    // Top-test shape.
-    if (is_nil_expr(out.head->guard) || is_true(out.head->guard))
+    // Top-test shape. An IF that stays in the loop is a branch of the body of
+    // a loop without a guard.
+    if (
+      !out.head->is_goto() || out.head->targets.size() != 1 ||
+      out.head->targets.front()->location_number <= out.back->location_number ||
+      is_nil_expr(out.head->guard) || is_true(out.head->guard))
       return false;
     pos_guard = out.head->guard;
     make_not(pos_guard);
     simplify(pos_guard);
   }
-  else if (
-    out.back->is_goto() && out.back->is_backwards_goto() &&
-    !is_nil_expr(out.back->guard) && !is_true(out.back->guard))
+  else if (!is_nil_expr(out.back->guard))
   {
     // Bottom-test (do-while): the back edge carries the continue
     // condition directly.
     bottom_test = true;
+    out.guarded_entry = false;
     pos_guard = out.back->guard;
     simplify(pos_guard);
   }
@@ -1166,9 +1173,6 @@ bool recognize_loop(
   // Stash the map so the supporting-invariant synthesiser can rewrite
   // prefix `*p = c` assigns into seed constraints on the fresh scalar.
   out.deref_map = deref_map;
-
-  if (!out.back->is_goto() || !out.back->is_backwards_goto())
-    return false;
 
   out.paths.clear();
 
@@ -2900,7 +2904,9 @@ expr2tc synthesize_invariant(
           break;
         }
         make_not(neg);
-        expr2tc check = and2tc(and2tc(inv, rl.guard), rl.paths[pi].cond);
+        expr2tc check = and2tc(inv, rl.paths[pi].cond);
+        if (rl.guarded_entry)
+          check = and2tc(check, rl.guard);
         check = and2tc(check, neg);
         if (!is_unsat(check, options, ns))
         {
