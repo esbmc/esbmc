@@ -3157,6 +3157,14 @@ fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .to_string_no_crate_verbose()
             .starts_with("::collections::btree::")
 }
+// A raw pointer to a node of a `BTreeMap`. Its type is private to alloc, whose
+// pointers are to the start of a node.
+fn btree_node_pointer(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    let node = t.builtin_deref(true).and_then(|t| t.ty_adt_def());
+    node.is_some_and(|def| {
+        btree_item(tcx, def.did()) && tcx.item_name(def.did()).as_str() == "LeafNode"
+    })
+}
 // A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
 // `Pattern for &String`), of the `RawVec` a `Vec` holds, or the conversion of a
 // `Vec` to an array. Their bodies are field reads and pointer casts, except the
@@ -4933,12 +4941,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         Ok(())
     }
-    // The `Op::OffsetFrom` variant for an `==` or `!=` in this body. 2 if it asks
-    // whether two pointers are the same: in the crate, `ptr::eq`, `ptr::addr_eq`,
-    // `Rc::ptr_eq` and its like, or `NonNull`'s `==` and `!=` called by the crate.
-    // 3 if it finds the end of a range of a `BTreeMap`: both are pointers to
-    // nodes. Core's own compare the ends of one object.
-    fn identity(&self) -> usize {
+    // Whether a comparison in this body asks if two pointers are the same: in
+    // the crate, `ptr::eq`, `ptr::addr_eq`, `Rc::ptr_eq` and its like, or
+    // `NonNull`'s `==` and `!=` called by the crate. Core's own compare the
+    // ends of one object.
+    fn identity(&self) -> bool {
         let ids = self.ids.borrow();
         let named = |i: usize, names: &[&str]| {
             names.contains(&self.tcx.item_name(ids[i].0.def_id()).as_str())
@@ -4947,16 +4954,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         while ids[caller].2.is_some() && named(caller, &["eq", "ne"]) {
             caller = ids[caller].1;
         }
-        if ids[caller].2.is_none()
+        ids[caller].2.is_none()
             || named(self.index, &["ptr_eq", "addr_eq"])
             || self.tcx.def_path_str(self.body.source.def_id()) == "std::ptr::eq"
-        {
-            2
-        } else if btree_item(self.tcx, ids[caller].0.def_id()) {
-            3
-        } else {
-            1
-        }
     }
     // Whether core's sorts called this `wrapping_*` method. They step at most one
     // element out of the slice, and symex folds their pointers only if it sees
@@ -6499,9 +6499,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     s.rhs = self.operand(&pair.1)?;
                 }
             }
-            // Rust compares raw pointers by address: a thin one is cast to
-            // the address ESBMC's memory model gives it. A wide one also
-            // compares its metadata.
+            // Rust compares raw pointers by address, for a thin one the address
+            // ESBMC's memory model gives it. A wide one also compares its
+            // metadata.
             Rvalue::BinaryOp(op, pair)
                 if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr()
                     && !(thin_pointer(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx))
@@ -6560,16 +6560,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 // assertion that they are into one object or, for `==` and
                 // `!=` in the crate, that their addresses differ in any
                 // layout.
-                if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() {
+                let pointer = pair.0.ty(&self.body.local_decls, self.tcx);
+                if pointer.is_raw_ptr() {
                     let usize = self.tcx.types.usize;
                     let variant = match op {
-                        BinOp::Eq | BinOp::Ne => self.identity(),
+                        BinOp::Eq | BinOp::Ne if btree_node_pointer(self.tcx, pointer) => 3,
+                        BinOp::Eq | BinOp::Ne if self.identity() => 2,
                         _ => 1,
                     };
                     let failed = || self.fail::<()>(span, "raw pointer operation").unwrap_err();
                     self.build(usize, 0, Op::OffsetFrom, s.lhs)
                         .ok_or_else(failed)?;
-                    if let Some(distance) = self.pending.borrow_mut().last_mut() {
+                    {
+                        let mut pending = self.pending.borrow_mut();
+                        let distance = pending.last_mut().unwrap();
                         distance.rhs = s.rhs;
                         distance.variant = variant;
                     }

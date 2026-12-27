@@ -808,6 +808,7 @@ private:
   expr2tc into_function(const expr2tc &pointer) const;
   expr2tc address(const expr2tc &pointer) const;
   expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
+  expr2tc same_address(const expr2tc &a, const expr2tc &b) const;
   void pointer_to_fn(const rust_statementt &object);
   void align_allocation(
     const expr2tc &pointer,
@@ -2559,11 +2560,13 @@ expr2tc same_object_or_null(const expr2tc &a, const expr2tc &b)
 // `==` of raw pointers that satisfy distance_precondition: the addresses of two
 // live objects differ. Symex folds this if it knows the objects, which it does
 // not for the addresses alone.
-expr2tc same_address(const expr2tc &a, const expr2tc &b)
+expr2tc convertert::same_address(const expr2tc &a, const expr2tc &b) const
 {
+  const auto address_of = [this](const expr2tc &pointer) {
+    return cast_address(pointer, typecast2tc(size_type2(), pointer));
+  };
   return and2tc(
-    same_object_or_null(a, b),
-    equality2tc(typecast2tc(size_type2(), a), typecast2tc(size_type2(), b)));
+    same_object_or_null(a, b), equality2tc(address_of(a), address_of(b)));
 }
 
 std::pair<expr2tc, rust_typet>
@@ -2645,8 +2648,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::offset:
     return {add2tc(lhs->type, lhs, rhs), reference};
   // Elements from rhs to lhs; the statement asserts they share an object.
-  // The driver also emits it before a raw pointer comparison (variant 1: a null
-  // operand is accepted).
+  // The driver also emits it before a raw pointer comparison (the other
+  // variants: a null operand is accepted).
   case rust_opt::offset_from:
     return {
       cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
