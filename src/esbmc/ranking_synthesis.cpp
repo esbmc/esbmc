@@ -2887,18 +2887,12 @@ void collect_overflows(const expr2tc &e, std::vector<expr2tc> &out)
   e->foreach_operand([&out](const expr2tc &op) { collect_overflows(op, out); });
 }
 
-/// Search for measures that need not come from the guard. The variables are the
-/// ones the body assigns and that keep their value until the next iteration.
-/// A condition or a new value is left unconstrained if it is outside
-/// is_linear_scalar or its evaluation overflows a signed type (C17 6.5p5):
-/// `y = y - 1` must not be ranked by y because y stops at INT_MIN.
-bool synthesize_measures(
+/// The variables the body assigns and that keep their value until the next
+/// iteration.
+std::vector<expr2tc> state_variables(
   const ranking_loopt &rl,
   const goto_programt &body,
-  const expr2tc &inv,
-  const optionst &options,
-  const namespacet &ns,
-  std::vector<expr2tc> &measures)
+  const namespacet &ns)
 {
   // A variable declared in the loop, or in a callee inlined into it, starts
   // every iteration with an unknown value.
@@ -2928,7 +2922,22 @@ bool synthesize_measures(
         persists(a.lhs) &&
         std::find(state.begin(), state.end(), a.lhs) == state.end())
         state.push_back(a.lhs);
+  return state;
+}
 
+/// Search for measures over state_variables that need not come from the guard.
+/// A condition or a new value is left unconstrained if it is outside
+/// is_linear_scalar or its evaluation overflows a signed type (C17 6.5p5):
+/// `y = y - 1` must not be ranked by y because y stops at INT_MIN.
+bool synthesize_measures(
+  const ranking_loopt &rl,
+  const goto_programt &body,
+  const expr2tc &inv,
+  const optionst &options,
+  const namespacet &ns,
+  std::vector<expr2tc> &measures)
+{
+  const std::vector<expr2tc> state = state_variables(rl, body, ns);
   std::vector<ranking_transitiont> transitions;
   unsigned unknowns = 0;
   for (const auto &path : rl.paths)
@@ -3068,7 +3077,7 @@ bool prove_loop_terminates(
   // rather than burn solver time exploring an exponential of pairs
   // the user is unlikely to have written by hand.
   static constexpr size_t kMaxLexCandidates = 8;
-  if (candidates.size() >= 2 && candidates.size() <= kMaxLexCandidates)
+  if (candidates.size() <= kMaxLexCandidates)
   {
     for (size_t i = 0; i < candidates.size(); ++i)
     {
@@ -3142,7 +3151,7 @@ bool prove_loop_terminates(
   // measure and no 2-tuple suffices. With the same `kMaxLexCandidates`
   // cap (8) the triple count is bounded at 8*7*6 = 336; each triple
   // costs 1 floor SMT call plus |paths| decrease checks.
-  if (candidates.size() >= 3 && candidates.size() <= kMaxLexCandidates)
+  if (candidates.size() <= kMaxLexCandidates)
   {
     for (size_t i = 0; i < candidates.size(); ++i)
     {

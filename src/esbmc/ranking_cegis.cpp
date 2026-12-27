@@ -22,64 +22,103 @@ BigInt dot(const valuest &a, const valuest &b)
   return sum;
 }
 
-/// Weights w with s.w >= 0 for every sample s that make the sum of min(s.w, 1)
-/// largest, scaled to integers; all zero if no sum but 0 is possible.
-///
-/// The linear program is: maximise the sum of t_s subject to t_s <= s.w and
-/// t_s <= 1, over t >= 0 and w = u - v with u, v >= 0. Setting all variables to
-/// 0 is feasible, so the simplex method can start there. Its tableau holds
-/// integers over the common denominator @c den (Edmonds' integer pivoting), and
-/// Bland's rule keeps it from cycling.
-valuest maximal_weights(const std::vector<valuest> &samples, size_t n)
+/// The linear program behind maximal_weights: maximise the sum of t_s subject
+/// to t_s <= s.w and t_s <= 1 for every sample s, over t >= 0 and w = u - v
+/// with u, v >= 0. Setting all variables to 0 is feasible, so the simplex
+/// method can start there. Its tableau holds integers over the common
+/// denominator @c den (Edmonds' integer pivoting), and Bland's rule keeps it
+/// from cycling.
+class simplext
 {
-  const size_t m = samples.size(), cols = 2 * n + m, rhs = cols;
-  // Column j < cols is a nonbasic variable and row i a basic one; the last row
-  // is the objective. Variables: u, v, t, then the slacks of both constraints.
-  std::vector<valuest> tab(2 * m + 1, valuest(cols + 1, BigInt(0)));
-  std::vector<size_t> basic, nonbasic;
-  for (size_t j = 0; j < cols; j++)
-    nonbasic.push_back(j);
-  for (size_t i = 0; i < 2 * m; i++)
-    basic.push_back(cols + i);
-  for (size_t i = 0; i < m; i++)
+public:
+  simplext(const std::vector<valuest> &samples, size_t _n)
+    : n(_n),
+      rows(2 * samples.size()),
+      cols(2 * _n + samples.size()),
+      tab(rows + 1, valuest(cols + 1, BigInt(0)))
   {
-    for (size_t j = 0; j < n; j++)
+    const size_t m = samples.size();
+    for (size_t j = 0; j < cols; j++)
+      nonbasic.push_back(j);
+    for (size_t i = 0; i < rows; i++)
+      basic.push_back(cols + i);
+    for (size_t i = 0; i < m; i++)
     {
-      tab[i][j] = -samples[i][j];
-      tab[i][n + j] = samples[i][j];
+      for (size_t j = 0; j < n; j++)
+      {
+        tab[i][j] = -samples[i][j];
+        tab[i][n + j] = samples[i][j];
+      }
+      tab[i][2 * n + i] = 1;
+      tab[m + i][2 * n + i] = 1;
+      tab[m + i][cols] = 1;
+      tab[rows][2 * n + i] = -1;
     }
-    tab[i][2 * n + i] = 1;
-    tab[m + i][2 * n + i] = 1;
-    tab[m + i][rhs] = 1;
-    tab[2 * m][2 * n + i] = -1;
   }
 
-  BigInt den = 1;
-  while (true)
+  void maximise()
   {
-    size_t c = cols, r = 2 * m;
+    for (size_t c = entering(); c != cols; c = entering())
+      exchange(leaving(c), c);
+  }
+
+  /// The optimal w, times den.
+  valuest weights() const
+  {
+    valuest w(n, BigInt(0));
+    for (size_t i = 0; i < rows; i++)
+      if (basic[i] < n)
+        w[basic[i]] += tab[i][cols];
+      else if (basic[i] < 2 * n)
+        w[basic[i] - n] -= tab[i][cols];
+    return w;
+  }
+
+private:
+  const size_t n;
+  const size_t rows, cols;
+  // Column j < cols is a nonbasic variable and row i < rows a basic one; the
+  // last row is the objective and the last column the right-hand side.
+  // Variables: u, v, t, then the slacks of both constraints.
+  std::vector<valuest> tab;
+  std::vector<size_t> basic, nonbasic;
+  BigInt den = 1;
+
+  /// The column that improves the objective, or cols at the optimum.
+  size_t entering() const
+  {
+    size_t c = cols;
     for (size_t j = 0; j < cols; j++)
-      if (tab[2 * m][j] < 0 && (c == cols || nonbasic[j] < nonbasic[c]))
+      if (tab[rows][j] < 0 && (c == cols || nonbasic[j] < nonbasic[c]))
         c = j;
-    if (c == cols)
-      break;
-    for (size_t i = 0; i < 2 * m; i++)
+    return c;
+  }
+
+  /// The row that limits how far column @p c can grow.
+  size_t leaving(size_t c) const
+  {
+    size_t r = rows;
+    for (size_t i = 0; i < rows; i++)
     {
       if (tab[i][c] <= 0)
         continue;
-      if (r == 2 * m)
+      if (r == rows)
       {
         r = i;
         continue;
       }
-      const BigInt a = tab[i][rhs] * tab[r][c], b = tab[r][rhs] * tab[i][c];
+      const BigInt a = tab[i][cols] * tab[r][c], b = tab[r][cols] * tab[i][c];
       if (a < b || (a == b && basic[i] < basic[r]))
         r = i;
     }
-    assert(r < 2 * m); // the objective is at most m
+    assert(r < rows); // the objective is at most the number of samples
+    return r;
+  }
 
+  void exchange(size_t r, size_t c)
+  {
     const BigInt pivot = tab[r][c];
-    for (size_t i = 0; i <= 2 * m; i++)
+    for (size_t i = 0; i <= rows; i++)
     {
       if (i == r)
         continue;
@@ -93,13 +132,15 @@ valuest maximal_weights(const std::vector<valuest> &samples, size_t n)
     den = pivot;
     std::swap(basic[r], nonbasic[c]);
   }
+};
 
-  valuest weights(n, BigInt(0));
-  for (size_t i = 0; i < 2 * m; i++)
-    if (basic[i] < n)
-      weights[basic[i]] += tab[i][rhs];
-    else if (basic[i] < 2 * n)
-      weights[basic[i] - n] -= tab[i][rhs];
+/// Weights w with s.w >= 0 for every sample s that make the sum of min(s.w, 1)
+/// largest, scaled to integers; all zero if no sum but 0 is possible.
+valuest maximal_weights(const std::vector<valuest> &samples, size_t n)
+{
+  simplext program(samples, n);
+  program.maximise();
+  valuest weights = program.weights();
   BigInt divisor = 0;
   for (const BigInt &w : weights)
     for (BigInt a = w; a != 0;)
