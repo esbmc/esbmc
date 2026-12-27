@@ -1386,6 +1386,12 @@ bool solidity_convertert::get_call_expr(
       return false;
     }
 
+    // push() on a mapping_t array: already the new element
+    if (
+      new_expr.id() == "dereference" &&
+      callee_expr_json.value("memberName", "") == "push")
+      return false;
+
     if (new_expr.id() == "sideeffect")
     {
       // mapping(K=>V)[] push/pop: already a complete assign expression
@@ -1416,6 +1422,7 @@ bool solidity_convertert::get_call_expr(
       }
       if (
         func_id == "c:@F@_ESBMC_array_pop" ||
+        func_id == "c:@F@map_mapping_array_pop" ||
         func_id == "c:@F@_ESBMC_array_length")
         return false;
       if (func_id.compare(0, 11, "c:@F@bytes_") == 0)
@@ -1866,17 +1873,27 @@ bool solidity_convertert::get_contract_member_call_expr(
     // => map[0] or map_uint_get(ins , 0);
     if (get_sol_type(comp.type()) == SolidityGrammar::SolType::MAPPING)
     {
-      const bool is_new_expr = should_treat_as_new(base_cname);
+      const bool is_new_expr =
+        should_treat_as_new(base_cname) || is_mapping_array_handle(comp.type());
       const nlohmann::json *type_name = &member_decl_ref["typeName"];
       exprt value = comp;
       if (is_new_expr)
         value = member_exprt(base, comp.name(), comp.type());
-      typet value_t;
+      typet value_t = comp.type();
       for (const auto &arg : func_call_json["arguments"])
       {
         exprt pos;
         if (get_expr(arg, arg["typeDescriptions"], pos))
           return true;
+
+        if (is_mapping_array_handle(value_t))
+        {
+          value = get_mapping_array_element(value, value_t, pos, location);
+          type_name = &(*type_name)["baseType"];
+          if (get_type_description((*type_name)["typeDescriptions"], value_t))
+            return true;
+          continue;
+        }
 
         if (!type_name->contains("keyType"))
         {
@@ -2265,9 +2282,16 @@ bool solidity_convertert::get_index_access_expr(
   typet base_t;
   if (get_type_description(base_json["typeDescriptions"], base_t))
     return true;
+  if (is_mapping_array_handle(base_t))
+  {
+    new_expr = get_mapping_array_element(array, base_t, pos, location);
+    return false;
+  }
   if (get_sol_type(base_t) == SolidityGrammar::SolType::MAPPING)
   {
-    bool is_new_expr = should_treat_as_new(current_contractName);
+    // An element of a mapping_t array is a mapping_t in any contract.
+    bool is_new_expr =
+      should_treat_as_new(current_contractName) || !array.type().is_array();
 
     if (is_new_expr || base_json.contains("referencedDeclaration"))
     {
@@ -2291,6 +2315,18 @@ bool solidity_convertert::get_index_access_expr(
         return true;
       }
       gen_mapping_key_typecast(pos, location, key_t);
+
+      if (
+        !array.type().is_array() &&
+        val_sol_type == SolidityGrammar::SolType::STRUCT &&
+        !should_treat_as_new(current_contractName))
+      {
+        // As in get_new_mapping_index_access: a write would reach a copy.
+        log_error(
+          "Mappings to structs are not supported in an array of mappings that "
+          "is passed to a function");
+        return true;
+      }
 
       if (!is_new_expr)
       {
@@ -3770,6 +3806,21 @@ bool solidity_convertert::get_unary_operator_expr(
     exprt unary_sub;
     if (get_expr(expr["subExpression"], literal_type, unary_sub))
       return true;
+
+    // The entries of the mappings stay, so only the length is reset.
+    typet array_t;
+    if (
+      get_mapping_array_handle_type(
+        expr["subExpression"]["typeDescriptions"], array_t))
+    {
+      const locationt location = unary_sub.location();
+      if (get_sol_array_size(array_t) == "0")
+        new_expr =
+          get_mapping_array_member(unary_sub, array_t, "clear", location);
+      else
+        new_expr = code_skipt();
+      return false;
+    }
 
     // Resolve symbol types (e.g. structs) to their underlying type for gen_zero
     typet resolved_type = unary_sub.type();

@@ -29,6 +29,7 @@
 #include <util/expr/base_type.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_expr2string.h>
+#include <util/lang/c_sizeof.h>
 #include <util/lang/c_typecast.h>
 #include <util/lang/c_types.h>
 #include <util/config/config.h>
@@ -1506,6 +1507,56 @@ static void refuse_function_into_str(
       "' holds a str or a function depending on the path");
 }
 
+// An attribute holds a bytes value as a pointer to its elements. A local
+// array, such as the slice in `self.b = b"abcde"[1:3]` or a bytes local of
+// the method, dies with its scope, so the attribute points to a copy that
+// outlives it (#13426). Bytes are immutable, so the copy is not observable.
+exprt python_converter::outliving_bytes_store(
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &ast_node,
+  codet &target_block)
+{
+  // A slice with bounds known only at run time has no size to allocate.
+  if (
+    !lhs.is_member() || !lhs.type().is_pointer() ||
+    type_handler::is_list_type(lhs.type()) || !rhs.is_symbol() ||
+    !type_utils::is_bytes_array(rhs.type()) ||
+    !to_array_type(rhs.type()).size().is_constant())
+    return rhs;
+  const symbolt *local = symbol_table_.find_symbol(rhs.identifier());
+  const symbolt *alloca_func = symbol_table_.find_symbol("c:@F@__ESBMC_alloca");
+  if (!local || local->static_lifetime || !alloca_func)
+    return rhs;
+
+  const typet &array_type = rhs.type();
+  const pointer_typet ptr_type(array_type);
+  const locationt location = get_location_from_decl(ast_node);
+  symbolt &copy =
+    create_tmp_symbol(ast_node, "$bytes_copy$", ptr_type, exprt());
+  code_declt decl(symbol_expr(copy));
+  decl.location() = location;
+  target_block.copy_to_operands(decl);
+
+  // sizeof(T) lets goto_convert type the allocated object as the array.
+  exprt size("sizeof", size_type());
+  size.copy_to_operands(type_exprt(array_type), c_sizeof(array_type, ns));
+  code_function_callt alloc_call;
+  alloc_call.function() = symbol_expr(*alloca_func);
+  alloc_call.lhs() = symbol_expr(copy);
+  alloc_call.arguments().push_back(size);
+  alloc_call.type() = ptr_type;
+  alloc_call.location() = location;
+  target_block.copy_to_operands(alloc_call);
+
+  const exprt copied =
+    python_expr::build_dereference(symbol_expr(copy), array_type);
+  code_assignt fill(copied, rhs);
+  fill.location() = location;
+  target_block.copy_to_operands(fill);
+  return copied;
+}
+
 void python_converter::handle_assignment_type_adjustments(
   symbolt *lhs_symbol,
   exprt &lhs,
@@ -2821,18 +2872,38 @@ static bool contains_dict_comprehension(const nlohmann::json &node)
          std::any_of(node.begin(), node.end(), contains_dict_comprehension);
 }
 
+// The variables a walrus in @p node binds, as they are before it runs.
+void python_converter::save_walrus_targets(
+  const nlohmann::json &node,
+  std::vector<symbolt> &saved) const
+{
+  if (node.is_object() && node.value("_type", "") == "NamedExpr")
+  {
+    const std::string id =
+      resolve_name_symbol_id(node["target"].value("id", ""));
+    if (const symbolt *symbol = symbol_table_.find_symbol(id))
+      saved.push_back(*symbol);
+  }
+  if (node.is_structured())
+    for (const auto &child : node)
+      save_walrus_targets(child, saved);
+}
+
 exprt python_converter::probe_rhs_type(
   const nlohmann::json &value,
   const std::function<exprt()> &convert)
 {
   code_blockt dropped;
   code_blockt *saved_block = current_block;
-  // A walrus records the element types of the value it binds.
+  // A walrus records the element types of the value it binds, and retypes its
+  // target, which the operands before it must still read as it was (#13230).
   std::optional<element_type_registry> saved_types;
+  std::vector<symbolt> targets;
   if (contains_named_expr(value))
   {
     current_block = &dropped;
     saved_types = element_type_registry_;
+    save_walrus_targets(value, targets);
   }
   // A dict comprehension plants its loop, and the calls in it, which the real
   // build then runs a second time (#13312).
@@ -2844,6 +2915,12 @@ exprt python_converter::probe_rhs_type(
     in_rhs_type_probe_ = saved_probe;
     if (saved_types)
       element_type_registry_ = std::move(*saved_types);
+    for (const symbolt &target : targets)
+      if (symbolt *symbol = symbol_table_.find_symbol(target.id))
+      {
+        symbol->set_type(target.get_type());
+        symbol->set_value(target.get_value());
+      }
   };
   exprt probed;
   try
@@ -7408,9 +7485,80 @@ std::string python_converter::flow_rhs_class(const nlohmann::json &rhs) const
   return "";
 }
 
+/// How many nodes under @p node store or delete an attribute named @p attr.
+static size_t
+attribute_stores(const nlohmann::json &node, const std::string &attr)
+{
+  size_t stores = node.is_object() && node.value("_type", "") == "Attribute" &&
+                  node.value("attr", "") == attr && node.contains("ctx") &&
+                  node["ctx"].value("_type", "") != "Load";
+  for (const auto &child : node)
+    if (child.is_structured())
+      stores += attribute_stores(child, attr);
+  return stores;
+}
+
+/// How many targets of the top-level assignments of the `__init__` of a class
+/// in @p body are an attribute named @p attr.
+static size_t
+init_attribute_stores(const nlohmann::json &body, const std::string &attr)
+{
+  const auto is_store = [&attr](const nlohmann::json &target) {
+    return target.value("_type", "") == "Attribute" &&
+           target.value("attr", "") == attr;
+  };
+  size_t stores = 0;
+  for (const auto &cls : body)
+  {
+    if (cls.value("_type", "") != "ClassDef")
+      continue;
+    for (const auto &method : cls["body"])
+      if (method.value("name", "") == "__init__")
+        for (const auto &stmt : method["body"])
+        {
+          const nlohmann::json targets =
+            stmt.value("_type", "") == "AnnAssign"
+              ? nlohmann::json::array({stmt["target"]})
+              : stmt.value("targets", nlohmann::json::array());
+          stores += std::count_if(targets.begin(), targets.end(), is_store);
+        }
+  }
+  return stores;
+}
+
+std::string python_converter::held_instance_class(const nlohmann::json &rhs)
+{
+  const std::string attr = rhs.value("attr", "");
+  const size_t init_stores = init_attribute_stores((*ast_json)["body"], attr);
+  if (init_stores == 0)
+    return "";
+  const typet type = probe_expr(rhs).type();
+  if (
+    !is_user_class_struct_type(type) ||
+    attribute_stores(*ast_json, attr) != init_stores)
+    return "";
+  return class_name_of(type);
+}
+
+exprt python_converter::held_instance_reference(
+  const nlohmann::json &ast_node,
+  const nlohmann::json &target,
+  const exprt &rhs)
+{
+  if (
+    target.value("_type", "") != "Name" || !ast_node.contains("value") ||
+    ast_node["value"].value("_type", "") != "Attribute" ||
+    !is_user_class_struct_type(rhs.type()) ||
+    held_instance_class(ast_node["value"]).empty())
+    return rhs;
+  return gen_address_of(rhs);
+}
+
 std::string python_converter::alias_rhs_class(const nlohmann::json &rhs)
 {
   const std::string cls = flow_rhs_class(rhs);
+  if (cls.empty() && rhs.value("_type", "") == "Attribute")
+    return held_instance_class(rhs);
   if (!cls.empty() || rhs.value("_type", "") != "Name")
     return cls;
   symbol_id sid = create_symbol_id();
@@ -7496,7 +7644,7 @@ bool python_converter::needs_fresh_retype_slot(
     !python_expr::is_void_pointer(rhs.type());
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
-         is_bytes_resize_rebind(lhs, rhs, lhs_id, sid) ||
+         is_bytes_retype_rebind(lhs, rhs, lhs_id, sid) ||
          is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
 }
 
@@ -7629,8 +7777,17 @@ static bool resizes_bytes(const typet &from, const typet &to)
          from != to;
 }
 
+// A bytes rebound to a value of another kind, such as an int or a str. An
+// unknown type, or an int array or pointer, may still hold a bytes.
+static bool leaves_bytes(const typet &from, const typet &to)
+{
+  return type_utils::is_bytes_array(from) && !to.is_empty() && !to.is_code() &&
+         !python_expr::is_void_pointer(to) && !type_utils::is_bytes_value(to) &&
+         !(to.is_array() && to.subtype() == from.subtype());
+}
+
 // A bytes rebound to another length where it cannot get its own symbol (see
-// is_bytes_resize_rebind).
+// is_bytes_retype_rebind).
 void python_converter::reject_bytes_resize(
   const symbolt &symbol,
   const typet &type) const
@@ -7639,6 +7796,17 @@ void python_converter::reject_bytes_resize(
     throw std::runtime_error(
       "TypeError: rebinding a bytes to another length inside a branch or "
       "loop, or while a function uses it, is not supported");
+}
+
+// The same for a bytes rebound to a value of another kind.
+void python_converter::reject_bytes_retype(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (symbol.get_value().is_not_nil() && leaves_bytes(symbol.get_type(), type))
+    throw std::runtime_error(
+      "TypeError: rebinding a bytes to another type inside a branch or loop, "
+      "or while a function uses it, is not supported");
 }
 
 // A number parameter, or a local in a branch, rebound to a list where it
@@ -7718,9 +7886,10 @@ static bool is_used_by_nested_scope(
   const std::string &name,
   bool nested = false);
 
-// A bytes rebound to one of another length: the length lives in the array's
-// type, so retyping the symbol in place would garble every earlier read.
-bool python_converter::is_bytes_resize_rebind(
+// A bytes rebound to one of another length, or to a value of another kind: the
+// length lives in the array's type, so retyping the symbol in place would
+// garble every earlier read.
+bool python_converter::is_bytes_retype_rebind(
   const exprt &lhs,
   const exprt &rhs,
   const std::string &lhs_id,
@@ -7729,7 +7898,8 @@ bool python_converter::is_bytes_resize_rebind(
   // A while test counts as a loop: it runs again after a walrus in it.
   return block_nesting_ == function_body_depth_ + 1 && numpy_loop_depth_ == 0 &&
          sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
-         resizes_bytes(lhs.type(), rhs.type()) &&
+         (resizes_bytes(lhs.type(), rhs.type()) ||
+          leaves_bytes(lhs.type(), rhs.type())) &&
          symbol_table_.find_symbol(lhs_id)->get_value().is_not_nil() &&
          !is_used_by_nested_scope(current_scope_body(), sid.get_object());
 }
@@ -9551,6 +9721,8 @@ void python_converter::get_var_assign(
         // Fall through: the normal assignment handling below now stores rhs
         // into the new, type-matched symbol.
       }
+      else
+        reject_bytes_retype(*lhs_symbol, rhs.type());
     }
 
     reject_bool_to_int_retype(lhs_symbol, rhs.type(), ast_node);
@@ -9611,6 +9783,7 @@ void python_converter::get_var_assign(
       get_location_from_decl(ast_node),
       target_block);
 
+    rhs = outliving_bytes_store(lhs, rhs, ast_node, target_block);
     // Handle type adjustments
     handle_assignment_type_adjustments(
       lhs_symbol, lhs, rhs, lhs_type, ast_node, is_ctor_call);
@@ -9735,6 +9908,8 @@ void python_converter::get_var_assign(
       return;
     }
 
+    // `r = p.q` binds the instance the attribute holds (#13416).
+    rhs = held_instance_reference(ast_node, target, rhs);
     // A tuple member read (`b = t[1]`) yields the stored `Cls*`.
     bind_class_reference(lhs_symbol, lhs, rhs);
     adjust_statement_types(lhs, rhs);
@@ -10922,8 +11097,6 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   // A while test re-evaluates after the body, so no pre-loop literal holds.
   const bool is_while = ast_node.value("_type", "") == "While";
   const loop_depth_guard loop_guard(numpy_loop_depth_, is_while);
-  const loop_depth_guard conditional_guard(
-    conditional_expr_depth_, ast_node.value("_type", "") == "IfExp");
   str_value_scope_guard test_guard(
     symbol_table_, str_valued_symbols_, is_while, is_while);
 
@@ -11489,6 +11662,9 @@ exprt python_converter::get_ifexp_arm(
   const char *arm,
   code_blockt &effects)
 {
+  // Only an arm runs on one path; the test always runs, so a read in it may
+  // be taken out before a later call (#13153).
+  const loop_depth_guard conditional_guard(conditional_expr_depth_, true);
   code_blockt *saved_block = current_block;
   const nlohmann::json *saved_result = lambda_result_;
   current_block = &effects;

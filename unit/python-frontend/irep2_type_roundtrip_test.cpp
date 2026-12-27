@@ -1249,3 +1249,35 @@ TEST_CASE(
     REQUIRE(t != list_type);
   }
 }
+
+TEST_CASE(
+  "struct_name_of gives the name of a struct and nothing else",
+  "[python-frontend][irep2][struct-name]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  struct_typet pair;
+  pair.tag("tag-Pair");
+  // migrate_type crashes on an array without a size.
+  struct_typet holds_unsized = pair;
+  holds_unsized.components().emplace_back(
+    "a", "a", array_typet(int_type(), nil_exprt()));
+  for (const typet &t : std::vector<typet>{pair, holds_unsized})
+    REQUIRE(struct_name_of(t) == "tag-Pair");
+
+  union_typet union_type;
+  union_type.tag("tag-Pair");
+  for (const typet &t : std::vector<typet>{
+         struct_typet(),
+         union_type,
+         symbol_typet("tag-Pair"),
+         pointer_typet(pair),
+         array_typet(pair, from_integer(4, size_type())),
+         typet(),
+         static_cast<const typet &>(get_nil_irep())})
+  {
+    INFO(t.pretty());
+    REQUIRE(struct_name_of(t).empty());
+  }
+}

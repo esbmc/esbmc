@@ -372,11 +372,35 @@ protected:
   /// module.
   bool resolves_classes_ = false;
 
+  /// Whether a name bound to a def, as `f` by `f = k`, resolves to the def.
+  bool resolves_def_aliases_ = false;
+
   bool defines(size_t module, const std::string &func) const
   {
     const nlohmann::json &body = modules_[module].read->at("body");
-    return find_function(body, func) != nullptr ||
+    return find_function(body, def_named(module, func)) != nullptr ||
            (resolves_classes_ && class_defined(body, func));
+  }
+
+  /// The def a call to @p name in @p module reaches: `k` when the module binds
+  /// @p name once, by `name = k`, and the def `k` once, else @p name. The
+  /// preprocessor reads such an alias as `k` in its own module only, so a call
+  /// from another module would miss `k` (#13182).
+  std::string def_named(size_t module, const std::string &name) const
+  {
+    if (!resolves_def_aliases_)
+      return name;
+    const nlohmann::json &ast = *modules_[module].read;
+    const nlohmann::json *value = json_utils::top_level_value(ast, name);
+    if (
+      !value || !is_node(*value, "Name") ||
+      json_utils::count_name_bindings(ast, name) != 1)
+      return name;
+    const std::string def = (*value)["id"];
+    return find_function(ast["body"], def) && !shadowing_names_.count(def) &&
+               json_utils::count_name_bindings(ast, def) == 1
+             ? def
+             : name;
   }
 
   static bool class_defined(const nlohmann::json &body, const std::string &name)
@@ -1040,6 +1064,7 @@ public:
     : call_resolver(modules)
   {
     resolves_classes_ = true;
+    resolves_def_aliases_ = true;
     for (const auto &module : modules_)
       collect_base_names(module.read->at("body"));
   }
@@ -1186,13 +1211,13 @@ private:
   {
     if (std::optional<call_target> method = resolve_method(func, caller))
       return method;
-    const std::string name = callee_key(func, caller);
     const std::optional<size_t> callee = resolve_callee(func, caller);
     if (
       !callee || (is_node(func, "Name") && !import_of(func["id"], caller) &&
                   json_utils::count_name_bindings(
                     *modules_[caller].read, func["id"].get<std::string>()) > 1))
       return std::nullopt;
+    const std::string name = def_named(*callee, callee_key(func, caller));
     const nlohmann::json &body = modules_[*callee].read->at("body");
     const bool plain = find_function(body, name) != nullptr;
     return call_target{
@@ -1404,19 +1429,44 @@ private:
     return "";
   }
 
+  /// Poison @p name and the def it names in any module, as `k` after
+  /// `name = k`.
+  void poison_def(const std::string &name)
+  {
+    poisoned_.insert(name);
+    for (size_t module = 0; module < modules_.size(); ++module)
+      poisoned_.insert(def_named(module, name));
+  }
+
   /// Poison @p name and every function some module imports as @p name, whose
   /// calls through that alias this pass may not see.
   void poison(const std::string &name)
   {
     if (name.empty())
       return;
-    poisoned_.insert(name);
+    poison_def(name);
     for (const auto &module : modules_)
       for (const auto &stmt : module.read->at("body"))
         if (is_node(stmt, "ImportFrom"))
           for (const auto &alias : stmt["names"])
             if (alias["asname"] == name)
-              poisoned_.insert(alias["name"].get<std::string>());
+              poison_def(alias["name"].get<std::string>());
+  }
+
+  /// Whether @p node is the `f = k` def_named reads `f` through. It passes `k`
+  /// on to the calls of `f` alone, which reach `k`.
+  bool binds_def_alias(const nlohmann::json &node, size_t module) const
+  {
+    const bool assign = is_node(node, "Assign") && node["targets"].size() == 1;
+    if (!assign && !is_node(node, "AnnAssign"))
+      return false;
+    const nlohmann::json &target = assign ? node["targets"][0] : node["target"];
+    if (!is_node(target, "Name"))
+      return false;
+    const std::string name = target["id"];
+    return json_utils::top_level_value(*modules_[module].read, name) ==
+             &node["value"] &&
+           def_named(module, name) != name;
   }
 
   static bool opens_scope(const nlohmann::json &node)
@@ -1441,7 +1491,7 @@ private:
         visit(elem, module, scope, false, in_annotation);
       return;
     }
-    if (!node.is_object())
+    if (!node.is_object() || binds_def_alias(node, module))
       return;
 
     if (!is_callee && !in_annotation)
