@@ -1619,7 +1619,9 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    path.starts_with("::format::") || path.starts_with("::collections::")
+    ["::format::", "::collections::", "::locks::"]
+        .iter()
+        .any(|m| path.starts_with(m))
 }
 // The module of `runtime.rs` with the model of `def`, an item of std's `HashMap`
 // or `HashSet`, of their iterators or of the entries of a map.
@@ -2887,6 +2889,28 @@ fn sync_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 ty::Adt(adt, _) if in_mutex(adt.did())
             )
         })
+}
+// macOS's `pthread_mutex_t`, whose destructor frees nothing.
+fn is_pthread_mutex<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _)
+        if tcx.def_path_str(def.did()) == "std::sys::pal::unix::sync::mutex::Mutex")
+}
+// The `pthread_mutex_t` of macOS's `Mutex` if `t` is a reference to one or to the
+// `OnceBox` in it.
+fn pthread_mutex_of<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = *t.builtin_deref(true)?.kind() else {
+        return None;
+    };
+    match tcx.def_path_str(def.did()).as_str() {
+        "std::sys::sync::mutex::pthread::Mutex" => {
+            let field = def.non_enum_variant().fields[rustc_abi::FieldIdx::ZERO].ty(tcx, args);
+            pthread_mutex_of(tcx, Ty::new_imm_ptr(tcx, field))
+        }
+        "std::sys::sync::once_box::OnceBox" => {
+            Some(args.type_at(0)).filter(|&t| is_pthread_mutex(tcx, t))
+        }
+        _ => None,
+    }
 }
 // A method of std's `LocalKey` or of the storage `thread_local!` declares.
 fn thread_local_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -4255,8 +4279,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
-        // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`).
+        // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`). A
+        // `*mut ()` may be the state of macOS's `RwLock`: an integer, which symex
+        // propagates through the cast back only if it is made by one.
         if thin_pointer(self.tcx, t)
+            && t.builtin_deref(true) != Some(self.tcx.types.unit)
             && value
                 .try_to_scalar_int()
                 .is_some_and(|v| v.to_bits(v.size()) == 0)
@@ -5068,7 +5095,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         ]);
         Ok(statements)
     }
-    // The function being lowered was reached from std's futex `RwLock`, whose
+    // The function being lowered was reached from std's `RwLock`, whose
     // weak compare-exchanges sit in retry loops: a spurious failure only adds
     // a retry, so it is not modelled (it would make the loops unbounded).
     fn in_rwlock(&self) -> bool {
@@ -5076,7 +5103,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let mut index = self.index;
         loop {
             let (instance, parent, _) = ids[index];
+            // A method of a trait impl is `<RwLockWriteGuard<'_, T> as Drop>::drop`.
             let path = self.tcx.def_path_str(instance.def_id());
+            let path = path.trim_start_matches('<');
             if path.starts_with("std::sys::sync::rwlock::") || path.starts_with("std::sync::RwLock")
             {
                 return true;
@@ -5105,6 +5134,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         // others compare it by address or do arithmetic on it. `atomic_umax`
         // compares unsigned, `atomic_max` signed.
         let moves = matches!(name, "atomic_load" | "atomic_store" | "atomic_xchg");
+        if !moves && thin_pointer(self.tcx, element) && self.in_rwlock() {
+            return self.lock_state(name, args, destination, span);
+        }
         if !(moves || element.is_integral())
             || ordered && name.starts_with("atomic_u") == element.is_signed()
         {
@@ -5220,6 +5252,97 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             _ => Err(error()),
         }
+    }
+    // An atomic intrinsic on the state of macOS's `RwLock`, a pointer that holds
+    // flags and a count of readers. With one thread no waiter queues, so it is
+    // never the address of an object, and it is compared and changed as one.
+    fn lock_state(
+        &self,
+        name: &str,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+        destination: Place<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<Vec<Statement>, String> {
+        let error = || self.fail::<()>(span, "atomic operation").unwrap_err();
+        let usize = self.tcx.types.usize;
+        let (id, mut projection) = self.operand_place(&args[0].node)?;
+        projection.push(Projection::Deref);
+        let state = self.slot(id, projection);
+        let (dst_id, dst_projection) = self.place(destination)?;
+        let field = |i| {
+            let projection = [&dst_projection[..], &[Projection::Field(i)]].concat();
+            self.slot(dst_id, projection)
+        };
+        let address = |pointer| self.build(usize, 0, Op::Cast, pointer).ok_or_else(error);
+        let statement = |op, dst, lhs, rhs| Statement {
+            op,
+            dst,
+            lhs,
+            rhs,
+            ..Default::default()
+        };
+        let unit = FfiOperand::default();
+        let old = address(state)?;
+        match (name, args) {
+            ("atomic_or", [_, bits]) => {
+                let next = self.build(usize, 0, Op::BitOr, old).ok_or_else(error)?;
+                self.pending.borrow_mut().last_mut().unwrap().rhs = self.operand(&bits.node)?;
+                let dst = self.slot(dst_id, dst_projection.clone());
+                Ok(vec![
+                    statement(Op::Use, dst, state, unit),
+                    statement(Op::IntToPtr, state, next, unit),
+                ])
+            }
+            ("atomic_cxchg" | "atomic_cxchgweak", [_, expected, new]) => {
+                let expected = address(self.operand(&expected.node)?)?;
+                let operands: Box<[FfiOperand]> = Box::new([field(1)]);
+                let store = Statement {
+                    operands: Slice::from_slice(&operands),
+                    ..statement(Op::Select, state, self.operand(&new.node)?, field(0))
+                };
+                self.arena.borrow_mut().operands.push(operands);
+                Ok(vec![
+                    statement(Op::Use, field(0), state, unit),
+                    statement(Op::Eq, field(1), old, expected),
+                    store,
+                ])
+            }
+            _ => Err(error()),
+        }
+    }
+    // A call of `lock`, `try_lock` or `unlock` on macOS's `pthread_mutex_t`, whose
+    // first word is 1 while it is locked and 0 otherwise. Returns whether it was
+    // unlocked before.
+    fn pthread_mutex(
+        &self,
+        method: &str,
+        mutex: &Operand<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<FfiOperand, String> {
+        let error = || self.fail::<()>(span, "call").unwrap_err();
+        let (id, mut projection) = self.operand_place(mutex)?;
+        let mut t = mutex.ty(&self.body.local_decls, self.tcx);
+        while !t.is_integral() {
+            let (step, next) = match t.kind() {
+                ty::Adt(..) => (Projection::Field(0), components(self.tcx, t)[0]),
+                _ => (Projection::Deref, t.builtin_deref(true).ok_or_else(error)?),
+            };
+            projection.push(step);
+            t = next;
+        }
+        let word = self.slot(id, projection);
+        let ty = scalar(t).ok_or_else(error)?;
+        let unlocked = self
+            .build(self.tcx.types.bool, 0, Op::Eq, word)
+            .ok_or_else(error)?;
+        let mut pending = self.pending.borrow_mut();
+        pending.last_mut().unwrap().rhs = FfiOperand::bits(ty, 0);
+        pending.push(Statement {
+            dst: word,
+            lhs: FfiOperand::bits(ty, u128::from(method != "unlock")),
+            ..Default::default()
+        });
+        Ok(unlocked)
     }
     fn untuple(&self, op: &Operand<'tcx>) -> Result<Vec<FfiOperand>, String> {
         let ty::Tuple(fields) = op.ty(&self.body.local_decls, self.tcx).kind() else {
@@ -5841,9 +5964,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             // `usize as *const T`: the address is the integer, and an address
             // that is no live object's fails the dereference's validity check.
-            Rvalue::Cast(CastKind::PointerWithExposedProvenance, o, to)
-                if thin_pointer(self.tcx, *to)
-                    && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
+            // `ptr::without_provenance` makes one by a transmute; macOS's `RwLock`
+            // keeps its state in it.
+            Rvalue::Cast(
+                kind @ (CastKind::PointerWithExposedProvenance | CastKind::Transmute),
+                o,
+                to,
+            ) if (*kind != CastKind::Transmute || self.in_rwlock())
+                && thin_pointer(self.tcx, *to)
+                && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
             {
                 if !matches!(to.kind(), ty::RawPtr(t, _) if t.is_unit()) {
                     self.fn_address_read(span);
@@ -7299,7 +7428,8 @@ fn lower<'tcx>(
             // Generic bodies drop their by-value parameters; the drop of a
             // type without drop glue does nothing.
             TerminatorKind::Drop { place, target, .. }
-                if !place.ty(&body.local_decls, tcx).ty.needs_drop(tcx, env) =>
+                if !place.ty(&body.local_decls, tcx).ty.needs_drop(tcx, env)
+                    || is_pthread_mutex(tcx, place.ty(&body.local_decls, tcx).ty) =>
             {
                 t.op = Op::Goto;
                 t.target = target.as_usize();
@@ -7743,6 +7873,34 @@ fn lower<'tcx>(
                     }
                 }
                 match (krate, name.as_str(), &args[..], target) {
+                    // The first use of a macOS `Mutex` allocates its `pthread_mutex_t`.
+                    // Its destructor frees it, unless a forgotten guard left it locked.
+                    ("std", "std::sys::sync::once_box::OnceBox::<T>::get_or_init", [once, _], Some(target))
+                    | ("core", "std::ops::Drop::drop", [once], Some(target))
+                        if pthread_mutex_of(tcx, once.node.ty(&body.local_decls, tcx)).is_some() =>
+                    {
+                        let mutex = pthread_mutex_of(tcx, once.node.ty(&body.local_decls, tcx)).unwrap();
+                        let model = if args.len() == 1 { "drop" } else { "get_or_init" };
+                        let slot = Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, Ty::new_mut_ptr(tcx, mutex));
+                        let span = term.source_info.span;
+                        let once = ctx.build(slot, 0, Op::Cast, ctx.operand(&once.node)?);
+                        let (Some(once), Some(model)) =
+                            (once, runtime_item(tcx, &["locks", model]))
+                        else {
+                            return ctx.fail(span, "call");
+                        };
+                        let args = tcx.mk_args(&[mutex.into()]);
+                        call_args.push(once);
+                        t.op = Op::Call;
+                        t.dst = ctx.local(*destination)?;
+                        t.callee = ctx.function_index(ty::Instance::new_raw(model, args), span)?;
+                        t.target = target.as_usize();
+                    }
+                    // `*mut T::mask`, which macOS's `RwLock` applies to a node of its
+                    // queue of waiting threads.
+                    ("core", "std::intrinsics::ptr_mask", [_, _], _) if ctx.in_rwlock() => {
+                        t.op = Op::Unreachable;
+                    }
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
                         t.dst = ctx.local(*destination)?;
@@ -8719,6 +8877,36 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "deadlock: Mutex locked by the current thread".into();
                     }
+                    (
+                        "std",
+                        path @ ("std::sys::pal::unix::sync::mutex::Mutex::lock"
+                        | "std::sys::pal::unix::sync::mutex::Mutex::try_lock"
+                        | "std::sys::pal::unix::sync::mutex::Mutex::unlock"),
+                        [mutex],
+                        Some(target),
+                    ) => {
+                        let method = path.rsplit("::").next().unwrap_or_default();
+                        let unlocked =
+                            ctx.pthread_mutex(method, &mutex.node, term.source_info.span)?;
+                        ctx.flush(&mut stmts, line);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                        match method {
+                            "lock" => {
+                                t.op = Op::Assert;
+                                t.arg = unlocked;
+                                t.expected = 1;
+                                message = "deadlock: Mutex locked by the current thread".into();
+                            }
+                            "try_lock" => stmts.push(Statement {
+                                line,
+                                dst: ctx.local(*destination)?,
+                                lhs: unlocked,
+                                ..Default::default()
+                            }),
+                            _ => {}
+                        }
+                    }
                     // Reached only when the panic count is non-zero; a panic aborts
                     // (`-Cpanic=abort`), so no thread is panicking and a mutex is
                     // never poisoned.
@@ -8746,13 +8934,25 @@ fn lower<'tcx>(
                     (
                         "std",
                         "std::sys::sync::rwlock::futex::RwLock::read_contended"
-                        | "std::sys::sync::rwlock::futex::RwLock::write_contended",
-                        [_],
+                        | "std::sys::sync::rwlock::futex::RwLock::write_contended"
+                        | "std::sys::sync::rwlock::queue::RwLock::lock_contended",
+                        [..],
                         _,
                     ) => {
                         t.op = Op::Panic;
                         message = "deadlock: RwLock locked by the current thread".into();
                     }
+                    // `RwLockWriteGuard::downgrade` with readers waiting, and macOS's slow
+                    // paths for a lock with threads queued on it.
+                    (
+                        "std",
+                        "std::sys::pal::unix::futex::futex_wake_all"
+                        | "std::sys::sync::rwlock::queue::RwLock::read_unlock_contended"
+                        | "std::sys::sync::rwlock::queue::RwLock::unlock_contended"
+                        | "std::sys::sync::rwlock::queue::RwLock::downgrade_slow",
+                        [..],
+                        _,
+                    ) => t.op = Op::Unreachable,
                     // Reached only with a waiting bit set, which only the slow paths
                     // above set.
                     ("std", "std::sys::sync::rwlock::futex::RwLock::wake_writer_or_readers", [_, _], Some(target)) => {

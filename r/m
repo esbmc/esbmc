@@ -1,0 +1,29 @@
+OK arc_mutex_slice_fail
+OK arc_mutex_slice_pass
+OK arc_mutex_dyn_pass
+OK arc_mutex_dyn_fail
+OK mutex_drop_glue_pass
+OK mutex_arc_pass
+OK mutex_forget_guard_fail
+OK mutex_into_inner_pass
+OK mutex_forget_guard_pass
+OK hash_map_mutex_pass
+OK mutex_lock_pass
+OK mutex_relock_fail
+OK mutex_static_pass
+OK mutex_try_lock_fail
+BAD rwlock_downgrade_fail EXPECTED TO FIND: ['deadlock: RwLock locked by the current thread$', '^VERIFICATION FAILED$']|unsupported Rust call at /root/.rustup/toolchains/nightly-2026-05-01-x86_64-unknown-linux-gnu/lib/rustlib/
+OK mutex_value_fail
+OK mutex_unlock_pass
+BAD rwlock_downgrade_pass EXPECTED TO FIND: ['^VERIFICATION SUCCESSFUL$']|unsupported Rust call at /root/.rustup/toolchains/nightly-2026-05-01-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/sync/rwlock/futex
+OK mutex_try_lock_pass
+OK rwlock_read_while_write_fail
+OK rwlock_into_inner_pass
+OK rwlock_drop_glue_pass
+OK rwlock_read_write_pass
+OK rwlock_static_pass
+OK rwlock_try_write_fail
+OK rwlock_value_fail
+OK rwlock_try_pass
+OK rwlock_two_readers_pass
+OK rwlock_write_while_read_fail

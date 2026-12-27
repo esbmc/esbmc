@@ -254,9 +254,9 @@ and `HashSet` with the default hasher, basic `String` operations, `format!` with
 `{:?}`, `{:x}`, `{:o}` and `{:b}` placeholders of common types, also with a
 constant width, alignment and sign, `Rc` and `rc::Weak`, `Arc` (without
 `downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
-single-threaded atomics, drop glue and user `Drop` impls. On macOS, `Mutex` and
-`RwLock` are rejected. `print!` and `println!` with scalar and `&str` arguments
-are accepted; their output is not modelled.
+single-threaded atomics, drop glue and user `Drop` impls.
+`print!` and `println!` with scalar and `&str` arguments are accepted; their
+output is not modelled.
 
 **Statics.** Immutable statics, `static mut` accessed in `unsafe` code,
 statics with interior mutability, and `extern` statics of scalar type, which
