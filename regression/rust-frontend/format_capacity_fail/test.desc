@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: format!\("ab\{n\}"\)\.capacity\(\) >= 5
+^VERIFICATION FAILED$
