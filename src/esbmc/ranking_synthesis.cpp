@@ -28,6 +28,7 @@ namespace
 ///   GOTO loop_head
 /// We record the guard relation operands and the body's assignment
 /// effects so the ranking obligations can be built.
+/// A nil @ref lhs marks an ASSUME of @ref rhs at this point of the body.
 struct assignt
 {
   expr2tc lhs;
@@ -58,13 +59,6 @@ struct ranking_loopt
     expr2tc cond; // path condition, defaults to true
   };
   std::vector<loop_patht> paths;
-  // Predicates from ASSUME instructions encountered while parsing the
-  // body. These hold at the loop head on every iteration (an ASSUME
-  // that didn't hold would have killed the path symex-side, so any
-  // execution reaching back to the head satisfies them). Treated as
-  // additional invariant facts conjoined into `inv` during the
-  // discharge of ranking obligations.
-  std::vector<expr2tc> body_assumes;
   // Substitution map: `*p` (loop-invariant dereference) → fresh scalar
   // symbol. Used by the supporting-invariant synthesiser to rewrite
   // prefix instructions of the form `*p = c` into a synthetic scalar
@@ -775,7 +769,6 @@ bool collect_straight_line(
   std::vector<assignt> &out,
   const std::set<expr2tc> &exempt_derefs = {},
   const goto_functionst *goto_functions = nullptr,
-  std::vector<expr2tc> *out_assumes = nullptr,
   const loop_skipt *loop_skip = nullptr,
   const std::map<expr2tc, expr2tc> *deref_map = nullptr,
   const std::set<expr2tc> *elidable_write_targets = nullptr)
@@ -832,19 +825,16 @@ bool collect_straight_line(
       ++it;
       continue;
     }
-    // ASSUME instruction. The predicate holds at this body point on
-    // every path that reaches here; in a single-pass straight-line
-    // body, that's equivalent to holding at the loop head every
-    // iteration. Record it for the caller to conjoin into the
-    // invariant during the proof discharge. Memory-touching or
-    // sideeffect predicates are skipped (we can't lower them safely).
+    // Kept in program order: the predicate constrains the state here, which
+    // later assigns may change before the next loop head. Memory-touching
+    // predicates are skipped (we can't lower them safely).
     if (it->is_assume())
     {
       if (
-        out_assumes != nullptr && !is_nil_expr(it->guard) &&
-        !is_true(it->guard) && !touches_memory(it->guard, exempt_derefs) &&
+        !is_nil_expr(it->guard) && !is_true(it->guard) &&
+        !touches_memory(it->guard, exempt_derefs) &&
         !contains_sideeffect(it->guard))
-        out_assumes->push_back(it->guard);
+        out.push_back({expr2tc(), it->guard});
       ++it;
       continue;
     }
@@ -1168,6 +1158,26 @@ bool recognize_loop(
     }
   };
 
+  // Move the path's ASSUMEs into its condition, over the pre-iteration state.
+  auto extract_assumes =
+    [&](std::vector<assignt> &path, std::vector<expr2tc> &cond_atoms) {
+      std::vector<assignt> assigns;
+      for (assignt &a : path)
+      {
+        if (!is_nil_expr(a.lhs))
+        {
+          assigns.push_back(std::move(a));
+          continue;
+        }
+        expr2tc atom = apply_body(a.rhs, assigns);
+        if (!deref_map.empty())
+          atom = subst_parallel(atom, deref_map);
+        if (!contains_sideeffect(atom))
+          cond_atoms.push_back(atom);
+      }
+      path = std::move(assigns);
+    };
+
   if (!has_internal_goto)
   {
     std::vector<assignt> path;
@@ -1177,16 +1187,14 @@ bool recognize_loop(
           path,
           exempt_derefs,
           goto_functions,
-          &out.body_assumes,
           /*loop_skip*/ nullptr,
           /*deref_map*/ nullptr,
           &elidable_write_targets))
       return false;
+    std::vector<expr2tc> cond_atoms;
+    extract_assumes(path, cond_atoms);
     rewrite(path);
-    ranking_loopt::loop_patht p;
-    p.assigns = std::move(path);
-    p.cond = gen_true_expr();
-    out.paths.push_back(std::move(p));
+    out.paths.push_back({std::move(path), conjunction(cond_atoms)});
     return true;
   }
 
@@ -1557,7 +1565,7 @@ bool recognize_loop(
       // they're pure helpers, try_inline_pure_helper will expand them;
       // otherwise collect_straight_line returns false and we bail at
       // the call site below. ASSUMEs join the span as path filters
-      // recorded into `out.body_assumes`.
+      // kept in the span.
       auto span_begin = it;
       while (it != out.back && !it->is_goto() &&
              (it->is_assign() || it->is_skip() || it->is_location() ||
@@ -1567,12 +1575,7 @@ bool recognize_loop(
       block_t b;
       b.is_span = true;
       if (!collect_straight_line(
-            span_begin,
-            it,
-            b.span,
-            exempt_derefs,
-            goto_functions,
-            &out.body_assumes))
+            span_begin, it, b.span, exempt_derefs, goto_functions))
         return false;
       blocks.push_back(std::move(b));
       continue;
@@ -1655,7 +1658,6 @@ bool recognize_loop(
               b.else_arm,
               exempt_derefs,
               goto_functions,
-              &out.body_assumes,
               loop_skip,
               &deref_map))
           return false;
@@ -1735,7 +1737,6 @@ bool recognize_loop(
                     b.then_arm,
                     exempt_derefs,
                     goto_functions,
-                    &out.body_assumes,
                     loop_skip,
                     &deref_map))
                 return false;
@@ -1745,7 +1746,6 @@ bool recognize_loop(
                     b.else_arm,
                     exempt_derefs,
                     goto_functions,
-                    &out.body_assumes,
                     loop_skip,
                     &deref_map))
                 return false;
@@ -1755,7 +1755,6 @@ bool recognize_loop(
                     b.arm_c,
                     exempt_derefs,
                     goto_functions,
-                    &out.body_assumes,
                     loop_skip,
                     &deref_map))
                 return false;
@@ -1776,7 +1775,6 @@ bool recognize_loop(
             b.then_arm,
             exempt_derefs,
             goto_functions,
-            &out.body_assumes,
             loop_skip,
             &deref_map))
         return false;
@@ -1787,7 +1785,6 @@ bool recognize_loop(
                                    b.else_arm,
                                    exempt_derefs,
                                    goto_functions,
-                                   &out.body_assumes,
                                    loop_skip,
                                    &deref_map))
         return false;
@@ -1951,19 +1948,9 @@ bool recognize_loop(
       }
       path.insert(path.end(), arm->begin(), arm->end());
     }
+    extract_assumes(path, cond_atoms);
     rewrite(path);
-    ranking_loopt::loop_patht p;
-    p.assigns = std::move(path);
-    if (cond_atoms.empty())
-      p.cond = gen_true_expr();
-    else
-    {
-      expr2tc c = cond_atoms.front();
-      for (size_t k = 1; k < cond_atoms.size(); ++k)
-        c = and2tc(c, cond_atoms[k]);
-      p.cond = c;
-    }
-    out.paths.push_back(std::move(p));
+    out.paths.push_back({std::move(path), conjunction(cond_atoms)});
   }
   return true;
 }
@@ -2090,7 +2077,8 @@ expr2tc apply_body(const expr2tc &e, const std::vector<assignt> &body)
   // post[v] = value of v after the body, expressed in pre-state terms.
   std::map<expr2tc, expr2tc> post;
   for (const auto &a : body)
-    post[a.lhs] = subst_parallel(a.rhs, post);
+    if (!is_nil_expr(a.lhs))
+      post[a.lhs] = subst_parallel(a.rhs, post);
   return subst_parallel(e, post);
 }
 
@@ -2916,16 +2904,6 @@ bool prove_loop_terminates(
   // holds on entry. Sound to assume in the obligations below (it is true
   // every iteration). For loops that need no extra facts this is just true.
   expr2tc inv = synthesize_invariant(rl, body, options, ns, loop_skip);
-
-  // Body ASSUMEs hold at the loop head on every iteration (otherwise
-  // the path would have been killed by symex). Conjoin them into the
-  // invariant so they're available for the bounded-below and
-  // decrease obligations. Sound because the obligations check
-  // `inv ∧ guard ∧ ...`; strengthening inv with a true fact preserves
-  // the UNSAT verdict and may discharge obligations the bare guard
-  // couldn't.
-  for (const expr2tc &ba : rl.body_assumes)
-    inv = and2tc(inv, ba);
 
   for (const auto &cand : candidates)
   {
