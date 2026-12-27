@@ -274,7 +274,10 @@ enum class rust_opt : uint32_t
   float_max = 115,
   // The contract of `Vec::from_raw_parts` for the pointer lhs and the capacity
   // rhs, with elements of `overflow` bytes and alignment `variant`. Asserted.
-  vec_raw = 116
+  vec_raw = 116,
+  // Whether the raw pointers lhs and rhs, for which offset_from with variant 2
+  // or 3 holds, are equal or, with variant 1, not equal.
+  same_address = 117
 };
 
 template <typename T>

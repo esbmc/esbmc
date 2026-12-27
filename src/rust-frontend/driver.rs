@@ -189,6 +189,7 @@ enum Op {
     FloatMin = 114,
     FloatMax = 115,
     VecRaw = 116,
+    SameAddress = 117,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -6785,11 +6786,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         distance.rhs = s.rhs;
                         distance.variant = variant;
                     }
-                    // The C++ side compares pointers for identity, so that
-                    // symex folds a comparison of two objects.
                     if variant == 1 {
                         s.lhs = self.build(usize, 0, Op::Cast, s.lhs).ok_or_else(failed)?;
                         s.rhs = self.build(usize, 0, Op::Cast, s.rhs).ok_or_else(failed)?;
+                    } else {
+                        // Symex folds this for two objects, not two addresses.
+                        s.op = Op::SameAddress;
+                        s.variant = usize::from(matches!(op, BinOp::Ne));
                     }
                 }
             }

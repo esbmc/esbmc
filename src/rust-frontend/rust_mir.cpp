@@ -811,7 +811,7 @@ private:
   expr2tc into_function(const expr2tc &pointer) const;
   expr2tc address(const expr2tc &pointer) const;
   expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
-  expr2tc same_address(const expr2tc &a, const expr2tc &b) const;
+  expr2tc same_address(const rust_statementt &value) const;
   void pointer_to_fn(const rust_statementt &object);
   void align_allocation(
     const expr2tc &pointer,
@@ -2579,16 +2579,20 @@ expr2tc same_object_or_null(const expr2tc &a, const expr2tc &b)
       equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
 }
 
-// `==` of raw pointers that satisfy distance_precondition: the addresses of two
-// live objects differ. Symex folds this if it knows the objects, which it does
-// not for the addresses alone.
-expr2tc convertert::same_address(const expr2tc &a, const expr2tc &b) const
+// `==` or `!=` of raw pointers that satisfy distance_precondition: the
+// addresses of two live objects differ. Symex folds this if it knows the
+// objects, which it does not for the addresses alone.
+expr2tc convertert::same_address(const rust_statementt &value) const
 {
+  const expr2tc a = operand(value.lhs).first, b = operand(value.rhs).first;
+  if (!is_pointer_type(a) || !is_pointer_type(b))
+    invalid("comparison of non-pointers");
   const auto address_of = [this](const expr2tc &pointer) {
     return cast_address(pointer, typecast2tc(size_type2(), pointer));
   };
-  return and2tc(
+  const expr2tc same = and2tc(
     same_object_or_null(a, b), equality2tc(address_of(a), address_of(b)));
+  return value.variant ? not2tc(same) : same;
 }
 
 std::pair<expr2tc, rust_typet>
@@ -2676,6 +2680,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {
       cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
       this->kind(destination)};
+  case rust_opt::same_address:
+    return {same_address(value), boolean};
   case rust_opt::int_to_ptr:
     return {typecast2tc(types[destination], lhs), this->kind(destination)};
   case rust_opt::ctlz:
@@ -2708,13 +2714,6 @@ convertert::expression(const rust_statementt &value, size_t destination) const
       return arithmetic(value.op, lhs, rhs, kind);
     if (is_float(kind))
       return floating(value.op, lhs, rhs, kind);
-    if (
-      is_pointer_type(lhs->type) && is_pointer_type(rhs->type) &&
-      (value.op == rust_opt::eq || value.op == rust_opt::ne))
-    {
-      const expr2tc same = same_address(lhs, rhs);
-      return {value.op == rust_opt::eq ? same : not2tc(same), boolean};
-    }
   }
   invalid("operand type mismatch");
 }
