@@ -427,32 +427,30 @@ static void generate_symbol_deps(
   }
 }
 
-/* Linked only when the program actually mentions one of them. Every other
- * library body arrives because the program declared it and left it empty, but
- * esbmc_intrinsics.h is force-included, so these ten are "declared" in every
- * translation unit and would otherwise be linked into programs that never call
- * them -- ten function bodies to goto-convert, slice and encode, worth ~4% of
- * wall clock on a 10 s task (esbmc/esbmc#6831). No operational model calls
- * them; they exist so CBMC sources verify unchanged. */
-static bool is_cbmc_memory_primitive(const symbolt &s)
+/// Models later passes look up by name, which no expression in the user of them
+/// mentions: the byte loops symex's memory intrinsics fall back to, the
+/// function mutex_kind() reads the mutex type from, and the dispatcher
+/// remove_exceptions calls once a program has set its own unexpected handler.
+static void add_by_name_deps(
+  const contextt &library,
+  std::multimap<irep_idt, irep_idt> &deps)
 {
-  static const std::unordered_set<std::string> names = {
-    "__CPROVER_POINTER_OBJECT",
-    "__CPROVER_POINTER_OFFSET",
-    "__CPROVER_same_object",
-    "__CPROVER_OBJECT_SIZE",
-    "__CPROVER_DYNAMIC_OBJECT",
-    "__CPROVER_LIVE_OBJECT",
-    "__CPROVER_WRITEABLE_OBJECT",
-    "__CPROVER_r_ok",
-    "__CPROVER_w_ok",
-    "__CPROVER_rw_ok"};
-  return names.find(id2string(s.get_function_name())) != names.end();
+  for (const std::string name :
+       {"memcpy", "memmove", "memset", "memcmp", "memchr"})
+    deps.emplace("c:@F@__ESBMC_" + name, "c:@F@__" + name + "_impl");
+
+  library.foreach_operand([&deps](const symbolt &s) {
+    if (has_prefix(id2string(s.id), "c:@F@pthread_mutex_"))
+      deps.emplace(s.id, "c:@F@pthread_mutex_initializer");
+    else if (has_prefix(id2string(s.id), "c:@N@std@F@set_unexpected#"))
+      deps.emplace(s.id, "c:@F@__ESBMC_run_unexpected");
+  });
 }
 
 /// Names the program's own symbols refer to, including through their types.
 /// A function whose address is taken counts as referenced, since the reference
-/// appears in the value that takes it.
+/// appears in the value that takes it. The entry function is one of them:
+/// --function may name a model.
 static std::unordered_set<std::string> program_references(const contextt &ctx)
 {
   std::multimap<irep_idt, irep_idt> deps;
@@ -461,17 +459,28 @@ static std::unordered_set<std::string> program_references(const contextt &ctx)
     generate_symbol_deps(s.id, s.get_type(), deps);
   });
 
-  std::unordered_set<std::string> referenced;
+  std::unordered_set<std::string> referenced{"c:@F@" + config.main};
   for (const auto &dep : deps)
     referenced.insert(id2string(dep.second));
   return referenced;
 }
 
+namespace
+{
+/// Ids the bundled libraries put into the context, and the ones a filter or
+/// the prune left out. Both are process-wide because the libraries are loaded
+/// once.
+std::unordered_set<irep_idt, irep_id_hash> library_ids;
+std::unordered_set<irep_idt, irep_id_hash> pruned_ids;
+} // namespace
+
 /// Whether a library symbol belongs in the context handed to the rest of the
 /// run. `bundled_wholesale` frontends (Python, Solidity) filter upstream, so
-/// everything their blob carries is kept; for the rest a symbol is a library
-/// body the program declared and left empty, minus the memory primitives it
-/// never mentions.
+/// everything their blob carries is kept; for the rest a symbol is one the
+/// program declared and left empty. A header declares every function it offers,
+/// so a function must also be referenced (#84), unless it is an __ESBMC_ model,
+/// which the entry wrapper and later passes call by name. A body left out is
+/// recorded for assert_no_pruned_calls.
 static bool store_library_symbol(
   const contextt &context,
   const symbolt &s,
@@ -485,8 +494,18 @@ static bool store_library_symbol(
   if (symbol == nullptr || !symbol->get_value().is_nil())
     return false;
 
-  return !is_cbmc_memory_primitive(s) ||
-         referenced.find(id2string(s.id)) != referenced.end();
+  if (
+    s.is_type || !is_code_type(migrate_symbol_type(s)) ||
+    referenced.find(id2string(s.id)) != referenced.end())
+    return true;
+
+  if (s.get_value().is_nil())
+    return false;
+  if (has_prefix(s.name, "__ESBMC_"))
+    return true;
+
+  pruned_ids.insert(s.id);
+  return false;
 }
 
 static void ingest_symbol(
@@ -603,14 +622,6 @@ static void report_library_load(const library_load_report &r)
     time2string(r.select),
     time2string(r.link));
 }
-
-namespace
-{
-/// Ids the bundled libraries put into the context, and the subset the prune
-/// removed. Both are process-wide because the libraries are loaded once.
-std::unordered_set<irep_idt, irep_id_hash> library_ids;
-std::unordered_set<irep_idt, irep_id_hash> pruned_ids;
-} // namespace
 
 void record_library_symbol(const irep_idt &id)
 {
@@ -803,6 +814,7 @@ void add_cprover_library(contextt &context, const languaget *language)
     generate_symbol_deps(s.id, s.get_value(), symbol_deps);
     generate_symbol_deps(s.id, s.get_type(), symbol_deps);
   });
+  add_by_name_deps(new_ctx, symbol_deps);
   fine_timet deps_stop = current_time();
 
   // The whitelist path scans again for every symbol it pulls out of
@@ -900,8 +912,10 @@ void add_cprover_library(contextt &context, const languaget *language)
   fine_timet select_stop = current_time();
   unsigned int kept = store_ctx.size();
 
-  store_ctx.foreach_operand(
-    [](const symbolt &s) { record_library_symbol(s.id); });
+  store_ctx.foreach_operand([](const symbolt &s) {
+    record_library_symbol(s.id);
+    pruned_ids.erase(s.id); // reached through another model after all
+  });
 
   // Bring store_ctx symbols into context
   if (c_link(context, store_ctx, "<built-in-library>"))

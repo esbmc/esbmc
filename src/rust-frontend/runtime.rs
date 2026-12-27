@@ -539,6 +539,28 @@ pub mod moving_collections {
     include!("collections.rs");
 }
 
+#[allow(unsafe_code)]
+pub mod locks {
+    use std::pin::Pin;
+
+    /// macOS's `OnceBox::get_or_init` for the `pthread_mutex_t` of a `Mutex`, all
+    /// zeros while it is unlocked.
+    pub fn get_or_init<T>(once: &mut *mut T) -> Pin<&'static T> {
+        if once.is_null() {
+            *once = Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
+        }
+        unsafe { Pin::new_unchecked(&**once) }
+    }
+
+    /// The destructor of macOS's `Mutex`, which leaks a locked one.
+    pub fn drop<T>(once: &mut *mut T) {
+        let mutex = std::mem::replace(once, std::ptr::null_mut());
+        if let Some(0) = unsafe { (mutex as *const i64).as_ref() } {
+            std::mem::drop(unsafe { Box::from_raw(mutex) });
+        }
+    }
+}
+
 /// alloc's bodies of `String::from_utf16` and its byte-order forms, for which
 /// rustc exports no MIR. Only `error` differs: alloc builds it from a private
 /// field.
