@@ -3146,6 +3146,7 @@ private:
   void
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
   void reject_bytes_resize(const symbolt &symbol, const typet &type) const;
+  void reject_bytes_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
@@ -3163,7 +3164,7 @@ private:
     const exprt &rhs,
     const std::string &lhs_id) const;
   bool may_have_retype_slot(const exprt &lhs) const;
-  bool is_bytes_resize_rebind(
+  bool is_bytes_retype_rebind(
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id,

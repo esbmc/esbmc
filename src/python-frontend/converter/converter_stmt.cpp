@@ -7547,7 +7547,7 @@ bool python_converter::needs_fresh_retype_slot(
     !python_expr::is_void_pointer(rhs.type());
   return tuple_to_nontuple_rebind ||
          needs_fresh_numpy_array_slot(lhs, rhs, lhs_id) ||
-         is_bytes_resize_rebind(lhs, rhs, lhs_id, sid) ||
+         is_bytes_retype_rebind(lhs, rhs, lhs_id, sid) ||
          is_local_number_to_list_rebind(lhs, rhs, sid, stmt);
 }
 
@@ -7680,8 +7680,17 @@ static bool resizes_bytes(const typet &from, const typet &to)
          from != to;
 }
 
+// A bytes rebound to a value of another kind, such as an int or a str. An
+// unknown type, or an int array or pointer, may still hold a bytes.
+static bool leaves_bytes(const typet &from, const typet &to)
+{
+  return type_utils::is_bytes_array(from) && !to.is_empty() && !to.is_code() &&
+         !python_expr::is_void_pointer(to) && !type_utils::is_bytes_value(to) &&
+         !(to.is_array() && to.subtype() == from.subtype());
+}
+
 // A bytes rebound to another length where it cannot get its own symbol (see
-// is_bytes_resize_rebind).
+// is_bytes_retype_rebind).
 void python_converter::reject_bytes_resize(
   const symbolt &symbol,
   const typet &type) const
@@ -7690,6 +7699,17 @@ void python_converter::reject_bytes_resize(
     throw std::runtime_error(
       "TypeError: rebinding a bytes to another length inside a branch or "
       "loop, or while a function uses it, is not supported");
+}
+
+// The same for a bytes rebound to a value of another kind.
+void python_converter::reject_bytes_retype(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (symbol.get_value().is_not_nil() && leaves_bytes(symbol.get_type(), type))
+    throw std::runtime_error(
+      "TypeError: rebinding a bytes to another type inside a branch or loop, "
+      "or while a function uses it, is not supported");
 }
 
 // A number parameter, or a local in a branch, rebound to a list where it
@@ -7769,9 +7789,10 @@ static bool is_used_by_nested_scope(
   const std::string &name,
   bool nested = false);
 
-// A bytes rebound to one of another length: the length lives in the array's
-// type, so retyping the symbol in place would garble every earlier read.
-bool python_converter::is_bytes_resize_rebind(
+// A bytes rebound to one of another length, or to a value of another kind: the
+// length lives in the array's type, so retyping the symbol in place would
+// garble every earlier read.
+bool python_converter::is_bytes_retype_rebind(
   const exprt &lhs,
   const exprt &rhs,
   const std::string &lhs_id,
@@ -7780,7 +7801,8 @@ bool python_converter::is_bytes_resize_rebind(
   // A while test counts as a loop: it runs again after a walrus in it.
   return block_nesting_ == function_body_depth_ + 1 && numpy_loop_depth_ == 0 &&
          sid.get_function() == current_func_name_ && !is_global_variable(sid) &&
-         resizes_bytes(lhs.type(), rhs.type()) &&
+         (resizes_bytes(lhs.type(), rhs.type()) ||
+          leaves_bytes(lhs.type(), rhs.type())) &&
          symbol_table_.find_symbol(lhs_id)->get_value().is_not_nil() &&
          !is_used_by_nested_scope(current_scope_body(), sid.get_object());
 }
@@ -9602,6 +9624,8 @@ void python_converter::get_var_assign(
         // Fall through: the normal assignment handling below now stores rhs
         // into the new, type-matched symbol.
       }
+      else
+        reject_bytes_retype(*lhs_symbol, rhs.type());
     }
 
     reject_bool_to_int_retype(lhs_symbol, rhs.type(), ast_node);
