@@ -3807,7 +3807,7 @@ exprt python_converter::snapshot_left_operand(
   code_declt decl(symbol_expr(tmp));
   decl.location() = get_location_from_decl(right);
   current_block->copy_to_operands(decl);
-  code_assignt assign(symbol_expr(tmp), value);
+  code_assignt assign(symbol_expr(tmp), read_stored_str(value));
   assign.location() = decl.location();
   current_block->copy_to_operands(assign);
   // The copy holds the list's elements, so `xs + [f()]` still reads xs's
