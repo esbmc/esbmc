@@ -154,6 +154,8 @@ public:
   /** Makes @p reader the source of @p array's initial value at each index
    *  it is accessed at, in place of a free variable. */
   void set_initial_reader(smt_astt array, initial_readert reader);
+  /** The indices recorded for @p array and every array joined to it. */
+  std::vector<expr2tc> joined_indexes(const array_ast *array);
   unsigned int new_array_id();
   void convert_array_assign(const array_ast *src, smt_astt sym);
   smt_astt mk_select(
