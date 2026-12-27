@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: log\.text\.len\(\) == 10
+^VERIFICATION FAILED$
