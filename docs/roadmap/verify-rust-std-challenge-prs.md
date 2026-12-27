@@ -4746,8 +4746,8 @@ closures capture only `mut` variables by value.
 
 Bounded evidence (4 elements); no challenge is solved.
 
-**Not covered, false proofs, both `KNOWNBUG` fixtures.** A write between two calls of the closure, and one to a captured
-variable with a destructor in a closure called by value.
+**Not covered, false proofs, all `KNOWNBUG` fixtures.** A write between two calls of the closure, one to a captured
+variable with a destructor in a closure called by value, and one to a variable that an `async` block captured.
 
 Next: `from_utf16{le,be}{,_lossy}` of Ch10 is claimed (esbmc#13606); then a fold of a constant read through a pointer cast, for
 the `next_back` and `nth` loops of Ch18.
