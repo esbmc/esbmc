@@ -4721,3 +4721,33 @@ object aligned to 2, so the length of the `u16` slice is symbolic and the loop h
 
 Next: `retain` and `replace_range` (8 crates, the last Ch10 rejections), or folding the low bits of the address of
 an object whose alignment is known, for `align_to` here and in Challenge 17.
+
+### Native frontend: writes to immutable captured variables of any environment (esbmc#13630)
+
+Status: done in this PR (`vrs/fix-13630-captured-write`, esbmc#13644). Chosen by the rule that a wrong verdict outranks a
+missing feature: "Mutating immutable bytes" is among the behaviours 24 of the 31 files in `doc/src/challenges` exclude. The
+other open false proofs are claimed (esbmc#13564, esbmc#13622, esbmc#13631, esbmc#13632).
+
+Measured 2026-12-27 on ESBMC 9.0.0, master `b790b0945` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from verify-rust-std (`583ec8f9c776`, unchanged) except
+the Ch8 and Ch30 crates' code. CBMC was not run: Kani has no check for such writes.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 336 crates: the 12 writing functions over 7 integer types, on a
+nondeterministic element of a 4-element array captured by a boxed closure (`box_*`) or by one that also changes another
+captured variable (`mixed_*`), with and without `mut`. Miri agrees with the 48 `u16` ones. Plain `esbmc main.rs`, 30 s:
+
+| Result (336 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 168 (50%) | 336 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 168 (50%) | 0 |
+
+False alarms: none found. None of the 1987 crates of the other generators with `unsafe` gets the new assertion: their
+closures capture only `mut` variables by value.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, false proofs, all `KNOWNBUG` fixtures.** A write between two calls of the closure, one to a captured
+variable with a destructor in a closure called by value, and one to a variable that an `async` block captured.
+
+Next: `from_utf16{le,be}{,_lossy}` of Ch10 is claimed (esbmc#13606); then a fold of a constant read through a pointer cast, for
+the `next_back` and `nth` loops of Ch18.

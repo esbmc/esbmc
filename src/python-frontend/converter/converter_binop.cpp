@@ -2749,12 +2749,10 @@ exprt python_converter::handle_membership_operator(
       if (s && is_struct_type(migrate_symbol_type(*s)))
         struct_t = s->get_type();
     }
-    symbolt *method = struct_t.is_struct()
-                        ? find_dunder_method(
-                            extract_class_name_from_tag(
-                              to_struct_type(struct_t).tag().as_string()),
-                            "__contains__")
-                        : nullptr;
+    symbolt *method =
+      struct_t.is_struct()
+        ? find_dunder_method(class_name_of(struct_t), "__contains__")
+        : nullptr;
     if (method)
     {
       const code_typet &method_type = to_code_type(method->get_type());
@@ -6856,6 +6854,8 @@ exprt python_converter::handle_list_operations(
 
     current_block->copy_to_operands(call);
 
+    element_type_registry_.assign_from(
+      returned_list_id(expr), tmp_var_symbol.id.as_string());
     // Replace expr with the temp variable
     expr = symbol_expr(tmp_var_symbol);
     return true;

@@ -6285,10 +6285,7 @@ size_t python_converter::register_function_argument(
 
     if (base_type.is_struct())
     {
-      const struct_typet &struct_type = to_struct_type(base_type);
-      std::string class_tag = struct_type.tag().as_string();
-
-      std::string class_name = extract_class_name_from_tag(class_tag);
+      const std::string class_name = class_name_of(base_type);
 
       symbol_id self_sid(
         location.get_file().as_string(), class_name, class_name);
@@ -6296,7 +6293,7 @@ size_t python_converter::register_function_argument(
 
       copy_instance_attributes(self_sid.to_string(), arg_id);
 
-      std::string normalized_key = create_normalized_self_key(class_tag);
+      std::string normalized_key = create_normalized_self_key(class_name);
       copy_instance_attributes(normalized_key, arg_id);
     }
   }
@@ -6416,8 +6413,7 @@ void python_converter::process_function_arguments(
       ptype = ns.follow(ptype);
     if (!ptype.is_struct())
       continue;
-    const std::string class_tag = to_struct_type(ptype).tag().as_string();
-    const std::string class_name = extract_class_name_from_tag(class_tag);
+    const std::string class_name = class_name_of(ptype);
     if (
       !json_utils::is_class(class_name, *ast_json) ||
       python_frontend::is_enum_class(class_name, *ast_json))

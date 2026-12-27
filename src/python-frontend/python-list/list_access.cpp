@@ -4932,8 +4932,7 @@ nlohmann::json python_list::attribute_annotation(const exprt &array) const
   if (!object_type.is_struct())
     return nlohmann::json();
 
-  const auto mro = converter_.class_mro(converter_.extract_class_name_from_tag(
-    to_struct_type(object_type).tag().as_string()));
+  const auto mro = converter_.class_mro(converter_.class_name_of(object_type));
   if (!mro)
     return nlohmann::json();
   const std::string attr = member.get_component_name().as_string();

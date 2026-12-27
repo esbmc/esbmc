@@ -1179,8 +1179,7 @@ python_converter::bound_method_operand(const nlohmann::json &operand)
   if (!pointed.is_struct())
     return std::nullopt;
   const struct_typet &instance = to_struct_type(pointed);
-  const std::string class_name =
-    extract_class_name_from_tag(instance.tag().as_string());
+  const std::string class_name = class_name_of(pointed);
   const auto mro = class_mro(class_name);
   if (
     !mro || instance.has_component(attr) || overridden_below(class_name, attr))

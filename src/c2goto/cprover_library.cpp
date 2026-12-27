@@ -364,8 +364,8 @@ const static std::vector<std::string> solidity_c_models = {
 } // namespace
 
 static void generate_symbol_deps(
-  irep_idt name,
-  irept irep,
+  const irep_idt &name,
+  const irept &irep,
   std::multimap<irep_idt, irep_idt> &deps)
 {
   std::pair<irep_idt, irep_idt> type;
