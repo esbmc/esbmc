@@ -44,6 +44,9 @@ bool solidity_convertert::get_type_description(
   log_debug(
     "solidity", "got type-name={}", SolidityGrammar::type_name_to_str(type));
 
+  if (get_mapping_array_handle_type(type_name, new_type))
+    return false;
+
   switch (type)
   {
   case SolidityGrammar::TypeNameT::ElementaryTypeName:

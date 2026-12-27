@@ -1,4 +1,5 @@
 /* Solidity mapping data structure */
+#include <assert.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -136,6 +137,57 @@ __ESBMC_HIDE:;
   p->addr = m->addr;
   map_set_raw(m->base, m->addr, k, p);
   return p;
+}
+
+/* An array of mappings is a mapping_t too, so that its copies share the array:
+ * the length of a dynamic array is stored under 0, element i under i + 1. */
+uint256_t map_mapping_array_length(struct mapping_t *m)
+{
+__ESBMC_HIDE:;
+  return map_uint_get(m, 0);
+}
+
+/* The mapping at index i. size is 0 for a dynamic array. */
+struct mapping_t *
+map_mapping_array_slot(struct mapping_t *m, uint256_t i, uint256_t size)
+{
+__ESBMC_HIDE:;
+  if (i >= (size ? size : map_mapping_array_length(m)))
+    assert(!"Array Index Out Of Bounds");
+  return map_mapping_slot(m, i + 1);
+}
+
+struct mapping_t *map_mapping_array_push(struct mapping_t *m)
+{
+__ESBMC_HIDE:;
+  uint256_t *length = (uint256_t *)map_get_raw(m->base, m->addr, 0);
+  if (length)
+    ++*length;
+  else
+  {
+    map_uint_set(m, 0, 1);
+    length = (uint256_t *)m->base[0].next->value;
+  }
+  return map_mapping_slot(m, *length);
+}
+
+/* The entries of the removed mapping stay, as in Solidity */
+void map_mapping_array_pop(struct mapping_t *m)
+{
+__ESBMC_HIDE:;
+  uint256_t *length = (uint256_t *)map_get_raw(m->base, m->addr, 0);
+  if (!length || *length == 0)
+    assert(!"Pop From Empty Array");
+  else
+    --*length;
+}
+
+void map_mapping_array_clear(struct mapping_t *m)
+{
+__ESBMC_HIDE:;
+  uint256_t *length = (uint256_t *)map_get_raw(m->base, m->addr, 0);
+  if (length)
+    *length = 0;
 }
 
 /* Where the dynamic array stored under k is kept, NULL while it is empty */

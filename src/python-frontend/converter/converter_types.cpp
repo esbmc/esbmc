@@ -95,7 +95,7 @@ exprt python_converter::wrap_in_optional(
   // A `x if c else None` ternary is already an optional.
   if (
     value.type().is_struct() &&
-    to_struct_type(value.type()).tag() == struct_type.tag())
+    struct_name_of(value.type()) == struct_name_of(struct_type))
     return value;
   const bool is_none = type_utils::is_none_type(value.type());
 

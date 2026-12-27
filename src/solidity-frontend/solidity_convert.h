@@ -11,6 +11,7 @@
 #ifndef SOLIDITY_FRONTEND_SOLIDITY_CONVERT_H_
 #define SOLIDITY_FRONTEND_SOLIDITY_CONVERT_H_
 
+#include <functional>
 #include <memory>
 #include <stack>
 #include <vector>
@@ -687,9 +688,17 @@ protected:
   /// The `typeName` node of the mapping or array that \p expr denotes, or
   /// empty_json if it is neither a declaration nor an index access.
   const nlohmann::json &get_mapping_type_name(const nlohmann::json &expr);
+  /// Whether \p node or a node below it matches.
+  static bool contains_node(
+    const nlohmann::json &node,
+    const std::function<bool(const nlohmann::json &)> &matches);
   /// Whether \p node declares a function with a mapping parameter or return
-  /// value.
-  static bool passes_mapping(const nlohmann::json &node);
+  /// value, or, with \p in_array, one that is an array of mappings.
+  static bool passes_mapping(const nlohmann::json &node, bool in_array = false);
+  static bool is_array_of_mappings(const nlohmann::json &node);
+  /// Whether \p node hands an array of mappings to a function, a constructor or
+  /// a storage reference.
+  static bool passes_mapping_array(const nlohmann::json &node);
   bool get_mapping_key_value_type(
     const nlohmann::json &type_name,
     typet &key_t,
@@ -701,6 +710,28 @@ protected:
     const locationt &l,
     const typet &key_type);
   void xor_fold_key_to_64bit(exprt &key);
+  /// The mapping_t standing for the array of mappings that \p type_name
+  /// describes. Its array size is 0 if the array is dynamic. Returns false if
+  /// \p type_name is another type, or the source passes no such array.
+  bool
+  get_mapping_array_handle_type(const nlohmann::json &type_name, typet &type);
+  static bool is_mapping_array_handle(const typet &t)
+  {
+    return get_sol_type(t) == SolidityGrammar::SolType::MAPPING &&
+           has_sol_array_size(t);
+  }
+  /// \p array[\p pos], where \p array is a mapping_t of type \p array_t
+  exprt get_mapping_array_element(
+    const exprt &array,
+    const typet &array_t,
+    const exprt &pos,
+    const locationt &location);
+  /// \p array.length, or a call of push, pop or clear on \p array
+  exprt get_mapping_array_member(
+    const exprt &array,
+    const typet &array_t,
+    const std::string &member,
+    const locationt &location);
   bool get_new_mapping_index_access(
     const typet &value_t,
     SolidityGrammar::SolType val_sol_type,
@@ -1127,6 +1158,9 @@ protected:
   // passed, so every contract then keeps its mappings in a mapping_t, whose
   // copies share their entries.
   bool passes_mappings = false;
+  // Whether the source passes an array of mappings. Such arrays are then kept
+  // in a mapping_t as well; the other mappings are not affected.
+  bool passes_mapping_arrays = false;
   // Store the ast_node["id"] of struct/error
   // where entity contains "members": [{}, {}...]
   std::unordered_map<int, std::string> member_entity_scope;

@@ -124,7 +124,8 @@ enum class rust_opt : uint32_t
   // asserts lhs is not zero.
   ctlz = 58,
   ctlz_nonzero = 59,
-  // lhs, a reference to a dyn type, as a reference to a super trait's dyn type.
+  // lhs, a reference to a dyn type, as a reference to a super trait's dyn type:
+  // the discriminants of both types relate their tags.
   dyn_upcast = 60,
   // dst = malloc(arg), and dst = realloc(arg, args[0]); both assume success.
   // The last of args is the layout's alignment, as for alloc_zeroed.

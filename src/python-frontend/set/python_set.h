@@ -159,8 +159,8 @@ private:
   symbolt &create_set_list();
 
   /// Whether python_list::contains tells elements of @p type apart by value.
-  /// It cannot for a function, a value of erased or tagged type, a None held
-  /// as a str, a str holding a NUL (#12762), or a tuple holding a str.
+  /// It cannot for a function, a value of erased or tagged type, a str
+  /// holding a NUL (#12762), or a tuple holding a str.
   bool compares_by_value(const typet &type) const;
 
   /**
