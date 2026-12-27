@@ -2273,7 +2273,7 @@ bool clang_c_convertert::get_base_flattened_inits(
     for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
     {
       exprt val;
-      if (get_expr(elided_copy_source(*init.getInit(j)), val))
+      if (get_list_element(elided_copy_source(*init.getInit(j)), val))
         return true;
       flat.push_back(std::move(val));
     }
@@ -2308,10 +2308,116 @@ bool clang_c_convertert::get_base_flattened_inits(
       continue;
     }
     exprt val;
-    if (get_expr(elided_copy_source(*e), val))
+    if (get_list_element(elided_copy_source(*e), val))
       return true;
     flat.push_back(std::move(val));
   }
+  return false;
+}
+
+/// Whether @p init is written with a GNU range designator, `[a ... b] = v`.
+static bool has_range_designator(const clang::InitListExpr &init)
+{
+  const clang::InitListExpr *written = init.getSyntacticForm();
+  for (unsigned j = 0, n = written ? written->getNumInits() : 0; j < n; ++j)
+  {
+    const auto *d =
+      llvm::dyn_cast_or_null<clang::DesignatedInitExpr>(written->getInit(j));
+    if (d && llvm::any_of(d->designators(), [](const auto &designator) {
+          return designator.isArrayRangeDesignator();
+        }))
+      return true;
+  }
+  return false;
+}
+
+static void count_list_elements(
+  const clang::InitListExpr &init,
+  std::unordered_map<const clang::Expr *, unsigned> &uses)
+{
+  for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
+  {
+    const clang::Expr *e = init.getInit(j);
+    const auto *list = llvm::dyn_cast<clang::InitListExpr>(e);
+    if (++uses[e] == 1 && list)
+      count_list_elements(*list, uses);
+  }
+}
+
+/// GCC evaluates a range designator's value once and copies it to each element
+/// of the range (GCC manual, "Designated Inits"), but clang gives each element
+/// the same node, nested lists' elements included. So while @p init's
+/// elements are converted, a side-effecting node several of them share is
+/// bound to a local by get_list_element (#13727).
+bool clang_c_convertert::get_list_inits(
+  const clang::InitListExpr &init,
+  std::vector<exprt> &flat)
+{
+  // The local is declared before the enclosing statement, as a compound
+  // literal's is; without a block there is none, and each use runs the node.
+  std::unordered_map<const clang::Expr *, unsigned> uses;
+  if (current_block && has_range_designator(init))
+    count_list_elements(init, uses);
+
+  std::vector<const clang::Expr *> shared;
+  for (const auto &[e, n] : uses)
+  {
+    if (n == 1 || !e->HasSideEffects(*ASTContext))
+      continue;
+    const clang::Expr *key = &elided_copy_source(*e);
+    if (range_init_values.emplace(key, nil_exprt()).second)
+      shared.push_back(key);
+  }
+
+  const bool failed = get_base_flattened_inits(init, flat);
+  for (const clang::Expr *key : shared)
+    range_init_values.erase(key);
+  return failed;
+}
+
+/// Convert @p init, an element of an initializer list. If get_list_inits
+/// found it shared, its first use assigns its value to a local and every use
+/// reads that local.
+bool clang_c_convertert::get_list_element(
+  const clang::Expr &init,
+  exprt &new_expr)
+{
+  auto shared = range_init_values.find(&init);
+  if (shared == range_init_values.end())
+    return get_expr(init, new_expr);
+
+  // A reference into the map survives the insertions of nested lists.
+  exprt &local = shared->second;
+  if (local.is_not_nil())
+  {
+    new_expr = local;
+    return false;
+  }
+
+  exprt value;
+  if (get_expr(init, value))
+    return true;
+
+  locationt location;
+  get_start_location_from_stmt(init, location);
+  const std::string path = location.file().as_string();
+  const typet &t = value.type();
+  symbolt &sym = anon_symbol.new_symbol(
+    context, t, path + ":" + location.get_line().as_string() + "$range-init$");
+  get_default_symbol(
+    sym, get_modulename_from_path(path), t, sym.name, sym.id, location);
+  sym.file_local = true;
+  sym.lvalue = true;
+  local = symbol_expr(sym);
+
+  code_declt decl(local);
+  decl.location() = location;
+  current_block->operands().push_back(decl);
+
+  side_effect_exprt assign("assign", t);
+  assign.copy_to_operands(local, value);
+  new_expr = exprt("comma", t);
+  new_expr.copy_to_operands(assign, local);
   return false;
 }
 
@@ -3211,7 +3317,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       // InitListExpr per base-class sub-object, but ESBMC's IR flattens all
       // base-class components into the struct. Flatten before matching.
       std::vector<exprt> flat_inits;
-      if (get_base_flattened_inits(init_stmt, flat_inits))
+      if (get_list_inits(init_stmt, flat_inits))
         return true;
 
       unsigned int num = static_cast<unsigned>(flat_inits.size());
@@ -3269,7 +3375,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       {
         assert(init_stmt.getNumInits() == 1);
         exprt init;
-        if (get_expr(*init_stmt.getInit(0), init))
+        if (get_list_element(*init_stmt.getInit(0), init))
           return true;
         inits.operands().at(0) = init;
 
