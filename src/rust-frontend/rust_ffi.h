@@ -458,13 +458,15 @@ struct rust_blockt
 };
 
 // Locals follow MIR numbering: 0 is the return place, 1..=arg_count are the
-// parameters.
+// parameters. frozen lists places whose bytes nothing may write from the entry
+// of the function to its return.
 struct rust_functiont
 {
   rust_textt name;
   size_t arg_count;
   rust_slicet<rust_localt> locals;
   rust_slicet<rust_blockt> blocks;
+  rust_slicet<rust_operandt> frozen;
 };
 
 // functions[0] is the entry point.
