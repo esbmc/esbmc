@@ -1720,6 +1720,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
     def.is_local()
         || string_clone_method(tcx, def)
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
+        || string_retain_guard_drop(tcx, def)
         || box_error_from_text(tcx, def)
         || str_searcher_new(tcx, def)
         || utf16_model(tcx, def).is_some()
@@ -2121,6 +2122,9 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if string_drain_method(tcx, id, &["drop"]) => {
             string_drain_drop_body(tcx, id)
         }
+        ty::InstanceKind::Item(id) if string_retain_guard_drop(tcx, id) => {
+            string_retain_guard_body(tcx, id)
+        }
         ty::InstanceKind::Item(id) if string_drain_method(tcx, id, &["size_hint", "as_str"]) => {
             forwarding_body(tcx, id, "iter")
         }
@@ -2160,6 +2164,12 @@ fn string_drain_method(tcx: TyCtxt<'_>, def: DefId, names: &[&str]) -> bool {
             )
         })
         && names.contains(&tcx.item_name(def).as_str())
+}
+// `SetLenOnDrop::drop` in `String::retain`, for which rustc exports no MIR.
+fn string_retain_guard_drop(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.def_path_str(def)
+            == "<std::string::String::retain::SetLenOnDrop<'a> as std::ops::Drop>::drop"
 }
 fn field_named<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, name: &str) -> (PlaceElem<'tcx>, Ty<'tcx>) {
     let index = t
@@ -2362,6 +2372,20 @@ fn forwarding_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, name: &str) -> Body<'tcx
     body.call(callee, generics, args, destination);
     body.finish()
 }
+// The place, type and generic arguments of the `Vec` in the `String`, of type
+// `string`, that `pointer` points to.
+fn string_bytes<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    pointer: Place<'tcx>,
+    string: Ty<'tcx>,
+) -> (Place<'tcx>, Ty<'tcx>, ty::GenericArgsRef<'tcx>) {
+    let (projection, vec) = field_named(tcx, string, "vec");
+    let place = tcx.mk_place_deref(pointer);
+    let ty::Adt(_, args) = vec.kind() else {
+        unreachable!()
+    };
+    (place.project_deeper(&[projection], tcx), vec, args)
+}
 // The body alloc gives `string::Drain::drop`: with `vec` the string's bytes,
 //   if self.start <= self.end && self.end <= vec.len() {
 //       vec.drain(self.start..self.end);
@@ -2377,13 +2401,7 @@ fn string_drain_drop_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         (body.assign(field, Rvalue::Use(Operand::Copy(place))), field)
     };
     let ((string, pointer), (start, _), (end, _)) = (read("string"), read("start"), read("end"));
-    let (projection, vec) = field_named(tcx, pointee(pointer).unwrap(), "vec");
-    let vec_place = tcx
-        .mk_place_deref(string)
-        .project_deeper(&[projection], tcx);
-    let ty::Adt(_, vec_args) = vec.kind() else {
-        unreachable!()
-    };
+    let (vec_place, vec, vec_args) = string_bytes(tcx, string, pointee(pointer).unwrap());
     let end_block = BasicBlock::from_usize(5);
     body.skip_unless_le(start, end, end_block);
     let shared = body.borrow(vec, Mutability::Not, vec_place);
@@ -2430,6 +2448,35 @@ fn string_drain_drop_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         drop: None,
         async_fut: None,
     });
+    body.finish()
+}
+// The body alloc gives the guard of `String::retain`:
+//   self.s.vec.set_len(self.idx - self.del_bytes);
+// Its `debug_assert!` is off in the distributed alloc, and `set_len` checks the
+// length against the capacity.
+fn string_retain_guard_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let guard = body.sig.inputs()[0].peel_refs();
+    let this = tcx.mk_place_deref(rustc_middle::mir::Local::from_usize(1).into());
+    let field = |name| {
+        let (projection, t) = field_named(tcx, guard, name);
+        (this.project_deeper(&[projection], tcx), t)
+    };
+    let kept = Box::new((
+        Operand::Copy(field("idx").0),
+        Operand::Copy(field("del_bytes").0),
+    ));
+    let len = body.assign(tcx.types.usize, Rvalue::BinaryOp(BinOp::Sub, kept));
+    let (string, pointer) = field("s");
+    let (vec_place, vec, vec_args) = string_bytes(tcx, string, pointer.peel_refs());
+    let exclusive = body.borrow(vec, Mutability::Mut, vec_place);
+    let set_len = inherent_method(tcx, vec, "set_len");
+    body.call(
+        set_len,
+        vec_args.iter(),
+        vec![exclusive, len],
+        RETURN_PLACE.into(),
+    );
     body.finish()
 }
 // The body alloc gives `From<&str>` and `From<String>` for `Box<dyn Error>`: the first converts
@@ -2482,11 +2529,13 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
 // `StrSearcher::new`, which every search of a `str` for a `&str` calls and for
 // which rustc exports no MIR.
 fn str_searcher_new(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.def_path_str(def) == "std::str::pattern::StrSearcher::<'a, 'b>::new"
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.def_path_str(def) == "std::str::pattern::StrSearcher::<'a, 'b>::new"
 }
 // The vector search `<&str as Pattern>::is_contained_in` tries first.
 fn simd_contains(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.def_path_str(def) == "std::str::pattern::simd_contains"
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.def_path_str(def) == "std::str::pattern::simd_contains"
 }
 // `None`, by which the vector search leaves the answer to the `StrSearcher`.
 fn simd_contains_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
@@ -3117,14 +3166,14 @@ fn vec_iterator_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
         .iter()
         .any(|module| path.starts_with(module))
 }
-// An item of `alloc::vec::drain`: `Vec`'s `Drain` and the guard whose drop moves
-// the tail back.
+// An item of `alloc::vec::drain` or `alloc::vec::splice`: `Vec`'s `Drain`, the
+// guard whose drop moves the tail back, and `Vec`'s `Splice`.
 fn vec_drain_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let path = tcx.def_path(def).to_string_no_crate_verbose();
     tcx.crate_name(def.krate).as_str() == "alloc"
-        && tcx
-            .def_path(def)
-            .to_string_no_crate_verbose()
-            .starts_with("::vec::drain::")
+        && ["::vec::drain::", "::vec::splice::"]
+            .iter()
+            .any(|module| path.starts_with(module))
 }
 // An item of `alloc::rc` or `alloc::sync`, or a method of a trait impl for one
 // of its types: `Rc`, `Arc` and `Weak` methods and the `RcInnerPtr` methods

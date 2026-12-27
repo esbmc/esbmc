@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: c != 'b'$
+^VERIFICATION FAILED$

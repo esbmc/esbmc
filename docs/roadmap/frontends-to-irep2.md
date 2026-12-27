@@ -8104,7 +8104,7 @@ callers, which hold a `typet`, and the code that reads the tag with its prefix.
 
 One answer changes, towards a refusal. The `Optional_` search also matched a class with that in its name, so a lambda returning a member of an
 Enum called `Optional_kind` was converted, and `int()` of the result, a TypeError in Python, verified. It is now refused as for an Enum of any
-other name (`irep2_lambda_enum_named_like_optional_unsupported`). Taking the body's type for every struct was tried and not kept: lambdas that
+other name (`irep2_lambda_enum_named_like_optional_unsupported_fail`). Taking the body's type for every struct was tried and not kept: lambdas that
 return an Enum member, a dict or a complex then convert, but `int()` of the result verifies.
 
 Evidence: an instrumented build compared the old and new answer at each of the four places over 1571 `regression/python`, `numpy`, `humaneval`,
