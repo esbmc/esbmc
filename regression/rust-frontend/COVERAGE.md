@@ -261,6 +261,7 @@ limitations.
 | `array::from_fn`, `<[T; N]>::map` and `clone` of an array of non-`Copy` elements (core's `try_from_fn` over `[MaybeUninit<T>; N]`, for any lowered `T`, also with drop glue); constants of type `MaybeUninit<T>` | core's own bodies. The constant `MaybeUninit::uninit()` (no byte of its memory is initialised) is the `uninit` aggregate, a `sideeffect2t` nondet of the `struct_type2t`; another constant is the `value` aggregate of its `T` | supported (this PR) | `array_from_fn_*`, `array_map_*`, `array_clone_*`, `maybe_uninit_constant_*`, `unsupported_maybe_uninit_constant_*` | an initialised `MaybeUninit` constant is accepted only when `T` is plain integer data without padding, or zero-sized: rebuilding any other as a `T` loses padding bytes and repairs invalid references |
 | `<[T; N]>::each_ref` and `each_mut`, for any lowered sized `T` | core's own bodies; the transmute of `[*const T; N]` to `[&T; N]` (and `*mut` to `&mut`) is a copy, both being an `array_type2t` of the same `pointer_type2t` | supported (this PR) | `array_each_ref_*`, `array_each_mut_*`, `unsupported_transmute_pointer_array{,_closure}` | only in library bodies: in the crate the transmute stays rejected, as it may make a null or dangling reference |
 | the lifetime of a local whose scope starts or ends on several MIR edges, in a crate with `unsafe`: bindings of or-patterns (`E::A(x) \| E::B(x)`), also with guards | `StorageLive` is a `code_decl2t` marked `#unscoped`, for which goto conversion schedules no `code_dead2t` at the end of a block; the `code_dead2t` of a `StorageDead`, marked too, ends every instance of the local in the frame | supported (this PR) | `github_13151_*`, `or_pattern_*`, `storage_loop_*` | before this, a jump between the arms declared the binding again and lost its value: valid assertions failed (esbmc#13151). A pointer to a local of an earlier loop iteration, read after a `break`, was not reported as dangling |
+| `String::from_utf16`, and with `str_from_utf16_endian` `from_utf16le`, `from_utf16be` and their `_lossy` forms | alloc's bodies, for which rustc exports no MIR, from `runtime.rs`; `FromUtf16Error(())` is a `constant_struct2t` the driver builds. `align_to`, `decode_utf16` and `push` are rustc's MIR | supported (PR vrs/string-from-utf16) | `string_from_utf16_*`, `string_from_utf16be_*`, `string_from_utf16le_*` | core's checks of `align_to` (alignment, `from_raw_parts`) stay. The little-endian forms need `--incremental-bmc` for an even length, as the alignment of the slice is symbolic; `from_utf16le_lossy` lowers but no crate tried got a verdict within 60 s. `from_utf16_lossy` already worked (`string_from_utf16_lossy_*`) |
 
 ## Kani suite
 
@@ -6595,3 +6596,26 @@ which now also has a `usize` destination. No irep2 extension and no shared code.
   `unsupported_without_provenance`.
 - Coverage: one C++ line changes; unmeasured, as is the driver's.
 - Next run: a fold of a constant read through a pointer cast, so that `next_back` loops end under plain BMC.
+
+## `String::from_utf16` increment
+
+Driver and `runtime.rs`: no C++ and no irep2 change. `-Zallow-features` lists `str_from_utf16_endian`. The bodies
+are those of alloc in the pinned toolchain; `runtime.rs` allows `unsafe` in the four that call `align_to`.
+
+- Fixtures (new, 16): `string_from_utf16{,_lone,_odd}_{pass,fail}`, `string_from_utf16be{,_lone,_lossy}_{pass,fail}`
+  and `string_from_utf16le_{pass,fail}`, the last pair pinned to Bitwuzla: Z3 has no verdict in 60 s.
+  `string_from_utf16_lossy_{pass,fail}` cover a form that master already lowered.
+- GOTO (`string_from_utf16le_pass`, in `from_utf16le`): `_9 = align_to::<u16>(v)`, then `IF` on the lengths of the
+  prefix and suffix, then `from_utf16(v)` or `as_chunks`, `copied`, `map(from_le_bytes)`, `decode_utf16`, `collect`.
+  `ASSERT 0 // unsafe precondition(s) violated: slice::from_raw_parts requires the pointer to be aligned` is there.
+- Mutation: with master's driver all but the lossy pair are rejected. Seven changes of the bodies (byte order, a
+  dropped remainder, a skipped lone half, an ignored odd length, another replacement char, a lost error, a wrong
+  aligned slice) each fail a fixture; four of them make a `_fail` fixture read SUCCESSFUL.
+- Every other fixture lowers to the same MIR as with master's driver (2352) or is rejected alike (139).
+- Native oracle: 16/16 agree with Bitwuzla, the 7 `_fail` ones not pinned also with Z3. Kani 0.69.0: 16/16.
+  The oracle no longer passes `--generate-testcase` for a source without nondet input: that option turns off the
+  splitting of structs, without which the big-endian loops do not fold.
+- Rust fixtures, `testing_tool.py --timeout 120`, 4 jobs: Bitwuzla 0.9.0 2505/2505, Z3 4.13.3 2502/2502 (3 are
+  pinned to Bitwuzla), then the lossy pair 2/2 under each. Unit tests: 995/995.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: see the matrix row. `retain` and `replace_range` stay rejected.
