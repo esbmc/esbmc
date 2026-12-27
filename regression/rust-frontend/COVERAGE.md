@@ -7033,7 +7033,7 @@ Part of esbmc#13627. `format!`, `to_string` and `write!` to a `String` rejected 
 
 `range` compares pointers to leaf nodes to find its end. For two different nodes that comparison failed the
 same-object assertion, a false alarm from 12 entries on. No irep2 extension, no shared code; FFI: `offset_from` has a
-variant 3.
+variant 3, and `same_address` is the comparison after its variants 2 and 3.
 
 - Fixtures (new, 8): `github_13657_{pass,fail}`, `btree_map_range_nodes_{pass,fail}`, `btree_map_range_enum_pass`,
   `ptr_eq_moved_map_fail`, `ptr_eq_wrapping_null_{pass,fail}`.
@@ -7043,10 +7043,16 @@ variant 3.
   _30 == 0 || _32 == 0) && (unsigned long int)_30 == (unsigned long int)_32`.
 - With the addresses alone, as for `ptr::eq` until now, `btree_map_range_nodes_pass` ran out of memory: symex did not fold
   the comparison, so the loop over the range had no constant bound.
+- Native oracle: 7/8 agree with Bitwuzla's and with Z3's counterexamples. The other, `ptr_eq_moved_map_fail`, pins a result
+  Rust leaves open, as `ptr_eq_moved_local_fail` does: here the two maps have different addresses. Miri runs the
+  `github_13657_*` and `btree_map_range_nodes_*` ones without undefined behaviour, with the expected panics.
+- Kani 0.69.0: no verdict in 200 s on `github_13657_*` and `btree_map_range_nodes_fail` (`unwind(13)`); it gives the opposite
+  verdict on `ptr_eq_wrapping_null_*`, where the native run decides that the address is 0. The other three were not run.
 - Mutation (Bitwuzla): the extents of the matrix row on two objects instead of offset 0 fail `btree_map_range_enum_pass`;
   every type of the module taken as a node makes `ptr_eq_moved_map_fail` verify; the addresses without the care for
   one that wrapped to 0 make `ptr_eq_wrapping_null_fail` verify (under Z3 too). Master fails the first five.
-@@RESULTS@@
+- Rust fixtures, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 2783/2783, Z3 4.8.12 2772/2772 (11 are pinned to
+  Bitwuzla). Unit tests: 995/995. Built with LLVM 18.1.3.
 - Coverage: unmeasured.
 - Limitations: comparing two maps whose values are raw pointers stops with an internal compiler error, as on master
   (esbmc#13705).

@@ -4814,7 +4814,8 @@ split, merge and rebalance nodes and walk the tree from both ends. Plain `esbmc 
 | rejected by the frontend | 0 | 0 | 0 |
 
 The 20 crates that change are those of `range` and `range_mut` over two or three leaves. Native runs on 12 seeds agree with the
-expected verdict on all 100. @@KANI@@
+expected verdict on all 100. CBMC was not run
+on them: Kani 0.69.0 has no verdict in 150 s on `range_next_u8` (`unwind(21)`).
 
 **Bounded evidence.** The challenge asks for loops of any length and a generic `K` and `V`, so it is not solved.
 
