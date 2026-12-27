@@ -137,7 +137,7 @@ exprt python_typechecking::build_isinstance_check(
   const exprt &value_expr,
   const typet &annotated_type) const
 {
-  if (should_skip_type_assertion(annotated_type))
+  if (type_utils::should_skip_type_assertion(annotated_type))
     return nil_exprt();
 
   typet effective_type = annotated_type;
@@ -230,7 +230,9 @@ bool python_typechecking::build_type_assertion(
   code_assertt &out_assert) const
 {
   std::vector<typet> effective_types = allowed_types;
-  if (effective_types.empty() && !should_skip_type_assertion(annotated_type))
+  if (
+    effective_types.empty() &&
+    !type_utils::should_skip_type_assertion(annotated_type))
     effective_types.push_back(annotated_type);
 
   // An Optional[T] holds its T in `value`; the struct itself is no T.
@@ -289,11 +291,7 @@ bool python_typechecking::build_type_assertion(
     if (type_label.empty())
     {
       if (annotated_type.id() == "struct")
-      {
-        const auto &struct_type = to_struct_type(annotated_type);
-        type_label = python_converter::extract_class_name_from_tag(
-          struct_type.tag().as_string());
-      }
+        type_label = python_converter::class_name_of(annotated_type);
       else if (annotated_type.id() == "symbol")
       {
         type_label = annotated_type.identifier().as_string();

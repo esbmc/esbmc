@@ -670,8 +670,8 @@ LEAK_CHECK_FLAGS = "--memory-leak-check --no-reachable-memory-leak "
 LEAK_FREE_TIMEOUT = 60
 LEAK_FREE_MEMLIMIT = "4g"
 
-# Without --memory-leak-check ESBMC labels a memory-safety witness as a
-# reach_error one (#13363).
+# An ESBMC without #13363 labels a memory-safety witness as a reach_error one
+# unless it runs with --memory-leak-check.
 WITNESS_SPECIFICATIONS = (
   (".yml", 'specification: "G ! call(reach_error())"',
    'specification: "G valid-free|valid-deref|valid-memtrack"'),

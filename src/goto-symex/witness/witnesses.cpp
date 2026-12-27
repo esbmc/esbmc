@@ -13,6 +13,7 @@
 #include <irep2/irep2.h>
 #include <solvers/smt/smt_conv.h>
 #include <util/base/picosha2.h>
+#include <util/base/prefix.h>
 #include <boost/date_time/posix_time/posix_time.hpp>
 
 #include <boost/version.hpp>
@@ -34,7 +35,8 @@ void grapht::generate_graphml(
 
   xmlnodet graph_node;
   if (this->witness_type == grapht::VIOLATION)
-    create_violation_graph_node(this->verified_file, options, graph_node);
+    create_violation_graph_node(
+      this->verified_file, options, graph_node, this->invalid_memory_access);
   else
     create_correctness_graph_node(this->verified_file, options, graph_node);
 
@@ -119,7 +121,8 @@ void yamlt::generate_yaml(
       yaml_emitter,
       racing_target ? "2.4"
       : thread_ids  ? "2.2"
-                    : "2.1");
+                    : "2.1",
+      this->invalid_memory_access);
   else
     create_correctness_yaml_emitter(this->verified_file, options, yaml_emitter);
 
@@ -736,10 +739,44 @@ static std::string iso8601_local_time()
   return timestr;
 }
 
+bool is_invalid_memory_access(const std::string &comment)
+{
+  // The memcpy, memchr and memset checks start with a space.
+  return has_prefix(comment, " dereference failure") ||
+         (has_prefix(comment, "dereference failure") &&
+          !has_prefix(comment, "dereference failure: forgotten memory")) ||
+         has_prefix(comment, "array bounds violated") ||
+         comment == "Operand of free must have zero pointer offset";
+}
+
+/// The property a witness is for: the one the violated claim belongs to when
+/// that is an invalid dereference or free, else the one the options select.
+static std::string witness_specification(
+  const optionst &options,
+  bool invalid_memory_access,
+  const std::string &error_call)
+{
+  const std::string memsafety = "G valid-free|valid-deref|valid-memtrack";
+  if (invalid_memory_access)
+    return memsafety;
+  if (options.get_bool_option("overflow-check"))
+    return "G ! overflow";
+  if (options.get_bool_option("memory-leak-check"))
+    return options.get_bool_option("no-reachable-memory-leak")
+             ? memsafety
+             : "G valid-memcleanup";
+  if (options.get_bool_option("data-races-check"))
+    return "G ! data-race";
+  if (options.get_bool_option("termination"))
+    return "F end";
+  return "G ! call(" + error_call + ")";
+}
+
 void _create_graph_node(
   std::string &verifiedfile,
   optionst &options,
-  xmlnodet &graphnode)
+  xmlnodet &graphnode,
+  bool invalid_memory_access = false)
 {
   graphnode.add("<xmlattr>.edgedefault", "directed");
 
@@ -795,24 +832,11 @@ void _create_graph_node(
 
   xmlnodet pDataSpecification;
   pDataSpecification.add("<xmlattr>.key", "specification");
-  if (options.get_bool_option("overflow-check"))
-    pDataSpecification.put_value("CHECK( init(main()), LTL(G ! overflow) )");
-  else if (options.get_bool_option("memory-leak-check"))
-  {
-    if (options.get_bool_option("no-reachable-memory-leak"))
-      pDataSpecification.put_value(
-        "CHECK( init(main()), LTL(G valid-free|valid-deref|valid-memtrack) )");
-    else
-      pDataSpecification.put_value(
-        "CHECK( init(main()), LTL(G valid-memcleanup) )");
-  }
-  else if (options.get_bool_option("data-races-check"))
-    pDataSpecification.put_value("CHECK( init(main()), LTL(G ! data-race) )");
-  else if (options.get_bool_option("termination"))
-    pDataSpecification.put_value("CHECK( init(main()), LTL(F end) )");
-  else
-    pDataSpecification.put_value(
-      "CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )");
+  pDataSpecification.put_value(
+    "CHECK( init(main()), LTL(" +
+    witness_specification(
+      options, invalid_memory_access, "__VERIFIER_error()") +
+    ") )");
   graphnode.add_child("data", pDataSpecification);
 
   xmlnodet p_creationTime;
@@ -822,33 +846,12 @@ void _create_graph_node(
   graphnode.add_child("data", p_creationTime);
 }
 
-static std::string yaml_specification(const optionst &options)
-{
-  std::string spec;
-  if (options.get_bool_option("overflow-check"))
-    spec = "G ! overflow";
-  else if (options.get_bool_option("memory-leak-check"))
-  {
-    if (options.get_bool_option("no-reachable-memory-leak"))
-      spec = "G valid-free|valid-deref|valid-memtrack";
-    else
-      spec = "G valid-memcleanup";
-  }
-  else if (options.get_bool_option("data-races-check"))
-    spec = "G ! data-race";
-  else if (options.get_bool_option("termination"))
-    spec = "F end";
-  else
-    spec = "G ! call(reach_error())";
-
-  return spec;
-}
-
 void _create_yaml_metadata_emitter(
   const std::string &verifiedfile,
   const optionst &options,
   YAML::Emitter &metadata,
-  const std::string &format_version = "2.1")
+  const std::string &format_version = "2.1",
+  bool invalid_memory_access = false)
 {
   metadata << YAML::BeginMap;
   metadata << YAML::Key << "format_version" << YAML::Value << YAML::DoubleQuoted
@@ -905,10 +908,9 @@ void _create_yaml_metadata_emitter(
   }
   metadata << YAML::EndMap;
 
-  const std::string spec = yaml_specification(options);
-
   metadata << YAML::Key << "specification" << YAML::Value << YAML::DoubleQuoted
-           << spec;
+           << witness_specification(
+                options, invalid_memory_access, "reach_error()");
 
   metadata << YAML::Key << "data_model" << YAML::Value << YAML::DoubleQuoted
            << (config.ansi_c.word_size == 32 ? "ILP32" : "LP64");
@@ -922,9 +924,10 @@ void _create_yaml_metadata_emitter(
 void create_violation_graph_node(
   std::string &verifiedfile,
   optionst &options,
-  xmlnodet &graphnode)
+  xmlnodet &graphnode,
+  bool invalid_memory_access)
 {
-  _create_graph_node(verifiedfile, options, graphnode);
+  _create_graph_node(verifiedfile, options, graphnode, invalid_memory_access);
   xmlnodet pWitnessType;
   pWitnessType.add("<xmlattr>.key", "witness-type");
   pWitnessType.put_value("violation_witness");
@@ -961,7 +964,8 @@ void create_violation_yaml_emitter(
   std::string &verifiedfile,
   optionst &options,
   YAML::Emitter &root,
-  const std::string &format_version)
+  const std::string &format_version,
+  bool invalid_memory_access)
 {
   root << YAML::BeginSeq;
   root << YAML::BeginMap;
@@ -969,7 +973,8 @@ void create_violation_yaml_emitter(
        << "violation_sequence";
 
   root << YAML::Key << "metadata";
-  _create_yaml_metadata_emitter(verifiedfile, options, root, format_version);
+  _create_yaml_metadata_emitter(
+    verifiedfile, options, root, format_version, invalid_memory_access);
 }
 
 void check_replace_invalid_assignment(std::string &assignment)
@@ -1405,7 +1410,6 @@ bool find_nondet_in_expr(const expr2tc &expr)
   return false;
 }
 
-#include <util/base/prefix.h>
 #include <util/lang/c_types.h>
 #include <util/expr/type_byte_size.h>
 #include <algorithm>

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: f\.as_mut\(\)\.poll\(&mut cx\) == Poll::Ready\(2\)$
+^VERIFICATION FAILED$

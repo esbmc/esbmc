@@ -1837,7 +1837,7 @@ VERIFICATION FAILED
     FREE = VIOLATION % "invalid pointer freed"
     LEAK = VIOLATION % "forgotten memory: dynamic_1_array"
     SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
-    # As ESBMC writes them without --memory-leak-check (#13363).
+    # As an ESBMC without #13363 writes them without --memory-leak-check.
     YAML = '    specification: "G ! call(reach_error())"\n'
     GRAPHML = ('<data key="specification">'
                'CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>\n')

@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: del attribute: class 'Gauge' has no class-level attribute 'limit'$

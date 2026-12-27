@@ -599,6 +599,11 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  std::optional<exprt> cross_type_comparison(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
   // Whether the members @p li and @p ri of two tuples are equal; nil when
   // their types never compare equal.
   expr2tc
@@ -902,6 +907,11 @@ public:
 
   static std::string extract_class_name_from_tag(const std::string &tag_name);
 
+  // The class name `t` names, or empty when it is neither a struct nor a
+  // `tag-<Class>` symbol reference.
+  static std::string class_name_of(const type2tc &t);
+  static std::string class_name_of(const typet &t);
+
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
   // operand is evaluated, also inside an and/or tail or a while test.
@@ -915,6 +925,7 @@ private:
   // expression counts as a double).
   std::set<std::string> guessed_return_functions_;
   void note_guessed_return(const nlohmann::json &function_node);
+  typet any_return_type(const nlohmann::json &function_node);
 
   friend class bounded_math;
   friend class complex_handler;
@@ -1361,10 +1372,6 @@ private:
     const nlohmann::json &element,
     const exprt &expr) const;
 
-  // The class name `t` names, or empty when it is neither a struct nor a
-  // `tag-<Class>` symbol reference.
-  std::string class_name_of(const typet &t);
-
   // True iff `t` denotes a user-defined Python class struct — either the struct
   // itself or a `symbol_typet("tag-<Class>")` reference to it (robust to
   // whether the struct has been built yet). Excludes the list/dict/object model
@@ -1480,6 +1487,7 @@ private:
   static bool may_write(const exprt &code, const exprt &read, bool shared);
   static exprt with_binding(code_blockt binding, const exprt &value);
   exprt current_storage(const exprt &value, bool hoist);
+  exprt read_stored_str(const exprt &value);
   void keep_argument(
     const nlohmann::json &call,
     exprt &arg,
@@ -2636,6 +2644,14 @@ private:
     const nlohmann::json &ast_node,
     const exprt &rhs) const;
 
+  /// A heap copy of a local bytes array that an attribute store keeps a
+  /// pointer to; @p rhs itself otherwise.
+  exprt outliving_bytes_store(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &ast_node,
+    codet &target_block);
+
   void handle_assignment_type_adjustments(
     symbolt *lhs_symbol,
     exprt &lhs,
@@ -2992,6 +3008,9 @@ private:
   exprt probe_rhs_type(
     const nlohmann::json &value,
     const std::function<exprt()> &convert);
+  void save_walrus_targets(
+    const nlohmann::json &node,
+    std::vector<symbolt> &saved) const;
   /// Converts @p node into a discarded block, so only its value is kept and
   /// nothing it would emit reaches the program.
   exprt probe_expr(const nlohmann::json &node);
@@ -3138,10 +3157,13 @@ private:
   void
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
   void reject_bytes_resize(const symbolt &symbol, const typet &type) const;
+  void reject_bytes_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_list_to_str_retype(const symbolt &symbol, const typet &type) const;
+  void
+  reject_tuple_retype_off_spine(const symbolt &symbol, const typet &type) const;
   void reject_bool_to_int_retype(
     const symbolt *symbol,
     const typet &type,
@@ -3155,7 +3177,7 @@ private:
     const exprt &rhs,
     const std::string &lhs_id) const;
   bool may_have_retype_slot(const exprt &lhs) const;
-  bool is_bytes_resize_rebind(
+  bool is_bytes_retype_rebind(
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id,
@@ -4322,6 +4344,14 @@ private:
     const exprt &logical_expr,
     const typet &result_type,
     const nlohmann::json &element) const;
+  bool boolop_takes_tagged_value(
+    const exprt &logical_expr,
+    const typet &result_type,
+    const nlohmann::json &element) const;
+  exprt build_tagged_boolop(
+    const exprt &logical_expr,
+    const std::function<exprt(const exprt &)> &truthy,
+    const locationt &location);
   void refuse_lossy_instance_boolop_operand(
     const exprt &logical_expr,
     const typet &result_type,
@@ -5086,6 +5116,20 @@ private:
   /// flow map forgets on converting a nested body, an `if` or a `def` (#8468).
   /// Else "".
   std::string alias_rhs_class(const nlohmann::json &rhs);
+
+  /// Class name of the instance the attribute read @p rhs gives, when only
+  /// the `__init__` that builds an object binds that attribute: the attribute
+  /// then keeps holding one instance, which a name bound to the read aliases
+  /// (#13416). Else "".
+  std::string held_instance_class(const nlohmann::json &rhs);
+
+  /// The address of the instance @p rhs reads, when the assignment @p ast_node
+  /// binds the name @p target to an attribute held_instance_class accepts, so
+  /// the name aliases that instance (#13416). Else @p rhs.
+  exprt held_instance_reference(
+    const nlohmann::json &ast_node,
+    const nlohmann::json &target,
+    const exprt &rhs);
 
   /// User-class name returned by a non-constructor call RHS (`y = f(...)` where
   /// `f` is annotated `-> Cls`), so the LHS can be typed as a `Cls*` reference.

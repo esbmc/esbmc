@@ -38,6 +38,24 @@ bool records_number(python_converter &converter, const exprt &e)
          registry.mixes_str_and_number(id);
 }
 
+// Records on @p result the one numeric element type @p a and @p b both
+// record, so a set operation on @p result also compares numbers by value.
+void record_shared_number(
+  python_converter &converter,
+  const symbolt &result,
+  const exprt &a,
+  const exprt &b)
+{
+  if (!a.is_symbol() || !b.is_symbol())
+    return;
+  auto &registry = converter.get_element_type_registry();
+  const typet type = registry.numeric_element_type(a.identifier().as_string());
+  if (
+    type != typet() &&
+    type == registry.numeric_element_type(b.identifier().as_string()))
+    registry.assign(result.id.as_string(), type);
+}
+
 // The function of `elem in set` for a PyObject *elem, and its arguments after
 // the set. __ESBMC_set_contains_obj equates 1, 1.0 and True. It is used only
 // when @p a or @p b records a number: an element read from a list has a
@@ -112,8 +130,7 @@ bool python_set::compares_by_value(const typet &type) const
     return is_number(t) || t.is_bool();
   };
   if (type_utils::is_string_type(type))
-    return !type_utils::is_optional_str_pointer(type) &&
-           !converter_.may_hold_nul_str();
+    return !converter_.may_hold_nul_str();
   if (converter_.get_tuple_handler().is_tuple_type(type))
   {
     const auto &members = to_struct_type(type).components();
@@ -563,6 +580,7 @@ exprt python_set::build_set_difference_call(
 {
   symbolt &result_set = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result_set, false, element);
+  record_shared_number(converter_, result_set, lhs, lhs);
   return build_symbol(result_set);
 }
 
@@ -573,6 +591,7 @@ exprt python_set::build_set_intersection_call(
 {
   symbolt &result_set = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result_set, true, element);
+  record_shared_number(converter_, result_set, lhs, rhs);
   return build_symbol(result_set);
 }
 
@@ -718,6 +737,7 @@ exprt python_set::build_set_union_call(
   loop.copy_to_operands(cond, body);
   converter_.add_instruction(loop);
 
+  record_shared_number(converter_, result_set, lhs, rhs);
   return build_symbol(result_set);
 }
 
@@ -1049,5 +1069,6 @@ exprt python_set::build_set_symmetric_difference_call(
   symbolt &result = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result, false, element);
   emit_filtered_extend(converter_, rhs, lhs, result, false, element);
+  record_shared_number(converter_, result, lhs, rhs);
   return build_symbol(result);
 }

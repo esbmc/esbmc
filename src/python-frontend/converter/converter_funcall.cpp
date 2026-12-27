@@ -1061,6 +1061,38 @@ static const exprt &argument_value(const exprt &arg)
   return is_immutable_array(storage.type()) ? storage : arg;
 }
 
+/// The elements the tuple \p held read from \p variable, or nil. A walrus has
+/// since rebound the variable to a tuple that begins with the same types.
+static exprt kept_tuple_elements(
+  const symbolt &variable,
+  const typet &held,
+  const namespacet &ns)
+{
+  const typet &now = ns.follow(variable.get_type());
+  const typet &was = ns.follow(held);
+  if (!tuple_handler::is_tuple_type(now) || !tuple_handler::is_tuple_type(was))
+    return nil_exprt();
+  const struct_typet::componentst &now_members =
+    to_struct_type(now).components();
+  const struct_typet::componentst &was_members =
+    to_struct_type(was).components();
+  if (was_members.size() > now_members.size())
+    return nil_exprt();
+  exprt kept = gen_zero(was);
+  for (size_t i = 0; i < was_members.size(); ++i)
+  {
+    const struct_typet::componentt &member = was_members[i];
+    if (
+      member.get_name() != now_members[i].get_name() ||
+      member.type() != now_members[i].type())
+      return nil_exprt();
+    if (!member.get_is_padding())
+      kept.operands().at(i) = member_exprt(
+        python_expr::build_symbol(variable), member.get_name(), member.type());
+  }
+  return kept;
+}
+
 /// \p value, or the pointer its variable now is. A walrus that binds a value of
 /// another type or length retypes the variable after \p value was converted, so
 /// what \p value reads is no longer what was stored.
@@ -1082,9 +1114,30 @@ exprt python_converter::current_storage(const exprt &value, bool hoist)
     return value;
   if (hoist && value.type().is_array() && type.is_pointer())
     return python_expr::build_symbol(*variable);
+  // Retyped in place, a tuple rebound to a longer one still holds the elements
+  // it had until the walrus runs (#13230).
+  const exprt kept =
+    hoist ? kept_tuple_elements(*variable, value.type(), ns) : nil_exprt();
+  if (kept.is_not_nil())
+    return kept;
   throw std::runtime_error(
     "Unsupported: a value read before a later walrus binds one of another "
     "type or length");
+}
+
+/// \p value as a temporary holding it reads it: through the address of its
+/// first element if it is a str or bytes variable stored as an array. A later
+/// assignment that resizes the variable retypes it to a pointer, and every read
+/// of it takes that final type, this one too; an array cannot hold a pointer,
+/// but the elements it points to read the same either way (#13229).
+exprt python_converter::read_stored_str(const exprt &value)
+{
+  if (!value.is_symbol() || !is_immutable_array(value.type()))
+    return value;
+  const pointer_typet pointer(value.type());
+  return dereference_exprt(
+    typecast_exprt(string_handler_.get_array_base_address(value), pointer),
+    pointer);
 }
 
 /// Binds the value of \p arg to a temporary: in \p planted if \p hoist, else
@@ -1116,7 +1169,7 @@ void python_converter::keep_argument(
     create_tmp_symbol(call, "$arg$", value.type(), exprt()));
   code_declt decl(tmp);
   decl.location() = location;
-  code_assignt assign(tmp, value);
+  code_assignt assign(tmp, read_stored_str(value));
   assign.location() = location;
 
   code_blockt binding;
@@ -1654,6 +1707,17 @@ python_converter::call_returned_function(const nlohmann::json &element)
   else
   {
     exprt callee = call_as_value(get_expr(inner));
+    // The preprocessor found the functions this call may reach, which return
+    // a tagged value; the type of a function of another module returning
+    // them does not say so (#10342). guard_tagged_callee reads the callee
+    // ahead of the call, so a call returning it runs once, into a temporary.
+    if (element.contains("esbmc_tagged_call"))
+    {
+      callee_type->return_type() = type_handler_.get_tagged_object_type();
+      if (can_emit_operand_statement())
+        callee =
+          hoist_side_effecting_operand(callee, element, "$tagged_callee$");
+    }
     const typet callee_pointer = pointer_typet(*callee_type);
     if (callee.type() != callee_pointer)
       callee = typecast_exprt(callee, callee_pointer);

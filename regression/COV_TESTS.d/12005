@@ -1,0 +1,3 @@
+regression/esbmc/github_12005_fnptr
+regression/esbmc/github_12005_fnptr_fail
+regression/esbmc/github_12005_fnptr_mixed_fail

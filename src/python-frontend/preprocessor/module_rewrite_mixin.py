@@ -27,6 +27,7 @@ from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
+from preprocessor.imported_class_aliases import unalias_imported_classes
 from preprocessor.unread_loop_targets import mark_unread_loop_targets
 from preprocessor.lenless_iterators import mark_lenless_len_calls
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
@@ -595,6 +596,7 @@ class ModuleRewriteMixin:
         module imports."""
         rename_rebound_defs(node, self.module_name)
         if entry:
+            unalias_imported_classes(node, self.module_name)
             rename_builtin_defs(node)
             mark_unread_loop_targets(node)
             mark_lenless_len_calls(node)

@@ -1,4 +1,5 @@
-# A lookup in a conditional expression leaves no place to copy the bytes (#12774).
+# A lookup in an arm of a conditional expression leaves no place to copy the
+# bytes (#12774).
 b = b"abc"
 
 
@@ -15,4 +16,4 @@ def f(x: bytes, k: int) -> int:
 ops = {"f": f}
 makers = {"t": t}
 i = 0
-x = 1 if 0 <= i <= ops["f"](b, makers["t"]() + 0) else 2
+x = 2 if i else 0 <= i <= ops["f"](b, makers["t"]() + 0)

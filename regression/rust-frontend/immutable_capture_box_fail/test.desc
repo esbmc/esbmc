@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.rs
 
 ^  dereference failure: write access to const object .*$

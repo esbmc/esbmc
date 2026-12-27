@@ -39,8 +39,8 @@ bool mentions_longjmp(const expr2tc &e)
 // A call through a pointer counts too, so any reference to longjmp does.
 bool program_uses_longjmp(const goto_functionst &goto_functions)
 {
-  // The library's longjmp wrappers are linked whenever <setjmp.h> is
-  // included, so their references do not count.
+  // The library's wrappers mention longjmp themselves, so their references do
+  // not count.
   for (const auto &[id, f] : goto_functions.function_map)
     if (id != "c:@F@_longjmp" && id != "c:@F@siglongjmp")
       for (const auto &insn : f.body.instructions)

@@ -1304,10 +1304,7 @@ python_converter::numpy_view_method_callee(const nlohmann::json &call) const
       typet type = symbol ? ns.follow(symbol->get_type()) : typet();
       if (type.is_pointer())
         type = ns.follow(type.subtype());
-      if (type.is_struct())
-        cls = to_struct_type(type).tag().as_string();
-      if (cls.rfind("tag-", 0) == 0)
-        cls = cls.substr(4);
+      cls = class_name_of(type);
     }
   }
   const nlohmann::json def = json_utils::find_class((*ast_json)["body"], cls);

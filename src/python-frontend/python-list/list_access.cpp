@@ -4932,8 +4932,7 @@ nlohmann::json python_list::attribute_annotation(const exprt &array) const
   if (!object_type.is_struct())
     return nlohmann::json();
 
-  const auto mro = converter_.class_mro(converter_.extract_class_name_from_tag(
-    to_struct_type(object_type).tag().as_string()));
+  const auto mro = converter_.class_mro(converter_.class_name_of(object_type));
   if (!mro)
     return nlohmann::json();
   const std::string attr = member.get_component_name().as_string();
@@ -5598,24 +5597,25 @@ exprt python_list::handle_index_access(
     }
 
     // Nested subscript chains like W[i][j] where the base is a Name with a
-    // nested list annotation (e.g. list[list[T]]).  list_node is null in this
-    // case because list_value_["value"] is itself a Subscript rather than a
-    // Name, so the standard paths above can't see W's annotation.  Walk the
-    // Subscript chain down to the base Name and peel that many layers off the
-    // annotation, then hand the result to the existing extractor.
+    // nested list annotation (e.g. list[list[T]] or tuple[list[T], int]).
+    // list_node is null in this case because list_value_["value"] is itself a
+    // Subscript rather than a Name, so the standard paths above can't see W's
+    // annotation.  Walk the Subscript chain down to the base Name and peel
+    // that many layers off the annotation, then hand the result to the
+    // existing extractor.
     if (elem_type == typet())
     {
-      size_t subscript_depth = 0;
+      std::vector<const nlohmann::json *> subscripts;
       const nlohmann::json *cur = &list_value_;
       while (cur->is_object() && cur->contains("value") &&
              (*cur)["value"].is_object() && (*cur)["value"].contains("_type") &&
              (*cur)["value"]["_type"] == "Subscript")
       {
-        ++subscript_depth;
         cur = &(*cur)["value"];
+        subscripts.push_back(cur);
       }
       if (
-        subscript_depth > 0 && cur->is_object() && cur->contains("value") &&
+        !subscripts.empty() && cur->is_object() && cur->contains("value") &&
         (*cur)["value"].is_object() && (*cur)["value"].contains("id") &&
         (*cur)["value"]["id"].is_string())
       {
@@ -5627,17 +5627,12 @@ exprt python_list::handle_index_access(
         {
           nlohmann::json drilled =
             unwrap_optional_annotation(base_decl["annotation"]);
-          for (size_t k = 0; k < subscript_depth; ++k)
-          {
-            if (
-              !drilled.is_object() || !drilled.contains("_type") ||
-              drilled["_type"] != "Subscript" || !drilled.contains("slice"))
-            {
-              drilled = nlohmann::json();
-              break;
-            }
-            drilled = drilled["slice"];
-          }
+          // Innermost first: a tuple layer takes the member its constant
+          // index names (#13155).
+          for (auto it = subscripts.rbegin();
+               it != subscripts.rend() && !drilled.is_null();
+               ++it)
+            drilled = subscript_annotation(drilled, **it);
           if (!drilled.is_null())
           {
             nlohmann::json synth;

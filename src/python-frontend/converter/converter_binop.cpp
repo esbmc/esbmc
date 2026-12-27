@@ -1563,6 +1563,74 @@ void python_converter::refuse_lossy_any_boolop_operand(
   }
 }
 
+/// Whether the stored and/or \p logical_expr, whose value is Any, has str and
+/// bool or int operands only, none with a side effect. A tagged value holds
+/// each, and keeps an empty str false (#10130).
+bool python_converter::boolop_takes_tagged_value(
+  const exprt &logical_expr,
+  const typet &result_type,
+  const nlohmann::json &element) const
+{
+  if (
+    &element != assigned_value_ || !is_void_pointer(result_type) ||
+    !current_block)
+    return false;
+  bool has_str = false;
+  for (const exprt &operand : logical_expr.operands())
+  {
+    const type2tc probe = scalar_probe_type(operand.type());
+    const bool is_str = type_utils::is_string_type(operand.type());
+    if (
+      has_side_effect(operand) ||
+      !(is_str || is_bool_type(probe) || is_signedbv_type(probe)))
+      return false;
+    has_str |= is_str;
+  }
+  return has_str;
+}
+
+/// \p logical_expr as a tagged value: the first operand boxed, then each later
+/// one boxed into it under the truth of the one before, so an operand Python
+/// skips is not evaluated. The operands have no side effect, so testing one
+/// again runs nothing twice.
+exprt python_converter::build_tagged_boolop(
+  const exprt &logical_expr,
+  const std::function<exprt(const exprt &)> &truthy,
+  const locationt &location)
+{
+  const exprt::operandst &operands = logical_expr.operands();
+  const auto guard = [&](const exprt &operand, const code_blockt &rest) {
+    exprt cond = truthy(operand);
+    if (!has_bool_type(cond))
+      cond = typecast_exprt(cond, bool_type());
+    if (!logical_expr.is_and())
+      cond = not_exprt(cond);
+    code_ifthenelset guarded;
+    guarded.cond() = cond;
+    guarded.then_case() = rest;
+    guarded.location() = location;
+    guarded.location().property("skipped");
+    return guarded;
+  };
+  const exprt result = dynamic_type_handler_.build_tagged_value(
+    operands.front(), location, *current_block);
+  code_blockt rest;
+  for (std::size_t i = operands.size() - 1; i > 0; --i)
+  {
+    code_blockt block;
+    code_assignt update(
+      result,
+      dynamic_type_handler_.build_tagged_value(operands[i], location, block));
+    update.location() = location;
+    block.copy_to_operands(update);
+    if (i + 1 < operands.size())
+      block.copy_to_operands(guard(operands[i], rest));
+    rest = block;
+  }
+  current_block->copy_to_operands(guard(operands.front(), rest));
+  return result;
+}
+
 // A stored and/or value has one C type. When its operands are not all
 // instances of one class, a bool cast to an instance is not one, and an Any
 // holding a false instance is a non-null pointer, so it would read as true.
@@ -1774,7 +1842,10 @@ exprt python_converter::with_binding(code_blockt binding, const exprt &value)
 /// In \p logical_expr, None next to a list is the null list, as in
 /// `xs if c else None`. In an `or`, a None name or constant before the last
 /// operand is never the result, so it is False and leaves the type to the
-/// other operands: `w or 1` is an int.
+/// other operands: `w or 1` is an int. A tuple's length is fixed by its type,
+/// so its truth is known: one that cannot be the result is dropped, and one
+/// that is the result ends the operands (`() or 1` is 1). Any other tuple
+/// operand is refused.
 void python_converter::type_none_operands_as_list(exprt &logical_expr) const
 {
   exprt::operandst &operands = logical_expr.operands();
@@ -1799,6 +1870,31 @@ void python_converter::type_none_operands_as_list(exprt &logical_expr) const
       std::prev(operands.end()),
       is_none_value,
       false_exprt());
+
+  exprt::operandst kept;
+  for (const exprt &operand : operands)
+  {
+    const bool is_tuple = get_tuple_handler().is_tuple_type(operand.type()) &&
+                          !has_side_effect(operand);
+    const bool truthy =
+      is_tuple &&
+      !to_struct_type(ns.follow(operand.type())).components().empty();
+    if (
+      !is_tuple || truthy == logical_expr.is_or() ||
+      &operand == &operands.back())
+      kept.push_back(operand);
+    if (is_tuple && truthy == logical_expr.is_or())
+      break;
+  }
+  operands = kept;
+  // What is left may pick a tuple or a value of another type at run time.
+  if (
+    operands.size() > 1 &&
+    std::any_of(operands.begin(), operands.end(), [this](const exprt &e) {
+      return get_tuple_handler().is_tuple_type(e.type());
+    }))
+    throw std::runtime_error(
+      "an and/or whose value is a tuple or another value is not supported");
 }
 
 bool python_converter::is_list_value(const typet &type) const
@@ -1827,6 +1923,24 @@ exprt python_converter::list_truthiness(
     get_bool_type(), symbol_expr2tc(*truthy_func), {list2}));
   cond.location() = location;
   return cond;
+}
+
+// A truthy operand of `or` is not None, so an Optional scalar one that `or`
+// can yield gives its value: type it so.
+static exprt or_yielded_types(const exprt &logical_expr)
+{
+  exprt typed = logical_expr;
+  exprt::operandst &ops = typed.operands();
+  for (std::size_t i = 0; typed.is_or() && i + 1 < ops.size(); ++i)
+  {
+    if (!type_utils::is_optional_struct(ops[i].type()))
+      continue;
+    const typet &value =
+      to_struct_type(ops[i].type()).get_component("value").type();
+    if (type_utils::is_optional_scalar(value))
+      ops[i] = gen_zero(value);
+  }
+  return typed;
 }
 
 exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
@@ -1893,11 +2007,15 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
   if (contains_non_boolean)
   {
     type_none_operands_as_list(logical_expr);
-    typet t = extract_type_from_boolean_op(logical_expr).type();
+    const exprt yielded = or_yielded_types(logical_expr);
+    typet t = extract_type_from_boolean_op(yielded).type();
     // Are we dealing with an actual bool expression?
     if (is_bool_type(scalar_probe_type(t)))
       return build_boolean_chain(logical_expr);
     refuse_bool_with_list_operand(logical_expr);
+    if (boolop_takes_tagged_value(logical_expr, t, element))
+      return build_tagged_boolop(
+        logical_expr, get_truthy_condition, get_location_from_decl(element));
     refuse_lossy_any_boolop_operand(logical_expr, t, element);
     refuse_lossy_instance_boolop_operand(logical_expr, t, element);
     // Result expression starts from last operand as default else branch.
@@ -1906,9 +2024,12 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
     for (int i = logical_expr.operands().size() - 2; i >= 0; i--)
     {
       code_blockt binding;
-      const exprt current =
+      const exprt bound =
         bind_boolop_operand(logical_expr.operands()[i], element, binding);
-      exprt current_cond = get_truthy_condition(current);
+      exprt current_cond = get_truthy_condition(bound);
+      const exprt current = yielded.operands()[i].type() == bound.type()
+                              ? bound
+                              : unwrap_optional_if_needed(bound, element);
       // V.3: build the short-circuit select in IREP2 when both branches
       // share the result type-id. A mixed-type BoolOp keeps the result type
       // as any_type() while the operands stay concrete (extract_type_from_
@@ -2549,6 +2670,10 @@ exprt python_converter::nullable_item_in_list(
   exprt item = lhs;
   convert_function_call_to_side_effect(item);
   item = hoist_side_effecting_operand(item, element, "$in_item$");
+  python_list items(*this, element);
+  // __ESBMC_list_contains_opt_str tells a None from a str itself.
+  if (items.compares_optional_str(item, list))
+    return items.contains(item, list);
   const exprt is_none =
     store(handle_none_comparison("Is", item, none), "$is_none$");
   item = unwrap_optional_if_needed(item, element);
@@ -2563,7 +2688,6 @@ exprt python_converter::nullable_item_in_list(
     item = if_exprt(is_none, typecast_exprt(address_of_exprt(nul), type), item);
   }
 
-  python_list items(*this, element);
   const exprt found = items.contains(item, list);
   // A null list holds nothing, so the search for None ends at once.
   const exprt nones = if_exprt(is_none, list, gen_zero(list.type()));
@@ -2718,12 +2842,10 @@ exprt python_converter::handle_membership_operator(
       if (s && is_struct_type(migrate_symbol_type(*s)))
         struct_t = s->get_type();
     }
-    symbolt *method = struct_t.is_struct()
-                        ? find_dunder_method(
-                            extract_class_name_from_tag(
-                              to_struct_type(struct_t).tag().as_string()),
-                            "__contains__")
-                        : nullptr;
+    symbolt *method =
+      struct_t.is_struct()
+        ? find_dunder_method(class_name_of(struct_t), "__contains__")
+        : nullptr;
     if (method)
     {
       const code_typet &method_type = to_code_type(method->get_type());
@@ -3672,21 +3794,31 @@ static bool has_call_in_expression(const nlohmann::json &comparator)
 
 // `a < g + bump() < c` as `a < (t := g + bump()) and t < c`: each term runs
 // once, in order, and only if the pairs before it held. An and/or operand
-// plants the binding in its own block, which keeps that short-circuit.
+// plants the binding in its own block, which keeps that short-circuit. So is a
+// walrus in a term after the first, which must not run before the terms ahead
+// of it are read, nor when a pair before it is false (#13221).
 std::optional<exprt>
 python_converter::try_chained_compare_with_call(const nlohmann::json &element)
 {
   if (
     element.value("_type", "") != "Compare" ||
-    element["comparators"].size() < 2 || in_rhs_type_probe_ ||
-    contains_named_expr(element) ||
-    std::none_of(
-      element["comparators"].begin(),
-      element["comparators"].end(),
-      has_call_in_expression))
+    element["comparators"].size() < 2 || in_rhs_type_probe_)
+    return std::nullopt;
+  const nlohmann::json &terms = element["comparators"];
+  const bool later_walrus =
+    std::any_of(std::next(terms.begin()), terms.end(), contains_named_expr);
+  if (
+    !later_walrus &&
+    (contains_named_expr(element) ||
+     std::none_of(terms.begin(), terms.end(), has_call_in_expression)))
     return std::nullopt;
   if (!can_emit_operand_statement() || conditional_expr_depth_ != 0)
   {
+    if (later_walrus)
+      throw std::runtime_error(
+        "Walrus operator ':=' in a later term of a chained comparison where "
+        "nothing can be bound first, such as a loop condition, is not "
+        "supported");
     if (
       std::none_of(
         element["comparators"].begin(),
@@ -3768,9 +3900,14 @@ exprt python_converter::snapshot_left_operand(
   code_declt decl(symbol_expr(tmp));
   decl.location() = get_location_from_decl(right);
   current_block->copy_to_operands(decl);
-  code_assignt assign(symbol_expr(tmp), value);
+  code_assignt assign(symbol_expr(tmp), read_stored_str(value));
   assign.location() = decl.location();
   current_block->copy_to_operands(assign);
+  // The copy holds the list's elements, so `xs + [f()]` still reads xs's
+  // elements as their recorded types (#13152).
+  if (lhs.is_symbol())
+    element_type_registry_.assign_from(
+      lhs.identifier().as_string(), tmp.id.as_string());
   return symbol_expr(tmp);
 }
 
@@ -4151,27 +4288,8 @@ exprt python_converter::get_binary_operator_expr(
   if (const auto compared = numpy_equality_result(op, element, lhs, rhs))
     return *compared;
 
-  // Python rule: cross-type `==`/`!=` returns False/True without coercion,
-  // except within the numeric tower (bool/int/float/complex). Fold here, before
-  // the dict/list/tuple/SMT-encoding paths that otherwise crash on mismatched
-  // operands (e.g. float vs bytes, dict vs int, list vs int — issue #4628).
-  if (op == "Eq" || op == "NotEq")
-  {
-    const std::string lc = get_python_type_category(lhs.type());
-    const std::string rc = get_python_type_category(rhs.type());
-    if (!lc.empty() && !rc.empty() && lc != rc)
-    {
-      // A tuple built by tuple(<list>) is modelled as a list object, so a
-      // list-vs-tuple pair may actually be tuple-vs-tuple; folding it to a
-      // constant would wrongly decide the comparison (e.g. `tuple([1, 2])
-      // != (1, 2)` folding to True).
-      if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
-        return compare_tuple_with_list(op, lhs, rhs, element);
-      // V.3: constant fold built in IREP2.
-      return migrate_expr_back(
-        op == "NotEq" ? gen_true_expr() : gen_false_expr());
-    }
-  }
+  if (const auto compared = cross_type_comparison(op, lhs, rhs, element))
+    return *compared;
 
   if (op == "Eq" || op == "NotEq")
   {
@@ -4325,14 +4443,10 @@ exprt python_converter::get_binary_operator_expr(
   {
     exprt &struct_side = lhs.type().is_pointer() ? rhs : lhs;
     exprt &ptr_side = lhs.type().is_pointer() ? lhs : rhs;
-    auto class_tag = [&](const typet &t) -> irep_idt {
-      typet r = t;
-      if (r.id() == "symbol")
-        r = ns.follow(r);
-      return r.is_struct() ? to_struct_type(r).tag() : irep_idt();
-    };
-    const irep_idt s_tag = class_tag(struct_side.type());
-    if (!s_tag.empty() && s_tag == class_tag(ptr_side.type().subtype()))
+    const irep_idt struct_name = struct_name_of(ns.follow(struct_side.type()));
+    if (
+      !struct_name.empty() &&
+      struct_name == struct_name_of(ns.follow(ptr_side.type().subtype())))
     {
       // struct_side is a by-value instance of the same class as *ptr_side.
       // Normally take its address so both compare as references (github #4116).
@@ -6478,10 +6592,40 @@ exprt python_converter::concat_tuple_with_list(
   return guarded;
 }
 
-/// `==` or `!=` of a list and a tuple. The list may hold what tuple(...)
+/// A comparison of values of two different Python types, before the
+/// dict/list/tuple/SMT-encoding paths that crash on mismatched operands (e.g.
+/// float vs bytes, dict vs int, list vs int — issue #4628). `==`/`!=` fold to
+/// False/True without coercion, except within the numeric tower
+/// (bool/int/float/complex). A list and a tuple are compared, as tuple(<list>)
+/// is modelled as a list object: folding `tuple([1, 2]) != (1, 2)` to True
+/// would be wrong. Empty for any other pair or operator.
+std::optional<exprt> python_converter::cross_type_comparison(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &element)
+{
+  static const std::set<std::string> ordering = {"Lt", "LtE", "Gt", "GtE"};
+  const bool equality = op == "Eq" || op == "NotEq";
+  const std::string lc = get_python_type_category(lhs.type());
+  const std::string rc = get_python_type_category(rhs.type());
+  if (
+    (!equality && !ordering.count(op)) || lc.empty() || rc.empty() || lc == rc)
+    return std::nullopt;
+  if ((lc == "list" && rc == "tuple") || (lc == "tuple" && rc == "list"))
+    return compare_tuple_with_list(op, lhs, rhs, element);
+  if (!equality)
+    return std::nullopt;
+  // V.3: constant fold built in IREP2.
+  return migrate_expr_back(op == "NotEq" ? gen_true_expr() : gen_false_expr());
+}
+
+/// A comparison of a list and a tuple. The list may hold what tuple(...)
 /// builds: they are equal when it is marked as a tuple and holds the same
-/// elements, since a list never equals a tuple. The tuple is copied to a list
-/// marked as a tuple, which the list comparison tells apart from a list.
+/// elements, since a list never equals a tuple, and only then ordered, as
+/// Python raises TypeError ordering a list against a tuple. The tuple is copied
+/// to a list marked as a tuple, which the list comparison tells apart from a
+/// list.
 exprt python_converter::compare_tuple_with_list(
   const std::string &op,
   const exprt &lhs,
@@ -6498,7 +6642,20 @@ exprt python_converter::compare_tuple_with_list(
   const exprt tuple_list = python_list::build_list_from_tuple(
     *this, list_on_left ? rhs : lhs, element);
   helper.build_mark_tuple_call(tuple_list);
-  return helper.compare(held, tuple_list, op);
+  if (op == "Eq" || op == "NotEq")
+    return helper.compare(held, tuple_list, op);
+
+  std::string lower_op = op;
+  std::transform(lower_op.begin(), lower_op.end(), lower_op.begin(), ::tolower);
+  emit_guarded_raise(
+    not_exprt(helper.build_is_tuple_call(held)),
+    "TypeError",
+    "'" + python_frontend::operator_map().at(lower_op) +
+      "' not supported between instances of '" +
+      (list_on_left ? "list' and 'tuple'" : "tuple' and 'list'"),
+    get_location_from_decl(element));
+  return list_on_left ? helper.compare(held, tuple_list, op)
+                      : helper.compare(tuple_list, held, op);
 }
 
 /// Strings, lists, dicts and tuples compare by content, numbers by value. A
@@ -6751,6 +6908,21 @@ bool python_converter::is_definite_non_list_addend(
          element.value("_type", "") != "AugAssign";
 }
 
+/// Whether @p call calls a function of @p ast annotated to return a set: its
+/// result compares by elements, as a set display does (#13412).
+static bool
+call_returns_set(const nlohmann::json &call, const nlohmann::json &ast)
+{
+  if (
+    call.value("_type", "") != "Call" || !call.contains("func") ||
+    call["func"].value("_type", "") != "Name")
+    return false;
+  const nlohmann::json def =
+    json_utils::try_find_function(ast["body"], call["func"].value("id", ""));
+  return !def.is_null() && def.contains("returns") &&
+         type_utils::is_set_annotation(def["returns"]);
+}
+
 exprt python_converter::handle_list_operations(
   const std::string &op,
   exprt &lhs,
@@ -6762,7 +6934,8 @@ exprt python_converter::handle_list_operations(
   typet list_type = type_handler_.get_list_type();
 
   // Resolve function calls that return lists to temporary variables
-  auto resolve_list_call = [&](exprt &expr) -> bool {
+  auto resolve_list_call =
+    [&](exprt &expr, const nlohmann::json &node) -> bool {
     // Check if this is a side effect function call
     if (expr.id().as_string() != "sideeffect")
       return false;
@@ -6778,6 +6951,7 @@ exprt python_converter::handle_list_operations(
     // Create temporary variable for the list
     symbolt &tmp_var_symbol = create_tmp_symbol(
       element, "tmp_func_ret", list_type, gen_zero(list_type));
+    tmp_var_symbol.is_set = call_returns_set(node, ast());
 
     // Declare the temporary
     code_declt tmp_var_decl(symbol_expr(tmp_var_symbol));
@@ -6797,14 +6971,16 @@ exprt python_converter::handle_list_operations(
 
     current_block->copy_to_operands(call);
 
+    element_type_registry_.assign_from(
+      returned_list_id(expr), tmp_var_symbol.id.as_string());
     // Replace expr with the temp variable
     expr = symbol_expr(tmp_var_symbol);
     return true;
   };
 
   // Resolve both sides if they are function calls
-  resolve_list_call(lhs);
-  resolve_list_call(rhs);
+  resolve_list_call(lhs, left);
+  resolve_list_call(rhs, right);
 
   // List comparison
   if (

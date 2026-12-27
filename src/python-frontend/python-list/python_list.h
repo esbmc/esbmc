@@ -637,10 +637,21 @@ public:
   /// Whether @p list may hold a number of another type than the int, float or
   /// bool @p item, which can still equal it (1 == 1.0).
   bool may_equal_other_number_type(const exprt &item, const exprt &list) const;
+  /// Whether `item in list` compares a str or None with values held as
+  /// `str | None`, which list_contains compares by their pointer cells' bytes:
+  /// @p item is one, or @p list records one and only str and None besides.
+  bool compares_optional_str(const exprt &item, const exprt &list) const;
+  /// `item in list` for a str or None @p item, by the value each element holds.
+  exprt contains_optional_str(const exprt &item, const exprt &list);
   bool holds_list_lookalike(
     const std::string &list_id,
     bool if_unrecorded,
     int depth) const;
+  /// A list of @p tuples' tuples, each copied to a list marked as a tuple,
+  /// when @p tuples records only tuple structs and @p other only lists;
+  /// @p tuples otherwise.
+  const symbolt &
+  tuples_as_marked_lists(const symbolt &tuples, const symbolt &other);
   bool compares_as_lists(
     const exprt &item,
     const symbolt &item_copy,

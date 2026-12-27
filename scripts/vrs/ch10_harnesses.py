@@ -5,8 +5,9 @@ frontend, one directory per harness, each with a main.rs.
 A harness builds a `String`, calls a function the challenge lists and states the
 result in safe Rust. Family `ascii` has 3 nondeterministic ASCII chars, `wide`
 is "a\\u{e9}\\u{20ac}" (chars of 1, 2 and 3 bytes) with a nondeterministic
-index at a char boundary, `surrogate` is a lone UTF-16 surrogate. Nothing is
-copied: alloc's own MIR runs. The challenge asks for unbounded strings for most
+index at a char boundary, `surrogate` is a lone UTF-16 surrogate. alloc's
+own MIR runs, except for `from_utf16{le,be}{,_lossy}`, whose bodies are copies in
+src/rust-frontend/runtime.rs, as rustc exports none. The challenge asks for unbounded strings for most
 functions and every crate here is bounded, so no result solves it. The harnesses
 are not Kani's: "expected" is the verdict the documentation gives. A directory
 name ending in `_fail` states a wrong property and must read FAILED.

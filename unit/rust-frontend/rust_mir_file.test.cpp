@@ -54,6 +54,8 @@ std::string program(uint64_t is_local = 1)
   out.numbers({50, 51, 1}).numbers({u8, 0, 55, 0, 56}).text("m");
   out.number(1).numbers({60, 61, 62});
   out.number(1).numbers({u8, 0, 70, 0, 0}).number(80);
+  // One frozen place.
+  out.number(1).numbers({u8, 1, 81, 0, 0});
   // The type.
   out.number(1).numbers({12, 90}).text("S").numbers({1, 0});
   out.number(1).text("a").number(91);
@@ -124,6 +126,10 @@ TEST_CASE("Every field of a program is read back", "[rust]")
   REQUIRE(t.args.size == 1);
   CHECK(t.args.data[0].value == 70);
   CHECK(t.callee == 80);
+
+  REQUIRE(f.frozen.size == 1);
+  CHECK(f.frozen.data[0].is_local == 1);
+  CHECK(f.frozen.data[0].value == 81);
 
   REQUIRE(file.mir.types.size == 1);
   const rust_type_infot &type = file.mir.types.data[0];
