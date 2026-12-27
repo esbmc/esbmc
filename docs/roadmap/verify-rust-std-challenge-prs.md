@@ -4721,3 +4721,70 @@ object aligned to 2, so the length of the `u16` slice is symbolic and the loop h
 
 Next: `retain` and `replace_range` (8 crates, the last Ch10 rejections), or folding the low bits of the address of
 an object whose alignment is known, for `align_to` here and in Challenge 17.
+
+### Native frontend: writes to immutable captured variables of any environment (esbmc#13630)
+
+Status: done in this PR (`vrs/fix-13630-captured-write`, esbmc#13644). Chosen by the rule that a wrong verdict outranks a
+missing feature: "Mutating immutable bytes" is among the behaviours 24 of the 31 files in `doc/src/challenges` exclude. The
+other open false proofs are claimed (esbmc#13564, esbmc#13622, esbmc#13631, esbmc#13632).
+
+Measured 2026-12-27 on ESBMC 9.0.0, master `b790b0945` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0 and Z3 4.13.3; nothing is copied from verify-rust-std (`583ec8f9c776`, unchanged) except
+the Ch8 and Ch30 crates' code. CBMC was not run: Kani has no check for such writes.
+
+`scripts/vrs/immutable_static_harnesses.py` gains 336 crates: the 12 writing functions over 7 integer types, on a
+nondeterministic element of a 4-element array captured by a boxed closure (`box_*`) or by one that also changes another
+captured variable (`mixed_*`), with and without `mut`. Miri agrees with the 48 `u16` ones. Plain `esbmc main.rs`, 30 s:
+
+| Result (336 new crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict | 168 (50%) | 336 (100%) |
+| wrong verdict (SUCCESSFUL, expected FAILED) | 168 (50%) | 0 |
+
+False alarms: none found. None of the 1987 crates of the other generators with `unsafe` gets the new assertion: their
+closures capture only `mut` variables by value.
+
+Bounded evidence (4 elements); no challenge is solved.
+
+**Not covered, false proofs, all `KNOWNBUG` fixtures.** A write between two calls of the closure, one to a captured
+variable with a destructor in a closure called by value, and one to a variable that an `async` block captured.
+
+Next: `from_utf16{le,be}{,_lossy}` of Ch10 is claimed (esbmc#13606); then a fold of a constant read through a pointer cast, for
+the `next_back` and `nth` loops of Ch18.
+
+### Challenge 10 (`String`): `retain` and `replace_range` (PR vrs/string-retain-replace-range)
+
+Status: done in this PR (`vrs/string-retain-replace-range`, esbmc#13686). Chosen by the ranking of the `from_utf16` entry: these
+two functions block the last 8 of the 60 Ch10 crates the frontend rejects.
+
+The driver admits alloc's module `vec::splice`, which `replace_range` calls, and builds the `drop` of the guard in `retain`,
+for which rustc exports no MIR: `self.s.vec.set_len(self.idx - self.del_bytes)`, without its `debug_assert!`, as in the
+distributed alloc. `Vec::splice` is supported with it.
+
+Measured 2026-12-27 on ESBMC 9.0.0, master `9fa69a314` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.8.12, 4 jobs, 15 GB. Nothing is copied from verify-rust-std (`583ec8f9c776`, unchanged). The crates of
+`scripts/vrs/ch10_harnesses.py` are unchanged:
+
+| Result (8 crates), the same under Bitwuzla and Z3 | Master | This PR |
+|---|---|---|
+| expected verdict, plain BMC, at most 0.9 s (`retain_wide`, `replace_range_wide` and their `_fail` twins) | 0 | 4 (50%) |
+| no verdict: plain BMC 10 s, and `--incremental-bmc --max-k-step 8` 60 s, which reaches bound 2 (the `ascii` crates) | 0 | 4 (50%) |
+| wrong verdict | 0 | 0 |
+| rejected by the frontend | 8 (100%) | 0 |
+
+Kani 0.69.0 (CBMC 6.11.0, `#[kani::unwind(8)]`) gives the same verdict on the 4 `wide` crates. It has none on the `ascii`
+ones: out of memory (15 GB, beside other jobs) or 100 s.
+
+The other 52 Ch10 crates have the same lowered MIR as on master, so they were not run again. None of the 60 is rejected any more.
+
+**Bounded evidence**: one string of 3 chars. The challenge asks for any length, so it is not solved.
+
+**The `ascii` crates.** The string is built with `push` of nondeterministic chars, so its length, and with it the bound of
+every loop, is symbolic.
+
+**Fixed on the way, a false proof on master.** The driver matched two functions of core (`simd_contains`, `StrSearcher::new`)
+by path alone, so a crate's own function in a module `std::str::pattern` got core's model (`user_simd_contains_fail`).
+
+Next: no Ch10 crate is rejected any more, so the obstacle is the symbolic length: folding the low bits of the address of an
+object whose alignment is known (`align_to`, 7 crates here, and Challenge 17), then a fold of a constant read through a pointer
+cast, for the `next_back` and `nth` loops of Ch18.

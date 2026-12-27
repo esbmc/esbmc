@@ -599,6 +599,11 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+  std::optional<exprt> cross_type_comparison(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
   // Whether the members @p li and @p ri of two tuples are equal; nil when
   // their types never compare equal.
   expr2tc
@@ -901,6 +906,11 @@ public:
   exprt once_bound_int(const nlohmann::json &node, const exprt &value) const;
 
   static std::string extract_class_name_from_tag(const std::string &tag_name);
+
+  // The class name `t` names, or empty when it is neither a struct nor a
+  // `tag-<Class>` symbol reference.
+  static std::string class_name_of(const type2tc &t);
+  static std::string class_name_of(const typet &t);
 
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
@@ -1362,10 +1372,6 @@ private:
     const nlohmann::json &element,
     const exprt &expr) const;
 
-  // The class name `t` names, or empty when it is neither a struct nor a
-  // `tag-<Class>` symbol reference.
-  std::string class_name_of(const typet &t);
-
   // True iff `t` denotes a user-defined Python class struct — either the struct
   // itself or a `symbol_typet("tag-<Class>")` reference to it (robust to
   // whether the struct has been built yet). Excludes the list/dict/object model
@@ -1481,6 +1487,7 @@ private:
   static bool may_write(const exprt &code, const exprt &read, bool shared);
   static exprt with_binding(code_blockt binding, const exprt &value);
   exprt current_storage(const exprt &value, bool hoist);
+  exprt read_stored_str(const exprt &value);
   void keep_argument(
     const nlohmann::json &call,
     exprt &arg,
@@ -3155,6 +3162,8 @@ private:
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_list_to_str_retype(const symbolt &symbol, const typet &type) const;
+  void
+  reject_tuple_retype_off_spine(const symbolt &symbol, const typet &type) const;
   void reject_bool_to_int_retype(
     const symbolt *symbol,
     const typet &type,
@@ -4335,6 +4344,14 @@ private:
     const exprt &logical_expr,
     const typet &result_type,
     const nlohmann::json &element) const;
+  bool boolop_takes_tagged_value(
+    const exprt &logical_expr,
+    const typet &result_type,
+    const nlohmann::json &element) const;
+  exprt build_tagged_boolop(
+    const exprt &logical_expr,
+    const std::function<exprt(const exprt &)> &truthy,
+    const locationt &location);
   void refuse_lossy_instance_boolop_operand(
     const exprt &logical_expr,
     const typet &result_type,

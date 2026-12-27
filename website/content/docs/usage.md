@@ -587,15 +587,15 @@ int main(void)
 ```
 
 ```
-goto-loop Loop 3 (main:0):
+goto-loop Loop 2 (main:0):
  file file.c line 4 column 3 function main
 
-goto-loop Loop 4 (main:1):
+goto-loop Loop 3 (main:1):
  file file.c line 6 column 3 function main
 ```
 
 `--unwind 4` is enough for the first loop, but the unwinding assertion of the
-second fails. `--unwindset 4:11` raises the bound of loop 4 alone;
+second fails. `--unwindset 3:11` raises the bound of loop 3 alone;
 `--unwindsetname main:1:11` names the same loop by function and position, a
 name that stays the same when loops are added elsewhere, such as in the C
 library models. Both runs verify:
@@ -2389,6 +2389,48 @@ verification:
 | `--enable-core-dump` | allow a core dump on a crash; ESBMC otherwise sets the core size limit to 0 (not on Windows) |
 | `--memstats` | print `/proc/self/status` at the end of the run (Linux only) |
 | `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names, and write the formula in SMT-LIB to `log.smt2`, or to the file `--z3-debug-smt-file` names |
+
+### Inspecting values in a debugger
+
+A debugger shows most of ESBMC's data as addresses. An IRep2 expression or type
+(`expr2tc`, `type2tc`) is a reference-counted handle whose only member, `ptr_`,
+points to the node. An `irept` (`exprt`, `typet`, `codet`) also keeps its
+contents behind a reference-counted pointer. To see the contents, call the
+printing methods from the debugger. The `call` and `p` commands below are
+spelled the same in gdb and lldb:
+
+| Object | Command | Shows |
+|---|---|---|
+| `expr2tc e` or `type2tc t` | `call e.ptr_->dump()` | the node's kind, one `* field : value` line per field and, for an expression, its type |
+| | `p e.ptr_->pretty(0)` | the same text, returned as a `std::string` |
+| an `irept` `x` | `call x.dump()`, `p x.pretty(0)` | the irep's id, then its named and numbered subtrees |
+
+- Go through `ptr_` rather than calling `e->dump()`. If the node is shared,
+  the non-const `->` of a handle copies it first.
+- A debugger does not fill in default arguments, so give `pretty` its indent
+  (`0`).
+- `dump()` prints at the status level of ESBMC's log, so it prints nothing if
+  `--verbosity` is set below the default.
+- In a build without `NDEBUG`, such as `-DCMAKE_BUILD_TYPE=Debug`, the IRep2,
+  `symbolt` and `contextt` `dump()` methods are marked `used`, so the linker
+  keeps them even where no code calls them.
+
+`symbolt`, the symbol table (`contextt`), `goto_programt` and its instructions,
+`value_sett` and `guard2tc` also have a `dump()`.
+
+To stop at a given point in symbolic execution:
+
+1. Run `--goto-functions-only` with the same options and note the number `N`
+   on the `// N` line above the instruction.
+2. Run ESBMC under the debugger with `--break-at N` added. It traps every time
+   symbolic execution reaches that instruction. `--break-at 0` sets no trap.
+3. Go `up` to the frame `execution_statet::symex_step` and call
+   `instruction.dump()`, `state.value_set.dump()` and `state.guard.dump()`.
+   They show the instruction, the points-to sets and the path guard.
+
+The trap is an `int3` instruction, so it works only on x86 and x86-64 outside
+Windows. Elsewhere ESBMC prints `Can't trap on this platform, sorry` and calls
+`abort()`. A debugger still stops there, but the run cannot continue.
 
 ## When an option value swallows another option
 

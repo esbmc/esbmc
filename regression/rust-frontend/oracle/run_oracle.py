@@ -34,6 +34,12 @@ computes, for the bits of a NaN stored in a union, which natively the
 hardware picks, and for the iteration order of a hash table, if the failure
 does not depend on it.
 
+A fixture whose source contains `esbmc-oracle: random hasher` depends on the
+bucket std's randomly seeded hasher gives an entry. A FAILED one is replayed
+until a run panics, at most --random times. ESBMC reports the use of the stale
+pointer, and natively an assertion on that line or a later one fails instead. A
+SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
+
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
 """
@@ -52,10 +58,7 @@ from pathlib import Path
 
 ORACLE_DIR = Path(__file__).resolve().parent
 SUITE_DIR = ORACLE_DIR.parent
-RUSTFLAGS = [
-    "--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on",
-    "-Cdebuginfo=line-tables-only"
-]
+RUSTFLAGS = ["-Coverflow-checks=on", "-Cdebug-assertions=on", "-Cdebuginfo=line-tables-only"]
 NEED = re.compile(r"^esbmc-oracle: need (\w+)$", re.M)
 PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.*)")
 # Rust integer literals: decimal, 0x/0o/0b, `_` separators, type suffix.
@@ -65,6 +68,7 @@ FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?
 # Rust char literals: one character or a `\u{...}` escape.
 CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 ENCLOSURE_DRAWS = "esbmc-oracle: enclosure draws"
+RANDOM_HASHER = "esbmc-oracle: random hasher"
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 SIGSEGV = -11
@@ -439,6 +443,7 @@ class Fixture:
         ints = {int(re.sub(r"^0+(?=\d)", "", m), 0) for m in literals}
         self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
+        self.random_hasher = RANDOM_HASHER in text
         self.cex = None
 
     def source_path(self, workdir):
@@ -467,8 +472,12 @@ class Fixture:
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
         rlib = self.args.leak_rlib if self.leaks else self.args.rlib
+        edition = "2021"
+        if "--rust-edition" in self.flags:
+            edition = self.flags[self.flags.index("--rust-edition") + 1]
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, *sanitizer, "--extern", f"esbmc={rlib}", "-o",
+            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern",
+            f"esbmc={rlib}", "-o",
             str(binary),
             str(self.source_path(workdir))
         ],
@@ -520,7 +529,10 @@ class Fixture:
 
     def check_failed(self, binary):
         values, line, msg = self.counterexample()
-        status, stderr = run(binary, values)
+        for _ in range(max(1, self.args.random) if self.random_hasher else 1):
+            status, stderr = run(binary, values)
+            if status != 0:
+                break
         panic = PANIC.search(stderr)
         segfault = False
         if msg == FORGOTTEN:
@@ -550,6 +562,10 @@ class Fixture:
             return True, f"inputs {values} leak: {LEAK}"
         if segfault:
             return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
+        if (self.random_hasher and panic["file"].endswith(f"/{self.source}")
+                and int(panic["line"]) >= line):
+            return True, (f"inputs {values} may panic at line {panic['line']} with "
+                          f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
         # A library panic without #[track_caller] names a line of the library;
         # ESBMC reports the crate's line that called it, the backtrace's
         # innermost frame in the fixture.
@@ -605,7 +621,7 @@ class Fixture:
             if result is None:
                 raise RuntimeError(f"more than {self.args.max_runs} boundary input sequences")
         runs, feasible, failures, exhaustive = result
-        if exhaustive and kind == "8-bit exhaustive":
+        if exhaustive and kind == "8-bit exhaustive" and not self.random_hasher:
             kind = "exhaustive"
         else:
             kind += f", wide boundary + {self.args.random} random"
@@ -698,8 +714,8 @@ def main():
         Path(args.leak_rlib).parent.mkdir()
         for rlib, sanitizer in ((args.rlib, []), (args.leak_rlib, ["-Zsanitizer=leak"])):
             subprocess.run([
-                args.rustc, *RUSTFLAGS, *sanitizer, "--crate-type=rlib", "--crate-name=esbmc",
-                "-o", rlib,
+                args.rustc, *RUSTFLAGS, "--edition=2021", *sanitizer, "--crate-type=rlib",
+                "--crate-name=esbmc", "-o", rlib,
                 str(ORACLE_DIR / "esbmc.rs")
             ],
                            check=True)

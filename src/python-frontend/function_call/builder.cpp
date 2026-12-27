@@ -842,11 +842,8 @@ static std::set<std::string> recorded_element_classes(
   {
     typet type = elem.second.is_pointer() ? elem.second.subtype() : elem.second;
     type = converter.name_space().follow(type);
-    std::string tag =
-      type.is_struct() ? to_struct_type(type).tag().as_string() : std::string();
-    if (tag.rfind("tag-", 0) == 0)
-      tag = tag.substr(4);
-    classes.insert(json_utils::is_class(tag, converter.ast()) ? tag : "");
+    const std::string cls = python_converter::class_name_of(type);
+    classes.insert(json_utils::is_class(cls, converter.ast()) ? cls : "");
   }
   return classes;
 }
@@ -981,12 +978,8 @@ std::string function_call_builder::dict_value_class(const symbolt &dict) const
   if (value_type.is_pointer())
     value_type = value_type.subtype();
   value_type = converter_.ns.follow(value_type);
-  if (!value_type.is_struct())
-    return "";
-  std::string tag = to_struct_type(value_type).tag().as_string();
-  if (tag.rfind("tag-", 0) == 0)
-    tag = tag.substr(4);
-  return json_utils::is_class(tag, converter_.ast()) ? tag : "";
+  const std::string cls = converter_.class_name_of(value_type);
+  return json_utils::is_class(cls, converter_.ast()) ? cls : "";
 }
 
 std::string function_call_builder::subscript_receiver_class(
@@ -1412,10 +1405,7 @@ symbol_id function_call_builder::build_function_id() const
 
           // Extract class name from struct type
           if (obj_type.is_struct())
-          {
-            std::string tag = to_struct_type(obj_type).tag().as_string();
-            obj_name = (tag.find("tag-") == 0) ? tag.substr(4) : tag;
-          }
+            obj_name = converter_.class_name_of(obj_type);
           else
           {
             obj_name = th.type_to_string(obj_type);
@@ -2116,12 +2106,7 @@ function_call_builder::instance_class_name(const nlohmann::json &node) const
 
   if (type.is_pointer())
     type = type.subtype();
-  std::string tag;
-  if (type.id() == "symbol")
-    tag = type.identifier().as_string();
-  else if (type.is_struct())
-    tag = to_struct_type(type).tag().as_string();
-  return boost::starts_with(tag, "tag-") ? tag.substr(4) : tag;
+  return converter_.class_name_of(type);
 }
 
 bool function_call_builder::receiver_class_defines_method() const

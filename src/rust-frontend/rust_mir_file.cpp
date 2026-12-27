@@ -194,8 +194,8 @@ private:
 
   void decode(rust_functiont &value)
   {
-    auto &[name, arg_count, locals, blocks] = value;
-    fields(name, arg_count, locals, blocks);
+    auto &[name, arg_count, locals, blocks, frozen] = value;
+    fields(name, arg_count, locals, blocks, frozen);
   }
 };
 } // namespace
