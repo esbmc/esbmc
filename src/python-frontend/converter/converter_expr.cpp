@@ -1767,7 +1767,14 @@ std::optional<exprt> python_converter::try_fold_constant_string_slice(
     python_consteval slice_evaluator(*ast_json);
     if (auto folded = slice_evaluator.try_eval_global_expr(element))
       if (folded->kind == PyConstValue::STRING)
-        return string_builder_->build_string_literal(folded->string_val);
+      {
+        const std::string &s = folded->string_val;
+        // A bytes method result arrives typed as a str; its slice is bytes.
+        if (folded->from_bytes)
+          return string_builder_->build_raw_byte_array(
+            std::vector<uint8_t>(s.begin(), s.end()));
+        return string_builder_->build_string_literal(s);
+      }
   }
   return std::nullopt;
 }
