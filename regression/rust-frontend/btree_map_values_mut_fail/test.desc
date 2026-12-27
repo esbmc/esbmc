@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: m\[&0\] == x && m\[&6\] == x\.wrapping_add\(7\) .*$
+^VERIFICATION FAILED$
