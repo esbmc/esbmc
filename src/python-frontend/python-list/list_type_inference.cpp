@@ -25,8 +25,7 @@ bool is_empty_user_class_object_type(const typet &type, const namespacet &ns)
   if (!resolved.is_struct())
     return false;
 
-  const irep_idt name =
-    to_struct_type(migrate_struct_name(to_struct_type(resolved))).name;
+  const irep_idt name = struct_name_of(resolved);
   if (name.empty() || name.as_string().contains("__ESBMC_"))
     return false;
 

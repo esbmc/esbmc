@@ -112,8 +112,7 @@ bool python_set::compares_by_value(const typet &type) const
     return is_number(t) || t.is_bool();
   };
   if (type_utils::is_string_type(type))
-    return !type_utils::is_optional_str_pointer(type) &&
-           !converter_.may_hold_nul_str();
+    return !converter_.may_hold_nul_str();
   if (converter_.get_tuple_handler().is_tuple_type(type))
   {
     const auto &members = to_struct_type(type).components();

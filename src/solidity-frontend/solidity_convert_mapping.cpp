@@ -266,6 +266,84 @@ void solidity_convertert::xor_fold_key_to_64bit(exprt &key)
   key = fold_call;
 }
 
+bool solidity_convertert::get_mapping_array_handle_type(
+  const nlohmann::json &type_name,
+  typet &type)
+{
+  if (
+    !passes_mapping_arrays ||
+    !is_array_of_mappings({{"typeDescriptions", type_name}}))
+    return false;
+
+  // mapping(uint256 => uint256)[2] storage ref
+  const std::string type_string = type_name["typeString"].get<std::string>();
+  const size_t open = type_string.rfind('[');
+  const std::string size =
+    type_string.substr(open + 1, type_string.rfind(']') - open - 1);
+
+  type = symbol_typet(lib_prefix + "mapping_t");
+  set_sol_type(type, SolidityGrammar::SolType::MAPPING);
+  set_sol_array_size(type, size.empty() ? "0" : size);
+  return true;
+}
+
+exprt solidity_convertert::get_mapping_array_element(
+  const exprt &array,
+  const typet &array_t,
+  const exprt &pos,
+  const locationt &location)
+{
+  const typet slot_t = gen_pointer_type(symbol_typet(lib_prefix + "mapping_t"));
+  const typet index_t = unsignedbv_typet(256);
+  exprt index = pos;
+  c_implicit_typecast(index, index_t, ns);
+
+  side_effect_expr_function_callt call;
+  get_library_function_call_no_args(
+    "map_mapping_array_slot",
+    "c:@F@map_mapping_array_slot",
+    slot_t,
+    location,
+    call);
+  call.arguments().push_back(address_of_exprt(array));
+  call.arguments().push_back(index);
+  call.arguments().push_back(
+    from_integer(string2integer(get_sol_array_size(array_t)), index_t));
+  exprt element = dereference_exprt(call, slot_t);
+  element.location() = location;
+  return element;
+}
+
+exprt solidity_convertert::get_mapping_array_member(
+  const exprt &array,
+  const typet &array_t,
+  const std::string &member,
+  const locationt &location)
+{
+  const std::string size = get_sol_array_size(array_t);
+  if (member == "length" && size != "0")
+    return from_integer(string2integer(size), unsignedbv_typet(256));
+
+  const typet slot_t = gen_pointer_type(symbol_typet(lib_prefix + "mapping_t"));
+  typet return_t = empty_typet();
+  if (member == "length")
+    return_t = unsignedbv_typet(256);
+  else if (member == "push")
+    return_t = slot_t;
+
+  const std::string func_name = "map_mapping_array_" + member;
+  side_effect_expr_function_callt call;
+  get_library_function_call_no_args(
+    func_name, "c:@F@" + func_name, return_t, location, call);
+  call.arguments().push_back(address_of_exprt(array));
+  if (member != "push")
+    return call;
+
+  exprt element = dereference_exprt(call, slot_t);
+  element.location() = location;
+  return element;
+}
+
 /**
   index accesss could either be set or get:
   x[1]      => map_uint_get(&m, 1)

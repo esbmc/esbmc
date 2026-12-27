@@ -1570,6 +1570,8 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || box_error_from_text(tcx, def)
         || str_searcher_new(tcx, def)
+        || utf16_model(tcx, def).is_some()
+        || utf16_error(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1619,7 +1621,30 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    path.starts_with("::format::") || path.starts_with("::collections::")
+    ["::format::", "::collections::", "::utf16::"]
+        .iter()
+        .any(|module| path.starts_with(module))
+}
+// The body in `runtime.rs` of `def`, a method of `String` that decodes UTF-16
+// and for which rustc exports no MIR.
+fn utf16_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    let path = tcx.def_path_str(def);
+    let name = path.strip_prefix("std::string::String::")?;
+    if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
+        return None;
+    }
+    runtime_item(tcx, &["utf16", name])
+}
+// `utf16::error` of `runtime.rs`: `FromUtf16Error(())`, whose field is private.
+fn utf16_error(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    runtime_item(tcx, &["utf16", "error"]) == Some(def)
+}
+fn utf16_error_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let unit = Operand::Copy(body.local(tcx.types.unit));
+    let error = body.aggregate(body.sig.output(), "", &[("0", unit)]);
+    body.assign_to(RETURN_PLACE.into(), error);
+    body.finish()
 }
 // The module of `runtime.rs` with the model of `def`, an item of std's `HashMap`
 // or `HashSet`, of their iterators or of the entries of a map.
@@ -1852,6 +1877,10 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
+        ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
+        ty::InstanceKind::Item(id) if let Some(model) = utf16_model(tcx, id) => {
+            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
+        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -9366,7 +9395,7 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
+        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.
