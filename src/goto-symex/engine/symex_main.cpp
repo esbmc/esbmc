@@ -1128,22 +1128,17 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  else if (symname == "c:@F@__ESBMC_no_abnormal_memory_leak")
+  static const std::map<std::string, const char *> option_intrinsics = {
+    {"c:@F@__ESBMC_no_abnormal_memory_leak", "no-abnormal-memory-leak"},
+    {"c:@F@__ESBMC_exit_memory_leak", "exit-memory-leak"},
+    {"c:@F@__ESBMC_sv_comp", "sv-comp"}};
+  if (
+    const auto option = option_intrinsics.find(symname);
+    option != option_intrinsics.end())
   {
-    expr2tc no_abnormal_memleak =
-      config.options.get_bool_option("no-abnormal-memory-leak")
-        ? gen_true_expr()
-        : gen_false_expr();
-    symex_assign(code_assign2tc(func_call.ret, no_abnormal_memleak));
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_sv_comp")
-  {
-    expr2tc sv_comp = config.options.get_bool_option("sv-comp")
-                        ? gen_true_expr()
-                        : gen_false_expr();
-    symex_assign(code_assign2tc(func_call.ret, sv_comp));
+    symex_assign(code_assign2tc(
+      func_call.ret,
+      constant_bool2tc(config.options.get_bool_option(option->second))));
     return;
   }
 

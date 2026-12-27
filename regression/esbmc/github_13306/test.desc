@@ -1,0 +1,4 @@
+CORE
+main.c
+--memory-leak-check --exit-memory-leak
+^VERIFICATION SUCCESSFUL$
