@@ -920,6 +920,7 @@ private:
   // expression counts as a double).
   std::set<std::string> guessed_return_functions_;
   void note_guessed_return(const nlohmann::json &function_node);
+  typet any_return_type(const nlohmann::json &function_node);
 
   friend class bounded_math;
   friend class complex_handler;
@@ -2637,6 +2638,14 @@ private:
     const nlohmann::json &ast_node,
     const exprt &rhs) const;
 
+  /// A heap copy of a local bytes array that an attribute store keeps a
+  /// pointer to; @p rhs itself otherwise.
+  exprt outliving_bytes_store(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &ast_node,
+    codet &target_block);
+
   void handle_assignment_type_adjustments(
     symbolt *lhs_symbol,
     exprt &lhs,
@@ -2993,6 +3002,9 @@ private:
   exprt probe_rhs_type(
     const nlohmann::json &value,
     const std::function<exprt()> &convert);
+  void save_walrus_targets(
+    const nlohmann::json &node,
+    std::vector<symbolt> &saved) const;
   /// Converts @p node into a discarded block, so only its value is kept and
   /// nothing it would emit reaches the program.
   exprt probe_expr(const nlohmann::json &node);
@@ -3139,6 +3151,7 @@ private:
   void
   reject_numpy_array_retype(const symbolt &symbol, const typet &type) const;
   void reject_bytes_resize(const symbolt &symbol, const typet &type) const;
+  void reject_bytes_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
@@ -3156,7 +3169,7 @@ private:
     const exprt &rhs,
     const std::string &lhs_id) const;
   bool may_have_retype_slot(const exprt &lhs) const;
-  bool is_bytes_resize_rebind(
+  bool is_bytes_retype_rebind(
     const exprt &lhs,
     const exprt &rhs,
     const std::string &lhs_id,
@@ -5087,6 +5100,20 @@ private:
   /// flow map forgets on converting a nested body, an `if` or a `def` (#8468).
   /// Else "".
   std::string alias_rhs_class(const nlohmann::json &rhs);
+
+  /// Class name of the instance the attribute read @p rhs gives, when only
+  /// the `__init__` that builds an object binds that attribute: the attribute
+  /// then keeps holding one instance, which a name bound to the read aliases
+  /// (#13416). Else "".
+  std::string held_instance_class(const nlohmann::json &rhs);
+
+  /// The address of the instance @p rhs reads, when the assignment @p ast_node
+  /// binds the name @p target to an attribute held_instance_class accepts, so
+  /// the name aliases that instance (#13416). Else @p rhs.
+  exprt held_instance_reference(
+    const nlohmann::json &ast_node,
+    const nlohmann::json &target,
+    const exprt &rhs);
 
   /// User-class name returned by a non-constructor call RHS (`y = f(...)` where
   /// `f` is annotated `-> Cls`), so the LHS can be typed as a `Cls*` reference.

@@ -347,9 +347,7 @@ static bool is_excluded_struct_tag(const struct_typet &st)
   // but they own their own operator paths and must not be routed through
   // user-dunder dispatch. They are not stamped with the aggregate kind, so
   // exclude them by tag here.
-  return to_struct_type(migrate_struct_name(st))
-    .name.as_string()
-    .contains("__ESBMC_Py");
+  return struct_name_of(st).as_string().contains("__ESBMC_Py");
 }
 
 static typet resolve_operand_type(
@@ -433,8 +431,7 @@ static bool is_other_param_compatible(
       subtype = ns.follow(subtype);
 
     if (subtype.is_struct() && operand_type.is_struct())
-      return to_struct_type(subtype).tag() ==
-             to_struct_type(operand_type).tag();
+      return struct_name_of(subtype) == struct_name_of(operand_type);
   }
   return true;
 }

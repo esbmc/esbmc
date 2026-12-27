@@ -1,5 +1,6 @@
 #pragma once
 
+#include <irep2/irep2_type.h>
 #include <util/irep/irep.h>
 
 class typet;
@@ -8,9 +9,12 @@ typet none_type();
 
 typet any_type();
 
+// The Optional<T> struct the Python frontend's build_optional_type makes.
+bool is_optional_struct(const type2tc &type);
+
 // True when an annotation admits no isinstance check: missing, Any, an
 // unresolved type, or Optional.
-bool should_skip_type_assertion(const typet &annotated_type);
+bool should_skip_type_assertion(const type2tc &annotated_type);
 
 // Classification of Python "internal model aggregate" struct types.
 //

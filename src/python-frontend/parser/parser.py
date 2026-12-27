@@ -90,6 +90,7 @@ def generate_ast_json(
             import_resolver=import_resolver,
             tag_bignum_constants=tag_bignum_constants,
             tag_nonfinite_floats=tag_nonfinite_floats,
+            annotate_constant_node=annotate_constant_node,
         ),
     )
 

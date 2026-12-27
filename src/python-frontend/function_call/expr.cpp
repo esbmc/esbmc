@@ -8135,6 +8135,14 @@ exprt function_call_expr::forward_constant_return(
   return converter_.get_function_constant_return(converter_.get_block(body));
 }
 
+/// What the argument @p arg passes: a call is a statement, not a value, so its
+/// result (#13288). A constructor call keeps its form.
+static exprt passed_value(const exprt &arg, const namespacet &ns)
+{
+  const exprt value = to_value_expr(arg, ns);
+  return value.type().id() == "constructor" ? arg : value;
+}
+
 static bool defines_function(const nlohmann::json &ast, const std::string &name)
 {
   if (name.find("@F@") == std::string::npos)
@@ -8303,8 +8311,10 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
 
         for (const auto &arg_node : call_["args"])
         {
-          exprt arg = converter_.convert_argument(
-            call_, arg_node, call.arguments(), call.arguments().size());
+          exprt arg = passed_value(
+            converter_.convert_argument(
+              call_, arg_node, call.arguments(), call.arguments().size()),
+            converter_.ns);
           if (type_handler_.is_tagged_scalar_type(arg.type()))
             converter_.dynamic_type_handler_.refuse_tagged_argument();
           if (arg.type().is_array())
@@ -9457,6 +9467,10 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
 
           func_call.type() = return_type;
         }
+        else
+          // A method defined below its caller is not converted yet; its call
+          // carries the type the annotation gives (#13288).
+          func_call.type() = arg.type();
       }
 
       // Strip temporary $ctor_self$ parameters when constructors are used as
