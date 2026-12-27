@@ -6154,7 +6154,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 | CastKind::FloatToInt
                 | CastKind::FloatToFloat,
                 o,
-                to,
+                _,
             ) => {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
