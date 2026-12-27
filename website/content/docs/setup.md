@@ -41,15 +41,57 @@ Once unzipped, read the license before running ESBMC. The archive unpacks into a
 - `bin`: the ESBMC binary (on Windows, `esbmc.exe` and `libz3.dll`);
 - `include`: `esbmc.h`, which gives user-facing names to ESBMC's verification
   intrinsics for hand-written harnesses;
-- `license`: the ESBMC, Z3, Boolector and Boost licenses.
+- `license`: the ESBMC, Z3, Boolector and Boost licenses (every archive has all
+  four, whichever solvers it has built in).
 
 The macOS archive also has `lib`, with the libraries `esbmc` loads: keep it next
 to `bin`. To verify C or C++ on macOS, install Apple's command line tools
 (`xcode-select --install`), which provide the system headers.
 
-If you want to use other SMT solvers (e.g. MathSAT, Yices, CVC4), check out the
-ESBMC [source code](https://github.com/esbmc/esbmc) and follow the
-[Build Guide](/docs/development/building).
+### SMT solvers
+
+ESBMC links its SMT solvers into the binary when it is built. `--boolector`,
+`--z3` and the other solver options select one of those built-in solvers, so a
+solver executable on `PATH` does not add one. A solver the binary lacks is
+reported as:
+
+```
+ERROR: The boolector solver has not been built into this version of ESBMC, sorry
+```
+
+The exception is the SMT-LIB backend: with
+`--smtlib --smtlib-solver-prog "boolector --incremental"`, ESBMC starts that
+program and talks to it over a pipe (see
+[Supported SMT backends](/docs/usage#smt-backends)). ESBMC implements the pipe
+only on Unix, so the Windows build has no SMT-LIB backend.
+
+As of ESBMC 9.0, the release archives have these solvers built in (set by
+`scripts/build.sh` and, for Windows, `scripts/build.ps1`):
+
+| Archive                 | Built-in solvers              | SMT-LIB backend |
+| ----------------------- | ----------------------------- | --------------- |
+| `esbmc-linux.zip`       | Bitwuzla, Boolector, Z3, CVC5 | yes             |
+| `esbmc-linux-armv8.zip` | Bitwuzla, Boolector, Z3       | yes             |
+| `esbmc-macos.zip`       | Bitwuzla, Boolector, Z3       | yes             |
+| `esbmc-windows.zip`     | Z3                            | no              |
+
+With no solver option, ESBMC uses Bitwuzla, or Z3 on Windows.
+`esbmc --list-solvers` prints the solvers a binary has.
+
+For a solver an archive lacks, build ESBMC from source following the
+[Build Guide](/docs/development/building). To build Boolector in, add
+`-DENABLE_BOOLECTOR=On` to a configure step that has
+`-DDOWNLOAD_DEPENDENCIES=On`, and CMake downloads and builds Boolector; or pass
+`-DBoolector_DIR=<prefix>` to use Boolector 3.2.0 or newer installed under
+`<prefix>`. The other solvers have matching options (`-DENABLE_CVC5=On`,
+`-DCVC5_DIR=<prefix>`, and so on); see
+[Building with all solvers](/docs/development/building#building-with-all-solvers).
+Neither route works on Windows yet: the download step runs Boolector's shell
+scripts and `make`, and Boolector's Windows instructions build it with MinGW,
+which ESBMC's MSVC build does not support linking
+([#1801](https://github.com/esbmc/esbmc/issues/1801)). To use Boolector on
+Windows, run the Linux archive under
+[WSL](https://learn.microsoft.com/windows/wsl/install).
 
 ### ARM64 builds
 
