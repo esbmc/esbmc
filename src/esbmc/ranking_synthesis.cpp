@@ -66,6 +66,11 @@ struct ranking_loopt
   // are visible to the invariant fixpoint exactly as they would be for
   // a scalar-typed `p`.
   std::map<expr2tc, expr2tc> deref_map;
+  // Locals a dereference in the body reaches. The model gives `*p` a scalar of
+  // its own or elides the write, so it must not also name such a local.
+  std::set<irep_idt> pointees;
+  // An elided write whose pointer the prefix does not resolve.
+  bool unresolved_write = false;
 };
 
 /// A table of "other loops in this function" plus their modified sets.
@@ -113,6 +118,9 @@ struct loop_skipt
     // but the back-edge actually lands here. Prefix walkers mark
     // BOTH locnums as justified targets.
     unsigned original_head_locnum = 0;
+    // The loop or a callee writes through a pointer, so `modified` may miss an
+    // object it changes.
+    bool writes_memory = false;
   };
   std::map<unsigned, entry> by_head_locnum;
 };
@@ -889,6 +897,7 @@ bool compute_safe_derefs(
   std::set<expr2tc> &out_exempt,
   std::map<expr2tc, expr2tc> &out_map,
   std::set<expr2tc> &out_elidable_write_targets,
+  ranking_loopt &rl,
   const loop_skipt *loop_skip = nullptr)
 {
   out_exempt.clear();
@@ -947,13 +956,24 @@ bool compute_safe_derefs(
   // substitute with scalars. Write-only targets don't care (they get
   // elided, not substituted).
   std::set<irep_idt> body_assigned;
+  // Pointers assigned something other than an offset from themselves, which is
+  // all that keeps them in the same object (C17 6.5.6p8).
+  std::set<irep_idt> repointed;
   for (auto it = body_begin; it != back; ++it)
   {
     if (!it->is_assign())
       continue;
     const code_assign2t &a = to_code_assign2t(it->code);
-    if (is_symbol2t(a.target))
-      body_assigned.insert(to_symbol2t(a.target).thename);
+    if (!is_symbol2t(a.target))
+      continue;
+    const irep_idt &name = to_symbol2t(a.target).thename;
+    body_assigned.insert(name);
+    const expr2tc &src = peel_typecasts(a.source);
+    if (
+      !(is_add2t(src) && (to_add2t(src).side_1 == a.target ||
+                          to_add2t(src).side_2 == a.target)) &&
+      !(is_sub2t(src) && to_sub2t(src).side_1 == a.target))
+      repointed.insert(name);
   }
 
   // Validate each READ deref: pointer must be a plain symbol, loop-
@@ -962,6 +982,11 @@ bool compute_safe_derefs(
   // pointer's cell.
   prefix_defst defs = scan_prefix_defs(fn_body, head, loop_skip);
   std::set<std::string> seen_cells;
+  auto add_pointee = [&rl](const std::string &cell) {
+    static const std::string local = "local:";
+    if (cell.compare(0, local.size(), local) == 0)
+      rl.pointees.insert(cell.substr(local.size()));
+  };
   for (const expr2tc &d : read_derefs)
   {
     const dereference2t &deref = to_dereference2t(d);
@@ -975,17 +1000,26 @@ bool compute_safe_derefs(
       return false;
     if (!seen_cells.insert(cell).second)
       return false; // two pointers share this cell — aliasing risk
+    add_pointee(cell);
   }
 
   // Write-only targets: the pointer can be body-assigned (e.g. `d++;
-  // *d = c`) -- we don't care, we elide the write entirely. But we
-  // still require the target to be a plain `*p` (no compound
-  // addressing), so the elision is structurally trivial.
+  // *d = c`), as we elide the write entirely. We still require the target to
+  // be a plain `*p` (no compound addressing), and the object it is in to be
+  // none that the body reads through another pointer.
   for (const expr2tc &d : write_only_targets)
   {
     const dereference2t &deref = to_dereference2t(d);
     if (!is_symbol2t(deref.value))
       return false;
+    const irep_idt &p = to_symbol2t(deref.value).thename;
+    const std::string cell =
+      repointed.count(p) ? std::string() : pointer_cell_identity(p, defs);
+    if (cell.empty() ? !seen_cells.empty() : seen_cells.count(cell) != 0)
+      return false;
+    if (cell.empty())
+      rl.unresolved_write = true;
+    add_pointee(cell);
   }
 
   // Build the substitution map for READ derefs only. Write-only
@@ -1113,6 +1147,7 @@ bool recognize_loop(
         exempt_derefs,
         deref_map,
         elidable_write_targets,
+        out,
         loop_skip))
     return false;
 
@@ -1526,6 +1561,12 @@ bool recognize_loop(
         else
         {
           // Fall back to pure havoc + raw `!G_inner` path-cond.
+          if (inner.writes_memory)
+          {
+            if (!deref_map.empty())
+              return false; // the summary would miss a write to a `*p` scalar
+            out.unresolved_write = true;
+          }
           for (const auto &kv : inner.modified_vars)
           {
             const expr2tc &v = kv.second;
@@ -3126,6 +3167,29 @@ bool prove_loop_terminates(
   return false;
 }
 
+/// Whether the loop model names a variable that a dereference in the body may
+/// also reach, so that a write to one would not be seen through the other.
+bool names_a_pointee(
+  const ranking_loopt &rl,
+  const std::unordered_set<irep_idt, irep_id_hash> &address_taken)
+{
+  std::set<irep_idt> names;
+  collect_symbol_names(rl.guard, names);
+  for (const auto &path : rl.paths)
+  {
+    collect_symbol_names(path.cond, names);
+    for (const assignt &a : path.assigns)
+    {
+      collect_symbol_names(a.lhs, names);
+      collect_symbol_names(a.rhs, names);
+    }
+  }
+  return std::any_of(names.begin(), names.end(), [&](const irep_idt &n) {
+    return rl.pointees.count(n) ||
+           (rl.unresolved_write && address_taken.count(n));
+  });
+}
+
 /// @p e with every variable read in the witness's earlier state.
 expr2tc at_any_prev(const namespacet &ns, const expr2tc &e)
 {
@@ -3467,6 +3531,14 @@ tvt try_prove_termination_by_ranking(
     }
   }
 
+  std::unordered_set<irep_idt, irep_id_hash> address_taken;
+  forall_goto_functions (f_it, goto_functions)
+    for (const auto &instr : f_it->second.body.instructions)
+    {
+      get_address_taken(instr.code, address_taken);
+      get_address_taken(instr.guard, address_taken);
+    }
+
   bool all_proved = true;
   Forall_goto_functions (f_it, goto_functions)
   {
@@ -3507,6 +3579,8 @@ tvt try_prove_termination_by_ranking(
           e.modified.insert(n);
           e.modified_vars.emplace(n, v);
         }
+      e.writes_memory =
+        loop.writes_through_pointer() || loop.unnamed_pointer_write();
       // The inner-loop body parser needs the head IF's guard in its
       // *positive* form (`G`, the continue-condition), so it can attach
       // `!G` as a post-summary path condition. The head is `IF !G THEN
@@ -3541,6 +3615,7 @@ tvt try_prove_termination_by_ranking(
       std::vector<expr2tc> measures;
       if (
         !recognize_loop(loop, f_it->second.body, rl, &goto_functions, &skip) ||
+        names_a_pointee(rl, address_taken) ||
         !prove_loop_terminates(
           rl, f_it->second.body, options, ns, measures, &skip))
       {
