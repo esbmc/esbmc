@@ -1885,6 +1885,8 @@ exprt string_handler::pointer_to_string(const exprt &expr)
 {
   if (type_handler::is_list_type(expr.type()))
     return converter_.get_string_builder().build_runtime_list_repr_call(expr);
+  if (expr.is_symbol() && python_expr::is_void_pointer(expr.type()))
+    return untyped_to_string(expr, expr.location());
   if (expr.type().subtype().id() == typet::t_symbol)
     return build_nondet_string_fallback(expr.location());
 

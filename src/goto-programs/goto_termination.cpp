@@ -13,6 +13,72 @@
 
 namespace
 {
+/// Whether ASSUME(@p p's guard) describes a state the loop keeps returning
+/// to, for the no-op-cycle IF @p p of @p loop whose head IF is @p if_it.
+bool noop_witness_holds(
+  goto_programt::targett if_it,
+  goto_programt::targett p,
+  const loopst &loop)
+{
+  // The witness ASSUME(p->guard) is only sound if p->guard is a
+  // genuine fixed-point invariant of the cycle — i.e. its value is
+  // the same on entry to every iteration. If any variable in the
+  // guard is *reassigned* earlier in the same iteration (between the
+  // loop head and the IF), then the guard is recomputed each round
+  // and pinning it does not describe a real recurrent state. The
+  // canonical offender is `while (1) { x = nondet(); if (x == 0)
+  // return; }`: the `if (x != 0)` continue-branch looks like a
+  // no-op cycle, but x is freshly havoced every iteration, so
+  // ASSUME(x != 0) just pins the loop to the non-exiting branch and
+  // manufactures non-termination. Skip the witness in that case.
+  std::unordered_set<irep_idt, irep_id_hash> guard_syms;
+  bool reads_memory = false;
+  std::function<void(const expr2tc &)> collect = [&](const expr2tc &e) {
+    if (is_nil_expr(e))
+      return;
+    reads_memory |= is_dereference2t(e);
+    if (is_symbol2t(e))
+      guard_syms.insert(to_symbol2t(e).thename);
+    else
+      e->foreach_operand([&](const expr2tc &c) { collect(c); });
+  };
+  collect(p->guard);
+  for (auto q = if_it; q != p; ++q)
+  {
+    if (q->is_assign())
+    {
+      const code_assign2t &a = to_code_assign2t(q->code);
+      if (
+        is_symbol2t(a.target) &&
+        guard_syms.count(to_symbol2t(a.target).thename))
+        return false;
+    }
+    else if (q->is_function_call())
+    {
+      const code_function_call2t &fc = to_code_function_call2t(q->code);
+      if (
+        !is_nil_expr(fc.ret) && is_symbol2t(fc.ret) &&
+        guard_syms.count(to_symbol2t(fc.ret).thename))
+        return false;
+    }
+  }
+
+  // A guard over variables the loop never changes keeps their values from
+  // before the loop, which the inductive step does not havoc. ASSUME(guard)
+  // then holds in a reachable state, where the cycle repeats and the
+  // recurrent-state check finds it, or in none, which leaves no path and
+  // reads as non-termination (#13321). A read through a pointer may see any
+  // write, so it is kept, as is a constant guard.
+  if (reads_memory || guard_syms.empty())
+    return true;
+  return std::any_of(
+    loop.get_modified_loop_vars().begin(),
+    loop.get_modified_loop_vars().end(),
+    [&guard_syms](const expr2tc &v) {
+      return is_symbol2t(v) && guard_syms.count(to_symbol2t(v).thename);
+    });
+}
+
 /// Look for "no-op-cycle" branches in the loop body: an IF whose
 /// guard-taken path reaches the back-edge without crossing any
 /// state-modifying instruction. If found, inject ASSUME(guard) as
@@ -161,50 +227,7 @@ void inject_noop_cycle_assumes(
     if (!noop)
       continue;
 
-    // The witness ASSUME(p->guard) is only sound if p->guard is a
-    // genuine fixed-point invariant of the cycle — i.e. its value is
-    // the same on entry to every iteration. If any variable in the
-    // guard is *reassigned* earlier in the same iteration (between the
-    // loop head and the IF), then the guard is recomputed each round
-    // and pinning it does not describe a real recurrent state. The
-    // canonical offender is `while (1) { x = nondet(); if (x == 0)
-    // return; }`: the `if (x != 0)` continue-branch looks like a
-    // no-op cycle, but x is freshly havoced every iteration, so
-    // ASSUME(x != 0) just pins the loop to the non-exiting branch and
-    // manufactures non-termination. Skip the witness in that case.
-    std::unordered_set<irep_idt, irep_id_hash> guard_syms;
-    {
-      std::function<void(const expr2tc &)> collect = [&](const expr2tc &e) {
-        if (is_nil_expr(e))
-          return;
-        if (is_symbol2t(e))
-          guard_syms.insert(to_symbol2t(e).thename);
-        else
-          e->foreach_operand([&](const expr2tc &c) { collect(c); });
-      };
-      collect(p->guard);
-    }
-    bool guard_var_reassigned = false;
-    for (auto q = if_it; q != p && !guard_var_reassigned; ++q)
-    {
-      if (q->is_assign())
-      {
-        const code_assign2t &a = to_code_assign2t(q->code);
-        if (
-          is_symbol2t(a.target) &&
-          guard_syms.count(to_symbol2t(a.target).thename))
-          guard_var_reassigned = true;
-      }
-      else if (q->is_function_call())
-      {
-        const code_function_call2t &fc = to_code_function_call2t(q->code);
-        if (
-          !is_nil_expr(fc.ret) && is_symbol2t(fc.ret) &&
-          guard_syms.count(to_symbol2t(fc.ret).thename))
-          guard_var_reassigned = true;
-      }
-    }
-    if (guard_var_reassigned)
+    if (!noop_witness_holds(if_it, p, loop))
       continue;
 
     // p's guard is the IF's "taken" condition. Splice an ASSUME of
