@@ -3001,6 +3001,9 @@ private:
   exprt probe_rhs_type(
     const nlohmann::json &value,
     const std::function<exprt()> &convert);
+  void save_walrus_targets(
+    const nlohmann::json &node,
+    std::vector<symbolt> &saved) const;
   /// Converts @p node into a discarded block, so only its value is kept and
   /// nothing it would emit reaches the program.
   exprt probe_expr(const nlohmann::json &node);
