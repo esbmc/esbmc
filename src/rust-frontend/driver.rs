@@ -4933,11 +4933,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         Ok(())
     }
-    // Whether a comparison in this body asks if two pointers are the same: in
-    // the crate, `ptr::eq`, `ptr::addr_eq`, `Rc::ptr_eq` and its like, or
-    // `NonNull`'s `==` and `!=` called by the crate. Core's own compare the
-    // ends of one object.
-    fn identity(&self) -> bool {
+    // The `Op::OffsetFrom` variant for an `==` or `!=` in this body. 2 if it asks
+    // whether two pointers are the same: in the crate, `ptr::eq`, `ptr::addr_eq`,
+    // `Rc::ptr_eq` and its like, or `NonNull`'s `==` and `!=` called by the crate.
+    // 3 if it finds the end of a range of a `BTreeMap`: both are pointers to
+    // nodes. Core's own compare the ends of one object.
+    fn identity(&self) -> usize {
         let ids = self.ids.borrow();
         let named = |i: usize, names: &[&str]| {
             names.contains(&self.tcx.item_name(ids[i].0.def_id()).as_str())
@@ -4946,9 +4947,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         while ids[caller].2.is_some() && named(caller, &["eq", "ne"]) {
             caller = ids[caller].1;
         }
-        ids[caller].2.is_none()
+        if ids[caller].2.is_none()
             || named(self.index, &["ptr_eq", "addr_eq"])
             || self.tcx.def_path_str(self.body.source.def_id()) == "std::ptr::eq"
+        {
+            2
+        } else if btree_item(self.tcx, ids[caller].0.def_id()) {
+            3
+        } else {
+            1
+        }
     }
     // Whether core's sorts called this `wrapping_*` method. They step at most one
     // element out of the slice, and symex folds their pointers only if it sees
@@ -6554,19 +6562,23 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 // layout.
                 if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() {
                     let usize = self.tcx.types.usize;
-                    let (Some(_), Some(lhs), Some(rhs)) = (
-                        self.build(usize, 0, Op::OffsetFrom, s.lhs),
-                        self.build(usize, 0, Op::Cast, s.lhs),
-                        self.build(usize, 0, Op::Cast, s.rhs),
-                    ) else {
-                        return self.fail(span, "raw pointer operation");
+                    let variant = match op {
+                        BinOp::Eq | BinOp::Ne => self.identity(),
+                        _ => 1,
                     };
-                    let mut pending = self.pending.borrow_mut();
-                    let distance = pending.iter_mut().rev().nth(2).unwrap();
-                    distance.rhs = s.rhs;
-                    distance.variant =
-                        1 + usize::from(matches!(op, BinOp::Eq | BinOp::Ne) && self.identity());
-                    (s.lhs, s.rhs) = (lhs, rhs);
+                    let failed = || self.fail::<()>(span, "raw pointer operation").unwrap_err();
+                    self.build(usize, 0, Op::OffsetFrom, s.lhs)
+                        .ok_or_else(failed)?;
+                    if let Some(distance) = self.pending.borrow_mut().last_mut() {
+                        distance.rhs = s.rhs;
+                        distance.variant = variant;
+                    }
+                    // The C++ side compares pointers for identity, so that
+                    // symex folds a comparison of two objects.
+                    if variant == 1 {
+                        s.lhs = self.build(usize, 0, Op::Cast, s.lhs).ok_or_else(failed)?;
+                        s.rhs = self.build(usize, 0, Op::Cast, s.rhs).ok_or_else(failed)?;
+                    }
                 }
             }
             // A borrow of a `()` field points at a fresh `()`.

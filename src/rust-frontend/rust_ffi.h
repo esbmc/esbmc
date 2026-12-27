@@ -119,6 +119,10 @@ enum class rust_opt : uint32_t
   // core's sorts stepping out of the slice by one element.
   offset = 55,
   slice_index_fail = 56,
+  // Variant 0 is `offset_from`. The others assert that a comparison of lhs and
+  // rhs is defined: 1 for pointers into one object, 2 also for bytes of two
+  // live objects (see `extent`), 3 also for the starts of two live objects that
+  // are not zero-sized.
   offset_from = 57,
   // The leading zero bits of lhs, an unsigned integer; ctlz_nonzero
   // asserts lhs is not zero.
