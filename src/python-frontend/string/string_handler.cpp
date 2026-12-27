@@ -1440,7 +1440,7 @@ exprt string_handler::apply_format_specification(
     // the runtime length. Model decimal padding and use a nondet string for
     // other specifications.
     auto unfoldable_padding = [&]() {
-      return format_runtime_padding(expr, format, rest, width, align, zero_pad);
+      return format_runtime_padding(expr, format, rest, width, align, fill);
     };
     if (
       !body.type().is_array() ||
@@ -1671,14 +1671,18 @@ exprt string_handler::format_runtime_padding(
   const std::string &presentation,
   int width,
   char align,
-  bool zero_pad)
+  char fill)
 {
+  // __python_decimal_with_width pads on the left, after the sign only for a
+  // '0' fill: the text of a right alignment with any other fill, and of a
+  // sign-aware one with a '0' fill.
+  const bool left_padded = align == '\0' || (align == '>' && fill != '0') ||
+                           (align == '=' && fill == '0');
   if (
-    presentation == "d" && width < 1000000 &&
+    (presentation == "d" || presentation.empty()) && width < 1000000 &&
     is_signedbv_type(python_expr::scalar_probe_type(expr.type())) &&
-    !type_utils::is_char_type(expr.type()) && (align == '\0' || zero_pad))
+    !type_utils::is_char_type(expr.type()) && left_padded)
   {
-    const char fill = zero_pad ? '0' : ' ';
     const exprt wide = wide_int_to_text(expr, 0, 0, false, width, fill);
     if (wide.is_not_nil())
       return wide;
