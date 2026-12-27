@@ -200,7 +200,8 @@ bool solidity_convertert::get_var_decl(
   bool is_mapping =
     get_sol_type(t) == SolidityGrammar::SolType::MAPPING ? true : false;
   bool is_mapping_array = get_sol_mapping_array(t);
-  bool is_new_expr = should_treat_as_new(current_contractName);
+  bool is_new_expr =
+    should_treat_as_new(current_contractName) || is_mapping_array_handle(t);
   bool is_byte_static = is_bytesN_type(t);
   // Detect state-var dynamic arrays: model as infinite SMT array + length var
   bool is_state_var_check =

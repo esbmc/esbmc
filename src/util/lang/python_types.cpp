@@ -13,31 +13,20 @@ typet any_type()
   return pointer_typet(empty_typet()); // void*
 }
 
-bool should_skip_type_assertion(const typet &annotated_type)
+bool is_optional_struct(const type2tc &type)
 {
-  if (annotated_type.is_nil() || annotated_type.id().empty())
-    return true;
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().starts_with("tag-Optional_");
+}
 
-  // Empty type represents unknown/unsupported annotation (e.g., Any, invalid or
-  // unresolved types). We cannot sensibly build an isinstance check for this,
-  // and attempting to do so leads to gen_zero on an empty type, which fails.
-  if (annotated_type.id() == "empty")
-    return true;
-
-  if (
-    annotated_type.id() == "pointer" &&
-    annotated_type.subtype().id() == "empty")
-    return true;
-
-  if (annotated_type.id() == "struct")
-  {
-    const struct_typet &struct_type = to_struct_type(annotated_type);
-    const std::string &tag = struct_type.tag().as_string();
-    if (tag.rfind("tag-Optional_", 0) == 0)
-      return true;
-  }
-
-  return false;
+bool should_skip_type_assertion(const type2tc &annotated_type)
+{
+  // migrate_type gives an empty type for a missing or unresolved annotation;
+  // gen_zero has no value of one.
+  return is_nil_type(annotated_type) || is_empty_type(annotated_type) ||
+         (is_pointer_type(annotated_type) &&
+          is_empty_type(to_pointer_type(annotated_type).subtype)) ||
+         is_optional_struct(annotated_type);
 }
 
 void set_python_aggregate_kind(typet &type, const irep_idt &kind)
