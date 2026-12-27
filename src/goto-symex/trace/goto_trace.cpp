@@ -337,6 +337,17 @@ format_nondet_reads(const namespacet &ns, const goto_trace_stept &step)
   return assumptions;
 }
 
+/// An assertion in the program may carry any text, so its own claim is never a
+/// memory one; a dereference in its condition raises a claim of its own.
+static bool violates_memory_safety(const goto_trace_stept &violation)
+{
+  const locationt &loc = violation.pc->location;
+  const bool own_assertion = violation.pc->is_assert() &&
+                             loc.property() == "assertion" &&
+                             loc.comment() == violation.comment;
+  return !own_assertion && is_invalid_memory_access(violation.comment);
+}
+
 void violation_graphml_goto_trace(
   optionst &options,
   const namespacet &ns,
@@ -378,6 +389,7 @@ void violation_graphml_goto_trace(
 
         /* having printed a property violation, don't print more steps. */
 
+        graph.invalid_memory_access = violates_memory_safety(step);
         graph.generate_graphml(options, output_path_override);
         return;
       }
@@ -779,6 +791,7 @@ void violation_yaml_goto_trace(
 
         /* having printed a property violation, don't print more steps. */
 
+        yml.invalid_memory_access = violates_memory_safety(step);
         yml.generate_yaml(options, output_path_override);
         return;
       }

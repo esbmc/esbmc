@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  assertion failed: block_on\(moved\.unwrap\(\)\) == if b \{ x \} else \{ 4 \}$
+^VERIFICATION FAILED$

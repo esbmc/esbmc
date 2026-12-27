@@ -52,10 +52,7 @@ from pathlib import Path
 
 ORACLE_DIR = Path(__file__).resolve().parent
 SUITE_DIR = ORACLE_DIR.parent
-RUSTFLAGS = [
-    "--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on",
-    "-Cdebuginfo=line-tables-only"
-]
+RUSTFLAGS = ["-Coverflow-checks=on", "-Cdebug-assertions=on", "-Cdebuginfo=line-tables-only"]
 NEED = re.compile(r"^esbmc-oracle: need (\w+)$", re.M)
 PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.*)")
 # Rust integer literals: decimal, 0x/0o/0b, `_` separators, type suffix.
@@ -467,8 +464,12 @@ class Fixture:
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
         rlib = self.args.leak_rlib if self.leaks else self.args.rlib
+        edition = "2021"
+        if "--rust-edition" in self.flags:
+            edition = self.flags[self.flags.index("--rust-edition") + 1]
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, *sanitizer, "--extern", f"esbmc={rlib}", "-o",
+            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern",
+            f"esbmc={rlib}", "-o",
             str(binary),
             str(self.source_path(workdir))
         ],
@@ -698,8 +699,8 @@ def main():
         Path(args.leak_rlib).parent.mkdir()
         for rlib, sanitizer in ((args.rlib, []), (args.leak_rlib, ["-Zsanitizer=leak"])):
             subprocess.run([
-                args.rustc, *RUSTFLAGS, *sanitizer, "--crate-type=rlib", "--crate-name=esbmc",
-                "-o", rlib,
+                args.rustc, *RUSTFLAGS, "--edition=2021", *sanitizer, "--crate-type=rlib",
+                "--crate-name=esbmc", "-o", rlib,
                 str(ORACLE_DIR / "esbmc.rs")
             ],
                            check=True)
