@@ -1,0 +1,3 @@
+regression/esbmc/github_13363_fail
+regression/esbmc/github_13363_bounds_fail
+regression/esbmc/github_13363_free_fail

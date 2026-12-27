@@ -378,6 +378,7 @@ void violation_graphml_goto_trace(
 
         /* having printed a property violation, don't print more steps. */
 
+        graph.invalid_memory_access = is_invalid_memory_access(step.comment);
         graph.generate_graphml(options, output_path_override);
         return;
       }
@@ -779,6 +780,7 @@ void violation_yaml_goto_trace(
 
         /* having printed a property violation, don't print more steps. */
 
+        yml.invalid_memory_access = is_invalid_memory_access(step.comment);
         yml.generate_yaml(options, output_path_override);
         return;
       }
