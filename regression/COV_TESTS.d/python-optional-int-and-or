@@ -2,3 +2,4 @@ regression/python/optional_int_or_float_refused
 regression/python/optional_int_and_value
 regression/python/optional_int_or_value
 regression/python/optional_int_and_value_fail
+regression/python/optional_int_or_value_fail
