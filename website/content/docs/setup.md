@@ -70,8 +70,8 @@ Solidity needs `_BitInt(256)` for `uint256`, above what ARM64 Clang supports.
 
 Solidity and interval analysis are the same on macOS Apple Silicon, which is
 also ARM64. `--32` is not: that build keeps the bundled 32-bit libc, so the
-`--32` tests run there. The two solver gaps are specific to the Linux ARM64
-build.
+`--32` tests run there. The macOS build includes `--goto-contractor`; like
+Linux ARM64, it has no CVC5.
 
 Both Linux assets (x86_64 and ARM64) build against the same LLVM 22, using
 trimmed prebuilt archives that contain only the static libraries and headers
