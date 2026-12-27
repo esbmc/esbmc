@@ -10311,8 +10311,10 @@ bool function_call_expr::argument_matches_parameter(
   const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());
   assert(param_symbol != nullptr);
 
-  for (const typet &alternative : param_symbol->python_annotation_types)
-    if (matches(alternative))
+  // Compared as typets: migrate_type crashes on an argument whose type is an
+  // array without a size.
+  for (const type2tc &alternative : param_symbol->python_annotation_types)
+    if (matches(migrate_type_back(alternative)))
       return true;
 
   return false;
