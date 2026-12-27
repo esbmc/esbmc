@@ -503,6 +503,60 @@ static void add_region_marker(
   t->location = loc;
 }
 
+/// Whether an iteration of \p loop runs code, its own or a callee's, that
+/// \p does. A call through a function pointer is not followed.
+static bool iteration_may(
+  const goto_functionst &functions,
+  const goto_programt &body,
+  const loopst &loop,
+  const std::function<bool(const expr2tc &)> &does)
+{
+  std::unordered_set<irep_idt, irep_id_hash> visited;
+  std::vector<irep_idt> work;
+  const auto runs = [&](const goto_programt::instructiont &instr) {
+    if (
+      instr.is_function_call() &&
+      is_symbol2t(to_code_function_call2t(instr.code).function))
+      work.push_back(
+        to_symbol2t(to_code_function_call2t(instr.code).function).thename);
+    return does(instr.code);
+  };
+  for (const auto *instr : loop_members(
+         body, loop.get_original_loop_head(), loop.get_original_loop_exit()))
+    if (runs(*instr))
+      return true;
+  while (!work.empty())
+  {
+    const irep_idt callee = work.back();
+    work.pop_back();
+    const auto found = functions.function_map.find(callee);
+    if (found == functions.function_map.end() || !visited.insert(callee).second)
+      continue;
+    const auto &instructions = found->second.body.instructions;
+    if (std::any_of(instructions.begin(), instructions.end(), runs))
+      return true;
+  }
+  return false;
+}
+
+/// What earlier iterations of \p loop may do to the heap that the havoc cannot
+/// model, or null: which objects are live is not in a variable.
+static const char *untracked_heap_change(
+  const goto_functionst &functions,
+  const goto_programt &body,
+  const loopst &loop)
+{
+  if (iteration_may(functions, body, loop, frees))
+    return "the loop may free memory";
+  if (
+    config.options.get_bool_option("memory-leak-check") &&
+    iteration_may(functions, body, loop, [](const expr2tc &code) {
+      return allocates(code, true);
+    }))
+    return "the loop allocates memory, which may leak";
+  return nullptr;
+}
+
 void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 {
   // Get current loop head and loop exit
@@ -546,6 +600,8 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   // instruction that follows it, which no insertion before the head can move.
   goto_programt::targett after_head = std::next(loop_head);
   const bool past_head_entry = entered_past_head(goto_function.body, loop);
+  const char *uncovered =
+    untracked_heap_change(goto_functions, goto_function.body, loop);
 
   // 1. Insert ASSERT invariant before loop (base case)
   insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
@@ -564,7 +620,6 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   const bool declared =
     config.options.get_bool_option("loop-declared-assigns") &&
     !loop_assigns.empty();
-  const char *uncovered = nullptr;
   std::optional<std::vector<expr2tc>> targets{std::in_place};
   if (!declared && loop.writes_through_pointer())
     targets = loop.pointer_array_write_unresolvable() ? std::nullopt
@@ -1101,7 +1156,12 @@ public:
       const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
       if (is_dereference2t(object))
         return add(to_dereference2t(object).value);
-      return record(value);
+      // The havoc covers the whole object, and an index in the address may
+      // have no value at the head yet, which a bounds check would report.
+      return record(
+        is_symbol2t(object)
+          ? typecast2tc(value->type, address_of2tc(object->type, object))
+          : value);
     }
     if (is_symbol2t(value))
       return add_variable(value);
