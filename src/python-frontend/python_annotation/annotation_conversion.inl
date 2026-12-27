@@ -2304,8 +2304,9 @@ static bool name_only_indexed(const Json &node, const std::string &name)
 /// Element type of `var_name[...]` when @p var_node binds it to a list literal
 /// of one immutable scalar type, or "Any". The name must be bound once in its
 /// scope and only ever be indexed there, so no store, method call or alias can
-/// change the elements. The scope is the current function when it binds the
-/// name once, with no `global` or `nonlocal` for it, and the module otherwise.
+/// change the elements. The scope is the current function when @p var_node is
+/// its only binding of the name, so no `global` or `nonlocal` declares it, and
+/// the module otherwise.
 template <class Json>
 std::string python_annotation<Json>::homogeneous_literal_subscript_type(
   const Json &var_node,
@@ -2316,7 +2317,8 @@ std::string python_annotation<Json>::homogeneous_literal_subscript_type(
   const Json value = var_node.value("value", Json());
   const Json &scope =
     current_func != nullptr &&
-        json_utils::count_name_bindings(*current_func, var_name) == 1
+        json_utils::count_name_bindings(*current_func, var_name) == 1 &&
+        json_utils::find_var_in_function(var_name, *current_func) == var_node
       ? *current_func
       : ast_;
   if (
