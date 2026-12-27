@@ -4054,6 +4054,12 @@ private:
   /// size `len(lhs) + len(rhs)`, indexing each source in turn. Returns
   /// nil_exprt if either side's length is not a compile-time constant.
   exprt build_bytes_concat(const exprt &lhs, const exprt &rhs);
+  /// `bytes * n` for a literal int n, as a fresh array literal of the bytes
+  /// n times over (#13385); nil_exprt otherwise.
+  exprt build_bytes_repeat(const exprt &bytes, const exprt &count);
+  /// `bytes + bytes` or a bytes repetition; nil_exprt for any other operands.
+  exprt
+  bytes_operation(const std::string &op, const exprt &lhs, const exprt &rhs);
 
   // A right operand of list + that is never a list: a scalar, a str, or a
   // tuple outside `+=` (which extends the list).
