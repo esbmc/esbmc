@@ -1,0 +1,16 @@
+// #13479: a zero memset over a pointer field gives the null pointer, so a
+// claim that the field is set fails.
+#include <assert.h>
+#include <string.h>
+
+struct node
+{
+  struct node *next, *prev;
+};
+
+int main(void)
+{
+  struct node n;
+  memset(&n, 0, sizeof n);
+  assert(n.next != 0);
+}

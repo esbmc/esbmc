@@ -1,0 +1,6 @@
+CORE
+cook.fig2.pldi07.extended.c
+--unwind 1 --no-unwinding-assertions
+^VERIFICATION FAILED$
+^  file .*cook\.fig2\.pldi07\.extended\.c line 15 column 3 function thr1$
+^  assertion x <= 0$
