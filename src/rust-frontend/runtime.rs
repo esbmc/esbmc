@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 // The frontend replaces every call to an `any_*` function with a nondet value.
 pub fn any_bool() -> bool {
@@ -398,4 +398,77 @@ pub mod moving_collections {
     }
     const ENTRIES_MOVE: bool = true;
     include!("collections.rs");
+}
+
+/// alloc's bodies of `String::from_utf16` and its byte-order forms, for which
+/// rustc exports no MIR. Only `error` differs: alloc builds it from a private
+/// field.
+pub mod utf16 {
+    use std::string::FromUtf16Error;
+
+    // `FromUtf16Error(())`. The driver gives the body.
+    pub fn error() -> FromUtf16Error {
+        unreachable!()
+    }
+    #[inline]
+    pub fn from_utf16(v: &[u16]) -> Result<String, FromUtf16Error> {
+        let mut ret = String::with_capacity(v.len());
+        for c in char::decode_utf16(v.iter().cloned()) {
+            let Ok(c) = c else {
+                return Err(error());
+            };
+            ret.push(c);
+        }
+        Ok(ret)
+    }
+    macro_rules! byte_order {
+        ($strict:ident, $lossy:ident, $endian:literal, $decode:path) => {
+            #[inline]
+            #[allow(unsafe_code)]
+            pub fn $strict(v: &[u8]) -> Result<String, FromUtf16Error> {
+                let (chunks, []) = v.as_chunks::<2>() else {
+                    return Err(error());
+                };
+                // SAFETY: any two bytes are a valid `u16`.
+                match (cfg!(target_endian = $endian), unsafe {
+                    v.align_to::<u16>()
+                }) {
+                    (true, ([], v, [])) => String::from_utf16(v),
+                    _ => char::decode_utf16(chunks.iter().copied().map($decode))
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| error()),
+                }
+            }
+            #[inline]
+            #[allow(unsafe_code)]
+            pub fn $lossy(v: &[u8]) -> String {
+                // SAFETY: any two bytes are a valid `u16`.
+                match (cfg!(target_endian = $endian), unsafe {
+                    v.align_to::<u16>()
+                }) {
+                    (true, ([], v, [])) => String::from_utf16_lossy(v),
+                    (true, ([], v, [_remainder])) => String::from_utf16_lossy(v) + "\u{FFFD}",
+                    _ => {
+                        let (chunks, remainder) = v.as_chunks::<2>();
+                        let string: String =
+                            char::decode_utf16(chunks.iter().copied().map($decode))
+                                .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+                                .collect();
+                        if remainder.is_empty() {
+                            string
+                        } else {
+                            string + "\u{FFFD}"
+                        }
+                    }
+                }
+            }
+        };
+    }
+    byte_order!(
+        from_utf16le,
+        from_utf16le_lossy,
+        "little",
+        u16::from_le_bytes
+    );
+    byte_order!(from_utf16be, from_utf16be_lossy, "big", u16::from_be_bytes);
 }
