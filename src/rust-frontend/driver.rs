@@ -2441,11 +2441,13 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
 // `StrSearcher::new`, which every search of a `str` for a `&str` calls and for
 // which rustc exports no MIR.
 fn str_searcher_new(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.def_path_str(def) == "std::str::pattern::StrSearcher::<'a, 'b>::new"
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.def_path_str(def) == "std::str::pattern::StrSearcher::<'a, 'b>::new"
 }
 // The vector search `<&str as Pattern>::is_contained_in` tries first.
 fn simd_contains(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.def_path_str(def) == "std::str::pattern::simd_contains"
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.def_path_str(def) == "std::str::pattern::simd_contains"
 }
 // `None`, by which the vector search leaves the answer to the `StrSearcher`.
 fn simd_contains_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
