@@ -203,22 +203,24 @@ impl<K, V, S> HashMap<K, V, S> {
         }));
         self.nodes += 1;
     }
-    // Makes room for `additional` entries if they are `wanted`. Returns the number
-    // of entries if they move.
-    fn grow(&mut self, wanted: bool, additional: usize) -> usize {
+    // Makes room for `additional` entries if they are `wanted`, the next of which
+    // is `new` if its key is not present. Returns the number of entries if they move.
+    fn grow(&mut self, wanted: bool, additional: usize, new: bool) -> usize {
         if !ENTRIES_MOVE {
             return 0;
         }
         let len = self.len();
         let moved = wanted && self.table.reserve::<(K, V)>(len, additional);
-        self.relocate(moved);
+        self.relocate(moved, new);
         len
     }
-    fn relocate(&mut self, moved: bool) {
+    // A new entry may take the bucket of any removed one, as its place depends on
+    // random keys. So a pointer to each of those dangles from then on.
+    fn relocate(&mut self, moved: bool, new: bool) {
         let mut link = &mut self.head;
         while let Some(node) = link {
             let slot = node.slot_mut();
-            if moved {
+            if moved || new && matches!(slot, Slot::Empty) {
                 node.slot = place(std::mem::replace(slot, Slot::Empty));
             }
             link = &mut node.next;
@@ -397,7 +399,7 @@ impl<K, V, S> HashMap<K, V, S> {
     pub fn reserve(&mut self, additional: usize) {
         check_capacity::<(K, V)>(self.len().checked_add(additional));
         self.order = OnceCell::new();
-        self.grow(true, additional);
+        self.grow(true, additional, false);
     }
     pub fn shrink_to_fit(&mut self) {
         self.order = OnceCell::new();
@@ -408,7 +410,7 @@ impl<K, V, S> HashMap<K, V, S> {
             if moved {
                 self.table = table;
             }
-            self.relocate(moved);
+            self.relocate(moved, false);
         }
     }
     pub fn get<Q: Eq + ?Sized>(&self, k: &Q) -> Option<&V>
@@ -475,7 +477,8 @@ impl<K, V, S> HashMap<K, V, S> {
 // if the key is present; `entry` only if the key is not.
 impl<K: Eq, V, S> HashMap<K, V, S> {
     pub fn insert(&mut self, k: K, v: V) -> Option<V> {
-        let len = self.grow(true, 1);
+        let new = ENTRIES_MOVE && !self.contains_key(&k);
+        let len = self.grow(true, 1, new);
         match self.find_entry(k, len) {
             Entry::Occupied(mut entry) => Some(entry.insert(v)),
             Entry::Vacant(entry) => {
@@ -494,7 +497,8 @@ impl<K: Eq, V, S> HashMap<K, V, S> {
         if !ENTRIES_MOVE {
             return 0;
         }
-        self.grow(!self.contains_key(key), 1)
+        let new = !self.contains_key(key);
+        self.grow(new, 1, new)
     }
     fn find_entry(&mut self, key: K, len: usize) -> Entry<'_, K, V> {
         self.order = OnceCell::new();
