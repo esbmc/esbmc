@@ -1037,6 +1037,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "print the answer and exit (status 0: no data race, 2: unknown); it "
      "answers no data race only when it can prove it, for executions free "
      "of out-of-bounds accesses, and unknown otherwise"},
+    {"static-reachability-check",
+     NULL,
+     "Decide on the GOTO program, before any unwinding, whether variable "
+     "ranges rule out every failing claim, print the answer and exit (status "
+     "0: no claim can fail, 2: unknown); needs --no-pointer-check"},
     {"lock-order-check", NULL, "Enable for lock acquisition ordering check"},
     {"atomicity-check", NULL, "Enable atomicity check at visible assignments"},
     {"uninitialised-vars-check",

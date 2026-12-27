@@ -26,6 +26,7 @@
 #include <fstream>
 #include <goto-programs/add_race_assertions.h>
 #include <goto-programs/static_race_check.h>
+#include <goto-programs/abstract-interpretation/static_reachability.h>
 #include <goto-programs/add_restrict_assertions.h>
 #include <goto-programs/goto_atomicity_check.h>
 #include <goto-programs/goto_check.h>
@@ -281,6 +282,52 @@ static void answer_static_race_check(
   else
     log_status("Static race check: unknown, {}", result.reason);
   exit(result.race_free ? 0 : 2);
+}
+
+/// With --static-reachability-check, prints the check's answer and exits: 0
+/// when it proves every claim, 2 when it cannot decide.
+static void answer_static_reachability_check(
+  const cmdlinet &cmdline,
+  optionst &options,
+  const goto_functionst &goto_functions,
+  contextt &context)
+{
+  if (!cmdline.isset("static-reachability-check"))
+    return;
+  // These add claims or writes that the check does not see.
+  static const char *const uncovered[] = {
+    "memory-leak-check",
+    "printf-check",
+    "restrict-check",
+    "deadlock-check",
+    "data-races-check",
+    "data-races-check-only",
+    "lock-order-check",
+    "termination",
+    "havoc-undefined-functions"};
+  const auto option = std::find_if(
+    std::begin(uncovered), std::end(uncovered), [&](const char *name) {
+      return cmdline.isset(name);
+    });
+  static_reachability_resultt result;
+  if (!options.get_bool_option("no-pointer-check"))
+    result.reason = "the pointer checks need --no-pointer-check";
+  else if (option != std::end(uncovered))
+    result.reason = fmt::format("--{} is not covered", *option);
+  else if (
+    atol(options.get_option("stack-limit").c_str()) > 0 ||
+    atol(options.get_option("total-stack-limit").c_str()) > 0)
+    result.reason = "a stack limit is not covered";
+  else
+    result = static_reachability_check(goto_functions, context, options);
+  if (result.unreachable)
+  {
+    write_correctness_witnesses(options, namespacet(context), goto_tracet());
+    log_status("Static reachability check: no claim can fail");
+  }
+  else
+    log_status("Static reachability check: unknown, {}", result.reason);
+  exit(result.unreachable ? 0 : 2);
 }
 
 /// --partial-order checks races on its events after symex instead.
@@ -911,6 +958,7 @@ bool esbmc_parseoptionst::process_goto_program(
     }
 
     answer_static_race_check(cmdline, goto_functions, context);
+    answer_static_reachability_check(cmdline, options, goto_functions, context);
 
     if (adds_race_assertions(cmdline))
     {

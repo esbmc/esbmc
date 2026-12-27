@@ -63,6 +63,25 @@ interval-based pruning inside symbolic execution; see
 [Interval-based pruning during symbolic
 execution](/docs/usage#interval-based-pruning-during-symbolic-execution).
 
+## Proving claims without unwinding {#static-reachability}
+
+`--static-reachability-check` runs the interval fixpoint from the entry
+function, drops the branches the ranges contradict, prints an answer and exits
+without verifying anything else
+([#13772](https://github.com/esbmc/esbmc/issues/13772)). It prints `Static
+reachability check: no claim can fail` (exit status 0) when no assertion that
+may fail and no call of `__ESBMC_unreachable` is left, and writes the
+correctness witness the options ask for. Otherwise it prints `Static
+reachability check: unknown, <reason>` (exit status 2); unknown does not mean a
+claim fails. Loops need no bound.
+
+- A call through a function pointer may enter any function whose address the
+  program takes.
+- The check needs `--no-pointer-check`, because symbolic execution adds the
+  pointer checks later, and it assumes that memory accesses stay inside their
+  object.
+- It is unknown for a program that may create threads.
+
 ## Limitations {#limitations}
 
 The soundness argument above holds only for what the analysis models:
