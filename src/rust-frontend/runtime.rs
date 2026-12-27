@@ -60,6 +60,8 @@ pub fn assume(condition: bool) {
 /// `flags` and `width` are those of core's `FormattingOptions`; the driver rejects a
 /// fill that is not ASCII, and a precision.
 pub mod format {
+    use std::fmt;
+
     /// Appends each piece that core writes for the argument. `style` is the letter of
     /// the radix, or `d`.
     pub trait Append {
@@ -226,9 +228,13 @@ pub mod format {
         }
     }
 
+    // The flags of `{}`: filled with spaces, no alignment.
+    const PLAIN: u32 = 3 << 29 | b' ' as u32;
     const PLUS: u32 = 1 << 21;
+    const MINUS: u32 = 1 << 22;
     const ALTERNATE: u32 = 1 << 23;
     const ZERO_PAD: u32 = 1 << 24;
+    const HAS_WIDTH: u32 = 1 << 27;
     const LEFT: u32 = 0;
     const RIGHT: u32 = 1;
     const CENTER: u32 = 2;
@@ -447,6 +453,142 @@ pub mod format {
         )*};
     }
     references! { &T &mut T }
+
+    /// Stands for core's `Formatter`, whose output is always the buffer of a `String`
+    /// here. The driver redirects the type and its methods by name. A method that is
+    /// missing here is rejected.
+    pub struct Formatter<'a> {
+        out: &'a mut Vec<u8>,
+        flags: u32,
+        width: u16,
+    }
+    impl Formatter<'_> {
+        #[inline]
+        pub fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.out.write(text.as_bytes());
+            Ok(())
+        }
+        #[inline]
+        pub fn write_char(&mut self, c: char) -> fmt::Result {
+            c.append(self.out, b'd', PLAIN, 0);
+            Ok(())
+        }
+        #[inline]
+        pub fn pad(&mut self, text: &str) -> fmt::Result {
+            append_text(text.as_bytes(), self.out, self.flags, self.width);
+            Ok(())
+        }
+        #[inline]
+        pub fn fill(&self) -> char {
+            char::from(self.flags as u8)
+        }
+        #[inline]
+        pub fn align(&self) -> Option<fmt::Alignment> {
+            match self.flags >> 29 & 3 {
+                LEFT => Some(fmt::Alignment::Left),
+                RIGHT => Some(fmt::Alignment::Right),
+                CENTER => Some(fmt::Alignment::Center),
+                _ => None,
+            }
+        }
+        #[inline]
+        pub fn width(&self) -> Option<usize> {
+            if self.flags & HAS_WIDTH != 0 {
+                Some(usize::from(self.width))
+            } else {
+                None
+            }
+        }
+        /// The driver rejects placeholders with a precision.
+        #[inline]
+        pub fn precision(&self) -> Option<usize> {
+            None
+        }
+        #[inline]
+        pub fn sign_plus(&self) -> bool {
+            self.flags & PLUS != 0
+        }
+        #[inline]
+        pub fn sign_minus(&self) -> bool {
+            self.flags & MINUS != 0
+        }
+        #[inline]
+        pub fn alternate(&self) -> bool {
+            self.flags & ALTERNATE != 0
+        }
+        #[inline]
+        pub fn sign_aware_zero_pad(&self) -> bool {
+            self.flags & ZERO_PAD != 0
+        }
+    }
+    /// The buffer that `write!` to a `Formatter` writes to.
+    #[inline]
+    pub fn buffer<'a>(f: &'a mut Formatter<'_>) -> &'a mut Vec<u8> {
+        f.out
+    }
+    /// The impl in core of a formatting trait for a type with an impl of `Append`.
+    #[inline]
+    pub fn forward<T: Append + ?Sized, const STYLE: u8>(
+        value: &T,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
+        value.append(f.out, STYLE, f.flags, f.width);
+        Ok(())
+    }
+    // SAFETY: never run. In the lowered program both are the same type.
+    #[inline]
+    #[allow(unsafe_code)]
+    unsafe fn standard<'a, 'b>(f: *mut Formatter<'b>) -> &'a mut fmt::Formatter<'b> {
+        unsafe { &mut *f.cast() }
+    }
+    // Calls of an impl in the crate under verification.
+    macro_rules! impl_calls {
+        ($($name:ident $format:ident)*) => {$(
+            #[inline]
+            #[allow(unsafe_code)]
+            pub fn $name<T: fmt::$format + ?Sized>(
+                value: &T,
+                out: &mut Vec<u8>,
+                flags: u32,
+                width: u16,
+            ) -> fmt::Result {
+                let mut f = Formatter { out, flags, width };
+                value.fmt(unsafe { standard(&mut f) })
+            }
+        )*};
+    }
+    impl_calls! {
+        display Display
+        debug Debug
+        lower_hex LowerHex
+        upper_hex UpperHex
+        octal Octal
+        binary Binary
+    }
+    /// The end of a `format!` that called an impl of the crate.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub fn finish(bytes: Vec<u8>, result: fmt::Result) -> String {
+        if result.is_err() {
+            panic!(
+                "a formatting trait implementation returned an error when the underlying \
+                 stream did not: Error"
+            );
+        }
+        // SAFETY: the pieces are UTF-8.
+        unsafe { String::from_utf8_unchecked(bytes) }
+    }
+    /// alloc's `ToString::to_string` of a type with an impl of `Display` in the crate.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub fn to_string<T: fmt::Display + ?Sized>(value: &T) -> String {
+        let mut bytes = Vec::new();
+        if display(value, &mut bytes, PLAIN, 0).is_err() {
+            panic!("a Display implementation returned an error unexpectedly: Error");
+        }
+        // SAFETY: the pieces are UTF-8.
+        unsafe { String::from_utf8_unchecked(bytes) }
+    }
 }
 
 /// `std::collections::HashMap`, to which the driver redirects std's types and
