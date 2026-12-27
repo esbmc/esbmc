@@ -5151,13 +5151,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         Ok(())
     }
     // Whether a comparison in this body asks if two pointers are the same: in
-    // the crate, `==` and `!=` of pointers called as methods (by std on the
+    // the crate, `PartialEq::eq` of pointers (which std calls on the
     // elements of a collection, say), `ptr::eq`, `ptr::addr_eq`, `Rc::ptr_eq` and
     // its like. std's other bodies compare the ends of one object.
     fn identity(&self) -> bool {
         let name = self.tcx.opt_item_name(self.body.source.def_id());
         self.entry.is_none()
-            || name.is_some_and(|n| matches!(n.as_str(), "eq" | "ne" | "ptr_eq" | "addr_eq"))
+            || name.is_some_and(|n| matches!(n.as_str(), "eq" | "ptr_eq" | "addr_eq"))
     }
     // Whether core's sorts called this `wrapping_*` method. They step at most one
     // element out of the slice, and symex folds their pointers only if it sees
