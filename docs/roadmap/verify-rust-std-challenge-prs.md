@@ -4853,3 +4853,7 @@ again.
 Bounded evidence (12 keys, concrete); no challenge is solved.
 
 Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
+
+### Challenge 4 (`btree::node`): writes through `values_mut` and `iter_mut` (PR vrs/pin-nested-updates)
+
+Status: in progress (this PR). Next item of the entry above: the 4 `values_mut` crates of Ch4 have no verdict.
