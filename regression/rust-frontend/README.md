@@ -49,7 +49,8 @@ pointer comparisons, `dyn` of `core::fmt` traits, ordering or hashing a `TypeId`
 `fmt::Arguments` (`write!` to another writer, other `format!` placeholders such as `{:.2}` and `{:>w$}`, derived `Debug` impls other than of enums without fields) are not supported. In a crate with
 `unsafe` code, reading an invalid `bool`, `char`, enum or `NonZero` through a pointer or reference, or from a local whose address was taken, fails the
 verification (`read of an invalid value`); so does reading
-a dangling reference or `Box` of a sized value, slice or `dyn` (`dereference failure`), one of an
+a dangling reference or `Box` of a sized value, slice or `dyn` (`dereference failure`), any pointer to a `dyn` or to a struct that ends in one with the
+vtable of another trait (`read of an invalid value`), one of an
 uninhabited type (`read of an invalid value`) and memory
 that was never written (`read of uninitialised memory`). `COVERAGE.md`
 records the feature matrix and Kani results.
