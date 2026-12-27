@@ -128,6 +128,8 @@ KANI_UNWIND = {
     "string_from_utf16_pass": 8,
     "string_from_utf16_fail": 8,
     "string_from_utf16_lone_pass": 8,
+    "string_from_utf16_lossy_pass": 8,
+    "string_from_utf16_lossy_fail": 8,
     "string_from_utf16_lone_fail": 8,
     "string_from_utf16_odd_pass": 8,
     "string_from_utf16_odd_fail": 8,
@@ -469,7 +471,9 @@ class Fixture:
         if self.cex is not None:
             return self.cex
         source = (self.dir / self.source).read_text()
-        draws = ANY_CALL.search(source) or ENCLOSURE_DRAWS in source
+        # An `extern` static is a draw too, which source_path() adds.
+        draws = (ANY_CALL.search(source) or EXTERN_BLOCK.search(source)
+                 or ENCLOSURE_DRAWS in source)
         with tempfile.TemporaryDirectory() as cwd:
             cmd = [
                 self.args.esbmc,
