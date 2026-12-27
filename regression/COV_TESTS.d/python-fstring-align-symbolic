@@ -1,2 +1,3 @@
 regression/python/fstring_align_runtime
 regression/python/fstring_align_runtime_fail
+regression/python/fstring_align_fill_fail
