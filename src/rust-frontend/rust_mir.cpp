@@ -611,6 +611,8 @@ struct validity_walkt
   bool may_dangle = false;
   // Inside the pointer of a `Box`.
   bool owner = false;
+  // Behind a raw pointer, of which only the vtable must be valid.
+  bool raw = false;
 };
 
 // type indexes rust_mirt::types.
@@ -2082,6 +2084,11 @@ uint64_t convertert::tail_offset(size_t type, uint64_t align) const
 constexpr unsigned dyn_align_shift = 32;
 constexpr unsigned max_dyn_align_log2 = 4;
 
+uint64_t dyn_metadata(uint64_t tag, const type2tc &concrete)
+{
+  return tag | uint64_t(alignment_of(concrete).floorPow2()) << dyn_align_shift;
+}
+
 expr2tc convertert::tail_metadata(
   size_t from,
   size_t to,
@@ -2131,7 +2138,7 @@ expr2tc convertert::tail_metadata(
   if (value.value >> dyn_align_shift || log2 > max_dyn_align_log2)
     invalid("tag or alignment of a dyn value");
   return constant_int2tc(
-    size_type2(), BigInt(value.value | log2 << dyn_align_shift));
+    size_type2(), BigInt(dyn_metadata(value.value, types[from])));
 }
 
 // A pointer to a `dyn`, or to a struct that ends in one, as a pointer to a
@@ -4992,7 +4999,8 @@ expr2tc readable(const expr2tc &pointer, const expr2tc &offset)
     constant_int2tc(byte, BigInt(255)));
 }
 
-// A reference is not null, is aligned for its pointee and does not dangle.
+// A reference is not null, is aligned for its pointee and does not dangle. A
+// raw pointer, whose entry has no validity, needs only a valid vtable.
 expr2tc convertert::valid_reference(
   const expr2tc &value,
   size_t type,
@@ -5001,7 +5009,11 @@ expr2tc convertert::valid_reference(
   const auto &info = mir.types.data[type];
   validate_slice(info.validity);
   if (!info.validity.size)
-    return expr2tc();
+  {
+    validity_walkt raw = walk;
+    raw.raw = true;
+    return valid_pointee(value, type, raw);
+  }
   if (info.validity.data[0].kind == rust_validity_kindt::none)
     return gen_false_expr();
   return conjoin(
@@ -5009,9 +5021,9 @@ expr2tc convertert::valid_reference(
     valid_pointee(value, type, walk));
 }
 
-// Whether the pointer `value`, not null, is aligned for its pointee and does
-// not dangle. Nil if no other address is invalid. Of a struct with a `dyn` or
-// slice tail neither the alignment nor the allocation is checked.
+// Whether the pointer `value`, not null, is aligned for its pointee, does not
+// dangle and has a valid vtable. Nil if it always does. Of a struct with a
+// `dyn` or slice tail neither the alignment nor the allocation is checked.
 expr2tc convertert::valid_pointee(
   const expr2tc &value,
   size_t type,
@@ -5021,19 +5033,27 @@ expr2tc convertert::valid_pointee(
   const auto &info = mir.types.data[pointee];
   if (info.kind == rust_typet::slice)
     return valid_pointee_of(value, info.pointee, true, walk);
-  if (info.kind != rust_typet::dyn_)
+  if (tail_kind(pointee) != rust_typet::dyn_)
     return valid_pointee_of(value, pointee, false, walk);
   // The vtable names one of the concrete types coerced to the `dyn`.
-  const type2tc tag = get_uint64_type();
+  const type2tc number = get_uint64_type();
+  const bool has_align = info.kind == rust_typet::tail_struct;
+  const auto &coerced = mir.types.data[tail(pointee)].discriminants;
   expr2tc valid = gen_false_expr();
-  for (size_t i = 0; i + 1 < info.discriminants.size; i += 2)
+  for (size_t i = 0; i + 1 < coerced.size; i += 2)
   {
-    const expr2tc coerced = equality2tc(
-      member2tc(tag, value, "vtable"),
-      constant_int2tc(tag, BigInt(info.discriminants.data[i])));
-    const size_t concrete = type_index(info.discriminants.data[i + 1]);
+    const uint64_t tag = coerced.data[i];
+    const size_t concrete = type_index(coerced.data[i + 1]);
+    const expr2tc named = equality2tc(
+      member2tc(number, value, "vtable"),
+      constant_int2tc(
+        number, BigInt(has_align ? dyn_metadata(tag, types[concrete]) : tag)));
     valid = or2tc(
-      valid, conjoin(coerced, valid_pointee_of(value, concrete, false, walk)));
+      valid,
+      conjoin(
+        named,
+        has_align ? expr2tc()
+                  : valid_pointee_of(value, concrete, false, walk)));
   }
   return valid;
 }
@@ -5048,6 +5068,8 @@ expr2tc convertert::valid_pointee_of(
   bool slice,
   const validity_walkt &walk) const
 {
+  if (walk.raw)
+    return expr2tc();
   const expr2tc pointer = thin_pointer(value);
   expr2tc valid;
   const auto &[align, size] =
@@ -5104,15 +5126,18 @@ expr2tc convertert::valid_fields(
     validity_walkt inner = walk;
     inner.may_dangle |= rule == rust_validity_kindt::may_dangle;
     inner.owner |= rule == rust_validity_kindt::owner;
-    valid = conjoin(valid, valid_value(member, member_type, inner));
+    const rust_typet k = kind(member_type);
+    const bool owned = rule == rust_validity_kindt::range && inner.owner &&
+                       k == rust_typet::reference;
+    if (!owned)
+      valid = conjoin(valid, valid_value(member, member_type, inner));
     if (rule == rust_validity_kindt::range)
     {
-      const rust_typet k = kind(member_type);
       const expr2tc bits = k == rust_typet::reference
                              ? address(thin_pointer(member))
                              : bit_pattern(member, k);
       valid = conjoin(valid, in_range(bits, info.validity.data[i]));
-      if (inner.owner && k == rust_typet::reference)
+      if (owned)
         valid = conjoin(valid, valid_pointee(member, member_type, inner));
     }
   }

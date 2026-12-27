@@ -877,7 +877,9 @@ fn raw_vec_element<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // Whether some bit pattern of a value of type `t` may be invalid.
 fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     match t.kind() {
-        ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::RawPtr(..) => false,
+        ty::Int(_) | ty::Uint(_) | ty::Float(_) => false,
+        // Its vtable must be valid.
+        ty::RawPtr(pointee, _) => pointee.is_trait() || dyn_tail(tcx, *pointee).is_some(),
         ty::Array(element, _) => restricted(tcx, *element, depth + 1),
         ty::Tuple(ts) => ts.iter().any(|t| restricted(tcx, t, depth + 1)),
         ty::Adt(..) if maybe_uninit(tcx, t) => false,
