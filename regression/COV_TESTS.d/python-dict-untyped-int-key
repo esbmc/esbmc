@@ -1,3 +1,4 @@
 regression/python/returned_dict_int_key
 regression/python/returned_dict_int_key_fail
 regression/python/returned_dict_int_key_get_fail
+regression/python/returned_dict_int_key_bool_fail
