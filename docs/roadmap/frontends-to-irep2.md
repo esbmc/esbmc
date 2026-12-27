@@ -8032,3 +8032,35 @@ Unit tests 1107/1107. Of the 467 tests where one of these answers is true or the
 KNOWNBUG and still fail. Under Bitwuzla or the solver their flags name the others pass, except `list5`, which crashes on master too. Under Z3
 eight more give no verdict within 100 s and 15 GB, on master either. After a move to a newer master the unit tests, the Bitwuzla run and, under
 Z3, only the new tests were repeated, with the same result. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
+
+## 263. The name of a class reads the IREP2 type (2026-12-27)
+
+`python_converter::class_name_of` gives the class that a struct, or a symbol type that refers to one, names. It read the legacy tag. It
+now reads the name of the IREP2 type through `migrate_struct_name` (entry 260), is static, and also takes a `type2tc`. Twenty-three places
+in the converter, call, dict, list and type-check code read the tag of a struct and removed its `tag-` prefix themselves; they call it. No
+refusal changed. Still legacy: the callers, which hold a `typet`, the places that use the tag with its prefix or compare two tags, the
+`Optional_` search in `python_lambda.cpp`, and `should_skip_type_assertion` in `util/lang`.
+
+Evidence: an instrumented build compared the old and new answer at each call over 2785 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs: the 2485 that define a class, THOROUGH tests left out, and 300 of the rest. None of
+108320 calls disagrees. The `--goto-functions-only` output of all of them is identical to master's, apart from timings, temporary paths,
+`__file__` and `unpack` and `compvar` names. One place is not reached: the label `build_type_assertion` gives a struct whose type has no
+Python name.
+
+The answer was then blanked at one place at a time in the tests that reach it. Existing tests change result for 16 of the 22 places that
+are reached (for example `github_8457_method_eq{,_fail}` for a bound method, `dict_value_method_call{,_fail}` for a dict value,
+`sklearn_predict_private_unsupported_fail` for the refusal of a private model attribute). New tests pin three more:
+`irep2_class_method_named_like_str`, `irep2_missing_attribute_class_name{,_fail}` (the `_fail` half fails to verify either way) and
+`irep2_del_instance_only_attribute_unsupported`. No test was found for the other three: the 416 tests that reach the attribute copy in
+`register_function_argument`, the 119 that reach the parameter upgrade in `process_function_arguments` and the 14 that reach the method
+lookup in `infer_type_from_any_annotation` keep their result without the name. A unit test covers both overloads and a struct with an
+unsized member.
+
+One defect, on master too, is not fixed here: `str(e)` compared with the exact text of a missing-attribute error reports an array bound
+violation in `strcmp`.
+
+Unit tests 1109/1109. Of the 2485 programs that define a class and the five new tests, 27 are KNOWNBUG and still fail, and
+`ir_ieee_augassign_int_to_float_cvc5` needs a solver that was not built. Under Bitwuzla or the solver their flags name the other 2462
+pass. Under Z3 eight give no verdict in 100 s, on master either. After a merge of a newer master the unit tests and 430 of the tests were
+repeated under both solvers; one more, `complex_nondet`, gives no verdict under Z3, on master either. Not run: the THOROUGH tests, the
+python and numpy tests outside these, SV-COMP, an instrumented coverage build.
