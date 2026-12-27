@@ -1,2 +1,3 @@
 regression/python/tuple_call_ordering
 regression/python/tuple_call_ordering_fail
+regression/python/tuple_call_ordering_swap_fail
