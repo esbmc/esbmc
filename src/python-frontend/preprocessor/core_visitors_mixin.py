@@ -523,7 +523,7 @@ class CoreVisitorsMixin:
         empty Dict literal replacing it no longer carries, a rewritten nondet
         builder, whose element types live in its name and which would otherwise
         leave the converter no return type to infer from (esbmc/esbmc#7575),
-        and the name of a typed dict (#13047).
+        and the name of a typed dict (#13047) or its copy().
 
         The two cannot both apply -- by the time this runs a defaultdict call
         has become an `ast.Dict` -- but the nondet arm is still guarded on the
@@ -540,6 +540,13 @@ class CoreVisitorsMixin:
             known_type = self._infer_type_from_call(node.value)
         if annotation is None and isinstance(node.value, ast.Name):
             annotation = self._aliased_dict_annotation(node.value)
+        if annotation is None and isinstance(node.value, ast.Call) and self._copied_dict_name(
+                node.value):
+            copied = self._aliased_dict_annotation(node.value.func.value)
+            stored = self.subscript_stored_values.get(target_id, [])
+            if (copied is not None and target_id not in self.dict_merge_targets
+                    and not self._has_other_value_type(stored, copied.slice.elts[1])):
+                annotation = copied
 
         if annotation is None:
             return None
@@ -2067,6 +2074,14 @@ class CoreVisitorsMixin:
     def _is_str_name(self, node):
         return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "str"
 
+    def _is_str_slice(self, node):
+        """Whether node is a slice, such as `s[::-1]`, of a str constant or name."""
+        if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)):
+            return False
+        value = node.value
+        return (isinstance(value, ast.Constant) and isinstance(value.value, str)
+                or self._is_str_name(value) or self._is_str_slice(value))
+
     def _unwrap_list_of_str(self, iterable):
         """`s` for the loop iterable `list(s)` with s a str: both yield its
         characters, and the comprehension list(s) is rewritten to is not a loop
@@ -2093,6 +2108,7 @@ class CoreVisitorsMixin:
             return None
         plain_classes = getattr(self, "plain_user_classes", ())
         if not (self._is_bytes_operand(node.args[0]) or self._is_str_name(node.args[0])
+                or self._is_str_slice(node.args[0])
                 or self._element_instance_class(node.args[0]) in plain_classes):
             return None
         elem = f"__esbmc_list_elem_{node.lineno}_{node.col_offset}"

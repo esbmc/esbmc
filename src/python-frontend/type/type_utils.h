@@ -5,6 +5,7 @@
 #include <util/irep/std_types.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/type.h>
+#include <util/lang/python_types.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
 
@@ -259,14 +260,21 @@ public:
   // The Optional<T> struct type_handler::build_optional_type makes.
   static bool is_optional_struct(const type2tc &t)
   {
-    return is_struct_type(t) &&
-           to_struct_type(t).name.as_string().starts_with("tag-Optional_");
+    return ::is_optional_struct(t);
   }
 
   static bool is_optional_struct(const typet &t)
   {
     return t.is_struct() &&
            is_optional_struct(migrate_struct_name(to_struct_type(t)));
+  }
+
+  // As should_skip_type_assertion of the IREP2 type, but without migrating the
+  // members of a struct or the target of a pointer.
+  static bool should_skip_type_assertion(const typet &t)
+  {
+    return t.is_nil() || t.id().empty() || t.is_empty() ||
+           python_expr::is_void_pointer(t) || is_optional_struct(t);
   }
 
   // Optional[str]: a pointer to an unsized char array, NULL for None.
