@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+^  assertion d\.\*member == 2$
+^VERIFICATION FAILED$

@@ -382,19 +382,26 @@ bool clang_cpp_convertert::get_type(
     if (get_type(mpt.getPointeeType(), sub_type))
       return true;
 
+    // Take the class from the canonical type: clang 21+ keeps the qualifier
+    // as written, so `&Derived::m` for a member of Base would name Derived,
+    // but its type is `T Base::*` ([expr.unary.op]/3, #13769).
+    const clang::MemberPointerType &canon_mpt =
+      *the_type.getCanonicalTypeInternal()->castAs<clang::MemberPointerType>();
+
     typet class_type;
 #if CLANG_VERSION_MAJOR >= 22
     // Member-pointer qualifier is always a class type; assert before the
     // (asserting) getAsType() call so a violation surfaces here.
     assert(
-      mpt.getQualifier().getKind() == clang::NestedNameSpecifier::Kind::Type);
-    if (get_type(*mpt.getQualifier().getAsType(), class_type))
+      canon_mpt.getQualifier().getKind() ==
+      clang::NestedNameSpecifier::Kind::Type);
+    if (get_type(*canon_mpt.getQualifier().getAsType(), class_type))
       return true;
 #elif CLANG_VERSION_MAJOR >= 21
-    if (get_type(*mpt.getQualifier()->getAsType(), class_type))
+    if (get_type(*canon_mpt.getQualifier()->getAsType(), class_type))
       return true;
 #else
-    if (get_type(*mpt.getClass(), class_type))
+    if (get_type(*canon_mpt.getClass(), class_type))
       return true;
 #endif
 
