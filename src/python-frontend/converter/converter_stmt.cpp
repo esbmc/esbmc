@@ -29,6 +29,7 @@
 #include <util/expr/base_type.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_expr2string.h>
+#include <util/lang/c_sizeof.h>
 #include <util/lang/c_typecast.h>
 #include <util/lang/c_types.h>
 #include <util/config/config.h>
@@ -1504,6 +1505,56 @@ static void refuse_function_into_str(
     throw std::runtime_error(
       "unsupported: '" + (lhs_symbol ? lhs_symbol->name.as_string() : "") +
       "' holds a str or a function depending on the path");
+}
+
+// An attribute holds a bytes value as a pointer to its elements. A local
+// array, such as the slice in `self.b = b"abcde"[1:3]` or a bytes local of
+// the method, dies with its scope, so the attribute points to a copy that
+// outlives it (#13426). Bytes are immutable, so the copy is not observable.
+exprt python_converter::outliving_bytes_store(
+  const exprt &lhs,
+  const exprt &rhs,
+  const nlohmann::json &ast_node,
+  codet &target_block)
+{
+  // A slice with bounds known only at run time has no size to allocate.
+  if (
+    !lhs.is_member() || !lhs.type().is_pointer() ||
+    type_handler::is_list_type(lhs.type()) || !rhs.is_symbol() ||
+    !type_utils::is_bytes_array(rhs.type()) ||
+    !to_array_type(rhs.type()).size().is_constant())
+    return rhs;
+  const symbolt *local = symbol_table_.find_symbol(rhs.identifier());
+  const symbolt *alloca_func = symbol_table_.find_symbol("c:@F@__ESBMC_alloca");
+  if (!local || local->static_lifetime || !alloca_func)
+    return rhs;
+
+  const typet &array_type = rhs.type();
+  const pointer_typet ptr_type(array_type);
+  const locationt location = get_location_from_decl(ast_node);
+  symbolt &copy =
+    create_tmp_symbol(ast_node, "$bytes_copy$", ptr_type, exprt());
+  code_declt decl(symbol_expr(copy));
+  decl.location() = location;
+  target_block.copy_to_operands(decl);
+
+  // sizeof(T) lets goto_convert type the allocated object as the array.
+  exprt size("sizeof", size_type());
+  size.copy_to_operands(type_exprt(array_type), c_sizeof(array_type, ns));
+  code_function_callt alloc_call;
+  alloc_call.function() = symbol_expr(*alloca_func);
+  alloc_call.lhs() = symbol_expr(copy);
+  alloc_call.arguments().push_back(size);
+  alloc_call.type() = ptr_type;
+  alloc_call.location() = location;
+  target_block.copy_to_operands(alloc_call);
+
+  const exprt copied =
+    python_expr::build_dereference(symbol_expr(copy), array_type);
+  code_assignt fill(copied, rhs);
+  fill.location() = location;
+  target_block.copy_to_operands(fill);
+  return copied;
 }
 
 void python_converter::handle_assignment_type_adjustments(
@@ -9611,6 +9662,7 @@ void python_converter::get_var_assign(
       get_location_from_decl(ast_node),
       target_block);
 
+    rhs = outliving_bytes_store(lhs, rhs, ast_node, target_block);
     // Handle type adjustments
     handle_assignment_type_adjustments(
       lhs_symbol, lhs, rhs, lhs_type, ast_node, is_ctor_call);

@@ -2636,6 +2636,14 @@ private:
     const nlohmann::json &ast_node,
     const exprt &rhs) const;
 
+  /// A heap copy of a local bytes array that an attribute store keeps a
+  /// pointer to; @p rhs itself otherwise.
+  exprt outliving_bytes_store(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &ast_node,
+    codet &target_block);
+
   void handle_assignment_type_adjustments(
     symbolt *lhs_symbol,
     exprt &lhs,
