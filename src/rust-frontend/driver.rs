@@ -364,11 +364,10 @@ struct Types<'tcx> {
     // The address a `dyn` holds; no Rust type has this representation.
     opaque: Option<usize>,
     // Every (dyn type, concrete type) coercion, including those an upcast
-    // implies.
+    // implies. The tag a `dyn` value carries, which stands for the vtable, is the
+    // position of the first coercion of its concrete type to that `dyn`, auto
+    // traits aside.
     dyn_sources: Vec<(Ty<'tcx>, Ty<'tcx>)>,
-    // The tag a `dyn` value carries is the position of its concrete type
-    // here, whatever dyn type holds it, so an upcast keeps the tag.
-    dyn_tags: Vec<Ty<'tcx>>,
     // Every (sub dyn type, super dyn type) upcast.
     dyn_upcasts: Vec<(Ty<'tcx>, Ty<'tcx>)>,
     // The object type of each static borrowed so far: a static is one
@@ -392,30 +391,27 @@ struct Types<'tcx> {
 
 impl<'tcx> Types<'tcx> {
     // Registers the coercion of `concrete` to `object` and returns its tag.
-    fn coerce(&mut self, object: Ty<'tcx>, concrete: Ty<'tcx>) -> usize {
+    fn coerce(&mut self, tcx: TyCtxt<'tcx>, object: Ty<'tcx>, concrete: Ty<'tcx>) -> usize {
         if !self.dyn_sources.contains(&(object, concrete)) {
             self.dyn_sources.push((object, concrete));
         }
-        self.dyn_tags
+        self.dyn_sources
             .iter()
-            .position(|&t| t == concrete)
-            .unwrap_or_else(|| {
-                self.dyn_tags.push(concrete);
-                self.dyn_tags.len() - 1
-            })
+            .position(|&(t, c)| c == concrete && same_vtable(tcx, t, object))
+            .unwrap()
     }
     // A value of a sub dyn type reaches its super dyn type through an upcast,
     // so the super type's dispatchers must cover every type coerced to the
     // sub type, transitively.
-    fn close_upcasts(&mut self) {
+    fn close_upcasts(&mut self, tcx: TyCtxt<'tcx>) {
         loop {
             let before = self.dyn_sources.len();
             for i in 0..self.dyn_upcasts.len() {
                 let (sub, sup) = self.dyn_upcasts[i];
                 for j in 0..self.dyn_sources.len() {
-                    if self.dyn_sources[j].0 == sub {
+                    if same_vtable(tcx, self.dyn_sources[j].0, sub) {
                         let concrete = self.dyn_sources[j].1;
-                        self.coerce(sup, concrete);
+                        self.coerce(tcx, sup, concrete);
                     }
                 }
             }
@@ -4945,7 +4941,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     // The tag of (dyn type, concrete type), registering the coercion.
     fn dyn_tag(&self, object: Ty<'tcx>, concrete: Ty<'tcx>) -> FfiOperand {
-        let tag = self.types.borrow_mut().coerce(object, concrete);
+        let tag = self.types.borrow_mut().coerce(self.tcx, object, concrete);
         FfiOperand {
             ty: Type::U64,
             value: tag as u64,
@@ -5959,7 +5955,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             // A coercion to `dyn Trait`, or to a struct that ends in one or in a
             // slice, of a reference, a raw pointer, or the pointer a `Box`, `Rc`,
             // `Arc` or `Weak` holds. The tag of the concrete type selects the
-            // methods a dyn call runs; an upcast keeps the tag. A slice tail's
+            // methods a dyn call runs; an upcast replaces it. A slice tail's
             // metadata is the length of the array it was.
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
@@ -5997,7 +5993,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     drop(types);
                     return self.fail(span, "unsize coercion");
                 }
-                if upcast {
+                if upcast && !types.dyn_upcasts.contains(&(concrete, object)) {
                     types.dyn_upcasts.push((concrete, object));
                 }
                 drop(types);
@@ -6344,7 +6340,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             })?;
             functions.push(Some(function));
         }
-        types.close_upcasts();
+        types.close_upcasts(tcx);
         let state = (ids.len(), types.dyn_sources.len());
         if dispatched == Some(state) {
             break;
@@ -6397,13 +6393,16 @@ fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
         _ => false,
     }
 }
-// Whether two `dyn` types differ at most in auto traits, which have no methods:
-// a value of one may be read as the other.
+// Whether two `dyn` types differ at most in lifetimes and in auto traits, which
+// have no methods: a value of one may be read as the other. This is the rule of
+// rustc's interpreter (`check_vtable_for_type`).
 fn same_vtable<'tcx>(tcx: TyCtxt<'tcx>, a: Ty<'tcx>, b: Ty<'tcx>) -> bool {
-    let methods = |t: Ty<'tcx>| match tcx.erase_and_anonymize_regions(t).kind() {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let methods = |t: Ty<'tcx>| match t.kind() {
         ty::Dynamic(bounds, ..) => bounds
             .iter()
             .filter(|b| !matches!(b.skip_binder(), ty::ExistentialPredicate::AutoTrait(_)))
+            .map(|b| tcx.normalize_erasing_late_bound_regions(env, b))
             .collect(),
         _ => vec![],
     };
@@ -6415,19 +6414,13 @@ fn dyn_cases<'tcx>(
     types: &Types<'tcx>,
     object: Ty<'tcx>,
 ) -> Vec<(usize, Ty<'tcx>)> {
-    let coerced = |concrete| {
-        types
-            .dyn_sources
-            .iter()
-            .any(|&(t, c)| c == concrete && same_vtable(tcx, t, object))
-    };
-    types
-        .dyn_tags
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|&(_, concrete)| coerced(concrete))
-        .collect()
+    let mut cases: Vec<(usize, Ty<'tcx>)> = Vec::new();
+    for (tag, &(t, concrete)) in types.dyn_sources.iter().enumerate() {
+        if same_vtable(tcx, t, object) && !cases.iter().any(|&(_, c)| c == concrete) {
+            cases.push((tag, concrete));
+        }
+    }
+    cases
 }
 // The body of `size_of_val` or `align_of_val` of a value that is or ends in a
 // `dyn`: a switch on the tag, returning each concrete type's constant.
