@@ -1,3 +1,4 @@
 regression/python/ifexp_list_element_type
 regression/python/ifexp_list_element_type_fail
 regression/python/ifexp_list_literal_arm_fail
+regression/python/ifexp_list_slice_arm_fail
