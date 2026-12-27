@@ -1,3 +1,4 @@
 regression/python/str_repeat_optional_int
 regression/python/str_repeat_optional_int_fail
 regression/python/str_repeat_optional_zero_fail
+regression/python/or_optional_float_fail
