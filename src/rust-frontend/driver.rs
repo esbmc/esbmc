@@ -9251,6 +9251,18 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = text;
                     }
+                    // `panic!` with one argument before the 2021 edition: the argument is
+                    // the payload, of any type, and not a format string.
+                    ("std", "std::rt::begin_panic", [payload], None) => {
+                        let payload_type = payload.node.ty(&body.local_decls, tcx);
+                        t.op = Op::Panic;
+                        message = match payload_type.peel_refs().is_str()
+                            || is_string(tcx, payload_type)
+                        {
+                            true => constant_str(tcx, &payload.node).unwrap_or("{}".into()),
+                            false => "Box<dyn Any>".into(),
+                        };
+                    }
                     // Neither is inline, so rustc exports no MIR for them;
                     // `count_chars` calls one or the other by length.
                     (
@@ -9596,7 +9608,7 @@ impl Encode for Function {
     }
 }
 
-fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
+fn compile(sysroot: &str, source: &str, dir: &str, edition: &str) -> Result<(), String> {
     let write = |name: &str, contents: &[u8]| {
         let path = format!("{dir}/{name}");
         std::fs::write(&path, contents).map_err(|e| format!("cannot write {path}: {e}"))
@@ -9607,7 +9619,7 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         source.into(),
         "--sysroot".into(),
         sysroot.into(),
-        "--edition=2021".into(),
+        format!("--edition={edition}"),
         "-Coverflow-checks=on".into(),
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
@@ -9640,8 +9652,8 @@ fn main() -> ExitCode {
         .map(|arg| arg.into_string())
         .collect();
     let result = match args.as_deref() {
-        Ok([sysroot, source, dir]) => compile(sysroot, source, dir),
-        Ok(_) => Err("expected a sysroot, a source and an output directory".into()),
+        Ok([sysroot, source, dir, edition]) => compile(sysroot, source, dir, edition),
+        Ok(_) => Err("expected a sysroot, a source, an output directory and an edition".into()),
         Err(arg) => Err(format!("invalid UTF-8 path {arg:?}")),
     };
     match result {

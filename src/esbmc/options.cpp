@@ -336,6 +336,13 @@ const struct group_opt_templ all_cmd_options[] = {
      "Tolerated iterations before the --ld-scan-watchdog assertion fails "
      "(default 8); keep <= the BMC --unwind so the assertion is reachable"}}},
 #endif
+#ifdef ENABLE_RUST_FRONTEND
+  {"Rust frontend",
+   {{"rust-edition",
+     boost::program_options::value<std::string>()->value_name(
+       "2015|2018|2021|2024"),
+     "Set the Rust edition of the source file (default: 2021)"}}},
+#endif
 #ifdef ENABLE_SOLIDITY_FRONTEND
   {"Solidity frontend",
    {{"sol",
