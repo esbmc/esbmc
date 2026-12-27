@@ -4826,3 +4826,7 @@ the ESBMC `--binary` workflow. The crates have no `unsafe` code, so reads of uni
 **Found on the way.** Comparing two maps whose values are raw pointers crashes the driver, on master too (esbmc#13705).
 
 Next: esbmc#13705, then the 4 `values_mut` crates, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
+
+### Native frontend: raw pointers compared by std's `==` (esbmc#13705)
+
+Status: in progress (this PR, `vrs/fix-13705-library-pointer-eq`). Next item of the entry above.
