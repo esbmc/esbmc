@@ -244,7 +244,8 @@ methods of the crate; generic functions, lowered once per instantiation;
 derived `PartialEq`, `PartialOrd` and `Ord`; closures through `Fn`, `FnMut`
 and `FnOnce`; function pointers; `&dyn Trait` and `Box<dyn Trait>` of
 crate-local traits and of core traits outside `core::fmt`; `dyn Any`
-downcasts.
+downcasts; `async fn` and `async` blocks with `.await`, polled by the program. A
+loop that polls until a future is ready may need `--incremental-bmc`.
 
 **Library.** Calls into `core` whose MIR rustc exports (integer methods,
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`
