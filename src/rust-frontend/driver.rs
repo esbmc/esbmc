@@ -4141,7 +4141,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .map(|layout| layout.align.abi.bytes() as usize)
             .map_or_else(|| self.fail(self.body.span, "layout"), Ok)
     }
-    // Returns the local and its projection.
     // The field of the entry of `base` that holds its field `field`: another one
     // only in a coroutine, whose variants are the states it is suspended in.
     fn coroutine_field(&self, base: PlaceTy<'tcx>, field: rustc_abi::FieldIdx) -> Option<u32> {
@@ -4161,6 +4160,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         projection.push(Projection::Field(0));
         Ok(self.slot(id, projection))
     }
+    // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
         let span = self.body.local_decls[p.local].source_info.span;
