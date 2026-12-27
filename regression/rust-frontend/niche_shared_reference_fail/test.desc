@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.rs
 
 ^  assertion failed: !matches!\(e, E::C\)$
