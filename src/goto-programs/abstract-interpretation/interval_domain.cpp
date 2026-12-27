@@ -1005,6 +1005,8 @@ void interval_domaint::transform(
   if (
     skip_inductive_step_instructions && instruction.inductive_step_instruction)
     return;
+  if (contains_printf(instruction.code) || contains_printf(instruction.guard))
+    havoc_through_pointer(&ai);
   switch (instruction.type)
   {
   case DECL:
@@ -1073,16 +1075,11 @@ void interval_domaint::transform(
     havoc_written_arguments(to_code_function_call2t(instruction.code), &ai);
     break;
 
-  case OTHER:
-    // A %n conversion writes through its argument.
-    if (is_code_printf2t(instruction.code))
-      havoc_through_pointer(&ai);
-    break;
-
   case END_FUNCTION:
   case ATOMIC_BEGIN:
   case ATOMIC_END:
   case NO_INSTRUCTION_TYPE:
+  case OTHER:
   case SKIP:
   case LOCATION:
   case THROW: // TODO: try/catch intervals
@@ -1771,32 +1768,11 @@ void interval_domaint::assume_rec(const expr2tc &cond, bool negation)
   {
     assert(cond->get_num_sub_exprs() == 2);
 
-    if (negation) // !x<y  ---> x>=y
+    if (negation)
     {
-      // Both x<y and x>=y are false when an operand is NaN.
-      if (
-        is_floatbv_type(*cond->get_sub_expr(0)) && !is_equality2t(cond) &&
-        !is_notequal2t(cond))
-        return;
-      if (is_lessthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_lessthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::greaterthan_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthan2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0),
-          expr2t::lessthanequal_id,
-          *cond->get_sub_expr(1));
-      else if (is_greaterthanequal2t(cond))
-        assume_rec(
-          *cond->get_sub_expr(0), expr2t::lessthan_id, *cond->get_sub_expr(1));
-      else if (is_equality2t(cond))
+      // simplify() rewrites !(x<y) to x>=y for integers. For floats neither
+      // holds when an operand is NaN, so nothing is assumed.
+      if (is_equality2t(cond))
         assume_rec(
           *cond->get_sub_expr(0), expr2t::notequal_id, *cond->get_sub_expr(1));
       else if (is_notequal2t(cond))

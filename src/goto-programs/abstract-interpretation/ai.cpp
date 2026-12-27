@@ -111,6 +111,16 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   return 0;
 }
 
+bool contains_printf(const expr2tc &expr)
+{
+  if (is_nil_expr(expr))
+    return false;
+  bool found = is_code_printf2t(expr);
+  expr->foreach_operand(
+    [&found](const expr2tc &op) { found = found || contains_printf(op); });
+  return found;
+}
+
 /// Adds to @p w what assigning to @p target writes.
 static void add_target(const expr2tc &target, ai_baset::writest &w)
 {
@@ -143,6 +153,9 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     // havocs what their arguments point to on the way in.
     w.through_pointer = first_written_argument(f_it->first).has_value();
     forall_goto_program_instructions (i_it, f_it->second.body)
+    {
+      w.through_pointer |=
+        contains_printf(i_it->code) || contains_printf(i_it->guard);
       switch (i_it->type)
       {
       case ASSIGN:
@@ -197,6 +210,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       default:
         w.through_pointer = true;
       }
+    }
   }
 
   // A local another function writes by name, as a Python nonlocal does, is

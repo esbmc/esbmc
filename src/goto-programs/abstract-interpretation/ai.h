@@ -31,6 +31,10 @@
 /// or none.
 std::optional<size_t> first_written_argument(const irep_idt &callee);
 
+/// Whether evaluating \p expr runs a printf, whose %n conversion writes through
+/// its argument.
+bool contains_printf(const expr2tc &expr);
+
 class ai_baset
 {
 public:
