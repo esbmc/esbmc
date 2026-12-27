@@ -2,7 +2,8 @@
  * - loads and stores: vld1-4 and vst1-4, with the vld1/vst1 _x2-_x4 forms;
  * - lane gets and sets: vget(q)_lane and vset(q)_lane;
  * - min/max and bitwise select: vmax(q), vmin(q) and vbsl(q);
- * - reductions across the lanes: vaddv(q), vmaxv(q) and vminv(q);
+ * - reductions across the lanes: vaddv(q), vmaxv(q), vminv(q) and the
+ *   widening vaddlv(q);
  * - pairwise sums: vpadd(q), vpaddl(q), vpadal(q) and vpaddd;
  * - conversions between float and integer lanes, vcvt(q) in each rounding
  *   mode, and rounding to integral float lanes, vrnd(q);
@@ -376,22 +377,25 @@ __ESBMC_NEON_MINMAX_FN(vminq_v, __esbmc_neon_q, 0)
 
 /* vaddvq_u8, vmaxv_s16 and the rest reduce the N lanes of a vector to one
  * scalar, combining them in order with __ESBMC_NEON_COMBINE: an integer sum
- * wraps to the lane width, and max and min pick as vmax and vmin do. */
+ * wraps to the lane width, and max and min pick as vmax and vmin do. The
+ * scalar has type R, which is T except for the widening sums below. */
 #define __ESBMC_NEON_ACROSS_LANE(j)                                            \
   if ((j) > 0 && (j) < lanes)                                                  \
     r = __ESBMC_NEON_COMBINE(r, v[j]);
 
-#define __ESBMC_NEON_ACROSS(name, T, N)                                        \
+#define __ESBMC_NEON_ACROSS_TO(name, T, R, N)                                  \
   typedef T __esbmc_neon_##name##_t                                            \
     __attribute__((vector_size(N * sizeof(T))));                               \
-  T __ESBMC_neon_##name(__esbmc_neon_##name##_t v)                             \
+  R __ESBMC_neon_##name(__esbmc_neon_##name##_t v)                             \
   {                                                                            \
   __ESBMC_HIDE:;                                                               \
     int lanes = N;                                                             \
-    T r = v[0];                                                                \
+    R r = v[0];                                                                \
     __ESBMC_NEON_REP16(__ESBMC_NEON_ACROSS_LANE, 0)                            \
     return r;                                                                  \
   }
+
+#define __ESBMC_NEON_ACROSS(name, T, N) __ESBMC_NEON_ACROSS_TO(name, T, T, N)
 
 #define __ESBMC_NEON_ACROSS_INT(op)                                            \
   __ESBMC_NEON_ACROSS(op##v_s8, int8_t, 8)                                     \
@@ -418,6 +422,23 @@ __ESBMC_NEON_ACROSS(vaddvq_s64, int64_t, 2)
 __ESBMC_NEON_ACROSS(vaddvq_u64, uint64_t, 2)
 __ESBMC_NEON_ACROSS(vpaddd_s64, int64_t, 2)
 __ESBMC_NEON_ACROSS(vpaddd_u64, uint64_t, 2)
+#undef __ESBMC_NEON_COMBINE
+
+/* vaddlv(q) sums the lanes into a scalar twice the lane width. That holds the
+ * sum of any 16 lanes, so unlike vaddv it never wraps. */
+#define __ESBMC_NEON_COMBINE(a, b) ((a) + (b))
+__ESBMC_NEON_ACROSS_TO(vaddlv_s8, int8_t, int16_t, 8)
+__ESBMC_NEON_ACROSS_TO(vaddlvq_s8, int8_t, int16_t, 16)
+__ESBMC_NEON_ACROSS_TO(vaddlv_u8, uint8_t, uint16_t, 8)
+__ESBMC_NEON_ACROSS_TO(vaddlvq_u8, uint8_t, uint16_t, 16)
+__ESBMC_NEON_ACROSS_TO(vaddlv_s16, int16_t, int32_t, 4)
+__ESBMC_NEON_ACROSS_TO(vaddlvq_s16, int16_t, int32_t, 8)
+__ESBMC_NEON_ACROSS_TO(vaddlv_u16, uint16_t, uint32_t, 4)
+__ESBMC_NEON_ACROSS_TO(vaddlvq_u16, uint16_t, uint32_t, 8)
+__ESBMC_NEON_ACROSS_TO(vaddlv_s32, int32_t, int64_t, 2)
+__ESBMC_NEON_ACROSS_TO(vaddlvq_s32, int32_t, int64_t, 4)
+__ESBMC_NEON_ACROSS_TO(vaddlv_u32, uint32_t, uint64_t, 2)
+__ESBMC_NEON_ACROSS_TO(vaddlvq_u32, uint32_t, uint64_t, 4)
 #undef __ESBMC_NEON_COMBINE
 
 #define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_INT_PICK(a, b, 1)

@@ -1370,7 +1370,8 @@ symbol_id function_call_builder::build_function_id() const
               return struct_type.get_component(attr).type();
             // Not an instance member — check for class-level symbol
             // (e.g. mutable_attr = [] declared in the class body).
-            symbol_id cls_sid(python_file, struct_type.tag().as_string(), "");
+            symbol_id cls_sid(
+              python_file, struct_name_of(base_type).as_string(), "");
             cls_sid.set_object(attr);
             symbolt *cls_sym = converter_.find_symbol(cls_sid.to_string());
             if (cls_sym)
@@ -1829,8 +1830,7 @@ symbol_id function_call_builder::build_function_id() const
 
         if (var_type.is_struct())
         {
-          const struct_typet &struct_type = to_struct_type(var_type);
-          class_name = struct_type.tag().as_string();
+          class_name = struct_name_of(var_type).as_string();
           use_imported_class_file(function_id, *var_symbol, class_name);
         }
         else

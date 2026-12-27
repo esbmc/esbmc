@@ -877,7 +877,9 @@ fn raw_vec_element<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 // Whether some bit pattern of a value of type `t` may be invalid.
 fn restricted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     match t.kind() {
-        ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::RawPtr(..) => false,
+        ty::Int(_) | ty::Uint(_) | ty::Float(_) => false,
+        // Its vtable must be valid.
+        ty::RawPtr(pointee, _) => pointee.is_trait() || dyn_tail(tcx, *pointee).is_some(),
         ty::Array(element, _) => restricted(tcx, *element, depth + 1),
         ty::Tuple(ts) => ts.iter().any(|t| restricted(tcx, t, depth + 1)),
         ty::Adt(..) if maybe_uninit(tcx, t) => false,
@@ -945,7 +947,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let inner = |t| depth < 32 && rust_layout(tcx, t, depth + 1);
     match t.kind() {
         ty::Never | ty::Coroutine(..) => false,
-        ty::Adt(..) if std_map_type(tcx, t) => false,
+        ty::Adt(..) if has_model(tcx, t) => false,
         ty::Pat(base, _) => inner(*base),
         ty::Array(element, _) | ty::Slice(element) => inner(*element),
         ty::Tuple(ts) => ts.iter().all(inner),
@@ -1207,8 +1209,7 @@ fn niche_field<'tcx>(
                 None => vec![0],
             }
         }
-        // The model of a `HashMap` has other fields than std's.
-        ty::Adt(..) if std_map_type(tcx, t) => return None,
+        ty::Adt(..) if has_model(tcx, t) => return None,
         ty::Adt(def, _) if !def.is_struct() || maybe_uninit(tcx, t) => return None,
         ty::Adt(..) | ty::Tuple(_) | ty::Closure(..) => niche_field(tcx, field, offset)?,
         _ => return None,
@@ -1829,13 +1830,24 @@ fn hash_model(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static [&'static str]> {
         None
     }
 }
-fn std_map_type(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
-    matches!(t.kind(), ty::Adt(def, _) if hash_model(tcx, def.did()).is_some())
+// core's `Formatter`, whose model in `runtime.rs` writes to the buffer of a `String`.
+fn is_formatter(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _)
+        if tcx.is_diagnostic_item(rustc_span::sym::Formatter, def.did()))
 }
-// The type of `runtime.rs` that stands for `def` of std.
-fn hash_model_type(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
-    let name = tcx.item_name(def);
-    runtime_item(tcx, &[hash_model(tcx, def)?, &[name.as_str()]].concat())
+// The type of `runtime.rs` that stands for `def`, a type of std.
+fn model_type(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    let module = if tcx.is_diagnostic_item(rustc_span::sym::Formatter, def) {
+        &["format"]
+    } else {
+        hash_model(tcx, def)?
+    };
+    runtime_item(tcx, &[module, &[tcx.item_name(def).as_str()]].concat())
+}
+// Whether `t` is laid out as its model, with other fields than std's.
+fn has_model(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    is_formatter(tcx, t)
+        || matches!(t.kind(), ty::Adt(def, _) if hash_model(tcx, def.did()).is_some())
 }
 // The arguments for the generics of `to`, a type or function of `runtime.rs`:
 // those of the std item `from` with the same names. std's allocator has none.
@@ -1862,7 +1874,7 @@ fn modelled<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Ty<'tcx> {
     let ty::Adt(def, args) = t.kind() else {
         return t;
     };
-    hash_model_type(tcx, def.did())
+    model_type(tcx, def.did())
         .and_then(|model| {
             let args = model_args(tcx, def.did(), args, model)?;
             Some(Ty::new_adt(tcx, tcx.adt_def(model), args))
@@ -1871,7 +1883,7 @@ fn modelled<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Ty<'tcx> {
 }
 // Whether a value of type `t` is or leads to a `HashMap` or `HashSet`.
 fn holds_map<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    let model = |t: Ty<'tcx>| modelled(tcx, t) != t;
+    let model = |t: Ty<'tcx>| !is_formatter(tcx, t) && has_model(tcx, t);
     model(t) || reaches(tcx, t, model) != Some(false)
 }
 // Whether the crate has an impl of one of `traits`, not a derived one, for `t` or
@@ -1888,6 +1900,84 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, traits: &[Option<DefId>]) ->
     };
     written(t) || reaches(tcx, t, written) != Some(false)
 }
+// The formatting traits that the runtime handles: the end of the name of the
+// constructor of `fmt::Argument`, which is also that of the function of `runtime.rs`
+// that calls an impl of the crate; the trait; and the `style` for `Append::append`.
+const FORMATS: [(&str, &str, u8); 6] = [
+    ("display", "Display", b'd'),
+    ("debug", "Debug", b'd'),
+    ("lower_hex", "LowerHex", b'x'),
+    ("upper_hex", "UpperHex", b'X'),
+    ("octal", "Octal", b'o'),
+    ("binary", "Binary", b'b'),
+];
+// Whether `Append` of `runtime.rs` formats a `t` as the `format` trait does.
+fn appends<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    // The runtime does not escape text.
+    let escaped = format == "Debug" && !matches!(t.kind(), ty::Bool | ty::Int(_) | ty::Uint(_));
+    // The impl does not depend on the output, for which any type will do.
+    let generics = tcx.mk_args(&[t.into(), tcx.types.unit.into()]);
+    !escaped
+        && runtime_item(tcx, &["format", "Append", "append"]).is_some_and(|append| {
+            matches!(
+                ty::Instance::try_resolve(tcx, env, append, generics),
+                Ok(Some(_))
+            )
+        })
+}
+// The method of `runtime.rs`'s type `model` with the name of `def`.
+fn model_method(tcx: TyCtxt<'_>, model: DefId, def: DefId) -> Option<DefId> {
+    let mut items = tcx
+        .inherent_impls(model)
+        .iter()
+        .flat_map(|&i| tcx.associated_items(i).in_definition_order());
+    let method = items.find(|item| item.name() == tcx.item_name(def))?;
+    Some(method.def_id)
+}
+// The function of `runtime.rs` to call instead of `callee`: a method of `Formatter`, an
+// impl in core of a formatting trait for a type that `Append` formats, or `to_string`
+// of a type with a `Display` impl. None if there is none for a method of `Formatter`.
+// Any other callee is returned.
+fn format_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    callee: ty::Instance<'tcx>,
+) -> Option<ty::Instance<'tcx>> {
+    let def = callee.def_id();
+    let Some(implementation) = tcx.impl_of_assoc(def).filter(|_| !def.is_local()) else {
+        return Some(callee);
+    };
+    if tcx.def_path_str(def) == "<T as std::string::SpecToString>::spec_to_string" {
+        let model = runtime_item(tcx, &["format", "to_string"])?;
+        return Some(ty::Instance::new_raw(model, callee.args));
+    }
+    let owner = tcx.type_of(implementation).instantiate(tcx, callee.args);
+    let owner = owner.skip_normalization();
+    if is_formatter(tcx, owner) {
+        let method = model_method(tcx, model_type(tcx, owner.ty_adt_def()?.did())?, def)?;
+        let args = model_args(tcx, def, callee.args, method)?;
+        return Some(ty::Instance::new_raw(method, args));
+    }
+    let format = tcx.impl_opt_trait_id(implementation).and_then(|t| {
+        let path = tcx.def_path_str(t);
+        let name = path.strip_prefix("std::fmt::")?;
+        FORMATS.into_iter().find(|format| format.1 == name)
+    });
+    match format {
+        Some((_, name, style)) if !owner.is_ref() && appends(tcx, name, owner) => {
+            let style = ty::Const::from_bits(
+                tcx,
+                style.into(),
+                ty::TypingEnv::fully_monomorphized(),
+                tcx.types.u8,
+            );
+            let model = runtime_item(tcx, &["format", "forward"])?;
+            let args = tcx.mk_args(&[owner.into(), style.into()]);
+            Some(ty::Instance::new_raw(model, args))
+        }
+        _ => Some(callee),
+    }
+}
 // The function of `runtime.rs` to call instead of `callee`, the method of std's
 // `HashMap` or `HashSet` or of one of their iterators or entries to which the call
 // of `id` with `args` resolves. None if there is none, or if the keys or hasher are
@@ -1901,7 +1991,7 @@ fn model_instance<'tcx>(
     let env = ty::TypingEnv::fully_monomorphized();
     let def = callee.def_id();
     if hash_model(tcx, def).is_none() {
-        return Some(callee);
+        return format_instance(tcx, callee);
     }
     let generics = tcx.generics_of(def);
     let generic = |name| {
@@ -1945,13 +2035,8 @@ fn model_instance<'tcx>(
     let implementation = tcx.impl_of_assoc(def)?;
     if tcx.trait_item_of(def).is_none() {
         let owner = tcx.type_of(implementation).instantiate_identity();
-        let model = hash_model_type(tcx, owner.skip_normalization().ty_adt_def()?.did())?;
-        let method = tcx
-            .inherent_impls(model)
-            .iter()
-            .flat_map(|&i| tcx.associated_items(i).in_definition_order())
-            .find(|item| item.name() == tcx.item_name(def))?
-            .def_id;
+        let model = model_type(tcx, owner.skip_normalization().ty_adt_def()?.did())?;
+        let method = model_method(tcx, model, def)?;
         let args = model_args(tcx, def, callee.args, method)?;
         return Some(ty::Instance::new_raw(method, args));
     }
@@ -3964,14 +4049,16 @@ fn assigning_call<'a, 'tcx>(
     calls.next().filter(|_| calls.next().is_none())
 }
 // A step of a `format!`: text to append, or the call of `Argument::new_display`
-// or the like in `block` whose value of type `t` the runtime appends, given the
-// other parameters of its `Append::append`.
+// or the like in `block` for a value of type `t`. The runtime appends it, given the
+// other parameters of its `Append::append`, or calls the impl of the crate through its
+// function `format`.
 enum FormatStep<'tcx> {
     Text(String),
     Argument {
         block: BasicBlock,
         t: Ty<'tcx>,
-        style: u8,
+        format: &'static str,
+        style: Option<u8>,
         flags: u32,
         width: u16,
     },
@@ -3991,6 +4078,19 @@ fn estimated_capacity(pieces: &[Piece]) -> usize {
     } else {
         length * 2
     }
+}
+// Whether the crate has the impl of the `format` trait for `t`.
+fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let core = tcx.lang_items().sized_trait().unwrap().krate;
+    let path = format!("std::fmt::{format}");
+    let mut traits = tcx.traits(core).iter();
+    let format = traits.find(|&&t| tcx.def_path_str(t) == path);
+    format.is_some_and(|&format| {
+        let method = tcx.associated_item_def_ids(format)[0];
+        matches!(ty::Instance::try_resolve(tcx, env, method, tcx.mk_args(&[t.into()])),
+            Ok(Some(callee)) if matches!(callee.def, ty::InstanceKind::Item(id) if id.is_local()))
+    })
 }
 // The steps that append the `fmt::Arguments` in `arguments` to a `String`, after the
 // capacity `format!` starts with. None if the runtime does not format one of them.
@@ -4020,8 +4120,6 @@ fn format_steps<'tcx>(
             _ => return None,
         }
     };
-    let env = ty::TypingEnv::fully_monomorphized();
-    let append = runtime_item(tcx, &["format", "Append", "append"])?;
     let step = |piece| {
         let (index, options) = match piece {
             Piece::Text(text) => return Some(FormatStep::Text(text)),
@@ -4030,25 +4128,18 @@ fn format_steps<'tcx>(
         let argument = arguments.iter().nth(index)?.place()?;
         let (block, constructor, generics, _) = assigning_call(tcx, body, argument)?;
         let t = generics.types().next()?;
-        let style = match tcx.item_name(constructor).as_str() {
-            "new_display" => b'd',
-            // The runtime does not escape text.
-            "new_debug" if matches!(t.peel_refs().kind(), ty::Bool | ty::Int(_) | ty::Uint(_)) => {
-                b'd'
-            }
-            "new_lower_hex" => b'x',
-            "new_upper_hex" => b'X',
-            "new_octal" => b'o',
-            "new_binary" => b'b',
-            _ => return None,
-        };
-        // The impl does not depend on the output, for which any type will do.
-        let generics = tcx.mk_args(&[t.peel_refs().into(), tcx.types.unit.into()]);
-        ty::Instance::try_resolve(tcx, env, append, generics).ok()??;
+        let constructor = tcx.item_name(constructor);
+        let name = constructor.as_str().strip_prefix("new_")?;
+        let (format, of, style) = FORMATS.into_iter().find(|format| format.0 == name)?;
+        let style = appends(tcx, of, t.peel_refs()).then_some(style);
+        if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
+            return None;
+        }
         let (flags, width) = options;
         Some(FormatStep::Argument {
             block,
             t,
+            format,
             style,
             flags,
             width,
@@ -4083,15 +4174,19 @@ fn capture_arguments<'tcx>(
     };
     steps.iter().map(capture).collect()
 }
-// Calls that write the `steps` to `out`, an `Output` of the runtime of type `output`.
+// Calls that write the `steps` to `out`, an `Output` of the runtime of type `output`. An
+// impl of the crate assigns `result`, and the rest is skipped if that is an `Err`.
 fn write_steps<'tcx>(
     new: &mut BodyBuilder<'tcx>,
     steps: &[FormatStep<'tcx>],
     captured: &[Option<Place<'tcx>>],
     output: Ty<'tcx>,
     out: Place<'tcx>,
+    result: Option<Place<'tcx>>,
 ) {
     let tcx = new.tcx;
+    let mut checks = Vec::new();
+    let unset = BasicBlock::from_usize(0);
     let item = |path: &[&str]| runtime_item(tcx, &[&["format"], path].concat()).unwrap();
     for (step, value) in steps.iter().zip(captured) {
         let unit = new.local(tcx.types.unit);
@@ -4115,6 +4210,7 @@ fn write_steps<'tcx>(
             }
             &FormatStep::Argument {
                 t,
+                format,
                 style,
                 flags,
                 width,
@@ -4122,16 +4218,35 @@ fn write_steps<'tcx>(
             } => {
                 let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
                 let value = new.assign(reference, Rvalue::Use(Operand::Copy(value.unwrap())));
-                let operands = vec![
-                    value,
-                    out,
-                    new.constant(tcx.types.u8, style.into()),
-                    new.constant(tcx.types.u32, flags.into()),
-                    new.constant(tcx.types.u16, width.into()),
-                ];
-                let append = item(&["Append", "append"]);
-                new.call(append, [t.into(), output.into()], operands, unit);
+                let mut operands = vec![value, out];
+                operands.extend(style.map(|style| new.constant(tcx.types.u8, style.into())));
+                operands.push(new.constant(tcx.types.u32, flags.into()));
+                operands.push(new.constant(tcx.types.u16, width.into()));
+                if style.is_some() {
+                    let append = item(&["Append", "append"]);
+                    new.call(append, [t.into(), output.into()], operands, unit);
+                } else {
+                    let result = result.unwrap();
+                    new.call(item(&[format]), [t.into()], operands, result);
+                    let discriminant = Rvalue::Discriminant(result);
+                    let discriminant = new.assign(tcx.types.isize, discriminant);
+                    checks.push(new.blocks.len());
+                    new.terminate(TerminatorKind::SwitchInt {
+                        discr: Operand::Move(discriminant),
+                        targets: SwitchTargets::static_if(0, unset, unset),
+                    });
+                }
             }
+        }
+    }
+    // Jump to the block that follows the steps.
+    let end = BasicBlock::from_usize(new.blocks.len());
+    for check in checks {
+        let next = BasicBlock::from_usize(check + 1);
+        if let TerminatorKind::SwitchInt { targets, .. } =
+            &mut new.blocks[check].terminator_mut().kind
+        {
+            *targets = SwitchTargets::static_if(0, next, end);
         }
     }
 }
@@ -4142,8 +4257,14 @@ fn write_steps<'tcx>(
 //     let mut text = text(size);
 //     text.write(b"text"); // or argument.append(&mut text, ..);
 //     string(text)
-// and each `fmt::Write::write_fmt(string, arguments)` of a `String` with the calls
-// that write to `string.vec`, then `Ok(())`: a `String` never fails to grow.
+// and each `write_fmt(string, arguments)` of a `String` with the calls that write to
+// `string.vec`, then `Ok(())`: a `String` never fails to grow. That of a `Formatter`
+// writes to its buffer. An impl of the crate is called only once, as it may have
+// effects, so a `format!` with one is
+//     let mut bytes = Vec::with_capacity(estimated_capacity);
+//     let mut result = Ok(());
+//     bytes.write(b"text"); // or result = display(argument, &mut bytes, ..);
+//     finish(bytes, result)
 fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     for id in body.basic_blocks.indices() {
         let terminator = body.basic_blocks[id].terminator();
@@ -4159,15 +4280,18 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             continue;
         };
         let (destination, target) = (*destination, *target);
-        let &ty::FnDef(callee, generics) = func.ty(&body.local_decls, tcx).kind() else {
+        let &ty::FnDef(callee, _) = func.ty(&body.local_decls, tcx).kind() else {
             continue;
         };
         let (written, arguments) = match (tcx.def_path_str(callee).as_str(), &args[..]) {
             ("std::fmt::format", [arguments]) => (None, arguments),
-            ("std::fmt::Write::write_fmt", [string, arguments])
-                if is_string(tcx, generics.type_at(0)) =>
+            (
+                "std::fmt::Write::write_fmt" | "std::fmt::Formatter::<'a>::write_fmt",
+                [out, arguments],
+            ) if let ty::Ref(_, owner, _) = *out.node.ty(&body.local_decls, tcx).kind()
+                && (is_string(tcx, owner) || is_formatter(tcx, owner)) =>
             {
-                (Some(&string.node), arguments)
+                (Some(&out.node), arguments)
             }
             _ => continue,
         };
@@ -4182,22 +4306,50 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         new.blocks[id.as_usize()].terminator_mut().kind = TerminatorKind::Goto { target: first };
         let captured = capture_arguments(&mut new, body, &steps);
         let item = |name| runtime_item(tcx, &["format", name]).unwrap();
-        if let Some(string) = written {
-            let (projection, vec) = field_named(tcx, generics.type_at(0), "vec");
-            let reference = string.ty(&body.local_decls, tcx);
-            let string = new.assign(reference, Rvalue::Use(string.clone()));
-            let bytes = tcx
-                .mk_place_deref(string)
-                .project_deeper(&[projection], tcx);
-            write_steps(&mut new, &steps, &captured, vec, bytes);
+        let calls_impl =
+            |step: &FormatStep| matches!(step, FormatStep::Argument { style: None, .. });
+        let ok = |new: &mut BodyBuilder<'tcx>, result: Place<'tcx>| {
             let unit = Operand::Constant(Box::new(ConstOperand {
                 span: source_info.span,
                 user_ty: None,
                 const_: Const::zero_sized(tcx.types.unit),
             }));
-            let result = destination.ty(&body.local_decls, tcx).ty;
-            let value = new.aggregate(result, "Ok", &[("0", unit)]);
-            new.assign_to(destination, value);
+            let t = new.locals[result.local.as_usize()];
+            let value = new.aggregate(t, "Ok", &[("0", unit)]);
+            new.assign_to(result, value);
+        };
+        if let Some(out) = written {
+            let reference = out.ty(&body.local_decls, tcx);
+            let owner = reference.peel_refs();
+            let out = new.assign(reference, Rvalue::Use(out.clone()));
+            let (bytes, vec) = if is_formatter(tcx, owner) {
+                let buffer = item("buffer");
+                let sig = tcx.fn_sig(buffer).instantiate_identity();
+                let sig = tcx.instantiate_bound_regions_with_erased(sig.skip_normalization());
+                let bytes = new.local(sig.output());
+                new.call(buffer, [], vec![out], bytes);
+                (tcx.mk_place_deref(bytes), sig.output().peel_refs())
+            } else {
+                let (projection, vec) = field_named(tcx, owner, "vec");
+                let string = tcx.mk_place_deref(out);
+                (string.project_deeper(&[projection], tcx), vec)
+            };
+            let result = new.local(destination.ty(&body.local_decls, tcx).ty);
+            ok(&mut new, result);
+            write_steps(&mut new, &steps, &captured, vec, bytes, Some(result));
+            new.assign_to(destination, Rvalue::Use(Operand::Move(result)));
+        } else if steps.iter().any(calls_impl) {
+            let finish = item("finish");
+            let sig = tcx.fn_sig(finish).instantiate_identity();
+            let sig = tcx.instantiate_bound_regions_with_erased(sig.skip_normalization());
+            let [bytes, result] = [0, 1].map(|i| new.local(sig.inputs()[i]));
+            let capacity = new.constant(tcx.types.usize, capacity as u128);
+            let with_capacity = inherent_method(tcx, sig.inputs()[0], "with_capacity");
+            new.call(with_capacity, [tcx.types.u8.into()], vec![capacity], bytes);
+            ok(&mut new, result);
+            let vec = sig.inputs()[0];
+            write_steps(&mut new, &steps, &captured, vec, bytes, Some(result));
+            new.call(finish, [], vec![bytes, result], destination);
         } else {
             let literal = steps.iter().map(|step| match step {
                 FormatStep::Text(text) => text.len(),
@@ -4215,7 +4367,7 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
                 let t = sig.output().skip_binder();
                 let out = new.local(t);
                 new.call(constructor, [], operands, out);
-                write_steps(&mut new, &steps, &captured, t, out);
+                write_steps(&mut new, &steps, &captured, t, out, None);
                 operands = vec![out];
             }
             new.call(item("string"), [], operands, destination);
@@ -4489,6 +4641,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && is_type_id(self.tcx, base.ty(self.body, self.tcx).ty)
         }) {
             return self.fail(span, "access to the data of a TypeId");
+        }
+        // In a body of core: the model has other fields.
+        if p.iter_projections().any(|(base, e)| {
+            matches!(e, ProjectionElem::Field(..))
+                && is_formatter(self.tcx, base.ty(self.body, self.tcx).ty)
+        }) {
+            return self.fail(span, "access to a field of a Formatter");
         }
         let projection = p
             .iter_projections()
@@ -5740,7 +5899,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         span: rustc_span::Span,
     ) -> Result<usize, String> {
         let callee = match callee.def {
-            ty::InstanceKind::DropGlue(_, Some(t)) if std_map_type(self.tcx, t) => {
+            ty::InstanceKind::DropGlue(_, Some(t)) if has_model(self.tcx, t) => {
                 ty::Instance::resolve_drop_in_place(self.tcx, modelled(self.tcx, t))
             }
             _ => callee,
@@ -5995,7 +6154,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 | CastKind::FloatToInt
                 | CastKind::FloatToFloat,
                 o,
-                to,
+                _,
             ) => {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
