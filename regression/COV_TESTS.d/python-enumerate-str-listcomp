@@ -3,3 +3,4 @@ regression/python/enumerate_str_listcomp_fail
 regression/python/enumerate_after_str_loop
 regression/python/enumerate_after_str_loop_fail
 regression/python/str_loop_after_enumerate
+regression/python/str_loop_after_enumerate_fail
