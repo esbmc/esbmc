@@ -2859,8 +2859,7 @@ exprt python_converter::guard_presence_flagged_read(
   if (shadowed.is_not_nil())
     return shadowed;
   const typet object_type = ns.follow(to_member_expr(expr).struct_op().type());
-  const std::string class_name =
-    extract_class_name_from_tag(to_struct_type(object_type).tag().as_string());
+  const std::string class_name = class_name_of(object_type);
   emit_guarded_raise(
     not_exprt(flag),
     "AttributeError",
@@ -2879,7 +2878,7 @@ exprt python_converter::read_unless_shadowed(
   const typet object_type =
     ns.follow(to_member_expr(member).struct_op().type());
   const symbolt *shadowed = find_class_attribute_symbol(
-    extract_class_name_from_tag(to_struct_type(object_type).tag().as_string()),
+    class_name_of(object_type),
     to_member_expr(member).get_component_name().as_string());
   return shadowed ? exprt(if_exprt(
                       flag,
@@ -3108,9 +3107,8 @@ void python_converter::reject_model_private_attribute(
   const typet &followed = ns.follow(object_type);
   if (!followed.is_struct())
     return;
-  const symbolt *class_symbol = symbol_table_.find_symbol(
-    "tag-" +
-    extract_class_name_from_tag(to_struct_type(followed).tag().as_string()));
+  const symbolt *class_symbol =
+    symbol_table_.find_symbol("tag-" + class_name_of(followed));
   if (class_symbol)
     reject_model_private_name(
       attr_name, class_symbol->location.get_file().as_string());

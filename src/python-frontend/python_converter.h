@@ -902,6 +902,11 @@ public:
 
   static std::string extract_class_name_from_tag(const std::string &tag_name);
 
+  // The class name `t` names, or empty when it is neither a struct nor a
+  // `tag-<Class>` symbol reference.
+  static std::string class_name_of(const type2tc &t);
+  static std::string class_name_of(const typet &t);
+
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
   // operand is evaluated, also inside an and/or tail or a while test.
@@ -1361,10 +1366,6 @@ private:
   void reject_inexact_number_join(
     const nlohmann::json &element,
     const exprt &expr) const;
-
-  // The class name `t` names, or empty when it is neither a struct nor a
-  // `tag-<Class>` symbol reference.
-  std::string class_name_of(const typet &t);
 
   // True iff `t` denotes a user-defined Python class struct — either the struct
   // itself or a `symbol_typet("tag-<Class>")` reference to it (robust to
