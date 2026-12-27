@@ -4826,3 +4826,30 @@ the ESBMC `--binary` workflow. The crates have no `unsafe` code, so reads of uni
 **Found on the way.** Comparing two maps whose values are raw pointers crashes the driver, on master too (esbmc#13705).
 
 Next: esbmc#13705, then the 4 `values_mut` crates, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
+
+### Native frontend: raw pointers compared by std's `==` (esbmc#13705)
+
+Status: done in this PR (`vrs/fix-13705-library-pointer-eq`, esbmc#13771). Next item of the entry above: a crash in the module
+of Challenge 4.
+
+The crash was wider than the issue says. The frontend asked for the name of every caller of a pointer comparison, and closures
+have none, so `contains`, `dedup`, `Iterator::eq` and `==` of `LinkedList`s of raw pointers crashed too. `==` of `Vec`s, arrays
+and `VecDeque`s of them was a false alarm. It now asks only for the name of the function that compares.
+
+Measured 2026-12-27 on ESBMC 9.0.0, master `8c321d7bc` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12; nothing is copied from verify-rust-std (`583ec8f9c776`, unchanged).
+`scripts/vrs/ch4_harnesses.py` gains 4 crates, which compare two maps of 12 raw pointers. Plain `esbmc main.rs`, 60 s, 7 GB:
+
+| Result (4 new crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 0 | 4 (100%), 8 to 29 s | 4 (100%), 7 to 39 s |
+| internal compiler error | 4 (100%) | 0 | 0 |
+
+Native runs agree with the 4 expected verdicts. CBMC was not run on them.
+
+The other 100 Ch4 crates, and the 5316 of the other generators, have the same lowered MIR as on master, so they were not run
+again.
+
+Bounded evidence (12 keys, concrete); no challenge is solved.
+
+Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.

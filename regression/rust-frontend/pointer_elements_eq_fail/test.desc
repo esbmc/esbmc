@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: pointers\[1\.\.\]\.contains\(&pointers\[i\]\)$
+^VERIFICATION FAILED$
