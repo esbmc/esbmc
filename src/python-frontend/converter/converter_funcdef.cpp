@@ -7406,6 +7406,35 @@ void python_converter::note_guessed_return(const nlohmann::json &function_node)
     guessed_return_functions_.insert(function_node["name"].get<std::string>());
 }
 
+/// The return type of a function annotated `-> Any`, inferred from its
+/// returns.
+typet python_converter::any_return_type(const nlohmann::json &function_node)
+{
+  note_guessed_return(function_node);
+  // Any says no more than no annotation: an int on one path and a str on
+  // another give a tagged value, not the int the flags pick (#13476).
+  if (dynamic_type_handler_.detect_dynamic_return_type(function_node))
+    return type_handler_.get_tagged_object_type();
+
+  // Infer type from return statements
+  TypeFlags flags = infer_types_from_returns(function_node["body"]);
+  if (
+    !flags.has_float && !flags.has_int && !flags.has_bool &&
+    body_returns_list_value(function_node["body"]))
+  {
+    // No scalar type could be inferred but the body returns a list whose
+    // element type is unknown. Defaulting to scalar double would retype the
+    // returned list's elements and break equality against, e.g., an int
+    // list (humaneval_62). Use a generic list type, as an explicit
+    // `-> list` annotation would.
+    return type_handler_.get_list_type();
+  }
+
+  if (!flags.has_float && !flags.has_int && !flags.has_bool)
+    log_warning("Default to double since no type could be inferred");
+  return type_utils::select_widest_type(flags, double_type());
+}
+
 // Some `return` in `body` adds a tagged parameter and one that is tagged or a
 // str, which gives a tagged value whatever the return annotation was inferred
 // as (#10343).
@@ -7489,31 +7518,7 @@ void python_converter::get_function_definition(
                                           : return_node["id"];
 
     if (return_type == "Any")
-    {
-      note_guessed_return(function_node);
-      // Infer type from return statements
-      TypeFlags flags = infer_types_from_returns(function_node["body"]);
-
-      if (
-        !flags.has_float && !flags.has_int && !flags.has_bool &&
-        body_returns_list_value(function_node["body"]))
-      {
-        // No scalar type could be inferred but the body returns a list whose
-        // element type is unknown. Defaulting to scalar double would retype the
-        // returned list's elements and break equality against, e.g., an int
-        // list (humaneval_62). Use a generic list type, as an explicit
-        // `-> list` annotation would.
-        type.return_type() = type_handler_.get_list_type();
-      }
-      else
-      {
-        type.return_type() =
-          type_utils::select_widest_type(flags, double_type());
-
-        if (!flags.has_float && !flags.has_int && !flags.has_bool)
-          log_warning("Default to double since no type could be inferred");
-      }
-    }
+      type.return_type() = any_return_type(function_node);
     else if (return_type == "Union")
     {
       // Extract Union member types

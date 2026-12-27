@@ -915,6 +915,7 @@ private:
   // expression counts as a double).
   std::set<std::string> guessed_return_functions_;
   void note_guessed_return(const nlohmann::json &function_node);
+  typet any_return_type(const nlohmann::json &function_node);
 
   friend class bounded_math;
   friend class complex_handler;
