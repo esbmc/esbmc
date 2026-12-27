@@ -20,6 +20,9 @@ core. These are not Kani's contracts: "expected" is the verdict the
 specification gives. A directory name ending in `_fail` states a wrong
 property and must read FAILED.
 
+The `_unit` and `_aligned` crates iterate slices of zero-sized elements of any
+length (at most 3 for the methods that loop).
+
 usage: ch18_harnesses.py <output directory>
 """
 import sys
@@ -895,10 +898,73 @@ let _ = it.next();
     return out
 
 
+# Slices of zero-sized elements: any length up to `usize::MAX`, as no element
+# occupies memory, or at most 3 for a method that loops. Each entry is the method,
+# whether it loops, a setup, the specification and a wrong property.
+ZERO_SIZED = (
+    ("iter_next", False, "let mut it = s.iter();\nlet x = it.next();\n",
+     "x.is_some() == (n > 0) && it.len() == n.saturating_sub(1)", "it.len() == n"),
+    ("iter_next_back", False, "let mut it = s.iter();\nlet x = it.next_back();\n",
+     "x.is_some() == (n > 0) && it.len() == n.saturating_sub(1)", "it.len() == n"),
+    ("iter_nth", False, "let mut it = s.iter();\nlet x = it.nth(i);\n",
+     "x.is_some() == (i < n) && it.len() == if i < n { n - i - 1 } else { 0 }",
+     "x.is_some() == (i <= n)"),
+    ("iter_nth_back", False, "let mut it = s.iter();\nlet x = it.nth_back(i);\n",
+     "x.is_some() == (i < n) && it.len() == if i < n { n - i - 1 } else { 0 }",
+     "x.is_some() == (i <= n)"),
+    ("iter_len", False, "let it = s.iter();\n", "it.len() == n", "it.len() == 0"),
+    ("iter_size_hint", False, "let it = s.iter();\n", "it.size_hint() == (n, Some(n))",
+     "it.size_hint().0 == 0"),
+    ("iter_count", False, "let c = s.iter().count();\n", "c == n", "c == 0"),
+    ("iter_last", False, "let x = s.iter().last();\n", "x.is_some() == (n > 0)", "x.is_some()"),
+    ("iter_as_slice", False, "let mut it = s.iter();\nit.next();\nlet t = it.as_slice();\n",
+     "t.len() == n.saturating_sub(1)", "t.len() == n"),
+    ("iter_fold", True, "let c = s.iter().fold(0, |c, _| c + 1);\n", "c == n", "c == 3"),
+    ("iter_for_each", True, "let mut c = 0;\ns.iter().for_each(|_| c += 1);\n", "c == n", "c == 3"),
+    ("iter_position", True, "let mut c = 0;\nlet x = s.iter().position(|_| {\n"
+     "    c += 1;\n    c == 2\n});\n", "x == if n >= 2 { Some(1) } else { None }", "x.is_some()"),
+    ("iter_rposition", True, "let mut c = 0;\nlet x = s.iter().rposition(|_| {\n"
+     "    c += 1;\n    c == 2\n});\n", "x == if n >= 2 { Some(n - 2) } else { None }",
+     "x.is_some()"),
+    ("iter_mut_next", False, "let mut it = s.iter_mut();\nlet x = it.next();\n",
+     "x.is_some() == (n > 0) && it.len() == n.saturating_sub(1)", "it.len() == n"),
+    ("iter_mut_next_back", False, "let mut it = s.iter_mut();\nlet x = it.next_back();\n",
+     "x.is_some() == (n > 0) && it.len() == n.saturating_sub(1)", "it.len() == n"),
+    ("iter_mut_into_slice", False, "let mut it = s.iter_mut();\nit.next();\n"
+     "let t = it.into_slice();\n", "t.len() == n.saturating_sub(1)", "t.len() == n"),
+    ("chunks_next", False, "esbmc::assume(i > 0);\nlet x = s.chunks(i).next();\n",
+     "x.map_or(0, |c| c.len()) == n.min(i)", "x.is_some()"),
+    ("chunks_mut_next_back", False,
+     "esbmc::assume(i == 2);\nlet x = s.chunks_mut(i).next_back();\n",
+     "x.map_or(0, |c| c.len()) == if n == 0 { 0 } else { 2 - n % 2 }", "x.is_some()"),
+    ("rchunks_next", False, "esbmc::assume(i > 0);\nlet x = s.rchunks(i).next();\n",
+     "x.map_or(0, |c| c.len()) == n.min(i)", "x.is_some()"),
+    ("windows_next", False, "esbmc::assume(i > 0);\nlet x = s.windows(i).next();\n",
+     "x.is_some() == (i <= n)", "x.is_some()"),
+)
+
+
+def zero_sized_crates():
+    out = {}
+    for name, loops, setup, holds, wrong in ZERO_SIZED:
+        for kind, element, declaration in (("unit", "()", ""),
+                                           ("aligned", "Z", "#[repr(align(4))]\nstruct Z;\n\n")):
+            for suffix, claim in (("", holds), ("_fail", wrong)):
+                body = ("let n = esbmc::any_usize();\nlet i = esbmc::any_usize();\n" +
+                        ("esbmc::assume(n <= 3);\n" if loops else "") +
+                        f"let p = std::ptr::dangling_mut::<{element}>();\n"
+                        f"let s: &mut [{element}] = "
+                        "unsafe { std::slice::from_raw_parts_mut(p, n) };\n" + setup +
+                        f"assert!({claim});\n")
+                body = "".join(f"    {line}\n" for line in body.splitlines())
+                out[f"{name}_{kind}{suffix}"] = f"{declaration}fn main() {{\n{body}}}\n"
+    return out
+
+
 def main():
     root = Path(sys.argv[1])
-    for n in SIZES:
-        for name, src in crates(n).items():
+    for size in [*SIZES, None]:
+        for name, src in (crates(size) if size else zero_sized_crates()).items():
             d = root / name
             d.mkdir(parents=True, exist_ok=True)
             (d / "main.rs").write_text(src)
