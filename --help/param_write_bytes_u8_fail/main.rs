@@ -1,0 +1,18 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+fn run(X: [u8; 4]) {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_u8();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut u8).add(k);
+        p.write_bytes(1, 1);
+        assert!(p.read() == u8::from_ne_bytes([1; size_of::<u8>()]));
+    }
+}
+
+fn main() {
+    run([1, 2, 3, 4]);
+}

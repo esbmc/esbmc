@@ -1,0 +1,24 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+#[repr(transparent)]
+struct Guard([u32; 4]);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0 = [0; 4];
+    }
+}
+
+fn main() {
+    let X = Guard([1, 2, 3, 4]);
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_u32();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut u32).add(k);
+        p.copy_from(&raw const o, 1);
+        assert!(p.read() == v);
+    }
+}

@@ -1,0 +1,16 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+static X: [u16; 4] = [1, 2, 3, 4];
+
+fn main() {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_u16();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut u16).add(k);
+        core::ptr::copy_nonoverlapping(&raw const o, p, 1);
+        assert!(p.read() == v);
+    }
+}

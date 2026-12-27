@@ -1,0 +1,19 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+fn main() {
+    let X: [i32; 4] = [1, 2, 3, 4];
+    let mut run: Box<dyn FnMut()> = Box::new(move || {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_i32();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut i32).add(k);
+        p.write_unaligned(v);
+        assert!(p.read() == v);
+    }
+}
+);
+    run();
+}

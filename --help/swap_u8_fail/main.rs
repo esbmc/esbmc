@@ -1,0 +1,16 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+static X: [u8; 4] = [1, 2, 3, 4];
+
+fn main() {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_u8();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut u8).add(k);
+        core::ptr::swap(p, &raw mut o);
+        assert!(p.read() == v);
+    }
+}

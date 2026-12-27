@@ -1,0 +1,16 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+static X: [i32; 4] = [1, 2, 3, 4];
+
+fn main() {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_i32();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut i32).add(k);
+        NonNull::new_unchecked(p).write(v);
+        assert!(p.read() == v);
+    }
+}

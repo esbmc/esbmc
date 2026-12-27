@@ -1,0 +1,19 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+fn main() {
+    let X: [u16; 4] = [1, 2, 3, 4];
+    let mut run = move || {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_u16();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut u16).add(k);
+        core::ptr::swap(p, &raw mut o);
+        assert!(p.read() == v);
+    }
+}
+;
+    run();
+}

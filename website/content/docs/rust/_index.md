@@ -4,7 +4,7 @@ weight: 127
 ---
 
 ESBMC has an **experimental** frontend for Rust. It verifies one standalone
-Rust 2021 source file: a pinned nightly `rustc`, run in a helper program,
+Rust source file: a pinned nightly `rustc`, run in a helper program,
 compiles the file, and the frontend translates rustc's typed MIR
 (mid-level intermediate representation) into ESBMC's GOTO program. From there
 the usual pipeline applies: symbolic execution, SMT encoding and solving.
@@ -67,6 +67,12 @@ mixed-language inputs are rejected. The file is compiled with
 `-Coverflow-checks=on` and `-Cpanic=abort`. A compile error is reported as
 rustc's diagnostic followed by `ERROR: Rust compilation failed`, with no
 verdict.
+
+The edition is 2021. `--rust-edition` sets another one:
+
+```sh
+build/src/esbmc/esbmc main.rs --rust-edition 2024
+```
 
 ESBMC runs rustc in a helper program, `esbmc-rust-driver`, which must stay next
 to `esbmc`. It needs one exact toolchain: the one ESBMC was built with if it is
@@ -244,7 +250,8 @@ methods of the crate; generic functions, lowered once per instantiation;
 derived `PartialEq`, `PartialOrd` and `Ord`; closures through `Fn`, `FnMut`
 and `FnOnce`; function pointers; `&dyn Trait` and `Box<dyn Trait>` of
 crate-local traits and of core traits outside `core::fmt`; `dyn Any`
-downcasts.
+downcasts; `async fn` and `async` blocks with `.await`, polled by the program. A
+loop that polls until a future is ready may need `--incremental-bmc`.
 
 **Library.** Calls into `core` whose MIR rustc exports (integer methods,
 operator traits, `Option` methods, `Result::unwrap` and `expect`). From `std`

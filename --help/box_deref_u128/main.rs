@@ -1,0 +1,19 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+fn main() {
+    let mut X: [u128; 4] = [1, 2, 3, 4];
+    let mut run: Box<dyn FnMut()> = Box::new(move || {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_u128();
+    let mut o = v;
+    unsafe {
+        let p = (&raw mut X as *mut u128).add(k);
+        *p = v;
+        assert!(p.read() == v);
+    }
+}
+);
+    run();
+}

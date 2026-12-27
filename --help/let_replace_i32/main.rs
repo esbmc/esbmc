@@ -1,0 +1,15 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+fn main() {
+    let mut X: [i32; 4] = [1, 2, 3, 4];
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_i32();
+    let mut o = v;
+    unsafe {
+        let p = (&raw mut X as *mut i32).add(k);
+        p.replace(v);
+        assert!(p.read() == v);
+    }
+}

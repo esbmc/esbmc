@@ -86,11 +86,12 @@ target_link_libraries(esbmc-driver PUBLIC
                             solvers clibs gotoalgorithms cache ESBMC::boost goto2c goto2lean ${LLM_TARGETS} ${OS_INCLUDE_LIBS}
                             nlohmann_json::nlohmann_json)
 
+if(ENABLE_RUST_FRONTEND)
+  target_compile_definitions(esbmc-driver PUBLIC ENABLE_RUST_FRONTEND)
+endif()
+
 add_executable(esbmc main.cpp globals.cpp ${CMAKE_CURRENT_BINARY_DIR}/buildidobj.c)
 target_link_libraries(esbmc PRIVATE esbmc-driver)
-if(ENABLE_RUST_FRONTEND)
-  target_compile_definitions(esbmc PRIVATE ENABLE_RUST_FRONTEND)
-endif()
 if(MSVC)
   # Windows counterpart of the large stack main.cpp asks for elsewhere: its
   # default is 1MB, so deeply nested expressions overflow sooner still. The

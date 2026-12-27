@@ -1,0 +1,18 @@
+#![allow(unused)]
+use core::ptr::NonNull;
+
+fn run(X: [i32; 4]) {
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let v = esbmc::any_i32();
+    let mut o = v;
+    unsafe {
+        let p = (&raw const X as *mut i32).add(k);
+        NonNull::new_unchecked(p).write(v);
+        assert!(p.read() == v);
+    }
+}
+
+fn main() {
+    run([1, 2, 3, 4]);
+}
