@@ -4788,3 +4788,41 @@ by path alone, so a crate's own function in a module `std::str::pattern` got cor
 Next: no Ch10 crate is rejected any more, so the obstacle is the symbolic length: folding the low bits of the address of an
 object whose alignment is known (`align_to`, 7 crates here, and Challenge 17), then a fold of a constant read through a pointer
 cast, for the `next_back` and `nth` loops of Ch18.
+
+### Challenge 4 (`btree::node`): harnesses measured, ranges across leaf nodes (esbmc#13657)
+
+Status: done in this PR (`vrs/fix-13657-btree-range-nodes`, esbmc#13702). Chosen by the rule that a wrong verdict outranks a
+missing feature: esbmc#13657 was a false alarm in `alloc::collections::btree`, the module of Challenge 4 (open, tracking issue
+#77), first in the ranking by goto-binaries and not measured with this frontend before.
+
+`BTreeMap::range` compares the pointers to two leaf nodes to find its end. The frontend accepted `==` of pointers to two objects
+only for a call from the crate. It now does for two nodes, both live and at their start, and symex folds the comparison, without
+which a loop over the range did not end.
+
+Measured 2026-12-27 on ESBMC 9.0.0, master `b589456d2` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged, for the challenge text only: alloc's
+MIR runs, nothing is copied). `scripts/vrs/ch4_harnesses.py` writes 100 crates: 25 uses of a `BTreeMap<u8, V>`, `V` being `u8` and
+`u32`, each with a `_fail` twin. The keys are concrete, 4 to 19 of them, and the values depend on a nondeterministic one. They
+split, merge and rebalance nodes and walk the tree from both ends. Plain `esbmc main.rs`, 60 s, 7 GB, 4 jobs:
+
+| Result (100 crates) | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 76 (76%) | 96 (96%) | 96 (96%) |
+| wrong verdict, a false alarm | 10 (10%) | 0 | 0 |
+| FAILED as expected, but by the same false alarm | 10 (10%) | 0 | 0 |
+| no verdict (`values_mut`) | 4 (4%) | 4 (4%) | 4 (4%) |
+| rejected by the frontend | 0 | 0 | 0 |
+
+The 20 crates that change are those of `range` and `range_mut` over two or three leaves. Native runs on 12 seeds agree with the
+expected verdict on all 100. CBMC was not run
+on them: Kani 0.69.0 has no verdict in 150 s on `range_next_u8` (`unwind(21)`).
+
+**Bounded evidence.** The challenge asks for loops of any length and a generic `K` and `V`, so it is not solved.
+
+**Gap to the challenge.** Its functions are private, so the crates reach them only through the public API, not one by one or
+with contracts, as the Kani harnesses of its PR #684 do inside `node.rs`. A submission needs those harnesses there, run by
+the ESBMC `--binary` workflow. The crates have no `unsafe` code, so reads of uninitialised memory in a node are not reported.
+
+**Found on the way.** Comparing two maps whose values are raw pointers crashes the driver, on master too (esbmc#13705).
+
+Next: esbmc#13705, then the 4 `values_mut` crates, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
