@@ -730,8 +730,9 @@ int esbmc_parseoptionst::do_bmc_strategy(
 
   // Without a claim the program holds at every k, and a loop that the
   // inductive step cannot havoc would keep the k steps going forever.
-  if (k_induction_without_claims(
-        options, cmdline, goto_functions, namespacet(context), is_coverage))
+  if (
+    k_induction_without_claims(
+      options, cmdline, goto_functions, namespacet(context), is_coverage))
   {
     write_correctness_witnesses(options, namespacet(context), goto_tracet());
     log_success("\nThe program has no claim to check\nVERIFICATION SUCCESSFUL");
