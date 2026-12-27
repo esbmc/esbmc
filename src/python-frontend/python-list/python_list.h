@@ -1160,6 +1160,16 @@ private:
     const locationt &loc,
     codet &target_block);
 
+  /// Asserts that list element @p item, a PyObject pointer, holds @p elem_type.
+  void check_element_type(
+    const exprt &item,
+    const typet &elem_type,
+    const locationt &loc,
+    codet &target_block);
+
+  typet noted_member_elem_type(const exprt &array, typet &elem_type);
+  exprt check_noted_element(const exprt &list_at_call, const typet &noted);
+
   /// `in`, count(), index() and remove() call __eq__ on the items they
   /// compare, and a set's lookup calls __hash__ first; the models compare
   /// without them.
