@@ -7,6 +7,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 check() {
   local name status=0 output
+  # A fixture pinned to Bitwuzla has run in the first pass.
+  [[ $1 == *--z3 ]] && grep -q -- --bitwuzla "$2" && return
   name=$(basename "$(dirname "$2")")
   output=$(python3 regression/testing_tool.py --tool="$1" \
     --regression=rust-frontend --file="$name" \

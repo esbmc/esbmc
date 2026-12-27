@@ -30,8 +30,9 @@ for FAILED the check ESBMC reported (same line and message).
 A FAILED fixture whose source contains `esbmc-oracle: enclosure draws` may
 have extra values after its inputs in ESBMC's counterexample: the nondet
 results ESBMC draws for enclosures such as `powi`, which natively the library
-computes, and for the bits of a NaN stored in a union, which natively the
-hardware picks.
+computes, for the bits of a NaN stored in a union, which natively the
+hardware picks, and for the iteration order of a hash table, if the failure
+does not depend on it.
 
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
@@ -156,6 +157,22 @@ KANI_UNWIND = {
     "vec_into_iter_zst_for_fail": 4,
     "vec_into_iter_zst_drop_pass": 4,
     "vec_into_iter_zst_drop_fail": 4,
+    "slice_iter_unit_pass": 4,
+    "slice_iter_unit_fail": 4,
+    "slice_iter_zst_fn_address_pass": 4,
+    "slice_iter_zst_fn_address_fail": 4,
+    "slice_iter_zst_no_std_pass": 4,
+    "slice_iter_zst_no_std_fail": 4,
+    "slice_iter_mut_zst_pass": 4,
+    "slice_iter_mut_zst_fail": 4,
+    "vec_drain_unit_pass": 4,
+    "vec_drain_unit_fail": 4,
+    "vec_drain_zst_pass": 4,
+    "vec_drain_zst_fail": 4,
+    "vec_drain_zst_drop_pass": 4,
+    "vec_drain_zst_drop_fail": 4,
+    "vec_extend_from_within_zst_pass": 4,
+    "vec_extend_from_within_zst_fail": 4,
     "vec_for_ref_pass": 4,
     "vec_for_ref_last_fail": 4,
     "vec_for_ref_wide_pass": 4,
@@ -401,7 +418,9 @@ class Fixture:
             int(code.replace("_", ""), 16) if code else ord(c)
             for code, c in CHAR_LITERAL.findall(text)
         }
-        ints = {int(m.replace("_", ""), 0) for m in LITERAL.findall(text)}
+        # Python rejects the leading zeros of a decimal literal such as `04`.
+        literals = [m.replace("_", "") for m in LITERAL.findall(text)]
+        ints = {int(re.sub(r"^0+(?=\d)", "", m), 0) for m in literals}
         self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.cex = None
