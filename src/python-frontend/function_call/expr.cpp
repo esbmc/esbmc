@@ -4433,6 +4433,75 @@ exprt function_call_expr::handle_typed_list_method() const
   throw std::runtime_error("Unsupported typed list method: " + method_name);
 }
 
+// Whether @p node holds the call at @p call's position.
+static bool holds_call(const nlohmann::json &node, const nlohmann::json &call)
+{
+  if (node.is_array())
+    return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+      return holds_call(n, call);
+    });
+  if (!node.is_object())
+    return false;
+  if (
+    node.value("_type", "") == "Call" &&
+    node.value("lineno", -1) == call.value("lineno", -2) &&
+    node.value("col_offset", -1) == call.value("col_offset", -2))
+    return true;
+  return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+    return holds_call(n, call);
+  });
+}
+
+// Whether @p test is `isinstance(name, list)`.
+static bool is_list_check(const nlohmann::json &test, const std::string &name)
+{
+  return test.value("_type", "") == "Call" &&
+         test["func"].value("id", "") == "isinstance" &&
+         test["args"].size() == 2 && test["args"][0].value("id", "") == name &&
+         test["args"][1].value("id", "") == "list";
+}
+
+// Whether @p call runs only where `isinstance(name, list)` is false: in the
+// else of `if isinstance(name, list)` or the body of `if not isinstance(...)`.
+static bool runs_where_not_list(
+  const nlohmann::json &node,
+  const nlohmann::json &call,
+  const std::string &name)
+{
+  if (node.is_object() && node.value("_type", "") == "If")
+  {
+    const nlohmann::json &test = node["test"];
+    if (is_list_check(test, name) && holds_call(node["orelse"], call))
+      return true;
+    if (
+      test.value("_type", "") == "UnaryOp" &&
+      test["op"].value("_type", "") == "Not" &&
+      is_list_check(test["operand"], name) && holds_call(node["body"], call))
+      return true;
+  }
+  if (!node.is_object() && !node.is_array())
+    return false;
+  return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+    return runs_where_not_list(n, call, name);
+  });
+}
+
+// A list-typed name appended where isinstance() says it is not a list holds
+// a tuple, which the list type would misread, so its type is left unknown.
+void function_call_expr::record_appended_type(
+  const symbolt &list,
+  const nlohmann::json &arg,
+  const exprt &value) const
+{
+  if (
+    arg.value("_type", "") == "Name" &&
+    value.type() == type_handler_.get_list_type() &&
+    runs_where_not_list(converter_.ast(), call_, arg["id"]))
+    return;
+  converter_.get_element_type_registry().record(
+    list.id.as_string(), value.identifier().as_string(), value.type());
+}
+
 exprt function_call_expr::handle_list_append() const
 {
   const auto &args = call_["args"];
@@ -4548,10 +4617,7 @@ exprt function_call_expr::handle_list_append() const
   python_list list(converter_, nlohmann::json());
   value_to_append = list.as_object_reference(call_, value_to_append);
 
-  converter_.get_element_type_registry().record(
-    list_symbol->id.as_string(),
-    value_to_append.identifier().as_string(),
-    value_to_append.type());
+  record_appended_type(*list_symbol, args[0], value_to_append);
 
   return list.build_push_list_call(*list_symbol, call_, value_to_append);
 }
