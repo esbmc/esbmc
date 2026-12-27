@@ -1,0 +1,9 @@
+CORE
+main.py
+--is-instance-check
+^VERIFICATION SUCCESSFUL$
+^  PASSED .* Type annotation check for 'a'$
+^  PASSED .* Type annotation check for 'b'$
+^  PASSED .* Expected 'c' to be of type
+^  PASSED .* Expected 'd' to be of type 'list'$
+^  PASSED .* Type annotation check for 'e'$

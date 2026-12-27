@@ -3,6 +3,7 @@
 #include <irep2/irep2_type.h>
 #include <util/irep/irep.h>
 
+class namespacet;
 class typet;
 
 typet none_type();
@@ -11,6 +12,15 @@ typet any_type();
 
 // The Optional<T> struct the Python frontend's build_optional_type makes.
 bool is_optional_struct(const type2tc &type);
+
+/// The T of the Optional<T> struct @p optional.
+const type2tc &optional_value_type(const type2tc &optional);
+
+/// The Optional struct @p value is, or points to, or nil.
+expr2tc python_optional_struct(const expr2tc &value, const namespacet &ns);
+
+/// Whether @p value is None, or nil when its type cannot hold None.
+expr2tc python_none_check(const expr2tc &value, const namespacet &ns);
 
 // True when an annotation admits no isinstance check: missing, Any, an
 // unresolved type, or Optional.
