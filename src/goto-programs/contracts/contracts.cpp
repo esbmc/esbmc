@@ -4682,6 +4682,11 @@ code_contractst::materialize_old_snapshots_at_callsite(
     code_contractst::old_snapshot_t snap_entry;
     snap_entry.original_expr = temp_var;    // what to find in ensures
     snap_entry.snapshot_var = snapshot_var; // what to replace with
+    // A region snapshot is an array: replace_old_in_expr must index it rather
+    // than put it where the old pointer was, which leaves pointer arithmetic
+    // on an array that the SMT encoding rejects (#7057).
+    snap_entry.is_ptr_region = old_snapshots[i].is_ptr_region;
+    snap_entry.region_elem_type = old_snapshots[i].region_elem_type;
     callsite_snapshots.push_back(snap_entry);
   }
 
