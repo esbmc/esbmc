@@ -33,9 +33,8 @@ int main(void) { return chosen() + table[2] + origin.x + twice(1); }
 class Rewrites(unittest.TestCase):
 
     def setUp(self):
-        work = tempfile.TemporaryDirectory()
-        self.addCleanup(work.cleanup)
-        self.work = work.name
+        self.work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.work)
 
     def write(self, name, text):
         path = os.path.join(self.work, name)
