@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: n == 3$
+^VERIFICATION FAILED$

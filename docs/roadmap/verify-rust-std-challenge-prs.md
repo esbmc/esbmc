@@ -4681,6 +4681,47 @@ which symex does not fold. `ptr::without_provenance` called from the crate stays
 Next: no Ch23 crate is rejected any more. By the ranking of the Ch10 entry, `from_utf16{le,be}{,_lossy}` (16 crates),
 to be re-measured first; then a fold of a constant read through a pointer cast, for the loops above.
 
+### Challenge 10 (`String`): `from_utf16le`, `from_utf16be` and their `_lossy` forms (PR vrs/string-from-utf16)
+
+Status: done in this PR (`vrs/string-from-utf16`, esbmc#13606). Chosen by the ranking of the Ch10 entry, measured
+again: of the 60 Ch10 crates master `86dfb2e2d` rejects 24 (36 in that entry), these 16 and the 8 of `retain` and
+`replace_range`, still at `drop_in_place`.
+
+rustc exports no MIR for these functions, nor for `String::from_utf16`, which two of them call. The driver takes
+their bodies from `src/rust-frontend/runtime.rs`, copied from alloc of the pinned toolchain (`string.rs`, rustc
+`f53b654a8`), `align_to` included. The edits: the error comes from a function the driver fills, as its field is
+private; the two byte orders share a macro; the bodies are `#[inline]`, so that rustc exports them; one `let` names
+its type. What they call (`decode_utf16`, `align_to`, `push`, `collect`) is
+rustc's MIR. A copy is not the standard library.
+
+**Gap to the challenge.** verify-rust-std `583ec8f9c776` is newer than the pinned toolchain. There the strict forms
+call a private `from_utf16_units`, and `FromUtf16Error` tells a lone surrogate from an odd length. That code was
+not run.
+
+Measured 2026-12-26 on ESBMC 9.0.0, master `86dfb2e2d` with this PR, Linux x86_64, LLVM 22.1.6, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, 4 jobs, 15 GB. The crates of `scripts/vrs/ch10_harnesses.py` are
+unchanged:
+
+| Result (16 crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict, plain BMC, 10 s | 0 | 4 (25.0%) | 4 (25.0%) |
+| expected verdict, only with `--incremental-bmc --max-k-step 8`, 60 s | 0 | 4 (25.0%) | 0 |
+| wrong verdict | 0 | 0 | 0 |
+| no verdict (time, or memory for `from_utf16le_lossy_ascii_fail`) | 0 | 8 (50.0%) | 12 (75.0%) |
+| rejected by the frontend | 16 (100%) | 0 | 0 |
+
+The 4 of plain BMC are the `surrogate` crates of `from_utf16be` and `from_utf16be_lossy`. Bitwuzla adds
+`from_utf16be_ascii`, both `from_utf16be_lossy_ascii` crates and `from_utf16le_surrogate_fail`.
+
+**Bounded evidence**: 2 code units. The challenge asks for any length, so it is not solved.
+
+**Little-endian.** 7 of the 8 `from_utf16le*` crates have no verdict under either solver, and no fixture gives
+`from_utf16le_lossy` one: `align_to` branches on the address of the slice, which symex does not fold even for an
+object aligned to 2, so the length of the `u16` slice is symbolic and the loop has no constant bound.
+
+Next: `retain` and `replace_range` (8 crates, the last Ch10 rejections), or folding the low bits of the address of
+an object whose alignment is known, for `align_to` here and in Challenge 17.
+
 ### Native frontend: pointers copied out of a `Vec` of structs (esbmc#13564)
 
 Status: done in this PR (`vrs/fix-13564-struct-element-pointers`, esbmc#13578). Chosen as the next item of the

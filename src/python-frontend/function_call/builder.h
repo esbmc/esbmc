@@ -137,6 +137,7 @@ private:
 
   void
   check_clause_planted_nothing(const std::string &clause, size_t planted) const;
+  void drop_len_argument_statements(size_t planted) const;
 
   void check_contract_clause(
     const nlohmann::json &node,

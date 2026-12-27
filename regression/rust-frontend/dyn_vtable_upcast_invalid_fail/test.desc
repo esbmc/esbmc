@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  unreachable MIR block reached$
+^VERIFICATION FAILED$

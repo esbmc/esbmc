@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^  file .*main\.py line 2 column 8$
+^  uncaught exception: ValueError$
+^VERIFICATION FAILED$

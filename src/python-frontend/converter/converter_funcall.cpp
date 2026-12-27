@@ -1061,6 +1061,38 @@ static const exprt &argument_value(const exprt &arg)
   return is_immutable_array(storage.type()) ? storage : arg;
 }
 
+/// The elements the tuple \p held read from \p variable, or nil. A walrus has
+/// since rebound the variable to a tuple that begins with the same types.
+static exprt kept_tuple_elements(
+  const symbolt &variable,
+  const typet &held,
+  const namespacet &ns)
+{
+  const typet &now = ns.follow(variable.get_type());
+  const typet &was = ns.follow(held);
+  if (!tuple_handler::is_tuple_type(now) || !tuple_handler::is_tuple_type(was))
+    return nil_exprt();
+  const struct_typet::componentst &now_members =
+    to_struct_type(now).components();
+  const struct_typet::componentst &was_members =
+    to_struct_type(was).components();
+  if (was_members.size() > now_members.size())
+    return nil_exprt();
+  exprt kept = gen_zero(was);
+  for (size_t i = 0; i < was_members.size(); ++i)
+  {
+    const struct_typet::componentt &member = was_members[i];
+    if (
+      member.get_name() != now_members[i].get_name() ||
+      member.type() != now_members[i].type())
+      return nil_exprt();
+    if (!member.get_is_padding())
+      kept.operands().at(i) = member_exprt(
+        python_expr::build_symbol(variable), member.get_name(), member.type());
+  }
+  return kept;
+}
+
 /// \p value, or the pointer its variable now is. A walrus that binds a value of
 /// another type or length retypes the variable after \p value was converted, so
 /// what \p value reads is no longer what was stored.
@@ -1082,6 +1114,12 @@ exprt python_converter::current_storage(const exprt &value, bool hoist)
     return value;
   if (hoist && value.type().is_array() && type.is_pointer())
     return python_expr::build_symbol(*variable);
+  // Retyped in place, a tuple rebound to a longer one still holds the elements
+  // it had until the walrus runs (#13230).
+  const exprt kept =
+    hoist ? kept_tuple_elements(*variable, value.type(), ns) : nil_exprt();
+  if (kept.is_not_nil())
+    return kept;
   throw std::runtime_error(
     "Unsupported: a value read before a later walrus binds one of another "
     "type or length");
