@@ -4751,3 +4751,8 @@ variable with a destructor in a closure called by value, and one to a variable t
 
 Next: `from_utf16{le,be}{,_lossy}` of Ch10 is claimed (esbmc#13606); then a fold of a constant read through a pointer cast, for
 the `next_back` and `nth` loops of Ch18.
+
+### Challenge 10 (`String`): `retain` and `replace_range` (PR vrs/string-retain-replace-range)
+
+Status: in progress (this PR). Chosen by the ranking of the `from_utf16` entry: these two functions block the last 8 of
+the 60 Ch10 crates the frontend rejects.
