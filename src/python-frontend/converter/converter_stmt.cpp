@@ -10922,8 +10922,6 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   // A while test re-evaluates after the body, so no pre-loop literal holds.
   const bool is_while = ast_node.value("_type", "") == "While";
   const loop_depth_guard loop_guard(numpy_loop_depth_, is_while);
-  const loop_depth_guard conditional_guard(
-    conditional_expr_depth_, ast_node.value("_type", "") == "IfExp");
   str_value_scope_guard test_guard(
     symbol_table_, str_valued_symbols_, is_while, is_while);
 
@@ -11489,6 +11487,9 @@ exprt python_converter::get_ifexp_arm(
   const char *arm,
   code_blockt &effects)
 {
+  // Only an arm runs on one path; the test always runs, so a read in it may
+  // be taken out before a later call (#13153).
+  const loop_depth_guard conditional_guard(conditional_expr_depth_, true);
   code_blockt *saved_block = current_block;
   const nlohmann::json *saved_result = lambda_result_;
   current_block = &effects;
