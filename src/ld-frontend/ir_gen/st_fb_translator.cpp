@@ -326,7 +326,7 @@ static bool retype_literal(exprt &lit, const exprt &other)
     return true;
   const typet &t = other.type();
   BigInt v;
-  const bool parsed = !to_integer(lit, v);
+  [[maybe_unused]] const bool parsed = !to_integer(lit, v);
   assert(parsed);
   const std::size_t width = std::stoul(t.get("width").as_string());
   const BigInt bound = power(2, width - 1);
