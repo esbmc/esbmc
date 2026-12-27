@@ -7161,11 +7161,15 @@ Part of esbmc#13627, named next by the derived `Debug` increment. No irep2 exten
 - GOTO (`format_debug_list_pretty_pass`, `DebugInner::write_entry::<&[bool; 1]>`): `_3=Formatter::alternate(_4)`, `IF _3 == 0 THEN GOTO 6`,
   `IF _5 == 0 THEN GOTO 1` on `has_fields`, `1: write_literal(_23, _7)` with `{ 10 }`, `2: f=Formatter::deeper(_24)`,
   `_11=debug_value::<&[bool; 1]>(entry, _12)`, and on `Err` a `GOTO 8` past the `,\n`; `6:` writes `, ` if `_18=self->has_fields`.
-- New fixtures: Bitwuzla 0.9.0 53/53, Z3 4.8.12 51/51; 2 are pinned to Bitwuzla. Unit tests: 995/995. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`), `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2903/2903, Z3 4.8.12
+  2890/2890; 13 are pinned to Bitwuzla, 2 of them new. Unit tests: 995/995. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master `0486a02fa` for the 2850 older fixtures and the 809 harnesses of the Kani suite
   (`oracle/adapt_kani.py`, Kani checkout `25d30eb`, 319 dropped), so no harness changes outcome.
 - Native oracle: 48/48 agree with Bitwuzla's counterexamples, 23/23 with Z3's.
+- Kani 0.69.0 (`unwind(26)`, 34 for `format_derived_list_pass`, whose text of 28 bytes Kani's `memcmp` compares in a loop): 32/48 agree, 16
+  have no verdict in 100 s, none differs.
 - Mutation (Bitwuzla): each of 17 mutants fails a fixture.
 - Coverage: no C++ line is added; the driver's and the runtime's are unmeasured.
 - Limitations: those in the matrix row.
-- Pending: the run of all Rust fixtures under both solvers, and Kani on the new ones.
+- Next run: `debug_map`, for `{:?}` of `BTreeMap`, then of `HashMap` and `HashSet` in their arbitrary order; or `extern` functions, which
+  stop the most harnesses of the Kani suite.
