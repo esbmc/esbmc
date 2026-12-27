@@ -189,6 +189,7 @@ enum Op {
     FloatMin = 114,
     FloatMax = 115,
     VecRaw = 116,
+    SameAddress = 117,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -3290,6 +3291,14 @@ fn btree_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .def_path(def)
             .to_string_no_crate_verbose()
             .starts_with("::collections::btree::")
+}
+// A raw pointer to a node of a `BTreeMap`. Its type is private to alloc, whose
+// pointers are to the start of a node.
+fn btree_node_pointer(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    let node = t.builtin_deref(true).and_then(|t| t.ty_adt_def());
+    node.is_some_and(|def| {
+        btree_item(tcx, def.did()) && tcx.item_name(def.did()).as_str() == "LeafNode"
+    })
 }
 // A method of `Vec`, `String` or a reference to one (`IntoIterator for &Vec`,
 // `Pattern for &String`), of the `RawVec` a `Vec` holds, or the conversion of a
@@ -6699,9 +6708,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     s.rhs = self.operand(&pair.1)?;
                 }
             }
-            // Rust compares raw pointers by address: a thin one is cast to
-            // the address ESBMC's memory model gives it. A wide one also
-            // compares its metadata.
+            // Rust compares raw pointers by address, for a thin one the address
+            // ESBMC's memory model gives it. A wide one also compares its
+            // metadata.
             Rvalue::BinaryOp(op, pair)
                 if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr()
                     && !(thin_pointer(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx))
@@ -6760,21 +6769,31 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 // assertion that they are into one object or, for `==` and
                 // `!=` in the crate, that their addresses differ in any
                 // layout.
-                if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() {
+                let pointer = pair.0.ty(&self.body.local_decls, self.tcx);
+                if pointer.is_raw_ptr() {
                     let usize = self.tcx.types.usize;
-                    let (Some(_), Some(lhs), Some(rhs)) = (
-                        self.build(usize, 0, Op::OffsetFrom, s.lhs),
-                        self.build(usize, 0, Op::Cast, s.lhs),
-                        self.build(usize, 0, Op::Cast, s.rhs),
-                    ) else {
-                        return self.fail(span, "raw pointer operation");
+                    let variant = match op {
+                        BinOp::Eq | BinOp::Ne if btree_node_pointer(self.tcx, pointer) => 3,
+                        BinOp::Eq | BinOp::Ne if self.identity() => 2,
+                        _ => 1,
                     };
-                    let mut pending = self.pending.borrow_mut();
-                    let distance = pending.iter_mut().rev().nth(2).unwrap();
-                    distance.rhs = s.rhs;
-                    distance.variant =
-                        1 + usize::from(matches!(op, BinOp::Eq | BinOp::Ne) && self.identity());
-                    (s.lhs, s.rhs) = (lhs, rhs);
+                    let failed = || self.fail::<()>(span, "raw pointer operation").unwrap_err();
+                    self.build(usize, 0, Op::OffsetFrom, s.lhs)
+                        .ok_or_else(failed)?;
+                    {
+                        let mut pending = self.pending.borrow_mut();
+                        let distance = pending.last_mut().unwrap();
+                        distance.rhs = s.rhs;
+                        distance.variant = variant;
+                    }
+                    if variant == 1 {
+                        s.lhs = self.build(usize, 0, Op::Cast, s.lhs).ok_or_else(failed)?;
+                        s.rhs = self.build(usize, 0, Op::Cast, s.rhs).ok_or_else(failed)?;
+                    } else {
+                        // Symex folds this for two objects, not two addresses.
+                        s.op = Op::SameAddress;
+                        s.variant = usize::from(matches!(op, BinOp::Ne));
+                    }
                 }
             }
             // A borrow of a `()` field points at a fresh `()`.

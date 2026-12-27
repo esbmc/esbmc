@@ -811,6 +811,7 @@ private:
   expr2tc into_function(const expr2tc &pointer) const;
   expr2tc address(const expr2tc &pointer) const;
   expr2tc cast_address(const expr2tc &from, const expr2tc &value) const;
+  expr2tc same_address(const rust_statementt &value) const;
   void pointer_to_fn(const rust_statementt &object);
   void align_allocation(
     const expr2tc &pointer,
@@ -2570,6 +2571,30 @@ convertert::float_intrinsic(const rust_statementt &value) const
   invalid("malformed float intrinsic");
 }
 
+expr2tc same_object_or_null(const expr2tc &a, const expr2tc &b)
+{
+  return or2tc(
+    same_object2tc(a, b),
+    or2tc(
+      equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
+}
+
+// `==` or `!=` of raw pointers that satisfy distance_precondition: the
+// addresses of two live objects differ. Symex folds this if it knows the
+// objects, which it does not for the addresses alone.
+expr2tc convertert::same_address(const rust_statementt &value) const
+{
+  const expr2tc a = operand(value.lhs).first, b = operand(value.rhs).first;
+  if (!is_pointer_type(a) || !is_pointer_type(b))
+    invalid("comparison of non-pointers");
+  const auto address_of = [this](const expr2tc &pointer) {
+    return cast_address(pointer, typecast2tc(size_type2(), pointer));
+  };
+  const expr2tc same = and2tc(
+    same_object_or_null(a, b), equality2tc(address_of(a), address_of(b)));
+  return value.variant ? not2tc(same) : same;
+}
+
 std::pair<expr2tc, rust_typet>
 convertert::expression(const rust_statementt &value, size_t destination) const
 {
@@ -2649,12 +2674,14 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::offset:
     return {add2tc(lhs->type, lhs, rhs), reference};
   // Elements from rhs to lhs; the statement asserts they share an object.
-  // The driver also emits it before a raw pointer comparison (variant 1: a null
-  // operand is accepted).
+  // The driver also emits it before a raw pointer comparison (the other
+  // variants: a null operand is accepted).
   case rust_opt::offset_from:
     return {
       cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
       this->kind(destination)};
+  case rust_opt::same_address:
+    return {same_address(value), boolean};
   case rust_opt::int_to_ptr:
     return {typecast2tc(types[destination], lhs), this->kind(destination)};
   case rust_opt::ctlz:
@@ -3842,8 +3869,8 @@ void convertert::check_offset_bounds(
 
 // Both pointers lie in one object and, for `offset_from` ("Safety"), are in
 // bounds of it unless they are equal, at a distance in bytes that is an exact
-// multiple of the element's size. A comparison (variant 1, or 2 for `==` and
-// `!=`) has no such rules, and with null is defined for any pointer.
+// multiple of the element's size. A comparison (the other variants) has no such
+// rules, and with null is defined for any pointer.
 void convertert::distance_precondition(const rust_statementt &object)
 {
   const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
@@ -3859,17 +3886,20 @@ void convertert::distance_precondition(const rust_statementt &object)
       not2tc(and2tc(into_function(a), into_function(b))),
       "distance or comparison of function addresses");
   const bool comparison = object.variant != 0;
-  const expr2tc null_operand = and2tc(
-    constant_bool2tc(comparison),
-    or2tc(
-      equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
   // `==` and `!=`: bytes of two live objects have different addresses.
-  const expr2tc distinct = and2tc(
-    constant_bool2tc(object.variant == 2),
-    and2tc(within_extent(a), within_extent(b)));
-  require(
-    or2tc(or2tc(same_object2tc(a, b), null_operand), distinct),
-    "distance or comparison of pointers to different objects");
+  const auto live_byte = [&](const expr2tc &pointer) {
+    if (object.variant == 2)
+      return within_extent(pointer);
+    const type2tc offset = signed_size_type2();
+    return and2tc(
+      valid_object2tc(pointer),
+      equality2tc(pointer_offset2tc(offset, pointer), gen_zero(offset)));
+  };
+  expr2tc defined =
+    comparison ? same_object_or_null(a, b) : same_object2tc(a, b);
+  if (object.variant >= 2)
+    defined = or2tc(defined, and2tc(live_byte(a), live_byte(b)));
+  require(defined, "distance or comparison of pointers to different objects");
   if (comparison)
     return;
   const type2tc bytes = signed_size_type2();

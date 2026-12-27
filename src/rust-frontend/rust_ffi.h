@@ -119,6 +119,10 @@ enum class rust_opt : uint32_t
   // core's sorts stepping out of the slice by one element.
   offset = 55,
   slice_index_fail = 56,
+  // Variant 0 is `offset_from`. The others assert that a comparison of lhs and
+  // rhs is defined: 1 for pointers into one object, 2 also for bytes of two
+  // live objects (see `extent`), 3 also for the starts of two live objects that
+  // are not zero-sized.
   offset_from = 57,
   // The leading zero bits of lhs, an unsigned integer; ctlz_nonzero
   // asserts lhs is not zero.
@@ -270,7 +274,10 @@ enum class rust_opt : uint32_t
   float_max = 115,
   // The contract of `Vec::from_raw_parts` for the pointer lhs and the capacity
   // rhs, with elements of `overflow` bytes and alignment `variant`. Asserted.
-  vec_raw = 116
+  vec_raw = 116,
+  // Whether the raw pointers lhs and rhs, for which offset_from with variant 2
+  // or 3 holds, are equal or, with variant 1, not equal.
+  same_address = 117
 };
 
 template <typename T>
