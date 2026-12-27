@@ -46,9 +46,10 @@ limitations.
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | thin raw pointers (`*const T`, `*mut T` to sized `T`) as locals and fields; casts between them (`PtrToPtr`) and transmutes to `usize`; `&raw const`/`&raw mut` of any place; raw slice and `str` pointers (`len`, cast to their data pointer, unsized from `*mut [T; N]`) | `pointer_type2t`, as a reference (a raw slice pointer is the slice struct); `&raw` is `address_of2t`; casts are `typecast2t` (to `usize`: the object's address; from a raw slice pointer: its `data` member) | supported | `box_*`, `raw_pointer_*` | dereferencing one in the crate needs `unsafe` (`unsafe_raw_deref_*`); `NonNull`'s pattern type `*const T is !null` is its base type |
 | `hint::select_unpredictable` and the intrinsic of that name on scalars and thin raw pointers (core's `binary_search`, `binary_search_by`, `partition_point` on slices) | `if2t` on the condition, assigned to the result | supported (esbmc#12542) | `select_unpredictable_*`, `binary_search_*` | the unselected value has no drop glue; other types stay rejected |
-| thin raw pointer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) of pointers into one object, in the crate and in core bodies (`NonNull` equality, `offset_from_unsigned`'s precondition) | `code_assert2t(same_object2t(a, b))` ("distance or comparison of pointers to different objects", accepted when either operand is null), then both operands `typecast2t` to `size_type2()` temporaries compared as integers | supported | `raw_pointer_compare_*`, `const_alloc_shared_*`, `null_ptr_pass` | within one object the address order is the offset order, so the comparison is exact; across objects ESBMC's layout reserves one byte past each object and keeps each constant allocation apart, while natively the end of one object may be the start of the next and equal constants may be merged, so such a comparison fails the assertion instead of returning a layout-dependent result (`raw_pointer_compare_objects_fail`) |
+| thin raw pointer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) of pointers into one object, in the crate and in core bodies (`offset_from_unsigned`'s precondition) | `code_assert2t(same_object2t(a, b))` ("distance or comparison of pointers to different objects", accepted when either operand is null), then both operands `typecast2t` to `size_type2()` temporaries compared as integers | supported | `raw_pointer_compare_*`, `const_alloc_shared_*`, `null_ptr_pass` | within one object the address order is the offset order, so the comparison is exact; across objects ESBMC's layout reserves one byte past each object and keeps each constant allocation apart, while natively the end of one object may be the start of the next and equal constants may be merged, so such a comparison fails the assertion instead of returning a layout-dependent result (`raw_pointer_compare_objects_fail`) |
 | `==` and `!=` of thin raw pointers into two different objects, in the crate, `ptr::eq`, `ptr::addr_eq`, `ptr_eq` of `Rc`, `Arc` and their `Weak`s, `NonNull` | the assertion of the row above also accepts two pointers that are each `valid_object2t` with `pointer_offset2t` below the object's entry in the global array `__ESBMC_rust_extent`, indexed by `pointer_object2t`. The entry is the size of the object, assigned where the crate borrows a local or a static and where the heap allocates; 0 otherwise | supported (this PR) | `ptr_eq_*`, `ptr_order_objects_fail` | bytes of two live objects have different addresses in any layout. Whatever Rust leaves open still fails the assertion: one past the end, constants, zero-sized objects, types whose layout is not rustc's, ended or freed objects, a local moved out of and not borrowed again, locals of core's bodies, `<` and its like. `StorageLive` and `StorageDead` are lowered without `unsafe` too when a program has such a comparison. The result is `same_object2t` or a null operand, and equal addresses, so that symex folds it for two objects it knows |
 | `==` of pointers to two nodes of a `BTreeMap` or `BTreeSet`, with which `range` and `range_mut` find the end (esbmc#13657) | as in the row above, but each pointer must be `valid_object2t` with `pointer_offset2t` 0; `__ESBMC_rust_extent` is not used | supported (this PR) | `github_13657_*`, `btree_map_range_*` | such a pointer is to the start of a node on the heap, which is not zero-sized in any layout, so keys and values whose layout is not rustc's are accepted too |
+| `==` and `!=` of raw pointers and `NonNull`s that std compares for the crate: the elements of a `Vec`, array, slice, `VecDeque`, `LinkedList` or `BTreeMap` in `==`, `contains`, `starts_with`, `dedup` or `Iterator::eq` (esbmc#13705) | as in the row for two different objects: every `eq` of std has its assertion, whoever calls it (`ne` of pointers calls `eq`) | supported (this PR) | `github_13705_*`, `pointer_elements_*` | std compares the ends of a range with the operator in another function, whose assertion stays that of pointers into one object. `<` and its like on such elements still need one object |
 | raw pointer constants other than null and the address of a mutable static (`16 as *const u8`), wide raw pointer comparisons (`*const [T]`), other `unsafe` operations | none | rejected | `unsupported_raw_pointer_constant`, `unsupported_raw_slice_pointer_compare` | `unsupported_unsafe_*` for the unsafe operations; `unsupported Rust raw pointer operation` / `constant`: a wide comparison also compares the metadata |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
@@ -7056,7 +7057,7 @@ variant 3, and `same_address` is the comparison after its variants 2 and 3.
   Bitwuzla). Unit tests: 995/995. Built with LLVM 18.1.3.
 - Coverage: unmeasured.
 - Limitations: comparing two maps whose values are raw pointers stops with an internal compiler error, as on master
-  (esbmc#13705).
+  (esbmc#13705, fixed below).
 
 ## Derived `Debug` increment
 
@@ -7098,3 +7099,35 @@ Part of esbmc#13627. No irep2 extension, no FFI change, no C++ change and no sha
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row. A symbolic integer field with text after it takes over 100 s under Z3.
 - Next run: `{:?}` of text and `char` (escapes) and `debug_list`, which most derived impls need; then a precision and floats.
+
+## Pointers compared by std for the crate increment (esbmc#13705)
+
+`Lower::identity` walked up the callers named `eq` or `ne` and accepted a comparison of two objects only if it reached the
+crate. A closure on the way stopped the driver with an internal compiler error, as it has no name (`BTreeMap`'s `==`,
+`contains`, `dedup`), and another function, such as `equal` of slices, gave a false alarm (`==` of two `Vec`s, arrays or
+`VecDeque`s, `starts_with`). It now asks only for the name of the function that compares. No irep2 extension, no shared code,
+no FFI change.
+
+- Fixtures (new, 7): `github_13705_{pass,fail}`, `pointer_elements_eq_{pass,fail}`, `pointer_elements_past_end_fail`,
+  `pointer_elements_dangling_fail`, `pointer_elements_dedup_pass`.
+- GOTO (`pointer_elements_eq_fail`), in `eq` of `*const u8`: `ASSERT SAME-OBJECT(_3, _4) || _3 == 0 || _4 == 0 ||
+  VALID_OBJECT(_3) && (unsigned long int)(POINTER_OFFSET(_3)) < rust_extent[POINTER_OBJECT(_3)] && VALID_OBJECT(_4) &&
+  (unsigned long int)(POINTER_OFFSET(_4)) < rust_extent[POINTER_OBJECT(_4)]`, the same as `ASSUME`, then
+  `ASSIGN _0=(SAME-OBJECT(_3, _4) || _3 == 0 || _4 == 0) && (unsigned long int)_3 == (unsigned long int)_4`.
+- The driver's output is the same as on master for the other fixtures and for the 5416 crates of `scripts/vrs/`.
+- Native oracle: 5/7 agree with Bitwuzla's and with Z3's counterexamples. The other two, `pointer_elements_past_end_fail` and
+  `pointer_elements_dangling_fail`, pin a result Rust leaves open: natively the addresses are equal, so the crate's own
+  assertion on that line fails instead of ESBMC's. Miri was not run.
+- Kani 0.69.0: agrees on `pointer_elements_eq_{pass,fail}` and `pointer_elements_dedup_pass`; verifies the two that pin an open
+  result, as its layout keeps the addresses apart; not run on `github_13705_*`: it had no verdict in 60 s on the program of
+  esbmc#13705 (`unwind(5)`).
+- Mutation (both solvers): without `eq` in the list, `github_13705_pass`, `pointer_elements_eq_{pass,fail}` and
+  `pointer_elements_dedup_pass` fail; two objects accepted without their extents fail `pointer_elements_past_end_fail` and
+  `pointer_elements_dangling_fail`. Master fails all but `pointer_elements_dangling_fail`.
+- Rust fixtures, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 2790/2790, Z3 4.8.12 2779/2779 (11 are pinned to
+  Bitwuzla). Four of them (`memrchr_rfind_pass` under both solvers, `btree_map_remove_pass` and `chars_count_nondet_*` under
+  Z3) exceeded 120 s beside a build and passed when run again, in 19 to 72 s, as on master. Unit tests: 995/995. Built with
+  LLVM 18.1.3.
+- Coverage: unmeasured; no C++ line is added.
+- Limitations: `dedup` of a `Vec` of raw pointers needs `--incremental-bmc`: plain BMC gives no verdict in 60 s, while it does
+  for integers.
