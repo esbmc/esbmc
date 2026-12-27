@@ -8061,8 +8061,9 @@ violation in `strcmp`.
 Unit tests 1109/1109. Of the 2485 programs that define a class and the five new tests, 27 are KNOWNBUG and still fail, and
 `ir_ieee_augassign_int_to_float_cvc5` needs a solver that was not built. Under Bitwuzla or the solver their flags name the other 2462
 pass. Under Z3 eight give no verdict in 100 s, on master either. After a merge of a newer master the unit tests and 430 of the tests were
-repeated under both solvers; one more, `complex_nondet`, gives no verdict under Z3, on master either. Not run: the THOROUGH tests, the
-python and numpy tests outside these, SV-COMP, an instrumented coverage build.
+repeated under both solvers; one more, `complex_nondet`, gives no verdict under Z3, on master either. After a second merge, which brought in
+entries 264 and 265, the unit tests and 276 of the tests pass, the latter under both solvers, and the `--goto-functions-only` output of 722 is
+identical to master's. Not run: the THOROUGH tests, the python and numpy tests outside these, SV-COMP, an instrumented coverage build.
 
 ## 264. The annotation checks of `--is-instance-check` read the IREP2 type (2026-12-27)
 
