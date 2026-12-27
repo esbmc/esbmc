@@ -1203,6 +1203,15 @@ bool python_converter::annotation_yields_to_rhs(
   // sites, e.g. `a = heappop(h)` on a heap of tuples (#8359).
   if (inferred && tuple_handler_->is_tuple_type(rhs.type()))
     return true;
+  // CPython does not apply the annotation: a tuple keeps its own shape, as
+  // the loop unrolling writes `x: tuple[int] = item` for each item. Only on
+  // the straight-line spine, where no path skips the retype.
+  if (
+    block_nesting_ == function_body_depth_ + 1 &&
+    tuple_handler_->is_tuple_type(rhs.type()) &&
+    ast_node["annotation"].value("_type", std::string()) == "Subscript" &&
+    ast_node["annotation"]["value"].value("id", std::string()) == "tuple")
+    return true;
 
   return ast_node["annotation"].value("id", std::string()) == "Any" &&
          (inferred || ast_node.value("esbmc_synthesized", false) ||
