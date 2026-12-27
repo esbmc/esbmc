@@ -1248,6 +1248,11 @@ void value_sett::get_value_set_rec(
   {
     const byte_update2t &bu = to_byte_update2t(expr);
     get_value_set_rec_cached(bu.source_value, dest, suffix, original_type);
+    /* The bytes written may be a pointer's, as when memcpy copies one into an
+     * integer (#13399) or a struct of pointers is stored over an integer array
+     * (#13397); a read of them back must still find its object. */
+    get_written_bytes_value_set(
+      bu.update_value, bu.update_value->type, "", dest, original_type);
     return;
   }
 
@@ -1459,6 +1464,48 @@ void value_sett::get_byte_extract_value_set(
          ns))
     get_value_set_rec_cached(
       be.source_value, dest, path + suffix, original_type);
+}
+
+/* Where the bytes land in the updated value is not tracked, so each object
+ * joins with an unknown offset. A struct's or an array's pointers are kept
+ * under its member paths, which are walked as carry() walks them. */
+void value_sett::get_written_bytes_value_set(
+  const expr2tc &value,
+  const type2tc &type,
+  const std::string &suffix,
+  object_mapt &dest,
+  const type2tc &original_type) const
+{
+  const type2tc t = is_symbol_type(type) ? ns.follow(type) : type;
+  if (is_struct_type(t) || is_union_type(t))
+  {
+    const std::vector<type2tc> members = struct_union_members(t);
+    const std::vector<irep_idt> names = struct_union_member_names(t);
+    for (std::size_t i = 0; i < members.size(); ++i)
+      get_written_bytes_value_set(
+        value,
+        members[i],
+        suffix + "." + names[i].as_string(),
+        dest,
+        original_type);
+    return;
+  }
+  if (is_array_type(t))
+  {
+    get_written_bytes_value_set(
+      value, to_array_type(t).subtype, suffix + "[]", dest, original_type);
+    return;
+  }
+
+  object_mapt written;
+  get_value_set_rec_cached(value, written, suffix, original_type);
+  for (const auto &it : written)
+  {
+    objectt object = it.second;
+    object.offset_is_set = false;
+    object.offset_alignment = 1;
+    insert(dest, it.first, object);
+  }
 }
 
 void value_sett::get_byte_stitching_value_set(

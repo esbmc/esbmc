@@ -773,6 +773,13 @@ public:
     const nlohmann::json *source_node,
     const exprt &source_list);
 
+  /// The elements of the list display @p node, which @p list_operand holds.
+  std::vector<exprt>
+  display_elems(const nlohmann::json &node, const exprt &list_operand);
+  /// The first of display_elems, or the first `elts` entry converted.
+  exprt
+  first_display_elem(const nlohmann::json &node, const exprt &list_operand);
+
   /// True when a list's declaring literal still describes its contents.
   bool literal_still_describes_list(
     const exprt &source_list,

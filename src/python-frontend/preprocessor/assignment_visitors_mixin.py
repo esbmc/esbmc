@@ -63,6 +63,23 @@ class AssignmentVisitorsMixin:
 
         return node
 
+    def _bind_index_rebound_by_value(self, node):
+        """`xs[i] += (i := 1)` stores to the item its index named before the
+        value ran (#13225), so bind an index that a walrus in the value
+        rebinds to a temporary first, and return the assignment."""
+        index = node.target.slice
+        rebound = {n.target.id for n in ast.walk(node.value) if isinstance(n, ast.NamedExpr)}
+        if isinstance(index, ast.Slice) or not any(
+                isinstance(n, ast.Name) and n.id in rebound for n in ast.walk(index)):
+            return []
+        name = f"ESBMC_operand_{self.listcomp_counter}"
+        self.listcomp_counter += 1
+        self.known_variable_types[name] = self._infer_type_from_value(index)
+        assign = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=index)
+        ast.copy_location(assign, node)
+        node.target.slice = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), index)
+        return [ast.fix_missing_locations(assign)]
+
     def visit_AugAssign(self, node):
         """Lower augmented assignment into simple assignment when needed."""
         if isinstance(node.target, ast.Subscript) and isinstance(node.target.value, ast.Name):
@@ -76,7 +93,7 @@ class AssignmentVisitorsMixin:
         if not isinstance(node.target, ast.Subscript):
             return node
 
-        pre_stmts = []
+        pre_stmts = self._bind_index_rebound_by_value(node)
         if (isinstance(node.target.value, ast.Name)
                 and node.target.value.id in self._defaultdict_factory):
             dict_name = node.target.value.id
