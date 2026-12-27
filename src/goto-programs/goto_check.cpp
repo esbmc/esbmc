@@ -151,16 +151,12 @@ protected:
 
   expr2tc build_python_isinstance_check(
     const expr2tc &value_expr,
-    const typet &annotated_type) const;
+    const type2tc &annotated_type) const;
 
   expr2tc build_python_is_none_check(const expr2tc &value_expr) const;
 
   /// The Optional struct @p value_expr is, or points to, or nil.
   expr2tc python_optional_struct(const expr2tc &value_expr) const;
-
-  typet resolve_python_effective_type(const typet &annotated_type) const;
-
-  expr2tc build_python_type_operand(const typet &type) const;
 
   /// Solidity 0.8 checked arithmetic reverts when @p expr does not hold; like
   /// any other revert, that ends the path.
@@ -1019,9 +1015,11 @@ expr2tc goto_checkt::build_python_type_assertion(
 
   std::vector<expr2tc> checks;
   bool allow_none = false;
-  for (const auto &annot_type : symbol.python_annotation_types)
+  const type2tc none = migrate_type(none_type());
+  for (const typet &annotation : symbol.python_annotation_types)
   {
-    if (annot_type == none_type())
+    const type2tc annot_type = migrate_type(annotation);
+    if (annot_type == none)
     {
       allow_none = true;
       continue;
@@ -1050,23 +1048,23 @@ expr2tc goto_checkt::build_python_type_assertion(
 
 expr2tc goto_checkt::build_python_isinstance_check(
   const expr2tc &value_expr,
-  const typet &annotated_type) const
+  const type2tc &annotated_type) const
 {
   if (should_skip_type_assertion(annotated_type))
     return expr2tc();
 
-  typet effective = resolve_python_effective_type(annotated_type);
-  expr2tc type_operand = build_python_type_operand(effective);
-  if (is_nil_expr(type_operand))
-    return expr2tc();
+  // A list or an instance is annotated by a pointer to its struct.
+  type2tc effective = ns.follow(annotated_type);
+  if (is_pointer_type(effective))
+  {
+    const type2tc pointee = ns.follow(to_pointer_type(effective).subtype);
+    if (is_struct_type(pointee))
+      effective = pointee;
+  }
 
-  return isinstance2tc(value_expr, type_operand);
-}
-
-static bool is_optional_struct(const type2tc &type)
-{
-  return is_struct_type(type) &&
-         to_struct_type(type).name.as_string().rfind("tag-Optional_", 0) == 0;
+  return is_empty_type(effective)
+           ? expr2tc()
+           : isinstance2tc(value_expr, gen_zero(effective));
 }
 
 expr2tc goto_checkt::python_optional_struct(const expr2tc &value_expr) const
@@ -1097,57 +1095,6 @@ expr2tc goto_checkt::build_python_is_none_check(const expr2tc &value_expr) const
     return gen_true_expr();
 
   return expr2tc();
-}
-
-typet goto_checkt::resolve_python_effective_type(
-  const typet &annotated_type) const
-{
-  typet effective = ns.follow(annotated_type);
-
-  if (effective.id() == "pointer")
-  {
-    typet pointed = ns.follow(effective.subtype());
-    if (pointed.is_symbol())
-    {
-      const symbolt *type_symbol = ns.lookup(pointed);
-      if (type_symbol != nullptr)
-        pointed = type_symbol->get_type();
-    }
-
-    if (pointed.id() == "struct")
-      effective = pointed;
-  }
-
-  if (effective.id() == "symbol")
-  {
-    const symbolt *type_symbol = ns.lookup(effective);
-    if (type_symbol != nullptr)
-      effective = type_symbol->get_type();
-  }
-
-  return effective;
-}
-
-expr2tc goto_checkt::build_python_type_operand(const typet &type) const
-{
-  typet followed = ns.follow(type);
-
-  // Empty type means we don't have enough information to build a meaningful
-  // isinstance operand. Skip and let the caller drop this check.
-  if (followed.id() == "empty")
-    return expr2tc();
-
-  if (followed.id() == "symbol")
-  {
-    const symbolt *symbol = ns.lookup(followed);
-    if (symbol == nullptr)
-      return expr2tc();
-    type2tc symbol_type = migrate_symbol_type(*symbol);
-    return symbol2tc(symbol_type, symbol->id);
-  }
-
-  type2tc type2 = migrate_type(followed);
-  return gen_zero(type2);
 }
 
 void goto_checkt::pointer_rel_check(

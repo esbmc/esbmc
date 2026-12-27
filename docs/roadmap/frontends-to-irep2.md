@@ -8033,6 +8033,35 @@ KNOWNBUG and still fail. Under Bitwuzla or the solver their flags name the other
 eight more give no verdict within 100 s and 15 GB, on master either. After a move to a newer master the unit tests, the Bitwuzla run and, under
 Z3, only the new tests were repeated, with the same result. Not run: the full python and numpy labels, SV-COMP, an instrumented coverage build.
 
+## 264. The annotation checks of `--is-instance-check` read the IREP2 type (2026-12-27)
+
+`goto_check.cpp` adds a check that an assigned value is an instance of the annotated type. It followed and compared the legacy annotation,
+and migrated only the operand it built. It now migrates the annotation first and works on the `type2tc`. `should_skip_type_assertion`, the
+test for an annotation that admits no check, takes a `type2tc`, and `is_optional_struct` moves next to it, as `goto_check.cpp` had a copy. The
+Python frontend holds a `typet` and asks `type_utils::should_skip_type_assertion`, which does not migrate a member or a pointee, as
+`migrate_type` crashes on an array without a size. Two branches on a symbol type after `ns.follow` go: `follow` never returns one. No check
+was dropped. Entry 263 is #13642. Still legacy: `symbolt::python_annotation_types`, which holds `typet`s, `build_isinstance_check` in
+`python_typechecking.cpp`, and the `Optional_` search in `python_lambda.cpp`.
+
+Two cases differ on paper. A pointer without a pointee migrates to a pointer to the empty type, for which no check is made. An `Optional`
+struct is migrated before it is skipped, so one holding an array without a size would crash. No program was found whose annotation has either
+type.
+
+Evidence: an instrumented build compared the old and new answer at each call over 1200 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, run with `--is-instance-check`: the 446 that use `Any`, `Optional`, `Union` or the flag,
+and a sample of the other annotated ones. None of 88785 annotations in `goto_check.cpp` and 41909 calls in the frontend disagrees. The
+`--goto-functions-only` output of 600 of them, with the flag, is identical to master's, apart from timings, temporary paths, `__file__`,
+`unpack` and `compvar` names.
+
+The answers were then broken one at a time. The new `irep2_annotation_class{,_fail}` and `irep2_annotation_list_rebound{,_fail}` change result
+when `goto_check.cpp` makes no check, `irep2_annotation_class` when `None` is not recognised, `irep2_annotation_list_rebound` when the pointer
+to the list struct is not followed, `irep2_annotation_quoted_optional{,_fail}` when an `Optional` struct is checked, and
+`irep2_annotation_without_check{,_fail}` when the frontend checks an `Any` or an unresolved annotation. Only the unit test pins that
+`goto_check.cpp` skips those two, and that the frontend skips an `Optional` struct.
+
+Three defects of the flag, on master too, are not fixed here. `a: A = A()` inside a function is reported as a violation, although it is not at
+module level. `d: "int | None" = None; d = 3` crashes. `x: int = 7; x /= 2` is not reported.
+
 ## 265. The comparisons of two struct names read the IREP2 type (2026-12-27)
 
 Entry 262 left the comparisons of two tags and the `Optional_` search in `python_lambda.cpp`. Three places compared legacy tags: the test that

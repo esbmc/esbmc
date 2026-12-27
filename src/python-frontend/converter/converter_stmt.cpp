@@ -9402,7 +9402,7 @@ void python_converter::get_var_assign(
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());
       if (
         !annotation_types.empty() &&
-        !should_skip_type_assertion(annotated_type))
+        !type_utils::should_skip_type_assertion(annotated_type))
       {
         annotated_type = annotation_types.front();
         can_emit_annotation_check = true;
@@ -9532,7 +9532,7 @@ void python_converter::get_var_assign(
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());
       if (
         !annotation_types.empty() &&
-        !should_skip_type_assertion(lhs_symbol->get_type()))
+        !type_utils::should_skip_type_assertion(lhs_symbol->get_type()))
       {
         annotated_type = annotation_types.front();
         can_emit_annotation_check = true;
@@ -9546,7 +9546,7 @@ void python_converter::get_var_assign(
   if (
     type_assertions_enabled() && can_emit_annotation_check &&
     annotation_candidates.empty() &&
-    !should_skip_type_assertion(annotated_type))
+    !type_utils::should_skip_type_assertion(annotated_type))
     annotation_candidates.push_back(annotated_type);
 
   const bool has_value = has_non_null_value(ast_node);

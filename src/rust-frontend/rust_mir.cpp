@@ -377,8 +377,8 @@ expr2tc cast(const type2tc &to, const expr2tc &from)
     return typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_EVEN));
   if (is_struct_type(from) && is_struct_type(to))
   {
-    // A raw slice pointer as one of another element type, or a dyn pointer
-    // upcast: same address and length or tag.
+    // A raw slice pointer as one of another element type, or a dyn pointer as
+    // one with other auto traits: same address and length or tag.
     const auto &source = to_struct_type(from->type);
     return constant_struct2tc(
       to,
@@ -707,6 +707,7 @@ private:
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   expr2tc unsize(const rust_statementt &value, size_t type) const;
   expr2tc unsize_tail_struct(const rust_statementt &value, size_t type) const;
+  expr2tc dyn_upcast(const rust_statementt &value, size_t type) const;
   void declare_tail_struct(const rust_type_infot &info, size_t i);
   type2tc with_tail(size_t type, uint64_t align) const;
   uint64_t tail_offset(size_t type, uint64_t align) const;
@@ -826,6 +827,7 @@ private:
   void valid_range(const rust_statementt &object);
   expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
   expr2tc valid_tag(const expr2tc &value, size_t type) const;
+  void check_payload(const rust_operandt &value, const locationt &loc);
   expr2tc valid_enum(
     const expr2tc &value,
     size_t type,
@@ -1163,6 +1165,12 @@ type2tc convertert::struct_type(
 {
   const std::string tag = "tag-" + text(info.name);
   validate_slice(info.offsets);
+  validate_slice(info.niche_values);
+  validate_slice(info.absent);
+  validate_slice(info.uninhabited);
+  validate_slice(info.niche_path);
+  if (info.niche_path.size)
+    index(info.untagged + 1, fields.size());
   std::vector<uint64_t> offsets = natural_offsets(fields);
   if (info.offsets.size)
   {
@@ -1170,22 +1178,19 @@ type2tc convertert::struct_type(
       invalid("field offset count mismatch");
     offsets.assign(info.offsets.data, info.offsets.data + info.offsets.size);
     offsets.push_back(info.length);
-    validate_slice(info.niche_values);
-    validate_slice(info.absent);
-    validate_slice(info.uninhabited);
-    validate_slice(info.niche_path);
-    if (info.niche_path.size)
-      index(info.untagged + 1, fields.size());
     if (info.kind == rust_typet::enum_)
       overlap_payloads(tag, fields, field_names, offsets);
-    if (info.niche_path.size)
-    {
-      if (info.niche_values.size != info.discriminants.size)
-        invalid("malformed niche");
-      fields.erase(fields.begin());
-      field_names.erase(field_names.begin());
+  }
+  if (info.niche_path.size)
+  {
+    if (info.niche_values.size != info.discriminants.size)
+      invalid("malformed niche");
+    fields.erase(fields.begin());
+    field_names.erase(field_names.begin());
+    if (info.offsets.size)
       offsets.erase(offsets.begin());
-    }
+    else
+      offsets = natural_offsets(fields);
   }
   field_order[tag] = memory_order(offsets, fields);
   // Only `repr(packed)` aligns a struct of rustc's layout less than its fields.
@@ -1551,6 +1556,14 @@ convertert::slice_pointer(const rust_statementt &value, size_t type) const
     types[type], std::vector<expr2tc>{cast(data_type, data), len});
 }
 
+// Whether the payload of a variant ends in a flag that building it sets.
+bool has_built_flag(const rust_type_infot &payload)
+{
+  return payload.field_names.size &&
+         text(payload.field_names.data[payload.field_names.size - 1]) ==
+           "#built";
+}
+
 // The inactive payloads are zero; they are never read.
 expr2tc convertert::variant(const rust_statementt &value, size_t type) const
 {
@@ -1564,8 +1577,11 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
       info.discriminants.data[2 * (active - 1)],
       info.discriminants.data[2 * (active - 1) + 1]));
   expr2tc tag;
-  const auto &fields = mir.types.data[info.fields.data[active]].fields;
-  if (
+  const auto &built = mir.types.data[info.fields.data[active]];
+  const auto &fields = built.fields;
+  if (has_built_flag(built))
+    tag = constant(rust_typet::boolean, 1);
+  else if (
     niche && active != info.untagged + 1 &&
     struct_union_get_component_number(types[type], "payload"))
     tag = constant(
@@ -2094,6 +2110,57 @@ expr2tc convertert::tail_metadata(
     size_type2(), BigInt(value.value | log2 << dyn_align_shift));
 }
 
+// A pointer to a `dyn`, or to a struct that ends in one, as a pointer to a
+// `dyn` of a supertrait, where each concrete type has another tag. A tag that
+// is invalid for the source, such as that of an unrelated trait, stays invalid.
+expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const size_t from = mir.types.data[source_type].pointee;
+  const size_t to = mir.types.data[type].pointee;
+  if (
+    kind(source_type) != rust_typet::reference ||
+    kind(type) != rust_typet::reference || kind(from) != kind(to) ||
+    tail_kind(from) != rust_typet::dyn_ || tail_kind(to) != rust_typet::dyn_)
+    invalid("upcast of a non-dyn reference");
+  const auto &coerced = mir.types.data[tail(from)].discriminants;
+  const auto &upcast = mir.types.data[tail(to)].discriminants;
+  const auto constant = [](uint64_t tag) {
+    return constant_int2tc(size_type2(), BigInt(tag));
+  };
+  const uint64_t mask = (1ull << dyn_align_shift) - 1;
+  const expr2tc metadata = member2tc(size_type2(), source, "vtable");
+  const bool has_align = kind(to) == rust_typet::tail_struct;
+  const expr2tc tag =
+    has_align ? bitand2tc(size_type2(), metadata, constant(mask)) : metadata;
+  const expr2tc align = bitand2tc(size_type2(), metadata, constant(~mask));
+
+  bool same_vtables = true;
+  expr2tc result = constant(mask);
+  for (size_t i = 0; i + 1 < coerced.size; i += 2)
+  {
+    size_t j = 0;
+    while (j + 1 < upcast.size && upcast.data[j + 1] != coerced.data[i + 1])
+      j += 2;
+    if (j + 1 >= upcast.size)
+      invalid("upcast to a dyn without the vtable of a type");
+    same_vtables &= upcast.data[j] == coerced.data[i];
+    const expr2tc target = constant(upcast.data[j]);
+    result = if2tc(
+      size_type2(),
+      equality2tc(tag, constant(coerced.data[i])),
+      has_align ? bitor2tc(size_type2(), align, target) : target,
+      result);
+  }
+  return constant_struct2tc(
+    types[type],
+    std::vector<expr2tc>{
+      typecast2tc(
+        to_struct_type(types[type]).members[0],
+        member2tc(to_struct_type(source->type).members[0], source, "data")),
+      same_vtables ? metadata : result});
+}
+
 // Where the tail of the tail_struct `type` starts, given its metadata: a slice
 // starts at one offset, a `dyn` at one for each alignment.
 expr2tc convertert::tail_start(size_t type, const expr2tc &metadata) const
@@ -2481,7 +2548,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
   case rust_opt::dyn_upcast:
-    return {cast(types[destination], lhs), reference};
+    return {dyn_upcast(value, destination), reference};
   case rust_opt::unsize_tail_struct:
     return {unsize_tail_struct(value, destination), reference};
   case rust_opt::length:
@@ -2812,6 +2879,9 @@ void convertert::lower_statement(const rust_statementt &object)
     invalid("assignment type mismatch");
   switch (object.op)
   {
+  case rust_opt::discriminant:
+    check_payload(object.lhs, loc);
+    break;
   case rust_opt::checked_add:
   case rust_opt::checked_sub:
   case rust_opt::checked_mul:
@@ -4802,6 +4872,31 @@ expr2tc convertert::valid_tag(const expr2tc &value, size_t type) const
     if (!is_uninhabited(info, v))
       variants.push_back(has_variant(value, type, v));
   return variants.empty() ? gen_false_expr() : disjunction(variants);
+}
+
+// Asserts that the payload of the active variant was built, if the payloads
+// each have a place of their own. In Rust they overlap, so a write to the niche
+// of one that makes another active leaves bytes in it that are not there here.
+void convertert::check_payload(
+  const rust_operandt &object,
+  const locationt &loc)
+{
+  const auto [value, type] = place(object);
+  const auto &info = mir.types.data[type];
+  for (size_t v = 0; v + 1 < info.fields.size; ++v)
+  {
+    const size_t payload = info.fields.data[v + 1];
+    const auto &variant = mir.types.data[payload];
+    if (!has_built_flag(variant) || is_uninhabited(info, v))
+      continue;
+    auto check = loc;
+    check.comment(
+      "write to a niche activates a variant that holds data (unsupported)");
+    const expr2tc built =
+      field(field(value, type, v + 1), payload, variant.fields.size - 1);
+    body.push_back(code_assert2tc(
+      or2tc(not2tc(has_variant(value, type, v)), truth(built)), check));
+  }
 }
 
 // An enum holds the tag of an inhabited variant and a valid payload of it. A
