@@ -429,7 +429,7 @@ type_handler::get_var_classname(const nlohmann::json &value_node) const
       if (ann_type.is_pointer())
         ann_type = ann_type.subtype();
       if (ann_type.is_struct())
-        return get_class_name(to_struct_type(ann_type).tag().as_string());
+        return get_class_name(struct_name_of(ann_type).as_string());
     }
   }
 

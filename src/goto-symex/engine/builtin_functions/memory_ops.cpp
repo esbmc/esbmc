@@ -205,8 +205,20 @@ static inline expr2tc gen_byte_expression(
    */
 
   if (is_pointer_type(type))
+  {
+    // Zero bytes over the whole pointer make the null pointer. Building it
+    // byte by byte instead makes the solver turn the pointer into an integer
+    // and back at every byte (#13479).
+    expr2tc byte = typecast2tc(get_uint8_type(), value);
+    simplify(byte);
+    if (
+      offset == 0 && num_of_bytes >= type_byte_size(type).to_uint64() &&
+      is_constant_int2t(byte) && to_constant_int2t(byte).value.is_zero())
+      return gen_zero(type);
+
     return gen_byte_expression_byte_update(
       type, src, value, num_of_bytes, offset);
+  }
 
   expr2tc result = gen_zero(type);
   auto value_downcast = typecast2tc(get_uint8_type(), value);
