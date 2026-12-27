@@ -6300,7 +6300,7 @@ exprt function_call_expr::handle_general_function_call()
 
   if (
     std::optional<exprt> early =
-      build_positional_arguments(call, param_offset, location, func_symbol))
+      positional_arguments_or_raise(call, param_offset, location, func_symbol))
     return *early;
 
   return finalize_call(call, param_offset, location, func_symbol, obj_symbol);
@@ -8878,6 +8878,48 @@ exprt function_call_expr::coerce_tagged_argument(
   throw std::runtime_error(
     "passing a value of this type to a dynamically-typed parameter is not "
     "yet supported");
+}
+
+// range(x) for a local x bound once, to a float literal, raises the TypeError
+// CPython raises. Any other float name may hold an int at run time: a
+// parameter whose annotation CPython does not enforce, or a name rebound.
+std::optional<exprt>
+function_call_expr::float_range_bound(const symbolt &callee) const
+{
+  if (callee.name != "ESBMC_range_has_next_")
+    return std::nullopt;
+  for (const nlohmann::json &arg_node : call_["args"])
+  {
+    const symbolt *sym =
+      arg_node.value("_type", "") == "Name"
+        ? converter_.find_symbol(
+            converter_.get_expr(arg_node).identifier().as_string())
+        : nullptr;
+    if (
+      !sym || sym->is_parameter || !sym->get_value().is_constant() ||
+      !is_floatbv_type(scalar_probe_type(sym->get_value().type())) ||
+      json_utils::has_multiple_assignments_in_scope(
+        arg_node["id"],
+        converter_.get_current_func_name(),
+        converter_.get_ast_json()))
+      continue;
+    exprt raise = converter_.get_exception_handler().gen_exception_raise(
+      "TypeError", "'float' object cannot be interpreted as an integer");
+    raise.location() = converter_.get_location_from_decl(call_);
+    return raise;
+  }
+  return std::nullopt;
+}
+
+std::optional<exprt> function_call_expr::positional_arguments_or_raise(
+  code_function_callt &call,
+  size_t param_offset,
+  const locationt &location,
+  const symbolt *func_symbol)
+{
+  if (std::optional<exprt> raise = float_range_bound(*func_symbol))
+    return raise;
+  return build_positional_arguments(call, param_offset, location, func_symbol);
 }
 
 // CPython does not enforce the annotation and the callee sees the float, so
