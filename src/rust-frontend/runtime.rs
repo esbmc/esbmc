@@ -139,16 +139,6 @@ pub mod format {
             self.grow(1);
         }
         #[inline]
-        fn fill(&mut self, _: u8, count: usize, width: usize) {
-            let mut i = 0;
-            while i < width {
-                if i < count {
-                    self.grow(1);
-                }
-                i += 1;
-            }
-        }
-        #[inline]
         fn write_digits(&mut self, _: &[u8], count: usize) {
             self.grow(count);
         }

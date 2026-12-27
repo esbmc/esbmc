@@ -6832,10 +6832,10 @@ Two false proofs, one named by the `write!` increment. The `String` of `format!`
 argument, so that a later `push_str` that moves std's did not move it, and its bytes after the text were initialised.
 No irep2 extension, no FFI change, no C++ change and no shared code.
 
-- Fixtures (new, 11, and `format_dangling_fail`, now `CORE`): `format_capacity_*`, `format_dangling_*`,
+- Fixtures (new, 13, and `format_dangling_fail`, now `CORE`): `format_capacity_*`, `format_dangling_*`,
   `format_spare_capacity_fail`, `format_symbolic_{bool,char}_*` and `unsupported_format_debug_text`. Master proves the four `_fail`
   ones about the buffer (`format_capacity_fail`, `format_dangling_*fail`, `format_spare_capacity_fail`) under both solvers,
-  and reaches no verdict in 20 s for the four symbolic ones.
+  and reaches no verdict in 20 s for `format_symbolic_{bool,char}_*`. It passes `format_capacity_symbolic_*`.
 - GOTO (`format_dangling_pass`, `Size::grow`, checks for uninitialised memory left out): `ASSERT !_3_overflow // attempt to add
   with overflow`, `self->len=_3`, `_4=_5 > _6`, `IF _4 == 0 THEN GOTO 1`, `_11=_10 * 2`, `_8=max(_9, _12)`, `_7=max(_8, 8)`,
   `self->capacity=_7`.
@@ -6845,15 +6845,15 @@ No irep2 extension, no FFI change, no C++ change and no shared code.
   `format_width_symbolic_pass`.
 - `oracle/format_options.rs` compares the text and now also the capacity of `format!` with std's: 7542678 comparisons agree,
   `write!` ones included.
-- Rust fixtures, `testing_tool.py --timeout 120`, 3 jobs, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2674/2676, Z3 4.8.12
-  2666/2667; 9 are pinned to Bitwuzla. `memrchr_rfind_pass` (both solvers) and `hash_set_growth_tombstone_fail`
+- Rust fixtures, `testing_tool.py --timeout 120`, 3 jobs, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2676/2678, Z3 4.8.12
+  2668/2669; 9 are pinned to Bitwuzla. `memrchr_rfind_pass` (both solvers) and `hash_set_growth_tombstone_fail`
   (`THOROUGH`) exceeded 120 s beside other jobs; alone they verify in 75 s, 89 s and 98 s. The driver writes the same MIR
   as master for each of the other 2618 fixtures. Unit tests: 995/995. Built with LLVM 18.1.3.
-- Native oracle: 53/57 of the fixtures whose MIR changed agree. The undefined behaviour of `format_dangling_fail`,
+- Native oracle: 55/59 of the fixtures whose MIR changed agree. The undefined behaviour of `format_dangling_fail`,
   `format_dangling_literal_fail`, `format_spare_capacity_fail` and `string_write_dangling_fail` does not panic; Miri
   (nightly-2026-05-01, Tree Borrows for the third) reports it in all 4.
-- Kani 0.69.0, on 10 of the new fixtures and `format_dangling_fail`: 6 agree, 2 of them with another message; the other 5
-  (`format_capacity_{pass,fail}`, `format_dangling_pass`, `format_spare_capacity_fail`, `format_symbolic_bool_pass`) give no
+- Kani 0.69.0, on 12 of the new fixtures and `format_dangling_fail`: 6 agree, 2 of them with another message; the other 7
+  (`format_capacity_{pass,fail}`, `format_capacity_symbolic_*`, `format_dangling_pass`, `format_spare_capacity_fail`, `format_symbolic_bool_pass`) give no
   verdict in 120 s.
 - Mutation (Bitwuzla): each of 18 mutants fails a fixture. The first capacity: literal text not doubled, always counted, a
   limit of 8 or 17 for 16, doubled without a placeholder. The growth: no doubling, no least capacity, not to the needed
@@ -6871,6 +6871,7 @@ No irep2 extension, no FFI change, no C++ change and no shared code.
 | rejected by rustc | 434 (53.6%) | 434 (53.6%) |
 
 - Coverage: no C++ line is added; the driver's is unmeasured.
-- Limitations: text of symbolic length still needs `--incremental-bmc`. Those of the matrix rows on `format!` remain.
+- Limitations: long texts are slower than before, as each byte is written alone: `{n:>500}` takes 3 s instead of 1 s, a
+  literal of 1000 bytes 7 s instead of 1 s, `{n:>3000}` 47 s. Text of symbolic length still needs `--incremental-bmc`. Those of the matrix rows on `format!` remain.
 - Next run: a removed entry's bucket taken by a new entry (`hash_map_bucket_reuse_fail`, esbmc#13681), a false proof; then
   user `Display` impls in `format!` (esbmc#13627).
