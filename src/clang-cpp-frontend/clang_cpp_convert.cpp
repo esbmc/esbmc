@@ -2250,9 +2250,13 @@ clang_cpp_convertert::nontrivial_destructor(const clang::CXXRecordDecl *rec)
   const clang::CXXDestructorDecl *d = rec ? rec->getDestructor() : nullptr;
   if (!d || d->isTrivial())
     return nullptr;
-  std::string name, id;
-  get_decl_name(*d, name, id);
-  return ns.lookup(irep_idt(id));
+  // ~X may have no symbol yet, e.g. when converting a method of X whose
+  // signature names a template over X destroys an X member first (#13442):
+  // declare it from its signature, as get_member_expr does.
+  const symbolt *sym = nullptr;
+  if (get_method_declaration(*d, sym))
+    return nullptr;
+  return sym;
 }
 
 static code_function_callt destructor_call(const symbolt &sym, exprt arg)
