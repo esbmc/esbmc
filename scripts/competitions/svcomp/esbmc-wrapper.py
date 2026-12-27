@@ -615,6 +615,9 @@ def get_command_line(strat, prop, arch, benchmark, dargs, esbmc_ci, keep_loops=F
     command_line += "--malloc-zero-is-null "
   elif prop == Property.memcleanup:
     command_line += "--no-pointer-check --no-bounds-check --memory-leak-check --no-assertions "
+    # The property wants all memory freed before the program terminates, by
+    # exit() as well (#13306).
+    command_line += "--exit-memory-leak "
   elif prop == Property.reach:
     command_line += "--enable-unreachability-intrinsic "
     command_line += "--no-pointer-check --interval-analysis --no-bounds-check "

@@ -1689,6 +1689,10 @@ conversion with no field width. `--no-abnormal-memory-leak` limits
 `--memory-leak-check` to normal termination, so memory still allocated when the
 program calls `abort()` is not reported as leaked.
 
+`--memory-leak-check` does not check for leaks when the program calls `_exit()`,
+or `exit()` with no `atexit` handler registered, since the system reclaims the
+memory. `--exit-memory-leak` adds the check to both.
+
 `--conv-assert-to-assume` assumes some checks instead of asserting them, so a
 path that would fail one is dropped rather than reported. It covers the checks
 on a dereference through a pointer (including the bounds of the array it points

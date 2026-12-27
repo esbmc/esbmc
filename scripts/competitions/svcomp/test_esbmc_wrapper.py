@@ -1740,6 +1740,23 @@ class PointerArithCheckTest(unittest.TestCase):
         self.assertNotIn("--no-bounds-check", self.command(wrapper.Property.memory))
 
 
+class ExitMemoryLeakTest(unittest.TestCase):
+    """valid-memcleanup wants all memory freed at exit() too; valid-memtrack
+    does not (#13306)."""
+
+    def command(self, prop):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { return 0; }\n")
+            f.flush()
+            return wrapper.get_command_line("kinduction", prop, 64, f.name, "", False)
+
+    def test_memcleanup_checks_at_exit(self):
+        self.assertIn("--exit-memory-leak", self.command(wrapper.Property.memcleanup))
+
+    def test_memsafety_does_not(self):
+        self.assertNotIn("--exit-memory-leak", self.command(wrapper.Property.memory))
+
+
 class OverflowFallbackTest(unittest.TestCase):
     """A no-overflow task runs k-induction first, then incremental BMC."""
 
