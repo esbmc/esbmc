@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.cpp
---loop-invariant-check --timeout 1
+--loop-invariant-check
 ^VERIFICATION SUCCESSFUL$
