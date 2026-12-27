@@ -3142,6 +3142,8 @@ private:
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_list_to_str_retype(const symbolt &symbol, const typet &type) const;
+  void
+  reject_tuple_retype_off_spine(const symbolt &symbol, const typet &type) const;
   void reject_bool_to_int_retype(
     const symbolt *symbol,
     const typet &type,
