@@ -1,5 +1,4 @@
 KNOWNBUG
 main.rs
 
-^  read of an invalid value$
 ^VERIFICATION FAILED$

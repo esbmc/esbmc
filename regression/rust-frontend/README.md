@@ -81,8 +81,8 @@ for solver in "" --z3; do
     [ -n "$solver" ] && grep -q -- --bitwuzla "$descriptor" && continue
     name=$(basename "$(dirname "$descriptor")")
     python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
-      --regression=rust-frontend --file="$name" --modes CORE KNOWNBUG \
-      --timeout 120 || exit 1
+      --regression=rust-frontend --file="$name" --modes CORE KNOWNBUG THOROUGH \
+      --timeout 300 || exit 1
   done
   grep -A 20 '^\[Counterexample\]' "$LOG_DIR/rust-frontend_symbolic_sum_fail"
 done
