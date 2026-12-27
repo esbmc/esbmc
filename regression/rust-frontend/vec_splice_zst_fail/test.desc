@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  assertion failed: 
+^  assertion failed: v\.len\(\)\ ==\ 3$
 ^VERIFICATION FAILED$

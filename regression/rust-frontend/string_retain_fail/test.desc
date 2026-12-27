@@ -1,5 +1,5 @@
 CORE
 main.rs
-
-^  assertion failed: 
+--incremental-bmc
+^  assertion failed: s\ ==\ "\\u\{20ac\}b"$
 ^VERIFICATION FAILED$

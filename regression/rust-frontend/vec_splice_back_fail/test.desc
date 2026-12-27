@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  assertion failed: 
+^  assertion failed: splice\.next\(\)\ ==\ Some\(2\)$
 ^VERIFICATION FAILED$

@@ -2083,8 +2083,9 @@ fn string_drain_method(tcx: TyCtxt<'_>, def: DefId, names: &[&str]) -> bool {
 }
 // `SetLenOnDrop::drop` in `String::retain`, for which rustc exports no MIR.
 fn string_retain_guard_drop(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    tcx.def_path_str(def)
-        == "<std::string::String::retain::SetLenOnDrop<'a> as std::ops::Drop>::drop"
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.def_path_str(def)
+            == "<std::string::String::retain::SetLenOnDrop<'a> as std::ops::Drop>::drop"
 }
 fn field_named<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, name: &str) -> (PlaceElem<'tcx>, Ty<'tcx>) {
     let index = t
@@ -2283,6 +2284,20 @@ fn forwarding_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, name: &str) -> Body<'tcx
     body.call(callee, generics, args, destination);
     body.finish()
 }
+// The place, type and generic arguments of the `Vec` in the `String`, of type
+// `string`, that `pointer` points to.
+fn string_bytes<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    pointer: Place<'tcx>,
+    string: Ty<'tcx>,
+) -> (Place<'tcx>, Ty<'tcx>, ty::GenericArgsRef<'tcx>) {
+    let (projection, vec) = field_named(tcx, string, "vec");
+    let place = tcx.mk_place_deref(pointer);
+    let ty::Adt(_, args) = vec.kind() else {
+        unreachable!()
+    };
+    (place.project_deeper(&[projection], tcx), vec, args)
+}
 // The body alloc gives `string::Drain::drop`: with `vec` the string's bytes,
 //   if self.start <= self.end && self.end <= vec.len() {
 //       vec.drain(self.start..self.end);
@@ -2298,13 +2313,7 @@ fn string_drain_drop_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         (body.assign(field, Rvalue::Use(Operand::Copy(place))), field)
     };
     let ((string, pointer), (start, _), (end, _)) = (read("string"), read("start"), read("end"));
-    let (projection, vec) = field_named(tcx, pointee(pointer).unwrap(), "vec");
-    let vec_place = tcx
-        .mk_place_deref(string)
-        .project_deeper(&[projection], tcx);
-    let ty::Adt(_, vec_args) = vec.kind() else {
-        unreachable!()
-    };
+    let (vec_place, vec, vec_args) = string_bytes(tcx, string, pointee(pointer).unwrap());
     let end_block = BasicBlock::from_usize(5);
     body.skip_unless_le(start, end, end_block);
     let shared = body.borrow(vec, Mutability::Not, vec_place);
@@ -2371,14 +2380,8 @@ fn string_retain_guard_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     ));
     let len = body.assign(tcx.types.usize, Rvalue::BinaryOp(BinOp::Sub, kept));
     let (string, pointer) = field("s");
-    let (projection, vec) = field_named(tcx, pointer.peel_refs(), "vec");
-    let vec_place = tcx
-        .mk_place_deref(string)
-        .project_deeper(&[projection], tcx);
+    let (vec_place, vec, vec_args) = string_bytes(tcx, string, pointer.peel_refs());
     let exclusive = body.borrow(vec, Mutability::Mut, vec_place);
-    let ty::Adt(_, vec_args) = vec.kind() else {
-        unreachable!()
-    };
     let set_len = inherent_method(tcx, vec, "set_len");
     body.call(
         set_len,
