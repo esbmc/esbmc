@@ -1999,16 +1999,27 @@ expr2tc subst_parallel(const expr2tc &e, const std::map<expr2tc, expr2tc> &post)
   return r;
 }
 
-/// Recompute a scalar integer expression in the int64 domain: cast every
-/// leaf (symbol / constant) to int64 and rebuild each arithmetic node so
-/// the operation itself is performed in 64 bits. With operands at most
-/// 32-bit, sums/differences of a few terms stay well inside int64, so this
-/// removes the modular-bitvector wraparound that a 32-bit add (e.g.
-/// d1 = d2 + 1 at INT_MAX) would otherwise introduce when reasoning about
-/// invariant bounds. Returns nil if @p e contains a non-arithmetic node we
-/// can't faithfully widen (e.g. NONDET sideeffects, function-call results,
-/// or any other opaque construct), so the caller drops the atom rather
-/// than feed an unsound or solver-stalling expression to the solver.
+/// Whether every value of integer type @p from is a value of @p to.
+bool holds_every_value(const type2tc &to, const type2tc &from)
+{
+  if (is_bool_type(from))
+    return true;
+  if (!is_bv_type(from) || !is_bv_type(to))
+    return false;
+  if (is_unsignedbv_type(from) == is_unsignedbv_type(to))
+    return to->get_width() >= from->get_width();
+  return is_unsignedbv_type(from) && to->get_width() > from->get_width();
+}
+
+/// The value of scalar integer expression @p e as an int64. Signed arithmetic
+/// is recomputed in 64 bits, since its overflow is undefined (C17 6.5p5): a
+/// 32-bit d1 = d2 + 1 would otherwise wrap at INT_MAX and break a bound that
+/// is inductive. Unsigned arithmetic and value-changing casts wrap by
+/// definition (6.2.5p9, 6.3.1.3), so they keep their own width. Returns nil if
+/// @p e contains a non-arithmetic node we can't faithfully widen (e.g. NONDET
+/// sideeffects, function-call results, or any other opaque construct), so the
+/// caller drops the atom rather than feed an unsound or solver-stalling
+/// expression to the solver.
 expr2tc widen_arith(const expr2tc &e)
 {
   if (is_nil_expr(e))
@@ -2017,30 +2028,31 @@ expr2tc widen_arith(const expr2tc &e)
   if (is_symbol2t(e) || is_constant_int2t(e))
     return typecast2tc(wide, e);
   if (is_typecast2t(e))
-    return widen_arith(to_typecast2t(e).from);
-  auto rec2 =
-    [&](const expr2tc &a, const expr2tc &b) -> std::pair<expr2tc, expr2tc> {
-    return {widen_arith(a), widen_arith(b)};
-  };
-  if (is_add2t(e))
   {
-    auto [l, r] = rec2(to_add2t(e).side_1, to_add2t(e).side_2);
-    return (is_nil_expr(l) || is_nil_expr(r)) ? expr2tc() : add2tc(wide, l, r);
-  }
-  if (is_sub2t(e))
-  {
-    auto [l, r] = rec2(to_sub2t(e).side_1, to_sub2t(e).side_2);
-    return (is_nil_expr(l) || is_nil_expr(r)) ? expr2tc() : sub2tc(wide, l, r);
-  }
-  if (is_mul2t(e))
-  {
-    auto [l, r] = rec2(to_mul2t(e).side_1, to_mul2t(e).side_2);
-    return (is_nil_expr(l) || is_nil_expr(r)) ? expr2tc() : mul2tc(wide, l, r);
+    const expr2tc &from = to_typecast2t(e).from;
+    expr2tc v = widen_arith(from);
+    return is_nil_expr(v) || holds_every_value(e->type, from->type)
+             ? v
+             : typecast2tc(wide, e);
   }
   if (is_neg2t(e))
   {
     expr2tc v = widen_arith(to_neg2t(e).value);
-    return is_nil_expr(v) ? expr2tc() : neg2tc(wide, v);
+    if (is_nil_expr(v))
+      return expr2tc();
+    return is_unsignedbv_type(e) ? typecast2tc(wide, e) : neg2tc(wide, v);
+  }
+  if (is_add2t(e) || is_sub2t(e) || is_mul2t(e))
+  {
+    expr2tc l = widen_arith(*e->get_sub_expr(0));
+    expr2tc r = widen_arith(*e->get_sub_expr(1));
+    if (is_nil_expr(l) || is_nil_expr(r))
+      return expr2tc();
+    if (is_unsignedbv_type(e))
+      return typecast2tc(wide, e);
+    if (is_add2t(e))
+      return add2tc(wide, l, r);
+    return is_sub2t(e) ? sub2tc(wide, l, r) : mul2tc(wide, l, r);
   }
   // Anything else (NONDET sideeffect, function call, dereference, etc.):
   // we cannot faithfully widen, so signal "skip this atom".
