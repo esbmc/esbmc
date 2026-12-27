@@ -58,6 +58,65 @@ bool python_annotation<Json>::is_refinable_annotation(
   return false;
 }
 
+/// Records the type @p arg passes to a constructor parameter annotated with
+/// a class the program subclasses, for retype_base_annotated_param.
+template <class Json>
+void python_annotation<Json>::note_base_annotated_arg(
+  Json &param,
+  const Json &arg)
+{
+  const std::string type = param["annotation"].value("id", std::string());
+  if (!json_utils::is_class(type, ast_) || !is_refinable_annotation(type))
+    return;
+  const Json &scope =
+    current_func != nullptr ? (*current_func)["body"] : ast_["body"];
+  base_annotated_args_[&param].insert(
+    is_dynamically_typed_name(arg, scope) ? "" : get_argument_type(arg));
+}
+
+/// Retypes @p param, annotated with a module class, to the subclass its
+/// calls pass (@p types) when that subclass overrides one of the class's
+/// methods: annotations are not enforced, so a method call through the
+/// parameter must run the override (#13679). A parameter holds one class,
+/// so such a subclass passed alongside another type is refused. Returns
+/// whether it retyped @p param.
+template <class Json>
+bool python_annotation<Json>::retype_base_annotated_param(
+  Json &param,
+  std::set<std::string> types)
+{
+  const Json annotation = param.value("annotation", Json());
+  const std::string declared =
+    annotation.is_object() ? annotation.value("id", std::string()) : "";
+  const std::string base = param.value("_annotated_base", declared);
+  types.erase("NoneType");
+  if (base.empty() || types.count(""))
+    return false;
+  for (const std::string &type : types)
+  {
+    const std::vector<std::string> ancestors = get_class_ancestors(type);
+    const std::string method =
+      json_utils::overridden_method(ast_["body"], type, base);
+    if (
+      method.empty() ||
+      std::find(ancestors.begin(), ancestors.end(), base) == ancestors.end())
+      continue;
+    if (types.size() > 1)
+      throw std::runtime_error(
+        "unsupported: parameter '" + param["arg"].template get<std::string>() +
+        "' annotated '" + base + "' is passed a '" + type +
+        "', which overrides '" + method +
+        "', and another type; a method call through the parameter would run "
+        "one class's method for both");
+    if (declared == type)
+      return false;
+    param["_annotated_base"] = base;
+    add_parameter_annotation(param, type);
+    return true;
+  }
+  return false;
+}
+
 // Lists whose element types differ between call sites, e.g. list[str] and
 // list[int]: no one annotation types the parameter (#9545).
 template <class Json>

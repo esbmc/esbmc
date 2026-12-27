@@ -994,6 +994,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "Affects --memory-leak-check; if both are enabled, the check for memory "
      "leaks is only performed for normal termination, that is, not for "
      "abort()"},
+    {"exit-memory-leak",
+     NULL,
+     "Affects --memory-leak-check; if both are enabled, the check for memory "
+     "leaks is also performed at exit() without an atexit() handler and at "
+     "_exit()"},
     {"no-reachable-memory-leak",
      NULL,
      "Exclude still reachable objects from --memory-leak-check"},
