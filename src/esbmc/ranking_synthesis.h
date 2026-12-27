@@ -18,6 +18,9 @@
 ///   * bounded:   guard ∧ (m < L) is UNSAT      (m is bounded below by
 ///                a guard-implied constant L).
 ///
+/// If no candidate from the guard works, synthesize_linear_ranking looks for
+/// linear combinations of all variables the body changes.
+///
 /// If every loop has some candidate for which both obligations hold,
 /// the program terminates (return TV_TRUE). If any loop cannot be
 /// proven (unsupported shape, no candidate works), the check is

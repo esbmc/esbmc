@@ -1,0 +1,10 @@
+regression/termination/github_13764
+regression/termination/github_13764_fail
+regression/termination/ranking_cegis_lexicographic
+regression/termination/ranking_cegis_lexicographic_fail
+regression/termination/ranking_cegis_long
+regression/termination/ranking_cegis_loop_local_fail
+regression/termination/ranking_cegis_nonlinear
+regression/termination/ranking_cegis_weights
+regression/termination/ranking_cegis_wrap_fail
+regression/termination/termination10

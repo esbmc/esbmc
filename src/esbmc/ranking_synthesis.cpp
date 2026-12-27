@@ -1,5 +1,7 @@
 #include <esbmc/ranking_synthesis.h>
 
+#include <esbmc/ranking_cegis.h>
+
 #include <goto-programs/goto_loops.h>
 #include <goto-programs/loopst.h>
 #include <solvers/solve.h>
@@ -154,15 +156,6 @@ bool is_relational(const expr2tc &e)
 {
   return is_greaterthan2t(e) || is_greaterthanequal2t(e) || is_lessthan2t(e) ||
          is_lessthanequal2t(e);
-}
-
-/// True iff @p e is a disequality `a != b`. Treated as a "guard shape"
-/// for the certifier: while `a != b` holds, the loop runs; either `a -
-/// b` or `b - a` must strictly decrease toward 0 — we emit BOTH
-/// candidates and prove termination if EITHER discharges.
-bool is_disequality(const expr2tc &e)
-{
-  return is_notequal2t(e);
 }
 
 /// Try to expand a `FUNCTION_CALL` to a "pure helper" into the
@@ -1205,15 +1198,8 @@ bool recognize_loop(
         loop_skip))
     return false;
 
-  // The guard is either a relational atom or a top-level conjunction of
-  // relational atoms. We require at least one usable relational atom (so
-  // measure_candidates_from_guard yields >= 1 candidate). Disjunctive
-  // guards (`||` at the top level) are not handled and will fail here.
-  if (touches_memory(pos_guard, exempt_derefs))
-    return false;
   if (
-    !is_relational(pos_guard) && !is_disequality(pos_guard) &&
-    !is_and2t(pos_guard))
+    touches_memory(pos_guard, exempt_derefs) || contains_sideeffect(pos_guard))
     return false;
   out.guard =
     deref_map.empty() ? pos_guard : subst_parallel(pos_guard, deref_map);
@@ -2330,9 +2316,8 @@ bool measure_from_disequality(
 /// false, so making either rank-derived measure decrease to its floor is
 /// enough). Returns false if the guard yields no usable candidate.
 ///
-/// Disjunctive (||) guards are out of scope by design (full-correctness
-/// would need per-disjunct path-split obligations rivalling the cstr*
-/// pointer-stride work in complexity); they fall through here.
+/// Disjunctive (||) guards yield none: leaving the loop takes both disjuncts.
+/// synthesize_measures handles them.
 bool measure_candidates_from_guard(
   const expr2tc &guard,
   std::vector<std::pair<expr2tc, expr2tc>> &out)
@@ -2975,12 +2960,108 @@ expr2tc synthesize_invariant(
   return conjunction(survivors);
 }
 
+/// Whether the solver can take @p e and is likely to answer: integers and
+/// Booleans only, and no product or quotient of two variables.
+bool is_linear_scalar(const expr2tc &e)
+{
+  if ((!is_bv_type(e) && !is_bool_type(e)) || is_sideeffect2t(e))
+    return false;
+  if (
+    (is_mul2t(e) && !is_constant_int2t(to_mul2t(e).side_1) &&
+     !is_constant_int2t(to_mul2t(e).side_2)) ||
+    (is_div2t(e) && !is_constant_int2t(to_div2t(e).side_2)) ||
+    (is_modulus2t(e) && !is_constant_int2t(to_modulus2t(e).side_2)))
+    return false;
+  bool ok = true;
+  e->foreach_operand(
+    [&ok](const expr2tc &op) { ok = ok && is_linear_scalar(op); });
+  return ok;
+}
+
+/// Search for measures that need not come from the guard. The variables are the
+/// ones the body assigns and that keep their value until the next iteration.
+/// A condition or a new value outside is_linear_scalar is left unconstrained.
+bool synthesize_measures(
+  const ranking_loopt &rl,
+  const goto_programt &body,
+  const expr2tc &inv,
+  const optionst &options,
+  const namespacet &ns,
+  std::vector<expr2tc> &measures)
+{
+  // A variable declared in the loop, or in a callee inlined into it, starts
+  // every iteration with an unknown value.
+  std::set<irep_idt> locals;
+  const unsigned first = rl.back->targets.front()->location_number;
+  for (const auto &ins : body.instructions)
+    if (
+      ins.type == DECL && (ins.location_number < first ||
+                           ins.location_number > rl.back->location_number))
+      locals.insert(to_code_decl2t(ins.code).value);
+  auto persists = [&](const expr2tc &e) {
+    if (!is_symbol2t(e) || (!is_bv_type(e) && !is_bool_type(e)))
+      return false;
+    const irep_idt &name = to_symbol2t(e).thename;
+    const symbolt *symbol = ns.lookup(name);
+    return symbol ? symbol->static_lifetime || symbol->is_parameter ||
+                      locals.count(name)
+                  : std::any_of(
+                      rl.deref_map.begin(),
+                      rl.deref_map.end(),
+                      [&e](const auto &cell) { return cell.second == e; });
+  };
+  std::vector<expr2tc> state;
+  for (const auto &path : rl.paths)
+    for (const assignt &a : path.assigns)
+      if (
+        persists(a.lhs) &&
+        std::find(state.begin(), state.end(), a.lhs) == state.end())
+        state.push_back(a.lhs);
+
+  std::vector<ranking_transitiont> transitions;
+  unsigned unknowns = 0;
+  for (const auto &path : rl.paths)
+  {
+    std::vector<expr2tc> conjuncts, relation;
+    flatten_and(inv, conjuncts);
+    flatten_and(rl.guard, conjuncts);
+    flatten_and(path.cond, conjuncts);
+    std::copy_if(
+      conjuncts.begin(),
+      conjuncts.end(),
+      std::back_inserter(relation),
+      is_linear_scalar);
+
+    ranking_transitiont t{conjunction(relation), {}};
+    for (const expr2tc &v : state)
+    {
+      expr2tc post = apply_body(v, path.assigns);
+      if (!is_linear_scalar(post))
+        post =
+          symbol2tc(v->type, "$rank_unknown$" + std::to_string(unknowns++));
+      t.post.push_back(post);
+    }
+    transitions.push_back(std::move(t));
+  }
+
+  std::optional<std::vector<expr2tc>> found =
+    synthesize_linear_ranking(state, transitions, options, ns);
+  if (!found)
+    return false;
+  measures = std::move(*found);
+  for (const expr2tc &m : measures)
+    log_debug(
+      "termination", "synthesized ranking measure: {}", from_expr(ns, "", m));
+  return true;
+}
+
 bool prove_loop_terminates(
   const ranking_loopt &rl,
   const goto_programt &body,
   optionst &options,
   const namespacet &ns,
   std::vector<expr2tc> &measures,
+  bool threaded,
   const loop_skipt *loop_skip = nullptr)
 {
   // Candidate measures. A simple relational guard yields one candidate; a
@@ -2990,7 +3071,9 @@ bool prove_loop_terminates(
   // the loop guard `g1 && g2 && ...` becomes false as soon as ANY
   // conjunct does, having one rank reach its floor suffices).
   std::vector<std::pair<expr2tc, expr2tc>> candidates;
-  if (!measure_candidates_from_guard(rl.guard, candidates))
+  if (
+    !measure_candidates_from_guard(rl.guard, candidates) &&
+    !is_linear_scalar(rl.guard))
     return false;
 
   // Supporting invariant: an inductive conjunction of constant bounds that
@@ -3216,7 +3299,8 @@ bool prove_loop_terminates(
     }
   }
 
-  return false;
+  // Another thread may change a variable that the guard does not read.
+  return !threaded && synthesize_measures(rl, body, inv, options, ns, measures);
 }
 
 /// Whether an instruction outside @p loop jumps past its head into the body.
@@ -3604,6 +3688,7 @@ tvt try_prove_termination_by_ranking(
       get_address_taken(instr.guard, address_taken);
     }
 
+  const bool threaded = spawns_threads(goto_functions);
   bool all_proved = true;
   Forall_goto_functions (f_it, goto_functions)
   {
@@ -3688,7 +3773,7 @@ tvt try_prove_termination_by_ranking(
         !recognize_loop(loop, f_it->second.body, rl, &goto_functions, &skip) ||
         names_a_pointee(rl, all_loops.address_taken) ||
         !prove_loop_terminates(
-          rl, f_it->second.body, options, ns, measures, &skip))
+          rl, f_it->second.body, options, ns, measures, threaded, &skip))
       {
         all_proved = false;
         continue;
@@ -3715,6 +3800,7 @@ tvt try_prove_termination_by_ranking(
       const bool bottom_tested = !is_true(back->guard);
       if (
         f_it->first == "c:@F@main" && !nested && !bottom_tested &&
+        !measures.empty() &&
         std::all_of(measures.begin(), measures.end(), [&](const expr2tc &m) {
           return plain_measure(ns, m);
         }))

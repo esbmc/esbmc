@@ -70,7 +70,7 @@ add_library(esbmc-driver
     parseoptions/process_goto_program.cpp
     parseoptions/property_monitors.cpp
     parseoptions/ts_strategy.cpp
-    bmc.cpp property_report.cpp ranking_synthesis.cpp non_termination.cpp show_vcc.cpp options.cpp)
+    bmc.cpp property_report.cpp ranking_cegis.cpp ranking_synthesis.cpp non_termination.cpp show_vcc.cpp options.cpp)
 if(ENABLE_LLM)
   target_sources(esbmc-driver PRIVATE llm_invariant_synthesis.cpp)
 endif()
