@@ -35,10 +35,6 @@ public:
     const code_typet &type,
     exprt &function_body);
 
-  exprt build_isinstance_check(
-    const exprt &value_expr,
-    const typet &annotated_type) const;
-
   bool build_type_assertion(
     const exprt &value_expr,
     const typet &annotated_type,
@@ -62,9 +58,11 @@ public:
     const std::string &expected_base) const;
 
 private:
-  exprt build_none_check(const exprt &value_expr) const;
-  /// The Optional struct @p value_expr is, or points to, or nil.
-  exprt optional_struct(const exprt &value_expr) const;
+  /// Whether @p value is an instance of @p annotated_type, or nil when the
+  /// annotation admits no check.
+  expr2tc build_isinstance_check(
+    const expr2tc &value,
+    const type2tc &annotated_type) const;
 
   python_converter &converter_;
   std::unordered_map<std::string, std::vector<typet>> annotation_type_cache_;
