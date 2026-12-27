@@ -821,22 +821,48 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   havoc_parameters(interval_domain_state, function_type);
 }
 
+// Whether calls through @p type must pass exactly its parameters. A C
+// prototype fixes them even when there are none, as in `int (*)(void)`; an
+// unprototyped `int (*)()` or a variadic type does not (#40).
+static bool fixes_arity(const code_type2t &type)
+{
+  if (type.ellipsis)
+    return false;
+  return !type.arguments.empty() ||
+         (type.prototyped && config.language.lid == language_idt::C);
+}
+
+// Whether one return type is floating-point and the other an integer, so the
+// caller would read the value in the wrong format. Pointer and integer returns
+// keep the interchange the arguments allow (#40).
+static bool returns_differ_in_kind(const type2tc &a, const type2tc &b)
+{
+  auto is_float = [](const type2tc &t) {
+    return is_floatbv_type(t) || is_fixedbv_type(t);
+  };
+  return is_number_type(a) && is_number_type(b) && is_float(a) != is_float(b);
+}
+
 // True if a function of type `candidate` may be called through a function
 // pointer whose declared pointed-to type is `declared_type`. Mirrors CBMC's
-// remove_function_pointers signature check, adapted to ESBMC's representation
-// in which an unprototyped `void (*)()` is indistinguishable from a prototyped
-// `void (*)(void)` (both carry no arguments and no ellipsis). Such pointers are
-// treated as matching any target, preserving ESBMC's permissive K&R dispatch
-// (regression/esbmc/function_deref_{2,3,4}). Return types are intentionally not
-// compared, to avoid pruning the common void*/typed-pointer casts.
+// remove_function_pointers signature check. An unprototyped `void (*)()`
+// matches any target, preserving ESBMC's permissive K&R dispatch
+// (regression/esbmc/function_deref_{2,3,4}); in C a prototyped
+// `void (*)(void)` does not. Return types are compared in C only where one is
+// an integer and the other floating-point, so the common void*/typed-pointer
+// casts still match.
 static bool function_is_type_compatible(
   const code_type2t &declared_type,
   const code_type2t &candidate,
   const namespacet &ns)
 {
-  // An unprototyped (`void (*)()`) or variadic pointer does not pin the
-  // argument count, so any target is admissible.
-  if (declared_type.arguments.empty() || declared_type.ellipsis)
+  if (
+    config.language.lid == language_idt::C &&
+    returns_differ_in_kind(declared_type.ret_type, candidate.ret_type))
+    return false;
+
+  // A pointer that does not fix the argument count admits any target.
+  if (!fixes_arity(declared_type))
     return true;
 
   // A variadic or unprototyped target accepts the declared arguments.
