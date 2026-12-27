@@ -1,3 +1,4 @@
 regression/python/while_rebind_number_to_str_unsupported
 regression/python/for_target_number_to_str_unsupported
 regression/python/loop_rebind_str_to_number
+regression/python/loop_rebind_str_to_number_fail
