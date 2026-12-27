@@ -497,7 +497,8 @@ static type2tc migrate_type0(const typet &type)
       exc_types,
       ctor_dtor_marker(ret),
       ret.get_bool("#implicit_union_copy_move_constructor"),
-      exc_decl);
+      exc_decl,
+      type.get_bool("#prototyped"));
   }
 
   if (type.id() == "cpp-name")
@@ -3616,6 +3617,8 @@ static typet migrate_type_back_uncached(const type2tc &ref)
 
     if (ref2.ellipsis)
       code.make_ellipsis();
+    if (ref2.prototyped)
+      code.set("#prototyped", true);
 
     return code;
   }
