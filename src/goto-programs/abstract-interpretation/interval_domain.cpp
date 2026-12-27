@@ -1005,7 +1005,7 @@ void interval_domaint::transform(
   if (
     skip_inductive_step_instructions && instruction.inductive_step_instruction)
     return;
-  if (contains_printf(instruction.code) || contains_printf(instruction.guard))
+  if (contains_printf(instruction))
     havoc_through_pointer(&ai);
   switch (instruction.type)
   {
@@ -1533,6 +1533,8 @@ void interval_domaint::exclude_endpoint(
   const expr2tc &symbol,
   const expr2tc &value)
 {
+  if (!enable_eval_assumptions || enable_wrapped_intervals)
+    return;
   if (!is_symbol2t(symbol) || !is_bv_type(symbol) || !is_bv_type(value))
     return;
   const auto range = get_interval<integer_intervalt>(symbol);
@@ -1559,11 +1561,8 @@ void interval_domaint::assume_rec(
 
   if (id == expr2t::notequal_id)
   {
-    if (enable_eval_assumptions && !enable_wrapped_intervals)
-    {
-      exclude_endpoint(lhs, rhs);
-      exclude_endpoint(rhs, lhs);
-    }
+    exclude_endpoint(lhs, rhs);
+    exclude_endpoint(rhs, lhs);
     return; // won't do split
   }
 

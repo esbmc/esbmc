@@ -121,9 +121,17 @@ bool contains_printf(const expr2tc &expr)
   return found;
 }
 
-/// Adds to @p w what assigning to @p target writes.
+bool contains_printf(const goto_programt::instructiont &instruction)
+{
+  return contains_printf(instruction.code) ||
+         contains_printf(instruction.guard);
+}
+
+/// Adds to @p w what assigning to @p target writes, nothing if it is nil.
 static void add_target(const expr2tc &target, ai_baset::writest &w)
 {
+  if (is_nil_expr(target))
+    return;
   if (is_if2t(target))
   {
     add_target(to_if2t(target).true_value, w);
@@ -154,8 +162,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     w.through_pointer = first_written_argument(f_it->first).has_value();
     forall_goto_program_instructions (i_it, f_it->second.body)
     {
-      w.through_pointer |=
-        contains_printf(i_it->code) || contains_printf(i_it->guard);
+      w.through_pointer |= contains_printf(*i_it);
       switch (i_it->type)
       {
       case ASSIGN:
@@ -179,8 +186,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
       case FUNCTION_CALL:
       {
         const code_function_call2t &call = to_code_function_call2t(i_it->code);
-        if (!is_nil_expr(call.ret))
-          add_target(call.ret, w);
+        add_target(call.ret, w);
         if (!is_symbol2t(call.function))
         {
           w.anything = true;
