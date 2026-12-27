@@ -1828,7 +1828,8 @@ exits 0 too. A script that needs a proof must read the verdict line.
 
 ## Showing the calls behind a violation
 
-`--show-stacktrace` prints the call stack at the violated property.
+`--show-stacktrace` prints the call stack at the violated property, below
+the property's description, so those lines read the same as without it.
 `--show-funccall-trace` instead prints every function call on the
 counterexample path, in the order the calls were made, including calls that had
 already returned:
