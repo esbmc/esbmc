@@ -1,3 +1,4 @@
 regression/python/list_of_tuple_call_compare
 regression/python/list_of_tuple_call_compare_fail
 regression/python/list_of_tuple_ne_fail
+regression/python/list_of_tuple_row_type_fail
