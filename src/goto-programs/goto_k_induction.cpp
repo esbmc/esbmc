@@ -725,6 +725,8 @@ void assume_loop_entry_cond_before_loop(
   instruction.guard = guard;
   instruction.inductive_step_instruction = true;
   instruction.location = loop_head->location;
+  // The head may be the ASSUME of an interval bound, which this is not.
+  instruction.location.remove("comment");
   goto_function.body.instructions.insert(loop_head, instruction);
 }
 

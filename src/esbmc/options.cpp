@@ -1120,6 +1120,10 @@ const struct group_opt_templ all_cmd_options[] = {
      "Enable interval analysis for integer and float variables and add "
      "assumes to the "
      "program"},
+    {"check-interval-bounds",
+     NULL,
+     "With --k-induction, prove each bound that --interval-analysis adds to "
+     "the inductive step before the step assumes it, and drop the others"},
     {"interval-analysis-dump",
      NULL,
      "Dump resulting intervals for the analysis"},
