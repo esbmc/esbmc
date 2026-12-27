@@ -25,6 +25,7 @@ from preprocessor.namedtuple_lowering import lower_namedtuples
 from preprocessor.none_list_fill import fill_none_lists_by_comprehension
 from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
+from preprocessor.private_names import mangle_private_names
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
 from preprocessor.imported_class_aliases import unalias_imported_classes
@@ -594,6 +595,7 @@ class ModuleRewriteMixin:
 
         `entry` marks the program itself, whose module-level names no other
         module imports."""
+        mangle_private_names(node)
         rename_rebound_defs(node, self.module_name)
         if entry:
             unalias_imported_classes(node, self.module_name)

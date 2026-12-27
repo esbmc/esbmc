@@ -333,7 +333,9 @@ class LoopMixin:
             else:
                 continue
             name = getattr(target, "id", "")
-            private = (name.startswith("__") or (name.startswith("_") and name.endswith("_"))
+            # A private name is mangled by now, as `_Color__x` (#13729).
+            private = (name.startswith(("__", f"_{cls.name.lstrip('_')}__"))
+                       or (name.startswith("_") and name.endswith("_"))
                        or name.startswith("ESBMC_chain_"))
             if isinstance(target, ast.Name) and not private:
                 yield name, value
