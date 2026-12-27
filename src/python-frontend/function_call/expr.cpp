@@ -3368,14 +3368,119 @@ bool function_call_expr::refuse_skipped_ordering(const typet &t) const
            converter_.get_location_from_decl(call_));
 }
 
-void function_call_expr::refuse_skipped_ordering(
+bool function_call_expr::refuse_skipped_ordering(
   const std::string &list_id) const
 {
   const auto *recorded = converter_.get_element_type_registry().find(list_id);
   if (recorded)
     for (const auto &entry : *recorded)
       if (refuse_skipped_ordering(entry.second))
-        return;
+        return true;
+  return false;
+}
+
+std::optional<typet>
+function_call_expr::sorted_tuple_type(const std::string &list_id) const
+{
+  const auto *recorded = converter_.get_element_type_registry().find(list_id);
+  if (!recorded || recorded->empty())
+    return std::nullopt;
+  const typet first = converter_.ns.follow(recorded->front().second);
+  bool holds_tuple = false;
+  bool differ = false;
+  for (const auto &entry : *recorded)
+  {
+    const typet type = converter_.ns.follow(entry.second);
+    holds_tuple |= tuple_handler::is_tuple_type(type);
+    differ |= type != first;
+  }
+  if (!holds_tuple)
+    return std::nullopt;
+  // Element reads are typed by position, and which element lands at a
+  // position depends on the values.
+  if (differ)
+    throw std::runtime_error(
+      "Unsupported: " + function_id_.get_function() +
+      "() over a list of tuples of different types");
+  return first;
+}
+
+code_function_callt function_call_expr::tuple_sort_call(
+  const typet &tuple_type,
+  const exprt &list,
+  const exprt &reverse) const
+{
+  // The model reads item k at byte 8 * k, as a double where bit k of the mask
+  // is set and as an int64 otherwise.
+  const auto &items =
+    to_struct_type(converter_.ns.follow(tuple_type)).components();
+  uint64_t float_items = 0;
+  for (size_t k = 0; k < items.size(); ++k)
+  {
+    const type2tc item = migrate_type(items[k].type());
+    const bool is_float = is_floatbv_type(item) && item->get_width() == 64;
+    if (
+      k >= 64 ||
+      !(is_float || (is_signedbv_type(item) && item->get_width() == 64)))
+      throw std::runtime_error(
+        "Unsupported: " + function_id_.get_function() +
+        "() over tuples holding an item that is not an int or a float");
+    float_items |= uint64_t(is_float) << k;
+  }
+
+  const symbolt *sort_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_sort_tuples");
+  if (!sort_func)
+    throw std::runtime_error(
+      "__ESBMC_list_sort_tuples function not found in symbol table");
+
+  code_function_callt sort_call;
+  sort_call.function() = build_symbol(*sort_func);
+  sort_call.arguments().push_back(list);
+  sort_call.arguments().push_back(from_integer(items.size(), size_type()));
+  sort_call.arguments().push_back(
+    from_integer(BigInt(float_items), unsignedbv_typet(64)));
+  sort_call.arguments().push_back(reverse);
+  sort_call.type() = empty_typet();
+  sort_call.location() = converter_.get_location_from_decl(call_);
+  return sort_call;
+}
+
+std::optional<exprt> function_call_expr::reorder_by_copy(
+  const exprt &list_arg,
+  const typet &elem_type,
+  bool ordering_refused) const
+{
+  // The reversed() and sorted() models read an int, float or str element; a
+  // list of other elements, such as tuples, is copied as it is and reordered.
+  const std::string &func_name = function_id_.get_function();
+  if (
+    (func_name != "reversed" && func_name != "sorted") || elem_type.is_nil() ||
+    type_utils::is_number_type(scalar_probe_type(elem_type)) ||
+    type_utils::is_string_type(elem_type))
+    return std::nullopt;
+
+  if (func_name == "reversed")
+    return python_list(converter_, call_)
+      .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+
+  const typet tuple_type = converter_.ns.follow(elem_type);
+  if (ordering_refused || !tuple_handler::is_tuple_type(tuple_type))
+    return std::nullopt;
+
+  exprt reverse = false_exprt();
+  for (const auto &kw : call_.value("keywords", nlohmann::json::array()))
+    if (kw.value("arg", "") == "reverse")
+    {
+      reverse = converter_.get_expr(kw["value"]);
+      if (!is_bool_type(scalar_probe_type(reverse.type())))
+        reverse = typecast_exprt(reverse, bool_typet());
+    }
+
+  const exprt copy =
+    python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
+  converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
+  return copy;
 }
 
 exprt function_call_expr::handle_list_sort() const
@@ -3415,7 +3520,10 @@ exprt function_call_expr::handle_list_sort() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   const std::string &list_id = list_symbol->id.as_string();
-  refuse_skipped_ordering(list_id);
+  // After a refusal of the elements' ordering, the call is lowered as before.
+  if (!refuse_skipped_ordering(list_id))
+    if (const std::optional<typet> tuple_type = sorted_tuple_type(list_id))
+      return tuple_sort_call(*tuple_type, build_symbol(*list_symbol), reverse);
 
   // ── Determine type_flag and float_type_id ─────────────────────────────────
   //
@@ -7725,7 +7833,7 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
       return python_list(converter_, call_).build_reversed_str_call(list_arg);
     typet elem_type;
     const std::string list_id = list_arg_id(list_arg);
-    refuse_skipped_ordering(list_id);
+    const bool ordering_refused = refuse_skipped_ordering(list_id);
     if (!list_id.empty())
     {
       // Check that all elements have the same type and get the common type
@@ -7739,14 +7847,10 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     }
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
-    // The reversed() models read an int, float or str element; any other
-    // element, such as a tuple, is copied as it is.
     if (
-      func_name == "reversed" && !elem_type.is_nil() &&
-      !type_utils::is_number_type(scalar_probe_type(elem_type)) &&
-      !type_utils::is_string_type(elem_type))
-      return python_list(converter_, call_)
-        .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+      std::optional<exprt> reordered =
+        reorder_by_copy(list_arg, elem_type, ordering_refused))
+      return reordered;
 
     // Dispatch to typed builtin based on element type
     if (has_default_kwarg)
