@@ -517,13 +517,15 @@ static uint64_t next_k_step(uint64_t k, uint64_t factor, uint64_t inc)
 // loop, a slightly larger bound rarely decides the program, so only a base case
 // that ended that way lets the factor skip bounds, by at most @p max_jump
 // (#13762). A skipped bound can delay an answer, never change it.
-static uint64_t next_k_step_inside_loop(
+static uint64_t next_k_step(
   const optionst &options,
   uint64_t k,
   uint64_t factor,
   uint64_t inc,
   uint64_t max_jump)
 {
+  if (max_jump == 0)
+    return next_k_step(k, factor, inc);
   const uint64_t step = next_k_step(k, 1, inc);
   if (!options.get_bool_option("base-case-inside-loop"))
     return step;
@@ -566,9 +568,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
     strtoul(cmdline.getval("k-step-factor"), nullptr, 10);
 
   const uint64_t max_jump =
-    cmdline.isset("k-step-max-jump")
-      ? strtoul(cmdline.getval("k-step-max-jump"), nullptr, 10)
-      : 0;
+    strtoul(cmdline.getval("k-step-max-jump"), nullptr, 10);
 
   // Get the start of the base-case, default 1
   unsigned k_step_base = strtoul(cmdline.getval("base-k-step"), nullptr, 10);
@@ -632,10 +632,8 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // times "k_step_factor" plus "k_step_inc"
   uint64_t last_k_step = k_step_base;
   for (uint64_t k_step = k_step_base; k_step <= max_k_step;
-       k_step = max_jump
-                  ? next_k_step_inside_loop(
-                      options, k_step, k_step_factor, k_step_inc, max_jump)
-                  : next_k_step(k_step, k_step_factor, k_step_inc))
+       k_step =
+         next_k_step(options, k_step, k_step_factor, k_step_inc, max_jump))
   {
     last_k_step = k_step;
     // k-induction

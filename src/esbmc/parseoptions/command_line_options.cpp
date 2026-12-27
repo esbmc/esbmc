@@ -570,13 +570,11 @@ static void check_k_step_factor(const cmdlinet &cmdline)
     log_error("--k-step-factor ({}) must be at least 1.", factor);
     exit(1);
   }
-  if (!cmdline.isset("k-step-max-jump"))
-    return;
   const long jump = strtol(cmdline.getval("k-step-max-jump"), nullptr, 10);
-  if (jump < 1 || factor == 1)
+  if (jump < 0 || (jump > 0 && factor == 1))
   {
     log_error(
-      "--k-step-max-jump ({}) must be at least 1 and needs --k-step-factor "
+      "--k-step-max-jump ({}) must not be negative and needs --k-step-factor "
       "above 1.",
       jump);
     exit(1);
