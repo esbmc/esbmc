@@ -7485,9 +7485,80 @@ std::string python_converter::flow_rhs_class(const nlohmann::json &rhs) const
   return "";
 }
 
+/// How many nodes under @p node store or delete an attribute named @p attr.
+static size_t
+attribute_stores(const nlohmann::json &node, const std::string &attr)
+{
+  size_t stores = node.is_object() && node.value("_type", "") == "Attribute" &&
+                  node.value("attr", "") == attr && node.contains("ctx") &&
+                  node["ctx"].value("_type", "") != "Load";
+  for (const auto &child : node)
+    if (child.is_structured())
+      stores += attribute_stores(child, attr);
+  return stores;
+}
+
+/// How many targets of the top-level assignments of the `__init__` of a class
+/// in @p body are an attribute named @p attr.
+static size_t
+init_attribute_stores(const nlohmann::json &body, const std::string &attr)
+{
+  const auto is_store = [&attr](const nlohmann::json &target) {
+    return target.value("_type", "") == "Attribute" &&
+           target.value("attr", "") == attr;
+  };
+  size_t stores = 0;
+  for (const auto &cls : body)
+  {
+    if (cls.value("_type", "") != "ClassDef")
+      continue;
+    for (const auto &method : cls["body"])
+      if (method.value("name", "") == "__init__")
+        for (const auto &stmt : method["body"])
+        {
+          const nlohmann::json targets =
+            stmt.value("_type", "") == "AnnAssign"
+              ? nlohmann::json::array({stmt["target"]})
+              : stmt.value("targets", nlohmann::json::array());
+          stores += std::count_if(targets.begin(), targets.end(), is_store);
+        }
+  }
+  return stores;
+}
+
+std::string python_converter::held_instance_class(const nlohmann::json &rhs)
+{
+  const std::string attr = rhs.value("attr", "");
+  const size_t init_stores = init_attribute_stores((*ast_json)["body"], attr);
+  if (init_stores == 0)
+    return "";
+  const typet type = probe_expr(rhs).type();
+  if (
+    !is_user_class_struct_type(type) ||
+    attribute_stores(*ast_json, attr) != init_stores)
+    return "";
+  return class_name_of(type);
+}
+
+exprt python_converter::held_instance_reference(
+  const nlohmann::json &ast_node,
+  const nlohmann::json &target,
+  const exprt &rhs)
+{
+  if (
+    target.value("_type", "") != "Name" || !ast_node.contains("value") ||
+    ast_node["value"].value("_type", "") != "Attribute" ||
+    !is_user_class_struct_type(rhs.type()) ||
+    held_instance_class(ast_node["value"]).empty())
+    return rhs;
+  return gen_address_of(rhs);
+}
+
 std::string python_converter::alias_rhs_class(const nlohmann::json &rhs)
 {
   const std::string cls = flow_rhs_class(rhs);
+  if (cls.empty() && rhs.value("_type", "") == "Attribute")
+    return held_instance_class(rhs);
   if (!cls.empty() || rhs.value("_type", "") != "Name")
     return cls;
   symbol_id sid = create_symbol_id();
@@ -9837,6 +9908,8 @@ void python_converter::get_var_assign(
       return;
     }
 
+    // `r = p.q` binds the instance the attribute holds (#13416).
+    rhs = held_instance_reference(ast_node, target, rhs);
     // A tuple member read (`b = t[1]`) yields the stored `Cls*`.
     bind_class_reference(lhs_symbol, lhs, rhs);
     adjust_statement_types(lhs, rhs);

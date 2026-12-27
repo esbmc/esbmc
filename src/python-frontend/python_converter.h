@@ -5100,6 +5100,20 @@ private:
   /// Else "".
   std::string alias_rhs_class(const nlohmann::json &rhs);
 
+  /// Class name of the instance the attribute read @p rhs gives, when only
+  /// the `__init__` that builds an object binds that attribute: the attribute
+  /// then keeps holding one instance, which a name bound to the read aliases
+  /// (#13416). Else "".
+  std::string held_instance_class(const nlohmann::json &rhs);
+
+  /// The address of the instance @p rhs reads, when the assignment @p ast_node
+  /// binds the name @p target to an attribute held_instance_class accepts, so
+  /// the name aliases that instance (#13416). Else @p rhs.
+  exprt held_instance_reference(
+    const nlohmann::json &ast_node,
+    const nlohmann::json &target,
+    const exprt &rhs);
+
   /// User-class name returned by a non-constructor call RHS (`y = f(...)` where
   /// `f` is annotated `-> Cls`), so the LHS can be typed as a `Cls*` reference.
   /// Returns "" for constructor calls, unannotated returns, or non-class types.
