@@ -2978,9 +2978,25 @@ bool is_linear_scalar(const expr2tc &e)
   return ok;
 }
 
+/// Collect into @p out the conditions under which evaluating @p e overflows a
+/// signed type.
+void collect_overflows(const expr2tc &e, std::vector<expr2tc> &out)
+{
+  if (is_signedbv_type(e))
+  {
+    if (is_add2t(e) || is_sub2t(e) || is_mul2t(e))
+      out.push_back(overflow2tc(e));
+    else if (is_neg2t(e))
+      out.push_back(overflow_neg2tc(to_neg2t(e).value));
+  }
+  e->foreach_operand([&out](const expr2tc &op) { collect_overflows(op, out); });
+}
+
 /// Search for measures that need not come from the guard. The variables are the
 /// ones the body assigns and that keep their value until the next iteration.
-/// A condition or a new value outside is_linear_scalar is left unconstrained.
+/// A condition or a new value is left unconstrained if it is outside
+/// is_linear_scalar or its evaluation overflows a signed type (C17 6.5p5):
+/// `y = y - 1` must not be ranked by y because y stops at INT_MIN.
 bool synthesize_measures(
   const ranking_loopt &rl,
   const goto_programt &body,
@@ -3026,19 +3042,27 @@ bool synthesize_measures(
     flatten_and(inv, conjuncts);
     flatten_and(rl.guard, conjuncts);
     flatten_and(path.cond, conjuncts);
-    std::copy_if(
-      conjuncts.begin(),
-      conjuncts.end(),
-      std::back_inserter(relation),
-      is_linear_scalar);
+    for (const expr2tc &c : conjuncts)
+      if (is_linear_scalar(c))
+      {
+        std::vector<expr2tc> any = {c};
+        collect_overflows(c, any);
+        relation.push_back(disjunction(any));
+      }
 
     ranking_transitiont t{conjunction(relation), {}};
     for (const expr2tc &v : state)
     {
       expr2tc post = apply_body(v, path.assigns);
+      const expr2tc unknown =
+        symbol2tc(v->type, "$rank_unknown$" + std::to_string(unknowns++));
+      std::vector<expr2tc> overflows;
       if (!is_linear_scalar(post))
-        post =
-          symbol2tc(v->type, "$rank_unknown$" + std::to_string(unknowns++));
+        post = unknown;
+      else
+        collect_overflows(post, overflows);
+      if (!overflows.empty())
+        post = if2tc(v->type, disjunction(overflows), unknown, post);
       t.post.push_back(post);
     }
     transitions.push_back(std::move(t));

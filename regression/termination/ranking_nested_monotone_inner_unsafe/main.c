@@ -1,14 +1,8 @@
 // Soundness regression: the inner has a non-unit-step assign (r := r
 // + 2). The monotone-counter refinement MUST NOT fire — its formula
-// (post r == pre_r + N * 1) would over-count by half. With the
-// detector restricted to ±1 steps, this falls back to pure havoc,
-// and the OUTER's ranking will fail (no measure decreases under a
-// fully havoc'd post-state).
-//
-// Pins that the refinement's step-size guard is honoured. Expected
-// outcome: UNKNOWN (NOT SUCCESSFUL). The outer is in fact terminating
-// (because r grows without bound and y stays bounded), but proving it
-// requires reasoning we don't yet do.
+// (post r == pre_r + N * 1) would under-count by half. The inner loop is
+// summarised by its exit condition instead: y > 0 before it and y <= 0
+// after it, so y ranks the outer loop.
 extern int __VERIFIER_nondet_int(void);
 
 int main(void)
