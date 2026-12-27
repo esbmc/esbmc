@@ -3771,6 +3771,11 @@ exprt python_converter::snapshot_left_operand(
   code_assignt assign(symbol_expr(tmp), value);
   assign.location() = decl.location();
   current_block->copy_to_operands(assign);
+  // The copy holds the list's elements, so `xs + [f()]` still reads xs's
+  // elements as their recorded types (#13152).
+  if (lhs.is_symbol())
+    element_type_registry_.assign_from(
+      lhs.identifier().as_string(), tmp.id.as_string());
   return symbol_expr(tmp);
 }
 
