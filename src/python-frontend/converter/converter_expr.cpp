@@ -2366,7 +2366,8 @@ void python_converter::reject_scalar_subscript(
     // A tuple with a bool member read from a list at a variable index keeps
     // the literal-derived layout, which no tuple lowering accepts (#12446).
     const struct_typet &st = to_struct_type(array_type);
-    if (st.tag().empty() && st.get_component("element_0").is_not_nil())
+    if (
+      struct_name_of(st).empty() && st.get_component("element_0").is_not_nil())
       throw std::runtime_error(
         "unsupported: a tuple with a bool member read from a list at a "
         "variable index cannot be subscripted");
@@ -3481,7 +3482,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (!is_converting_lhs && base_expr.is_symbol())
             if (
               symbolt *class_attr = find_class_attribute_symbol(
-                struct_type.tag().as_string(), attr_name))
+                struct_name_of(base_type).as_string(), attr_name))
               return symbol_expr(*class_attr);
         }
 
@@ -4009,20 +4010,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       }
 
       if (is_struct_type(value_type2))
-      {
-        // Struct types store class name in "tag" field
-        const struct_typet &struct_type = to_struct_type(symbol_type);
-        obj_type_name = "tag-" + struct_type.tag().as_string();
-      }
-      else
-      {
-        // Search named_sub for identifier
-        for (const auto &it : symbol_type.get_named_sub())
-        {
-          if (it.first == "identifier")
-            obj_type_name = it.second.id_string();
-        }
-      }
+        obj_type_name = "tag-" + to_struct_type(value_type2).name.as_string();
+      else if (is_symbol_type(value_type2))
+        obj_type_name = to_symbol_type(value_type2).symbol_name.as_string();
 
       // Get class definition from symbols table.
       symbolt *class_symbol = obj_type_name.empty()
@@ -4073,6 +4063,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       // type, so own it locally and set it back at the end.
       typet class_symbol_type = class_symbol->get_type();
       struct_typet &class_type = static_cast<struct_typet &>(class_symbol_type);
+      const std::string class_tag = struct_name_of(class_type).as_string();
       auto build_member_expr_from_class = [&](const typet &attr_type) -> exprt {
         guard_attribute_on_none(
           symbol_expr(*symbol), attr_name, element, var_name == "self");
@@ -4120,9 +4111,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         if (!class_type.has_component(attr_name))
         {
           struct_typet::componentt comp = python_frontend::build_component(
-            class_type.tag().as_string(),
-            attr_name,
-            stored_member_type(current_element_type));
+            class_tag, attr_name, stored_member_type(current_element_type));
           class_type.components().push_back(comp);
           // Persist the mutation back to the symbol (read-modify-set).
           class_symbol->set_type(migrate_type(class_symbol_type));
@@ -4130,18 +4119,12 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         // Register instance attribute for both regular and normalized keys
         register_instance_attribute(
-          symbol->id.as_string(),
-          attr_name,
-          var_name,
-          class_type.tag().as_string());
+          symbol->id.as_string(), attr_name, var_name, class_tag);
       }
 
       // Check if this specific instance has explicitly set this attribute
       bool instance_has_attr = is_instance_attribute(
-        symbol->id.as_string(),
-        attr_name,
-        var_name,
-        class_type.tag().as_string());
+        symbol->id.as_string(), attr_name, var_name, class_tag);
 
       // For LHS (writing): always use instance member and register it
       if (is_converting_lhs && class_type.has_component(attr_name))
@@ -4151,10 +4134,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         // Register as instance attribute
         register_instance_attribute(
-          symbol->id.as_string(),
-          attr_name,
-          var_name,
-          class_type.tag().as_string());
+          symbol->id.as_string(), attr_name, var_name, class_tag);
       }
       // For RHS (reading): use instance member if explicitly set OR if symbol
       // is a parameter This allows parameter objects like 'f: Foo' to access

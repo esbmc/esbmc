@@ -1232,7 +1232,7 @@ default_repr_class(const exprt &value, const python_converter &converter)
   const typet &followed = converter.name_space().follow(type);
   if (!followed.is_struct())
     return "";
-  const std::string name = to_struct_type(followed).tag().as_string();
+  const std::string name = struct_name_of(followed).as_string();
   const nlohmann::json &ast = converter.get_ast_json();
   if (
     converter.python_file() != converter.main_python_filename() ||
