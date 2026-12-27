@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "Outer \{\\n    x: Inner\(\\n    1,\\n    \),\\n    y: true,\\n\}"
+^VERIFICATION FAILED$
