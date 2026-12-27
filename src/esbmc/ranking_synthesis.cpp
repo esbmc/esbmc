@@ -1999,13 +1999,26 @@ expr2tc subst_parallel(const expr2tc &e, const std::map<expr2tc, expr2tc> &post)
   return r;
 }
 
+/// Whether converting @p from to @p to keeps every value (C17 6.3.1.3p1).
+bool preserves_value(const type2tc &from, const type2tc &to)
+{
+  if (!is_bv_type(to) || (!is_bv_type(from) && !is_bool_type(from)))
+    return false;
+  if (is_signedbv_type(from))
+    return is_signedbv_type(to) && from->get_width() <= to->get_width();
+  return from->get_width() + is_signedbv_type(to) <= to->get_width();
+}
+
 /// Recompute a scalar integer expression in the int64 domain: cast every
-/// leaf (symbol / constant) to int64 and rebuild each arithmetic node so
-/// the operation itself is performed in 64 bits. With operands at most
+/// leaf (symbol / constant) to int64 and rebuild each signed arithmetic node
+/// so the operation itself is performed in 64 bits. With operands at most
 /// 32-bit, sums/differences of a few terms stay well inside int64, so this
 /// removes the modular-bitvector wraparound that a 32-bit add (e.g.
 /// d1 = d2 + 1 at INT_MAX) would otherwise introduce when reasoning about
-/// invariant bounds. Returns nil if @p e contains a non-arithmetic node we
+/// invariant bounds; signed overflow is undefined (C17 6.5p5). Unsigned
+/// arithmetic wraps (C17 6.2.5p9) and a narrowing conversion changes the value,
+/// so both are evaluated at their own width and only the result is cast.
+/// Returns nil if @p e contains a non-arithmetic node we
 /// can't faithfully widen (e.g. NONDET sideeffects, function-call results,
 /// or any other opaque construct), so the caller drops the atom rather
 /// than feed an unsound or solver-stalling expression to the solver.
@@ -2017,7 +2030,22 @@ expr2tc widen_arith(const expr2tc &e)
   if (is_symbol2t(e) || is_constant_int2t(e))
     return typecast2tc(wide, e);
   if (is_typecast2t(e))
-    return widen_arith(to_typecast2t(e).from);
+  {
+    const expr2tc &from = to_typecast2t(e).from;
+    expr2tc v = widen_arith(from);
+    return is_nil_expr(v) || preserves_value(from->type, e->type)
+             ? v
+             : typecast2tc(wide, e);
+  }
+  if (
+    is_unsignedbv_type(e) &&
+    (is_add2t(e) || is_sub2t(e) || is_mul2t(e) || is_neg2t(e)))
+  {
+    bool ok = true;
+    e->foreach_operand(
+      [&](const expr2tc &op) { ok = ok && !is_nil_expr(widen_arith(op)); });
+    return ok ? typecast2tc(wide, e) : expr2tc();
+  }
   auto rec2 =
     [&](const expr2tc &a, const expr2tc &b) -> std::pair<expr2tc, expr2tc> {
     return {widen_arith(a), widen_arith(b)};
