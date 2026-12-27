@@ -5057,6 +5057,45 @@ exprt python_converter::build_bytes_concat(const exprt &lhs, const exprt &rhs)
   return result;
 }
 
+exprt python_converter::build_bytes_repeat(
+  const exprt &bytes,
+  const exprt &count)
+{
+  const exprt &size_expr = to_array_type(bytes.type()).size();
+  BigInt size, times;
+  if (
+    !size_expr.is_constant() || !count.is_constant() ||
+    !is_integer_operand(count) || to_integer(size_expr, size) ||
+    to_integer(count, times) || size <= 0 || times <= 0 || size * times > 1024)
+    return nil_exprt();
+
+  const long long n = size.to_int64();
+  const long long k = times.to_int64();
+  typet result_type = type_handler_.build_array(bytes.type().subtype(), n * k);
+  type_utils::set_cpp_type(result_type, "bytes");
+  exprt result("array", result_type);
+  for (long long r = 0; r < k; ++r)
+    for (long long i = 0; i < n; ++i)
+      result.copy_to_operands(
+        python_expr::build_index(bytes, from_integer(i, size_type())));
+  return result;
+}
+
+exprt python_converter::bytes_operation(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const bool lhs_bytes = type_utils::is_bytes_array(lhs.type());
+  const bool rhs_bytes = type_utils::is_bytes_array(rhs.type());
+  // `bytes + bytes` is concatenation (bytes.__add__).
+  if (op == "Add" && lhs_bytes && rhs_bytes)
+    return build_bytes_concat(lhs, rhs);
+  if (op != "Mult" || !lhs_bytes || rhs_bytes)
+    return nil_exprt();
+  return build_bytes_repeat(lhs, rhs);
+}
+
 // Complex arrays are stored and indexed; no arithmetic over them is modelled.
 // Over complex numbers only the four operations have a NumPy rule modelled
 // here.
@@ -6009,17 +6048,11 @@ exprt python_converter::handle_array_operations(
   if (!str_error.is_nil())
     return str_error;
 
-  // `bytes + bytes` is concatenation (bytes.__add__). Route it here early,
-  // since bytes and a numpy array share the same underlying
-  // `array of long_long_int_type` representation.
-  if (
-    op == "Add" && type_utils::is_bytes_array(lhs.type()) &&
-    type_utils::is_bytes_array(rhs.type()))
-  {
-    exprt concatenated = build_bytes_concat(lhs, rhs);
-    if (!concatenated.is_nil())
-      return concatenated;
-  }
+  // Route bytes here early, since bytes and a numpy array share the same
+  // underlying `array of long_long_int_type` representation.
+  const exprt bytes = bytes_operation(op, lhs, rhs);
+  if (!bytes.is_nil())
+    return bytes;
 
   // Check for zero-length array comparisons
   if (
