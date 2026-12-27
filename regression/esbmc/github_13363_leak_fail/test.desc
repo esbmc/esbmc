@@ -1,0 +1,7 @@
+CORE
+main.c
+--witness-output-yaml - --witness-output-graphml - --memory-leak-check
+^VERIFICATION FAILED$
+dereference failure: forgotten memory
+^\s*specification: "G valid-memcleanup"$
+CHECK\( init\(main\(\)\), LTL\(G valid-memcleanup\) \)
