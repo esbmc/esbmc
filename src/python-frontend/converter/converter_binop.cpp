@@ -6854,6 +6854,8 @@ exprt python_converter::handle_list_operations(
 
     current_block->copy_to_operands(call);
 
+    element_type_registry_.assign_from(
+      returned_list_id(expr), tmp_var_symbol.id.as_string());
     // Replace expr with the temp variable
     expr = symbol_expr(tmp_var_symbol);
     return true;
