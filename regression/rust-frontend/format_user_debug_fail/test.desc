@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: show\(&Id\(3\), Color::Green\) == "Id #3/Green"
+^VERIFICATION FAILED$
