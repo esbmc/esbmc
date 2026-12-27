@@ -3700,21 +3700,31 @@ static bool has_call_in_expression(const nlohmann::json &comparator)
 
 // `a < g + bump() < c` as `a < (t := g + bump()) and t < c`: each term runs
 // once, in order, and only if the pairs before it held. An and/or operand
-// plants the binding in its own block, which keeps that short-circuit.
+// plants the binding in its own block, which keeps that short-circuit. So is a
+// walrus in a term after the first, which must not run before the terms ahead
+// of it are read, nor when a pair before it is false (#13221).
 std::optional<exprt>
 python_converter::try_chained_compare_with_call(const nlohmann::json &element)
 {
   if (
     element.value("_type", "") != "Compare" ||
-    element["comparators"].size() < 2 || in_rhs_type_probe_ ||
-    contains_named_expr(element) ||
-    std::none_of(
-      element["comparators"].begin(),
-      element["comparators"].end(),
-      has_call_in_expression))
+    element["comparators"].size() < 2 || in_rhs_type_probe_)
+    return std::nullopt;
+  const nlohmann::json &terms = element["comparators"];
+  const bool later_walrus =
+    std::any_of(std::next(terms.begin()), terms.end(), contains_named_expr);
+  if (
+    !later_walrus &&
+    (contains_named_expr(element) ||
+     std::none_of(terms.begin(), terms.end(), has_call_in_expression)))
     return std::nullopt;
   if (!can_emit_operand_statement() || conditional_expr_depth_ != 0)
   {
+    if (later_walrus)
+      throw std::runtime_error(
+        "Walrus operator ':=' in a later term of a chained comparison where "
+        "nothing can be bound first, such as a loop condition, is not "
+        "supported");
     if (
       std::none_of(
         element["comparators"].begin(),
