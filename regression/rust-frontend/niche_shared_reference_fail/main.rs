@@ -1,5 +1,5 @@
-// A payload holds a reference, so the enum keeps a separate tag, which the
-// write to the niche misses.
+// A payload holds a reference, so the payloads do not overlap, but the tag is
+// still in the niche.
 enum E {
     A(char, u32, &'static u32),
     B(u32),

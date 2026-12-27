@@ -241,14 +241,10 @@ typet python_lambda::infer_lambda_return_type(
 // rounds above 2**53 (#7745).
 static bool declares_body_return_type(const typet &actual)
 {
-  const std::string tag =
-    actual.is_struct() ? actual.get("tag").as_string() : std::string();
-  const bool is_optional_or_tuple =
-    tag.find("Optional_") != std::string::npos ||
-    tuple_handler::is_tuple_type(actual);
   const type2tc probe = python_expr::scalar_probe_type(actual);
   return (actual.is_pointer() && actual.subtype().is_code()) ||
-         is_optional_or_tuple || is_signedbv_type(probe) ||
+         type_utils::is_optional_struct(actual) ||
+         tuple_handler::is_tuple_type(actual) || is_signedbv_type(probe) ||
          is_unsignedbv_type(probe) || is_bool_type(probe) ||
          type_utils::is_string_type(actual);
 }
