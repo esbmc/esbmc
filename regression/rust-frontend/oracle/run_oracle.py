@@ -125,6 +125,22 @@ KANI_UNWIND = {
     "box_order_sort_pass": 4,
     "box_order_sort_fail": 3,
     "string_from_pass": 8,
+    "string_from_utf16_pass": 8,
+    "string_from_utf16_fail": 8,
+    "string_from_utf16_lone_pass": 8,
+    "string_from_utf16_lossy_pass": 8,
+    "string_from_utf16_lossy_fail": 8,
+    "string_from_utf16_lone_fail": 8,
+    "string_from_utf16_odd_pass": 8,
+    "string_from_utf16_odd_fail": 8,
+    "string_from_utf16be_pass": 8,
+    "string_from_utf16be_fail": 8,
+    "string_from_utf16be_lone_pass": 8,
+    "string_from_utf16be_lone_fail": 8,
+    "string_from_utf16be_lossy_pass": 8,
+    "string_from_utf16be_lossy_fail": 8,
+    "string_from_utf16le_pass": 3,
+    "string_from_utf16le_fail": 3,
     "str_from_utf8_pass": 12,
     "str_eq_fail": 7,
     "str_eq_symbolic_pass": 7,
@@ -465,14 +481,20 @@ class Fixture:
 
     def counterexample(self):
         """ESBMC's violated property and the nondet values of its trace, which
-        --generate-testcase writes to testcase.xml in trace order."""
+        --generate-testcase writes to testcase.xml in trace order. A source that
+        draws none runs without it: it turns off the splitting of structs, and
+        some loops then do not fold."""
         if self.cex is not None:
             return self.cex
+        source = (self.dir / self.source).read_text()
+        # An `extern` static is a draw too, which source_path() adds.
+        draws = (ANY_CALL.search(source) or EXTERN_BLOCK.search(source)
+                 or ENCLOSURE_DRAWS in source)
         with tempfile.TemporaryDirectory() as cwd:
             cmd = [
                 self.args.esbmc,
                 str(self.dir / self.source), *self.flags, *self.args.esbmc_flag,
-                "--generate-testcase"
+                *(["--generate-testcase"] if draws else [])
             ]
             proc = subprocess.run(cmd,
                                   cwd=cwd,
@@ -485,7 +507,7 @@ class Fixture:
                 raise RuntimeError(f"ESBMC did not report a violation:\n{out[-2000:]}")
             testcase = Path(cwd) / "testcase.xml"
             values = INPUT.findall(testcase.read_text()) if testcase.exists() else []
-        if not values and ANY_CALL.search((self.dir / self.source).read_text()):
+        if not values and ANY_CALL.search(source):
             raise RuntimeError("ESBMC wrote no test case")
         prop = PROPERTY.search(out)
         if not prop and self.leaks and FORGOTTEN in out:

@@ -364,11 +364,10 @@ struct Types<'tcx> {
     // The address a `dyn` holds; no Rust type has this representation.
     opaque: Option<usize>,
     // Every (dyn type, concrete type) coercion, including those an upcast
-    // implies.
+    // implies. The tag a `dyn` value carries, which stands for the vtable, is the
+    // position of the first coercion of its concrete type to that `dyn`, auto
+    // traits aside.
     dyn_sources: Vec<(Ty<'tcx>, Ty<'tcx>)>,
-    // The tag a `dyn` value carries is the position of its concrete type
-    // here, whatever dyn type holds it, so an upcast keeps the tag.
-    dyn_tags: Vec<Ty<'tcx>>,
     // Every (sub dyn type, super dyn type) upcast.
     dyn_upcasts: Vec<(Ty<'tcx>, Ty<'tcx>)>,
     // The object type of each static borrowed so far: a static is one
@@ -392,30 +391,27 @@ struct Types<'tcx> {
 
 impl<'tcx> Types<'tcx> {
     // Registers the coercion of `concrete` to `object` and returns its tag.
-    fn coerce(&mut self, object: Ty<'tcx>, concrete: Ty<'tcx>) -> usize {
+    fn coerce(&mut self, tcx: TyCtxt<'tcx>, object: Ty<'tcx>, concrete: Ty<'tcx>) -> usize {
         if !self.dyn_sources.contains(&(object, concrete)) {
             self.dyn_sources.push((object, concrete));
         }
-        self.dyn_tags
+        self.dyn_sources
             .iter()
-            .position(|&t| t == concrete)
-            .unwrap_or_else(|| {
-                self.dyn_tags.push(concrete);
-                self.dyn_tags.len() - 1
-            })
+            .position(|&(t, c)| c == concrete && same_vtable(tcx, t, object))
+            .unwrap()
     }
     // A value of a sub dyn type reaches its super dyn type through an upcast,
     // so the super type's dispatchers must cover every type coerced to the
     // sub type, transitively.
-    fn close_upcasts(&mut self) {
+    fn close_upcasts(&mut self, tcx: TyCtxt<'tcx>) {
         loop {
             let before = self.dyn_sources.len();
             for i in 0..self.dyn_upcasts.len() {
                 let (sub, sup) = self.dyn_upcasts[i];
                 for j in 0..self.dyn_sources.len() {
-                    if self.dyn_sources[j].0 == sub {
+                    if same_vtable(tcx, self.dyn_sources[j].0, sub) {
                         let concrete = self.dyn_sources[j].1;
-                        self.coerce(sup, concrete);
+                        self.coerce(tcx, sup, concrete);
                     }
                 }
             }
@@ -754,7 +750,8 @@ impl<'tcx> Types<'tcx> {
         };
         // Every payload spans from the first field that has a size to the end.
         let cx = ty::layout::LayoutCx::new(tcx, ty::TypingEnv::fully_monomorphized());
-        let start = placed.as_ref().map_or(0, |EnumLayout { layout, .. }| {
+        let exact = placed.as_ref().filter(|p| p.exact);
+        let start = exact.map_or(0, |EnumLayout { layout, .. }| {
             let variants = def.variants().indices();
             variants
                 .map(|index| layout.for_variant(&cx, index))
@@ -778,7 +775,16 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.entry(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
-            if let Some(EnumLayout { layout, niche, .. }) = &placed {
+            // One of several payloads that overlap in Rust but not here.
+            let holds_data = |v: &ty::VariantDef| !payload_is_empty(tcx, v, args);
+            if placed.as_ref().is_some_and(|p| !p.exact)
+                && holds_data(variant)
+                && def.variants().iter().filter(|v| holds_data(v)).count() > 1
+            {
+                payload.fields.push(self.entry(tcx, tcx.types.bool)?);
+                payload.field_names.push("#built".into());
+            }
+            if let Some(EnumLayout { layout, niche, .. }) = exact {
                 // The tag of a variant that shares the enum's bytes with the payload
                 // whose niche holds it is a field of that variant.
                 let shared = niche
@@ -828,9 +834,17 @@ impl<'tcx> Types<'tcx> {
             .filter(|&v| layout.for_variant(&cx, v).is_uninhabited())
             .map(|v| v.as_usize())
             .collect();
-        if let Some(EnumLayout { layout, niche, .. }) = placed {
-            info.length = layout.size.bytes();
-            info.offsets.insert(0, 0);
+        if let Some(EnumLayout {
+            layout,
+            niche,
+            exact,
+            ..
+        }) = placed
+        {
+            if exact {
+                info.length = layout.size.bytes();
+                info.offsets.insert(0, 0);
+            }
             if let Some(niche) = niche {
                 info.untagged = niche.untagged;
                 info.niche_path = niche.path;
@@ -929,7 +943,7 @@ fn rust_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         ty::Adt(_, args) if maybe_uninit(tcx, t) => inner(args.type_at(0)),
         ty::Adt(def, args) if def.is_union() => union_fields(tcx, t, *def, args).is_some(),
         ty::Adt(def, _) if def.is_enum() => {
-            def.variants().is_empty() || enum_layout(tcx, t, depth).is_some()
+            def.variants().is_empty() || enum_layout(tcx, t, depth).is_some_and(|l| l.exact)
         }
         ty::Adt(def, args) => {
             !def.repr().simd()
@@ -995,8 +1009,25 @@ fn pointer_free<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
         _ => scalar(t).is_some(),
     }
 }
-// The layout of an enum whose fields are laid out as rustc does.
+// Whether no field of the variant takes space.
+fn payload_is_empty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    variant: &ty::VariantDef,
+    args: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    variant.fields.iter().all(|f| {
+        tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
+            .is_ok_and(|t| {
+                tcx.layout_of(env.as_query_input(t))
+                    .is_ok_and(|l| l.is_zst())
+            })
+    })
+}
+// Where rustc stores the tag of an enum. If `exact`, the fields are laid out as
+// rustc does; if not, the tag is a niche and each payload has its own place.
 struct EnumLayout<'tcx> {
+    exact: bool,
     // The type of a tag of its own; None if the tag is a niche.
     tag: Option<Ty<'tcx>>,
     niche: Option<NicheTag<'tcx>>,
@@ -1016,9 +1047,10 @@ struct NicheTag<'tcx> {
     path: Vec<usize>,
     shared: Option<(Ty<'tcx>, u64)>,
 }
-// None if the frontend lays the enum out in its own way. The payloads of
-// several variants overlap in a union, which cannot track what a pointer in it
-// points to.
+// None if the frontend keeps the tag in a member of its own although rustc does
+// not, or lays the enum out in its own way. Payloads that overlap are in a union,
+// which no constant propagates through, so those that hold a pointer, as in a
+// recursive enum, do not overlap.
 fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumLayout<'tcx>> {
     use rustc_abi::{Primitive, TagEncoding, Variants};
     let env = ty::TypingEnv::fully_monomorphized();
@@ -1037,19 +1069,16 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
     else {
         return None;
     };
+    let mut exact = true;
     let mut payloads = Vec::new();
     for (index, variant) in def.variants().iter_enumerated() {
-        let mut empty = true;
         for f in &variant.fields {
             let f = tcx
                 .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
                 .ok()?;
-            if depth >= 32 || !rust_layout(tcx, f, depth + 1) {
-                return None;
-            }
-            empty &= tcx.layout_of(env.as_query_input(f)).ok()?.is_zst();
+            exact &= depth < 32 && rust_layout(tcx, f, depth + 1);
         }
-        if !empty {
+        if !payload_is_empty(tcx, variant, args) {
             payloads.push(index);
         }
     }
@@ -1059,8 +1088,10 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
             let Primitive::Int(tag, signed) = tag.primitive() else {
                 return None;
             };
-            ((payloads.len() <= 1 || pointer_free(tcx, t, 0)) && offset.bytes() == 0).then(|| {
+            exact &= payloads.len() <= 1 || pointer_free(tcx, t, 0);
+            (exact && offset.bytes() == 0).then(|| {
                 EnumLayout {
+                    exact,
                     tag: Some(ty::layout::IntegerExt::to_ty(&tag, tcx, signed)),
                     niche: None,
                     layout,
@@ -1073,13 +1104,14 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
             niche_start,
         } => {
             let shares = payloads != [*untagged_variant];
+            exact &= !shares || pointer_free(tcx, t, 0);
             // Only `unsafe` code can write to the niche. A tag in a union does not
             // propagate as a constant, which a loop over the enum may need to end.
-            if shares && !(crate_unsafe(tcx) && pointer_free(tcx, t, 0)) {
+            if (shares || !exact) && !crate_unsafe(tcx) {
                 return None;
             }
             let shared = match tag.primitive() {
-                Primitive::Int(tag, _) if shares => {
+                Primitive::Int(tag, _) if shares && exact => {
                     let tag = ty::layout::IntegerExt::to_ty(&tag, tcx, false);
                     Some((tag, offset.bytes()))
                 }
@@ -1107,6 +1139,7 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
                 return None;
             }
             Some(EnumLayout {
+                exact,
                 tag: None,
                 niche: Some(NicheTag {
                     untagged: untagged_variant.as_usize(),
@@ -1164,6 +1197,8 @@ fn niche_field<'tcx>(
                 None => vec![0],
             }
         }
+        // The model of a `HashMap` has other fields than std's.
+        ty::Adt(..) if std_map_type(tcx, t) => return None,
         ty::Adt(def, _) if !def.is_struct() || maybe_uninit(tcx, t) => return None,
         ty::Adt(..) | ty::Tuple(_) | ty::Closure(..) => niche_field(tcx, field, offset)?,
         _ => return None,
@@ -1570,6 +1605,8 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || box_error_from_text(tcx, def)
         || str_searcher_new(tcx, def)
+        || utf16_model(tcx, def).is_some()
+        || utf16_error(tcx, def)
         || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
@@ -1619,9 +1656,30 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    ["::format::", "::collections::", "::locks::"]
+    ["::format::", "::collections::", "::utf16::", "::locks::"]
         .iter()
-        .any(|m| path.starts_with(m))
+        .any(|module| path.starts_with(module))
+}
+// The body in `runtime.rs` of `def`, a method of `String` that decodes UTF-16
+// and for which rustc exports no MIR.
+fn utf16_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    let path = tcx.def_path_str(def);
+    let name = path.strip_prefix("std::string::String::")?;
+    if def.is_local() || name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
+        return None;
+    }
+    runtime_item(tcx, &["utf16", name])
+}
+// `utf16::error` of `runtime.rs`: `FromUtf16Error(())`, whose field is private.
+fn utf16_error(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    runtime_item(tcx, &["utf16", "error"]) == Some(def)
+}
+fn utf16_error_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let unit = Operand::Copy(body.local(tcx.types.unit));
+    let error = body.aggregate(body.sig.output(), "", &[("0", unit)]);
+    body.assign_to(RETURN_PLACE.into(), error);
+    body.finish()
 }
 // The module of `runtime.rs` with the model of `def`, an item of std's `HashMap`
 // or `HashSet`, of their iterators or of the entries of a map.
@@ -1854,6 +1912,10 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
+        ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
+        ty::InstanceKind::Item(id) if let Some(model) = utf16_model(tcx, id) => {
+            tcx.instance_mir(ty::InstanceKind::Item(model)).clone()
+        }
         _ => tcx.instance_mir(def).clone(),
     }
 }
@@ -4943,7 +5005,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     // The tag of (dyn type, concrete type), registering the coercion.
     fn dyn_tag(&self, object: Ty<'tcx>, concrete: Ty<'tcx>) -> FfiOperand {
-        let tag = self.types.borrow_mut().coerce(object, concrete);
+        let tag = self.types.borrow_mut().coerce(self.tcx, object, concrete);
         FfiOperand {
             ty: Type::U64,
             value: tag as u64,
@@ -6063,7 +6125,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             // A coercion to `dyn Trait`, or to a struct that ends in one or in a
             // slice, of a reference, a raw pointer, or the pointer a `Box`, `Rc`,
             // `Arc` or `Weak` holds. The tag of the concrete type selects the
-            // methods a dyn call runs; an upcast keeps the tag. A slice tail's
+            // methods a dyn call runs; an upcast replaces it. A slice tail's
             // metadata is the length of the array it was.
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
@@ -6101,7 +6163,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     drop(types);
                     return self.fail(span, "unsize coercion");
                 }
-                if upcast {
+                if upcast && !types.dyn_upcasts.contains(&(concrete, object)) {
                     types.dyn_upcasts.push((concrete, object));
                 }
                 drop(types);
@@ -6448,7 +6510,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             })?;
             functions.push(Some(function));
         }
-        types.close_upcasts();
+        types.close_upcasts(tcx);
         let state = (ids.len(), types.dyn_sources.len());
         if dispatched == Some(state) {
             break;
@@ -6501,13 +6563,16 @@ fn dispatched_by_tag(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
         _ => false,
     }
 }
-// Whether two `dyn` types differ at most in auto traits, which have no methods:
-// a value of one may be read as the other.
+// Whether two `dyn` types differ at most in lifetimes and in auto traits, which
+// have no methods: a value of one may be read as the other. This is the rule of
+// rustc's interpreter (`check_vtable_for_type`).
 fn same_vtable<'tcx>(tcx: TyCtxt<'tcx>, a: Ty<'tcx>, b: Ty<'tcx>) -> bool {
-    let methods = |t: Ty<'tcx>| match tcx.erase_and_anonymize_regions(t).kind() {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let methods = |t: Ty<'tcx>| match t.kind() {
         ty::Dynamic(bounds, ..) => bounds
             .iter()
             .filter(|b| !matches!(b.skip_binder(), ty::ExistentialPredicate::AutoTrait(_)))
+            .map(|b| tcx.normalize_erasing_late_bound_regions(env, b))
             .collect(),
         _ => vec![],
     };
@@ -6519,19 +6584,13 @@ fn dyn_cases<'tcx>(
     types: &Types<'tcx>,
     object: Ty<'tcx>,
 ) -> Vec<(usize, Ty<'tcx>)> {
-    let coerced = |concrete| {
-        types
-            .dyn_sources
-            .iter()
-            .any(|&(t, c)| c == concrete && same_vtable(tcx, t, object))
-    };
-    types
-        .dyn_tags
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|&(_, concrete)| coerced(concrete))
-        .collect()
+    let mut cases: Vec<(usize, Ty<'tcx>)> = Vec::new();
+    for (tag, &(t, concrete)) in types.dyn_sources.iter().enumerate() {
+        if same_vtable(tcx, t, object) && !cases.iter().any(|&(_, c)| c == concrete) {
+            cases.push((tag, concrete));
+        }
+    }
+    cases
 }
 // The body of `size_of_val` or `align_of_val` of a value that is or ends in a
 // `dyn`: a switch on the tag, returning each concrete type's constant.
@@ -9532,7 +9591,7 @@ fn compile(sysroot: &str, source: &str, dir: &str) -> Result<(), String> {
         "-Cpanic=abort".into(),
         "-Zmir-opt-level=0".into(),
         "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches".into(),
+        "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes,string_remove_matches,str_from_utf16_endian".into(),
         "--extern".into(),
         // Loaded even if the source does not name it: `expand_format` and the
         // models of `HashMap` and `HashSet` call it.

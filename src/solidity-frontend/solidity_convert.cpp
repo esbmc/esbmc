@@ -134,17 +134,67 @@ solidity_convertert::solidity_convertert(
   set_sol_type(byte_static_t, SolidityGrammar::SolType::BYTES_STATIC);
 }
 
-bool solidity_convertert::passes_mapping(const nlohmann::json &node)
+bool solidity_convertert::contains_node(
+  const nlohmann::json &node,
+  const std::function<bool(const nlohmann::json &)> &matches)
 {
-  if (node.is_object() && node.value("nodeType", "") == "ParameterList")
-    for (const auto &param : node["parameters"])
-      if (
-        param.contains("typeName") &&
-        param["typeName"].value("nodeType", "") == "Mapping")
-        return true;
-
+  if (node.is_object() && matches(node))
+    return true;
   return node.is_structured() &&
-         std::any_of(node.begin(), node.end(), passes_mapping);
+         std::any_of(node.begin(), node.end(), [&](const auto &child) {
+           return contains_node(child, matches);
+         });
+}
+
+bool solidity_convertert::passes_mapping(
+  const nlohmann::json &node,
+  bool in_array)
+{
+  const auto is_mapping_param = [in_array](const nlohmann::json &param) {
+    return param.contains("typeName") &&
+           (param["typeName"].value("nodeType", "") == "Mapping" ||
+            (in_array && is_array_of_mappings(param["typeName"])));
+  };
+  return contains_node(node, [&](const nlohmann::json &n) {
+    return n.value("nodeType", "") == "ParameterList" &&
+           std::any_of(
+             n["parameters"].begin(), n["parameters"].end(), is_mapping_param);
+  });
+}
+
+bool solidity_convertert::is_array_of_mappings(const nlohmann::json &node)
+{
+  if (!node.is_object() || !node.contains("typeDescriptions"))
+    return false;
+  const nlohmann::json &type = node["typeDescriptions"];
+  if (!type.contains("typeIdentifier") || !type["typeIdentifier"].is_string())
+    return false;
+  const std::string id = type["typeIdentifier"].get<std::string>();
+  const std::string array_prefix = "t_array$_";
+  size_t element = 0;
+  while (id.compare(element, array_prefix.size(), array_prefix) == 0)
+    element += array_prefix.size();
+  return element != 0 && id.compare(element, 10, "t_mapping$") == 0;
+}
+
+bool solidity_convertert::passes_mapping_array(const nlohmann::json &node)
+{
+  if (
+    node.contains("arguments") && node["arguments"].is_array() &&
+    std::any_of(
+      node["arguments"].begin(), node["arguments"].end(), is_array_of_mappings))
+    return true;
+
+  const std::string kind = node.value("nodeType", "");
+  if (kind == "Assignment")
+    return is_array_of_mappings(node);
+  if (!node.contains("expression"))
+    return false;
+  // a.f(), with f from a library; push and pop have no declaration
+  return (kind == "Return" ||
+          (kind == "MemberAccess" && node.contains("referencedDeclaration") &&
+           node["referencedDeclaration"].is_number())) &&
+         is_array_of_mappings(node["expression"]);
 }
 
 // Convert smart contracts into symbol tables
@@ -152,7 +202,21 @@ bool solidity_convertert::convert()
 {
   // merge the input files
   merge_multi_files();
-  passes_mappings = passes_mapping(src_ast_json);
+  passes_mapping_arrays = contains_node(src_ast_json, passes_mapping_array);
+  // A reference to an element, or an array inside a mapping, needs the plain
+  // mappings to be handles too.
+  passes_mappings =
+    passes_mapping(src_ast_json) ||
+    (passes_mapping_arrays &&
+     contains_node(src_ast_json, [](const nlohmann::json &node) {
+       const std::string kind = node.value("nodeType", "");
+       if (kind == "Mapping")
+         return is_array_of_mappings(node["valueType"]);
+       return kind == "VariableDeclaration" && node.contains("typeName") &&
+              node["typeName"].value("nodeType", "") == "Mapping" &&
+              !node.value("stateVariable", false) &&
+              node.value("storageLocation", "") == "storage";
+     }));
 
   // By now the context should have the symbols of all ESBMC's intrinsics and
   // the dummy main We need to convert Solidity AST nodes to thstructe

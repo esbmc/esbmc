@@ -1,0 +1,8 @@
+regression/esbmc-solidity/github_12835
+regression/esbmc-solidity/github_12835_bounds_fail
+regression/esbmc-solidity/github_12835_delete
+regression/esbmc-solidity/github_12835_delete_fail
+regression/esbmc-solidity/github_12835_fail
+regression/esbmc-solidity/github_12835_pop
+regression/esbmc-solidity/github_12835_pop_fail
+regression/esbmc-solidity/github_12835_pop_wrong_fail

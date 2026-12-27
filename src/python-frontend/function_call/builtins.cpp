@@ -1702,10 +1702,16 @@ exprt function_call_expr::handle_divmod() const
   if (args.size() != 2)
     throw std::runtime_error("divmod() takes exactly 2 arguments");
 
-  exprt dividend = converter_.get_expr(args[0]);
-  exprt divisor = converter_.get_expr(args[1]);
+  // A call in the divisor may rebind what the dividend reads, so the dividend
+  // is kept before the divisor runs (#13240).
+  exprt::operandst operands;
+  operands.push_back(converter_.convert_argument(call_, args[0], operands, 0));
+  exprt divisor = converter_.convert_argument(call_, args[1], operands, 1);
+  converter_.convert_function_call_to_side_effect(operands.front());
+  converter_.convert_function_call_to_side_effect(divisor);
 
-  return converter_.get_math_handler().handle_divmod(dividend, divisor, call_);
+  return converter_.get_math_handler().handle_divmod(
+    operands.front(), divisor, call_);
 }
 
 static const std::string abc_prefix = "collections.abc.";
