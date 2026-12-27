@@ -337,16 +337,22 @@ class TypeInferenceMixin:
             return "str"
         return None
 
-    @staticmethod
-    def _is_uniform_sequence_literal(node):
-        """Whether node is a list literal, or a tuple literal whose elements are
-        constants of one type: a tuple may mix types, so only then does its
-        first element give the type of all of them."""
+    def _uniform_sequence_literal(self, node):
+        """node when it is a list literal or a tuple literal whose elements are
+        constants of one type, or the tuple a name bound once is bound to; else
+        None. A tuple may mix types, so only then does its first element give
+        the type of all of them."""
+        if isinstance(node, ast.Name):
+            bound = self._once_bound_value(node.id)
+            return bound if isinstance(
+                bound, ast.Tuple) and self._uniform_sequence_literal(bound) else None
         if isinstance(node, ast.List):
-            return True
-        return isinstance(node, ast.Tuple) and len(
-            {type(getattr(e, "value", e))
-             for e in node.elts}) == 1 and all(isinstance(e, ast.Constant) for e in node.elts)
+            return node
+        if isinstance(node, ast.Tuple) and len({type(getattr(e, "value", e))
+                                                for e in node.elts}) == 1 and all(
+                                                    isinstance(e, ast.Constant) for e in node.elts):
+            return node
+        return None
 
     def _get_element_type_from_container(self, container_type, iterable_node=None):  # pylint: disable=too-many-branches,too-many-nested-blocks
         dict_method_type = self._extract_dict_method_element_type(iterable_node)
@@ -371,8 +377,9 @@ class TypeInferenceMixin:
             list_var_class = getattr(self, "list_var_element_classes", {}).get(iterable_node.id)
             if list_var_class:
                 return list_var_class
-        if self._is_uniform_sequence_literal(iterable_node) and iterable_node.elts:
-            first_elem = iterable_node.elts[0]
+        literal = self._uniform_sequence_literal(iterable_node)
+        if literal is not None and literal.elts:
+            first_elem = literal.elts[0]
             if isinstance(first_elem, ast.Constant):
                 return type(first_elem.value).__name__
             elem_class = self._element_instance_class(first_elem)
