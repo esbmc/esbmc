@@ -62,7 +62,7 @@ class _Mangler(ast.NodeVisitor):
         node.name = self._rename(node.name)
         self.generic_visit(node)
 
-    visit_AsyncFunctionDef = visit_FunctionDef
+    visit_AsyncFunctionDef = visit_FunctionDef  # noqa: N815
 
     def visit_ExceptHandler(self, node):
         node.name = self._rename(node.name)
@@ -83,7 +83,7 @@ class _Mangler(ast.NodeVisitor):
     def visit_Global(self, node):
         node.names = [self._rename(n) if n in self.bound else n for n in node.names]
 
-    visit_Nonlocal = visit_Global
+    visit_Nonlocal = visit_Global  # noqa: N815
 
 
 def _mangle_class_body(cls):
