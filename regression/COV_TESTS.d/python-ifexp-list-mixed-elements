@@ -1,3 +1,4 @@
 regression/python/ifexp_list_mixed_numeric
 regression/python/ifexp_list_mixed_numeric_fail
 regression/python/ifexp_list_names_mixed_numeric_fail
+regression/python/ifexp_list_str_int
