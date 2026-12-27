@@ -59,6 +59,15 @@ class TypeInferenceMixin:
         if not isinstance(annotation, ast.Subscript):
             return None
         element_annotation = annotation.slice
+        if isinstance(element_annotation, ast.Tuple) and getattr(annotation.value, "id",
+                                                                 None) in ("tuple", "Tuple"):
+            # tuple[int, int] and tuple[int, ...]: one type for every element.
+            kinds = {
+                ast.dump(e)
+                for e in element_annotation.elts if getattr(e, "value", None) is not Ellipsis
+            }
+            if len(kinds) == 1:
+                element_annotation = element_annotation.elts[0]
         if isinstance(element_annotation, ast.Name):
             return element_annotation.id
         if isinstance(element_annotation, ast.Subscript) and isinstance(
