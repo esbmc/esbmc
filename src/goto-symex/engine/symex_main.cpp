@@ -1395,7 +1395,9 @@ void goto_symext::run_intrinsic(
     require_new_object_pointer_lvalue(func_call);
     const expr2tc &lhs = func_call.ret;
     const type2tc base = to_pointer_type(lhs->type).subtype;
-    const guard2tc &guard = cur_state->guard;
+    // As in symex_mem, the assignment guard is on top of the path guard:
+    // passing the path guard made the binding `guard ? new : old` in a branch.
+    const guard2tc guard;
 
     // Build a single dynamic struct value (mirrors symex_mem's size_is_one
     // path) — typed (sized symbolically by the struct), guaranteed valid (no
@@ -1425,7 +1427,7 @@ void goto_symext::run_intrinsic(
     expr2tc rhs = address_of2tc(new_type, obj);
     do_simplify(rhs);
     expr2tc ptr_rhs = rhs;
-    guard2tc alloc_guard = guard;
+    guard2tc alloc_guard = cur_state->guard;
     if (rhs->type != lhs->type)
       rhs = typecast2tc(lhs->type, rhs);
     cur_state->rename(rhs);
