@@ -7070,7 +7070,10 @@ Part of esbmc#13627. No irep2 extension, no FFI change, no C++ change and no sha
   not follow a newline (`format_builder_reused_*`).
 - Short pieces of constant length are pushed byte by byte after one `reserve`, not copied: `copy_nonoverlapping` compares the
   addresses of two objects. `format_derived_struct_pass` takes 7 s under Z3 instead of over 100 s.
-- Rust fixtures: the full run is not complete yet.
+- Rust fixtures, `testing_tool.py --timeout 120`, 4 jobs, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2835/2835, Z3 4.13.3
+  2824/2824; 11 are pinned to Bitwuzla. `btree_map_remove_pass` and `hash_set_growth_tombstone_fail` (Bitwuzla) and
+  `memrchr_rfind_pass` (Z3) exceeded 120 s beside other jobs and pass afterwards, in 29 s, 109 s and 54.2s. Under Bitwuzla,
+  the fixtures whose MIR the review's fix does not change ran before it. Unit tests: 995/995. Built with LLVM 22.1.6.
   The MIR is that of master for 2609 older fixtures, and differs for the 26 `format_user_*`, `string_write_user_*` and
   `to_string_user_*` ones.
 - Native oracle: 74/76 agree, 48/48 of the new ones. The others are `string_write_user_dangling_fail` and
