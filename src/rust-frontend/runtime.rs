@@ -58,7 +58,8 @@ pub fn assume(condition: bool) {
 /// `alloc::fmt::format` with calls of these, since rustc exports no MIR for
 /// core's formatting code. An argument without an impl here is rejected. The
 /// `*_with` methods take the `flags` and `width` of core's `FormattingOptions`;
-/// the driver rejects a fill that is not ASCII, and a precision.
+/// the driver rejects a fill that is not ASCII, and a precision. `write!` to a
+/// `String` calls `Append` instead.
 pub mod format {
     pub trait Display {
         fn display(&self, out: &mut Vec<u8>);
@@ -75,6 +76,14 @@ pub mod format {
         fn binary_with(&self, out: &mut Vec<u8>, flags: u32, width: u16);
     }
 
+    /// Appends to a buffer of the user, which has to grow when and as much as in
+    /// std: a pointer into it, or its capacity, tells. So each piece that core
+    /// writes is one here too. `style` is the letter of the radix, or `d`.
+    pub trait Append {
+        fn append(&self, out: &mut Vec<u8>, style: u8, flags: u32, width: u16);
+    }
+
+    const PLAIN: u32 = 3 << 29 | b' ' as u32;
     const PLUS: u32 = 1 << 21;
     const ALTERNATE: u32 = 1 << 23;
     const ZERO_PAD: u32 = 1 << 24;
@@ -149,6 +158,55 @@ pub mod format {
             at += 1;
         }
         (if zeros { end - digits } else { at }, end)
+    }
+
+    #[inline]
+    fn fill(out: &mut Vec<u8>, byte: u8, count: usize) {
+        let mut i = 0;
+        while i < count {
+            out.push(byte);
+            i += 1;
+        }
+    }
+    #[inline]
+    fn append_text(text: &[u8], out: &mut Vec<u8>, flags: u32, width: u16) {
+        let mut chars = 0;
+        if width > 0 {
+            for byte in text {
+                chars += usize::from(byte & 0xC0 != 0x80);
+            }
+        }
+        let padding = usize::from(width).saturating_sub(chars);
+        let left = before(padding, flags, LEFT);
+        fill(out, flags as u8, left);
+        out.extend_from_slice(text);
+        fill(out, flags as u8, padding - left);
+    }
+    #[inline]
+    fn append_integral(
+        digits: &[u8],
+        out: &mut Vec<u8>,
+        sign: &[u8],
+        prefix: &[u8],
+        flags: u32,
+        width: u16,
+    ) {
+        let len = sign.len() + prefix.len() + digits.len();
+        let padding = usize::from(width).saturating_sub(len);
+        let zeros = flags & ZERO_PAD != 0;
+        let left = before(padding, flags, RIGHT);
+        if !zeros {
+            fill(out, flags as u8, left);
+        }
+        out.extend_from_slice(sign);
+        out.extend_from_slice(prefix);
+        if zeros {
+            fill(out, b'0', padding);
+        }
+        out.extend_from_slice(digits);
+        if !zeros {
+            fill(out, flags as u8, padding - left);
+        }
     }
 
     trait Decimal: Sized {
@@ -255,6 +313,52 @@ pub mod format {
                     self.display_with(out, flags, width);
                 }
             }
+            impl Append for $t {
+                #[inline]
+                fn append(&self, out: &mut Vec<u8>, style: u8, flags: u32, width: u16) {
+                    let mut digits = Vec::new();
+                    let (prefix, most): (&[u8], u32) = match style {
+                        b'x' => {
+                            self.lower_hex_with(&mut digits, PLAIN, 0);
+                            (b"0x", <$t>::BITS / 4)
+                        }
+                        b'X' => {
+                            self.upper_hex_with(&mut digits, PLAIN, 0);
+                            (b"0x", <$t>::BITS / 4)
+                        }
+                        b'o' => {
+                            self.octal_with(&mut digits, PLAIN, 0);
+                            (b"0o", <$t>::BITS.div_ceil(3))
+                        }
+                        b'b' => {
+                            self.binary_with(&mut digits, PLAIN, 0);
+                            (b"0b", <$t>::BITS)
+                        }
+                        _ => {
+                            $magnitude!(*self).display(&mut digits);
+                            (b"", <$unsigned>::DIGITS as u32)
+                        }
+                    };
+                    let prefix = if flags & ALTERNATE != 0 { prefix } else { b"" };
+                    let positive: &[u8] = if flags & PLUS != 0 { b"+" } else { b"" };
+                    #[allow(unused_comparisons)]
+                    let negative = style == b'd' && *self < 0;
+                    // One call for each length and sign, so that no copy has a
+                    // symbolic length.
+                    let mut len = 1;
+                    while len <= most as usize {
+                        if digits.len() == len {
+                            let digits = &digits[..len];
+                            if negative {
+                                append_integral(digits, out, b"-", prefix, flags, width);
+                            } else {
+                                append_integral(digits, out, positive, prefix, flags, width);
+                            }
+                        }
+                        len += 1;
+                    }
+                }
+            }
             impl Radix for $t {
                 radix! { $unsigned:
                     lower_hex_with, 4, "0x", b"0123456789abcdef";
@@ -353,6 +457,40 @@ pub mod format {
             pad(self.as_bytes(), out, flags, width);
         }
     }
+    impl Append for bool {
+        #[inline]
+        fn append(&self, out: &mut Vec<u8>, _: u8, flags: u32, width: u16) {
+            if *self {
+                append_text(b"true", out, flags, width);
+            } else {
+                append_text(b"false", out, flags, width);
+            }
+        }
+    }
+    impl Append for char {
+        #[inline]
+        fn append(&self, out: &mut Vec<u8>, _: u8, flags: u32, width: u16) {
+            let mut buffer = [0; 4];
+            match self.encode_utf8(&mut buffer).len() {
+                1 => append_text(&buffer[..1], out, flags, width),
+                2 => append_text(&buffer[..2], out, flags, width),
+                3 => append_text(&buffer[..3], out, flags, width),
+                _ => append_text(&buffer, out, flags, width),
+            }
+        }
+    }
+    impl Append for str {
+        #[inline]
+        fn append(&self, out: &mut Vec<u8>, _: u8, flags: u32, width: u16) {
+            append_text(self.as_bytes(), out, flags, width);
+        }
+    }
+    impl Append for String {
+        #[inline]
+        fn append(&self, out: &mut Vec<u8>, _: u8, flags: u32, width: u16) {
+            append_text(self.as_bytes(), out, flags, width);
+        }
+    }
     macro_rules! references {
         ($($trait:ident: $($method:ident($($option:ident: $u:ty),*)),*;)*) => {$(
             references! { @impl $trait, &T, $($method($($option: $u),*)),* }
@@ -371,6 +509,7 @@ pub mod format {
         Debug: debug(), debug_with(flags: u32, width: u16);
         Radix: lower_hex_with(flags: u32, width: u16), upper_hex_with(flags: u32, width: u16),
             octal_with(flags: u32, width: u16), binary_with(flags: u32, width: u16);
+        Append: append(style: u8, flags: u32, width: u16);
     }
 }
 

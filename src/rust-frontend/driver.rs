@@ -3810,22 +3810,24 @@ fn assigning_call<'a, 'tcx>(
 }
 // A step of a `format!`: text to append, or the call of `Argument::new_display`
 // or the like in `block` whose value of type `t` the runtime's `method` appends,
-// given the `options` unless they are those of `{}`.
+// given the constant `options`.
 enum FormatStep<'tcx> {
     Text(String),
     Argument {
         block: BasicBlock,
         method: DefId,
         t: Ty<'tcx>,
-        options: Option<(u32, u16)>,
+        options: Vec<(Ty<'tcx>, u128)>,
     },
 }
-// The steps that build the `String` of the `fmt::Arguments` in `arguments`. None
-// if the runtime does not format one of them.
+// The steps that build the `String` of the `fmt::Arguments` in `arguments`, or
+// append to one the user has `written` to. None if the runtime does not format
+// one of them.
 fn format_steps<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     arguments: &Operand<'tcx>,
+    written: bool,
 ) -> Option<Vec<FormatStep<'tcx>>> {
     let (_, constructor, _, operands) = assigning_call(tcx, body, arguments.place()?)?;
     let (template, array) = match (tcx.item_name(constructor).as_str(), &operands[..]) {
@@ -3855,26 +3857,40 @@ fn format_steps<'tcx>(
         };
         let argument = arguments.iter().nth(index)?.place()?;
         let (block, constructor, generics, _) = assigning_call(tcx, body, argument)?;
-        let (of, method) = match tcx.item_name(constructor).as_str() {
-            "new_display" => ("Display", "display"),
-            "new_debug" => ("Debug", "debug"),
-            "new_lower_hex" => ("Radix", "lower_hex"),
-            "new_upper_hex" => ("Radix", "upper_hex"),
-            "new_octal" => ("Radix", "octal"),
-            "new_binary" => ("Radix", "binary"),
+        let (of, method, style) = match tcx.item_name(constructor).as_str() {
+            "new_display" => ("Display", "display", b'd'),
+            "new_debug" => ("Debug", "debug", b'd'),
+            "new_lower_hex" => ("Radix", "lower_hex", b'x'),
+            "new_upper_hex" => ("Radix", "upper_hex", b'X'),
+            "new_octal" => ("Radix", "octal", b'o'),
+            "new_binary" => ("Radix", "binary", b'b'),
             _ => return None,
         };
-        let options = (of == "Radix" || options != PLAIN_FORMAT).then_some(options);
-        let method = method.to_string() + options.map_or("", |_| "_with");
-        let method = runtime_item(tcx, &["format", of, &method])?;
+        let types = &tcx.types;
+        let (flags, width) = options;
+        let mut constants = vec![(types.u32, flags.into()), (types.u16, width.into())];
+        let mut suffix = "_with";
+        if of != "Radix" && options == PLAIN_FORMAT {
+            constants.clear();
+            suffix = "";
+        }
+        let mut method = runtime_item(tcx, &["format", of, &format!("{method}{suffix}")])?;
         let t = generics.types().next()?;
         let base = tcx.mk_args(&[t.peel_refs().into()]);
         ty::Instance::try_resolve(tcx, env, method, base).ok()??;
+        if written {
+            method = runtime_item(tcx, &["format", "Append", "append"])?;
+            constants = vec![
+                (types.u8, style.into()),
+                (types.u32, flags.into()),
+                (types.u16, width.into()),
+            ];
+        }
         Some(FormatStep::Argument {
             block,
             method,
             t,
-            options,
+            options: constants,
         })
     };
     let pieces = format_pieces(tcx, body, template)?;
@@ -3885,6 +3901,8 @@ fn format_steps<'tcx>(
 //     let mut bytes = Vec::new();
 //     bytes.extend_from_slice(b"text"); // or <T as Display>::display(argument, &mut bytes);
 //     String { vec: bytes }
+// and each `fmt::Write::write_fmt(string, arguments)` of a `String` with such calls
+// on `string.vec`, those of `Append`, then `Ok(())`: a `String` never fails to grow.
 fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     for id in body.basic_blocks.indices() {
         let terminator = body.basic_blocks[id].terminator();
@@ -3900,15 +3918,19 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             continue;
         };
         let (destination, target) = (*destination, *target);
-        let (&ty::FnDef(callee, _), [arguments]) =
-            (func.ty(&body.local_decls, tcx).kind(), &args[..])
-        else {
+        let &ty::FnDef(callee, generics) = func.ty(&body.local_decls, tcx).kind() else {
             continue;
         };
-        if tcx.def_path_str(callee) != "std::fmt::format" {
-            continue;
-        }
-        let Some(steps) = format_steps(tcx, body, &arguments.node) else {
+        let (written, arguments) = match (tcx.def_path_str(callee).as_str(), &args[..]) {
+            ("std::fmt::format", [arguments]) => (None, arguments),
+            ("std::fmt::Write::write_fmt", [string, arguments])
+                if is_string(tcx, generics.type_at(0)) =>
+            {
+                (Some(&string.node), arguments)
+            }
+            _ => continue,
+        };
+        let Some(steps) = format_steps(tcx, body, &arguments.node, written.is_some()) else {
             continue;
         };
         let mut new = BodyBuilder::new(tcx, callee);
@@ -3917,18 +3939,27 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         new.blocks = body.basic_blocks.iter().cloned().collect();
         let first = BasicBlock::from_usize(new.blocks.len());
         new.blocks[id.as_usize()].terminator_mut().kind = TerminatorKind::Goto { target: first };
-        let string = destination.ty(&body.local_decls, tcx).ty;
-        let vec = field_named(tcx, string, "vec").1;
+        let result = destination.ty(&body.local_decls, tcx).ty;
+        let string = written.map_or(result, |_| generics.type_at(0));
+        let (projection, vec) = field_named(tcx, string, "vec");
         let ty::Adt(_, vec_args) = vec.kind() else {
             unreachable!()
         };
-        let bytes = new.local(vec);
-        new.call(
-            inherent_method(tcx, vec, "new"),
-            [vec_args[0]],
-            vec![],
-            bytes,
-        );
+        let bytes = if let Some(string) = written {
+            let reference = string.ty(&body.local_decls, tcx);
+            let string = new.assign(reference, Rvalue::Use(string.clone()));
+            tcx.mk_place_deref(string)
+                .project_deeper(&[projection], tcx)
+        } else {
+            let bytes = new.local(vec);
+            new.call(
+                inherent_method(tcx, vec, "new"),
+                [vec_args[0]],
+                vec![],
+                bytes,
+            );
+            bytes
+        };
         for step in steps {
             let unit = new.local(tcx.types.unit);
             match step {
@@ -3979,17 +4010,24 @@ fn expand_format<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
                     );
                     let out = new.borrow(vec, Mutability::Mut, bytes);
                     let mut operands = vec![value, out];
-                    if let Some((flags, width)) = options {
-                        for (t, bits) in [(tcx.types.u32, flags), (tcx.types.u16, width.into())] {
-                            let constant = body_constant(tcx, callee, t, bits.into());
-                            operands.push(new.assign(t, Rvalue::Use(constant)));
-                        }
+                    for (t, bits) in options {
+                        let constant = body_constant(tcx, callee, t, bits);
+                        operands.push(new.assign(t, Rvalue::Use(constant)));
                     }
                     new.call(method, [t.into()], operands, unit);
                 }
             }
         }
-        let value = new.aggregate(string, "", &[("vec", Operand::Move(bytes))]);
+        let value = if written.is_some() {
+            let unit = Operand::Constant(Box::new(ConstOperand {
+                span: source_info.span,
+                user_ty: None,
+                const_: Const::zero_sized(tcx.types.unit),
+            }));
+            new.aggregate(result, "Ok", &[("0", unit)])
+        } else {
+            new.aggregate(string, "", &[("vec", Operand::Move(bytes))])
+        };
         new.assign_to(destination, value);
         new.terminate(TerminatorKind::Goto { target });
         for &t in &new.locals[body.local_decls.len()..] {
