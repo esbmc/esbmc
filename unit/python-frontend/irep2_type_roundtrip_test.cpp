@@ -10,8 +10,10 @@
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/module/global_scope.h>
+#include <irep2/irep2_utils.h>
 #include <util/config/config.h>
 #include <util/symtab/context.h>
+#include <util/symtab/namespace.h>
 #include <util/irep/migrate.h>
 #include <util/lang/c_types.h>
 #include <util/lang/python_types.h>
@@ -1043,6 +1045,46 @@ TEST_CASE(
   const array_typet unsized(char_type(), nil_exprt());
   REQUIRE_FALSE(type_utils::should_skip_type_assertion(unsized));
   REQUIRE_FALSE(type_utils::should_skip_type_assertion(pointer_typet(unsized)));
+}
+
+TEST_CASE(
+  "python_none_check reads the Optional struct a value is or points to",
+  "[python-frontend][irep2][optional-struct]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt ctx;
+  const namespacet ns(ctx);
+  const type2tc optional = struct_type2tc(
+    std::vector<type2tc>{get_bool_type(), get_int64_type()},
+    std::vector<irep_idt>{"is_none", "value"},
+    std::vector<irep_idt>{"is_none", "value"},
+    "tag-Optional_signedbv_64");
+  REQUIRE(optional_value_type(optional) == get_int64_type());
+
+  const expr2tc held = symbol2tc(optional, "held");
+  REQUIRE(python_optional_struct(held, ns) == held);
+  REQUIRE(
+    python_none_check(held, ns) == member2tc(get_bool_type(), held, "is_none"));
+
+  const expr2tc to_held = symbol2tc(pointer_type2tc(optional), "to_held");
+  const expr2tc pointee = dereference2tc(optional, to_held);
+  REQUIRE(python_optional_struct(to_held, ns) == pointee);
+  REQUIRE(
+    python_none_check(to_held, ns) ==
+    member2tc(get_bool_type(), pointee, "is_none"));
+
+  const expr2tc pointer =
+    symbol2tc(pointer_type2tc(get_int64_type()), "pointer");
+  REQUIRE(is_nil_expr(python_optional_struct(pointer, ns)));
+  REQUIRE(
+    python_none_check(pointer, ns) ==
+    equality2tc(pointer, gen_zero(pointer->type)));
+
+  const expr2tc number = symbol2tc(get_int64_type(), "number");
+  REQUIRE(is_nil_expr(python_optional_struct(number, ns)));
+  REQUIRE(is_nil_expr(python_none_check(number, ns)));
 }
 
 TEST_CASE(

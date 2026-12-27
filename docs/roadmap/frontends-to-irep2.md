@@ -8125,6 +8125,34 @@ Unit tests 1109/1109. Of the 221 tests and the new one, two are KNOWNBUG and sti
 flags name, and under Z3, `github_8966_str` in more than 60 s on a loaded machine. Not run: the full python and numpy labels, SV-COMP, an
 instrumented coverage build.
 
+## 267. The assertions of `--is-instance-check` are built in IREP2 (2026-12-27)
+
+Entry 264 left the Python frontend's own checks legacy. `python_typechecking::build_type_assertion` migrated and migrated back each operand, member,
+dereference and comparison. It now migrates the value and the annotations once, builds the assertion on `expr2tc`, and migrates it back at the
+`code_assertt`. The search for an `Optional` struct and the `None` test move to `util/lang/python_types.cpp`, as `goto_check.cpp` had a copy of both.
+The copy's last arm, for a `None` type that is not a pointer, goes: `none_type()` is a pointer. No check was dropped. Entry 266 is in an open
+pull request (#13697). Still legacy: `symbolt::python_annotation_types`, the callers, the label of the assertion, and the zero value that stands
+for the type.
+
+Two differences between the forms had to be kept out. The IREP2 `gen_zero` aborts on a struct with a member of empty type, such as
+`tuple[int | str, int]`, where the legacy one leaves the member nil (`irep2_param_tuple_untyped_member{,_fail}`); `goto_check.cpp` uses the IREP2
+one and aborts on a local variable of that type, on master too. `migrate_expr` types a symbol by the symbol table, which can disagree with the
+declared type; the value keeps the declared one.
+
+Evidence: an instrumented build compared the old and new checks of each assertion over 1201 `regression/python`, `numpy`, `humaneval`,
+`python-intensive` and `python-contracts` programs, run with `--is-instance-check`: the 951 whose annotations name a container, `Any`, `Optional`,
+`Union` or `None`, and 250 other annotated ones. 15572 agree. Five, in `github_2899`, `github_3658_4{,_fail}` and `github_3784_3`, differ only in the
+type of the symbol, for the second reason above; GOTO conversion types it by the symbol table again, and the results are those of master. The
+`--goto-functions-only` output of all of them is identical to master's, apart from timings, temporary paths, `__file__`, `unpack` and `compvar`
+names.
+
+The answers were then broken one at a time. `irep2_param_annotations` changes result when a class or the target of a pointer is not looked up, an
+`Optional` is checked as a whole, `None` is not recognised or not tested, or no check is made; its `_fail` half when a class is not checked, and
+`github_11722_optional_float_fail` when the wrong member is read for `None`. Not pinned: the `None` test beside the `T` of an `Optional` struct,
+which cannot change a verdict as the type of its `value` is fixed. A unit test covers the two shared functions.
+
+Two defects of the flag, on master too, are not fixed here. `def foo(x: Optional[int] = None): y = x` stops with an `irep2_cast_error`
+(`github_2899` with the flag). A call `f(2.5)` for a parameter `Optional[int]` converts the argument and is not reported.
 ## 266. The remaining reads of a class tag read the IREP2 type (2026-12-27)
 
 Entry 263 left the places that use the tag of a struct with its prefix. The reads in the attribute, call, `del`, class and tuple code now
