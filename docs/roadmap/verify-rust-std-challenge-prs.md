@@ -4772,6 +4772,9 @@ Bitwuzla 0.9.0, Z3 4.8.12, 4 jobs, 15 GB. Nothing is copied from verify-rust-std
 | wrong verdict | 0 | 0 |
 | rejected by the frontend | 8 (100%) | 0 |
 
+Kani 0.69.0 (CBMC 6.11.0, `#[kani::unwind(8)]`) gives the same verdict on the 4 `wide` crates. It has none on the `ascii`
+ones: out of memory (15 GB, beside other jobs) or 100 s.
+
 The other 52 Ch10 crates have the same lowered MIR as on master, so they were not run again. None of the 60 is rejected any more.
 
 **Bounded evidence**: one string of 3 chars. The challenge asks for any length, so it is not solved.
