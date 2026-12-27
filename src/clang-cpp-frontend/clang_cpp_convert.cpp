@@ -953,6 +953,17 @@ record_primitive_exception_ids(exprt &throw_expr, const namespacet &ns)
   throw_expr.set("exception_list", exception_list);
 }
 
+/// The type of std::type_info's second field, __impl (a `const void *`).
+/// pointer_type() is an integer type, which gives the struct a field of the
+/// wrong sort under Z3 (#13438).
+static typet type_info_impl_type(const namespacet &ns, const typet &t)
+{
+  const typet &followed = ns.follow(t);
+  if (followed.is_struct() && to_struct_type(followed).components().size() > 1)
+    return to_struct_type(followed).components()[1].type();
+  return pointer_typet(empty_typet());
+}
+
 bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -1684,17 +1695,18 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         pointer_typet(char_type()));
     }
 
+    const typet impl_type = type_info_impl_type(ns, t);
     exprt sym("struct", t);
     sym.copy_to_operands(name);
     if (vtable_read.is_not_nil())
     {
       // Reading the vtable pointer dereferences the operand, so a null operand
       // faults here (modelling std::bad_typeid). Cast to the field type.
-      gen_typecast(ns, vtable_read, pointer_type());
+      gen_typecast(ns, vtable_read, impl_type);
       sym.copy_to_operands(vtable_read);
     }
     else
-      sym.copy_to_operands(gen_zero(pointer_type()));
+      sym.copy_to_operands(gen_zero(impl_type));
 
     new_expr = typeid_object(sym, type_name, stmt, vtable_read.is_not_nil());
     break;
