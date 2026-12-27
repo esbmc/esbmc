@@ -1,3 +1,4 @@
 regression/python/for_over_listcomp
 regression/python/for_over_listcomp_fail
 regression/python/for_over_listcomp_counter
+regression/python/for_over_listcomp_counter_fail
