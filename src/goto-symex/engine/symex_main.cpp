@@ -1445,8 +1445,10 @@ void goto_symext::run_intrinsic(
   if (has_prefix(symname, "c:@F@__ESBMC_create_inf_"))
   {
     assert(func_call.operands.size() == 0 && "Wrong signature");
+    // The guard is added to the path guard, so passing that guard here made
+    // the binding `guard ? new : old` and the list's size non-constant.
     symex_mem_inf(
-      func_call.ret, pointee_type_or_nil(func_call.ret), cur_state->guard);
+      func_call.ret, pointee_type_or_nil(func_call.ret), guard2tc());
     return;
   }
 
