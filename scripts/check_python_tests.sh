@@ -211,6 +211,9 @@ ignored_dirs=(
   # so CPython exits non-zero although ESBMC verifies SUCCESSFUL.
   "reraise_handler_var_reassigned"
   "reraise_handler_var_shadowed"
+  # ESBMC refuses this program (test.desc expects an ERROR); CPython raises
+  # the TypeError of int() on an Enum member.
+  "irep2_lambda_enum_named_like_optional_unsupported"
   # The scikit-learn model refuses fit, multiclass models, float classes_, an
   # intercept_ array or a 2-D coef_ for LinearRegression, and comparing a
   # prediction or taking its truth value, all of which scikit-learn supports.
