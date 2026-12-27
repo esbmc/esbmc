@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: needle\.is_empty\(\)$
+^VERIFICATION FAILED$
