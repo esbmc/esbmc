@@ -747,12 +747,12 @@ static std::runtime_error misaligned_call_error(
   const struct_typet &given,
   const irep_idt &name)
 {
-  const std::string cls = own.tag().as_string();
+  const std::string cls = struct_name_of(own).as_string();
   const std::string method =
     callee.name == cls ? "__init__" : callee.name.as_string();
   return std::runtime_error(
     call.location().as_string() + ": calling " + cls + "." + method +
-    " on an instance of " + given.tag().as_string() + ", whose '" +
+    " on an instance of " + struct_name_of(given).as_string() + ", whose '" +
     name.as_string() + "' is not where " + cls + " keeps it, is not supported");
 }
 
@@ -769,12 +769,16 @@ void python_converter::refuse_misaligned_self_call(
     return;
   const struct_typet *own = self_struct(params.front().type(), ns);
   const struct_typet *given = self_struct(call_receiver(call).type(), ns);
-  if (!own || !given || own->tag() == given->tag())
+  if (!own || !given)
     return;
-  const auto mro = class_mro(given->tag().as_string());
+  const irep_idt own_name = struct_name_of(*own);
+  const irep_idt given_name = struct_name_of(*given);
+  if (own_name == given_name)
+    return;
+  const auto mro = class_mro(given_name.as_string());
   if (
     !mro ||
-    std::find(mro->begin(), mro->end(), own->tag().as_string()) == mro->end())
+    std::find(mro->begin(), mro->end(), own_name.as_string()) == mro->end())
     return;
 
   std::set<irep_idt> visited{callee->id}, accessed;

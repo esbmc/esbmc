@@ -1815,6 +1815,7 @@ void python_converter::handle_assignment_type_adjustments(
       !(tuple_handler_->is_tuple_type(lhs_symbol->get_type()) &&
         !tuple_handler_->is_tuple_type(rhs.type())))
     {
+      reject_tuple_retype_off_spine(*lhs_symbol, rhs.type());
       const typet old_lhs_type = lhs.type();
       lhs_symbol->set_type(migrate_type(rhs.type()));
       lhs.type() = rhs.type();
@@ -7750,6 +7751,23 @@ void python_converter::reject_list_to_str_retype(
       "TypeError: rebinding a list to a str is not supported");
 }
 
+// A tuple rebound to a tuple of another shape or element type in a branch or
+// loop: retyping its one symbol in place makes the paths that skip the rebind
+// read the old tuple as the new one.
+void python_converter::reject_tuple_retype_off_spine(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (
+    block_nesting_ != function_body_depth_ + 1 &&
+    tuple_handler_->is_tuple_type(symbol.get_type()) &&
+    tuple_handler_->is_tuple_type(type) &&
+    migrate_type(symbol.get_type()) != migrate_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding a tuple to a tuple of another shape or element "
+      "type inside a branch or loop is not supported");
+}
+
 // A NumPy array rebound to another shape or dtype where it cannot get its own
 // symbol (in a branch or loop, or read by another function): retyping the
 // symbol in place would retype every read of the earlier binding.
@@ -13015,7 +13033,7 @@ void python_converter::get_delete_statement(
       }
 
       const struct_typet &struct_type = to_struct_type(resolved);
-      const std::string class_tag = struct_type.tag().as_string();
+      const std::string class_tag = struct_name_of(resolved).as_string();
       const std::string class_name = class_name_of(resolved);
 
       // Look up the authoritative class-type symbol so we see any dynamically
