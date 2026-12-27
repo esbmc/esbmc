@@ -1096,19 +1096,29 @@ static expr2tc pin_phi_members(
   return state.constant_propagation(rebuilt) ? rebuilt : expr2tc();
 }
 
-/// Pin the chain's refused updates, rebuilding from the base up.
+/// Pin the chain's refused updates, rebuilding from the base up. An update to a
+/// constant field that a newer one overwrites is never read, so it is dropped:
+/// each holds the updates nested in it, and a chain that kept them all would
+/// make every write walk the whole history of the object.
 static expr2tc pin_chain_updates(
   const goto_symex_statet &state,
   const expr2tc &rhs,
   const expr2tc &l2_lhs)
 {
   std::vector<const with2t *> chain;
-  for (const expr2tc *cur = &rhs; is_with2t(*cur);
-       cur = &to_with2t(*cur).source_value)
-    chain.push_back(&to_with2t(*cur));
+  std::unordered_set<expr2tc, irep2_hash> overwritten;
+  const expr2tc *base = &rhs;
+  for (; is_with2t(*base); base = &to_with2t(*base).source_value)
+  {
+    const with2t &w = to_with2t(*base);
+    if (
+      !is_constant_expr(w.update_field) ||
+      overwritten.insert(w.update_field).second)
+      chain.push_back(&w);
+  }
 
   assert(!chain.empty());
-  expr2tc rebuilt = chain.back()->source_value;
+  expr2tc rebuilt = *base;
   bool pinned_any = false;
   for (auto it = chain.rbegin(); it != chain.rend(); ++it)
   {
