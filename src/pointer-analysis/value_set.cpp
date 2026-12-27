@@ -364,27 +364,45 @@ void value_sett::get_value_set(const expr2tc &expr, object_mapt &dest) const
 /// may equally land outside every known object, and dropping that alternative
 /// would delete the `invalid pointer` property and hide a wild dereference.
 /// See docs/design/pointer-integer-provenance.md.
+///
+/// An integer variable that holds a constant has a set of only `null` (for 0)
+/// or `invalid` (any other value), so `base + off` with `off` such a variable
+/// lost `base`'s object the same way (#695). That operand is an offset only
+/// when the other names an object, and it is carried as `unknown`: kept as
+/// `null`, the set would read as exhaustive and a sum landing outside every
+/// object would go unchecked.
 void value_sett::retire_objectless_operand(
   object_mapt &op0_set,
   object_mapt &op1_set,
   object_mapt &dest) const
 {
+  auto is_objectless = [](const auto &e) {
+    const expr2tc &o = object_numbering[e.first];
+    return is_unknown2t(o) || is_invalid2t(o) || is_null_object2t(o);
+  };
   auto carries_no_object = [](const object_mapt &m) {
     return !m.empty() && std::all_of(m.begin(), m.end(), [](const auto &e) {
       return is_unknown2t(object_numbering[e.first]);
     });
   };
+  auto holds_constant = [&](const object_mapt &m, const object_mapt &other) {
+    return !m.empty() && std::all_of(m.begin(), m.end(), is_objectless) &&
+           !std::all_of(other.begin(), other.end(), is_objectless);
+  };
+  auto retire = [&](object_mapt &m, const object_mapt &other) {
+    if (carries_no_object(m) && !other.empty())
+      make_union(dest, m);
+    else if (holds_constant(m, other))
+      for (const auto &e : m)
+        insert(dest, unknown2tc(object_numbering[e.first]->type), BigInt(0));
+    else
+      return false;
+    m.clear();
+    return true;
+  };
 
-  if (carries_no_object(op0_set) && !op1_set.empty())
-  {
-    make_union(dest, op0_set);
-    op0_set.clear();
-  }
-  else if (carries_no_object(op1_set) && !op0_set.empty())
-  {
-    make_union(dest, op1_set);
-    op1_set.clear();
-  }
+  if (!retire(op0_set, op1_set))
+    retire(op1_set, op0_set);
 }
 
 /* Longest-match is unambiguous because two distinct names can only both
