@@ -571,6 +571,17 @@ static void check_k_step_factor(const cmdlinet &cmdline)
   }
 }
 
+static void check_probe_time_limit(const cmdlinet &cmdline)
+{
+  if (
+    cmdline.isset("smt-symex-probe-time-limit") &&
+    atoi(cmdline.getval("smt-symex-probe-time-limit")) < 1)
+  {
+    log_error("--smt-symex-probe-time-limit must be at least 1");
+    exit(1);
+  }
+}
+
 void esbmc_parseoptionst::get_command_line_options(optionst &options)
 {
   if (config.set(cmdline))
@@ -689,6 +700,8 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "--smt-symex-guard, --smt-symex-assert or --smt-symex-assume");
     options.set_option("smt-during-symex", false);
   }
+
+  check_probe_time_limit(cmdline);
 
   // A base-case start of k = 0 sets --unwind 0, which ESBMC treats as
   // "unlimited" (loop termination is gated on max_unwind != 0), so the base

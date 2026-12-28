@@ -1,0 +1,4 @@
+regression/python/loop_over_mixed_tuples
+regression/python/loop_over_mixed_tuples_fail
+regression/python/tuple_annotated_rebind_fail
+regression/python/tuple_annotated_shape_fail
