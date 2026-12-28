@@ -1090,6 +1090,14 @@ exprt python_converter::str_dunder_call(
     model_path::in_models(
       model_path::normalised(method->location.get_file().as_string())))
     return nil_exprt();
+  // The __repr__ generated for a dataclass, at the line of its class, calls
+  // repr(), which has no model.
+  const std::string line = method->location.get_line().as_string();
+  for (const nlohmann::json &stmt : (*ast_json)["body"])
+    if (
+      stmt["_type"] == "ClassDef" &&
+      std::to_string(stmt["lineno"].get<int>()) == line)
+      return nil_exprt();
   exprt call = build_call_expr(
     *method,
     to_code_type(method->get_type()).return_type(),

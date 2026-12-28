@@ -3467,9 +3467,10 @@ exprt function_call_expr::handle_print() const
     // (#13733).
     exprt instance = arg_expr;
     converter_.convert_function_call_to_side_effect(instance);
-    if (const exprt str_call = converter_.str_dunder_call(
-          instance, converter_.get_location_from_decl(arg_node));
-        str_call.is_not_nil())
+    if (
+      const exprt str_call = converter_.str_dunder_call(
+        instance, converter_.get_location_from_decl(arg_node));
+      str_call.is_not_nil())
       arg_expr = str_call;
 
     // get_expr() on a Call node returns a code_function_callt (statement-form
