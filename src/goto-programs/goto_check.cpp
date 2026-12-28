@@ -1011,9 +1011,8 @@ expr2tc goto_checkt::build_python_type_assertion(
   std::vector<expr2tc> checks;
   bool allow_none = false;
   const type2tc none = migrate_type(none_type());
-  for (const typet &annotation : symbol.python_annotation_types)
+  for (const type2tc &annot_type : symbol.python_annotation_types)
   {
-    const type2tc annot_type = migrate_type(annotation);
     if (annot_type == none)
     {
       allow_none = true;
