@@ -190,6 +190,7 @@ enum Op {
     FloatMax = 115,
     VecRaw = 116,
     SameAddress = 117,
+    LoopInvariant = 118,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -356,6 +357,7 @@ struct TypeInfo {
     uninhabited: Vec<usize>,
     niche_path: Vec<usize>,
     validity: Vec<Validity>,
+    is_bucket: bool,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -757,6 +759,7 @@ impl<'tcx> Types<'tcx> {
             name: t.to_string(),
             fields: vec![self.entry(tcx, tag)?],
             field_names: vec!["discriminant".into()],
+            is_bucket: is_bucket(tcx, def.did()),
             ..Default::default()
         };
         // Every payload spans from the first field that has a size to the end.
@@ -1812,6 +1815,12 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
         child.res.opt_def_id()
     })
 }
+// Whether `def` is the enum that stands for a bucket of a hash table.
+fn is_bucket(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    ["collections", "moving_collections"]
+        .iter()
+        .any(|module| runtime_item(tcx, &[module, "Slot"]) == Some(def))
+}
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
@@ -1880,7 +1889,10 @@ fn is_format_type(tcx: TyCtxt<'_>, def: DefId) -> bool {
         || tcx.crate_name(def.krate).as_str() == "core"
             && matches!(
                 tcx.def_path(def).to_string_no_crate_verbose().as_str(),
-                "::fmt::builders::DebugStruct" | "::fmt::builders::DebugTuple"
+                "::fmt::builders::DebugStruct"
+                    | "::fmt::builders::DebugTuple"
+                    | "::fmt::builders::DebugList"
+                    | "::fmt::builders::DebugSet"
             )
 }
 // The type of `runtime.rs` that stands for `def`, a type of std.
@@ -4555,7 +4567,7 @@ fn split_debug_array<'tcx>(
 }
 // Replaces the calls of core's `Formatter` and builder methods that take fields as `&dyn
 // Debug`, if the types behind them are known, with calls of the generic
-// `DebugStruct::field` or `DebugTuple::field` of the runtime. A derived impl makes
+// `field` or `entry` of the builders of the runtime. A derived impl makes
 //     debug_struct_field2_finish(f, "S", "x", &self.x, "y", &self.y)
 // which becomes
 //     let mut builder = debug_struct(f, "S");
@@ -4592,7 +4604,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         // The builder, and where the operands for the fields start.
         let name = tcx.item_name(callee);
         let (builder_type, first) = match name.as_str() {
-            "field" => (tcx.item_name(owner).to_string(), 1),
+            "field" | "entry" => (tcx.item_name(owner).to_string(), 1),
             name if name.starts_with("debug_struct_field") => ("DebugStruct".into(), 2),
             name if name.starts_with("debug_tuple_field") => ("DebugTuple".into(), 2),
             _ => continue,
@@ -4629,7 +4641,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             (method, generics)
         };
         if first == 1 {
-            let (field, generics) = method(&builder_type, "field", values[0].1);
+            let (field, generics) = method(&builder_type, name.as_str(), values[0].1);
             let terminator = body.basic_blocks_mut()[id].terminator_mut();
             let span = terminator.source_info.span;
             if let TerminatorKind::Call { func, .. } = &mut terminator.kind {
@@ -8901,6 +8913,33 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // The closure's captures borrow what the loop writes; its
+                    // environment is copied as MIR ends the original's lifetime
+                    // before the loop.
+                    ("esbmc", "esbmc::loop_invariant", [invariant], Some(target)) => {
+                        let span = term.source_info.span;
+                        let &ty::Closure(def, args) = receiver.kind() else {
+                            return ctx.fail(span, "loop invariant that is not a closure");
+                        };
+                        let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, receiver);
+                        let environment = ctx.operand(&invariant.node)?;
+                        let environment = ctx
+                            .build(receiver, 0, Op::Use, environment)
+                            .and_then(|copy| ctx.build(reference, 0, Op::Ref, copy));
+                        let (Some(environment), Some(holds)) =
+                            (environment, ctx.temp(tcx.types.bool, 0))
+                        else {
+                            return ctx.fail(span, "loop invariant");
+                        };
+                        // The shared pass evaluates again what assigns such names.
+                        ctx.temps.borrow_mut()[holds - ctx.first_temp].name =
+                            format!("invariant${holds}");
+                        call_args.push(environment);
+                        t.op = Op::LoopInvariant;
+                        t.dst = ctx.slot(holds, vec![]);
+                        t.callee = ctx.function_index(ty::Instance::new_raw(def, args), span)?;
+                        t.target = target.as_usize();
+                    }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {
                         t.op = Op::Assume;
                         t.arg = ctx.operand(&arg.node)?;
@@ -10326,7 +10365,8 @@ encode_fields!(SwitchTarget { value, target, high });
 #[rustfmt::skip]
 encode_fields!(TypeInfo {
     kind, pointee, name, fields, field_names, length, discriminants, offsets,
-    align, untagged, niche_values, absent, uninhabited, niche_path, validity, size
+    align, untagged, niche_values, absent, uninhabited, niche_path, validity, size,
+    is_bucket
 });
 impl Encode for String {
     fn encode(&self, out: &mut Vec<u8>) {

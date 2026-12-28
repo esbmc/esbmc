@@ -54,6 +54,13 @@ pub fn assume(condition: bool) {
     assert!(condition);
 }
 
+/// States, right before a loop, what holds whenever control reaches its head.
+/// `--loop-invariant-check` proves it and then uses it in place of unwinding.
+/// Without such an option it has no effect.
+pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
+    assert!(invariant());
+}
+
 /// What `format!`, and `write!` to a `String`, append for each argument. The driver
 /// replaces their calls into alloc with calls of these, since rustc exports no MIR for
 /// core's formatting code. An argument without an impl of `Append` is rejected.
@@ -783,8 +790,8 @@ pub mod format {
         }
     }
 
-    /// Stand for core's builders of the same names. Their `field` takes a `&dyn Debug`,
-    /// for which the driver calls these with the type of the value.
+    /// Stand for core's builders of the same names. Their `field` or `entry` takes a
+    /// `&dyn Debug`, for which the driver calls these with the type of the value.
     pub struct DebugStruct<'a, 'b> {
         fmt: &'a mut Formatter<'b>,
         result: fmt::Result,
@@ -795,6 +802,104 @@ pub mod format {
         result: fmt::Result,
         fields: usize,
         empty_name: bool,
+    }
+    /// The implementation of `DebugList` and `DebugSet`, which differ in the brackets.
+    struct DebugInner<'a, 'b> {
+        fmt: &'a mut Formatter<'b>,
+        result: fmt::Result,
+        has_fields: bool,
+    }
+    impl DebugInner<'_, '_> {
+        #[inline]
+        fn entry<T: fmt::Debug>(&mut self, entry: &T) {
+            if self.result.is_ok() {
+                self.result = self.write_entry(entry);
+            }
+            self.has_fields = true;
+        }
+        /// `end` is one piece, as in core.
+        #[inline]
+        fn close(&mut self, end: &str) -> fmt::Result {
+            if self.result.is_ok() {
+                self.fmt.write_literal(end.as_bytes());
+            }
+            self.result
+        }
+        #[inline]
+        fn write_entry<T: fmt::Debug>(&mut self, entry: &T) -> fmt::Result {
+            if self.fmt.alternate() {
+                if !self.has_fields {
+                    self.fmt.write_literal(b"\n");
+                }
+                let mut f = self.fmt.deeper();
+                debug_value(entry, &mut f)?;
+                f.write_literal(b",\n");
+                return Ok(());
+            }
+            if self.has_fields {
+                self.fmt.write_literal(b", ");
+            }
+            debug_value(entry, self.fmt)
+        }
+    }
+    macro_rules! sequence_builders {
+        ($($builder:ident $new:ident $open:literal $close:literal)*) => {$(
+            pub struct $builder<'a, 'b> {
+                inner: DebugInner<'a, 'b>,
+            }
+            impl<'b> Formatter<'b> {
+                #[inline]
+                pub fn $new<'a>(&'a mut self) -> $builder<'a, 'b> {
+                    self.write_literal($open.as_bytes());
+                    $builder {
+                        inner: DebugInner {
+                            fmt: self,
+                            result: Ok(()),
+                            has_fields: false,
+                        },
+                    }
+                }
+            }
+            impl $builder<'_, '_> {
+                #[inline]
+                pub fn entry<T: fmt::Debug>(&mut self, entry: &T) -> &mut Self {
+                    self.inner.entry(entry);
+                    self
+                }
+                #[inline]
+                pub fn entries<D: fmt::Debug, I: IntoIterator<Item = D>>(
+                    &mut self,
+                    entries: I,
+                ) -> &mut Self {
+                    for entry in entries {
+                        self.inner.entry(&entry);
+                    }
+                    self
+                }
+                #[inline]
+                pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+                    if self.inner.has_fields && self.inner.fmt.alternate() {
+                        if self.inner.result.is_ok() {
+                            self.inner.fmt.deeper().write_literal(b"..\n");
+                        }
+                        return self.finish();
+                    }
+                    self.inner.close(if self.inner.has_fields {
+                        concat!(", ..", $close)
+                    } else {
+                        concat!("..", $close)
+                    })
+                }
+                #[inline]
+                pub fn finish(&mut self) -> fmt::Result {
+                    self.inner.close($close)
+                }
+            }
+        )*};
+    }
+    sequence_builders! {
+        DebugList debug_list "[" "]"
+        DebugSet debug_set "{" "}"
     }
     impl<'b> Formatter<'b> {
         #[inline]

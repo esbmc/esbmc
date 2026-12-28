@@ -4932,3 +4932,42 @@ construct:
 **Bounded evidence** (4 to 16 bytes, one element type); no challenge is solved.
 
 Next: admit `nonzero_from_mut` (Ch12, 24 crates), then `Box`, `Rc` and `Arc` of `MaybeUninit` (Ch29, Ch26, Ch27, 16 crates).
+
+### Loop invariants written in the source: `esbmc::loop_invariant` (PR vrs/loop-invariant)
+
+Status: done in this PR (`vrs/loop-invariant`, esbmc#13814). Third in the order of work of "Loop invariants for unbounded
+loops": bounded loops are why no challenge is solved, and no other open PR works on them. It also fixes esbmc#13817, false
+proofs of the shared pass, in C too.
+
+`esbmc::loop_invariant(|| condition)` right before a loop of the crate is checked and then used in place of unwinding with
+`--loop-invariant-check`. The closure may call functions but not write memory.
+
+Measured 2026-12-28 on ESBMC 9.0.0, master `0486a02fa` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.8.12, 300 s, 7 GB. `scripts/vrs/loop_invariant_harnesses.py` writes 21 crates over `u8`, `u32` and `u64`
+for three functions of Ch17, copied from `library/core/src/slice/mod.rs` of verify-rust-std `583ec8f9c776`; its first lines list
+the edits. `esbmc main.rs --loop-invariant-check`:
+
+| Crates | Length | Expected | Bitwuzla | Z3 |
+|---|---|---|---|---|
+| `binary_search_*` (3) | **any**, 1 to `isize::MAX` bytes | SUCCESSFUL | 3, 14 to 21 s | 3, 118 to 229 s |
+| their `_fail` twins and `binary_search_index_*_fail` (6) | any | FAILED | 6 | 6 |
+| `dedup_*`, `revswap_*` (6) | 4 and 8 elements, unwound | SUCCESSFUL | 6 | 6 |
+| their `_fail` twins (6) | 4 and 8 elements | FAILED | 6 | 6 |
+
+Without the option `binary_search_u32` has no verdict in 60 s, after more than 2600 unwindings. CBMC was not run on the crates;
+Kani 0.69.0 verifies the fixture `loop_invariant_binary_search_pass` by unwinding (at most 16 elements).
+
+**What is proved.** For the copy of `binary_search_by`, three element types, every nonempty length and a comparator that returns
+anything: no undefined behaviour ESBMC checks, no panic, and an index in range. It is the first result here for any length in a
+loop over a slice. **What is not:** a generic `T`, core's own function (a copy is not the standard library) and the rest of
+Ch17, so the challenge is not solved.
+
+**`dedup` and `revswap` stay bounded.** ESBMC checks their invariants on entry only, warns and unwinds: the pass cannot tell what
+`mem::swap` writes through the references it is given.
+
+**Limitations.** A loop is unwound, with a warning, if it may free memory (so `Vec::push` and a `Box` dropped in it), copies
+uninitialised memory or calls through a function pointer. A slice reference or an enum that the loop reassigns gives a false
+alarm. core's own loops cannot be annotated.
+
+Next: the writes of a callee through a reference to a slice element (`mem::swap`), which `partition_dedup_by`, `reverse`,
+`rotate_*` and Ch8's sorts need; then an invariant for `slice::Iter`, for the loops of Ch18, 20 and 22.

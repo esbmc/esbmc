@@ -158,32 +158,31 @@ void python_exception_handler::get_try_statement(
 
   exprt handler = converter_.get_block(handlers);
 
-  // A bare `except:` already catches every exception, so the fall-through
-  // finally below runs after it on the exception path too. Appending a second
-  // catch-all here would collide with the user's one in symex's catch_map
-  // (both lower to the "ellipsis" exception id, and the later entry wins),
-  // dropping the user's handler. So synthesise the finally-rethrow catch-all
-  // only when no bare `except:` is present.
-  bool has_catch_all = false;
-  for (const auto &h : handlers)
-    if (h["type"].is_null())
-      has_catch_all = true;
-
-  // Build a catch-all handler `{ finally; re-raise; }` so the finally runs on
-  // the exception-propagation path. Appended after any specific handlers, it
-  // only fires for exceptions none of them caught.
-  std::vector<exprt> handler_ops(
-    handler.operands().begin(), handler.operands().end());
-  if (has_finally && !has_catch_all)
-    handler_ops.push_back(make_finally_rethrow_handler(element));
-
-  // A valid Python `try` always has at least one handler or a finally, so
-  // handler_ops is non-empty and the cpp-catch has the >= 2 operands it needs
-  // (the try block plus at least one handler).
   exprt new_expr = codet("cpp-catch");
   new_expr.move_to_operands(try_block);
-  for (const auto &op : handler_ops)
+  for (const auto &op : handler.operands())
     new_expr.copy_to_operands(op);
+
+  // A catch-all handler `{ finally; re-raise; }` runs the finally on the
+  // exception-propagation path. It goes in an enclosing cpp-catch around the
+  // try and its handlers, so it also fires for an exception that one of the
+  // handlers raises (#13715), and does not collide with a bare `except:`
+  // (both lower to the "ellipsis" exception id). A valid Python `try` has at
+  // least one handler or a finally, so the cpp-catch gets the >= 2 operands
+  // it needs (the try block plus at least one handler).
+  if (has_finally)
+  {
+    exprt rethrow = make_finally_rethrow_handler(element);
+    if (handler.operands().empty())
+      new_expr.move_to_operands(rethrow);
+    else
+    {
+      code_blockt guarded;
+      guarded.move_to_operands(new_expr);
+      new_expr = codet("cpp-catch");
+      new_expr.move_to_operands(guarded, rethrow);
+    }
+  }
   block.move_to_operands(new_expr);
 
   if (!else_body.empty())
@@ -202,10 +201,21 @@ void python_exception_handler::get_try_statement(
 exprt python_exception_handler::make_finally_rethrow_handler(
   const nlohmann::json &element)
 {
-  // A `raise` in this copy re-raises the exception propagating through the
-  // finally, not one an enclosing handler saved.
-  const restore_on_exit<decltype(handled_)> scope(handled_, {});
+  // A `raise` in this copy, and the re-raise at its end, re-raise the
+  // exception propagating through the finally, not one an enclosing handler
+  // saved. It is saved on entry: an exception raised and caught inside the
+  // finally overwrites the in-flight state.
+  const locationt location = converter_.get_location_from_decl(element);
+  handled_exceptiont propagating;
+  propagating.function = converter_.current_function_name();
+  const code_blockt saves = save_exception_state(location, propagating);
+  const restore_on_exit<decltype(handled_)> scope(
+    handled_, {std::move(propagating)});
   exprt finally_handler = converter_.get_block(element["finalbody"]);
+  codet::operandst &ops = finally_handler.operands();
+  ops.insert(ops.begin(), saves.operands().begin(), saves.operands().end());
+  restore_handled_exception(
+    nlohmann::json(), location, to_code(finally_handler));
   finally_handler.type().set("ellipsis", true); // catch-all
   // Same flip-blocker-2 pre-set as emit_catch_block: this handler is built
   // outside that path, and migration reads the attribute per handler — an
@@ -214,7 +224,7 @@ exprt python_exception_handler::make_finally_rethrow_handler(
   // the type above) no longer runs.
   finally_handler.set("exception_id", "ellipsis");
   side_effect_exprt rethrow("cpp-throw", empty_typet());
-  rethrow.location() = converter_.get_location_from_decl(element);
+  rethrow.location() = location;
   codet rethrow_code("expression");
   rethrow_code.operands().push_back(rethrow);
   finally_handler.copy_to_operands(rethrow_code);
@@ -774,9 +784,18 @@ code_blockt python_exception_handler::save_handled_exception(
   handled_exceptiont handled;
   handled.function = converter_.current_function_name();
   handled.var = var;
+  const code_blockt saves =
+    save_exception_state(converter_.get_location_from_decl(element), handled);
+  handled_stack.push_back(std::move(handled));
+  return saves;
+}
+
+code_blockt python_exception_handler::save_exception_state(
+  const locationt &location,
+  handled_exceptiont &handled)
+{
   contextt &context = converter_.symbol_table();
   create_exception_state_symbols(context);
-  const locationt location = converter_.get_location_from_decl(element);
   code_blockt saves;
   for (const char *id :
        {exception_globals::typeid_id,
@@ -796,7 +815,6 @@ code_blockt python_exception_handler::save_handled_exception(
     saves.copy_to_operands(assign);
     handled.saved.push_back(copy);
   }
-  handled_stack.push_back(std::move(handled));
   return saves;
 }
 

@@ -40,6 +40,11 @@ until a run panics, at most --random times. ESBMC reports the use of the stale
 pointer, and natively an assertion on that line or a later one fails instead. A
 SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
 
+A loop invariant is evaluated natively on entry to the loop only, and becomes
+Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
+`esbmc-oracle: not inductive` fails because an iteration breaks the invariant,
+which no native run shows: only Kani checks it.
+
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
 """
@@ -69,6 +74,13 @@ FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?
 CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 ENCLOSURE_DRAWS = "esbmc-oracle: enclosure draws"
 RANDOM_HASHER = "esbmc-oracle: random hasher"
+NOT_INDUCTIVE = "esbmc-oracle: not inductive"
+LOOP_INVARIANT = re.compile(r"esbmc::loop_invariant\(\|\| (.*)\);$", re.M)
+KANI_INVARIANT = {
+    "loop invariant base case": "Check invariant before entry",
+    "loop invariant inductive step": "Check invariant after step",
+}
+KANI_LOOPS = "#![feature(stmt_expr_attributes, proc_macro_hygiene)] "
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 SIGSEGV = -11
@@ -435,9 +447,11 @@ class Fixture:
         self.name = name
         self.dir = SUITE_DIR / name
         self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
+        self.invariants = "--loop-invariant-check" in self.flags
         self.leaks = "--memory-leak-check" in self.flags
         self.args = args
         text = (self.dir / self.source).read_text()
+        self.not_inductive = NOT_INDUCTIVE in text
         chars = {
             int(code.replace("_", ""), 16) if code else ord(c)
             for code, c in CHAR_LITERAL.findall(text)
@@ -552,11 +566,12 @@ class Fixture:
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
+        # The havoc of a loop with an invariant also draws values after them.
         # A fixture marked `esbmc-oracle: enclosure draws` calls library
         # functions the frontend models as an enclosure, or stores a float in a
         # union; ESBMC draws the results, or the bits of a NaN, after the
         # inputs, and natively the library or the hardware computes them.
-        if ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
+        if self.invariants or ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
             values = values[:len(used)]
         if len(used) != len(values) or not all(
                 same_input(ty, {"true": "1", "false": "0"}.get(v, v), expected)
@@ -578,6 +593,9 @@ class Fixture:
             frame = re.search(rf"/{re.escape(self.source)}:(\d+):\d+$", trace, re.M)
             if frame and int(frame[1]) == line and same_property(panic["msg"], msg):
                 return True, f"inputs {values} panic in a call at line {line}: {msg}"
+        # ESBMC reports a base case at the loop, not at the invariant.
+        if msg in KANI_INVARIANT and panic["msg"] == msg:
+            return True, f"inputs {values} break the invariant on entry"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
@@ -652,6 +670,8 @@ class Fixture:
 
     def check(self, workdir):
         binary = self.compile(workdir)
+        if self.not_inductive:
+            return self.check_successful(binary)
         if self.verdict == "FAILED":
             return self.check_failed(binary)
         return self.check_successful(binary)
@@ -660,12 +680,17 @@ class Fixture:
         text = (self.dir / self.source).read_text()
         text = re.sub(r"esbmc::any_(\w+)\(\)", r"kani::any::<\1>()", text)
         text = text.replace("esbmc::assume", "kani::assume")
+        contracts = ["-Zloop-contracts"] if self.invariants else []
+        text = LOOP_INVARIANT.sub(
+            r"#[kani::loop_invariant(\1)]" if self.invariants else "", text)
         unwind = KANI_UNWIND.get(self.name)
         attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
+        if self.invariants:
+            text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
-        proc = subprocess.run([self.args.kani, harness.name, "--harness", "main"],
+        proc = subprocess.run([self.args.kani, harness.name, "--harness", "main", *contracts],
                               cwd=workdir,
                               capture_output=True,
                               text=True,
@@ -683,6 +708,9 @@ class Fixture:
         failed = KANI_FAILED.search(out)
         if not failed:
             return False, f"Kani FAILED without a failed check:\n{out[-2000:]}"
+        if msg in KANI_INVARIANT:
+            ok = failed["msg"].startswith(KANI_INVARIANT[msg])
+            return ok, f"Kani fails {failed['msg']!r}; ESBMC reported {msg!r}"
         if int(failed["line"]) != line or not same_kani_property(failed["msg"], msg):
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")

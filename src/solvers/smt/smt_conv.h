@@ -78,6 +78,10 @@ public:
    *  they answer sat/unsat, but get() and l_get() have nothing to read. */
   bool has_model() const;
 
+  /** Whether the formula has uninterpreted functions in place of nonlinear
+   *  operations, so that only its unsatisfiability is conclusive. */
+  bool abstracted_nonlinear() const;
+
   /** Assert a boolean expression into the solver context. */
   void assert_expr(const expr2tc &e);
   /** Record divisions in @p expr so the modulus conversion can lower a
