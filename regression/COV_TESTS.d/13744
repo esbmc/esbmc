@@ -1,0 +1,6 @@
+regression/esbmc/github_13744
+regression/esbmc/github_13744_cosh_fail
+regression/esbmc/github_13744_exp_fail
+regression/esbmc/github_13744_remquo_fail
+regression/esbmc/github_13744_tanh_fail
+regression/esbmc/github_13744_zero_fail

@@ -26,7 +26,7 @@ __ESBMC_HIDE:;
 double cabs(COMPLEX_DOUBLE z)
 {
 __ESBMC_HIDE:;
-  return sqrt(CREAL(z) * CREAL(z) + CIMAG(z) * CIMAG(z));
+  return hypot(CREAL(z), CIMAG(z));
 }
 
 double carg(COMPLEX_DOUBLE z)

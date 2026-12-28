@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion quotient < 0$
+^VERIFICATION FAILED$
