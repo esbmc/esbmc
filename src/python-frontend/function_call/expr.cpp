@@ -9966,7 +9966,8 @@ void function_call_expr::forward_keyword_arguments(
           refuse_float_to_int_argument(kw_val, params[i].type(), func_symbol);
           refuse_number_to_list_argument(kw_val, params[i].type());
           kw_val = coerce_tagged_argument(kw_val, params[i].type(), location);
-          call.arguments()[i] = kw_val;
+          // finalize_call emits a constructor's call itself.
+          call.arguments()[i] = call_as_value(kw_val);
           break;
         }
       }
