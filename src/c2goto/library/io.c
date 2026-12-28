@@ -35,8 +35,28 @@ static size_t __esbmc_buffer_pending = 0;
 static int __esbmc_error_state = 0;
 static int __esbmc_stream_mode = 0; // 0=read-only, 1=write-only, 2=read-write
 static int __esbmc_currently_reading = 0; // 0=not reading, 1=currently reading
-static int __esbmc_errno = 0;
-static int __esbmc_pipe_fds[2] = {-1, -1}; // track pipe file descriptors
+static _Thread_local int __esbmc_errno = 0; // C11 7.5p2
+static int __esbmc_pipe_fds[2] = {-1, -1};  // track pipe file descriptors
+
+// Called by the models of failing POSIX functions. POSIX.1-2017 XSH 2.3 lets
+// an implementation report errors it does not list, and errno values are
+// positive (C11 7.5p2).
+void __ESBMC_fail_errno(void)
+{
+__ESBMC_HIDE:;
+  int error = nondet_int();
+  __ESBMC_assume(error > 0);
+  __esbmc_errno = error;
+}
+
+static void __esbmc_fail_fd(int fd)
+{
+__ESBMC_HIDE:;
+  if (fd < 0)
+    __esbmc_errno = 9; // EBADF
+  else
+    __ESBMC_fail_errno();
+}
 
 int putchar(int c)
 {
@@ -102,6 +122,8 @@ __ESBMC_HIDE:;
   /* In SV-COMP mode, avoid allocating a FILE so callers that never fclose()
    * don't trip memory-leak checks; return a non-null sentinel instead. */
   FILE *f = __ESBMC_sv_comp() ? (void *)1 : malloc(sizeof(FILE));
+  if (f == NULL)
+    __ESBMC_fail_errno();
   return f;
 }
 
@@ -118,13 +140,18 @@ __ESBMC_HIDE:;
   // detectable as a double free (the flag stays set after free()).
   if (!__ESBMC_sv_comp() && __ESBMC_is_dynamic[__ESBMC_POINTER_OBJECT(stream)])
     free(stream);
-  return nondet_int();
+  int result = nondet_int();
+  if (result != 0)
+    __ESBMC_fail_errno();
+  return result;
 }
 
 FILE *fdopen(int handle, const char *m)
 {
 __ESBMC_HIDE:;
   FILE *f = malloc(sizeof(FILE));
+  if (f == NULL)
+    __ESBMC_fail_errno();
   return f;
 }
 
@@ -268,6 +295,7 @@ __ESBMC_HIDE:;
   {
     __esbmc_error_state = nondet_int();
     __ESBMC_assume(__esbmc_error_state != 0);
+    __ESBMC_fail_errno();
     return EOF;
   }
   else
@@ -288,7 +316,10 @@ int fflush(FILE *stream)
 __ESBMC_HIDE:;
   // Clear pending data when flushing
   __esbmc_buffer_pending = 0;
-  return nondet_int();
+  int result = nondet_int();
+  if (result != 0)
+    __ESBMC_fail_errno();
+  return result;
 }
 
 int fpurge(FILE *stream)
@@ -315,6 +346,7 @@ __ESBMC_HIDE:;
   }
   else
   {
+    __esbmc_fail_fd(fildes);
     return -1; // error case for invalid parameters
   }
 }
@@ -346,19 +378,28 @@ __ESBMC_HIDE:;
 int fseek(FILE *stream, long offset, int whence)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  int result = nondet_int();
+  if (result != 0)
+    __ESBMC_fail_errno();
+  return result;
 }
 
 int fseeko(FILE *stream, off_t offset, int whence)
 {
 __ESBMC_HIDE:;
-  return nondet_bool() ? 0 : -1;
+  if (nondet_bool())
+    return 0;
+  __ESBMC_fail_errno();
+  return -1;
 }
 
 long ftell(FILE *stream)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  long result = nondet_int();
+  if (result == -1)
+    __ESBMC_fail_errno();
+  return result;
 }
 
 void rewind(FILE *stream)
@@ -439,6 +480,8 @@ __ESBMC_HIDE:;
   }
 
   FILE *f = malloc(sizeof(FILE));
+  if (f == NULL)
+    __ESBMC_fail_errno();
   return f;
 }
 
@@ -463,6 +506,7 @@ __ESBMC_HIDE:;
     // Read-only stream - always fail
     __esbmc_error_state = nondet_int();
     __ESBMC_assume(__esbmc_error_state != 0);
+    __ESBMC_fail_errno();
     return EOF;
   }
   else
@@ -487,6 +531,12 @@ __ESBMC_HIDE:;
     return -1;
   }
 
+  if (fd < 0)
+  {
+    __esbmc_errno = 9; // EBADF
+    return -1;
+  }
+
   // Check if this is a pipe file descriptor
   if (fd == __esbmc_pipe_fds[0] || fd == __esbmc_pipe_fds[1])
   {
@@ -494,27 +544,19 @@ __ESBMC_HIDE:;
     return -1;
   }
 
-  // For regular valid file descriptors
-  if (fd >= 0)
+  if (whence == SEEK_SET)
   {
-    if (whence == SEEK_SET)
+    if (offset < 0)
     {
-      if (offset < 0)
-      {
-        __esbmc_errno = 22; // EINVAL - Invalid argument
-        return -1;
-      }
-      return offset; // return the requested offset for valid SEEK_SET
+      __esbmc_errno = 22; // EINVAL - Invalid argument
+      return -1;
     }
-    else
-    {
-      off_t new_offset = nondet_long();
-      __ESBMC_assume(new_offset >= 0);
-      return new_offset;
-    }
+    return offset; // return the requested offset for valid SEEK_SET
   }
-  else
-    return -1;
+
+  off_t new_offset = nondet_long();
+  __ESBMC_assume(new_offset >= 0);
+  return new_offset;
 }
 
 int open(const char *pathname, int flags, ...)
@@ -532,13 +574,19 @@ __ESBMC_HIDE:;
   if (fd >= 0 && buf != NULL)
     return count; // success case - write all requested bytes
   else
+  {
+    __esbmc_fail_fd(fd);
     return -1; // error case for invalid parameters
+  }
 }
 
 int close(int fd)
 {
 __ESBMC_HIDE:;
-  return nondet_int(); // can succeed (0) or fail (-1)
+  int result = nondet_int(); // can succeed (0) or fail (-1)
+  if (result != 0)
+    __esbmc_fail_fd(fd);
+  return result;
 }
 
 int *__errno_location(void)
@@ -575,7 +623,7 @@ __ESBMC_HIDE:;
   }
   else
   {
-    __esbmc_errno = nondet_int();
+    __ESBMC_fail_errno();
     return -1;
   }
 }
