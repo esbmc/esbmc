@@ -1176,9 +1176,10 @@ class LoopMixin:
             if literal is not None:
                 return self._unroll_enumerate_over_tuples(node, target_info, literal, start)
 
-        # Generate unique variable names for this enumerate loop level
-        loop_id = self.enumerate_loop_counter
-        self.enumerate_loop_counter += 1
+        # Shares the plain-loop counter: both lowerings name ESBMC_iter_<id>, and a
+        # reused name keeps the type of its first binding.
+        loop_id = self.iterable_loop_counter
+        self.iterable_loop_counter += 1
 
         # Step 3: Extract and validate arguments
         iterable, start_value = self._parse_enumerate_arguments(enumerate_call, node)
