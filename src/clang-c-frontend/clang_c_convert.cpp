@@ -568,8 +568,7 @@ bool clang_c_convertert::get_static_var_init(
     const auto &construct_expr =
       static_cast<const clang::CXXConstructExpr &>(*stmt);
     const clang::CXXConstructorDecl *ctor = construct_expr.getConstructor();
-    if (ctor && !ctor->isTrivial())
-      aggregate_without_init = false;
+    aggregate_without_init = ctor->isTrivial();
   }
 
   // Reorder to respect definition order for static_lifetime_init().
