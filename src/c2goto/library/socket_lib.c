@@ -296,7 +296,8 @@ __ESBMC_HIDE:;
 
 /* ============================================================
  *  setsockopt() / getsockopt()
- *  Non-deterministic success/failure.
+ *  Non-deterministic success/failure. On success getsockopt() stores a
+ *  non-deterministic value in the option buffer.
  * ============================================================ */
 int setsockopt(
   int sockfd,
@@ -330,6 +331,11 @@ __ESBMC_HIDE:;
   {
     __ESBMC_fail_errno();
     return -1;
+  }
+  if (optval != (void *)0)
+  {
+    for (socklen_t i = 0; i < *optlen; i++)
+      ((uint8_t *)optval)[i] = __VERIFIER_nondet_uchar();
   }
   return 0;
 }

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "S \{\\n    xs: \[\\n    1,\\n    2,\\n    \],\\n\}"
+^VERIFICATION FAILED$

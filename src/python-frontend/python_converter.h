@@ -131,6 +131,16 @@ public:
   {
     return *ast_json;
   }
+  /// The functions whose results temporaries hold, by temporary id: a call
+  /// operand is bound to one with no declaration in the AST.
+  std::unordered_map<std::string, std::string> &call_temp_callees()
+  {
+    return call_temp_callees_;
+  }
+  const std::unordered_map<std::string, std::string> &call_temp_callees() const
+  {
+    return call_temp_callees_;
+  }
   /// \brief Symbol for __ESBMC_return_value in an ensures clause, null when
   ///   the name is something else or the function returns nothing.
   symbolt *contract_return_value_symbol(
@@ -3168,6 +3178,10 @@ private:
     const symbolt *symbol,
     const typet &type,
     const nlohmann::json &assignment) const;
+  void reject_number_to_str_retype_in_loop(
+    const symbolt *symbol,
+    const exprt &lhs,
+    const typet &type) const;
   bool needs_fresh_numpy_array_slot(
     const exprt &lhs,
     const exprt &rhs,
@@ -5083,6 +5097,7 @@ private:
   /// module that has no model, mapped to that base as spelled. Such a class
   /// is converted without the base's members, so creating one is refused.
   std::unordered_map<std::string, std::string> unmodelled_base_classes_;
+  std::unordered_map<std::string, std::string> call_temp_callees_;
   /// Symbols whose stored value is a str literal; see str_value_scope_guard.
   std::unordered_set<std::string> str_valued_symbols_;
   /// Symbols ever assigned a str literal; see retype_resized_str.
