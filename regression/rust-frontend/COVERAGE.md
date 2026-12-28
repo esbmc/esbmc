@@ -7251,9 +7251,10 @@ FFI: `rust_type_infot::is_bucket`, set for the runtime's `Slot`.
   `ASSIGN rust_uninit=rust_uninit || arbitrary$19`; the read asserts `!(rust_uninit && ... < 1)`, `read of uninitialised memory`.
 - Only types whose padding a pointer cast or a union exposes are tracked. Tracking every type of such a crate took
   `hash_set_growth_tombstone_pass` from 9 s to over 90 s; it now takes 8 s.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 2972/2972, Z3 4.13.3 2959/2959; 13 are pinned
-  to Bitwuzla. The 1628 without `unsafe` code, hash tables or thread-locals ran before the last three changes to `rust_mir.cpp`, which
-  leave their GOTO programs as they were. Unit tests: 997/997. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`), with master `0198c2a01` merged: Bitwuzla 0.9.0 2995/2995,
+  Z3 4.13.3 2981/2981; 14 are pinned to Bitwuzla. Those with `unsafe` code or a loop invariant ran on the merged build; the others ran
+  before, on builds that give the same GOTO programs. `regression/loop-invariants` passes under Bitwuzla.
+  Unit tests: 997/997. Built with LLVM 18.1.3.
 - Miri (nightly-2026-05-01): agrees on all 58. Of 400 bytes read from copies of random structs and enums, nested up to 3 deep,
   ESBMC and Miri agree on each (204 initialised, 196 not); 15 more were rejected for their layout.
 - Native oracle: 30/58 agree. The other 28, `_fail`, read padding, which a native run does not report.
