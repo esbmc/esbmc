@@ -2029,9 +2029,12 @@ expr2tc widen_arith(const expr2tc &e)
   if (is_nil_expr(e))
     return expr2tc();
   type2tc wide = get_int_type(64);
-  if (is_symbol2t(e) || is_constant_int2t(e))
+  switch (e->expr_id)
+  {
+  case expr2t::symbol_id:
+  case expr2t::constant_int_id:
     return typecast2tc(wide, e);
-  if (is_typecast2t(e))
+  case expr2t::typecast_id:
   {
     const expr2tc &from = to_typecast2t(e).from;
     expr2tc v = widen_arith(from);
@@ -2039,14 +2042,16 @@ expr2tc widen_arith(const expr2tc &e)
              ? v
              : typecast2tc(wide, e);
   }
-  if (is_neg2t(e))
+  case expr2t::neg_id:
   {
     expr2tc v = widen_arith(to_neg2t(e).value);
     if (is_nil_expr(v))
       return expr2tc();
     return is_unsignedbv_type(e) ? typecast2tc(wide, e) : neg2tc(wide, v);
   }
-  if (is_add2t(e) || is_sub2t(e) || is_mul2t(e))
+  case expr2t::add_id:
+  case expr2t::sub_id:
+  case expr2t::mul_id:
   {
     expr2tc l = widen_arith(*e->get_sub_expr(0));
     expr2tc r = widen_arith(*e->get_sub_expr(1));
@@ -2058,9 +2063,11 @@ expr2tc widen_arith(const expr2tc &e)
       return add2tc(wide, l, r);
     return is_sub2t(e) ? sub2tc(wide, l, r) : mul2tc(wide, l, r);
   }
-  // Anything else (NONDET sideeffect, function call, dereference, etc.):
-  // we cannot faithfully widen, so signal "skip this atom".
-  return expr2tc();
+  default:
+    // Anything else (NONDET sideeffect, function call, dereference, etc.):
+    // we cannot faithfully widen, so signal "skip this atom".
+    return expr2tc();
+  }
 }
 
 /// Build the loop body's transition as a parallel substitution and apply
