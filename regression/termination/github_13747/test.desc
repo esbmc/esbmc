@@ -1,5 +1,5 @@
 CORE
 main.c
---termination --max-k-step 5
-^Ranking function shows all executions terminate$
+--termination --max-inductive-step 3
+^Ranking function shows all executions terminate
 ^VERIFICATION SUCCESSFUL$

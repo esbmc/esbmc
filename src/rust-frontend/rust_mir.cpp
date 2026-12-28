@@ -18,6 +18,7 @@
 #include <map>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -601,6 +602,17 @@ expr2tc frozen_size()
   return symbol2tc(size_type2(), frozen_size_id);
 }
 
+// What holds_data() asks of a byte.
+enum class data_uset
+{
+  // A read needs it to be initialised.
+  read,
+  // A write of the value counts as writing it.
+  write,
+  // The value has it, so it is no padding.
+  value
+};
+
 // The state of valid_value()'s walk through a value.
 struct validity_walkt
 {
@@ -652,6 +664,10 @@ private:
   std::map<std::string, std::vector<size_t>> field_order;
   std::vector<localt> locals;
   size_t block_count = 0;
+  // The block being lowered and, for each loop head with several back edges,
+  // the blocks that jump back to it: see find_latches.
+  size_t block = 0;
+  std::map<size_t, std::set<size_t>> latches;
   // Some statement compares pointers for identity.
   bool identity = false;
   // Some statement casts a fn pointer to a raw pointer or an address.
@@ -659,9 +675,12 @@ private:
   // Some statement offsets a pointer without staying inside its object.
   bool wrapping_offset = false;
   // The crate has `unsafe` code and may allocate memory without writing it, or
-  // make an uninitialised `MaybeUninit` or a union with a field smaller than
-  // it.
+  // make an uninitialised `MaybeUninit` or a union with a field that is smaller
+  // than it or has padding.
   bool track_uninit = false;
+  // Whether a write of each type leaves padding that the crate's `unsafe` code
+  // may read, through a union field or a pointer cast.
+  std::vector<bool> leaves_padding;
   // Some function has places that nothing may write while it runs.
   bool track_frozen = false;
   // Whether each such place of the current function was chosen as the one that
@@ -750,10 +769,14 @@ private:
   void lower_statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
+  void loop_invariant(const rust_terminatort &object);
   void slice_equality(const rust_terminatort &object);
   void slice_index_failure(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
+  void end_loops(
+    const rust_functiont &input,
+    std::map<size_t, std::set<size_t>> &pending);
   void add_function_symbol(
     const std::string &id,
     const type2tc &type,
@@ -761,6 +784,7 @@ private:
   std::vector<expr2tc> add_symex_globals();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
+  expr2tc library_function(const std::string &name, const type2tc &type);
   expr2tc memset_function();
   expr2tc copy_function(bool overlapping);
   expr2tc
@@ -807,6 +831,15 @@ private:
     const expr2tc &pointer,
     const expr2tc &size,
     const locationt &loc);
+  void scan_unions();
+  bool has_padding(size_t type) const;
+  std::set<size_t> parts(size_t type, bool pointees) const;
+  // The two pointees of a pointer cast, or nothing for one that is an address.
+  using castt = std::pair<std::optional<size_t>, std::optional<size_t>>;
+  size_t content(size_t type) const;
+  std::set<size_t> exposed_by(const castt &cast) const;
+  void find_exposed_padding(const std::set<castt> &casts);
+  std::optional<size_t> pointee(const rust_operandt &pointer) const;
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
   expr2tc address(const expr2tc &pointer) const;
@@ -885,10 +918,18 @@ private:
     const expr2tc &offset,
     const locationt &loc);
   void initialise(const expr2tc &where, const locationt &loc);
-  expr2tc holds_data(size_t type, const expr2tc &offset, bool is_write) const;
-  expr2tc tracked_data(const rust_operandt &object, bool is_write) const;
+  expr2tc union_data(size_t type, const expr2tc &offset) const;
+  std::pair<expr2tc, BigInt> tag_data(size_t type, const expr2tc &offset) const;
   expr2tc
-  tracked_data(const expr2tc &pointer, size_t type, bool is_write) const;
+  enum_data(size_t type, const expr2tc &offset, const expr2tc &value) const;
+  expr2tc holds_data(
+    size_t type,
+    const expr2tc &offset,
+    data_uset use,
+    const expr2tc &value = expr2tc()) const;
+  expr2tc tracked_data(const rust_operandt &object, data_uset use) const;
+  expr2tc
+  tracked_data(const expr2tc &pointer, size_t type, data_uset use) const;
   expr2tc arbitrary(const type2tc &type, const locationt &loc);
   void allocate_tracked(
     const expr2tc &pointer,
@@ -898,6 +939,16 @@ private:
     const rust_operandt &object,
     const locationt &loc,
     const BigInt &start = 0);
+  void deinitialise(
+    const expr2tc &pointer,
+    const expr2tc &offset,
+    const expr2tc &where,
+    const locationt &loc);
+  void deinitialise_padding(
+    const expr2tc &pointer,
+    const expr2tc &value,
+    size_t type,
+    const locationt &loc);
   void copy_tracked(
     const expr2tc &source,
     const expr2tc &target,
@@ -1230,9 +1281,12 @@ type2tc convertert::struct_type(
 }
 
 // A field of an aggregate; the payload of a variant may be in the enum's union.
+// Nil if `value` is.
 expr2tc
 convertert::field(const expr2tc &value, size_t type, size_t number) const
 {
+  if (!value)
+    return value;
   const auto &info = mir.types.data[type];
   const type2tc &result = types[info.fields.data[number]];
   const irep_idt name = text(info.field_names.data[number]);
@@ -2733,7 +2787,10 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
 {
   index(destination, block_count);
   const auto loc = location(line);
-  expr2tc jump = code_goto2tc("bb" + std::to_string(destination), loc);
+  const auto latch = latches.find(destination);
+  const bool shared = latch != latches.end() && latch->second.count(block);
+  expr2tc jump =
+    code_goto2tc((shared ? "latch" : "bb") + std::to_string(destination), loc);
   body.push_back(
     is_true(guard) ? jump : code_ifthenelse2tc(guard, jump, expr2tc(), loc));
 }
@@ -2805,8 +2862,22 @@ void convertert::statement(const rust_statementt &object)
   check_frozen(object.dst, object.line);
   lower_statement(object);
   written(object.dst, object.line);
-  if (track_uninit)
-    copy_values(object);
+  if (!track_uninit)
+    return;
+  copy_values(object);
+  if (const expr2tc pointer = followed_address(object.dst))
+  {
+    auto [value, type] = place(object.dst);
+    // Variant 0 of a `MaybeUninit`, a struct with one field, has no value.
+    const bool is_union = kind(type) == rust_typet::union_;
+    if (object.op == rust_opt::union_aggregate && (is_union || object.variant))
+    {
+      const size_t member = is_union ? object.variant : 0;
+      value = field(value, type, member);
+      type = mir.types.data[type].fields.data[member];
+    }
+    deinitialise_padding(pointer, value, type, location(object.line));
+  }
 }
 
 void convertert::lower_statement(const rust_statementt &object)
@@ -3215,6 +3286,9 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::call_indirect:
     call(object);
     break;
+  case rust_opt::loop_invariant:
+    loop_invariant(object);
+    break;
   case rust_opt::slice_eq:
     slice_equality(object);
     break;
@@ -3321,20 +3395,140 @@ void convertert::record_extent(
     body.push_back(code_assign2tc(extent(pointer), size, loc));
 }
 
+// Whether a union can hold bytes that a write of one of its fields leaves
+// uninitialised: those after a smaller field, and the field's padding.
+void convertert::scan_unions()
+{
+  for (size_t i = 0; i < mir.types.size; ++i)
+  {
+    const auto &fields = mir.types.data[i].fields;
+    if (kind(i) != rust_typet::union_)
+      continue;
+    for (size_t j = 0; j < fields.size; ++j)
+    {
+      const size_t field = fields.data[j];
+      track_uninit |= type_byte_size(types[field]) < type_byte_size(types[i]);
+    }
+  }
+}
+
+// Whether some value of the type has padding.
+bool convertert::has_padding(size_t type) const
+{
+  return !is_unsized(kind(type)) && !type_byte_size(types[type]).is_zero() &&
+         holds_data(
+           type,
+           gen_zero(size_type2()),
+           data_uset::value,
+           symbol2tc(types[type], "value"));
+}
+
+// The types of the values in a value of the type, itself included, and with
+// `pointees` those that can be reached from it through pointers.
+std::set<size_t> convertert::parts(size_t type, bool pointees) const
+{
+  std::set<size_t> result;
+  std::vector<size_t> next{type};
+  while (!next.empty())
+  {
+    const size_t part = next.back();
+    next.pop_back();
+    if (!result.insert(part).second)
+      continue;
+    const auto &info = mir.types.data[part];
+    if (
+      info.kind == rust_typet::array || info.kind == rust_typet::slice ||
+      (pointees && info.kind == rust_typet::reference))
+      next.push_back(info.pointee);
+    else if (info.kind != rust_typet::fn_pointer)
+      next.insert(
+        next.end(), info.fields.data, info.fields.data + info.fields.size);
+  }
+  return result;
+}
+
+// The type of what a value of the type consists of: the elements of an array,
+// or the only field of a wrapper such as `UnsafeCell`.
+size_t convertert::content(size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  if (info.kind == rust_typet::array || info.kind == rust_typet::slice)
+    return content(info.pointee);
+  const std::span<const size_t> fields(info.fields.data, info.fields.size);
+  const auto fills = [&](size_t field) {
+    return type_byte_size(types[field]) == type_byte_size(types[type]);
+  };
+  const auto field = std::ranges::find_if(fields, fills);
+  return info.kind == rust_typet::struct_ && field != fields.end()
+           ? content(*field)
+           : type;
+}
+
+// The types of the values that can be read or written through a cast of a
+// pointer from one pointee to another: those there and, if the cast may change
+// the type of a pointer there, those behind that pointer. rustc's null check of
+// each raw pointer that is dereferenced is a cast too.
+std::set<size_t> convertert::exposed_by(const castt &cast) const
+{
+  const auto &[from, to] = cast;
+  if (from && to && content(*from) == content(*to))
+    return {};
+  const auto holds_pointer = [this](const std::optional<size_t> &type) {
+    return type && std::ranges::any_of(parts(*type, false), [this](size_t t) {
+             return kind(t) == rust_typet::reference;
+           });
+  };
+  const bool inner = holds_pointer(from) && holds_pointer(to);
+  std::set<size_t> result;
+  for (const auto &type : {from, to})
+    if (type)
+      result.merge(parts(*type, inner));
+  return result;
+}
+
+void convertert::find_exposed_padding(const std::set<castt> &casts)
+{
+  leaves_padding.assign(types.size(), false);
+  if (!mir.is_unsafe)
+    return;
+  std::set<size_t> exposed;
+  for (size_t i = 0; i < types.size(); ++i)
+    if (kind(i) == rust_typet::union_)
+      exposed.merge(parts(i, false));
+  for (const castt &cast : casts)
+    exposed.merge(exposed_by(cast));
+  std::erase_if(exposed, [this](size_t t) { return !has_padding(t); });
+  for (size_t i = 0; i < types.size(); ++i)
+    leaves_padding[i] = std::ranges::any_of(
+      parts(i, false), [&](size_t t) { return exposed.contains(t); });
+  track_uninit |= !exposed.empty();
+}
+
+std::optional<size_t> convertert::pointee(const rust_operandt &pointer) const
+{
+  if (pointer.is_local != 1)
+    return std::nullopt;
+  const auto &info = mir.types.data[place(pointer).second];
+  if (info.kind != rust_typet::reference)
+    return std::nullopt;
+  return info.pointee;
+}
+
 // Collects what the lowering of a statement needs to know of all the others.
 void convertert::scan_statements()
 {
-  track_uninit = mir.is_unsafe && std::ranges::any_of(types, [](const auto &t) {
-                   return is_union_type(t) &&
-                          std::ranges::any_of(
-                            to_union_type(t).members, [&](const type2tc &m) {
-                              return type_byte_size(m) < type_byte_size(t);
-                            });
-                 });
+  std::set<castt> casts;
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
-    track_frozen |= mir.functions.data[i].frozen.size != 0;
-    const auto &blocks = mir.functions.data[i].blocks;
+    const auto &function = mir.functions.data[i];
+    track_frozen |= function.frozen.size != 0;
+    locals.clear();
+    for (size_t j = 0; j < function.locals.size; ++j)
+    {
+      const size_t type = type_index(function.locals.data[j].type);
+      locals.push_back({type, symbol2tc(types[type], ""), false});
+    }
+    const auto &blocks = function.blocks;
     for (size_t j = 0; j < blocks.size; ++j)
     {
       const auto &statements = blocks.data[j].statements;
@@ -3346,9 +3540,11 @@ void convertert::scan_statements()
       std::for_each(
         statements.data,
         statements.data + statements.size,
-        [this](const rust_statementt &s) {
+        [this, &casts](const rust_statementt &s) {
           track_uninit |=
             mir.is_unsafe && s.op == rust_opt::union_aggregate && !s.variant;
+          if (s.op == rust_opt::cast)
+            casts.emplace(pointee(s.lhs), pointee(s.dst));
           identity |= s.op == rust_opt::offset_from && s.variant == 2;
           fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
           wrapping_offset |= s.op == rust_opt::offset && !s.variant;
@@ -3357,6 +3553,7 @@ void convertert::scan_statements()
         });
     }
   }
+  find_exposed_padding(casts);
 }
 
 // Whether `pointer` points into a function. Only a cast of a fn pointer makes
@@ -3516,9 +3713,12 @@ void convertert::box_new(const rust_terminatort &object)
     pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
   if (value)
   {
-    body.push_back(
-      code_assign2tc(dereference2tc(content, pointer), value, loc));
-    copy_value(object.arg, pointer, mir.types.data[pointer_type].pointee, loc);
+    const expr2tc pointee_place = dereference2tc(content, pointer);
+    body.push_back(code_assign2tc(pointee_place, value, loc));
+    const size_t type = mir.types.data[pointer_type].pointee;
+    copy_value(object.arg, pointer, type, loc);
+    deinitialise_padding(
+      followed_address(pointee_place, false), pointee_place, type, loc);
   }
   else if (track_uninit)
     allocate_tracked(pointer, gen_zero(size_type2()), loc);
@@ -3759,7 +3959,7 @@ void convertert::call(const rust_terminatort &object)
   std::vector<size_t> parameters;
   size_t result;
   expr2tc function;
-  if (object.op == rust_opt::call)
+  if (object.op != rust_opt::call_indirect)
   {
     const size_t callee = index(object.callee, mir.functions.size);
     const auto &input = mir.functions.data[callee];
@@ -3797,6 +3997,91 @@ void convertert::call(const rust_terminatort &object)
     kind(dst_type) == rust_typet::unit ? expr2tc() : dst,
     function,
     args,
+    location(object.line)));
+}
+
+// Whether running `function` may change memory other than its own locals or its
+// callees'. A write through a pointer counts, wherever it points.
+bool may_write_memory(const rust_mirt &mir, size_t function)
+{
+  const auto effect = [](rust_opt op) {
+    switch (op)
+    {
+    case rust_opt::call_indirect:
+    case rust_opt::box_new:
+    case rust_opt::free_:
+    case rust_opt::alloc:
+    case rust_opt::realloc:
+    case rust_opt::alloc_zeroed:
+    case rust_opt::write_bytes:
+    case rust_opt::copy_nonoverlapping:
+    case rust_opt::copy_checked:
+    case rust_opt::copy_overlapping:
+    case rust_opt::write_unaligned:
+    case rust_opt::swap_nonoverlapping:
+    case rust_opt::swap_overlapping:
+      return true;
+    default:
+      return false;
+    }
+  };
+  std::set<size_t> visited;
+  std::vector<size_t> work{function};
+  while (!work.empty())
+  {
+    const size_t which = work.back();
+    work.pop_back();
+    if (which >= mir.functions.size || !visited.insert(which).second)
+      continue;
+    const auto &body = mir.functions.data[which];
+    const auto writes = [&](const auto &object) {
+      const auto &dst = object.dst;
+      const std::span path(dst.projection.data, dst.projection.size);
+      return effect(object.op) ||
+             (dst.is_local && dst.value < body.locals.size &&
+              body.locals.data[dst.value].is_static == 2) ||
+             std::ranges::any_of(path, [](const rust_projectiont &step) {
+               return step.kind == rust_projection_kindt::deref;
+             });
+    };
+    for (const auto &block : std::span(body.blocks.data, body.blocks.size))
+    {
+      if (
+        writes(block.terminator) ||
+        std::ranges::any_of(
+          std::span(block.statements.data, block.statements.size), writes))
+        return true;
+      if (block.terminator.op == rust_opt::call)
+        work.push_back(block.terminator.callee);
+    }
+  }
+  return false;
+}
+
+// GOTO conversion turns the call into a LOOP_INVARIANT instruction. The pass
+// that reads it moves the closure's call along with each check of the result,
+// so it must directly precede this one.
+void convertert::loop_invariant(const rust_terminatort &object)
+{
+  if (may_write_memory(mir, index(object.callee, mir.functions.size)))
+    throw std::runtime_error(
+      "unsupported Rust loop invariant that may write memory at line " +
+      std::to_string(object.line));
+  if (!config.options.loop_invariants_used())
+    return;
+  call(object);
+  const auto [holds, type] = place(object.dst);
+  if (kind(type) != rust_typet::boolean)
+    invalid("condition must be bool");
+  const type2tc signature = code_type2tc(
+    std::vector<type2tc>{get_bool_type()},
+    get_empty_type(),
+    std::vector<irep_idt>{"invariant"},
+    false);
+  body.push_back(code_function_call2tc(
+    expr2tc(),
+    library_function("__ESBMC_loop_invariant", signature),
+    std::vector<expr2tc>{truth(holds)},
     location(object.line)));
 }
 
@@ -4786,7 +5071,7 @@ void convertert::swap_nonoverlapping(
   {
     const size_t type = place(object.operands.data[0]).second;
     for (const expr2tc &pointer : {x, y})
-      check_initialised(tracked_data(pointer, type, false), loc);
+      check_initialised(tracked_data(pointer, type, data_uset::read), loc);
     body.push_back(code_assert2tc(
       or2tc(
         not2tc(same_object2tc(x, y)),
@@ -4801,6 +5086,14 @@ void convertert::swap_nonoverlapping(
   body.push_back(code_assign2tc(scratch, dereference2tc(element, x), loc));
   store(dereference2tc(element, x), dereference2tc(element, y), loc);
   store(dereference2tc(element, y), scratch, loc);
+  // `ptr::swap` copies the padding.
+  if (!overlap_ok)
+    for (const expr2tc &pointer : {x, y})
+      deinitialise_padding(
+        pointer,
+        dereference2tc(element, pointer),
+        place(object.operands.data[0]).second,
+        loc);
 }
 
 // The undefined behaviour of the unchecked intrinsics: a zero divisor, a signed
@@ -5307,15 +5600,47 @@ void convertert::deinitialise(
   if (!pointer)
     return;
   const expr2tc offset = arbitrary(size_type2(), loc);
-  const expr2tc chosen = arbitrary(get_bool_type(), loc);
   const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
   const expr2tc in_object =
     lessthan2tc(distance, size_of(place(object).second));
   const expr2tc after_start =
     greaterthanequal2tc(distance, constant_int2tc(size_type2(), start));
-  const expr2tc when = and2tc(chosen, and2tc(after_start, in_object));
+  deinitialise(pointer, offset, and2tc(after_start, in_object), loc);
+}
+
+// If `where` holds, the byte at `offset` in the object `pointer` points into
+// has no value, and may be the tracked one.
+void convertert::deinitialise(
+  const expr2tc &pointer,
+  const expr2tc &offset,
+  const expr2tc &where,
+  const locationt &loc)
+{
+  const expr2tc when = arbitrary(get_bool_type(), loc);
+  body.push_back(code_assign2tc(when, and2tc(when, where), loc));
   track(when, pointer, offset, loc);
   body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
+}
+
+// The padding of `value`, which was written to `pointer`, has no value.
+void convertert::deinitialise_padding(
+  const expr2tc &pointer,
+  const expr2tc &value,
+  size_t type,
+  const locationt &loc)
+{
+  if (
+    !leaves_padding[type] || !pointer || type_byte_size(types[type]).is_zero())
+    return;
+  const expr2tc offset = arbitrary(size_type2(), loc);
+  const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
+  const expr2tc data = holds_data(type, distance, data_uset::value, value);
+  if (data)
+    deinitialise(
+      pointer,
+      offset,
+      and2tc(lessthan2tc(distance, size_of(type)), not2tc(data)),
+      loc);
 }
 
 // A copy of `size` untyped bytes also copies that they are uninitialised: the
@@ -5374,23 +5699,116 @@ void convertert::swap_tracked(
   track(from_y, x, to_x, loc);
 }
 
+// The distance of the byte `offset` of an object from `member`, a place in it.
+expr2tc member_distance(const expr2tc &offset, const expr2tc &member)
+{
+  expr2tc start = typecast2tc(offset->type, compute_pointer_offset(member));
+  simplify(start);
+  if (is_sub2t(offset) && is_constant_int2t(to_sub2t(offset).side_2))
+  {
+    start = add2tc(offset->type, to_sub2t(offset).side_2, start);
+    simplify(start);
+    return sub2tc(offset->type, to_sub2t(offset).side_1, start);
+  }
+  return sub2tc(offset->type, offset, start);
+}
+
+// Whether that byte is one of the `size` bytes of `member`.
+expr2tc
+within_member(const expr2tc &offset, const expr2tc &member, const BigInt &size)
+{
+  return lessthan2tc(
+    member_distance(offset, member), constant_int2tc(offset->type, size));
+}
+
+// Whether some field of the union type has data in the byte `offset`, or nil if
+// one has in every byte.
+expr2tc convertert::union_data(size_t type, const expr2tc &offset) const
+{
+  const auto &fields = mir.types.data[type].fields;
+  std::vector<expr2tc> members;
+  for (size_t i = 0; i < fields.size; ++i)
+  {
+    const BigInt size = type_byte_size(types[fields.data[i]]);
+    const expr2tc data = holds_data(fields.data[i], offset, data_uset::value);
+    if (!data && size == type_byte_size(types[type]))
+      return expr2tc();
+    members.push_back(
+      conjoin(lessthan2tc(offset, constant_int2tc(offset->type, size)), data));
+  }
+  return disjunction(members);
+}
+
+// Whether the byte `offset` of a value of the enum type is one of its tag, and
+// the size of the tag.
+std::pair<expr2tc, BigInt>
+convertert::tag_data(size_t type, const expr2tc &offset) const
+{
+  const expr2tc value = symbol2tc(types[type], "enum");
+  const expr2tc tag = mir.types.data[type].niche_path.size
+                        ? thin_pointer(niche_tag(value, type).first)
+                        : field(value, type, 0);
+  const BigInt size = type_byte_size(tag->type);
+  return {within_member(offset, tag, size), size};
+}
+
+// Whether the byte `offset` of the enum `value` is in its tag or holds data of
+// its active variant, or nil if each does. Of any variant if `value` is nil.
+expr2tc convertert::enum_data(
+  size_t type,
+  const expr2tc &offset,
+  const expr2tc &value) const
+{
+  const auto &info = mir.types.data[type];
+  // The driver gives no offsets if this object is not laid out as rustc's.
+  if (!info.offsets.size || info.is_bucket)
+    return expr2tc();
+  const auto [tag, tag_size] = tag_data(type, offset);
+  std::vector<expr2tc> members{tag};
+  size_t full = 0;
+  size_t inhabited = 0;
+  for (size_t v = 0; v + 1 < info.fields.size; ++v)
+  {
+    if (is_uninhabited(info, v))
+      continue;
+    ++inhabited;
+    const size_t payload = info.fields.data[v + 1];
+    BigInt size = type_byte_size(types[payload]);
+    expr2tc data;
+    if (!size.is_zero())
+    {
+      const expr2tc start = field(symbol2tc(types[type], "enum"), type, v + 1);
+      data = holds_data(
+        payload,
+        member_distance(offset, start),
+        data_uset::value,
+        field(value, type, v + 1));
+      members.push_back(conjoin(
+        value ? has_variant(value, type, v) : value,
+        conjoin(within_member(offset, start, size), data)));
+    }
+    // Without a tag of its own, the enum's tag is in each payload with a size.
+    if (!info.niche_path.size || size.is_zero())
+      size += tag_size;
+    full += !data && size == type_byte_size(types[type]);
+  }
+  return full && (!value || full == inhabited) ? expr2tc()
+                                               : disjunction(members);
+}
+
 // Whether the byte `offset` of a value of the type holds data, or nil if every
 // byte does. Padding holds none. A read may find any byte of a `MaybeUninit`, a
 // union or an enum's payload uninitialised, but not of an enum's tag; a write
-// counts as writing them all.
-expr2tc
-convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
+// counts as writing them all, except those of a union that are padding in each
+// of its fields. `value`, if not nil, says which variant of an enum is active.
+expr2tc convertert::holds_data(
+  size_t type,
+  const expr2tc &offset,
+  data_uset use,
+  const expr2tc &value) const
 {
   const auto &info = mir.types.data[type];
   const type2tc &number = offset->type;
-  const auto within = [&](const irep_idt &name, size_t member) {
-    const BigInt start = member_offset(types[type], name);
-    const expr2tc distance =
-      sub2tc(number, offset, constant_int2tc(number, start));
-    const expr2tc inside = lessthan2tc(
-      distance, constant_int2tc(number, type_byte_size(types[member])));
-    return conjoin(inside, holds_data(member, distance, is_write));
-  };
   switch (info.kind)
   {
   case rust_typet::unit:
@@ -5398,48 +5816,59 @@ convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
   case rust_typet::array:
   {
     // Not zero, as the array is not empty.
-    const BigInt size = type_byte_size(types[info.pointee]);
+    const expr2tc size =
+      constant_int2tc(number, type_byte_size(types[info.pointee]));
+    const expr2tc length = constant_int2tc(number, BigInt(info.length));
     return holds_data(
       info.pointee,
-      modulus2tc(number, offset, constant_int2tc(number, size)),
-      is_write);
+      modulus2tc(number, offset, size),
+      use,
+      value ? expr2tc(index2tc(
+                types[info.pointee],
+                value,
+                modulus2tc(number, div2tc(number, offset, size), length)))
+            : value);
   }
   case rust_typet::union_:
-    return is_write ? expr2tc() : gen_false_expr();
+    return use == data_uset::read ? gen_false_expr() : union_data(type, offset);
   case rust_typet::enum_:
-    if (is_write)
-      return expr2tc();
-    if (info.niche_path.size)
+    switch (use)
     {
-      const expr2tc tag =
-        thin_pointer(niche_tag(symbol2tc(types[type], "enum"), type).first);
-      expr2tc start = typecast2tc(number, compute_pointer_offset(tag));
-      simplify(start);
-      return lessthan2tc(
-        sub2tc(number, offset, start),
-        constant_int2tc(number, type_byte_size(tag->type)));
+    case data_uset::read:
+      return tag_data(type, offset).first;
+    case data_uset::write:
+      return expr2tc();
+    default:
+      return enum_data(type, offset, value);
     }
-    return within(text(info.field_names.data[0]), info.fields.data[0]);
   case rust_typet::tuple:
   case rust_typet::struct_:
   {
     std::vector<expr2tc> members;
-    BigInt data = 0;
+    BigInt full = 0;
     for (size_t i = 0; i < info.fields.size; ++i)
     {
       const size_t member = info.fields.data[i];
-      if (
-        info.validity.size &&
-        info.validity.data[i].kind == rust_validity_kindt::any)
-        return is_write ? expr2tc() : gen_false_expr();
+      const bool any = info.validity.size &&
+                       info.validity.data[i].kind == rust_validity_kindt::any;
+      // The padding of a `MaybeUninit` matters, that of a coroutine's locals
+      // does not.
+      if (any && (use != data_uset::value || info.fields.size != 1))
+        return use == data_uset::read ? gen_false_expr() : expr2tc();
       const BigInt size = type_byte_size(types[member]);
       if (size.is_zero())
         continue;
-      if (!holds_data(member, offset, is_write))
-        data += size;
-      members.push_back(within(text(info.field_names.data[i]), member));
+      const expr2tc place = field(symbol2tc(types[type], "struct"), type, i);
+      const expr2tc data = holds_data(
+        member,
+        member_distance(offset, place),
+        use,
+        any ? expr2tc() : field(value, type, i));
+      if (!data)
+        full += size;
+      members.push_back(conjoin(within_member(offset, place, size), data));
     }
-    return data == type_byte_size(types[type]) ? expr2tc()
+    return full == type_byte_size(types[type]) ? expr2tc()
                                                : disjunction(members);
   }
   default:
@@ -5674,13 +6103,12 @@ void convertert::receive_result(const rust_terminatort &object)
   if (object.op != rust_opt::call && object.op != rust_opt::call_indirect)
     return;
   const size_t type = place(object.dst).second;
+  const expr2tc target = followed_address(object.dst);
+  const auto loc = location(object.line);
   if (maybe_uninit[type])
     copy_tracked(
-      passed(gen_zero(size_type2())),
-      followed_address(object.dst),
-      size_of(type),
-      location(object.line),
-      true);
+      passed(gen_zero(size_type2())), target, size_of(type), loc, true);
+  deinitialise_padding(target, place(object.dst).first, type, loc);
 }
 
 void convertert::receive_parameters(const rust_functiont &input)
@@ -5691,38 +6119,41 @@ void convertert::receive_parameters(const rust_functiont &input)
   for (size_t i = 1; i <= input.arg_count; ++i)
   {
     const size_t type = locals[i].type;
-    if (!maybe_uninit[type])
-      continue;
-    copy_tracked(
-      passed(constant_int2tc(size_type2(), start)),
-      followed_address(locals[i].symbol, true),
-      size_of(type),
-      location(0),
-      true);
-    start += type_byte_size(types[type]);
+    const expr2tc target =
+      followed_address(locals[i].symbol, locals[i].followed);
+    if (maybe_uninit[type])
+    {
+      copy_tracked(
+        passed(constant_int2tc(size_type2(), start)),
+        target,
+        size_of(type),
+        location(0),
+        true);
+      start += type_byte_size(types[type]);
+    }
+    deinitialise_padding(target, locals[i].symbol, type, location(0));
   }
 }
 
 // Whether the tracked byte is uninitialised and holds data of the place
 // `object`, or nil if the place is not followed.
 expr2tc
-convertert::tracked_data(const rust_operandt &object, bool is_write) const
+convertert::tracked_data(const rust_operandt &object, data_uset use) const
 {
   const expr2tc pointer = followed_address(object);
-  return pointer ? tracked_data(pointer, place(object).second, is_write)
-                 : expr2tc();
+  return pointer ? tracked_data(pointer, place(object).second, use) : expr2tc();
 }
 
 // The same of the value of the type at `pointer`.
 expr2tc convertert::tracked_data(
   const expr2tc &pointer,
   size_t type,
-  bool is_write) const
+  data_uset use) const
 {
   return conjoin(
     tracked_within(
       pointer, constant_int2tc(size_type2(), type_byte_size(types[type]))),
-    holds_data(type, tracked_distance(pointer), is_write));
+    holds_data(type, tracked_distance(pointer), use));
 }
 
 void convertert::check_initialised(const expr2tc &where, const locationt &loc)
@@ -5736,7 +6167,7 @@ void convertert::check_initialised(const expr2tc &where, const locationt &loc)
 
 void convertert::check_initialised(const rust_operandt &object, size_t line)
 {
-  const expr2tc where = tracked_data(object, false);
+  const expr2tc where = tracked_data(object, data_uset::read);
   if (where && !is_false(where))
     check_initialised(where, location(line));
 }
@@ -5784,7 +6215,7 @@ void convertert::check_element(const expr2tc &element, const locationt &loc)
 
 void convertert::written(const rust_operandt &dst, size_t line)
 {
-  const expr2tc where = tracked_data(dst, true);
+  const expr2tc where = tracked_data(dst, data_uset::write);
   if (where && !is_false(where))
     initialise(where, location(line));
 }
@@ -6176,14 +6607,7 @@ expr2tc convertert::memset_function()
   const type2tc type = code_type2tc(parameters, get_empty_type(), names, false);
   if (context.find_symbol(id))
     return symbol2tc(type, id);
-
-  symbolt intrinsic;
-  intrinsic.id = id;
-  intrinsic.name = "__ESBMC_memset";
-  intrinsic.mode = "C";
-  intrinsic.module = "rust";
-  intrinsic.set_type(type);
-  context.move(intrinsic);
+  library_function("__ESBMC_memset", type);
 
   const expr2tc pointer =
     declare_local(names[0].as_string(), parameters[0], true);
@@ -6239,14 +6663,7 @@ expr2tc convertert::copy_function(bool overlapping)
   const type2tc type = code_type2tc(parameters, get_empty_type(), names, false);
   if (context.find_symbol(id))
     return symbol2tc(type, id);
-
-  symbolt intrinsic;
-  intrinsic.id = id;
-  intrinsic.name = "__ESBMC_" + name;
-  intrinsic.mode = "C";
-  intrinsic.module = "rust";
-  intrinsic.set_type(type);
-  context.move(intrinsic);
+  library_function("__ESBMC_" + name, type);
 
   const expr2tc dst = declare_local(names[0].as_string(), parameters[0], true);
   const expr2tc src = declare_local(names[1].as_string(), parameters[1], true);
@@ -6281,6 +6698,12 @@ expr2tc convertert::allocation_function(const std::string &name)
   }
   const type2tc type =
     code_type2tc(parameters, pointer_type2tc(get_empty_type()), names, false);
+  return library_function(name, type);
+}
+
+expr2tc
+convertert::library_function(const std::string &name, const type2tc &type)
+{
   const std::string id = "c:@F@" + name;
   if (!context.find_symbol(id))
   {
@@ -6370,6 +6793,53 @@ void convertert::declare(const rust_functiont &input)
     false));
 }
 
+std::vector<size_t> successors(const rust_functiont &input, size_t block)
+{
+  const auto &terminator = input.blocks.data[block].terminator;
+  std::vector<size_t> next;
+  switch (terminator.op)
+  {
+  case rust_opt::switch_:
+    for (size_t i = 0; i < terminator.targets.size; ++i)
+      next.push_back(terminator.targets.data[i].target);
+    next.push_back(terminator.otherwise);
+    break;
+  case rust_opt::return_:
+  case rust_opt::unreachable:
+  case rust_opt::panic:
+  case rust_opt::slice_index_fail:
+    break;
+  default:
+    if (terminator.target != SIZE_MAX)
+      next.push_back(terminator.target);
+  }
+  return next;
+}
+
+// Whether a path leads from `from` to `head` without another block of `avoid`,
+// such as the head of an enclosing loop.
+bool returns_to(
+  const rust_functiont &input,
+  std::vector<bool> avoid,
+  size_t from,
+  size_t head)
+{
+  std::vector<size_t> work{from};
+  while (!work.empty())
+  {
+    const size_t block = work.back();
+    work.pop_back();
+    if (block == head)
+      return true;
+    if (block >= avoid.size() || avoid[block])
+      continue;
+    avoid[block] = true;
+    const auto next = successors(input, block);
+    work.insert(work.end(), next.begin(), next.end());
+  }
+  return false;
+}
+
 // Every block ends in an explicit jump, so the emission order is free. In a
 // function with a loop, symbolic execution treats a backward jump to a join
 // block that precedes its arms as one more loop, and a state left pending at
@@ -6377,7 +6847,9 @@ void convertert::declare(const rust_functiont &input)
 // each join after its predecessors, so that only loop edges go backward. A
 // function without a loop keeps MIR order: its paths run to the end one by
 // one, and merging them at joins makes the formulas of core's allocation code
-// several times slower under Z3.
+// several times slower under Z3. The loop-invariant pass takes the blocks from
+// a loop's head to its back edge for the loop, so when it runs, the successors
+// of a head that leave the loop come after it.
 std::vector<size_t> block_order(const rust_functiont &input)
 {
   const size_t count = input.blocks.size;
@@ -6392,30 +6864,15 @@ std::vector<size_t> block_order(const rust_functiont &input)
   std::vector<size_t> post;
   bool has_loop = false;
   std::vector<std::pair<size_t, std::vector<size_t>>> stack;
-  const auto successors = [&](size_t block) {
-    const auto &terminator = input.blocks.data[block].terminator;
-    std::vector<size_t> next;
-    switch (terminator.op)
-    {
-    case rust_opt::switch_:
-      for (size_t i = 0; i < terminator.targets.size; ++i)
-        next.push_back(terminator.targets.data[i].target);
-      next.push_back(terminator.otherwise);
-      break;
-    case rust_opt::return_:
-    case rust_opt::unreachable:
-    case rust_opt::panic:
-    case rust_opt::slice_index_fail:
-      break;
-    default:
-      if (terminator.target != SIZE_MAX)
-        next.push_back(terminator.target);
-    }
-    return next;
-  };
+  const bool contiguous_loops = config.options.loop_invariants_used();
   const auto visit = [&](size_t block) {
     seen[block] = open[block] = true;
-    stack.emplace_back(block, successors(block));
+    auto next = successors(input, block);
+    if (contiguous_loops)
+      std::ranges::stable_partition(next, [&](size_t target) {
+        return returns_to(input, open, target, block);
+      });
+    stack.emplace_back(block, std::move(next));
   };
   visit(0);
   while (!stack.empty())
@@ -6445,6 +6902,29 @@ std::vector<size_t> block_order(const rust_functiont &input)
     if (!seen[i])
       order.push_back(i);
   return order;
+}
+
+// The loop-invariant pass takes each back edge for a loop of its own, so a
+// `continue` would get the invariant of its loop checked twice. When the pass
+// runs, the blocks that jump back to one head share a jump, after the last of
+// them. Returns those blocks for each head that has several.
+std::map<size_t, std::set<size_t>>
+find_latches(const rust_functiont &input, const std::vector<size_t> &order)
+{
+  std::map<size_t, std::set<size_t>> sources;
+  if (!config.options.loop_invariants_used())
+    return sources;
+  std::set<size_t> emitted;
+  for (const size_t block : order)
+  {
+    emitted.insert(block);
+    for (const size_t target : successors(input, block))
+      if (emitted.count(target))
+        sources[target].insert(block);
+  }
+  std::erase_if(
+    sources, [](const auto &entry) { return entry.second.size() < 2; });
+  return sources;
 }
 
 // Symex reports a write through a pointer to an object whose type is marked.
@@ -6517,18 +6997,40 @@ void convertert::function(size_t which)
   receive_parameters(input);
   freeze(input);
   block_count = input.blocks.size;
-  for (const size_t i : block_order(input))
+  const auto order = block_order(input);
+  latches = find_latches(input, order);
+  auto pending = latches;
+  for (const size_t i : order)
   {
-    const auto &block = input.blocks.data[i];
-    validate_slice(block.statements);
-    const auto loc = location(block.terminator.line);
-    body.push_back(code_label2tc(
-      "bb" + std::to_string(i), code_block2tc(std::vector<expr2tc>{}), loc));
-    for (size_t j = 0; j < block.statements.size; ++j)
-      statement(block.statements.data[j]);
-    terminator(block.terminator);
+    block = i;
+    const auto &lowered = input.blocks.data[i];
+    validate_slice(lowered.statements);
+    const auto loc = location(lowered.terminator.line);
+    const expr2tc empty = code_block2tc(std::vector<expr2tc>{});
+    body.push_back(code_label2tc("bb" + std::to_string(i), empty, loc));
+    for (size_t j = 0; j < lowered.statements.size; ++j)
+      statement(lowered.statements.data[j]);
+    terminator(lowered.terminator);
+    end_loops(input, pending);
   }
   add_function_symbol(function_id, signatures[which], code_block2tc(body));
+}
+
+// Emits the shared jump back to each loop head whose last source in `pending`
+// is the block just lowered.
+void convertert::end_loops(
+  const rust_functiont &input,
+  std::map<size_t, std::set<size_t>> &pending)
+{
+  for (auto &[head, sources] : pending)
+    if (sources.erase(block) && sources.empty())
+    {
+      const std::string name = std::to_string(head);
+      const auto loc = location(input.blocks.data[head].terminator.line);
+      body.push_back(code_label2tc(
+        "latch" + name, code_block2tc(std::vector<expr2tc>{}), loc));
+      body.push_back(code_goto2tc("bb" + name, loc));
+    }
 }
 
 void convertert::convert()
@@ -6537,6 +7039,8 @@ void convertert::convert()
   if (!mir.functions.size || mir.functions.data[0].arg_count)
     invalid("expected an entry point without parameters");
   declare_types();
+  if (mir.is_unsafe)
+    scan_unions();
   scan_statements();
   find_maybe_uninit();
   find_heap_scale();

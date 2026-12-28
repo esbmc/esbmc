@@ -4,6 +4,7 @@
 #include <memory> /* std::allocator, for the Allocator parameter */
 
 #include "iterator"
+#include "iterator_edits.h"
 #include "stdexcept"
 #if __cplusplus >= 201103L
 #  include <initializer_list>
@@ -23,25 +24,33 @@ public:
     T *pointer;
     int pos;
     T *vec_pos;
-    const int *size_ptr;
+    const deque *owner;
+    int made;
 
     iterator(const iterator &i)
     {
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
-      size_ptr = i.size_ptr;
+      owner = i.owner;
+      made = i.made;
     }
-    iterator() : size_ptr(0)
+    iterator() : owner(0), made(0)
     {
     }
-    iterator(T *p) : size_ptr(0)
+    iterator(T *p) : owner(0), made(0)
     {
       pointer = p;
     }
-    iterator(T *ppointer, int ppos, T *pvec_pos, const int *psize = 0)
+    iterator(
+      T *ppointer,
+      int ppos,
+      T *pvec_pos,
+      const deque *powner = 0,
+      int pmade = 0)
     {
-      size_ptr = psize;
+      owner = powner;
+      made = pmade;
       pointer = ppointer;
       pos = ppos;
       vec_pos = pvec_pos;
@@ -51,14 +60,15 @@ public:
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
-      size_ptr = i.size_ptr;
+      owner = i.owner;
+      made = i.made;
       return *this;
     }
 
     T *operator->() const
     {
       __ESBMC_assert(
-        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        owner == 0 || owner->__is_live(pos, made),
         "dereference of an erased or out-of-range deque iterator");
       return pointer;
     }
@@ -66,7 +76,7 @@ public:
     T &operator*() const
     {
       __ESBMC_assert(
-        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        owner == 0 || owner->__is_live(pos, made),
         "dereference of an erased or out-of-range deque iterator");
       if (vec_pos != 0)
         return vec_pos[pos];
@@ -78,6 +88,7 @@ public:
     {
       ++pointer;
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     iterator operator++(int)
@@ -90,6 +101,7 @@ public:
     {
       --pointer;
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     iterator operator--(int b)
@@ -132,27 +144,32 @@ public:
 
     iterator operator+(int n) const
     {
-      return iterator(pointer + n, pos + n, vec_pos, size_ptr);
+      return iterator(
+        pointer + n, pos + n, vec_pos, owner, __moved(owner, made));
     }
     iterator operator-(int n) const
     {
-      return iterator(pointer - n, pos - n, vec_pos, size_ptr);
+      return iterator(
+        pointer - n, pos - n, vec_pos, owner, __moved(owner, made));
     }
     iterator operator-(const iterator &i)
     {
-      return iterator(pointer - i.pos, pos - i.pos, vec_pos, size_ptr);
+      return iterator(
+        pointer - i.pos, pos - i.pos, vec_pos, owner, __moved(owner, made));
     }
 
     iterator &operator+=(int n)
     {
       pointer += n;
       pos += n;
+      made = __moved(owner, made);
       return *this;
     }
     iterator &operator-=(int n)
     {
       pointer -= n;
       pos -= n;
+      made = __moved(owner, made);
       return *this;
     }
   };
@@ -163,28 +180,41 @@ public:
     const T *pointer;
     int pos;
     const T *vec_pos;
+    const deque *owner;
+    int made;
 
     const_iterator(const const_iterator &i)
     {
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
+      owner = i.owner;
+      made = i.made;
     }
     const_iterator(const iterator &i)
     {
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
+      owner = i.owner;
+      made = i.made;
     }
-    const_iterator()
+    const_iterator() : owner(0), made(0)
     {
     }
-    const_iterator(const T *p)
+    const_iterator(const T *p) : owner(0), made(0)
     {
       pointer = p;
     }
-    const_iterator(const T *ppointer, int ppos, const T *pvec_pos)
+    const_iterator(
+      const T *ppointer,
+      int ppos,
+      const T *pvec_pos,
+      const deque *powner = 0,
+      int pmade = 0)
     {
+      owner = powner;
+      made = pmade;
       pointer = ppointer;
       pos = ppos;
       vec_pos = pvec_pos;
@@ -194,6 +224,8 @@ public:
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
+      owner = i.owner;
+      made = i.made;
       return *this;
     }
 
@@ -202,11 +234,17 @@ public:
      * property nor its negation. */
     const T *operator->() const
     {
+      __ESBMC_assert(
+        owner == 0 || owner->__is_live(pos, made),
+        "dereference of an erased or out-of-range deque iterator");
       return &vec_pos[pos];
     }
 
     const T &operator*() const
     {
+      __ESBMC_assert(
+        owner == 0 || owner->__is_live(pos, made),
+        "dereference of an erased or out-of-range deque iterator");
       return vec_pos[pos];
     }
 
@@ -214,6 +252,7 @@ public:
     {
       ++pointer;
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_iterator operator++(int b)
@@ -227,6 +266,7 @@ public:
     {
       --pointer;
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_iterator operator--(int b)
@@ -259,11 +299,13 @@ public:
 
     const_iterator operator+(int n) const
     {
-      return const_iterator(pointer + n, pos + n, vec_pos);
+      return const_iterator(
+        pointer + n, pos + n, vec_pos, owner, __moved(owner, made));
     }
     const_iterator operator-(int n) const
     {
-      return const_iterator(pointer - n, pos - n, vec_pos);
+      return const_iterator(
+        pointer - n, pos - n, vec_pos, owner, __moved(owner, made));
     }
     const_iterator operator-(const const_iterator &) const;
 
@@ -271,12 +313,14 @@ public:
     {
       pointer += n;
       pos += n;
+      made = __moved(owner, made);
       return *this;
     }
     const_iterator &operator-=(int n)
     {
       pointer -= n;
       pos -= n;
+      made = __moved(owner, made);
       return *this;
     }
   };
@@ -287,20 +331,28 @@ public:
     T *pointer;
     int pos;
     T *vec_pos;
-    const int *size_ptr;
+    const deque *owner;
+    int made;
     reverse_iterator(const reverse_iterator &i)
     {
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
-      size_ptr = i.size_ptr;
+      owner = i.owner;
+      made = i.made;
     }
-    reverse_iterator() : size_ptr(0)
+    reverse_iterator() : owner(0), made(0)
     {
     }
-    reverse_iterator(T *ppointer, int ppos, T *pvec_pos, const int *psize = 0)
+    reverse_iterator(
+      T *ppointer,
+      int ppos,
+      T *pvec_pos,
+      const deque *powner = 0,
+      int pmade = 0)
     {
-      size_ptr = psize;
+      owner = powner;
+      made = pmade;
       pointer = ppointer;
       pos = ppos;
       vec_pos = pvec_pos;
@@ -310,14 +362,15 @@ public:
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
-      size_ptr = i.size_ptr;
+      owner = i.owner;
+      made = i.made;
       return *this;
     }
 
     T *operator->() const
     {
       __ESBMC_assert(
-        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        owner == 0 || owner->__is_live(pos, made),
         "dereference of an erased or out-of-range deque iterator");
       return pointer;
     }
@@ -325,7 +378,7 @@ public:
     T &operator*() const
     {
       __ESBMC_assert(
-        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        owner == 0 || owner->__is_live(pos, made),
         "dereference of an erased or out-of-range deque iterator");
       return *pointer;
     }
@@ -335,6 +388,7 @@ public:
     {
       --pointer;
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
 
@@ -344,6 +398,7 @@ public:
       reverse_iterator buffer = *this;
       --pointer;
       --pos;
+      made = __moved(owner, made);
       return buffer;
     }
 
@@ -352,6 +407,7 @@ public:
     {
       ++pointer;
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
 
@@ -361,6 +417,7 @@ public:
       reverse_iterator buffer = *this;
       ++pointer;
       ++pos;
+      made = __moved(owner, made);
       return buffer;
     }
 
@@ -399,18 +456,21 @@ public:
 
     reverse_iterator operator+(int n) const
     {
-      return reverse_iterator(pointer - n, pos - n, vec_pos, size_ptr);
+      return reverse_iterator(
+        pointer - n, pos - n, vec_pos, owner, __moved(owner, made));
     }
 
     reverse_iterator operator-(int n) const
     {
-      return reverse_iterator(pointer + n, pos + n, vec_pos, size_ptr);
+      return reverse_iterator(
+        pointer + n, pos + n, vec_pos, owner, __moved(owner, made));
     }
 
     reverse_iterator &operator+=(int n)
     {
       pointer -= n;
       pos -= n;
+      made = __moved(owner, made);
       return *this;
     }
 
@@ -418,6 +478,7 @@ public:
     {
       pointer += n;
       pos += n;
+      made = __moved(owner, made);
       return *this;
     }
   };
@@ -466,6 +527,16 @@ public:
   typedef Allocator allocator_type;
   typedef T *pointer;
   typedef const T *const_pointer;
+
+  static int __moved(const deque *owner, int made)
+  {
+    return owner == 0 ? made : owner->_edits.moved(made);
+  }
+
+  bool __is_live(int pos, int made) const
+  {
+    return pos >= 1 && pos <= _size && _edits.valid(made, pos);
+  }
 
   // construct:
   explicit deque() : _size(0), _capacity(1)
@@ -552,6 +623,8 @@ public:
 
   deque &operator=(const deque &x)
   {
+    // The target may be raw storage: std::map assigns to its slots.
+    _edits = __iterator_edits();
     _size = 0;
     buf[0] = T();
     for (int i = 0; i < x.size(); i++)
@@ -606,13 +679,13 @@ public:
   // iterators:
   iterator begin()
   {
-    iterator buffer(buf + 1, 1, buf, &_size);
+    iterator buffer(buf + 1, 1, buf, this, _edits.count);
     return buffer;
   }
 
   const_iterator begin() const
   {
-    const_iterator buffer(buf + 1, 1, buf);
+    const_iterator buffer(buf + 1, 1, buf, this, _edits.count);
     return buffer;
   }
 
@@ -624,14 +697,15 @@ public:
     buffer.pointer = buf + n;
     buffer.pos = n;
     buffer.vec_pos = buf;
-    buffer.size_ptr = &_size;
+    buffer.owner = this;
+    buffer.made = _edits.count;
     return buffer;
   }
 
   const_iterator end() const
   {
     int n = _size + 1;
-    const_iterator buffer(buf + n, n, buf);
+    const_iterator buffer(buf + n, n, buf, this, _edits.count);
     return buffer;
   }
 
@@ -650,7 +724,8 @@ public:
     buffer.pointer = buf + _size; // Points to last element
     buffer.pos = _size;
     buffer.vec_pos = buf;
-    buffer.size_ptr = &_size;
+    buffer.owner = this;
+    buffer.made = _edits.count;
     return buffer;
   }
   const_reverse_iterator rbegin() const;
@@ -662,7 +737,8 @@ public:
     buffer.pointer = buf; // Points to position before first element
     buffer.pos = 0;
     buffer.vec_pos = buf;
-    buffer.size_ptr = &_size;
+    buffer.owner = this;
+    buffer.made = _edits.count;
     return buffer;
   }
   const_reverse_iterator rend() const;
@@ -821,6 +897,7 @@ public:
   {
     __ESBMC_assert(_size != 0, "pop_back() on empty deque");
     buf[_size] = T();
+    _edits.erase(_size, _size + 1);
     _size--;
   }
 
@@ -842,6 +919,8 @@ public:
       i--;
     }
     buf[position.pos] = x;
+    _edits.insert();
+    position.made = _edits.count;
     verify_capacity();
     return position;
   }
@@ -860,6 +939,7 @@ public:
         i--;
       }
       buf[position.pos] = x;
+      _edits.insert();
     }
     verify_capacity();
   }
@@ -891,36 +971,51 @@ public:
 
   iterator erase(iterator position)
   {
-    int j;
-    for (int i = position.pos + 1; i <= _size; i++)
-    {
-      j = i - 1;
-      buf[j] = buf[i];
-    }
-    _size--;
-    j = _size + 1;
-    buf[j] = T();
-    verify_capacity();
-    return position;
+    return erase(position, position + 1);
   }
   iterator erase(iterator first, iterator last)
   {
-    for (int n = last.pos - first.pos; n > 0; n--)
-      erase(first);
+    int n = last.pos - first.pos;
+    if (n <= 0)
+      return first;
+
+    /* [deque.modifiers]: erasing at either end invalidates only the iterators
+     * to the erased elements; erasing in the middle invalidates them all. */
+    if (first.pos == 1 || last.pos == _size + 1)
+      _edits.erase(first.pos, last.pos);
+    else
+      _edits.erase_all();
+    first.made = _edits.count;
+
+    for (; n > 0; n--)
+    {
+      for (int i = first.pos + 1; i <= _size; i++)
+        buf[i - 1] = buf[i];
+      _size--;
+      buf[_size + 1] = T();
+    }
+    verify_capacity();
     return first;
   }
 
   void swap(deque &v1)
   {
+    __iterator_edits edits = _edits;
+    __iterator_edits v1_edits = v1._edits;
+    edits.swapped();
+    v1_edits.swapped();
     deque aux;
     aux = v1;
     v1 = *this;
     *this = aux;
+    _edits = edits;
+    v1._edits = v1_edits;
   }
 
   void clear()
   {
     _size = 0;
+    _edits.erase_all();
     buf[0] = T();
     buf[1] = T();
     return;
@@ -978,6 +1073,7 @@ private:
   T buf[DEQUE_CAPACITY];
   int _size;
   int _capacity;
+  __iterator_edits _edits;
 
   T null_value()
   {

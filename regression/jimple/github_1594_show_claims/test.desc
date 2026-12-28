@@ -1,0 +1,6 @@
+CORE
+main.jimple
+--show-claims
+^Claim \d+:\n  file OriginalKt\.jimple function main_0\n  throw with no active exception$
+^Claim \d+:\n.*\n  uncaught exception$
+^Claim 2:$(?![\s\S]*^Claim \d+:)

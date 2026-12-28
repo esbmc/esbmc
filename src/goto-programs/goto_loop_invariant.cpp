@@ -144,9 +144,7 @@ static void collect_same_loop_invariants(
     scanned.insert(&*it);
     if (it->is_loop_invariant())
     {
-      const std::list<expr2tc> &extra = it->get_loop_invariants();
-      if (!extra.empty())
-        collect(extra);
+      collect(*it);
       continue;
     }
     if (is_compiler_temp(it))
@@ -164,10 +162,12 @@ static void collect_same_loop_invariants(
 /// Walk backwards from @p loop_head (up to kMaxInvariantSearchBack steps) and
 /// return the invariant expression(s) for the nearest LOOP_INVARIANT found.
 /// Multiple conjuncts are folded into a single and2tc.  Returns an empty
-/// vector when no annotated LOOP_INVARIANT is in range.
+/// vector when no annotated LOOP_INVARIANT is in range. Adds each
+/// LOOP_INVARIANT taken to \p used, if given.
 static std::vector<expr2tc> extract_invariants_near(
   goto_programt::targett loop_head,
-  goto_programt::targett begin)
+  goto_programt::targett begin,
+  std::unordered_set<const goto_programt::instructiont *> *used = nullptr)
 {
   std::vector<expr2tc> invariants;
 
@@ -179,7 +179,12 @@ static std::vector<expr2tc> extract_invariants_near(
 
   // Fold a LOOP_INVARIANT instruction's expression list into `invariants`.
   // Multiple sub-expressions are combined with &&.
-  auto collect = [&](const std::list<expr2tc> &lst) {
+  auto collect = [&](const goto_programt::instructiont &instr) {
+    const std::list<expr2tc> lst = instr.get_loop_invariants();
+    if (lst.empty())
+      return;
+    if (used)
+      used->insert(&instr);
     auto jt = lst.begin();
     expr2tc combined = *jt;
     for (++jt; jt != lst.end(); ++jt)
@@ -234,7 +239,7 @@ static std::vector<expr2tc> extract_invariants_near(
       return invariants;
     }
 
-    collect(inv_list);
+    collect(*it);
     // Phase 2: the loop's further invariants.
     collect_same_loop_invariants(it, begin, collect);
     break; // done: found the invariant group for this loop
@@ -303,8 +308,29 @@ static void capture_old_values(
   }
 }
 
+/// Warns about each loop invariant the user wrote in \p body that no loop of
+/// \p loops takes, such as one inside the loop body: it would otherwise be
+/// dropped silently, leaving the loop to the unwinder (#8090).
+static void
+warn_unattached_invariants(goto_programt &body, const std::list<loopst> &loops)
+{
+  std::unordered_set<const goto_programt::instructiont *> used;
+  for (const loopst &loop : loops)
+    extract_invariants_near(
+      loop.get_original_loop_head(), body.instructions.begin(), &used);
+  for (const goto_programt::instructiont &instr : body.instructions)
+    if (
+      instr.is_loop_invariant() && !is_tool_placed_invariant(instr) &&
+      !instr.get_loop_invariants().empty() && !used.count(&instr))
+      log_warning(
+        "loop invariant at {} not used: it is not written immediately before "
+        "a loop",
+        instr.location.as_string());
+}
+
 void goto_loop_invariantt::goto_loop_invariant()
 {
+  warn_unattached_invariants(goto_function.body, function_loops);
   for (auto &function_loop : function_loops)
   {
     // If the loop modifies no variables the havoc step is empty and the
@@ -477,6 +503,79 @@ static void add_region_marker(
   t->location = loc;
 }
 
+/// Whether an iteration of \p loop runs code, its own or a callee's, that
+/// \p does, or calls through a function pointer, which may do anything.
+static bool iteration_may(
+  const goto_functionst &functions,
+  const goto_programt &body,
+  const loopst &loop,
+  const std::function<bool(const expr2tc &)> &does)
+{
+  std::unordered_set<irep_idt, irep_id_hash> visited;
+  std::vector<irep_idt> work;
+  const auto runs = [&](const goto_programt::instructiont &instr) {
+    if (instr.is_function_call())
+    {
+      const expr2tc &callee = to_code_function_call2t(instr.code).function;
+      if (!is_symbol2t(callee))
+        return true;
+      work.push_back(to_symbol2t(callee).thename);
+    }
+    return does(instr.code);
+  };
+  for (const auto *instr : loop_members(
+         body, loop.get_original_loop_head(), loop.get_original_loop_exit()))
+    if (runs(*instr))
+      return true;
+  while (!work.empty())
+  {
+    const irep_idt callee = work.back();
+    work.pop_back();
+    const auto found = functions.function_map.find(callee);
+    if (found == functions.function_map.end() || !visited.insert(callee).second)
+      continue;
+    const auto &instructions = found->second.body.instructions;
+    if (std::any_of(instructions.begin(), instructions.end(), runs))
+      return true;
+  }
+  return false;
+}
+
+/// Whether \p code changes state of ESBMC's own that outlives an iteration and
+/// that no havoc covers, as check_var_name rejects its name: the functions
+/// passed to atexit, or which uninitialised byte the Rust frontend follows.
+static bool changes_hidden_state(const expr2tc &code)
+{
+  if (is_nil_expr(code) || !is_code_assign2t(code))
+    return false;
+  const expr2tc &target = to_code_assign2t(code).target;
+  if (!is_symbol2t(target))
+    return false;
+  const std::string name = to_symbol2t(target).thename.as_string();
+  return name.ends_with("@__ESBMC_atexit_count") ||
+         name.ends_with("@__ESBMC_rust_tracked_object");
+}
+
+/// What earlier iterations of \p loop may do that is not in a variable the
+/// havoc covers, or null.
+static const char *untracked_change(
+  const goto_functionst &functions,
+  const goto_programt &body,
+  const loopst &loop)
+{
+  if (iteration_may(functions, body, loop, frees))
+    return "the loop may free memory";
+  if (iteration_may(functions, body, loop, changes_hidden_state))
+    return "the loop may register an exit handler or copy uninitialised memory";
+  if (
+    config.options.get_bool_option("memory-leak-check") &&
+    iteration_may(functions, body, loop, [](const expr2tc &code) {
+      return allocates(code, true);
+    }))
+    return "the loop allocates memory, which may leak";
+  return nullptr;
+}
+
 void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 {
   // Get current loop head and loop exit
@@ -520,6 +619,8 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   // instruction that follows it, which no insertion before the head can move.
   goto_programt::targett after_head = std::next(loop_head);
   const bool past_head_entry = entered_past_head(goto_function.body, loop);
+  const char *uncovered =
+    untracked_change(goto_functions, goto_function.body, loop);
 
   // 1. Insert ASSERT invariant before loop (base case)
   insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
@@ -538,7 +639,6 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   const bool declared =
     config.options.get_bool_option("loop-declared-assigns") &&
     !loop_assigns.empty();
-  const char *uncovered = nullptr;
   std::optional<std::vector<expr2tc>> targets{std::in_place};
   if (!declared && loop.writes_through_pointer())
     targets = loop.pointer_array_write_unresolvable() ? std::nullopt
@@ -1057,7 +1157,12 @@ public:
       return false;
     if (is_typecast2t(value))
       return add_cast(to_typecast2t(value));
-    if (is_constant_int2t(value))
+    // A nondeterministic pointer, as a declaration starts with, reaches
+    // nothing.
+    if (
+      is_constant_int2t(value) ||
+      (is_sideeffect2t(value) &&
+       to_sideeffect2t(value).kind == sideeffect2t::allockind::nondet))
       return true;
     if (!is_pointer_type(value->type))
       return false;
@@ -1071,12 +1176,7 @@ public:
     if (is_sub2t(value))
       return add(to_sub2t(value).side_1);
     if (is_address_of2t(value))
-    {
-      const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
-      if (is_dereference2t(object))
-        return add(to_dereference2t(object).value);
-      return record(value);
-    }
+      return add_address(value);
     if (is_symbol2t(value))
       return add_variable(value);
     return is_stable(value) && record(value);
@@ -1099,11 +1199,33 @@ private:
   std::unordered_set<irep_idt, irep_id_hash> visited;
   std::vector<expr2tc> found;
 
+  /// Whether each iteration has its own \p name, which is not live at the head.
+  bool declared_in_loop(const irep_idt &name) const
+  {
+    return std::any_of(members.begin(), members.end(), [&](const auto *instr) {
+      return instr->is_decl() && to_code_decl2t(instr->code).value == name;
+    });
+  }
+
   bool record(const expr2tc &pointer)
   {
     if (std::find(found.begin(), found.end(), pointer) == found.end())
       found.push_back(pointer);
     return true;
+  }
+
+  bool add_address(const expr2tc &value)
+  {
+    const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
+    if (is_dereference2t(object))
+      return add(to_dereference2t(object).value);
+    if (!is_symbol2t(object))
+      return record(value);
+    // The havoc covers the whole object, and an index in the address may
+    // have no value at the head yet, which a bounds check would report.
+    return declared_in_loop(to_symbol2t(object).thename) ||
+           record(
+             typecast2tc(value->type, address_of2tc(object->type, object)));
   }
 
   /// A `void *` has no pointee to size the havoc by, so what it points to keeps
@@ -1651,6 +1773,7 @@ void goto_loop_invariant_combined(
 
 void goto_loop_invariant_combinedt::process_loops_combined()
 {
+  warn_unattached_invariants(goto_function.body, function_loops);
   for (auto &loop : function_loops)
   {
     const goto_programt::targett head = loop.get_original_loop_head();

@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^VERIFICATION FAILED$
+^\s+FAILED\s+\[main\.invalid-pointer-freed\.1\]\s+line\s+6\s+dereference failure: invalid pointer freed$

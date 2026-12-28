@@ -5084,6 +5084,48 @@ typet python_list::recorded_tuple_type_or(
   return has_bool ? fallback : recorded;
 }
 
+/// The element type noted for the lists built into tuple member @p array,
+/// which also becomes @p elem_type, when that is unknown; nil otherwise. A
+/// list built into another tuple of the same shape may reach the member, so
+/// the noted type is only a guess that each read checks. A later rebinding of
+/// the name the list was built from does not change it (#13140), but once
+/// that list holds mixed types, as after an append, the member is read as Any.
+typet python_list::noted_member_elem_type(const exprt &array, typet &elem_type)
+{
+  if (
+    elem_type != typet() || converter_.is_store_target(list_value_) ||
+    !(converter_.can_emit_runtime_guard() || converter_.in_type_probe()) ||
+    converter_.stores_through_nested_subscript())
+    return typet();
+  const exprt source = converter_.tuple_member_list_source(array);
+  if (
+    source.is_not_nil() && elem_types().uniform_element_type(
+                             source.identifier().as_string()) == typet())
+    return typet();
+  const typet noted = converter_.tuple_member_list_elem_type(array);
+  if (noted != typet())
+    elem_type = noted;
+  return noted;
+}
+
+/// @p list_at_call, held in a temporary checked to hold @p noted, the type
+/// noted_member_elem_type guessed for its list; unchanged without one.
+exprt python_list::check_noted_element(
+  const exprt &list_at_call,
+  const typet &noted)
+{
+  if (noted == typet() || !converter_.can_emit_runtime_guard())
+    return list_at_call;
+  const exprt item =
+    list_at_call.is_symbol() ? list_at_call : bind_list_element(list_at_call);
+  check_element_type(
+    item,
+    noted,
+    converter_.get_location_from_decl(list_value_),
+    *converter_.current_block);
+  return item;
+}
+
 bool python_list::is_numpy_param_negative_index_target(const exprt &array) const
 {
   return array.type().is_pointer() && array.is_symbol() &&
@@ -5644,6 +5686,9 @@ exprt python_list::handle_index_access(
       }
     }
 
+    // A list held in a tuple takes the type noted for its member (#13140).
+    const typet noted = noted_member_elem_type(array, elem_type);
+
     // Python allows indexing lists with unknown element type in dynamic code.
     // If we resolved the index but not the element type, treat elements as Any
     // instead of raising a frontend conversion error.
@@ -5889,6 +5934,7 @@ exprt python_list::handle_index_access(
 
     if (dispatch_numeric)
       list_at_call = bind_list_element(list_at_call);
+    list_at_call = check_noted_element(list_at_call, noted);
 
     // Extract and dereference PyObject value. string_safe: a subscript read is
     // value-context (assigned to the target), so an any_type string element may

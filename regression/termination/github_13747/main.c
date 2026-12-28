@@ -6,7 +6,7 @@ int main(void)
   {
     if (x != 0)
       y--;
-    x = x * 3u; /* odd forever */
+    x = 2u - x;
   }
   return 0;
 }
