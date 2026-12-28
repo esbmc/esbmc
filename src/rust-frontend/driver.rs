@@ -3687,19 +3687,23 @@ fn dropped_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
 }
 // A copy in a `core`, `VecDeque` or `vec_iterator_item` body, or in one that
 // shifts the bytes of a `String`, between raw pointers to integers is one `memcpy`
-// or `memmove`, so it is modelled without a loop; to `MaybeUninit`s of integers it
-// is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
+// or `memmove`, so it is modelled without a loop; that of `copy_from_slice` between
+// `MaybeUninit`s of integers is a loop. The copies that move elements in `ptr::swap`, `Vec::insert`, `remove`,
 // `swap_remove`, `split_off`, the drop of a `Drain` and core's sorts are modelled for every sized element:
 // a loop if it is not an integer.
 // alloc's growth of a `Vec` copies a symbolic size from another alignment and stays unmodelled.
 fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &Ty<'tcx>) -> bool {
+    let owner = body.source.def_id();
+    let copy_from_slice =
+        || tcx.def_path(owner).to_string_no_crate_verbose() == "::slice::copy_from_slice_impl";
     let integer = |t: &Ty<'tcx>| {
         matches!(t.kind(), ty::RawPtr(p, _) if match p.kind() {
-            ty::Adt(_, args) if maybe_uninit(tcx, *p) => args.type_at(0).is_integral(),
+            ty::Adt(_, args) if maybe_uninit(tcx, *p) => {
+                copy_from_slice() && args.type_at(0).is_integral()
+            }
             _ => p.is_integral(),
         })
     };
-    let owner = body.source.def_id();
     let in_vec_deque = || {
         tcx.def_path(owner).data.iter().any(|d| {
             d.data
