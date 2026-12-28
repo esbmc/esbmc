@@ -22,5 +22,6 @@ fn main() {
     esbmc::assume(i < 4);
     let mut h = Holder { view: View { bytes: [7; 4] }, next: [5; 4] };
     h.view.padded = Padded { a: 1, b: 2 };
+    assert!(unsafe { h.view.padded.a } == 1);
     assert!(h.next[i] == 5);
 }
