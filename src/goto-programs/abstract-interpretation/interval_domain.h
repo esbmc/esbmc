@@ -330,6 +330,10 @@ protected:
    */
   void assume_rec(const expr2tc &lhs, expr2t::expr_ids id, const expr2tc &rhs);
 
+  /// Assumes symbol != value when value is a constant at an end of the range of
+  /// symbol.
+  void exclude_endpoint(const expr2tc &symbol, const expr2tc &value);
+
   /// Narrows the operands of \p op to where op does not overflow its type.
   void assume_no_overflow(const expr2tc &op);
 

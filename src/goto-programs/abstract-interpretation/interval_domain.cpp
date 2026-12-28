@@ -1510,6 +1510,24 @@ void interval_domaint::havoc_rec(const expr2tc &expr)
     log_debug("interval", "[havoc_rec] Missing support: {}", *expr);
 }
 
+void interval_domaint::exclude_endpoint(
+  const expr2tc &symbol,
+  const expr2tc &value)
+{
+  if (!enable_eval_assumptions || enable_wrapped_intervals)
+    return;
+  if (!is_symbol2t(symbol) || !is_bv_type(symbol) || !is_bv_type(value))
+    return;
+  const auto range = get_interval<integer_intervalt>(symbol);
+  const auto excluded = get_interval<integer_intervalt>(value);
+  if (!excluded.singleton())
+    return;
+  if (range.lower && *range.lower == *excluded.lower)
+    assume_rec(symbol, expr2t::greaterthan_id, value);
+  else if (range.upper && *range.upper == *excluded.lower)
+    assume_rec(symbol, expr2t::lessthan_id, value);
+}
+
 void interval_domaint::assume_rec(
   const expr2tc &lhs,
   expr2t::expr_ids id,
@@ -1523,7 +1541,11 @@ void interval_domaint::assume_rec(
   }
 
   if (id == expr2t::notequal_id)
+  {
+    exclude_endpoint(lhs, rhs);
+    exclude_endpoint(rhs, lhs);
     return; // won't do split
+  }
 
   if (id == expr2t::greaterthanequal_id)
     return assume_rec(rhs, expr2t::lessthanequal_id, lhs);
@@ -1590,17 +1612,14 @@ void interval_domaint::assume(const expr2tc &cond)
   expr2tc new_cond = cond;
   simplify(new_cond);
 
-#if 0
-  // Let's check whether this condition is always false
-  if(
+  if (
     enable_eval_assumptions &&
     eval_boolean_expression(new_cond, *this).is_false())
   {
-    log_debug("interval", "The expr {} is always false. Returning bottom", *cond);
     make_bottom();
     return;
   }
-#endif
+
 #ifdef ENABLE_GOTO_CONTRACTOR
   /// use ibex contractors to reduce the intervals for interval analysis
   if (enable_ibex_contractor)
