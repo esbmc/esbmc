@@ -116,6 +116,12 @@ protected:
   expr2tc active_variant;
   expr2tc active_variant_old;
   void snapshot_variant(goto_programt &dest, const locationt &location);
+  /// Copies the current value of \p value into a fresh variable.
+  expr2tc snapshot(
+    const expr2tc &value,
+    const std::string &prefix,
+    const locationt &location,
+    goto_programt &dest);
   void check_variant(
     goto_programt &dest,
     const expr2tc &exit_cond,
