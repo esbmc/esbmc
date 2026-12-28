@@ -391,6 +391,10 @@ struct Types<'tcx> {
     // as a fn pointer of another type.
     fn_address: bool,
     fn_address_read: Option<String>,
+    // The `extern` functions called, and the rejection of the first cast through
+    // which one could learn the address of the crate's memory or of a function.
+    extern_calls: std::collections::HashSet<DefId>,
+    exposed: Option<String>,
 }
 
 impl<'tcx> Types<'tcx> {
@@ -1508,6 +1512,34 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
 fn crate_unsafe(tcx: TyCtxt<'_>) -> bool {
     tcx.hir_body_owners()
         .any(|id| user_unsafe(tcx, id.to_def_id()))
+}
+// Whether other code can name a function or static of the crate: by its symbol,
+// by the bounds of its section, or through assembly, which may define symbols and
+// refer to private items (`sym`).
+fn exports_symbol(tcx: TyCtxt<'_>) -> bool {
+    let assembly = |id| {
+        tcx.optimized_mir(id)
+            .basic_blocks
+            .iter()
+            .any(|b| matches!(b.terminator().kind, TerminatorKind::InlineAsm { .. }))
+    };
+    let exported = |id| {
+        let attributes = tcx.codegen_fn_attrs(id);
+        attributes.contains_extern_indicator() || attributes.link_section.is_some()
+    };
+    tcx.hir_crate_items(())
+        .definitions()
+        .any(|id| match tcx.def_kind(id) {
+            DefKind::GlobalAsm => true,
+            _ if tcx.is_foreign_item(id) => false,
+            DefKind::Fn | DefKind::AssocFn if !tcx.is_mir_available(id) => false,
+            DefKind::Fn | DefKind::AssocFn => exported(id) || assembly(id.to_def_id()),
+            DefKind::Static { .. } => exported(id),
+            _ => false,
+        })
+        || tcx
+            .hir_body_owners()
+            .any(|id| tcx.is_closure_like(id.to_def_id()) && assembly(id.to_def_id()))
 }
 // Whether an expression or binding of the crate, also one that is coerced, has a
 // type with a raw pointer in it, or is a function with one in its signature. Safe
@@ -4747,6 +4779,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .fn_address_read
             .get_or_insert(rejection.unwrap_err());
     }
+    // Records a cast that is rejected if the crate calls an `extern` function.
+    fn expose(&self, span: rustc_span::Span) {
+        let rejection = self.fail::<()>(
+            self.entry.unwrap_or(span),
+            "address exposed in a crate that calls an extern function",
+        );
+        self.types
+            .borrow_mut()
+            .exposed
+            .get_or_insert(rejection.unwrap_err());
+    }
     // The operator of an `AssertKind` constant.
     fn assert_kind(&self, c: &ConstOperand<'tcx>) -> Option<&'static str> {
         let env = ty::TypingEnv::fully_monomorphized();
@@ -5347,9 +5390,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // declaration of a symbol names that global, so one whose symbol the crate
     // defines or declares with another type is not lowered.
     fn initialise_extern_static(&self, def_id: DefId, object: Ty<'tcx>) {
-        let Some(ty) = scalar(object).filter(|_| !object.is_char()) else {
+        if scalar(object).is_none() || object.is_char() {
             return;
-        };
+        }
         let symbol = static_symbol(self.tcx, def_id);
         let mut declared = false;
         for id in self.tcx.hir_crate_items(()).definitions() {
@@ -5372,16 +5415,98 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             types.mutable_statics.insert(def_id);
             return;
         }
-        let value = FfiOperand {
-            ty,
-            ..Default::default()
-        };
-        if self.build(object, 2, Op::Nondet, value).is_some() {
-            self.temps.borrow_mut().last_mut().unwrap().name = static_name(self.tcx, def_id);
+        if self.havoc_extern_static(def_id, object).is_some() {
             let mut types = self.types.borrow_mut();
             types.statics.insert(def_id, object);
             types.mutable_statics.insert(def_id);
         }
+    }
+    // Assigns any value to the global of the `extern` static `def_id`.
+    fn havoc_extern_static(&self, def_id: DefId, object: Ty<'tcx>) -> Option<FfiOperand> {
+        let value = FfiOperand {
+            ty: scalar(object)?,
+            ..Default::default()
+        };
+        let global = self.build(object, 2, Op::Nondet, value)?;
+        self.temps.borrow_mut().last_mut()?.name = static_name(self.tcx, def_id);
+        Some(global)
+    }
+    // The effects of a call of an `extern` function of the crate, whose definition
+    // the frontend cannot see: it may read what a reference points to and write
+    // each `extern` `static mut`. Other memory of the crate is out of its reach,
+    // since it gets no pointer it may write through, no address is exposed and it
+    // can name nothing of the crate but `main`, which it is assumed not to call.
+    fn extern_call(
+        &self,
+        id: DefId,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+        result: Ty<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<(), String> {
+        let tcx = self.tcx;
+        let env = ty::TypingEnv::fully_monomorphized();
+        if !matches!(
+            tcx.fn_sig(id).skip_binder().abi(),
+            rustc_abi::ExternAbi::C { unwind: false }
+                | rustc_abi::ExternAbi::System { unwind: false }
+        ) {
+            return self.fail(span, "call of an extern function with this ABI");
+        }
+        if exports_symbol(tcx) {
+            return self.fail(
+                span,
+                "call of an extern function in a crate that exports a symbol",
+            );
+        }
+        if scalar(result).is_none() || result.is_char() {
+            return self.fail(span, "result of an extern function");
+        }
+        for arg in args {
+            let t = arg.node.ty(&self.body.local_decls, tcx);
+            let pointee = match *t.kind() {
+                ty::Ref(_, pointee, ty::Mutability::Not)
+                    if pointee.is_sized(tcx, env) && pointee.is_freeze(tcx, env) =>
+                {
+                    Some(pointee)
+                }
+                _ => None,
+            };
+            if !pointer_free(tcx, pointee.unwrap_or(t), 0) {
+                return self.fail(span, "argument of an extern function");
+            }
+            let value = self.operand(&arg.node)?;
+            // Reading the pointee keeps the checks of a callee that does.
+            if let Some(pointee) = pointee.filter(|&p| !zero_sized(tcx, p)) {
+                let read = self
+                    .build(t, 0, Op::Use, value)
+                    .map(|copy| self.slot(copy.value as usize, vec![Projection::Deref]));
+                let Some(read) = read else {
+                    return self.fail(span, "argument of an extern function");
+                };
+                self.push_validity(read, pointee, false)?;
+                if self.build(pointee, 0, Op::Use, read).is_none() {
+                    return self.fail(span, "argument of an extern function");
+                }
+            }
+        }
+        if self.types.borrow_mut().extern_calls.insert(id) {
+            eprintln!(
+                "warning: no body for extern function {}: it is assumed to return, with any value, and may write any extern static mut",
+                tcx.item_name(id)
+            );
+        }
+        let mut statics = Vec::from_iter(self.types.borrow().mutable_statics.clone());
+        statics.retain(|&s| tcx.is_foreign_item(s) && tcx.is_mutable_static(s));
+        statics.sort_by_key(|s| s.index.as_u32());
+        let mut written = std::collections::HashSet::new();
+        for def in statics {
+            if !written.insert(static_name(tcx, def)) {
+                continue;
+            }
+            let object = self.types.borrow().statics[&def];
+            self.havoc_extern_static(def, object);
+        }
+        Ok(())
     }
     fn temp(&self, t: Ty<'tcx>, is_static: u64) -> Option<usize> {
         let ty = self.types.borrow_mut().index(self.tcx, t)?;
@@ -6284,6 +6409,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         f: ty::Instance<'tcx>,
         span: rustc_span::Span,
     ) -> Result<usize, String> {
+        if self.tcx.is_foreign_item(f.def_id()) {
+            return self.fail(span, "pointer to an extern function");
+        }
         self.types.borrow_mut().fn_address |= self.body.source.def_id().is_local();
         if matches!(f.def, ty::InstanceKind::ClosureOnceShim { .. }) {
             let closure = f.args.type_at(0);
@@ -6792,6 +6920,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && thin_pointee(self.tcx, o.ty(&self.body.local_decls, self.tcx))
                         .is_some()) =>
             {
+                if *kind == CastKind::PointerExposeProvenance {
+                    self.expose(span);
+                }
                 s.op = if slice_iter_length(self.tcx, self.body, o) {
                     Op::IntToPtr
                 } else {
@@ -6804,6 +6935,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 o,
                 to,
             ) if fn_to_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) => {
+                self.expose(span);
                 s.op = Op::FnToPointer;
                 s.lhs = self.operand(o)?;
             }
@@ -7332,6 +7464,9 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     }
     types.record_dyn_sources(tcx)?;
     if let Some(rejection) = types.fn_address_read.filter(|_| types.fn_address) {
+        return Err(rejection);
+    }
+    if let Some(rejection) = types.exposed.filter(|_| !types.extern_calls.is_empty()) {
         return Err(rejection);
     }
     let mut functions: Vec<Function> = functions.into_iter().map(Option::unwrap).collect();
@@ -10251,6 +10386,17 @@ fn lower<'tcx>(
                         ctx.flush(&mut stmts, line);
                         stmts.push(aggregate);
                         t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    (_, _, _, Some(target)) if id.is_local() && tcx.is_foreign_item(id) => {
+                        let result = destination.ty(&body.local_decls, tcx).ty;
+                        ctx.extern_call(id, args, result, term.source_info.span)?;
+                        if result.is_unit() {
+                            t.op = Op::Goto;
+                        } else {
+                            t.op = Op::Nondet;
+                            t.dst = ctx.local(*destination)?;
+                        }
                         t.target = target.as_usize();
                     }
                     _ if id.is_local() || resolved.is_some() => {
