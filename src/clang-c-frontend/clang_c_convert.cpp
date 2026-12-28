@@ -4080,8 +4080,17 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     new_expr = code_skipt();
     break;
 
-  // GCC or MS Assembly instruction. We ignore them
+  // GCC assembly instruction: only its operands are modeled
   case clang::Stmt::GCCAsmStmtClass:
+  {
+    const auto &asm_stmt = static_cast<const clang::GCCAsmStmt &>(stmt);
+    config.ansi_c.has_hidden_writes = true;
+    if (get_gcc_asm_stmt(asm_stmt, new_expr))
+      return true;
+    break;
+  }
+
+  // MS assembly instruction. We ignore it
   case clang::Stmt::MSAsmStmtClass:
     config.ansi_c.has_hidden_writes = true;
     new_expr = code_skipt();
@@ -5604,6 +5613,75 @@ bool clang_c_convertert::get_atomic_expr(
   fake_call.function() = symbol_exprt("c:@F@" + name, t);
   fake_call.function().name(name);
   new_expr.swap(fake_call);
+  return false;
+}
+
+/* The input operand tied to `output` by a matching constraint ("0" or
+ * "[name]"), which starts in the same register; -1 if there is none. */
+static int tied_input(const clang::GCCAsmStmt &asm_stmt, unsigned output)
+{
+  const std::string number = std::to_string(output);
+  const std::string name = "[" + asm_stmt.getOutputName(output).str() + "]";
+  for (unsigned i = 0; i < asm_stmt.getNumInputs(); ++i)
+  {
+    const std::string constraint(asm_stmt.getInputConstraint(i));
+    if (constraint == number || (name != "[]" && constraint == name))
+      return i;
+  }
+  return -1;
+}
+
+bool clang_c_convertert::get_gcc_asm_stmt(
+  const clang::GCCAsmStmt &asm_stmt,
+  exprt &new_expr)
+{
+  locationt location;
+  get_start_location_from_stmt(asm_stmt, location);
+
+  // ESBMC does not interpret the assembly text, so an output operand may hold
+  // any value afterwards. An empty template runs no instruction: a "+"
+  // operand then keeps its value, and an output tied to an input gets the
+  // input's value.
+  const bool no_code =
+    asm_stmt.generateAsmString(*ASTContext).find_first_not_of(" \t\n") ==
+    std::string::npos;
+
+  code_blockt block;
+  for (unsigned i = 0; i < asm_stmt.getNumOutputs(); ++i)
+  {
+    if (no_code && asm_stmt.isOutputPlusConstraint(i))
+      continue;
+
+    exprt output;
+    if (get_expr(*asm_stmt.getOutputExpr(i), output))
+      return true;
+
+    exprt value = side_effect_expr_nondett(output.type());
+    const int input = no_code ? tied_input(asm_stmt, i) : -1;
+    if (input >= 0)
+    {
+      if (get_expr(*asm_stmt.getInputExpr(input), value))
+        return true;
+      gen_typecast(ns, value, output.type());
+    }
+
+    code_assignt assign(output, value);
+    assign.location() = location;
+    block.move_to_operands(assign);
+  }
+
+  // Havocking all memory is not modeled; an empty template writes none.
+  for (unsigned i = 0; !no_code && i < asm_stmt.getNumClobbers(); ++i)
+    if (std::string(asm_stmt.getClobber(i)) == "memory")
+      log_warning(
+        "{}: memory that inline assembly writes under a \"memory\" clobber "
+        "is not modeled and keeps its old value",
+        location.as_string());
+
+  if (block.operands().empty())
+    new_expr = code_skipt();
+  else
+    new_expr = block;
   return false;
 }
 
