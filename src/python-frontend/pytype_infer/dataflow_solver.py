@@ -2322,7 +2322,6 @@ def subscript_root_name(expr, ) -> str | None:
     return None
 
 
-
 def transfer_annassign(
     stmt,
     env,
@@ -2352,24 +2351,22 @@ def transfer_annassign(
         )
 
         if inferred_type is not None and not isinstance(
-            inferred_type,
+                inferred_type,
             (AnyType, Unknown, Bottom, TopType),
         ):
-            if (
-                isinstance(declared_type, (AnyType, Unknown))
-                or (( isinstance(declared_type, numeric_types)
-                and isinstance(inferred_type, StrType)) or (isinstance(declared_type, StrType)
-        and isinstance(inferred_type, numeric_types))
-
-            )):
+            if (isinstance(declared_type, (AnyType, Unknown)) or (
+                (isinstance(declared_type, numeric_types) and isinstance(inferred_type, StrType)) or
+                (isinstance(declared_type, StrType) and isinstance(inferred_type, numeric_types)))):
                 final_type = inferred_type
 
         print(
-                "[ANNASSIGN DEBUG]",
-                ast.unparse(stmt.value),
-                "declared:", declared_type,
-                "inferred:", inferred_type,
-            )
+            "[ANNASSIGN DEBUG]",
+            ast.unparse(stmt.value),
+            "declared:",
+            declared_type,
+            "inferred:",
+            inferred_type,
+        )
 
     if isinstance(stmt.target, ast.Name):
         env[stmt.target.id] = final_type
@@ -3045,7 +3042,7 @@ def infer_binop_type(expr, env, context):
             return Unknown()
 
     if isinstance(expr.op, ast.Mod) and isinstance(left, StrType):
-        return StrType()    
+        return StrType()
 
     numeric_result = infer_numeric_binop_type(
         left,
@@ -3220,14 +3217,11 @@ def infer_call_type(expr, env, context):
     func = expr.func
 
     if isinstance(func, ast.Name):
-        
-        if (func.id == "chr"
-            and func.id not in env
-            and func.id not in context.known_classes
-            and func.id not in context.function_returns
-        ):
+
+        if (func.id == "chr" and func.id not in env and func.id not in context.known_classes
+                and func.id not in context.function_returns):
             return StrType()
-        
+
         return infer_named_call_type(
             func.id,
             expr,
