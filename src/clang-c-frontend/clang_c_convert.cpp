@@ -572,23 +572,24 @@ bool clang_c_convertert::get_static_var_init(
       aggregate_without_init = false;
   }
 
-  if (vd.isStaticDataMember() && vd.isOutOfLine())
-  {
-    // Reorder to respect definition order for static_lifetime_init().
-    // C++ class static members are inserted when the class body is processed
-    // (in declaration order), but their out-of-class definitions appear later
-    // in textual order, and the later definition supplies the complete type
-    // (e.g. an array's real size). Erase the incomplete declaration-order
-    // symbol so move_symbol_to_context below re-adds the complete one at the
-    // end — both replacing its contents and fixing the init order.
-    symbolt *s = context.find_symbol(symbol.id);
-    if (
-      s &&
-      vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation)
-      // In AST, nodes are also generated for the template instantiation,
-      // already initialized — skip those.
-      context.erase_symbol(s->id);
-  }
+  // Reorder to respect definition order for static_lifetime_init().
+  // C++ class static members are inserted when the class body is processed
+  // (in declaration order), but their out-of-class definitions appear later
+  // in textual order, and the later definition supplies the complete type
+  // (e.g. an array's real size). Erase the incomplete declaration-order
+  // symbol so move_symbol_to_context below re-adds the complete one at the
+  // end — both replacing its contents and fixing the init order.
+  // In AST, nodes are also generated for the template instantiation,
+  // already initialized — skip those.
+  // The same holds for a C variable declared before its definition: `x` must
+  // follow the compound literal in `int x = (int){5};`. Other C++ variables
+  // keep their place, as a dynamic initializer in between may read them.
+  const bool replaces_declaration =
+    !ASTContext->getLangOpts().CPlusPlus ||
+    (vd.isStaticDataMember() && vd.isOutOfLine() &&
+     vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation);
+  if (replaces_declaration && context.find_symbol(symbol.id))
+    context.erase_symbol(symbol.id);
 
   aggregate_without_init &= !dynamic_local_init;
   added_symbol = context.move_symbol_to_context(symbol);
