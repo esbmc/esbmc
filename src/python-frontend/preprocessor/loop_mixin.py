@@ -266,9 +266,9 @@ class LoopMixin:
         return for_else_pre + result + for_else_post
 
     def _enum_members(self, iterable):
-        """The members of the Enum class that `iterable` names, as a tuple, so
-        the loop runs once per member (#13044); the class reads as its name,
-        a str, and the loop ran once for its one character.
+        """The members of the Enum class that `iterable` names, as a tuple, so a
+        loop, len(), list() or tuple() reads each member (#13044, #13737); the
+        class reads as its name, a str of one character.
 
         A member bound to the same constant as an earlier one is an alias of
         it, and CPython leaves it out of the iteration. So is one bound to the

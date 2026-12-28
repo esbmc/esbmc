@@ -1257,6 +1257,12 @@ class CoreVisitorsMixin:
         ast.fix_missing_locations(result)
         return result
 
+    def _read_enum_class_members(self, node):
+        """Give a len(), list() or tuple() of an Enum class its members (#13737)."""
+        if (isinstance(node.func, ast.Name) and node.func.id in ("len", "list", "tuple")
+                and not self._builtin_is_shadowed(node.func.id)):
+            node.args = [self._enum_members(arg) for arg in node.args]
+
     @staticmethod
     def _normalize_math_gcd_lcm_variadic(node):
         # math.gcd / math.lcm accept any number of integer arguments in CPython,
@@ -2191,6 +2197,7 @@ class CoreVisitorsMixin:
         raising = self._bind_numpy_constructor_call(node)
         if raising is not None:
             return raising
+        self._read_enum_class_members(node)
         self._normalize_builtin_keyword_args(node)
         self._normalize_math_gcd_lcm_variadic(node)
 
