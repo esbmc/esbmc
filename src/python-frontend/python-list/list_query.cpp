@@ -894,16 +894,17 @@ bool python_list::compares_as_lists(
            holds_list_lookalike(item.identifier().as_string(), false, depth));
 }
 
-exprt python_list::contains_list(const exprt &item, const exprt &list)
+exprt python_list::call_list_model(
+  const std::string &model,
+  const typet &type,
+  const exprt &item,
+  const exprt &list,
+  const nlohmann::json &node)
 {
-  const symbolt *func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains_list");
+  const symbolt *func = converter_.symbol_table().find_symbol(model);
   assert(func);
-  symbolt &ret = converter_.create_tmp_symbol(
-    list_value_,
-    "contains_tmp",
-    bool_type(),
-    migrate_expr_back(gen_false_expr()));
+  symbolt &ret =
+    converter_.create_tmp_symbol(node, "list_model_ret", type, gen_zero(type));
   converter_.add_instruction(code_declt(build_symbol(ret)));
 
   const type_handler &th = converter_.get_type_handler();
@@ -919,10 +920,19 @@ exprt python_list::contains_list(const exprt &item, const exprt &list)
     th.tagged_scalar_type_id(list.type()),
     from_integer(get_list_compare_depth(), size_type()),
     th.tagged_scalar_type_id(double_type())};
-  call.type() = bool_type();
-  call.location() = converter_.get_location_from_decl(list_value_);
+  call.type() = type;
+  call.location() = converter_.get_location_from_decl(node);
   converter_.add_instruction(call);
   return build_symbol(ret);
+}
+
+exprt python_list::list_needle(
+  const exprt &item,
+  const symbolt &item_copy,
+  const exprt &list)
+{
+  return compares_as_lists(item, item_copy, list) ? build_symbol(item_copy)
+                                                  : nil_exprt();
 }
 
 exprt python_list::find_number(
@@ -1161,8 +1171,15 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
   // Get type and size information for the item
   list_elem_info item_info = get_list_element_info(list_value_, item);
 
-  if (compares_as_lists(item, *item_info.elem_symbol, list))
-    return contains_list(build_symbol(*item_info.elem_symbol), list);
+  if (
+    const exprt needle = list_needle(item, *item_info.elem_symbol, list);
+    !needle.is_nil())
+    return call_list_model(
+      "c:@F@__ESBMC_list_contains_list",
+      bool_type(),
+      needle,
+      list,
+      list_value_);
 
   // Find the list_contains function
   const symbolt *list_contains_func =
@@ -1332,6 +1349,16 @@ exprt python_list::build_count_index_list_call(
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.count()", elem_info.location);
+  if (
+    const exprt needle =
+      list_needle(elem, *elem_info.elem_symbol, build_symbol(list));
+    !needle.is_nil())
+    return call_list_model(
+      "c:@F@__ESBMC_list_count_list",
+      size_type(),
+      needle,
+      build_symbol(list),
+      op);
 
   const symbolt *func = converter_.symbol_table().find_symbol(func_id);
   if (!func)
@@ -1411,6 +1438,18 @@ exprt python_list::build_index_list_call(
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.index()", elem_info.location);
+  if (
+    const exprt needle =
+      list_needle(elem, *elem_info.elem_symbol, build_symbol(list));
+    !needle.is_nil())
+    return raise_if_absent(
+      call_list_model(
+        "c:@F@__ESBMC_list_find_list",
+        size_type(),
+        needle,
+        build_symbol(list),
+        op),
+      elem_info.location);
 
   const symbolt *find_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_try_find_index");

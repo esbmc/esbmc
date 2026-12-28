@@ -2263,14 +2263,11 @@ exprt python_list::build_remove_list_call(
   codet throw_code("expression");
   throw_code.operands().push_back(raise);
 
-  if (may_equal_other_number_type(elem, build_symbol(list)))
-  {
+  // Removes the element at a found index, or raises when it is absent.
+  auto remove_found = [&](const exprt &index, const locationt &loc) {
     const symbolt *remove_at =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove_at");
     assert(remove_at);
-    const locationt loc = converter_.get_location_from_decl(op);
-    const exprt index =
-      find_number(elem, build_symbol(list), "list.remove()", loc);
     code_function_callt remove_call;
     remove_call.function() = build_symbol(*remove_at);
     remove_call.arguments() = {build_symbol(list), index};
@@ -2284,11 +2281,30 @@ exprt python_list::build_remove_list_call(
     guard.location() = loc;
     guard.location().property("skipped");
     return guard;
+  };
+
+  if (may_equal_other_number_type(elem, build_symbol(list)))
+  {
+    const locationt loc = converter_.get_location_from_decl(op);
+    return remove_found(
+      find_number(elem, build_symbol(list), "list.remove()", loc), loc);
   }
 
   list_elem_info elem_info = get_list_element_info(op, elem);
   refuse_skipped_eq(
     build_symbol(list), elem, "list.remove()", elem_info.location);
+  if (
+    const exprt needle =
+      list_needle(elem, *elem_info.elem_symbol, build_symbol(list));
+    !needle.is_nil())
+    return remove_found(
+      call_list_model(
+        "c:@F@__ESBMC_list_find_list",
+        size_type(),
+        needle,
+        build_symbol(list),
+        op),
+      elem_info.location);
 
   const symbolt *remove_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_remove");

@@ -656,7 +656,18 @@ public:
     const exprt &item,
     const symbolt &item_copy,
     const exprt &list) const;
-  exprt contains_list(const exprt &item, const exprt &list);
+  /// Calls @p model (list, item, list type id, compare depth, float type id),
+  /// which compares @p item with the list-valued elements of @p list by value.
+  exprt call_list_model(
+    const std::string &model,
+    const typet &type,
+    const exprt &item,
+    const exprt &list,
+    const nlohmann::json &node);
+  /// The list @p item is compared with by value in @p list: the item itself
+  /// when it is a list, nil otherwise.
+  exprt
+  list_needle(const exprt &item, const symbolt &item_copy, const exprt &list);
 
   /// The index in list[start:end] of the first element equal by value to the
   /// int, bool or float @p item (1 matches 1.0), or SIZE_MAX (is_absent).
