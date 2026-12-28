@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: unsupported: an augmented assignment rebinds 'total' from an int to a float, which not every use of it can follow$

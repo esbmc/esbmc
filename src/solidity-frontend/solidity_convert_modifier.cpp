@@ -180,41 +180,6 @@ bool solidity_convertert::get_function_definition(
 
   added_symbol.set_type(migrate_type(type));
 
-  // 11.3 Declare named return parameters as local variables.
-  // Solidity allows `returns (uint result) { result = 42; }` where `result`
-  // is both a local variable and the implicit return value. We must emit
-  // DECL + zero-init for each named return parameter so that assignments to
-  // them work correctly in symex, and append an implicit return at the end.
-  std::vector<exprt> named_ret_decls;
-  std::vector<exprt> named_ret_syms;
-  bool has_named_returns = false;
-  if (
-    !is_ctor && ast_node.contains("returnParameters") &&
-    ast_node["returnParameters"].contains("parameters") &&
-    get_sol_type(type.return_type()) != SolidityGrammar::SolType::TUPLE_RETURNS)
-  {
-    for (const auto &rparam : ast_node["returnParameters"]["parameters"])
-    {
-      std::string rname = rparam["name"].get<std::string>();
-      if (rname.empty())
-        continue; // unnamed return parameter — skip
-
-      has_named_returns = true;
-      exprt var_decl;
-      if (get_var_decl(rparam, var_decl))
-        return true;
-      named_ret_decls.push_back(var_decl);
-
-      // Retrieve the symbol we just created
-      std::string rvar_name, rvar_id;
-      if (get_var_decl_name(rparam, rvar_name, rvar_id))
-        return true;
-      const symbolt *sym = context.find_symbol(rvar_id);
-      assert(sym != nullptr);
-      named_ret_syms.push_back(symbol_expr(*sym));
-    }
-  }
-
   // 12. Convert body and embed the body into the same symbol
   // skip for 'unimplemented' functions which has no body,
   // e.g. asbstract/interface, the symbol value would be left as unset
@@ -228,99 +193,31 @@ bool solidity_convertert::get_function_definition(
       "solidity", "\t parsing function {}'s body", current_functionName);
     bool add_reentry = is_reentry_check && !is_event_err_lib && !is_ctor;
 
+    code_blockt copy_out, copy_in;
+    if (
+      (is_event_err_lib || is_free_function) &&
+      get_storage_param_copies(ast_node, c_name, name, copy_out, copy_in))
+      return true;
+
     if (has_modifier_invocation(ast_node))
     {
-      // func() modf_1 modf_2
-      // => func() => func_modf1() => func_modf2()
       if (
-        get_func_modifier(ast_node, c_name, name, id, add_reentry, body_exprt))
+        get_func_modifier(
+          ast_node,
+          c_name,
+          name,
+          type,
+          add_reentry,
+          copy_out,
+          copy_in,
+          body_exprt))
         return true;
     }
     else
     {
-      if (get_block(ast_node["body"], body_exprt))
+      if (get_function_body(ast_node, type, add_reentry, body_exprt))
         return true;
-      if (add_reentry)
-      {
-        if (add_reentry_check(c_name, location_begin, body_exprt))
-          return true;
-      }
-    }
-
-    // Prepend named return parameter declarations at the start of the body
-    if (has_named_returns && body_exprt.is_code())
-    {
-      code_blockt new_body;
-      for (auto &decl : named_ret_decls)
-        new_body.copy_to_operands(decl);
-      for (auto &op : body_exprt.operands())
-        new_body.copy_to_operands(op);
-
-      // Append implicit return of the named return variable if the body
-      // does not already end with an explicit return statement.
-      bool has_explicit_return = false;
-      if (!new_body.operands().empty())
-      {
-        const exprt &last = new_body.operands().back();
-        if (last.is_code() && last.statement() == "return")
-          has_explicit_return = true;
-      }
-      if (!has_explicit_return && named_ret_syms.size() == 1)
-      {
-        code_returnt implicit_ret;
-        implicit_ret.return_value() = named_ret_syms[0];
-        implicit_ret.location() = location_begin;
-        new_body.copy_to_operands(implicit_ret);
-      }
-
-      body_exprt = new_body;
-    }
-  }
-
-  // For library functions with storage parameters, append a copy-out
-  // assignment to a global $out bridge at the end of the body. The
-  // matching call-site code in solidity_convert_expr.cpp reads from this
-  // bridge after the call to propagate modifications back to the caller.
-  if (
-    is_event_err_lib && ast_node.contains("parameters") &&
-    ast_node["parameters"].contains("parameters"))
-  {
-    for (const auto &p : ast_node["parameters"]["parameters"])
-    {
-      if (!p.contains("storageLocation") || p["storageLocation"] != "storage")
-        continue;
-
-      std::string p_name = p["name"].get<std::string>();
-      std::string p_sym_id =
-        get_library_param_id(c_name, name, p_name, p["id"].get<int>());
-      std::string out_id = p_sym_id + "$out";
-
-      const symbolt *param_sym = context.find_symbol(p_sym_id);
-      if (!param_sym)
-      {
-        log_error("storage-ref bridge: param symbol {} not found", p_sym_id);
-        return true;
-      }
-
-      if (context.find_symbol(out_id) == nullptr)
-      {
-        symbolt out_sym;
-        get_default_symbol(
-          out_sym,
-          debug_modulename,
-          param_sym->get_type(),
-          p_name + "$out",
-          out_id,
-          location_begin);
-        out_sym.static_lifetime = true;
-        out_sym.lvalue = true;
-        out_sym.set_value(
-          gen_zero(get_complete_type(param_sym->get_type(), ns), true));
-        move_symbol_to_context(out_sym);
-      }
-
-      body_exprt.copy_to_operands(code_assignt(
-        symbol_expr(*context.find_symbol(out_id)), symbol_expr(*param_sym)));
+      add_exit_code(body_exprt, copy_out);
     }
   }
 
@@ -334,108 +231,210 @@ bool solidity_convertert::get_function_definition(
   return false;
 }
 
-bool solidity_convertert::delete_modifier_json(
-  const std::string &cname,
-  const std::string &fname,
-  nlohmann::json *&modifier_def)
-{
-  if (!src_ast_json.contains("nodes") || !src_ast_json["nodes"].is_array())
-    return true;
-
-  for (auto &node : src_ast_json["nodes"])
-  {
-    if (
-      node.contains("name") && node["name"] == cname &&
-      node.contains("nodeType") && node["nodeType"] == "ContractDefinition" &&
-      node.contains("nodes") && node["nodes"].is_array())
-    {
-      nlohmann::json &contract_nodes = node["nodes"];
-
-      for (auto it = contract_nodes.begin(); it != contract_nodes.end(); ++it)
-      {
-        if (
-          it->contains("nodeType") &&
-          (*it)["nodeType"] == "FunctionDefinition" && it->contains("name") &&
-          (*it)["name"] == fname)
-        {
-          contract_nodes.erase(it);
-          modifier_def = nullptr;
-          return false;
-        }
-      }
-    }
-  }
-  return true;
-}
-
-bool solidity_convertert::insert_modifier_json(
+// A library function gets a copy of each storage parameter. copy_out stores the
+// copies in global $out bridges, from which the call site updates the caller's
+// state variable (solidity_convert_expr.cpp); copy_in reads the bridges back.
+bool solidity_convertert::get_storage_param_copies(
   const nlohmann::json &ast_node,
-  const std::string &cname,
-  const std::string &fname,
-  nlohmann::json *&modifier_def)
+  const std::string &c_name,
+  const std::string &f_name,
+  code_blockt &copy_out,
+  code_blockt &copy_in)
 {
-  log_debug("solidity", "\tinsert modifier json {}", fname);
-  nlohmann::json &nodes = src_ast_json["nodes"];
-  for (nlohmann::json::iterator itr = nodes.begin(); itr != nodes.end(); ++itr)
+  if (
+    !ast_node.contains("parameters") ||
+    !ast_node["parameters"].contains("parameters"))
+    return false;
+
+  for (const auto &p : ast_node["parameters"]["parameters"])
   {
-    if (
-      (*itr).contains("name") && (*itr)["name"].get<std::string>() == cname &&
-      (*itr)["nodeType"] == "ContractDefinition")
+    if (p.value("storageLocation", "") != "storage")
+      continue;
+
+    const std::string p_name = p["name"].get<std::string>();
+    const std::string p_sym_id =
+      get_library_param_id(c_name, f_name, p_name, p["id"].get<int>());
+    const symbolt *param_sym = context.find_symbol(p_sym_id);
+    if (!param_sym)
     {
-      nlohmann::json &contract_nodes = (*itr)["nodes"];
-
-      // check if we already inserted
-      for (auto &func_node : contract_nodes)
-      {
-        if (
-          func_node.contains("nodeType") &&
-          func_node["nodeType"] == "FunctionDefinition" &&
-          func_node.contains("name") && func_node["name"] == fname)
-        {
-          modifier_def = &func_node;
-          return false;
-        }
-      }
-
-      const nlohmann::json returnParameters = ast_node["returnParameters"];
-      const nlohmann::json src = ast_node["src"];
-      /*
-        append below node to the contract_nodes
-        {
-          nodeType: FunctionDefinition
-          id: 0
-          name: fname
-          returnParameters: returnParameters
-          src: src
-        }
-      */
-      nlohmann::json new_function = {
-        {"nodeType", "FunctionDefinition"},
-        {"id", 0},
-        {"name", fname},
-        {"kind", "function"},
-        {"implemented", true},
-        {"returnParameters", returnParameters},
-        {"src", src}};
-
-      contract_nodes.push_back(new_function);
-      modifier_def = &contract_nodes.back();
-      return false;
+      log_error("storage-ref bridge: param symbol {} not found", p_sym_id);
+      return true;
     }
-  }
 
-  return true; // unexpected error
+    const std::string out_id = p_sym_id + "$out";
+    if (context.find_symbol(out_id) == nullptr)
+    {
+      symbolt out_sym;
+      get_default_symbol(
+        out_sym,
+        get_modulename_from_path(absolute_path),
+        param_sym->get_type(),
+        p_name + "$out",
+        out_id,
+        param_sym->location);
+      out_sym.static_lifetime = true;
+      out_sym.lvalue = true;
+      out_sym.set_value(
+        gen_zero(get_complete_type(param_sym->get_type(), ns), true));
+      move_symbol_to_context(out_sym);
+    }
+
+    const exprt param = symbol_expr(*param_sym);
+    const exprt out = symbol_expr(*context.find_symbol(out_id));
+    copy_out.copy_to_operands(code_assignt(out, param));
+    copy_in.copy_to_operands(code_assignt(param, out));
+  }
+  return false;
 }
 
-void solidity_convertert::get_modifier_function_name(
-  const std::string &cname,
-  const std::string &mod_name,
-  const std::string &func_name,
-  std::string &name,
-  std::string &id)
+// Run exit_code before each return, once its value is known
+void solidity_convertert::add_code_before_returns(
+  exprt &code,
+  const code_blockt &exit_code)
 {
-  name = func_name + "_" + mod_name;
-  id = "sol:@C@" + cname + "@F@" + name + "#0";
+  if (!code.is_code())
+    return;
+  if (code.statement() != "return")
+  {
+    for (exprt &op : code.operands())
+      add_code_before_returns(op, exit_code);
+    return;
+  }
+
+  code_blockt block;
+  code_returnt &ret = to_code_return(to_code(code));
+  if (ret.has_return_value() && has_side_effect(ret.return_value()))
+  {
+    ret.return_value() = make_aux_var(ret.return_value(), ret.location());
+    flush_expr_blocks(block);
+  }
+  block.copy_to_operands(exit_code, ret);
+  code = block;
+}
+
+// Run exit_code whenever a function with this body is left
+void solidity_convertert::add_exit_code(
+  exprt &body,
+  const code_blockt &exit_code)
+{
+  if (exit_code.operands().empty())
+    return;
+  add_code_before_returns(body, exit_code);
+  body.copy_to_operands(exit_code);
+}
+
+// Append the statements queued by the expressions converted so far
+void solidity_convertert::flush_expr_blocks(code_blockt &block)
+{
+  for (code_blockt *queued : {&expr_frontBlockDecl, &expr_backBlockDecl})
+  {
+    for (exprt &op : queued->operands())
+    {
+      convert_expression_to_code(op);
+      block.copy_to_operands(op);
+    }
+    queued->clear();
+  }
+}
+
+// Convert the body of a function. A return parameter is a local variable that
+// starts at its default value and is returned when the end is reached.
+bool solidity_convertert::get_function_body(
+  const nlohmann::json &ast_node,
+  const code_typet &type,
+  bool add_reentry,
+  exprt &body_exprt)
+{
+  nlohmann::json ret_params = nlohmann::json::array();
+  // a function without an implementation returns an arbitrary value
+  if (
+    ast_node.contains("returnParameters") &&
+    ast_node.value("implemented", true))
+    ret_params = ast_node["returnParameters"]["parameters"];
+
+  code_blockt body;
+  std::vector<exprt> values;
+  const auto declare = [&](const nlohmann::json &param, exprt &value) {
+    exprt decl;
+    if (get_var_decl(param, decl))
+      return true;
+    flush_expr_blocks(body);
+    body.copy_to_operands(decl);
+    value = decl.op0();
+    return false;
+  };
+  for (const auto &param : ret_params)
+  {
+    values.push_back(nil_exprt());
+    if (
+      !param["name"].get<std::string>().empty() &&
+      declare(param, values.back()))
+      return true;
+  }
+
+  exprt block;
+  function_bodyt function_body{&ast_node, code_blockt()};
+  {
+    ScopeGuard<function_bodyt *> guard(current_function_body, &function_body);
+    if (get_block(ast_node["body"], block))
+      return true;
+  }
+  const auto &decls = function_body.property_decls.operands();
+  block.operands().insert(block.operands().begin(), decls.begin(), decls.end());
+  if (add_reentry)
+  {
+    std::string c_name;
+    get_current_contract_name(ast_node, c_name);
+    locationt loc;
+    get_location_from_node(ast_node, loc);
+    if (add_reentry_check(c_name, loc, block))
+      return true;
+  }
+
+  const auto &stmts = block.operands();
+  const bool ends_with_return = !stmts.empty() && stmts.back().is_code() &&
+                                stmts.back().statement() == "return";
+  if (ret_params.empty() || (ends_with_return && body.operands().empty()))
+  {
+    body_exprt = block;
+    return false;
+  }
+  for (const exprt &op : stmts)
+    body.copy_to_operands(op);
+
+  if (!ends_with_return)
+  {
+    for (size_t i = 0; i < values.size(); i++)
+      if (values[i].is_nil() && declare(ret_params[i], values[i]))
+        return true;
+
+    code_returnt ret;
+    get_location_from_node(ast_node, ret.location());
+    if (
+      get_sol_type(type.return_type()) ==
+      SolidityGrammar::SolType::TUPLE_RETURNS)
+    {
+      const symbolt *instance =
+        context.find_symbol(type.return_type().get("#sol_tuple_id"));
+      assert(instance);
+      const auto &members = to_struct_type(instance->get_type()).components();
+      assert(members.size() == values.size());
+      for (size_t i = 0; i < values.size(); i++)
+      {
+        exprt member;
+        if (get_tuple_member_call(instance->id, members[i], member))
+          return true;
+        get_tuple_assignment(ast_node, member, values[i]);
+      }
+      flush_expr_blocks(body);
+    }
+    else
+      ret.return_value() = values[0];
+    body.copy_to_operands(ret);
+  }
+  body.end_location(to_code_block(to_code(block)).end_location());
+  body_exprt = body;
+  return false;
 }
 
 bool solidity_convertert::has_modifier_invocation(
@@ -507,252 +506,232 @@ bool solidity_convertert::add_reentry_check(
   return false;
 }
 
-// parse the modifiers, this could be:
-// 1. merge code into function body
-// 2. construct an auxiliary function, move the body to it, and call it
+// The most derived definition of a modifier. `Base.mod` names one exactly.
+const nlohmann::json &solidity_convertert::find_modifier_definition(
+  const nlohmann::json &invocation,
+  const std::string &c_name)
+{
+  const std::string name = invocation["modifierName"]["name"];
+  if (name.find('.') == std::string::npos)
+    for (const auto &node : src_ast_json["nodes"])
+      if (
+        node["nodeType"] == "ContractDefinition" &&
+        node.value("name", "") == c_name)
+        // bases are merged in linearization order, after c_name's own nodes
+        for (const auto &member : node["nodes"])
+          if (
+            member["nodeType"] == "ModifierDefinition" &&
+            member.value("name", "") == name)
+            return member;
+  return find_decl_ref(
+    invocation["modifierName"]["referencedDeclaration"].get<int>());
+}
+
+static void replace_placeholder(exprt &code, const exprt &replacement)
+{
+  if (code.get_bool("#is_modifier_placeholder"))
+    code = replacement;
+  else
+    Forall_operands (it, code)
+      replace_placeholder(*it, replacement);
+}
+
+// Lower `f(args) m1(x) m2(y) { body }` to
+//   f(args)               { return f_m1(args, x); }
+//   f_m1(args, m1 params) { m1's body, with _ as ret = f_m2(args, y) }
+//   f_m2(args, m2 params) { m2's body, with _ as ret = f_body(args) }
+//   f_body(args)          { body }
+// so that a return only leaves the body or modifier it is written in. All of
+// these functions declare f's own parameter symbols, `this` included: each call
+// hands their current values to the next frame. A storage parameter that the
+// next frame changed is read back with copy_in after the call.
 bool solidity_convertert::get_func_modifier(
   const nlohmann::json &ast_node,
   const std::string &c_name,
   const std::string &f_name,
-  const std::string &f_id,
-  const bool add_reentry,
+  const code_typet &f_type,
+  bool add_reentry,
+  const code_blockt &copy_out,
+  const code_blockt &copy_in,
   exprt &body_exprt)
 {
   log_debug("solidity", "parsing function modifiers");
-  nlohmann::json modifiers = nlohmann::json::array();
-  for (const auto &m : ast_node["modifiers"])
-  {
-    if (m.contains("kind") && m["kind"] == "modifierInvocation")
-      modifiers.push_back(m);
-  }
-  // rebegin the function body
+  locationt loc;
+  get_location_from_node(ast_node, loc);
+  const std::string id_suffix = "#" + std::to_string(ast_node["id"].get<int>());
+
+  code_typet aux_type;
+  aux_type.arguments() = f_type.arguments();
+  aux_type.return_type() = f_type.return_type();
+  const bool is_ctor = f_type.return_type().id() == "constructor";
+  if (is_ctor)
+    aux_type.return_type() = empty_typet();
+  const bool has_return = !aux_type.return_type().is_empty();
+
+  const auto add_function = [&](
+                              const std::string &name,
+                              const code_typet &type,
+                              const exprt &body) -> exprt {
+    symbolt sym;
+    get_default_symbol(
+      sym,
+      get_modulename_from_path(absolute_path),
+      type,
+      name,
+      "sol:@C@" + c_name + "@F@" + name + id_suffix,
+      loc);
+    sym.lvalue = true;
+    sym.file_local = true;
+    symbolt &added = *move_symbol_to_context(sym);
+    added.set_type(migrate_type(type));
+    added.set_value(body);
+    const exprt func = symbol_expr(added);
+    move_builtin_to_contract(c_name, func, "internal", true);
+    return func;
+  };
+
+  const auto make_call = [&](const exprt &func) {
+    side_effect_expr_function_callt call;
+    call.function() = func;
+    call.type() = aux_type.return_type();
+    call.location() = loc;
+    for (const auto &arg : f_type.arguments())
+      call.arguments().push_back(
+        symbol_expr(*context.find_symbol(arg.cmt_identifier())));
+    return call;
+  };
+
+  exprt body;
+  if (get_function_body(ast_node, f_type, add_reentry, body))
+    return true;
+  add_exit_code(body, copy_out);
+  // the arguments of an invocation, then the call that uses them
+  code_blockt arguments;
+  side_effect_expr_function_callt call =
+    make_call(add_function(f_name + "_body", aux_type, body));
+
+  const auto &modifiers = ast_node["modifiers"];
   for (auto it = modifiers.rbegin(); it != modifiers.rend(); ++it)
   {
-    int modifier_id = (*it)["modifierName"]["referencedDeclaration"];
-    // we cannot use reference here, as the src_ast_json got inserted/deleted
-    // later
-    const nlohmann::json mod_def = find_decl_ref(modifier_id);
-    assert(!mod_def.is_null());
-    assert(!mod_def.empty());
+    if (it->value("kind", "") != "modifierInvocation")
+      continue; // base constructor
 
-    std::string func_name = f_name;
-    std::string mod_name = mod_def["name"];
-    std::string aux_func_name, aux_func_id;
-    get_modifier_function_name(
-      c_name, mod_name, func_name, aux_func_name, aux_func_id);
-
-    nlohmann::json *modifier_func = nullptr;
-    if (insert_modifier_json(ast_node, c_name, aux_func_name, modifier_func))
+    const nlohmann::json &mod_def = find_modifier_definition(*it, c_name);
+    if (mod_def.empty())
+    {
+      log_error("cannot find the definition of a modifier of {}", f_name);
       return true;
-    assert(modifier_func != nullptr);
-    auto old_decl = current_functionDecl;
-    auto old_name = current_functionName;
-    current_functionDecl = modifier_func;
-    current_functionName = aux_func_name;
-
-    symbolt added_sym;
-    locationt loc;
-    get_location_from_node(ast_node, loc);
-    std::string debug_mode = get_modulename_from_path(absolute_path);
-    code_typet aux_type;
-
-    bool has_return = ast_node.contains("returnParameters") &&
-                      !ast_node["returnParameters"]["parameters"].empty();
-
-    if (has_return)
-    {
-      // return func_modifier();
-      if (
-        get_type_description(
-          ast_node["returnParameters"], aux_type.return_type()))
-        return true;
-    }
-    else
-    {
-      aux_type.return_type() = empty_typet();
-      aux_type.set("cpp_type", "void");
     }
 
-    get_default_symbol(
-      added_sym, debug_mode, aux_type, aux_func_name, aux_func_id, loc);
-    added_sym.lvalue = true;
-    added_sym.file_local = true;
+    const std::string base_name =
+      f_name + "_" + mod_def["name"].get<std::string>();
+    std::string aux_name = base_name;
+    for (unsigned n = 2;
+         context.find_symbol("sol:@C@" + c_name + "@F@" + aux_name + id_suffix);
+         n++)
+      aux_name = base_name + "$" + std::to_string(n);
 
-    // move the symbol to the context
-    symbolt &a_sym = *move_symbol_to_context(added_sym);
-    get_function_this_pointer_param(
-      c_name, aux_func_id, debug_mode, loc, aux_type);
-    for (const auto &param : mod_def["parameters"]["parameters"])
-    {
-      code_typet::argumentt arg;
-      if (get_function_params(param, c_name, arg))
-        return true;
-      aux_type.arguments().push_back(arg);
-    }
-    a_sym.set_type(migrate_type(aux_type));
-    move_builtin_to_contract(c_name, symbol_expr(a_sym), "internal", true);
-
-    // same as origin function body
-    if (body_exprt.operands().empty())
-    {
-      // modify the src_ast_json: insert the func node
-      // nodeType: esbmcModfunction
-      if (get_block(ast_node["body"], body_exprt))
-        return true;
-      if (add_reentry)
-      {
-        if (add_reentry_check(c_name, loc, body_exprt))
-          return true;
-      }
-    }
-    else
-    {
-      // this can only be a function call
-      assert(body_exprt.operands().size() == 1);
-    }
-
-    // get func body
+    code_typet mod_type = aux_type;
     code_blockt mod_body;
-    if (get_block(mod_def["body"], mod_body))
-      return true;
-
-    // merge the body
-    auto stmt = mod_body.operands().begin();
-    while (stmt != mod_body.operands().end())
     {
-      if (stmt->get_bool("#is_modifier_placeholder"))
+      // names the modifier's parameters and local variables
+      ScopeGuard<std::string> name_guard(current_functionName, aux_name);
+      for (const auto &param : mod_def["parameters"]["parameters"])
       {
-        stmt = mod_body.operands().erase(stmt);
-        stmt = mod_body.operands().insert(
-          stmt, body_exprt.operands().begin(), body_exprt.operands().end());
+        code_typet::argumentt arg;
+        if (get_function_params(param, c_name, arg))
+          return true;
+        mod_type.arguments().push_back(arg);
       }
+
+      exprt ret_value = nil_exprt();
+      if (has_return)
+      {
+        exprt decl;
+        if (get_var_decl(ast_node["returnParameters"]["parameters"][0], decl))
+          return true;
+        flush_expr_blocks(mod_body);
+        mod_body.copy_to_operands(decl);
+        ret_value = decl.op0();
+      }
+
+      exprt next;
+      if (has_return)
+        next = code_assignt(ret_value, call);
       else
-        ++stmt;
-    }
-
-    if (has_return)
-    {
-      // int ret
-      // ...
-      // ret = func_modifier();
-      // ...
-      // return ret // insert in the end
-
-      // 1. add the aux decl in the front
-      std::string ret_name, ret_id;
-      get_aux_var(ret_name, ret_id);
-      symbolt ret_symbol;
-      get_default_symbol(
-        ret_symbol, debug_mode, aux_type.return_type(), ret_name, ret_id, loc);
-      // move the symbol to the context
-      symbolt &ret_sym = *move_symbol_to_context(ret_symbol);
-      code_declt ret_decl(symbol_expr(ret_sym));
-      mod_body.operands().insert(mod_body.operands().begin(), ret_decl);
-
-      // 2. replace every "return x" to "aux_var = x"
-      for (auto op = mod_body.operands().begin();
-           op != mod_body.operands().end();
-           ++op)
       {
-        if (op->is_code() && op->statement() == "return")
-        {
-          // make assignment
-          exprt rhs = op->op0();
-          code_assignt assign(symbol_expr(ret_sym), rhs);
-          *op = assign;
-        }
+        next = call;
+        convert_expression_to_code(next);
       }
+      next.location() = loc;
+      arguments.copy_to_operands(next);
+      arguments.copy_to_operands(copy_in);
 
-      // 3. insert "return aux_var" in the end
-      code_returnt return_expr = code_returnt();
-      return_expr.return_value() = symbol_expr(ret_sym);
-      mod_body.move_to_operands(return_expr);
-    }
-
-    a_sym.set_value(mod_body);
-
-    // reset
-    current_functionDecl = old_decl;
-    current_functionName = old_name;
-    if (delete_modifier_json(c_name, aux_func_name, modifier_func))
-      return true;
-    assert(modifier_func == nullptr);
-
-    // construct the function call
-    side_effect_expr_function_callt func_modifier;
-    func_modifier.function() = symbol_expr(a_sym);
-
-    exprt this_ptr;
-    auto next_it = std::next(it);
-    if (next_it != modifiers.rend())
-    {
-      int next_modifier_id =
-        (*next_it)["modifierName"]["referencedDeclaration"];
-      const nlohmann::json &next_mod_def = find_decl_ref(next_modifier_id);
-
-      std::string next_mod_name = next_mod_def["name"];
-      std::string next_aux_func_name, next_aux_func_id;
-      get_modifier_function_name(
-        c_name, next_mod_name, f_name, next_aux_func_name, next_aux_func_id);
-
-      if (get_func_decl_this_ref(c_name, next_aux_func_id, this_ptr))
-        return true;
-      func_modifier.arguments().push_back(this_ptr);
-
-      if (
-        insert_modifier_json(
-          ast_node, c_name, next_aux_func_name, modifier_func))
-        return true;
-      assert(modifier_func != nullptr);
-      auto old_decl = current_functionDecl;
-      auto old_name = current_functionName;
-      current_functionDecl = modifier_func;
-      current_functionName = next_aux_func_name;
-
-      for (const auto &arg_json : (*it)["arguments"])
+      // only a virtual modifier of an abstract contract has no body
+      exprt block = arguments;
+      if (mod_def.contains("body") && !mod_def["body"].is_null())
       {
-        exprt arg_expr;
-        if (get_expr(arg_json, arg_json["typeDescriptions"], arg_expr))
+        ScopeGuard<const exprt *> return_guard(
+          current_modifier_return, &ret_value);
+        if (get_block(mod_def["body"], block))
           return true;
-        func_modifier.arguments().push_back(arg_expr);
+        replace_placeholder(block, arguments);
       }
+      for (const exprt &op : block.operands())
+        mod_body.copy_to_operands(op);
 
-      // reset
-      current_functionDecl = old_decl;
-      current_functionName = old_name;
-    }
-    else
-    {
-      // original
-      if (get_func_decl_this_ref(c_name, f_id, this_ptr))
-        return true;
-      func_modifier.arguments().push_back(this_ptr);
-
-      for (const auto &arg_json : (*it)["arguments"])
+      if (has_return)
       {
-        exprt arg_expr;
-        if (get_expr(arg_json, arg_json["typeDescriptions"], arg_expr))
-          return true;
-        func_modifier.arguments().push_back(arg_expr);
+        code_returnt ret;
+        ret.return_value() = ret_value;
+        ret.location() = loc;
+        mod_body.copy_to_operands(ret);
       }
+      add_exit_code(mod_body, copy_out);
     }
 
-    code_blockt _block;
-    if (has_return)
+    call = make_call(add_function(aux_name, mod_type, mod_body));
+    arguments = code_blockt();
+    if (it->contains("arguments") && (*it)["arguments"].is_array())
     {
-      // return func_modifier();
-      code_returnt return_expr = code_returnt();
-      return_expr.return_value() = func_modifier;
-      _block.move_to_operands(return_expr);
-      body_exprt = _block;
-    }
-    else
-    {
-      convert_expression_to_code(func_modifier);
-      _block.move_to_operands(func_modifier);
-      body_exprt = _block;
+      const auto &params = mod_def["parameters"]["parameters"];
+      for (size_t i = 0; i < (*it)["arguments"].size(); i++)
+      {
+        exprt arg;
+        if (get_expr((*it)["arguments"][i], params[i]["typeDescriptions"], arg))
+          return true;
+        call.arguments().push_back(arg);
+      }
+      flush_expr_blocks(arguments);
     }
   }
 
+  code_blockt wrapper = arguments;
+  if (
+    get_sol_type(f_type.return_type()) ==
+    SolidityGrammar::SolType::TUPLE_RETURNS)
+  {
+    // a modifier that never reaches _ returns the default values
+    const symbolt *instance =
+      context.find_symbol(f_type.return_type().get("#sol_tuple_id"));
+    assert(instance);
+    wrapper.copy_to_operands(code_assignt(
+      symbol_expr(*instance),
+      gen_zero(get_complete_type(instance->get_type(), ns), true)));
+  }
+  if (has_return)
+  {
+    code_returnt ret;
+    ret.return_value() = call;
+    ret.location() = loc;
+    wrapper.copy_to_operands(ret);
+  }
+  else
+  {
+    exprt code = call;
+    convert_expression_to_code(code);
+    wrapper.copy_to_operands(code);
+  }
+  body_exprt = wrapper;
   return false;
 }

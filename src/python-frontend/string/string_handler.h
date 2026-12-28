@@ -111,7 +111,10 @@ public:
   exprt format_fstring_part(const nlohmann::json &value);
 
   exprt build_nondet_string_fallback(const locationt &location);
-  exprt untyped_to_string(const exprt &value, const locationt &location);
+  exprt untyped_to_string(
+    const exprt &value,
+    const locationt &location,
+    bool repr = false);
 
   /// A bounded, NUL-terminated str of nondet content, as nondet_str() gives.
   exprt build_nondet_string(const locationt &location);
@@ -185,6 +188,17 @@ public:
   /// A spec on a value not folded at conversion time: a fixed-point float
   /// through its model, anything else as a nondet string.
   exprt format_runtime_value(const exprt &expr, const std::string &format);
+
+  /// The text of an int in base 10, or 2^shift when shift is not 0, through
+  /// __python_wide_int_to_base when --ir types it wider than 64 bits; nil for
+  /// any other operand.
+  exprt wide_int_to_text(
+    const exprt &expr,
+    int shift,
+    char prefix = 0,
+    bool upper = false,
+    int width = 0,
+    char fill = ' ');
 
   /**
    * @brief Convert f-string JSON to expression
@@ -307,6 +321,9 @@ public:
   exprt join_unfoldable_iterable(
     const exprt &separator,
     const nlohmann::json &call_json);
+
+  /// Join the converted elements of a join() literal with `separator`.
+  exprt join_items(const exprt &separator, const std::vector<exprt> &items);
 
   /// Convert a join() literal's elements into `elem_exprs`. Returns a TypeError
   /// raise for an element that is known not to be a str, nil otherwise.
@@ -982,6 +999,12 @@ public:
   handle_ord_conversion(const exprt &string_obj, const locationt &location);
 
 private:
+  exprt compare_str_or_none(
+    const std::string &op,
+    exprt &lhs,
+    exprt &rhs,
+    const nlohmann::json &element);
+
   python_converter &converter_;
   contextt &symbol_table_;
   type_handler &type_handler_;
@@ -1000,7 +1023,7 @@ private:
     const std::string &presentation,
     int width,
     char align,
-    bool zero_pad);
+    char fill);
 
   /**
    * @brief Create a character array expression

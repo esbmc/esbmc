@@ -303,10 +303,7 @@ std::optional<long long> literal_index(const nlohmann::json &node)
 nlohmann::json located_index(long long value, const nlohmann::json &source)
 {
   nlohmann::json index = {{"_type", "Constant"}, {"value", value}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (source.contains(key))
-      index[key] = source[key];
+  json_utils::copy_location(source, index);
   return index;
 }
 
@@ -410,14 +407,6 @@ const nlohmann::json *single_assign_target(const nlohmann::json &statement)
   if (kind == "Assign" && statement["targets"].size() == 1)
     return &statement["targets"][0];
   return nullptr;
-}
-
-void copy_statement_location(const nlohmann::json &from, nlohmann::json &to)
-{
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (from.contains(key))
-      to[key] = from[key];
 }
 
 bool is_literal_string_array_call(
@@ -566,7 +555,7 @@ void alias_string_views_in(const nlohmann::json &ast, nlohmann::json &body)
     if (!alias)
       continue;
     nlohmann::json evaluated = {{"_type", "Expr"}, {"value", value}};
-    copy_statement_location(statement, evaluated);
+    json_utils::copy_location(statement, evaluated);
     statement = std::move(evaluated);
     replace_string_view_uses(body, i, name, *alias);
   }
@@ -701,7 +690,7 @@ bool lower_bytes_compare(nlohmann::json &node, const std::string &name)
   if (!is_text_constant(literal))
     return false;
   nlohmann::json folded = {{"_type", "Constant"}, {"value", op == "NotEq"}};
-  copy_statement_location(node, folded);
+  json_utils::copy_location(node, folded);
   node = std::move(folded);
   return true;
 }

@@ -356,7 +356,6 @@ protected:
    */
   bool get_ctor_dtor_ref(const clang::CXXMethodDecl &md, exprt &new_expr);
   bool is_copy_or_move_ctor(const clang::DeclContext &dcxt);
-  bool is_defaulted_ctor(const clang::CXXMethodDecl &md);
 
   /*
    * When getting a function call to ctor, we might call the base ctor from a

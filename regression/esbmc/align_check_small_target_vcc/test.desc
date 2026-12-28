@@ -1,0 +1,4 @@
+CORE
+main.c
+--show-vcc
+\(7 & .*POINTER_OFFSET\(\(signed long int \*\)p

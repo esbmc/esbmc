@@ -196,6 +196,69 @@ smt_astt smt_solver_baset::int_shift_power(const expr2tc &count)
   return int_shift_op_array->select(this, count);
 }
 
+/// The largest power of two that divides the nonzero integer @p v.
+static BigInt lowest_set_bit(const BigInt &v)
+{
+  BigInt bit = 1;
+  while (v % (bit * 2) == 0)
+    bit *= 2;
+  return bit;
+}
+
+smt_astt smt_solver_baset::int_and_constant(smt_astt a, const BigInt &mask)
+{
+  constexpr unsigned max_runs = 8;
+  smt_astt result = mk_smt_int(BigInt(0));
+  BigInt rest = mask;
+  for (unsigned runs = 0; rest != 0; ++runs)
+  {
+    if (runs == max_runs)
+      return nullptr;
+    // A run of ones 2^hi - 2^lo selects a mod 2^hi - a mod 2^lo. Adding 2^lo
+    // carries the run into 2^hi, or into 0 for the sign bits of a negative.
+    const BigInt low = lowest_set_bit(rest);
+    result = mk_sub(result, mk_mod(a, mk_smt_int(low)));
+    rest += low;
+    if (rest == 0)
+      return mk_add(result, a);
+    const BigInt high = lowest_set_bit(rest);
+    result = mk_add(result, mk_mod(a, mk_smt_int(high)));
+    rest -= high;
+  }
+  return result;
+}
+
+smt_astt smt_solver_baset::int_constant_bitop(
+  const expr2tc &expr,
+  const std::vector<smt_astt> &args)
+{
+  const unsigned constant = is_constant_int2t(*expr->get_sub_expr(0)) ? 0 : 1;
+  const expr2tc &mask = *expr->get_sub_expr(constant);
+  if (!is_constant_int2t(mask))
+    return nullptr;
+
+  smt_astt a = args[1 - constant], m = args[constant];
+  smt_astt both = int_and_constant(a, to_constant_int2t(mask).value);
+  if (!both || is_bitand2t(expr))
+    return both;
+  // a + m counts the common bits twice: | keeps them once, ^ drops them.
+  smt_astt either = mk_sub(mk_add(a, m), both);
+  return is_bitor2t(expr) ? either : mk_sub(either, both);
+}
+
+smt_astt smt_solver_baset::convert_bitop(
+  const expr2tc &expr,
+  const std::vector<smt_astt> &args)
+{
+  if (int_encoding)
+    if (smt_astt a = int_constant_bitop(expr, args))
+      return a;
+  if (is_bitand2t(expr))
+    return mk_bvand(args[0], args[1]);
+  return is_bitor2t(expr) ? mk_bvor(args[0], args[1])
+                          : mk_bvxor(args[0], args[1]);
+}
+
 void smt_solver_baset::smt_post_init()
 {
   boolean_sort = mk_bool_sort();
@@ -223,6 +286,10 @@ void smt_solver_baset::smt_post_init()
 
 void smt_solver_baset::push_ctx()
 {
+  // Asserted here, they are shared by every solve in a nested context.
+  assert_lazy_ties();
+  define_flattened_lambdas();
+
   // Any context change can change the model; drop memoised l_get values.
   l_get_cache.clear();
   get_ast_cache.clear();
@@ -234,6 +301,7 @@ void smt_solver_baset::push_ctx()
   addr_space_sym_num.push_back(addr_space_sym_num.back());
   pointer_logic.push_back(pointer_logic.back());
   renumber_map.push_back(renumber_map.back());
+  valid_objects_sym_stack.push_back(current_valid_objects_sym);
 
   live_asts_sizes.push_back(live_asts.size());
 
@@ -342,6 +410,12 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(ptr_flatten_history, [this](const ptr_flatten_entry &e) {
     return e.level >= ctx_level;
   });
+  std::erase_if(flattened_lambdas, [this](const flattened_lambda &l) {
+    return l.level >= ctx_level;
+  });
+  for (flattened_lambda &l : flattened_lambdas)
+    std::erase_if(
+      l.defined, [this](const auto &kv) { return kv.second >= ctx_level; });
   std::erase_if(
     fp_bits, [this](const auto &kv) { return kv.second.second >= ctx_level; });
   ir_ieee_api->pop_nan_payloads(ctx_level);
@@ -369,20 +443,31 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(pointer_address_bytes, [this](const auto &kv) {
     return kv.second.level >= ctx_level;
   });
-  if (base_addrspace_tied && *base_addrspace_tied >= ctx_level)
-    base_addrspace_tied.reset();
+  if (invalid_tied_at && *invalid_tied_at >= ctx_level)
+    invalid_tied_at.reset();
+  if (base_addrspace_read_at && *base_addrspace_read_at >= ctx_level)
+    base_addrspace_read_at.reset();
   pop_entries(addrspace_stores, ctx_level, &addrspace_storet::asserted_at);
   pop_entries(int_to_ptr_objects, ctx_level, &int_to_ptr_objectt::closed_at);
   pop_entries(object_layouts, ctx_level, &object_layoutt::laid_out_at);
+  std::erase_if(heap_allocations, [this](const heap_allocationt &a) {
+    return a.level >= ctx_level;
+  });
+  if (heap_freed_at && *heap_freed_at >= ctx_level)
+    heap_freed_at.reset();
   pop_entries(lazy_layouts, ctx_level, &lazy_layoutt::asserted_at);
+  pop_entries(lazy_ties, ctx_level, &lazy_tiet::asserted_at);
   if (layout_needed_at && *layout_needed_at >= ctx_level)
     layout_needed_at.reset();
   pop_entries(ptr_eq_sites, ctx_level, &ptr_eq_sitet::closed_at);
+  pop_pointer_provenance();
 
   pointer_logic.pop_back();
   addr_space_sym_num.pop_back();
   addr_space_data.pop_back();
   renumber_map.pop_back();
+  current_valid_objects_sym = valid_objects_sym_stack.back();
+  valid_objects_sym_stack.pop_back();
 
   ctx_level--;
 
@@ -468,6 +553,24 @@ smt_astt smt_solver_baset::convert_concat_int_mode(
   return result;
 }
 
+static bool is_infinite_array_type(const type2tc &type)
+{
+  return is_array_type(type) && to_array_type(type).size_is_infinite;
+}
+
+/* An infinite array of arrays of scalars. */
+static bool is_nested_infinite_array(const type2tc &type)
+{
+  if (!is_infinite_array_type(type))
+    return false;
+  type2tc elem = to_array_type(type).subtype;
+  if (!is_array_type(elem))
+    return false;
+  while (is_array_type(elem))
+    elem = to_array_type(elem).subtype;
+  return is_bool_type(elem) || is_bv_type(elem);
+}
+
 void smt_solver_baset::define(const expr2tc &expr)
 {
   const equality2t &eq = to_equality2t(expr);
@@ -496,6 +599,17 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
     (is_forall2t(eq.side_2) || is_exists2t(eq.side_2)))
     forall_defs_[to_symbol2t(eq.side_1).thename] = eq.side_2;
 
+  // Bitwuzla cannot decide an equality over constant arrays of arrays, so bind
+  // the symbol to its value instead of asserting that they are equal.
+  if (
+    is_nested_infinite_array(eq.side_1->type) &&
+    smt_cache.find(eq.side_1) == smt_cache.end())
+  {
+    smt_astt value = convert_ast(eq.side_2);
+    smt_cache.insert({eq.side_1, value, ctx_level});
+    return value;
+  }
+
   smt_astt side1 = convert_ast(eq.side_1); // LHS
   smt_astt side2 = convert_ast(eq.side_2); // RHS
   side2->assign(this, side1);
@@ -522,8 +636,10 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
       if (
         auto it = fp_bits.find(convert_ast(with.update_value));
         it != fp_bits.end())
-        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
-          it->second.first, ctx_level};
+        stored_fp_bits.try_emplace(
+          index2tc(subtype, eq.side_1, with.update_field),
+          it->second.first,
+          ctx_level);
   }
 
   // Put that into the smt cache, thus preserving the value of the assigned
@@ -537,26 +653,11 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
   // that get_interval() lookups on the LHS variable find the stored interval
   // for compositional lifting.
   ir_ieee_api->propagate_interval(side1, side2);
+  ir_ieee_api->propagate_rounding(side1, side2);
   ir_ieee_api->propagate_nan_pred(side1, side2);
   ir_ieee_api->propagate_neg_zero_pred(side1, side2);
 
   return side2;
-}
-
-// Brings a shift count to the width of the shifted value, as SMT requires. A
-// wider count is saturated rather than truncated, so x << 2^32 does not become
-// x << 0: shifting by the width already gives the result of any larger count.
-static expr2tc shift_count(const expr2tc &value, const expr2tc &count)
-{
-  const type2tc &type = value->type;
-  if (count->type->get_width() < type->get_width())
-    return typecast2tc(type, count);
-  const BigInt width(type->get_width());
-  return if2tc(
-    type,
-    greaterthanequal2tc(count, constant_int2tc(count->type, width)),
-    constant_int2tc(type, width),
-    typecast2tc(type, count));
 }
 
 // The expr_ids whose operands convert_ast_node() does not convert up front.
@@ -587,12 +688,20 @@ static bool skips_operand_conversion(expr2t::expr_ids id)
   }
 }
 
+// An --ir-ieee quotient of two ints is encoded whole, without its rounding in
+// the wide format.
+static bool converts_operands(const expr2tc &expr, bool ir_ieee)
+{
+  return !skips_operand_conversion(expr->expr_id) &&
+         !(ir_ieee && ir_ieee_convt::int_quotient(expr));
+}
+
 // Returns true when convert_ast_node() would recurse into expr's operands
 // via the default operand walk. Vector-typed nodes take dedicated rewrite
 // paths.
-static bool walks_operands(const expr2tc &expr)
+static bool walks_operands(const expr2tc &expr, bool ir_ieee)
 {
-  return !is_vector_type(expr) && !skips_operand_conversion(expr->expr_id);
+  return !is_vector_type(expr) && converts_operands(expr, ir_ieee);
 }
 
 smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
@@ -629,7 +738,7 @@ smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
       continue;
     }
 
-    if (!expanded && walks_operands(node))
+    if (!expanded && walks_operands(node, ir_ieee))
     {
       stack.back().second = true;
       // Push operands in reverse so they pop (and convert) left-to-right,
@@ -655,7 +764,9 @@ smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
     // themselves (e.g. they tail-call convert_ast on a rewritten expr), so we
     // must record the result here — later iterations and the final lookup rely
     // on every converted node being present in the cache.
-    smt_astt a = convert_ast_node(node);
+    smt_astt a = abstract_nonlinear(node);
+    if (!a)
+      a = convert_ast_node(node);
     if (smt_cache.find(node) == smt_cache.end())
       smt_cache.insert(smt_cache_entryt{node, a, ctx_level});
     stack.pop_back();
@@ -824,17 +935,22 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
   }
 
-  std::vector<smt_astt> args;
-
-  if (!skips_operand_conversion(expr->expr_id))
-  {
-    // Convert all the arguments and store them in 'args'.
-    args.reserve(expr->get_num_sub_exprs());
-    expr->foreach_operand(
-      [this, &args](const expr2tc &e) { args.push_back(convert_ast(e)); });
-  }
-
-  ir_ieee_api->uncarry_compared(expr, args);
+  // The converted operands, args[i] for sub-expression i, or none for a kind
+  // that converts its own. The arms below only read them: an arm that needs
+  // another AST builds it in a local (#7473).
+  const std::vector<smt_astt> args = [&] {
+    std::vector<smt_astt> ops;
+    if (converts_operands(expr, ir_ieee))
+    {
+      ops.reserve(expr->get_num_sub_exprs());
+      expr->foreach_operand(
+        [this, &ops](const expr2tc &e) { ops.push_back(convert_ast(e)); });
+      assert(ops.size() == expr->get_num_sub_exprs());
+    }
+    ir_ieee_api->uncarry_compared(expr, ops);
+    return ops;
+  }();
+  ir_ieee_api->assert_monotone_rounding(expr, args);
 
   smt_astt a;
   switch (expr->expr_id)
@@ -967,10 +1083,10 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
       unsigned int fraction_bits = fbvt.width - fbvt.integer_bits;
 
-      args[0] = mk_sign_ext(convert_ast(mul.side_1), fraction_bits);
-      args[1] = mk_sign_ext(convert_ast(mul.side_2), fraction_bits);
+      smt_astt side_1 = mk_sign_ext(args[0], fraction_bits);
+      smt_astt side_2 = mk_sign_ext(args[1], fraction_bits);
 
-      a = mk_bvmul(args[0], args[1]);
+      a = mk_bvmul(side_1, side_2);
       a = mk_extract(a, fbvt.width + fraction_bits - 1, fraction_bits);
     }
     else if (int_encoding)
@@ -994,15 +1110,13 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
       unsigned int fraction_bits = fbvt.width - fbvt.integer_bits;
 
-      args[1] = mk_sign_ext(convert_ast(d.side_2), fraction_bits);
+      smt_astt side_2 = mk_sign_ext(args[1], fraction_bits);
 
       smt_astt zero = mk_smt_bv(BigInt(0), fraction_bits);
-      smt_astt op0 = convert_ast(d.side_1);
-
-      args[0] = mk_concat(op0, zero);
+      smt_astt side_1 = mk_concat(args[0], zero);
 
       // Sorts.
-      a = mk_bvsdiv(args[0], args[1]);
+      a = mk_bvsdiv(side_1, side_2);
       a = mk_extract(a, fbvt.width - 1, 0);
     }
     else if (int_encoding)
@@ -1163,10 +1277,14 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
         a = mk_ite(op_nonneg, pos_result, sqrt_nan);
       }
       if (ir_ieee)
+      {
         ir_ieee_api->store_nan_pred(
           a,
           ir_ieee_api->combine_nan_preds(
             ir_ieee_api->get_nan_pred(operand), mk_not(op_nonneg)));
+        // IEEE 754-2019 6.3: squareRoot(-0.0) is -0.0.
+        ir_ieee_api->store_zero_sign(a, operand, false);
+      }
     }
     else
     {
@@ -1238,9 +1356,9 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   case expr2t::same_object_id:
   {
     // Two projects, then comparison.
-    args[0] = args[0]->project(this, 0);
-    args[1] = args[1]->project(this, 0);
-    a = mk_eq(args[0], args[1]);
+    smt_astt object_1 = args[0]->project(this, 0);
+    smt_astt object_2 = args[1]->project(this, 0);
+    a = mk_eq(object_1, object_2);
     break;
   }
   case expr2t::pointer_offset_id:
@@ -1364,11 +1482,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
   case expr2t::if_id:
   {
-    // Only attempt to handle struct.s
-    const if2t &if_ref = to_if2t(expr);
-    args[0] = convert_ast(if_ref.cond);
-    args[1] = convert_ast(if_ref.true_value);
-    args[2] = convert_ast(if_ref.false_value);
+    // args holds the condition, the true value and the false value.
     a = args[1]->ite(this, args[0], args[2]);
     if (ir_ieee && is_floatbv_type(expr->type))
       ir_ieee_api->merge_preds(a, args[0], args[1], args[2]);
@@ -1506,22 +1620,24 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   case expr2t::shl_id:
   {
     const shl2t &shl = to_shl2t(expr);
+    smt_astt count = args[1];
     if (shl.side_1->type->get_width() != shl.side_2->type->get_width())
-      args[1] = convert_ast(shift_count(shl.side_1, shl.side_2));
+      count = convert_ast(shift_count(shl.side_1, shl.side_2));
 
     if (int_encoding)
       a = mk_mul(args[0], int_shift_power(shl.side_2));
     else
     {
-      a = mk_bvshl(args[0], args[1]);
+      a = mk_bvshl(args[0], count);
     }
     break;
   }
   case expr2t::ashr_id:
   {
     const ashr2t &ashr = to_ashr2t(expr);
+    smt_astt count = args[1];
     if (ashr.side_1->type->get_width() != ashr.side_2->type->get_width())
-      args[1] = convert_ast(shift_count(ashr.side_1, ashr.side_2));
+      count = convert_ast(shift_count(ashr.side_1, ashr.side_2));
 
     if (int_encoding)
     {
@@ -1531,15 +1647,16 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
     else
     {
-      a = mk_bvashr(args[0], args[1]);
+      a = mk_bvashr(args[0], count);
     }
     break;
   }
   case expr2t::lshr_id:
   {
     const lshr2t &lshr = to_lshr2t(expr);
+    smt_astt count = args[1];
     if (lshr.side_1->type->get_width() != lshr.side_2->type->get_width())
-      args[1] = convert_ast(shift_count(lshr.side_1, lshr.side_2));
+      count = convert_ast(shift_count(lshr.side_1, lshr.side_2));
 
     if (int_encoding)
     {
@@ -1547,7 +1664,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
     else
     {
-      a = mk_bvlshr(args[0], args[1]);
+      a = mk_bvlshr(args[0], count);
     }
     break;
   }
@@ -1780,18 +1897,10 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
      in a way that aligns with arithmetic constraints.
   */
   case expr2t::bitand_id:
-  {
-    a = mk_bvand(args[0], args[1]);
-    break;
-  }
   case expr2t::bitor_id:
-  {
-    a = mk_bvor(args[0], args[1]);
-    break;
-  }
   case expr2t::bitxor_id:
   {
-    a = mk_bvxor(args[0], args[1]);
+    a = convert_bitop(expr, args);
     break;
   }
   case expr2t::bitnot_id:
@@ -1958,6 +2067,13 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     // (k-induction re-encodes them every step), as slow as unwinding.
     const expr2tc array = symbol2tc(
       expr->type, fmt::format("__ESBMC_array_lambda_{}", quantifier_counter));
+    a = convert_ast(array);
+    if (a->constrained_at_recorded_indexes())
+    {
+      ++quantifier_counter;
+      flattened_lambdas.push_back({expr, a, ctx_level, {}});
+      break;
+    }
     const expr2tc bound = symbol2tc(
       lambda.binder->type,
       fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
@@ -1968,7 +2084,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     expr2tc definition = equality2tc(element, body);
     // The solver narrows the index to the bits the size needs, so indices
     // past the end alias real elements: define only those inside it.
-    if (!arr_type.size_is_infinite && !is_nil_expr(arr_type.array_size))
+    if (!is_nil_expr(arr_type.array_size))
     {
       const expr2tc zero = gen_zero(bound->type);
       const expr2tc size = typecast2tc(bound->type, arr_type.array_size);
@@ -1978,7 +2094,6 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
     assert_ast(
       mk_quantifier(true, {convert_ast(bound)}, convert_ast(definition)));
-    a = convert_ast(array);
     break;
   }
   case expr2t::uninterpreted_func_id:
@@ -1997,6 +2112,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
 
   a = ir_ieee_api->carry_nan_in_value(expr, a);
+  a = ir_ieee_api->wrap_narrow_int(expr, a);
   smt_cache.insert({expr, a, ctx_level});
   return a;
 }
@@ -2060,6 +2176,33 @@ smt_solver_baset::mk_truncated_rem(const type2tc &type, smt_astt a, smt_astt b)
   if (!is_signedbv_type(type) || a->sort->id != SMT_SORT_INT)
     return mk_mod(a, b);
   return with_dividend_sign(*this, a, mk_mod(abs_int(*this, a), b));
+}
+
+smt_astt smt_solver_baset::abstract_nonlinear(const expr2tc &expr)
+{
+  const bool nonlinear = is_mul2t(expr) || is_div2t(expr) || is_modulus2t(expr);
+  if (
+    !nonlinear || int_encoding || !is_bv_type(expr) ||
+    !options.get_bool_option("abstract-nonlinear"))
+    return nullptr;
+  std::vector<smt_astt> args;
+  for (std::size_t i = 0; i < 2; i++)
+  {
+    const expr2tc &side = *expr->get_sub_expr(i);
+    if (!is_bv_type(side) || is_constant_int2t(strip_typecasts(side)))
+      return nullptr;
+    args.push_back(convert_ast(side));
+  }
+  abstracted_nonlinear = true;
+  // Signed and unsigned division differ, so each has its own function.
+  return mk_smt_uninterpreted_function(
+    fmt::format(
+      "__ESBMC_{}_{}{}",
+      get_expr_id(expr),
+      is_signedbv_type(expr) ? "s" : "u",
+      expr->type->get_width()),
+    args,
+    convert_sort(expr->type));
 }
 
 void smt_solver_baset::note_division_operands(
@@ -3137,6 +3280,17 @@ expr2tc row_stride(const type2tc &row)
   return stride;
 }
 
+// A subscript of a subscript selects another flattened dimension, except
+// through an infinite array or a vector (get_flattened_array_subtype). A row
+// of an infinite array has a term of its own, so its subscripts start afresh.
+static bool selects_flattened_dimension(const index2t &index)
+{
+  const expr2tc &src = index.source_value;
+  return is_index2t(src) && !is_vector_type(src->type) &&
+         !is_infinite_array_type(src->type) &&
+         !is_infinite_array_type(to_index2t(src).source_value->type);
+}
+
 expr2tc
 smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
 {
@@ -3145,7 +3299,7 @@ smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
   // First we need to find the flatten_array_type, to cast symbols/constants
   // with different types during the addition and multiplication. They'll be
   // casted to the flattened array index type
-  while (is_index2t(idx->source_value))
+  while (selects_flattened_dimension(*idx))
     idx = &to_index2t(idx->source_value);
 
   type2tc subtype = make_array_domain_type(
@@ -3159,7 +3313,7 @@ smt_solver_baset::decompose_select_chain(const expr2tc &expr, expr2tc &base)
   std::vector<expr2tc> multiplications;
   multiplications.push_back(typecast2tc(subtype, idx->index));
 
-  while (is_index2t(idx->source_value))
+  while (selects_flattened_dimension(*idx))
   {
     idx = &to_index2t(idx->source_value);
     assert(is_array_type(idx->type));
@@ -3456,13 +3610,59 @@ static expr2tc materialize_flattened_row(const expr2tc &row)
   return constant_array2tc(row->type, elements);
 }
 
-// A subscript of a subscript selects another flattened dimension, except
-// through an infinite array or a vector (get_flattened_array_subtype).
-static bool selects_flattened_dimension(const index2t &index)
+void smt_solver_baset::define_flattened_lambda_at(size_t i, const expr2tc &idx)
 {
-  const type2tc &src_type = index.source_value->type;
-  return is_index2t(index.source_value) && !is_vector_type(src_type) &&
-         !(is_array_type(src_type) && to_array_type(src_type).size_is_infinite);
+  const smt_astt array = flattened_lambdas[i].array;
+  const expr2tc lambda_expr = flattened_lambdas[i].lambda;
+  const array_lambda2t &lambda = to_array_lambda2t(lambda_expr);
+
+  // Split a flattened index into one subscript per dimension.
+  std::vector<expr2tc> subscripts;
+  expr2tc rest = idx;
+  for (type2tc row = to_array_type(lambda_expr->type).subtype;
+       is_array_type(row);
+       row = to_array_type(row).subtype)
+  {
+    const expr2tc stride = typecast2tc(idx->type, row_stride(row));
+    subscripts.push_back(div2tc(idx->type, rest, stride));
+    rest = modulus2tc(idx->type, rest, stride);
+  }
+  subscripts.push_back(rest);
+
+  expr2tc value = lambda.body->clone();
+  replace_name_in_body(
+    lambda.binder, typecast2tc(lambda.binder->type, subscripts[0]), value);
+  for (size_t d = 1; d < subscripts.size(); ++d)
+    value = index2tc(to_array_type(value->type).subtype, value, subscripts[d]);
+  simplify(value);
+  assert_ast(array->select(this, idx)->eq(this, convert_ast(value)));
+}
+
+void smt_solver_baset::define_flattened_lambdas_from(size_t first)
+{
+  for (size_t i = flattened_lambdas.size(); i-- > first;)
+  {
+    // Converting a value may register the lambdas nested in it.
+    const size_t registered = flattened_lambdas.size();
+    const array_ast *array = array_downcast(flattened_lambdas[i].array);
+    for (const expr2tc &idx : array->array_ctx->joined_indexes(array))
+      if (flattened_lambdas[i].defined.emplace(idx, ctx_level).second)
+        define_flattened_lambda_at(i, idx);
+    define_flattened_lambdas_from(registered);
+  }
+}
+
+void smt_solver_baset::define_flattened_lambdas()
+{
+  // A lambda reads only older arrays, so newest first, one pass defines every
+  // element that is read. Running to a fixpoint need not end: an overlapping
+  // copy reads each index shifted, and a phi shares that index with the lambda.
+  // --partial-order may convert a read before the older array's definition,
+  // which then needs a pass per lambda in the worst case.
+  size_t passes =
+    options.get_bool_option("partial-order") ? flattened_lambdas.size() : 1;
+  while (passes-- > 0)
+    define_flattened_lambdas_from(0);
 }
 
 smt_astt smt_solver_baset::convert_array_index(const expr2tc &expr)
@@ -3692,14 +3892,20 @@ bool smt_solver_baset::is_unsat_assumption(smt_astt)
   abort();
 }
 
+void smt_solver_baset::close_int_to_ptr()
+{
+  close_int_to_ptr_objects();
+  close_ptr_eq_sites();
+}
+
 void smt_solver_baset::pre_solve()
 {
   // A new solve produces a fresh model; drop memoised l_get values.
   l_get_cache.clear();
   get_ast_cache.clear();
 
-  close_int_to_ptr_objects();
-  close_ptr_eq_sites();
+  close_int_to_ptr();
+  define_flattened_lambdas();
 
   // NB: always perform tuple constraint adding first, as it covers tuple
   // arrays too, and might end up generating more ASTs to be encoded in
@@ -4046,29 +4252,11 @@ expr2tc smt_solver_baset::get_by_ast_uncached(const type2tc &type, smt_astt a)
       BigInt numerator, denominator;
       if (get_rational(a, numerator, denominator))
       {
-        double value = convert_rational_to_double(numerator, denominator);
-        unsigned int type_width = type->get_width();
-
-        if (type_width == ieee_float_spect::single_precision().width())
-        {
-          // Single precision (32-bit float)
-          ieee_floatt ieee_val(ieee_float_spect::single_precision());
-          ieee_val.from_float(static_cast<float>(value));
-          return constant_floatbv2tc(ieee_val);
-        }
-        else if (type_width == ieee_float_spect::double_precision().width())
-        {
-          // Double precision (64-bit double)
-          ieee_floatt ieee_val(ieee_float_spect::double_precision());
-          ieee_val.from_double(value);
-          return constant_floatbv2tc(ieee_val);
-        }
-        else
-        {
-          log_error(
-            "Unsupported floatbv width ({}) for rational conversion",
-            type_width);
-        }
+        ieee_floatt ieee_val(ieee_float_spect::double_precision());
+        ieee_val.from_double(
+          convert_rational_to_double(numerator, denominator));
+        ieee_val.change_spec(ieee_float_spect(to_floatbv_type(type)));
+        return constant_floatbv2tc(ieee_val);
       }
       return expr2tc();
     }
@@ -4587,6 +4775,10 @@ expr2tc smt_solver_baset::get_by_type(const expr2tc &expr)
   }
 }
 
+/* Arrays longer than this are read as if their size were unknown: each element
+ * read costs a few KB, and a VLA can declare 2^63 of them. */
+static constexpr uint64_t max_model_array_elements = 1ULL << 16;
+
 expr2tc smt_solver_baset::get_array(const type2tc &type, smt_astt array)
 {
   // XXX -- printing multidimensional arrays?
@@ -4601,10 +4793,13 @@ expr2tc smt_solver_baset::get_array(const type2tc &type, smt_astt array)
   array_type2t ar = to_array_type(flat_type);
 
   expr2tc arr_size;
-  if (type == flat_type && !ar.size_is_infinite)
+  if (
+    type == flat_type && !ar.size_is_infinite &&
+    !(is_constant_int2t(ar.array_size) &&
+      to_constant_int2t(ar.array_size).value > max_model_array_elements))
     // avoid handelling the flattend multidimensional and malloc arrays(assume
     // size is infinite)
-    arr_size = to_array_type(flat_type).array_size;
+    arr_size = ar.array_size;
   else
     arr_size = constant_int2tc(index_type2(), BigInt(1ULL << w));
 

@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdint.h> /* uintptr_t */
 #include <math.h>
 #include <stdbool.h>
@@ -59,6 +60,8 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+_Bool __ESBMC_exit_memory_leak(void);
+
 #pragma clang diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-noreturn"
 void exit(int status)
@@ -66,8 +69,9 @@ void exit(int status)
 __ESBMC_HIDE:;
   __ESBMC_atexit_handler();
   __ESBMC_static_destructors();
-  // Only check if handlers were registered
-  if (__ESBMC_atexit_registered > 0)
+  // The system reclaims what is still allocated here, so check only if handlers
+  // were registered or --exit-memory-leak asks for it.
+  if (__ESBMC_atexit_registered > 0 || __ESBMC_exit_memory_leak())
     __ESBMC_memory_leak_checks();
   __ESBMC_assume(0);
 }
@@ -268,6 +272,20 @@ STRTOUL_DEF(strtoul, unsigned long int, ULONG)
 STRTOUL_DEF(strtoull, unsigned long long int, ULLONG)
 
 #undef STRTOUL_DEF
+
+/* C11 7.8.2.3: equivalent to strtoll and strtoull except for the type.
+ * intmax_t is 64 bits wide, like long long, on every supported target. */
+intmax_t strtoimax(const char *nptr, char **endptr, int base)
+{
+__ESBMC_HIDE:;
+  return strtoll(nptr, endptr, base);
+}
+
+uintmax_t strtoumax(const char *nptr, char **endptr, int base)
+{
+__ESBMC_HIDE:;
+  return strtoull(nptr, endptr, base);
+}
 
 /* Digits accumulate into an integer significand and a decimal exponent. When
  * both the significand and the power of ten are exact in the result type, one
@@ -663,6 +681,8 @@ __ESBMC_HIDE:;
 void _exit(int status)
 {
 __ESBMC_HIDE:;
+  if (__ESBMC_exit_memory_leak())
+    __ESBMC_memory_leak_checks();
   // Immediate process termination - end execution path
   __ESBMC_assume(0);
   while (1)

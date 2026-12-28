@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 4
+a function inferred to return int returns a float that int cannot hold; not modelled
+^VERIFICATION FAILED$

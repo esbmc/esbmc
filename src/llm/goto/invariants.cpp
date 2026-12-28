@@ -39,8 +39,10 @@ std::vector<invariant_linet> parse_invariant_answer(const std::string &answer)
   const size_t body = begin + open.size();
   const size_t end = answer.find(close, body);
 
+  // A function name may hold spaces and colons, as Rust's
+  // `<std::slice::Iter<'_, u8> as std::iter::Iterator>::next` does.
   static const std::regex line_re(
-    R"(^\s*`?\s*([A-Za-z_]\w*)\s+(L\d+)\s*:\s*(.*?)\s*;?\s*`?\s*$)");
+    R"(^\s*`?\s*(\S.*?)\s+(L\d+)\s*:\s*(.*?)\s*;?\s*`?\s*$)");
   std::vector<invariant_linet> lines;
   std::istringstream in(answer.substr(
     body, end == std::string::npos ? std::string::npos : end - body));

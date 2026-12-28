@@ -155,3 +155,47 @@ TEST_CASE(
     CHECK(again == stmt);
   }
 }
+
+TEST_CASE(
+  "an unscoped declaration has no scope-exit dead",
+  "[goto-convert][irep2]")
+{
+  std::string src = "int main(void) { int x; int a[2]; return 0; }\n";
+  program p =
+    goto_factory::get_goto_functions(src, goto_factory::Architecture::BIT_64);
+
+  // convert_native_rec declares a scalar itself and leaves an array to
+  // convert_decl.
+  for (const char *name : {"x", "a"})
+  {
+    const symbolt *local = nullptr;
+    p.context.foreach_operand([&](const symbolt &s) {
+      if (
+        s.name == name &&
+        s.id.as_string().find("@F@main@") != std::string::npos)
+        local = &s;
+    });
+    REQUIRE(local != nullptr);
+
+    for (const bool unscoped : {false, true})
+    {
+      locationt loc = line(4);
+      loc.set("#unscoped", unscoped);
+      const expr2tc body2 = code_block2tc(
+        std::vector<expr2tc>{
+          code_decl2tc(migrate_symbol_type(*local), local->id, expr2tc(), loc)},
+        line(3),
+        line(6));
+      require_native_matches_legacy(p, body2);
+
+      cmdlinet cmd = goto_factory::get_default_cmdline("test.c");
+      optionst opts = goto_factory::get_default_options(cmd);
+      goto_functionst functions;
+      test_convertt converter(p.context, opts, functions);
+      goto_programt body;
+      REQUIRE(converter.try_convert_body_native(body2, body));
+      CHECK(body.instructions.front().is_decl());
+      CHECK(body.instructions.size() == (unscoped ? 1 : 2));
+    }
+  }
+}

@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --unsigned-overflow-check
+^    \.assert \(\.implies \(\.cmp \.ne x\d+ \(\.lit 0#32\)\) \(\.not \(\.ovf \.uadd x\d+ x\d+\)\)\), -- \d+: arithmetic overflow on add$

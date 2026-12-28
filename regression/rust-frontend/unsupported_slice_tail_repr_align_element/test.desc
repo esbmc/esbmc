@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+ERROR: Rust frontend failed: invalid Rust MIR: offset of an unsized tail$
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

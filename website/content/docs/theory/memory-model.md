@@ -73,6 +73,12 @@ memory-safety properties. The relevant checks are on by default (the flags below
 | Pointer alignment | `--no-align-check` |
 | Relational comparison of pointers into different objects | `--no-pointer-relation-check` |
 
+In C, the pointer check also covers calls through a function pointer: a call
+whose target has a type incompatible with the pointer's (C11 6.3.2.3p8), such
+as a three-parameter function called through a four-parameter pointer, fails
+with `function called through an incompatible type`
+([#12395](https://github.com/esbmc/esbmc/pull/12395)).
+
 `free`-specific diagnostics include freeing a pointer with a non-zero offset
 ("Operand of free must have zero pointer offset"), freeing an invalid or
 already-freed pointer ("invalid pointer freed", double free), and freeing

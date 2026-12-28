@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^  PASSED .*line 23  assertion \*k\.a != 3$
+^  FAILED .*line 26  dereference failure: Object accessed with incompatible base type
+^VERIFICATION FAILED$

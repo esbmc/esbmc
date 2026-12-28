@@ -14,6 +14,7 @@
 #include <catch2/catch.hpp>
 #include "../testing-utils/goto_factory.h"
 #include <goto-programs/loop_unroll.h>
+#include <goto-programs/remove_no_op.h>
 
 // ** Bounded loop unroller
 // Check whether the object converts a loop properly
@@ -116,6 +117,28 @@ SCENARIO("the loop unroller detects bounded loops", "[algorithms]")
     REQUIRE(unwind_loops.get_number_of_functions() > 0);
     REQUIRE(unwind_loops.get_number_of_loops() == 2);
     REQUIRE(unwind_loops.get_number_of_bounded_loops() == 2);
+  }
+  GIVEN("A bounded loop whose continue jumps past the increment")
+  {
+    std::istringstream src(
+      "int main() { "
+      "  int skip = 1; "
+      "  int i = 0; "
+      "  while(i < 3) { "
+      "    if(skip) { skip = 0; continue; } "
+      "    i++; "
+      "  } "
+      "  return 0; "
+      "}");
+    program P = goto_factory::get_goto_functions(src);
+    auto &goto_functions = P.functions;
+    // Without its skips the continue targets the back edge itself.
+    remove_no_op(goto_functions);
+    bounded_loop_unroller unwind_loops;
+    unwind_loops.run(goto_functions);
+
+    REQUIRE(unwind_loops.get_number_of_loops() == 1);
+    REQUIRE(unwind_loops.get_number_of_bounded_loops() == 0);
   }
 }
 

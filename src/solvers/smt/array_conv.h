@@ -16,6 +16,7 @@
 //
 // As a result, this particular class is due for some serious maintenance.
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -71,6 +72,11 @@ public:
     unsigned int idx,
     const expr2tc &idx_expr = expr2tc()) const override;
   smt_astt select(smt_solver_baset *ctx, const expr2tc &idx) const override;
+
+  bool constrained_at_recorded_indexes() const override
+  {
+    return is_unbounded_array(sort);
+  }
 
   void dump() const override
   {
@@ -153,6 +159,8 @@ public:
   /** Makes @p reader the source of @p array's initial value at each index
    *  it is accessed at, in place of a free variable. */
   void set_initial_reader(smt_astt array, initial_readert reader);
+  /** The indices recorded for @p array and every array joined to it. */
+  std::vector<expr2tc> joined_indexes(const array_ast *array);
   unsigned int new_array_id();
   void convert_array_assign(const array_ast *src, smt_astt sym);
   smt_astt mk_select(
@@ -427,7 +435,8 @@ public:
 
   // Index map, between index expressions, and where the value for that index
   // actually sits in ast vectors.
-  std::vector<index_map_containert> expr_index_map;
+  // A deque, as converting an element may add an array while another is walked.
+  std::deque<index_map_containert> expr_index_map;
 
   // Storage of the sets of arrays that other arrays interact with.
   struct touched_array

@@ -11,6 +11,8 @@ store sets it, and a read where it is clear raises AttributeError.
 
 import ast
 
+from preprocessor.binding_sites import classes_by_name
+
 
 def _self_stores(fn):
     """Attributes `fn` stores through its first parameter."""
@@ -106,7 +108,7 @@ def _attribute_uses(module, classes):
 def flag_skipped_base_init(module):
     """Annotate each base whose `__init__` stores an attribute that a
     subclass skipping it leaves missing and that is read."""
-    classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+    classes = classes_by_name(module)
     if len(classes) < 2:
         return
     outside_stores, reads = _attribute_uses(module, classes)

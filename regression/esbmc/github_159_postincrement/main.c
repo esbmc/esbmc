@@ -6,7 +6,7 @@ struct a {
 
 
 struct a Q[3];
-struct a *b = &Q + 2;
+struct a *b = &Q[2];
 int main() {
   (b++)->d.c;
 }

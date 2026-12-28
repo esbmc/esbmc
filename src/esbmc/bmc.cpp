@@ -43,6 +43,7 @@
 #include <langapi/language_util.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
+#include <pointer-analysis/dereference.h>
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
 #include <util/base/filesystem.h>
@@ -105,9 +106,7 @@ static std::string pytest_output_dir(const optionst &options)
   return dir.empty() ? pytest_generator::default_output_dir : dir;
 }
 
-std::unordered_set<std::string> goto_functionst::reached_claims;
 std::unordered_multiset<std::string> goto_functionst::reached_mul_claims;
-std::mutex goto_functionst::reached_claims_mutex;
 std::mutex goto_functionst::reached_mul_claims_mutex;
 std::mutex goto_functionst::clear_claims_mutex;
 /* Coverage-completeness bookkeeping. File-scope rather than shared state on
@@ -151,8 +150,7 @@ static void note_undecided_cov_goal(const std::string &reason)
 
 /// Whether the k-step strategy driver owns the run's property table: it clears
 /// the store before its first phase, every phase records into it, and it is
-/// printed once where the run concludes (W3b of
-/// docs/roadmap/multi-property-strategy-plan.md).
+/// printed once where the run concludes (#1361).
 static bool strategy_owns_property_table(const optionst &options)
 {
   return options.get_bool_option("k-step-property-table");
@@ -165,6 +163,16 @@ static bool reports_multi_property_verdict(const optionst &options)
 {
   return options.get_bool_option("multi-property") &&
          !strategy_owns_property_table(options);
+}
+
+/// Whether a strategy that raises the unwind bound k runs, so a later step may
+/// reach what this one does not.
+static bool has_larger_k(const optionst &options)
+{
+  return options.get_bool_option("k-induction") ||
+         options.get_bool_option("k-induction-parallel") ||
+         options.get_bool_option("incremental-bmc") ||
+         options.get_bool_option("falsification");
 }
 
 /// Record the proof a solver's UNSAT earned \p property, unless
@@ -211,13 +219,15 @@ phase_left_properties_undecided(bool report_incomplete, smt_resultt res)
   return report_incomplete || res == P_ERROR || res == P_SMTLIB;
 }
 
-/// Whether this phase is a k-step strategy's base case, which opens and
-/// completes a round and discharges a claim only within the current k
-/// (withholds_proofs()).
+/// Whether this phase opens and completes a round, and its discharges are not
+/// yet proofs (withholds_proofs()): a k-step strategy's base case, which holds
+/// only within the current k, or its diagnostic pass, which may have assumed a
+/// claim it does not prove.
 static bool is_bounded_round(const optionst &options)
 {
-  return options.get_bool_option("base-case") &&
-         strategy_owns_property_table(options);
+  return strategy_owns_property_table(options) &&
+         (options.get_bool_option("base-case") ||
+          options.get_bool_option("diagnose-unknown-properties"));
 }
 
 /// --rounds K and --infer-rounds (K = 0) select the round model.
@@ -291,11 +301,16 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   if (options.get_bool_option("smt-during-symex"))
   {
     runtime_solver = std::unique_ptr<smt_convt>(create_solver("", ns, options));
-    auto equation = std::make_shared<runtime_encoded_equationt>(
-      ns, *runtime_solver, [opts = options, &n = ns]() mutable {
+    // Every smtlib solver reads its answers through one global lexer input,
+    // which a scratch solver would take over and then close (#12668).
+    runtime_encoded_equationt::scratch_solver_factoryt scratch;
+    if (effective_solver_name(options) != "smtlib")
+      scratch = [opts = options, &n = ns]() mutable {
         return std::unique_ptr<smt_convt>(
           create_solver(effective_solver_name(opts), n, opts));
-      });
+      };
+    auto equation = std::make_shared<runtime_encoded_equationt>(
+      ns, *runtime_solver, std::move(scratch));
     equation->pre_register_addresses(funcs);
 
     symex = std::make_unique<reachability_treet>(
@@ -502,9 +517,9 @@ void bmct::record_violated_properties(
     if (weak_invariant)
       weak_invariant_detected = true;
     goto_functionst::property_verdicts.record(
-      property_key(*step.source.pc, description),
+      property_key(*step.source.pc, description, step.pointer),
       weak_invariant ? property_verdictt::Unknown : property_verdictt::Failed,
-      property_location(*step.source.pc, description),
+      property_location(*step.source.pc, description, step.pointer),
       weak_invariant ? weak_invariant_note : "");
   }
 }
@@ -662,6 +677,8 @@ void bmct::generate_smt_from_equation(
 
   fine_timet encode_start = current_time();
   eq.convert(smt_conv);
+  if (smt_conv.abstracted_nonlinear())
+    abstracted_nonlinear = true;
   fine_timet encode_stop = current_time();
   log_status(
     "Encoding to solver time: {}s", time2string(encode_stop - encode_start));
@@ -978,20 +995,27 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
     break;
 
   case P_SATISFIABLE:
-    // A verdict can be reached without a solver having been kept — no model to
-    // read, so there is no trace to build and dereferencing it would crash.
-    if (!runtime_solver)
-      break;
+  {
     // An inductive-step or forward-condition model starts from a havoc'd
     // state, so it witnesses no violation of the program and must not reach a
     // verdict (multi_property_check draws the same line at its
     // `is ? Unknown : Failed`). Printing that trace under --show-cex is a
     // separate decision from recording it, so the two conditions are separate.
-    if (!is && !fc)
+    const bool is_violation = !is && !fc;
+    // A violation ends the run at this k. Where the bound cut a loop short, a
+    // claim symex discharged may still fail at a larger k (#13298).
+    if (is_violation && saw_bounded_loop_truncation && has_larger_k(options))
+      goto_functionst::property_verdicts.withdraw_passed();
+    // A verdict can be reached without a solver having been kept — no model to
+    // read, so there is no trace to build and dereferencing it would crash.
+    if (!runtime_solver)
+      break;
+    if (is_violation)
       record_violated_properties(*runtime_solver, eq);
-    if ((!bs && show_cex) || (!is && !fc))
+    if ((!bs && show_cex) || is_violation)
       error_trace(*runtime_solver, eq);
     break;
+  }
 
   default:
     break;
@@ -1001,7 +1025,7 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
 /*
   For incremental-bmc and k-induction
   Whenever an error_trace or successful_trace is reported
-  we finish reasoning this claims, thereby converting it to SKIP
+  we finish reasoning this claims, so its instruction asserts nothing anymore
 */
 void bmct::clear_verified_claims_in_ssa(
   symex_target_equationt &local_eq,
@@ -1056,7 +1080,16 @@ void bmct::clear_verified_claims_in_goto(
 
       if (match)
       {
-        instr.make_skip();
+        // A check raised while evaluating the guard, such as a NULL
+        // dereference, may first appear at a larger k: keep evaluating it.
+        const expr2tc guard = instr.guard;
+        if (!is_goto_cov && dereferencet::has_dereference(guard))
+        {
+          instr.make_other();
+          instr.code = code_expression2tc(guard);
+        }
+        else
+          instr.make_skip();
       }
     }
   }
@@ -1064,6 +1097,53 @@ void bmct::clear_verified_claims_in_goto(
 
 namespace
 {
+/// The instances of each assertion one multi-property run solves. A function
+/// called from two places raises its assertion twice, and an inductive step
+/// that proves one instance says nothing of the other, so the assertion may
+/// leave the program only once every instance is proved (#13211).
+class proof_tallyt
+{
+public:
+  /// An instance about to be solved.
+  void open(const claim_slicer &claim)
+  {
+    std::lock_guard lock(mutex);
+    ++unproved[key(claim)];
+  }
+
+  /// An instance the solver, or the proof cache, proved.
+  void close(const claim_slicer &claim)
+  {
+    std::lock_guard lock(mutex);
+    --unproved[key(claim)];
+    proved.push_back(claim);
+  }
+
+  /// Each proved claim no unproved instance of its assertion is left for.
+  template <class F>
+  void for_each_proved(F f) const
+  {
+    for (const claim_slicer &claim : proved)
+      if (unproved.at(key(claim)) == 0)
+        f(claim);
+  }
+
+private:
+  using keyt = std::pair<const goto_programt::instructiont *, std::string>;
+
+  // The assertion bmct::clear_verified_claims_in_goto matches.
+  static keyt key(const claim_slicer &claim)
+  {
+    if (claim.is_goto_cov)
+      return {nullptr, claim.claim_loc + '\t' + claim.claim_msg};
+    return {claim.claim_instruction, claim.claim_comment};
+  }
+
+  std::mutex mutex;
+  std::map<keyt, size_t> unproved;
+  std::vector<claim_slicer> proved;
+};
+
 /// Run one claim's job, mapping a thrown diagnostic to ERROR. An exception
 /// escaping a thread's entry function is std::terminate, with none of the
 /// handling bmct::run_thread gives the sequential path, so the parallel
@@ -2413,7 +2493,7 @@ void bmct::note_live_claims(const symex_target_equationt &eq)
   for (const auto &step : eq.SSA_steps)
     if (step.is_assert() && !step.instance.empty())
       live_claims.insert(
-        property_key(*step.source.pc, id2string(step.comment)));
+        property_key(*step.source.pc, id2string(step.comment), step.pointer));
 }
 
 bool bmct::is_dead_copy(const claim_slicer &claim) const
@@ -2696,7 +2776,7 @@ size_t bmct::barren_interleaving_budget() const
 }
 
 /// A k-step strategy clears the store once, before its first phase, and
-/// starts a round at each base case.
+/// starts a round at each base case and each diagnostic pass.
 static void prepare_property_verdicts(const optionst &options)
 {
   if (reports_multi_property_verdict(options))
@@ -2752,7 +2832,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     if (res)
     {
       if (res == P_SATISFIABLE)
-        ++interleaving_failed;
+        keep_failed_interleaving(eq);
 
       // --dead-code-check has to see every interleaving before it can call a
       // branch dead: each *live* probe comes back SAT, so stopping here would
@@ -2845,7 +2925,29 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     }
   }
 
+  restore_failed_interleaving(eq);
   return interleaving_failed > 0 ? P_SATISFIABLE : res;
+}
+
+void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)
+{
+  ++interleaving_failed;
+  if (
+    interleaving_failed == 1 && options.get_bool_option("all-runs") &&
+    !options.get_bool_option("multi-property"))
+  {
+    failed_solver = std::move(runtime_solver);
+    failed_eq = eq;
+  }
+}
+
+void bmct::restore_failed_interleaving(
+  std::shared_ptr<symex_target_equationt> &eq)
+{
+  if (!failed_solver)
+    return;
+  runtime_solver = std::move(failed_solver);
+  eq = std::move(failed_eq);
 }
 
 void bmct::bidirectional_search(
@@ -3626,6 +3728,7 @@ smt_resultt bmct::multi_property_check(
   // multi-property doesn't burn the budget on spurious library-side dereference
   // / overflow checks ahead of the user's real bugs.
   std::vector<size_t> jobs;
+  proof_tallyt proof_tally;
 
   // For coverage info
   auto &reached_claims = symex->goto_functions.reached_claims;
@@ -3781,6 +3884,7 @@ smt_resultt bmct::multi_property_check(
                        &is,
                        &withhold_proofs,
                        &clears_proved_claims,
+                       &proof_tally,
                        &runtime_solver](const size_t &i) {
     //"multi-fail-fast n": stop after first n SATs found. A coverage run has
     // to identify the claim first: only instrumented probes count towards the
@@ -3811,6 +3915,7 @@ smt_resultt bmct::multi_property_check(
     const bool is_goto_cov = is_cov_run || is_dead_code;
     claim_slicer claim(i, false, is_goto_cov, ns);
     claim.run(slice.steps);
+    proof_tally.open(claim);
 
     const property_locationt &claim_ploc = claim.claim_ploc;
     const std::string claim_class =
@@ -3830,8 +3935,8 @@ smt_resultt bmct::multi_property_check(
     }
 
     // Skip a claim already found violated. property_key still merges two
-    // claims of one kind that symex raises at one instruction, such as the
-    // NULL checks of `*p + *q` (discussion #7900).
+    // claims of one kind that symex raises at one instruction, unless they are
+    // about different pointers (discussion #7900).
     bool is_verified = false;
     std::string claim_sig = claim.claim_msg + "\t" + claim.claim_loc;
     if (is_assert_cov)
@@ -3890,7 +3995,7 @@ smt_resultt bmct::multi_property_check(
       if (clears_proved_claims)
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        clear_verified_claims_in_goto(claim, is_goto_cov);
+        proof_tally.close(claim);
       }
       return;
     }
@@ -4323,7 +4428,7 @@ smt_resultt bmct::multi_property_check(
       if (clears_proved_claims)
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        clear_verified_claims_in_goto(claim, is_goto_cov);
+        proof_tally.close(claim);
       }
   };
 
@@ -4360,6 +4465,11 @@ smt_resultt bmct::multi_property_check(
     },
     emit_partial);
 
+  // Only now is every instance of an assertion decided.
+  proof_tally.for_each_proved([this](const claim_slicer &claim) {
+    clear_verified_claims_in_goto(claim, claim.is_goto_cov);
+  });
+
   // A warm run solves nothing, so without this the report shows no solver
   // activity at all and gives no sign of where the verdicts came from.
   log_proof_cache_summary(proof_cache.get());
@@ -4392,6 +4502,13 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
     strategy_owns_property_table(options) &&
     options.get_bool_option("forward-condition");
 
+  // A violation then leaves every other instance undecided. --multi-property
+  // solves each on its own, and the other two phases only report proofs.
+  const bool one_violation_ends_run =
+    !options.get_bool_option("multi-property") &&
+    !options.get_bool_option("forward-condition") &&
+    !options.get_bool_option("inductive-step");
+
   for (const auto &step : eq.SSA_steps)
   {
     if (!step.is_assert())
@@ -4404,11 +4521,17 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
 
     const std::string description = id2string(step.comment);
     const property_locationt loc =
-      classified_location(options, *step.source.pc, description);
-    verdict_table(loc).record(
-      property_key(*step.source.pc, description),
-      property_verdictt::NotChecked,
-      loc);
+      classified_location(options, *step.source.pc, description, step.pointer);
+    const std::string key =
+      property_key(*step.source.pc, description, step.pointer);
+    // --check-vacuity keeps the instances symex discharged.
+    expr2tc cond = step.cond;
+    if (one_violation_ends_run)
+      simplify(cond);
+    if (one_violation_ends_run && !is_true(cond))
+      verdict_table(loc).record_undecided(key, loc);
+    else
+      verdict_table(loc).record(key, property_verdictt::NotChecked, loc);
   }
 
   // A reported check symex never raised is unreachable, which is the answer
@@ -4421,6 +4544,19 @@ void bmct::seed_property_verdicts(const symex_target_equationt &eq) const
 
 void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
 {
+  // Of a k-step strategy's phases, only the base case follows real paths to
+  // the user's assertions: the forward condition skips them, and the inductive
+  // step starts from arbitrary loop states.
+  if (
+    options.get_bool_option("forward-condition") ||
+    options.get_bool_option("inductive-step"))
+    return;
+
+  // A strategy's next k may still reach what this phase does not. base-case
+  // does not tell: a single --multi-property run sets it too.
+  const property_verdictt verdict = has_larger_k(options)
+                                      ? property_verdictt::NotChecked
+                                      : property_verdictt::Passed;
   const bool every_claim = options.get_bool_option("report-unreached-claims");
   std::unordered_set<const goto_programt::instructiont *> reached;
   for (const auto &step : eq.SSA_steps)
@@ -4437,9 +4573,9 @@ void bmct::seed_unreached_claims(const symex_target_equationt &eq) const
           classified_location(options, instruction, description);
         if (loc.property_class.empty() && !every_claim)
           continue;
-        verdict_table(loc).record(
+        verdict_table(loc).record_unreached(
           property_key(instruction, description),
-          property_verdictt::Passed,
+          verdict,
           loc,
           unreached_claim_note);
       }
@@ -4453,10 +4589,7 @@ bool bmct::reports_final_verdict(smt_resultt res) const
   // A k-step run prints one table. A base case deepens rather than concludes
   // -- the loop goes on to k+1 whatever it finds -- and the diagnostic pass
   // runs after the strategy has already given up, so the driver reports both.
-  if (
-    is_bounded_round(options) ||
-    (strategy_owns_property_table(options) &&
-     options.get_bool_option("diagnose-unknown-properties")))
+  if (is_bounded_round(options))
     return false;
 
   if (res == P_SATISFIABLE)

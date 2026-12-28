@@ -12,25 +12,40 @@ public:
   using visitort = std::function<void(const expr2tc &)>;
   using sourcet = std::function<void(const visitort &)>;
 
-  explicit simplify_assumptions(const sourcet &source) : previous(current)
+  /// Rewrites an expression onto the basis the source's conditions are in,
+  /// so a symbol that copies another is looked up as that other.
+  using canonicalt = std::function<void(expr2tc &)>;
+
+  simplify_assumptions(const sourcet &source, const canonicalt &canonical)
+    : previous(current), previous_canonical(current_canonical)
   {
     current = &source;
+    current_canonical = &canonical;
   }
 
   ~simplify_assumptions()
   {
     current = previous;
+    current_canonical = previous_canonical;
   }
 
-  /// The live conditions, and \p cond besides.
-  explicit simplify_assumptions(const expr2tc &cond)
-    : previous(current),
-      extended([cond, outer = current](const visitort &visit) {
-        visit(cond);
-        if (outer)
-          (*outer)(visit);
-      })
+  static void canonicalise(expr2tc &e)
   {
+    if (current_canonical)
+      (*current_canonical)(e);
+  }
+
+  /// The live conditions, and \p cond besides, on the same canonical basis.
+  explicit simplify_assumptions(const expr2tc &cond)
+    : previous(current), previous_canonical(current_canonical)
+  {
+    expr2tc canonical = cond;
+    canonicalise(canonical);
+    extended = [canonical, outer = current](const visitort &visit) {
+      visit(canonical);
+      if (outer)
+        (*outer)(visit);
+    };
     current = &extended;
   }
 
@@ -46,6 +61,8 @@ public:
 
 private:
   static thread_local const sourcet *current;
+  static thread_local const canonicalt *current_canonical;
   const sourcet *previous;
+  const canonicalt *previous_canonical;
   sourcet extended;
 };

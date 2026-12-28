@@ -25,6 +25,7 @@ CC_DIAGNOSTIC_POP()
 
 #include <clang-cpp-frontend/clang_cpp_convert.h>
 #include <clang-cpp-frontend/clang_cpp_exception_id.h>
+#include <util/config/config.h>
 #include <util/expr/expr_util.h>
 #include <util/message/message.h>
 #include <util/irep/std_code.h>
@@ -382,19 +383,25 @@ bool clang_cpp_convertert::get_type(
     if (get_type(mpt.getPointeeType(), sub_type))
       return true;
 
+    // The type of &Derived::x keeps the qualifier as written, even when x is a
+    // member of Base; only the canonical type names Base ([expr.unary.op]/3).
+    const auto &canonical = static_cast<const clang::MemberPointerType &>(
+      *mpt.getCanonicalTypeInternal());
+
     typet class_type;
 #if CLANG_VERSION_MAJOR >= 22
     // Member-pointer qualifier is always a class type; assert before the
     // (asserting) getAsType() call so a violation surfaces here.
     assert(
-      mpt.getQualifier().getKind() == clang::NestedNameSpecifier::Kind::Type);
-    if (get_type(*mpt.getQualifier().getAsType(), class_type))
+      canonical.getQualifier().getKind() ==
+      clang::NestedNameSpecifier::Kind::Type);
+    if (get_type(*canonical.getQualifier().getAsType(), class_type))
       return true;
 #elif CLANG_VERSION_MAJOR >= 21
-    if (get_type(*mpt.getQualifier()->getAsType(), class_type))
+    if (get_type(*canonical.getQualifier()->getAsType(), class_type))
       return true;
 #else
-    if (get_type(*mpt.getClass(), class_type))
+    if (get_type(*canonical.getClass(), class_type))
       return true;
 #endif
 
@@ -951,6 +958,26 @@ record_primitive_exception_ids(exprt &throw_expr, const namespacet &ns)
   for (std::size_t i = 0; i < ids.size(); i++)
     exception_list.get_sub()[i].id(ids[i]);
   throw_expr.set("exception_list", exception_list);
+}
+
+/// The type of std::type_info's second field, __impl (a `const void *`).
+/// pointer_type() is an integer type, which gives the struct a field of the
+/// wrong sort under Z3 (#13438).
+static typet type_info_impl_type(const namespacet &ns, const typet &t)
+{
+  const typet &followed = ns.follow(t);
+  if (followed.is_struct() && to_struct_type(followed).components().size() > 1)
+    return to_struct_type(followed).components()[1].type();
+  return pointer_typet(empty_typet());
+}
+
+/// C++23 extends every temporary of a range-for's initializer to the end of
+/// the loop (P2718R0, [class.temporary]), not only the one the range
+/// reference binds to: mark the range declaration so goto_convert keeps them.
+static void mark_range_declaration(exprt &decl)
+{
+  if (config.language.cpp_std >= cxx_stdt::cpp23)
+    decl.location().set("#extends_all_temporaries", true);
 }
 
 bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
@@ -1684,17 +1711,18 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         pointer_typet(char_type()));
     }
 
+    const typet impl_type = type_info_impl_type(ns, t);
     exprt sym("struct", t);
     sym.copy_to_operands(name);
     if (vtable_read.is_not_nil())
     {
       // Reading the vtable pointer dereferences the operand, so a null operand
       // faults here (modelling std::bad_typeid). Cast to the field type.
-      gen_typecast(ns, vtable_read, pointer_type());
+      gen_typecast(ns, vtable_read, impl_type);
       sym.copy_to_operands(vtable_read);
     }
     else
-      sym.copy_to_operands(gen_zero(pointer_type()));
+      sym.copy_to_operands(gen_zero(impl_type));
 
     new_expr = typeid_object(sym, type_name, stmt, vtable_read.is_not_nil());
     break;
@@ -1704,19 +1732,20 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::LambdaExpr &lambda_expr =
       static_cast<const clang::LambdaExpr &>(stmt);
 
-    get_struct_union_class(*lambda_expr.getLambdaClass());
-
     // Construct a new object of the lambda class
     typet lambda_class_type;
 
     clang::CXXRecordDecl *lambda_class = lambda_expr.getLambdaClass();
 #if CLANG_VERSION_MAJOR >= 22
-    clang::QualType lambda_qual_type =
-      lambda_class->getASTContext().getCanonicalTagType(lambda_class);
-    if (get_type(*lambda_qual_type.getTypePtr(), lambda_class_type))
+    const clang::Type *lambda_type = lambda_class->getASTContext()
+                                       .getCanonicalTagType(lambda_class)
+                                       .getTypePtr();
 #else
-    if (get_type(*lambda_class->getTypeForDecl(), lambda_class_type))
+    const clang::Type *lambda_type = lambda_class->getTypeForDecl();
 #endif
+    if (
+      get_struct_union_class(*lambda_class) ||
+      get_type(*lambda_type, lambda_class_type))
       return true;
 
     exprt sym("struct", lambda_class_type);
@@ -1803,6 +1832,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     exprt range;
     if (get_expr(*cxxfor.getRangeStmt(), range))
       return true;
+    mark_range_declaration(range.op0());
 
     exprt begin;
     if (get_expr(*cxxfor.getBeginStmt(), begin))
@@ -2249,9 +2279,13 @@ clang_cpp_convertert::nontrivial_destructor(const clang::CXXRecordDecl *rec)
   const clang::CXXDestructorDecl *d = rec ? rec->getDestructor() : nullptr;
   if (!d || d->isTrivial())
     return nullptr;
-  std::string name, id;
-  get_decl_name(*d, name, id);
-  return ns.lookup(irep_idt(id));
+  // ~X may have no symbol yet, e.g. when converting a method of X whose
+  // signature names a template over X destroys an X member first (#13442):
+  // declare it from its signature, as get_member_expr does.
+  const symbolt *sym = nullptr;
+  if (get_method_declaration(*d, sym))
+    return nullptr;
+  return sym;
 }
 
 static code_function_callt destructor_call(const symbolt &sym, exprt arg)
@@ -4248,15 +4282,6 @@ bool clang_cpp_convertert::is_copy_or_move_ctor(const clang::DeclContext &dcxt)
 {
   if (const auto *ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(&dcxt))
     return ctor->isCopyOrMoveConstructor();
-
-  return false;
-}
-
-bool clang_cpp_convertert::is_defaulted_ctor(const clang::CXXMethodDecl &md)
-{
-  if (const auto *ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(&md))
-    if (ctor->isDefaulted())
-      return true;
 
   return false;
 }

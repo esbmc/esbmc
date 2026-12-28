@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: LAST.get\(\) == -1$
+^VERIFICATION FAILED$

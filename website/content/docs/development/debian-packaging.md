@@ -186,8 +186,11 @@ A CMake project needs almost nothing beyond the sequencer:
 Add an `override_dh_auto_configure` only if you must pass CMake flags. With
 `debhelper-compat (= 14)`, `dh` exports `SOURCE_DATE_EPOCH` and handles
 reproducible-build concerns for you — never embed the build machine's wall-clock
-time. (ESBMC's version string uses the git hash, not a build timestamp, so there
-is nothing extra to do here.)
+time. ESBMC does embed one: the build ID that `esbmc --git-hash` prints is
+written by `scripts/buildidobj.py` as `ESBMC built from <git hash> <date> by
+<user>@<host>`, with `no-hash` outside a git checkout. The script reads the
+current time and ignores `SOURCE_DATE_EPOCH`, so a reproducible package needs a
+patch to it.
 
 ### Building in a clean sid chroot with sbuild
 

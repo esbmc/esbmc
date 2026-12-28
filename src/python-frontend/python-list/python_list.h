@@ -51,7 +51,8 @@ public:
     const std::string &input,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   static exprt build_split_list(
     python_converter &converter,
@@ -59,7 +60,8 @@ public:
     const exprt &input_expr,
     const std::string &separator,
     long long count,
-    bool from_right = false);
+    bool from_right = false,
+    bool bytes = false);
 
   exprt get();
 
@@ -210,6 +212,7 @@ public:
    * build_bool_mask_row_select_symbolic (identified by its `tag-` prefix,
    * mirroring tuple_handler::is_tuple_type).
    */
+  static bool is_bool_mask_rows_type(const type2tc &type);
   static bool is_bool_mask_rows_type(const typet &type);
 
   /**
@@ -618,7 +621,8 @@ public:
 
   void handle_subscript_assign_none(
     const exprt &list_expr,
-    const nlohmann::json &slice_node);
+    const nlohmann::json &slice_node,
+    exprt value);
 
   size_t
   eq_float_type_id(const std::string &lhs_id, const std::string &rhs_id) const;
@@ -633,10 +637,21 @@ public:
   /// Whether @p list may hold a number of another type than the int, float or
   /// bool @p item, which can still equal it (1 == 1.0).
   bool may_equal_other_number_type(const exprt &item, const exprt &list) const;
+  /// Whether `item in list` compares a str or None with values held as
+  /// `str | None`, which list_contains compares by their pointer cells' bytes:
+  /// @p item is one, or @p list records one and only str and None besides.
+  bool compares_optional_str(const exprt &item, const exprt &list) const;
+  /// `item in list` for a str or None @p item, by the value each element holds.
+  exprt contains_optional_str(const exprt &item, const exprt &list);
   bool holds_list_lookalike(
     const std::string &list_id,
     bool if_unrecorded,
     int depth) const;
+  /// A list of @p tuples' tuples, each copied to a list marked as a tuple,
+  /// when @p tuples records only tuple structs and @p other only lists;
+  /// @p tuples otherwise.
+  const symbolt &
+  tuples_as_marked_lists(const symbolt &tuples, const symbolt &other);
   bool compares_as_lists(
     const exprt &item,
     const symbolt &item_copy,
@@ -652,6 +667,15 @@ public:
     const locationt &loc,
     const exprt &start = from_integer(0, long_long_int_type()),
     const exprt &end = from_integer(INT64_MAX, long_long_int_type()));
+  /// Calls @p model (find_number's or count_number's) on @p item and @p list,
+  /// with @p bounds appended to the arguments.
+  exprt call_number_model(
+    const std::string &model,
+    const exprt &item,
+    const exprt &list,
+    const std::string &operation,
+    const locationt &loc,
+    const std::vector<exprt> &bounds = {});
   static exprt is_absent(const exprt &index);
   exprt raise_if_absent(const exprt &index, const locationt &loc);
 
@@ -679,6 +703,14 @@ public:
    * Otherwise both are left unchanged.
    */
   void retype_element_store(exprt &lhs, exprt &rhs);
+
+  /// For `x = xs[i]` with a `void *` x read from a list whose element type
+  /// was lost, store the element's type_id in item_type_id_symbol(x), so
+  /// isinstance(x, list) can read it.
+  void record_item_type(const exprt &lhs, const exprt &rhs, codet &block);
+
+  /// The symbol record_item_type stores @p var's element type_id in, if any.
+  static std::string item_type_id_symbol(const exprt &var);
 
   bool has_shared_payload(const typet &type) const;
 
@@ -733,6 +765,34 @@ public:
     const nlohmann::json &op,
     const exprt &other_list);
 
+  /// `xs += ys` extends xs in place, so an alias of xs sees the new items;
+  /// `xs + ys` builds a new list.
+  exprt build_add_list_call(
+    const exprt &lhs,
+    const exprt &rhs,
+    const nlohmann::json &element);
+
+  /// `xs *= n` repeats xs in place, so an alias of xs sees the new items;
+  /// `xs * n` builds a new list.
+  exprt build_repeat_list_call(
+    const nlohmann::json &left_node,
+    const nlohmann::json &right_node,
+    const exprt &lhs,
+    const exprt &rhs);
+
+  /// The list the augmented assignment @p element updates in place, @p lhs
+  /// being its target: the target's symbol, or for an attribute a temp that
+  /// points at the same list. Null for any other statement or target.
+  const symbolt *
+  in_place_target(const exprt &lhs, const nlohmann::json &element);
+
+  /// Replaces the items of @p target with those of @p result, a list built
+  /// apart from it, keeping @p target the same object.
+  void replace_items(
+    const symbolt &target,
+    const exprt &result,
+    const nlohmann::json &element);
+
   // Build: result = lhs + rhs   (concatenation)
   exprt build_concat_list_call(
     const exprt &lhs,
@@ -744,6 +804,13 @@ public:
   std::vector<exprt> literal_elems_for_variable_list(
     const nlohmann::json *source_node,
     const exprt &source_list);
+
+  /// The elements of the list display @p node, which @p list_operand holds.
+  std::vector<exprt>
+  display_elems(const nlohmann::json &node, const exprt &list_operand);
+  /// The first of display_elems, or the first `elts` entry converted.
+  exprt
+  first_display_elem(const nlohmann::json &node, const exprt &list_operand);
 
   /// True when a list's declaring literal still describes its contents.
   bool literal_still_describes_list(
@@ -796,14 +863,19 @@ public:
     const exprt &index,
     const nlohmann::json &element);
 
+  /// A constructed class instance arrives as a value struct; the element read
+  /// expects a reference. Box it so the two agree (#7685).
+  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
+
   /**
    * @brief Inside a try body, raises a catchable IndexError ahead of a pop()
    * whose list is empty or whose index is out of range, before
-   * __ESBMC_list_pop asserts it
+   * __ESBMC_list_pop asserts it; returns the index the call is to read
    */
-  void guard_pop_index(
+  exprt guard_pop_index(
     const symbolt &list,
     const exprt &index,
+    const nlohmann::json &element,
     const locationt &location);
 
   /// Whether storing a `new_type` value into an element read as `old_type`
@@ -892,7 +964,7 @@ public:
     const nlohmann::json &element);
 
   /**
-   * @brief Emit a __ESBMC_list_copy_shallow call producing a shallow copy of
+   * @brief Emit a __ESBMC_list_copy_shallow_sz call producing a shallow copy of
    * src_list (Python copy semantics: scalar elements get independent buffers,
    * nested containers stay shared). Used by tuple(list), which must snapshot
    * the source so later list mutations do not show through the tuple.
@@ -905,6 +977,14 @@ public:
     const exprt &src_list,
     const nlohmann::json &element,
     const std::string &model = "__ESBMC_list_copy_shallow_sz");
+
+  /// Whether @p seq is a str, or a conditional with a str arm.
+  static bool may_be_str(const exprt &seq);
+
+  /// reversed(@p value) for a str: a new list of its one-character strs, last
+  /// first. An arm of a conditional @p value that is a list is reversed as
+  /// one.
+  exprt build_reversed_str_call(const exprt &value);
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -1101,6 +1181,16 @@ private:
     const locationt &loc,
     codet &target_block);
 
+  /// Asserts that list element @p item, a PyObject pointer, holds @p elem_type.
+  void check_element_type(
+    const exprt &item,
+    const typet &elem_type,
+    const locationt &loc,
+    codet &target_block);
+
+  typet noted_member_elem_type(const exprt &array, typet &elem_type);
+  exprt check_noted_element(const exprt &list_at_call, const typet &noted);
+
   /// `in`, count(), index() and remove() call __eq__ on the items they
   /// compare, and a set's lookup calls __hash__ first; the models compare
   /// without them.
@@ -1236,10 +1326,6 @@ private:
     const exprt &rhs,
     const exprt &converted_lhs,
     const exprt &converted_rhs);
-
-  /// A constructed class instance arrives as a value struct; the element read
-  /// expects a reference. Box it so the two agree (#7685).
-  exprt as_object_reference(const nlohmann::json &op, const exprt &elem);
 
   list_elem_info
   get_tagged_element_info(const nlohmann::json &op, const exprt &elem);

@@ -286,13 +286,7 @@ void python_class_builder::get_members(
   symbolt *const class_sym = ensure_sym(pc_.name());
   std::string saved_class_name = conv_.current_class_name_;
   if (conv_.current_class_name_.empty())
-  {
-    // Extract class name from struct tag (e.g., "tag-int" -> "int")
-    std::string class_name = st.tag().as_string();
-    if (class_name.starts_with("tag-"))
-      class_name = class_name.substr(4);
-    conv_.current_class_name_ = class_name;
-  }
+    conv_.current_class_name_ = python_converter::class_name_of(st);
 
   refuse_dropped_statements(conv_, cls_);
   for (const auto &n : cls_.at("body"))
@@ -514,16 +508,20 @@ void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
 
       // Seed from the class attribute, not the class body's value: a store
       // such as `C.attr = v`, e.g. from a class decorator, may have rebound
-      // it.
+      // it, and the value may read a name only the class body binds. A str
+      // attribute is a char array and its component a char*.
       symbol_id attr_sid;
       attr_sid.set_filename(mod);
       attr_sid.set_class(conv_.current_class_name_);
       attr_sid.set_object(attr);
       const symbolt *class_attr =
         conv_.symbol_table_.find_symbol(attr_sid.to_string());
+      const bool by_address =
+        class_attr && (is_unpacking_assign(n) ||
+                       type_utils::is_string_type(class_attr->get_type()));
       exprt value = class_attr && class_attr->get_type() == comp_type
                       ? symbol_expr(*class_attr)
-                    : class_attr && is_unpacking_assign(n)
+                    : by_address
                       ? conv_.get_string_handler().get_array_base_address(
                           symbol_expr(*class_attr))
                       : conv_.get_expr(n["value"]);

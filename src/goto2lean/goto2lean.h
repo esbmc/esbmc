@@ -32,7 +32,7 @@ public:
 
   std::string translate();
 
-private:
+protected:
   using instructiont = goto_programt::instructiont;
 
   struct vart
@@ -85,6 +85,7 @@ private:
 
   functiont *cur = nullptr;
 
+  void collect_entry();
   void collect(const std::string &id, std::set<std::string> &on_stack);
   void check_startup_code() const;
   std::string translate_function(const std::string &id);

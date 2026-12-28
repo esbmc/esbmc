@@ -62,12 +62,12 @@ VERIFICATION FAILED
 ```
 
 The default bit-vector encoding also refutes the assertion in under a second
-here, with Bitwuzla (`a = b = c = 2147483647`) and with Z3 (`a = b = 32`,
-`c = 1073741827`): the operands are 128-bit values, the widest `_BitInt` the C
+here, with Bitwuzla (`a = b = c = 2147483647`) and with Z3 (`a = 1518046455`,
+`b = 1922864607`, `c = 527422178`): the operands are 128-bit values, the widest `_BitInt` the C
 frontend accepts in this build (wider ones are rejected with `signed _BitInt of
 bit sizes greater than 128 not supported`).
 
-## Key Takeaways:
+## Key takeaways
 
 - Both encodings refute this assertion; the integer encoding's counterexample
   uses small values that are easy to read and to turn into a test case.
@@ -92,8 +92,8 @@ int main() {
 }
 ```
 
-The bit-vector encoding produces this counterexample, which indicates an
-overflow:
+The bit-vector encoding (Bitwuzla here) produces this counterexample, in which
+`a + b` overflows:
 
 ```
 [Counterexample]
@@ -101,19 +101,18 @@ overflow:
 
 State 1 file example2.c line 4 column 3 function main thread 0
 ----------------------------------------------------
-  a = 1442565055 (01010101 11111011 11001011 10111111)
+  a = 2147483647 (01111111 11111111 11111111 11111111)
 
 State 2 file example2.c line 5 column 3 function main thread 0
 ----------------------------------------------------
-  b = 1103420819 (01000001 11000100 11011101 10010011)
+  b = 2147483647 (01111111 11111111 11111111 11111111)
 
 State 4 file example2.c line 9 column 3 function main thread 0
 ----------------------------------------------------
 Violated property:
   file example2.c line 9 column 3 function main
   assertion (a + b) > 0
-  a + b > 0
-
+...
 
 VERIFICATION FAILED
 ```
@@ -162,8 +161,7 @@ State 4 file example3.c line 11 column 3 function main thread 0
 Violated property:
   file example3.c line 11 column 3 function main
   assertion a <= INT_MAX - b
-  a <= 2147483647 - b
-
+...
 
 VERIFICATION FAILED
 ```
@@ -197,7 +195,7 @@ example3-test: example3-test.c:11: int main(): Assertion `a <= INT_MAX - b' fail
 Aborted (core dumped)
 ```
 
-## Key Observations:
+## Key observations
 
 - Bit-vector encoding detects the overflow directly.
 - The integer encoding misses it unless overflow is checked, by

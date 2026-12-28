@@ -12,6 +12,7 @@
 #include <util/base/numbering.h>
 #include <util/expr/type_byte_size.h>
 #include <util/persistent_map.h>
+#include <unordered_set>
 
 /** Code for tracking "value sets" across assignments in ESBMC.
  *
@@ -301,7 +302,7 @@ public:
    *  of 404 into an array of integers gives an alignment guarentee of 4 bytes,
    *  not 404.
    *
-   *  For arrays, this is the element size.
+   *  For arrays, this is the element size, or 1 if the elements have no size.
    *  For structs, I imagine it's the machine word size (?). Depends on padding.
    *  For integers / other things, it's the machine / word size (?).
    */
@@ -318,7 +319,8 @@ public:
     if (is_array_type(t))
     {
       const array_type2t &arr = to_array_type(t);
-      return type_byte_size_default(arr.subtype, 8).to_uint64();
+      return std::max<uint64_t>(
+        type_byte_size_default(arr.subtype, 8).to_uint64(), 1);
     }
 
     return 8;
@@ -469,7 +471,20 @@ public:
    *  @return True when the erase succeeds, false otherwise. */
   bool erase(const std::string &name)
   {
-    return values.erase(name);
+    return !carried.count(name) && values.erase(name);
+  }
+
+  /** Record the current set of @p sym under the SSA name @p generation too,
+   *  when it is a pointer-width integer that holds an object's address: a
+   *  propagated copy of that generation outlives the set of @p sym (#13398). */
+  void record_generation(const expr2tc &sym, const expr2tc &generation);
+
+  /** Whether record_generation() stored a set for @p sym. */
+  bool has_generation(const symbol2t &sym) const
+  {
+    return (sym.rlevel == symbol2t::renaming_level::level2 ||
+            sym.rlevel == symbol2t::renaming_level::level2_global) &&
+           values.find(sym.get_symbol_name()) != nullptr;
   }
 
   /** Remove the value sets of an object of @p type named @p id: its own and
@@ -480,6 +495,14 @@ public:
     const std::string &id,
     const type2tc &type,
     const std::string &suffix = "");
+
+  /** Record that a propagated value reads the object @p id, of @p type, at a
+   *  generation it may outlive. The read resolves against the object's current
+   *  entries, so its integer ones keep every target from now on (#13398), as
+   *  do the pointers in its arrays (#13564). Other pointers are left out: every
+   *  later update of one would become weak. */
+  void
+  carry(const std::string &id, const type2tc &type, const std::string &suffix);
 
   /** Get the set of things that an expression might point at. Interprets the
    *  given expression, making note of all the pointer variables used by it,
@@ -527,12 +550,7 @@ public:
   /** Delete the value set for the given variable name and suffix. */
   void del_var(const std::string &id, const std::string &suffix)
   {
-    if (suffix.empty())
-    {
-      values.erase(id);
-      return;
-    }
-    values.erase(concat_key(id, suffix));
+    erase(suffix.empty() ? id : concat_key(id, suffix));
   }
 
   /** The map key is `identifier + suffix`. The suffix is empty on the
@@ -557,8 +575,9 @@ public:
   }
 
   /** Overwrite (merge=false) or union-into (merge=true) the object map
-   *  recorded for the given entry. Only a genuine change writes the map, so a
-   *  no-op update never breaks the record's structural sharing. */
+   *  recorded for the given entry; a carried one is always merged. Only a
+   *  genuine change writes the map, so a no-op update never breaks the
+   *  record's structural sharing. */
   bool update_object_map(const entryt &e, const object_mapt &om, bool merge)
   {
     irep_idt key = entry_key(e);
@@ -574,7 +593,7 @@ public:
     // superseded (overwrite) or unioned into a fresh copy (merge), so copying
     // it off `cur` would be wasted.
     entryt upd(cur->identifier, cur->suffix);
-    if (merge)
+    if (merge || carried.count(id2string(key)))
     {
       upd.object_map = cur->object_map;
       if (!make_union(upd.object_map, om))
@@ -719,9 +738,9 @@ public:
    *         of a constant aggregate is still selected, since navigating to it
    *         inserts nothing by itself.
    */
-  /// Stop an operand whose set is only `unknown` from vetoing the other's;
-  /// the `unknown` moves into @p dest. See
-  /// docs/design/pointer-integer-provenance.md.
+  /// Stop an operand whose set is only `unknown`, or only what an integer
+  /// constant gets, from vetoing the other's; `unknown` moves into @p dest.
+  /// See docs/design/pointer-integer-provenance.md.
   void retire_objectless_operand(
     object_mapt &op0_set,
     object_mapt &op1_set,
@@ -740,12 +759,21 @@ public:
     bool under_deref = true) const;
 
 private:
+  /** get_value_set_rec for \p ifval: the union of its arms. */
+  void get_if_value_set(
+    const if2t &ifval,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type,
+    bool under_deref) const;
+
   /** get_value_set_rec for a typecast or bitcast \p expr. */
   void get_cast_value_set(
     const expr2tc &expr,
     object_mapt &dest,
     const std::string &suffix,
-    const type2tc &original_type) const;
+    const type2tc &original_type,
+    bool under_deref) const;
 
   /** Record in \p o, whose offset into the struct \p object is known, the
    *  bytes of the array member of type \p array_type it is indexed into. */
@@ -838,6 +866,15 @@ protected:
     const std::string &suffix,
     const type2tc &original_type) const;
 
+  /// The objects a pointer among the bytes of @p value, of type @p type and
+  /// reached by @p suffix, may point to, with unknown offsets.
+  void get_written_bytes_value_set(
+    const expr2tc &value,
+    const type2tc &type,
+    const std::string &suffix,
+    object_mapt &dest,
+    const type2tc &original_type) const;
+
   /// Returns false, leaving dest alone, when no source member lies under
   /// the suffix.
   bool get_reshaped_aggregate_value_set(
@@ -916,6 +953,9 @@ public:
    *  consistent within a single goto_symex state's lifetime, and each
    *  symex thread owns its own state. */
   static thread_local object_numberingt object_numbering;
+
+  /** Keys of the entries carry() has marked. */
+  static thread_local std::unordered_set<std::string> carried;
   static thread_local object_number_numberingt obj_numbering_refset;
 
   /** Storage for all the value sets for all the variables in the program. See

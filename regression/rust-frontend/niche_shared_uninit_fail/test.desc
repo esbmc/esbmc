@@ -1,0 +1,5 @@
+CORE
+main.rs
+--multi-property
+^  read of uninitialised memory$
+^VERIFICATION FAILED$

@@ -214,7 +214,7 @@ FAILED test_h.py::test_h[4] - AssertionError
 
 - `__VERIFIER_nondet_int()` → Python int
 - `__VERIFIER_nondet_bool()` → Python True/False
-- `__VERIFIER_nondet_float()` → Python float
+- `__VERIFIER_nondet_float()` → Python float, written as the shortest literal that reads back as the same double, so a replayed value is bit-identical; `-0.0` keeps its sign, and NaN and the infinities are written as `float('nan')`, `float('inf')` and `float('-inf')` ([#12092](https://github.com/esbmc/esbmc/pull/12092))
 - `__VERIFIER_nondet_str()` → Python string
 - `nondet_list()` → Python list
 - `nondet_dict()` → Python dict

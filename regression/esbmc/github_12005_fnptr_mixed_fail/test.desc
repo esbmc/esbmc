@@ -1,0 +1,6 @@
+CORE
+main.c
+--havoc-undefined-functions
+^  file .*main\.c line 17 column 3 function main$
+^  assertion r == 8$
+^VERIFICATION FAILED$

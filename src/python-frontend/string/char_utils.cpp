@@ -1,6 +1,7 @@
 #include "char_utils.h"
 
 #include <python-frontend/python_expr_builder.h>
+#include <python-frontend/type/type_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
 #include <util/irep/std_types.h>
@@ -18,7 +19,7 @@ bool is_char_array_of_length(const typet &type, std::size_t expected_length)
     return false;
 
   const auto &array_type = to_array_type(type);
-  if (array_type.subtype() != char_type())
+  if (!type_utils::is_char_integer(array_type.subtype()))
     return false;
 
   if (!array_type.size().is_constant())
@@ -37,7 +38,7 @@ bool try_get_single_char_expr(
   exprt &char_expr,
   bool allow_void_pointer)
 {
-  if (expr.type() == char_type())
+  if (type_utils::is_char_integer(expr.type()))
   {
     char_expr = expr;
     return true;
@@ -52,8 +53,9 @@ bool try_get_single_char_expr(
   }
 
   if (
-    allow_void_pointer && expr.type().is_pointer() &&
-    (expr.type().subtype().is_nil() || expr.type().subtype().id() == "empty"))
+    allow_void_pointer &&
+    (python_expr::is_void_pointer(expr.type()) ||
+     (expr.type().is_pointer() && expr.type().subtype().is_nil())))
   {
     exprt char_ptr = build_typecast(expr, pointer_typet(char_type()));
     char_expr = build_dereference(char_ptr, char_type());

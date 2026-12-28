@@ -36,7 +36,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     const code_function_callt &call =
       to_code_function_call(to_code(iterable_expr));
 
-    if (call.type() == list_type)
+    if (type_handler::is_list_type(call.type()))
     {
       // Create temporary variable for the list
       symbolt &tmp_var_symbol = converter_.create_tmp_symbol(
@@ -61,7 +61,9 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
     }
   }
   // Check for empty list early
-  else if (iterable_expr.type() == list_type && iterable_expr.is_symbol())
+  else if (
+    type_handler::is_list_type(iterable_expr.type()) &&
+    iterable_expr.is_symbol())
   {
     const std::string &list_id = iterable_expr.identifier().as_string();
     if (elem_types().size(list_id) == 0)
@@ -75,7 +77,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // Infer loop variable type from iterable
   typet loop_var_type;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     // For list iteration, we need to determine the element type from type_map
     loop_var_type = iterable_expr.type(); // default
@@ -122,7 +124,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // 5. Get length of iterable
   exprt length_expr;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -193,7 +195,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 
   // Get current element: loop_var = iterable[i]
   exprt current_element;
-  if (iterable_expr.type() == list_type)
+  if (type_handler::is_list_type(iterable_expr.type()))
   {
     // For lists, determine the actual element type from type map
     typet actual_elem_type = loop_var_type;
@@ -598,9 +600,18 @@ exprt python_list::checked_element(
   decl.copy_to_operands(list_at);
   decl.location() = loc;
   target_block.copy_to_operands(decl);
+  check_element_type(build_symbol(at), elem_type, loc, target_block);
+  return build_symbol(at);
+}
 
+void python_list::check_element_type(
+  const exprt &item,
+  const typet &elem_type,
+  const locationt &loc,
+  codet &target_block)
+{
   const exprt stored = build_equal(
-    build_deref_member(build_symbol(at), "type_id", size_type()),
+    build_deref_member(item, "type_id", size_type()),
     converter_.get_type_handler().tagged_scalar_type_id(elem_type));
   code_assertt check(stored);
   check.location() = loc;
@@ -611,7 +622,6 @@ exprt python_list::checked_element(
   code_assumet assume(stored);
   assume.location() = loc;
   target_block.copy_to_operands(assume);
-  return build_symbol(at);
 }
 
 void python_list::assign_unpack_target(

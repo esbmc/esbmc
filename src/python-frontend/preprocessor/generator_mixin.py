@@ -11,9 +11,17 @@ from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
+from preprocessor.binding_sites import has_yield
+from preprocessor.receiver_classes import _assign as store
 from preprocessor.rejection import attach_location
+from preprocessor.unread_loop_targets import keeps_target
 
 CONTRACT_CLAUSES = ("__ESBMC_requires", "__ESBMC_ensures")
+
+
+def load(name):
+    """A read of the variable `name`."""
+    return ast.Name(id=name, ctx=ast.Load())
 
 
 def _is_contract_clause_call(expr):
@@ -252,7 +260,8 @@ class GeneratorMixin:
 
     @staticmethod
     def _outer_stored_names(module):
-        """The names that @p module stores other than as a comprehension target."""
+        """The names that @p module binds other than as a comprehension target:
+        by assignment, import, def or class (#12901)."""
         in_comprehension = {}
         stored = {}
         for node in ast.walk(module):
@@ -262,6 +271,11 @@ class GeneratorMixin:
                         in_comprehension[name.id] = in_comprehension.get(name.id, 0) + 1
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 stored[node.id] = stored.get(node.id, 0) + 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stored[node.name] = stored.get(node.name, 0) + 1
+            elif isinstance(node, ast.alias) and node.name != "*":
+                bound = node.asname or node.name.split(".")[0]
+                stored[bound] = stored.get(bound, 0) + 1
         return {name for name, count in stored.items() if count > in_comprehension.get(name, 0)}
 
     def _rename_shadowing_targets(self, node):
@@ -408,6 +422,9 @@ class GeneratorMixin:
                 body=loop_body,
                 orelse=[],
             )
+            if (isinstance(generator.target, ast.Name)
+                    and not keeps_target(node, generator.target.id)):
+                for_stmt.esbmc_unread_target = True
             self.ensure_all_locations(for_stmt, node)
             loop_body = iter_prefix + [for_stmt]
 
@@ -986,17 +1003,12 @@ class GeneratorMixin:
         return stmts
 
     @staticmethod
-    def _has_yield(node):
-        """Return True if node contains a Yield or YieldFrom expression."""
-        return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
-
-    @staticmethod
     def _collect_post(stmts, start):
         """Collect stmts[start:] up to (not including) the first yield-containing statement."""
         post = []
         j = start
         while j < len(stmts):
-            if GeneratorMixin._has_yield(stmts[j]):
+            if has_yield(stmts[j]):
                 break
             post.append(stmts[j])
             j += 1
@@ -1033,9 +1045,10 @@ class GeneratorMixin:
         A blacklisted next(g) is left alone, so it stays unsupported."""
         gen_defs = {
             n.name: n
-            for n in ast.walk(node) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and self._has_yield(n) and not self._is_recursive_call(n.name, n.body)
-            and not self._has_early_return_before_yield(n.body)
+            for n in ast.walk(node)
+            if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and has_yield(n)
+                and not self._is_recursive_call(n.name, n.body)
+                and not self._has_early_return_before_yield(n.body))
         }
         self._split_next_augassigns(node, gen_defs)
         whole_value = {
@@ -1781,12 +1794,6 @@ class GeneratorMixin:
         keys = f"ESBMC_srtk_{n}"
         rev = f"ESBMC_srtr_{n}"
 
-        def store(name, value):
-            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
-
-        def load(name):
-            return ast.Name(id=name, ctx=ast.Load())
-
         def num(value):
             return ast.Constant(value=value)
 
@@ -1931,12 +1938,6 @@ class GeneratorMixin:
         cur = f"ESBMC_mmcur_{n}"
         cur_key = f"ESBMC_mmcurk_{n}"
         default_name = f"ESBMC_mmdef_{n}"
-
-        def store(name, value):
-            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
-
-        def load(name):
-            return ast.Name(id=name, ctx=ast.Load())
 
         bind_key = self._binds_key(key_kw.value)
 
@@ -2942,23 +2943,20 @@ class GeneratorMixin:
             )
         ]
 
+        # A whole row is compared, so a row that is a list or of another
+        # length is not equal to the tuple.
         for row_idx, tuple_node in enumerate(tuple_rows):
-            for col_idx, value_node in enumerate(tuple_node.elts):
-                lhs = ast.Subscript(
-                    value=ast.Subscript(
-                        value=ast.Name(id=left_side.id, ctx=ast.Load()),
-                        slice=ast.Constant(value=row_idx),
-                        ctx=ast.Load(),
-                    ),
-                    slice=ast.Constant(value=col_idx),
-                    ctx=ast.Load(),
-                )
-                checks.append(
-                    ast.Compare(
-                        left=lhs,
-                        ops=[ast.Eq()],
-                        comparators=[copy.deepcopy(value_node)],
-                    ))
+            lhs = ast.Subscript(
+                value=ast.Name(id=left_side.id, ctx=ast.Load()),
+                slice=ast.Constant(value=row_idx),
+                ctx=ast.Load(),
+            )
+            checks.append(
+                ast.Compare(
+                    left=lhs,
+                    ops=[ast.Eq()],
+                    comparators=[copy.deepcopy(tuple_node)],
+                ))
 
         # An empty literal (``x == []``) yields a single ``len(x) == 0`` check.
         # A one-value ``BoolOp(And)`` is degenerate AST that lowers to a

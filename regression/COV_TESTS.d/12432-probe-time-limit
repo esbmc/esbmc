@@ -1,0 +1,4 @@
+regression/bitwuzla/github_12432_probe_limit
+regression/bitwuzla/github_12432_probe_limit_fail
+regression/z3/github_12432_probe_limit
+regression/z3/github_12432_probe_limit_fail

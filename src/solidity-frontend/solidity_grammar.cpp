@@ -198,6 +198,15 @@ bool is_sol_library_function(const int ref_id)
   return false;
 }
 
+bool is_sol_free_function(const int ref_id)
+{
+  const auto &func_ref = solidity_convertert::find_node_by_id(
+    solidity_convertert::src_ast_json["nodes"], ref_id);
+  return func_ref.is_object() &&
+         func_ref.value("nodeType", "") == "FunctionDefinition" &&
+         func_ref.value("kind", "") == "freeFunction";
+}
+
 // rule type-name
 TypeNameT get_type_name_t(const nlohmann::json &type_name)
 {
@@ -895,7 +904,10 @@ ExpressionT get_expression_t(const nlohmann::json &expr)
       get_type_name_t(expr["expression"]["typeDescriptions"]);
     if (
       expr.contains("referencedDeclaration") &&
-      is_sol_library_function(expr["referencedDeclaration"].get<int>()))
+      // a free function is a member only when it is attached by
+      // `using { f } for T`
+      (is_sol_library_function(expr["referencedDeclaration"].get<int>()) ||
+       is_sol_free_function(expr["referencedDeclaration"].get<int>())))
       return LibraryMemberCall;
     else if (type_name == SolidityGrammar::TypeNameT::StructTypeName)
       return StructMemberCall;
@@ -1257,22 +1269,6 @@ ImplicitCastTypeT get_implicit_cast_type_t(const std::string &cast)
   }
 
   return ImplicitCastTypeTError; // to make some old compilers happy
-}
-
-const char *implicit_cast_type_to_str(ImplicitCastTypeT type)
-{
-  switch (type)
-  {
-    ENUM_TO_STR(LValueToRValue)
-    ENUM_TO_STR(FunctionToPointerDecay)
-    ENUM_TO_STR(ArrayToPointerDecay)
-    ENUM_TO_STR(ImplicitCastTypeTError)
-  default:
-  {
-    assert(!"Unknown auxiliary type for implicit casting");
-    return "UNKNOWN";
-  }
-  }
 }
 
 VisibilityT get_access_t(const nlohmann::json &ast_node)

@@ -201,19 +201,11 @@ bool is_null(const expr2tc &e)
   return is_constant(v) && !is_constant_string2t(v);
 }
 
-expr2tc root_of_part(expr2tc e)
-{
-  while (is_index2t(e) || is_member2t(e))
-    e =
-      is_index2t(e) ? to_index2t(e).source_value : to_member2t(e).source_value;
-  return e;
-}
-
 bool is_global_address(const namespacet &ns, const expr2tc &e)
 {
   if (!is_address_of2t(e))
     return false;
-  const expr2tc obj = root_of_part(to_address_of2t(e).ptr_obj);
+  const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
   return is_symbol2t(obj) &&
          is_partial_order_global(ns, to_symbol2t(obj).thename);
 }
@@ -221,7 +213,7 @@ bool is_global_address(const namespacet &ns, const expr2tc &e)
 /// A shared global pointer, or a pointer element or field of a shared global.
 bool is_shared_pointer(const namespacet &ns, const expr2tc &e)
 {
-  const expr2tc root = root_of_part(e);
+  const expr2tc root = whole_object(e);
   return is_symbol2t(root) && is_pointer_type(e->type) &&
          is_partial_order_global(ns, to_symbol2t(root).thename);
 }
@@ -320,7 +312,7 @@ expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
   const expr2tc a = strip_typecasts(arg);
   if (!is_address_of2t(a))
     return expr2tc();
-  const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
+  const expr2tc obj = whole_object(to_address_of2t(a).ptr_obj);
   if (!is_symbol2t(obj) || !is_partial_order_global_type(obj->type))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
@@ -399,7 +391,7 @@ private:
     }
     if (is_address_of2t(e))
     {
-      const expr2tc obj = root_of_part(to_address_of2t(e).ptr_obj);
+      const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
       if (is_dereference2t(obj))
         reach(to_dereference2t(obj).value);
       return;
@@ -420,7 +412,7 @@ private:
     {
       const code_assign2t &assign = to_code_assign2t(instruction.code);
       const expr2tc target = strip_typecasts(assign.target);
-      const expr2tc root = root_of_part(target);
+      const expr2tc root = whole_object(target);
       // A pointer stored in a shared local is read by the threads it is
       // shared with, so the address it holds is shared too. So is one stored
       // through a pointer, which may point into a shared global.
@@ -687,7 +679,7 @@ private:
       arg = to_typecast2t(arg).from;
     if (is_address_of2t(arg))
     {
-      const expr2tc obj = root_of_part(to_address_of2t(arg).ptr_obj);
+      const expr2tc obj = whole_object(to_address_of2t(arg).ptr_obj);
       if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
         return true;
       // A part of a pointer's target: symex checks the targets at the spawn.
@@ -752,7 +744,7 @@ private:
           continue;
         const code_assign2t &assign = to_code_assign2t(instruction.code);
         where = &instruction.location;
-        const expr2tc root = root_of_part(assign.target);
+        const expr2tc root = whole_object(assign.target);
         if (
           is_symbol2t(root) && is_shared(to_symbol2t(root)) &&
           !check_function_addresses(assign.source))
@@ -814,7 +806,7 @@ private:
 
   static expr2tc root_of(const expr2tc &address)
   {
-    return root_of_part(to_address_of2t(address).ptr_obj);
+    return whole_object(to_address_of2t(address).ptr_obj);
   }
 
   bool is_shared_address(const expr2tc &e) const

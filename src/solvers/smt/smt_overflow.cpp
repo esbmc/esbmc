@@ -1,4 +1,5 @@
 #include <solvers/smt/smt_solver.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 
 /// Largest value @p type can represent.
 static BigInt type_max_value(const type2tc &type)
@@ -38,6 +39,22 @@ smt_solver_baset::overflow_shl_bv(const expr2tc &value, const expr2tc &amount)
   smt_astt shifted_back =
     is_signedbv_type(value) ? mk_bvashr(shifted, d) : mk_bvlshr(shifted, d);
   return mk_not(mk_eq(shifted_back, v));
+}
+
+/// The value of the cast or sum @p e before it is reduced to its
+/// own width: --ir-ieee wraps a narrow result, which then never leaves the
+/// range an overflow check compares it with.
+static expr2tc unwrapped(const ir_ieee_convt &ir_ieee, const expr2tc &e)
+{
+  if (!ir_ieee.has_ranged_values(e->type))
+    return e;
+  const type2tc wide = get_int64_type();
+  auto widen = [&wide](const expr2tc &op) { return typecast2tc(wide, op); };
+  if (is_typecast2t(e))
+    return widen(to_typecast2t(e).from);
+  if (is_add2t(e))
+    return add2tc(wide, widen(to_add2t(e).side_1), widen(to_add2t(e).side_2));
+  return e;
 }
 
 smt_astt smt_solver_baset::overflow_arith(const expr2tc &expr)
@@ -82,7 +99,7 @@ smt_astt smt_solver_baset::overflow_arith(const expr2tc &expr)
 
       // Extract the operand of the overflow expression
       const overflow2t &overflow_expr = to_overflow2t(expr);
-      expr2tc result_expr = overflow_expr.operand;
+      expr2tc result_expr = unwrapped(*ir_ieee_api, overflow_expr.operand);
 
       if (is_signed)
       {
@@ -372,13 +389,16 @@ smt_astt smt_solver_baset::overflow_cast(const expr2tc &expr)
     upper = type_max;
   }
 
-  expr2tc lower_bound = constant_int2tc(ocast.operand->type, lower);
-  expr2tc upper_bound = constant_int2tc(ocast.operand->type, upper);
+  // At equal widths the operand is the checked cast; otherwise its source.
+  const expr2tc operand = src_width == dst_width
+                            ? unwrapped(*ir_ieee_api, ocast.operand)
+                            : ocast.operand;
+  expr2tc lower_bound = constant_int2tc(operand->type, lower);
+  expr2tc upper_bound = constant_int2tc(operand->type, upper);
 
   // Check if the operand is within bounds
   expr2tc overflow_check = or2tc(
-    lessthan2tc(ocast.operand, lower_bound),
-    greaterthan2tc(ocast.operand, upper_bound));
+    lessthan2tc(operand, lower_bound), greaterthan2tc(operand, upper_bound));
 
   return convert_ast(overflow_check);
 }

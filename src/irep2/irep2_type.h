@@ -343,7 +343,8 @@ public:
     const std::vector<irep_idt> &exc_types = {},
     const irep_idt &ret_marker = irep_idt(),
     bool implicit_union_copy_move = false,
-    const std::vector<type2tc> &exc_decl = {})
+    const std::vector<type2tc> &exc_decl = {},
+    bool prototyped = false)
     : type2t(code_id),
       arguments(args),
       ret_type(ret),
@@ -355,7 +356,8 @@ public:
       exception_kind(exc_kind),
       return_marker(ret_marker),
       ellipsis(e),
-      implicit_union_copy_move(implicit_union_copy_move)
+      implicit_union_copy_move(implicit_union_copy_move),
+      prototyped(prototyped)
   {
     assert(args.size() == names.size());
     assert(base_names.empty() || base_names.size() == args.size());
@@ -398,6 +400,11 @@ public:
   irep_idt return_marker;
   bool ellipsis;
   bool implicit_union_copy_move;
+  /// Whether a C prototype declared the parameters, so that no parameters
+  /// means `(void)` rather than an unprototyped `()`. Unreflected: the two are
+  /// compatible types (C11 6.7.6.3p15). Read by the function-pointer call
+  /// check (#40); a type rebuilt without it keeps the permissive reading.
+  bool prototyped;
 
   static constexpr auto fields = std::make_tuple(
     &code_type2t::arguments,
@@ -406,7 +413,7 @@ public:
     &code_type2t::ellipsis);
   static constexpr std::size_t excluded_field_bytes =
     2 * sizeof(std::vector<irep_idt>) + sizeof(std::vector<expr2tc>) +
-    sizeof(std::vector<type2tc>) + 2 * sizeof(irep_idt) + sizeof(bool);
+    sizeof(std::vector<type2tc>) + 2 * sizeof(irep_idt) + 2 * sizeof(bool);
   static std::string field_names[esbmct::num_type_fields];
 };
 
@@ -746,6 +753,11 @@ std::vector<type2tc> struct_union_members(const type2tc &t);
 std::vector<irep_idt> struct_union_member_names(const type2tc &t);
 irep_idt struct_union_name(const type2tc &t);
 bool struct_union_packed(const type2tc &t);
+
+/** The struct whose layout @p t has: @p t itself for a struct, and
+ *  `struct { T real, imag; }` for a `_Complex T`, which is laid out as T[2]
+ *  (C17 6.2.5p13). Unlike the views above it copies nothing for a struct. */
+type2tc struct_layout(const type2tc &t);
 
 /** Mutating reference to a struct/union's members vector. Unlike the
  *  read-only overload this does NOT synthesise a view for complex_type

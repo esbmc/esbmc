@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+^  assertion y\[1\]\.t\.h == 0$
+^VERIFICATION FAILED$

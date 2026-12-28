@@ -7,6 +7,8 @@
 #include <optional>
 #include <sstream>
 #include <utility>
+#include <unordered_map>
+#include <unordered_set>
 #include <util/expr/expr_util.h>
 #include <util/base/i2string.h>
 #include <util/base/prefix.h>
@@ -237,10 +239,7 @@ static bool exposes_foreign_pointer(const expr2tc &value, const symbol2t &lhs)
     if (exposes_foreign_pointer(base, lhs))
       return true;
 
-    expr2tc root = base;
-    while (is_member2t(root) || is_index2t(root))
-      root = is_member2t(root) ? to_member2t(root).source_value
-                               : to_index2t(root).source_value;
+    const expr2tc root = whole_object(base);
     if (is_symbol2t(root) && same_l1_object(to_symbol2t(root), lhs))
       return false;
 
@@ -380,6 +379,52 @@ static bool is_pointer_width_member_read(const expr2tc &e)
          (*b)->type->get_width() >= config.ansi_c.pointer_width();
 }
 
+namespace
+{
+/// constant_propagation verdicts on `with` update values, live for one
+/// outermost call. A nested member write `y.t.h = v` stores
+/// `y WITH [t := y.t WITH [h := v]]`, where `y.t` folds to the update an
+/// earlier write stored, so every later update shares it. Walked as a tree,
+/// the chain costs a visit per path through the shared updates: symex time
+/// doubled about every two assignments of a nested std::tuple (#13257). Each
+/// entry holds its key, so no address is reused while the table is live.
+struct update_verdict_memot
+{
+  std::unordered_map<const expr2t *, std::pair<expr2tc, bool>> by_node;
+  unsigned depth = 0;
+};
+thread_local update_verdict_memot update_verdict_memo;
+
+struct update_verdict_scopet
+{
+  update_verdict_scopet()
+  {
+    ++update_verdict_memo.depth;
+  }
+  ~update_verdict_scopet()
+  {
+    if (--update_verdict_memo.depth == 0)
+      update_verdict_memo.by_node.clear();
+  }
+};
+} // namespace
+
+/// state.constant_propagation(@p value), asked once per `with` node in an
+/// outermost call (see update_verdict_memot).
+static bool
+update_propagates(const goto_symex_statet &state, const expr2tc &value)
+{
+  if (!is_with2t(value))
+    return state.constant_propagation(value);
+  const update_verdict_scopet scope;
+  auto &memo = update_verdict_memo.by_node;
+  if (auto hit = memo.find(value.get()); hit != memo.end())
+    return hit->second.second;
+  const bool verdict = state.constant_propagation(value);
+  memo.emplace(value.get(), std::make_pair(value, verdict));
+  return verdict;
+}
+
 /// Whether a `with` update value may be carried, counting in @p symbolic the
 /// ones only is_immutable_value accepts -- the class #7597 admits, and the one
 /// symbolic_chain_bound caps.
@@ -390,7 +435,7 @@ static bool update_may_propagate(
 {
   if (is_pointer_width_member_read(value))
     return false;
-  if (state.constant_propagation(value))
+  if (update_propagates(state, value))
     return true;
   if (!is_immutable_value(value))
     return false;
@@ -524,6 +569,7 @@ static bool incremental_strategy_active()
 
 bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 {
+  const update_verdict_scopet memo_scope;
   if (no_propagation)
     return false;
 
@@ -1260,6 +1306,50 @@ static expr2tc propagated_value(
   return rhs;
 }
 
+/// Mark the objects other than @p lhs that @p value, just stored for @p lhs,
+/// reads. A read of @p lhs itself only ever happens at its current generation.
+/// Carried values share operands, so each node is @p visited once.
+static void carry_foreign_reads(
+  value_sett &value_set,
+  const expr2tc &value,
+  const symbol2t &lhs,
+  std::unordered_set<const expr2t *> &visited)
+{
+  if (is_nil_expr(value) || !visited.insert(value.get()).second)
+    return;
+
+  std::string suffix;
+  const expr2tc *root = &value;
+  while (is_member2t(*root) || is_index2t(*root))
+    if (is_member2t(*root))
+    {
+      suffix = "." + to_member2t(*root).member.as_string() + suffix;
+      root = &to_member2t(*root).source_value;
+    }
+    else
+    {
+      suffix = "[]" + suffix;
+      root = &to_index2t(*root).source_value;
+    }
+
+  if (!is_symbol2t(*root))
+  {
+    value->foreach_operand([&](const expr2tc &e) {
+      carry_foreign_reads(value_set, e, lhs, visited);
+    });
+    return;
+  }
+
+  // A generation with a set of its own is looked up under its own name.
+  const symbol2t &sym = to_symbol2t(*root);
+  if (same_l1_object(sym, lhs) || value_set.has_generation(sym))
+    return;
+  expr2tc l1_sym = *root;
+  renaming::renaming_levelt::get_original_name(
+    l1_sym, symbol_renaming_level::level1);
+  value_set.carry(to_symbol2t(l1_sym).get_symbol_name(), value->type, suffix);
+}
+
 void goto_symex_statet::assignment(
   expr2tc &lhs,
   const expr2tc &rhs,
@@ -1308,6 +1398,14 @@ void goto_symex_statet::assignment(
         renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))),
         pinned);
 
+  const symbol2t &l1_sym = to_symbol2t(std::as_const(l1_lhs));
+  std::unordered_set<const expr2t *> visited;
+  carry_foreign_reads(
+    value_set,
+    level2.current_value(renaming::level2t::name_record(l1_sym)).constant,
+    l1_sym,
+    visited);
+
   // #9785: the rhs of a merged store into a wide struct is Theta(members),
   // and mapping it back to original names would be its third walk.
   if (
@@ -1316,17 +1414,25 @@ void goto_symex_statet::assignment(
   {
     // update value sets
     expr2tc l1_rhs = shallow_array_update(rhs, l1_lhs);
+    const auto keep = [this](const symbol2t &sym) {
+      return value_set.has_generation(sym);
+    };
+    const auto to_value_set_name = [&keep](expr2tc &e) {
+      renaming::renaming_levelt::get_original_name(
+        e, symbol_renaming_level::level1, keep);
+    };
     // value_sett::assign reads only the arms of an if, never its condition.
     if (is_if2t(l1_rhs))
     {
       if2t &ite = to_if2t(l1_rhs);
-      level2.get_original_name(ite.true_value);
-      level2.get_original_name(ite.false_value);
+      to_value_set_name(ite.true_value);
+      to_value_set_name(ite.false_value);
     }
     else
-      level2.get_original_name(l1_rhs);
+      to_value_set_name(l1_rhs);
 
     value_set.assign(l1_lhs, l1_rhs);
+    value_set.record_generation(l1_lhs, lhs);
   }
 }
 
@@ -1578,6 +1684,15 @@ void goto_symex_statet::rename_address(
     index2t &index = to_index2t(expr);
     rename_address(index.source_value, bound);
     rename_quantified(index.index, bound);
+  }
+  else if (is_if2t(expr))
+  {
+    // Like an index, the condition is a value that picks the object, as in
+    // &(c ? x : y).m, and not part of its address.
+    if2t &cond = to_if2t(expr);
+    rename_quantified(cond.cond, bound);
+    rename_address(cond.true_value, bound);
+    rename_address(cond.false_value, bound);
   }
   else
   {

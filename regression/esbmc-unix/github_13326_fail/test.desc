@@ -1,0 +1,6 @@
+CORE
+main.c
+--smt-symex-assume --multi-property
+^  PASSED .*p is not &x$
+^  FAILED .*g is still 0$
+^VERIFICATION FAILED$

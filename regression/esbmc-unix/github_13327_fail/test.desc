@@ -1,0 +1,6 @@
+CORE
+main.c
+--context-bound 2 --no-pointer-check --no-bounds-check --multi-property --smt-during-symex --smt-symex-guard
+^  PASSED +\[main\.assertion\.1\] .*q is p$
+^  FAILED +\[main\.assertion\.2\] .*x is 0$
+^VERIFICATION FAILED$

@@ -72,6 +72,10 @@ public:
   /// The comment of the claim the last counterexample violated.
   std::string violated_claim;
 
+  /// Whether a formula was solved with nonlinear operations abstracted, which
+  /// leaves a satisfiable answer inconclusive (#13763).
+  mutable std::atomic<bool> abstracted_nonlinear{false};
+
   /// Whether the run stopped on std::bad_alloc.
   bool ran_out_of_memory = false;
 
@@ -363,6 +367,13 @@ private:
   /// new before exploration stops after a violation
   /// (--multi-property-interleavings). Aborts on a non-positive value.
   size_t barren_interleaving_budget() const;
+
+  /// Under --all-runs a later interleaving replaces the solver, so the first
+  /// failing interleaving's solver and equation are kept for its trace.
+  std::unique_ptr<smt_convt> failed_solver;
+  std::shared_ptr<symex_target_equationt> failed_eq;
+  void keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
+  void restore_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
 
   /// Solver time and name accumulated across every interleaving of the run.
   /// Atomic because multi_property_check writes from parallel job threads.

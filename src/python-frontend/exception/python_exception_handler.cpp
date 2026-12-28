@@ -158,32 +158,31 @@ void python_exception_handler::get_try_statement(
 
   exprt handler = converter_.get_block(handlers);
 
-  // A bare `except:` already catches every exception, so the fall-through
-  // finally below runs after it on the exception path too. Appending a second
-  // catch-all here would collide with the user's one in symex's catch_map
-  // (both lower to the "ellipsis" exception id, and the later entry wins),
-  // dropping the user's handler. So synthesise the finally-rethrow catch-all
-  // only when no bare `except:` is present.
-  bool has_catch_all = false;
-  for (const auto &h : handlers)
-    if (h["type"].is_null())
-      has_catch_all = true;
-
-  // Build a catch-all handler `{ finally; re-raise; }` so the finally runs on
-  // the exception-propagation path. Appended after any specific handlers, it
-  // only fires for exceptions none of them caught.
-  std::vector<exprt> handler_ops(
-    handler.operands().begin(), handler.operands().end());
-  if (has_finally && !has_catch_all)
-    handler_ops.push_back(make_finally_rethrow_handler(element));
-
-  // A valid Python `try` always has at least one handler or a finally, so
-  // handler_ops is non-empty and the cpp-catch has the >= 2 operands it needs
-  // (the try block plus at least one handler).
   exprt new_expr = codet("cpp-catch");
   new_expr.move_to_operands(try_block);
-  for (const auto &op : handler_ops)
+  for (const auto &op : handler.operands())
     new_expr.copy_to_operands(op);
+
+  // A catch-all handler `{ finally; re-raise; }` runs the finally on the
+  // exception-propagation path. It goes in an enclosing cpp-catch around the
+  // try and its handlers, so it also fires for an exception that one of the
+  // handlers raises (#13715), and does not collide with a bare `except:`
+  // (both lower to the "ellipsis" exception id). A valid Python `try` has at
+  // least one handler or a finally, so the cpp-catch gets the >= 2 operands
+  // it needs (the try block plus at least one handler).
+  if (has_finally)
+  {
+    exprt rethrow = make_finally_rethrow_handler(element);
+    if (handler.operands().empty())
+      new_expr.move_to_operands(rethrow);
+    else
+    {
+      code_blockt guarded;
+      guarded.move_to_operands(new_expr);
+      new_expr = codet("cpp-catch");
+      new_expr.move_to_operands(guarded, rethrow);
+    }
+  }
   block.move_to_operands(new_expr);
 
   if (!else_body.empty())
@@ -202,10 +201,21 @@ void python_exception_handler::get_try_statement(
 exprt python_exception_handler::make_finally_rethrow_handler(
   const nlohmann::json &element)
 {
-  // A `raise` in this copy re-raises the exception propagating through the
-  // finally, not one an enclosing handler saved.
-  const restore_on_exit<decltype(handled_)> scope(handled_, {});
+  // A `raise` in this copy, and the re-raise at its end, re-raise the
+  // exception propagating through the finally, not one an enclosing handler
+  // saved. It is saved on entry: an exception raised and caught inside the
+  // finally overwrites the in-flight state.
+  const locationt location = converter_.get_location_from_decl(element);
+  handled_exceptiont propagating;
+  propagating.function = converter_.current_function_name();
+  const code_blockt saves = save_exception_state(location, propagating);
+  const restore_on_exit<decltype(handled_)> scope(
+    handled_, {std::move(propagating)});
   exprt finally_handler = converter_.get_block(element["finalbody"]);
+  codet::operandst &ops = finally_handler.operands();
+  ops.insert(ops.begin(), saves.operands().begin(), saves.operands().end());
+  restore_handled_exception(
+    nlohmann::json(), location, to_code(finally_handler));
   finally_handler.type().set("ellipsis", true); // catch-all
   // Same flip-blocker-2 pre-set as emit_catch_block: this handler is built
   // outside that path, and migration reads the attribute per handler — an
@@ -214,7 +224,7 @@ exprt python_exception_handler::make_finally_rethrow_handler(
   // the type above) no longer runs.
   finally_handler.set("exception_id", "ellipsis");
   side_effect_exprt rethrow("cpp-throw", empty_typet());
-  rethrow.location() = converter_.get_location_from_decl(element);
+  rethrow.location() = location;
   codet rethrow_code("expression");
   rethrow_code.operands().push_back(rethrow);
   finally_handler.copy_to_operands(rethrow_code);
@@ -271,13 +281,6 @@ bool is_escaping_stmt(const std::string &t, bool in_loop)
   return (t == "Break" || t == "Continue") && !in_loop;
 }
 
-void copy_location(const nlohmann::json &from, nlohmann::json &to)
-{
-  for (const char *k : {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (from.contains(k))
-      to[k] = from[k];
-}
-
 nlohmann::json make_name_node(
   const std::string &id,
   const nlohmann::json &loc,
@@ -287,7 +290,7 @@ nlohmann::json make_name_node(
   name["_type"] = "Name";
   name["id"] = id;
   name["ctx"] = {{"_type", ctx}};
-  copy_location(loc, name);
+  json_utils::copy_location(loc, name);
   return name;
 }
 } // namespace
@@ -310,7 +313,7 @@ void python_exception_handler::emit_finally_then_escape(
     spill["targets"] =
       nlohmann::json::array({make_name_node(spill_name, stmt, "Store")});
     spill["value"] = stmt["value"];
-    copy_location(stmt, spill);
+    json_utils::copy_location(stmt, spill);
     out.push_back(spill);
   }
 
@@ -537,6 +540,34 @@ std::string imported_module_of(
   }
   return "";
 }
+
+// str(e) of a builtin exception raised with constant `args`, as a str
+// constant: the repr of the argument tuple when there are several, else
+// the str of a lone int, bool or None. Null when the arguments are not all
+// such constants, or are one str, which is its own message (#12711).
+nlohmann::json constant_exception_message(const nlohmann::json &args)
+{
+  std::string text;
+  for (const auto &arg : args)
+  {
+    const std::string repr = arg.contains("encoded_bytes")
+                               ? std::string()
+                               : string_handler::fstring_repr_of_constant(arg);
+    if (repr.empty())
+      return nullptr;
+    text += (text.empty() ? "" : ", ") + repr;
+  }
+  if (args.size() == 1 && args[0]["value"].is_string())
+    return nullptr;
+
+  nlohmann::json message = {{"_type", "Constant"}};
+  message["value"] = args.size() == 1 ? text : "(" + text + ")";
+  for (const char *key :
+       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+    if (args[0].contains(key))
+      message[key] = args[0][key];
+  return message;
+}
 } // namespace
 
 std::string python_exception_handler::module_class_name(
@@ -576,6 +607,46 @@ bool python_exception_handler::raises_instance_variable(
          converter_.find_symbol("tag-" + exc_name) == nullptr;
 }
 
+nlohmann::json
+python_exception_handler::message_argument(const nlohmann::json &args) const
+{
+  const nlohmann::json folded = constant_exception_message(args);
+  if (!folded.is_null() || args.size() == 1)
+    return folded.is_null() ? args[0] : folded;
+
+  // Each argument is read once, left to right, as the tuple would be.
+  auto text = [&](const std::string &s) {
+    nlohmann::json c = {{"_type", "Constant"}, {"value", s}};
+    converter_.copy_location_fields_from_decl(args[0], c);
+    return c;
+  };
+  auto concat = [&](const nlohmann::json &l, const nlohmann::json &r) {
+    nlohmann::json add = {
+      {"_type", "BinOp"},
+      {"left", l},
+      {"op", {{"_type", "Add"}}},
+      {"right", r}};
+    converter_.copy_location_fields_from_decl(args[0], add);
+    return add;
+  };
+  nlohmann::json message = text("(");
+  for (size_t i = 0; i < args.size(); ++i)
+  {
+    nlohmann::json repr = {
+      {"_type", "Call"},
+      {"func",
+       {{"_type", "Name"}, {"id", "repr"}, {"ctx", {{"_type", "Load"}}}}},
+      {"args", nlohmann::json::array({args[i]})},
+      {"keywords", nlohmann::json::array()}};
+    converter_.copy_location_fields_from_decl(args[i], repr);
+    converter_.copy_location_fields_from_decl(args[i], repr["func"]);
+    if (i > 0)
+      message = concat(message, text(", "));
+    message = concat(message, repr);
+  }
+  return concat(message, text(")"));
+}
+
 exprt python_exception_handler::build_builtin_exception(
   const nlohmann::json &exc,
   const typet &type) const
@@ -584,19 +655,30 @@ exprt python_exception_handler::build_builtin_exception(
   exprt arg;
   if (exc.contains("args") && !exc["args"].empty() && !exc["args"][0].is_null())
   {
-    const auto &json_arg = exc["args"][0];
+    const nlohmann::json json_arg = message_argument(exc["args"]);
     exprt tmp = converter_.get_expr(json_arg);
-    if (tmp.type().is_array())
+    const bool built_repr =
+      exc["args"].size() > 1 && json_arg.value("_type", "") == "BinOp";
+    if (tmp.type().is_array() && built_repr)
+      // The repr of several arguments, built at run time.
+      arg = converter_.get_string_handler().get_array_base_address(tmp);
+    else if (tmp.type().is_array())
       arg = build_address_of(string_constantt(
         converter_.get_string_handler().process_format_spec(json_arg),
         tmp.type(),
         string_constantt::k_default));
-    else
+    else if (tmp.type().is_pointer())
       // tmp is already the char* built for a message we can't know up
       // front (e.g. an f-string with a variable in it). string_constantt
       // needs a fixed-size array type, so just reuse tmp instead of
       // rebuilding one with the wrong type.
       arg = tmp;
+    else
+    {
+      // A scalar argument's message is its str() (#12711).
+      string_handler &strings = converter_.get_string_handler();
+      arg = strings.get_array_base_address(strings.convert_to_string(tmp));
+    }
   }
   else
   {
@@ -702,9 +784,18 @@ code_blockt python_exception_handler::save_handled_exception(
   handled_exceptiont handled;
   handled.function = converter_.current_function_name();
   handled.var = var;
+  const code_blockt saves =
+    save_exception_state(converter_.get_location_from_decl(element), handled);
+  handled_stack.push_back(std::move(handled));
+  return saves;
+}
+
+code_blockt python_exception_handler::save_exception_state(
+  const locationt &location,
+  handled_exceptiont &handled)
+{
   contextt &context = converter_.symbol_table();
   create_exception_state_symbols(context);
-  const locationt location = converter_.get_location_from_decl(element);
   code_blockt saves;
   for (const char *id :
        {exception_globals::typeid_id,
@@ -724,7 +815,6 @@ code_blockt python_exception_handler::save_handled_exception(
     saves.copy_to_operands(assign);
     handled.saved.push_back(copy);
   }
-  handled_stack.push_back(std::move(handled));
   return saves;
 }
 
@@ -913,6 +1003,54 @@ std::string python_exception_handler::raised_class_name(
   return module_class_name(target, use);
 }
 
+// A name bound to another type, say by an earlier handler for another class,
+// or already redirected by a retype, gets a fresh symbol of this handler's
+// type, which the name reads until the handler ends (#12703).
+symbolt *python_exception_handler::bind_handler_target(
+  const nlohmann::json &element,
+  const typet &exception_type)
+{
+  std::string name;
+  symbol_id sid = converter_.create_symbol_id();
+  locationt location = converter_.get_location_from_decl(element);
+  std::string module_name = location.get_file().as_string();
+
+  // Check if the exception handler binds the exception to a variable
+  if (!element["name"].is_null())
+    name = element["name"].get<std::string>();
+  else
+    name = "__anon_exc_var_" + location.get_line().as_string();
+
+  sid.set_object(name);
+
+  const symbolt *bound = converter_.symbol_table().find_symbol(sid.to_string());
+  if (
+    bound &&
+    (bound->get_type() != exception_type || converter_.is_retyped(bound->id)))
+  {
+    // The handler declares the symbol itself.
+    code_blockt unused;
+    return converter_.mint_retyped_symbol(
+      *bound, sid.to_string(), exception_type, location, sid, unused);
+  }
+
+  symbolt symbol = converter_.create_symbol(
+    module_name,
+    converter_.current_function_name(),
+    sid.to_string(),
+    location,
+    exception_type);
+  symbol.name = name;
+  symbol.lvalue = true;
+  symbol.is_extern = false;
+  // Exception-bind variables (`except E as v:`) are function-local in
+  // Python semantics; keeping file_local=true matches the convention
+  // used by other Python frontend temp symbols and prevents rw_set's
+  // race-eligible-Python-symbol filter from picking them up.
+  symbol.file_local = true;
+  return converter_.symbol_table().move_symbol_to_context(symbol);
+}
+
 // Emit a single catch block for `type_node` (an exception-type Name node, or
 // null for a bare `except:`), running the handler body. Appends it to `block`.
 void python_exception_handler::emit_catch_block(
@@ -922,6 +1060,8 @@ void python_exception_handler::emit_catch_block(
 {
   symbolt *exception_symbol = nullptr;
   typet exception_type;
+  const restore_on_exit<decltype(converter_.retype_aliases_)> alias_scope(
+    converter_.retype_aliases_, converter_.retype_aliases_);
 
   // Create exception variable symbol before processing body
   if (!type_node.is_null())
@@ -939,35 +1079,7 @@ void python_exception_handler::emit_catch_block(
         "except with a dotted/attribute exception type is not supported");
 
     exception_type = type_handler_.get_typet(class_name);
-
-    std::string name;
-    symbol_id sid = converter_.create_symbol_id();
-    locationt location = converter_.get_location_from_decl(element);
-    std::string module_name = location.get_file().as_string();
-
-    // Check if the exception handler binds the exception to a variable
-    if (!element["name"].is_null())
-      name = element["name"].get<std::string>();
-    else
-      name = "__anon_exc_var_" + location.get_line().as_string();
-
-    sid.set_object(name);
-
-    symbolt symbol = converter_.create_symbol(
-      module_name,
-      converter_.current_function_name(),
-      sid.to_string(),
-      location,
-      exception_type);
-    symbol.name = name;
-    symbol.lvalue = true;
-    symbol.is_extern = false;
-    // Exception-bind variables (`except E as v:`) are function-local in
-    // Python semantics; keeping file_local=true matches the convention
-    // used by other Python frontend temp symbols and prevents rw_set's
-    // race-eligible-Python-symbol filter from picking them up.
-    symbol.file_local = true;
-    exception_symbol = converter_.symbol_table().move_symbol_to_context(symbol);
+    exception_symbol = bind_handler_target(element, exception_type);
   }
 
   decltype(handled_) inner = handled_;
@@ -1141,7 +1253,7 @@ void python_exception_handler::handle_function_call_assertion(
   locationt location = converter_.get_location_from_decl(element);
   const typet &return_type = func_call_expr.type();
 
-  if (return_type == none_type() || return_type.id() == "empty")
+  if (type_utils::is_none_type(return_type) || return_type.id() == "empty")
   {
     // Function returns None: execute call and assert False
     exprt func_call_copy = func_call_expr;

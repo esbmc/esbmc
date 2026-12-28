@@ -1,27 +1,12 @@
 #include <ld-frontend/verify/ld_verify.h>
+#include <util/base/boost_process.h>
 #include <sstream>
 #include <string_view>
 #include <vector>
 #include <cstdlib>
 
-#include <boost/version.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/dll/runtime_symbol_info.hpp>
-
-// Boost.Process header layout differs between releases (see the same block in
-// src/python-frontend/python_language.cpp).  We use it to run the esbmc binary.
-#if BOOST_VERSION >= 108800
-#  include <boost/process/v1/child.hpp>
-#  include <boost/process/v1/io.hpp>
-#  include <boost/process/v1/search_path.hpp>
-namespace bp = boost::process::v1;
-#elif defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#else
-#  include <boost/process.hpp>
-namespace bp = boost::process;
-#endif
 
 namespace fs = boost::filesystem;
 

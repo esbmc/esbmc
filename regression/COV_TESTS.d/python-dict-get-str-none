@@ -1,0 +1,3 @@
+regression/python/dict_get_str_none
+regression/python/dict_get_str_none_fail
+regression/python/dict_get_str_none_param_fail

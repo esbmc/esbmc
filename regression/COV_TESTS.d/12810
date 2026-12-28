@@ -1,0 +1,8 @@
+regression/esbmc/github_12810
+regression/esbmc/github_12810_addr
+regression/esbmc/github_12810_addr_fail
+regression/esbmc/github_12810_fail
+regression/esbmc/github_12810_oob_fail
+regression/esbmc/github_12810_store
+regression/esbmc/github_12810_store_fail
+regression/esbmc/github_12810_union_fail

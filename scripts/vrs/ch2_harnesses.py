@@ -17,8 +17,13 @@ indices) plus one nondeterministic byte outside the written range. Buffers are
 initialised; the `MaybeUninit` init-state clause of `check_copy_untyped` is
 not modelled.
 
+A `zero_count_*` crate copies 0 to 2 elements within a 4-element array. The
+alignment clause holds for a count of 0 too ("even if the effectively copied
+size is 0"); a `_fail` crate drops it for that count only.
+
 usage: ch2_harnesses.py OUT
 """
+import itertools
 import os
 import sys
 
@@ -78,6 +83,45 @@ def copy_like(op, t, fail):
     unsafe {{ {call} }};
     assert!(unsafe {{ *dst.add(k) }} == before);
     assert!(unsafe {{ *dst_base.add(m) }} == byte_before);
+}}
+"""
+
+
+ZERO_COUNT = {
+    "char": ("", "'a'"),
+    "u32": ("", "1u32"),
+    "pair": ("#[derive(Clone, Copy)]\nstruct T(#[allow(dead_code)] u8, "
+             "#[allow(dead_code)] u16);\n\n", "T(1, 2)"),
+    "wide": ("#[repr(align(8))]\n#[derive(Clone, Copy)]\nstruct T("
+             "#[allow(dead_code)] u32);\n\n", "T(1)"),
+}
+
+
+def zero_count(op, t, fail):
+    item, value = ZERO_COUNT[t]
+    ty = "T" if item else t
+    disjoint = "" if op == "copy" else """
+        && (o_src + count * sz <= o_dst || o_dst + count * sz <= o_src)"""
+    return f"""{item}fn main() {{
+    let mut a = [{value}; 4];
+    let sz = core::mem::size_of::<{ty}>();
+    let al = core::mem::align_of::<{ty}>();
+    let base = a.as_mut_ptr() as *mut u8;
+    let (o_src, o_dst) = (esbmc::any_usize(), esbmc::any_usize());
+    esbmc::assume(o_src <= 4 * sz && o_dst <= 4 * sz);
+    let count = esbmc::any_usize();
+    esbmc::assume(count <= 2);
+    let aligned = o_src % al == 0 && o_dst % al == 0;
+    esbmc::assume({"count == 0 || " if fail else ""}aligned);
+    esbmc::assume(count == 0
+        || o_src + count * sz <= 4 * sz && o_dst + count * sz <= 4 * sz{disjoint});
+    let src = base.wrapping_add(o_src) as *const {ty};
+    let dst = base.wrapping_add(o_dst) as *mut {ty};
+    let k = esbmc::any_usize();
+    esbmc::assume(k < 4);
+    let before = unsafe {{ *base.add(k * sz) }};
+    unsafe {{ core::ptr::{op}(src, dst, count) }};
+    assert!(count != 0 || unsafe {{ *base.add(k * sz) }} == before);
 }}
 """
 
@@ -212,6 +256,9 @@ def main():
             crates[f"{op}_{t}_fail"] = copy_like(op, t, True)
     for t in TYPES:
         crates[f"write_bytes_{t}_fail"] = write_bytes(t, True)
+    for op, t, fail in itertools.product(
+            ("copy_nonoverlapping", "copy"), ZERO_COUNT, ("", "_fail")):
+        crates[f"zero_count_{op}_{t}{fail}"] = zero_count(op, t, fail)
     for t in ("u8", "char", "nonzero"):
         crates[f"typed_swap_{t}"] = swap(t, False)
         crates[f"typed_swap_{t}_fail"] = swap(t, True)

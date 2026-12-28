@@ -1,0 +1,5 @@
+CORE
+main.py
+--ir-ieee --z3 --unwind 5
+^  FAILED +\[global\.assertion\.
+^VERIFICATION FAILED$

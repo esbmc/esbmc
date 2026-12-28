@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 29 function rust::main\n\s+assertion failed: dropped == 6 \+ 2 \* x as u32$
+^VERIFICATION FAILED$

@@ -17,6 +17,8 @@ import os
 import sys
 from collections import Counter
 
+from preprocessor.binding_sites import classes_by_name
+
 _MODULE = "_sv_verifier"
 _FUNCTIONS = ("check_type", "_matches_type")
 _ITERABLES = ("list", "set")
@@ -159,7 +161,7 @@ class _Lowering:
         self.local_names = []
         self.origins, self.star_modules = _imports(module)
         self.star_exports = {m: _star_exports(m) for m in self.star_modules}
-        self.classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+        self.classes = classes_by_name(module)
         self.fresh = 0
 
     def qualname(self, expr):

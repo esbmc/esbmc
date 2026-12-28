@@ -34,6 +34,7 @@ std::string python_converter::op_to_dunder(const std::string &op)
     {"Div", "__truediv__"},
     {"FloorDiv", "__floordiv__"},
     {"Mod", "__mod__"},
+    {"Pow", "__pow__"},
   };
   auto it = dunder_map.find(op);
   return it != dunder_map.end() ? it->second : "";
@@ -56,6 +57,7 @@ std::string python_converter::op_to_rdunder(const std::string &op)
     {"Div", "__rtruediv__"},
     {"FloorDiv", "__rfloordiv__"},
     {"Mod", "__rmod__"},
+    {"Pow", "__rpow__"},
   };
   auto it = rdunder_map.find(op);
   return it != rdunder_map.end() ? it->second : "";
@@ -327,14 +329,7 @@ nlohmann::json python_converter::build_dunder_call(
     {"_type", "Attribute"}, {"value", object}, {"attr", dunder_name}};
   call_node["args"] = args;
   call_node["keywords"] = nlohmann::json::array();
-  if (source_node.contains("lineno"))
-    call_node["lineno"] = source_node["lineno"];
-  if (source_node.contains("col_offset"))
-    call_node["col_offset"] = source_node["col_offset"];
-  if (source_node.contains("end_lineno"))
-    call_node["end_lineno"] = source_node["end_lineno"];
-  if (source_node.contains("end_col_offset"))
-    call_node["end_col_offset"] = source_node["end_col_offset"];
+  json_utils::copy_location(source_node, call_node);
   return call_node;
 }
 
@@ -352,7 +347,7 @@ static bool is_excluded_struct_tag(const struct_typet &st)
   // but they own their own operator paths and must not be routed through
   // user-dunder dispatch. They are not stamped with the aggregate kind, so
   // exclude them by tag here.
-  return st.tag().as_string().find("__ESBMC_Py") != std::string::npos;
+  return struct_name_of(st).as_string().contains("__ESBMC_Py");
 }
 
 static typet resolve_operand_type(
@@ -407,7 +402,9 @@ dunder_other_arg(const exprt &operand, const code_typet &method_type)
     return typecast_exprt(operand, param_type);
   // An unannotated parameter is `Any`; a plain method call passes an int to it
   // by value too. A float would be truncated, so it is not passed this way.
-  if (param_type == any_type() && is_bv_type(migrate_type(operand.type())))
+  if (
+    python_expr::is_void_pointer(param_type) &&
+    is_bv_type(migrate_type(operand.type())))
     return typecast_exprt(operand, param_type);
   return dunder_ref_arg(operand);
 }
@@ -434,23 +431,29 @@ static bool is_other_param_compatible(
       subtype = ns.follow(subtype);
 
     if (subtype.is_struct() && operand_type.is_struct())
-      return to_struct_type(subtype).tag() ==
-             to_struct_type(operand_type).tag();
+      return struct_name_of(subtype) == struct_name_of(operand_type);
   }
   return true;
 }
 
-std::string python_converter::class_name_of(const typet &t)
+std::string python_converter::class_name_of(const type2tc &t)
 {
   // Read the class tag directly from a struct or an unresolved `tag-<Class>`
   // symbol reference — do not require the struct to be built yet (function
   // signatures are typed before some referenced classes are completed).
-  if (t.id() == "symbol")
+  if (is_symbol_type(t))
     return extract_class_name_from_tag(
-      to_symbol_type(t).get_identifier().as_string());
-  if (t.is_struct())
-    return extract_class_name_from_tag(to_struct_type(t).tag().as_string());
+      to_symbol_type(t).symbol_name.as_string());
+  if (is_struct_type(t))
+    return extract_class_name_from_tag(to_struct_type(t).name.as_string());
   return {};
+}
+
+std::string python_converter::class_name_of(const typet &t)
+{
+  if (t.is_struct())
+    return class_name_of(migrate_struct_name(to_struct_type(t)));
+  return t.is_symbol() ? class_name_of(migrate_type(t)) : std::string();
 }
 
 bool python_converter::is_user_class_struct_type(const typet &t)
@@ -614,10 +617,10 @@ void python_converter::retype_placeholder_to_class(
   const typet &existing = sym.get_type();
   const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
-    existing == none_type() ||
-    (existing.is_pointer() && existing.subtype().id() == "empty") ||
-    is_signedbv_type(existing2) || is_unsignedbv_type(existing2) ||
-    is_floatbv_type(existing2) || is_bool_type(existing2);
+    type_utils::is_none_type(existing) ||
+    python_expr::is_void_pointer(existing) || is_signedbv_type(existing2) ||
+    is_unsignedbv_type(existing2) || is_floatbv_type(existing2) ||
+    is_bool_type(existing2);
 
   if (
     is_user_class_pointer(new_type) && existing_is_safe_placeholder &&
@@ -664,8 +667,9 @@ exprt python_converter::refuse_mixed_constructor_arg(
   end_path_as_unsupported(message, loc);
   const typet &number =
     holds_mixed_constructor_arg(lhs) ? rhs.type() : lhs.type();
+  const type2tc probe = python_expr::scalar_probe_type(number);
   return side_effect_expr_nondett(
-    number.is_signedbv() || number.is_floatbv()
+    is_signedbv_type(probe) || is_floatbv_type(probe)
       ? number
       : type_handler::python_int_typet());
 }
@@ -703,14 +707,13 @@ exprt python_converter::dispatch_dunder_operator(
   if (lhs_type.is_struct())
   {
     const struct_typet &lhs_struct = to_struct_type(lhs_type);
-    std::string lhs_tag = lhs_struct.tag().as_string();
 
     if (!is_excluded_struct_tag(lhs_struct))
     {
       std::string dunder = op_to_dunder(op);
       if (!dunder.empty())
       {
-        std::string class_name = extract_class_name_from_tag(lhs_tag);
+        std::string class_name = class_name_of(lhs_type);
         symbolt *method = find_dunder_method(class_name, dunder);
         if (method)
         {
@@ -737,14 +740,13 @@ exprt python_converter::dispatch_dunder_operator(
     !(lhs_defines_dunder && type_utils::is_relational_op(op)))
   {
     const struct_typet &rhs_struct = to_struct_type(rhs_type);
-    std::string rhs_tag = rhs_struct.tag().as_string();
 
     if (!is_excluded_struct_tag(rhs_struct))
     {
       std::string rdunder = op_to_rdunder(op);
       if (!rdunder.empty())
       {
-        std::string class_name = extract_class_name_from_tag(rhs_tag);
+        std::string class_name = class_name_of(rhs_type);
         symbolt *method = find_dunder_method(class_name, rdunder);
         if (method)
         {
@@ -771,7 +773,8 @@ exprt python_converter::dispatch_dunder_operator(
     {"Mult", "*"},
     {"Div", "/"},
     {"FloorDiv", "//"},
-    {"Mod", "%"}};
+    {"Mod", "%"},
+    {"Pow", "**"}};
   return get_exception_handler().gen_exception_raise(
     "TypeError",
     "unsupported operand type(s) for " + symbols.at(op) + ": '" +
@@ -783,8 +786,8 @@ exprt python_converter::dispatch_dunder_operator(
 static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
 {
   const bool to_number =
-    is_number(param_type) ||
-    (param_type == any_type() && is_bv_type(migrate_type(arg.type())));
+    is_number(param_type) || (python_expr::is_void_pointer(param_type) &&
+                              is_bv_type(migrate_type(arg.type())));
   return is_number(arg.type()) && to_number ? typecast_exprt(arg, param_type)
                                             : arg;
 }
@@ -1019,7 +1022,6 @@ exprt python_converter::dispatch_unary_dunder_operator(
     return nil_exprt();
 
   const struct_typet &struct_type = to_struct_type(operand_type);
-  std::string tag = struct_type.tag().as_string();
 
   if (is_excluded_struct_tag(struct_type))
     return nil_exprt();
@@ -1045,7 +1047,7 @@ exprt python_converter::dispatch_unary_dunder_operator(
   if (it == unary_dunder_map.end())
     return nil_exprt();
 
-  std::string class_name = extract_class_name_from_tag(tag);
+  std::string class_name = class_name_of(operand_type);
   symbolt *method = op == "bool" ? truth_dunder(class_name)
                                  : find_dunder_method(class_name, it->second);
   if (!method)
@@ -1074,7 +1076,7 @@ exprt python_converter::dunder_result_truth(
   const exprt &result,
   const locationt &location)
 {
-  if (result.type().is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(result.type())))
     return result;
   const exprt size =
     result.is_symbol() ? result : store_call_result(result, location, "len");

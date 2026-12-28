@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import ci_gate
 import ci_results
@@ -58,11 +59,12 @@ class SummaryTest(unittest.TestCase):
             fp.write(f"#!/bin/sh\nexit {code}\n")
         os.chmod(self.tool, stat.S_IRWXU)
 
-    def summary(self, needs_json=None, bundle="b" * 64):
+    def summary(self, needs_json=None, bundle="b" * 64, scope="all"):
         out = os.path.join(self.tmp.name, "summary.md")
         code = linux_tests.main([
             "summary", "--needs", needs_json or needs(), "--results-dir", self.results,
-            "--plan-digest", self.digest, "--bundle-sha256", bundle, "--summary", out
+            "--plan-digest", self.digest, "--bundle-sha256", bundle, "--summary", out, "--scope",
+            scope
         ])
         with open(out, encoding="utf-8") as fp:
             return code, fp.read()
@@ -74,6 +76,43 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("Native critical path", text)
         self.assertIn("Observed test sum", text)
         self.assertIn("fallback", text)
+
+    def test_a_python_scope_run_only_passes_as_one(self):
+        shutil.rmtree(self.results)
+        linux_tests.main(
+            ["plan", "--build-dir", self.build, "--out", self.plan_path, "--scope", "python"])
+        with open(self.plan_path, encoding="utf-8") as fp:
+            plan = json.load(fp)
+        self.digest = plan["digest"]
+        self.assertEqual(plan["scope"], "python")
+        output = os.path.join(self.tmp.name, "output")
+        with mock.patch.object(linux_tests.ci_bundle, "create", return_value="b" * 64):
+            code = linux_tests.main([
+                "bundle", "--workspace", self.tmp.name, "--build-dir", self.build, "--plan",
+                self.plan_path, "--out", "unused", "--github-output", output
+            ])
+        self.assertEqual(code, 0)
+        with open(output, encoding="utf-8") as fp:
+            self.assertNotIn("native-2", fp.read())
+        for executor in ["producer"] + ci_selection.shard_executors("python"):
+            self.run_executor(executor)
+        code, text = self.summary(scope="python")
+        self.assertEqual(code, 0, text)
+        code, text = self.summary()
+        self.assertEqual(code, 1)
+        self.assertIn("native-2 published no report", text)
+
+    def test_a_rust_scope_run_requires_the_rust_job(self):
+        skipped = {job: "skipped" for job in ("linux-build", "linux-regression", "cpython-check")}
+        shutil.rmtree(self.results)
+        code, text = self.summary(needs(**skipped, **{"rust-frontend": "success"}), scope="rust")
+        self.assertEqual(code, 0, text)
+        for job in ("rust-frontend", "changes", "ci-helpers"):
+            for state in ("failure", "cancelled", "skipped"):
+                jobs = {"rust-frontend": "success", **skipped, job: state}
+                code, text = self.summary(needs(**jobs), scope="rust")
+                self.assertEqual(code, 1)
+                self.assertIn(f"job {job} is {state}", text)
 
     def test_every_module_and_the_cpython_check_are_required(self):
         for job, result in (("cpython-check", "failure"), ("linux-build", "cancelled"),

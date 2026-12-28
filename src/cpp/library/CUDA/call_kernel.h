@@ -13,8 +13,6 @@
 int blockGlobal;
 int threadGlobal;
 
-#  define GPU_threads 2
-
 // The device count is platform-dependent. It is chosen once, before any thread
 // starts; the upper bound keeps __cudaPeerIndex within an unsigned int.
 int __cudaChooseDeviceCount()
@@ -327,7 +325,6 @@ typedef struct arg_struct_i_ui_ull_f Targ_i_ui_ull_f;
 
 typedef struct arg_struct1_ui Targ1_ui;
 
-unsigned int n_threads;
 __attribute__((annotate("__ESBMC_inf_size"))) pthread_t threads_id[1];
 
 Targ_no_params dev_no_params;
@@ -568,7 +565,7 @@ void ESBMC_verify_kernel_no_params(void *(*kernel)(), int blocks, int threads)
   dev_no_params.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_no_params, NULL);
 
   __ESBMC_atomic_end();
@@ -589,7 +586,7 @@ void ESBMC_verify_kernel_with_one_arg(
   threadGlobal = threads;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_one, NULL);
 
   __ESBMC_atomic_end();
@@ -610,7 +607,7 @@ void ESBMC_verify_kernel_with_two_args(
   dev_two.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_two, NULL);
 
   __ESBMC_atomic_end();
@@ -635,7 +632,7 @@ void ESBMC_verify_kernel_with_three_args(
   dev_three.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_three, NULL);
 
   __ESBMC_atomic_end();
@@ -655,7 +652,7 @@ void ESBMC_verify_kernel_with_two_args_i(
   dev_two_i.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_two_i, NULL);
 
   __ESBMC_atomic_end();
@@ -674,7 +671,7 @@ void ESBMC_verify_kernel_with_one_args_u(
   dev_one_u.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_one_u, NULL);
 
   __ESBMC_atomic_end();
@@ -696,7 +693,7 @@ void ESBMC_verify_kernel_with_two_args_u(
   dev_two_u.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_two_u, NULL);
 
   __ESBMC_atomic_end();
@@ -717,7 +714,7 @@ void ESBMC_verify_kernel_with_three_args_u(
   dev_three_u.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_three_u, NULL);
 
   __ESBMC_atomic_end();
@@ -736,7 +733,7 @@ void ESBMC_verify_kernel_float(
   dev_float.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_float, NULL);
 
   __ESBMC_atomic_end();
@@ -756,7 +753,7 @@ void ESBMC_verify_kernel_ffloat(
   dev_ffloat.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_ffloat, NULL);
 
   __ESBMC_atomic_end();
@@ -791,7 +788,7 @@ void ESBMC_verify_kernel_f5i2(
   dev_f5i2.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_f5i2, NULL);
 
   __ESBMC_atomic_end();
@@ -810,7 +807,7 @@ void ESBMC_verify_kernel_d1(
   dev_d1.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_d1, NULL);
 
   __ESBMC_atomic_end();
@@ -829,7 +826,7 @@ void ESBMC_verify_kernel_d2(
   dev_d2.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_d2, NULL);
 
   __ESBMC_atomic_end();
@@ -854,7 +851,7 @@ void ESBMC_verify_kernel_c3(
   dev_c3.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_c3, NULL);
 
   __ESBMC_atomic_end();
@@ -876,7 +873,7 @@ void ESBMC_verify_kernel__intt(
   dev_intt.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_intt, NULL);
 
   __ESBMC_atomic_end();
@@ -900,7 +897,7 @@ void ESBMC_verify_kernel__fuintt(
   dev_fuintt.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_fuintt, NULL);
 
   __ESBMC_atomic_end();
@@ -921,7 +918,7 @@ void ESBMC_verify_kernel__fuint(
   dev_fuint.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_fuint, NULL);
 
   __ESBMC_atomic_end();
@@ -945,7 +942,7 @@ void ESBMC_verify_kernel__fuintint(
   dev_fuintint.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_fuintint, NULL);
 
   __ESBMC_atomic_end();
@@ -965,7 +962,7 @@ void ESBMC_verify_kernel__fint(
   dev_fint.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_fint, NULL);
 
   __ESBMC_atomic_end();
@@ -993,7 +990,7 @@ void ESBMC_verify_kernel_with_three_args_iuull(
   dev_three_iuull.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(
       &threads_id[i], NULL, ESBMC_execute_kernel_three_iuull, NULL);
   __ESBMC_atomic_end();
@@ -1024,7 +1021,7 @@ void ESBMC_verify_kernel_with_four__args_i_ui_ull_f(
   dev_four_i_ui_ull_f.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(
       &threads_id[i], NULL, ESBMC_execute_kernel_four_i_ui_ull_f, NULL);
 
@@ -1044,7 +1041,7 @@ void ESBMC_verify_kernel_one_ui(
   dev_ui.func = kernel;
 
   assignIndexes();
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < GPU_threads; i++)
     pthread_create(&threads_id[i], NULL, ESBMC_execute_kernel_ui, NULL);
 
   __ESBMC_atomic_end();
@@ -1058,13 +1055,14 @@ void ESBMC_verify_kernel(RET *kernel, BLOCK blocks, THREAD threads)
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
 
   ESBMC_verify_kernel_no_params(
     (voidFunction_no_params)kernel,
     gridDim.x * gridDim.y * gridDim.z,
     blockDim.x * blockDim.y * blockDim.z);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1076,6 +1074,7 @@ void ESBMC_verify_kernel(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg);
 
   ESBMC_verify_kernel_with_one_arg(
@@ -1084,7 +1083,7 @@ void ESBMC_verify_kernel(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
     blockDim.x * blockDim.y * blockDim.z,
     (void *)arg);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1101,6 +1100,7 @@ void ESBMC_verify_kernel(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel_with_two_args(
@@ -1110,7 +1110,7 @@ void ESBMC_verify_kernel(
     (void *)arg,
     (void *)arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1128,6 +1128,7 @@ void ESBMC_verify_kernel(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3);
 
   ESBMC_verify_kernel_with_three_args(
@@ -1138,7 +1139,7 @@ void ESBMC_verify_kernel(
     (void *)arg2,
     (void *)arg3);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1156,6 +1157,7 @@ void ESBMC_verify_kernel_i(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel_with_two_args_i(
@@ -1165,7 +1167,7 @@ void ESBMC_verify_kernel_i(
     arg,
     arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1178,6 +1180,7 @@ void ESBMC_verify_kernel_u(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg);
 
   ESBMC_verify_kernel_with_one_args_u(
@@ -1186,7 +1189,7 @@ void ESBMC_verify_kernel_u(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
     blockDim.x * blockDim.y * blockDim.z,
     arg);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1203,6 +1206,7 @@ void ESBMC_verify_kernel_u(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel_with_two_args_u(
@@ -1212,7 +1216,7 @@ void ESBMC_verify_kernel_u(
     (void *)arg,
     (void *)arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1230,6 +1234,7 @@ void ESBMC_verify_kernel_u(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3);
 
   ESBMC_verify_kernel_with_three_args_u(
@@ -1240,7 +1245,7 @@ void ESBMC_verify_kernel_u(
     arg2,
     arg3);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1258,6 +1263,7 @@ void ESBMC_verify_kernel_f(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel_ffloat(
@@ -1267,7 +1273,7 @@ void ESBMC_verify_kernel_f(
     (void *)arg,
     arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1279,6 +1285,7 @@ void ESBMC_verify_kernel_f(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg);
 
   ESBMC_verify_kernel_float(
@@ -1287,7 +1294,7 @@ void ESBMC_verify_kernel_f(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
     blockDim.x * blockDim.y * blockDim.z,
     (void *)arg);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1318,6 +1325,7 @@ void ESBMC_verify_kernel_f(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3, arg4, arg5, arg6, arg7);
 
   ESBMC_verify_kernel_f5i2(
@@ -1332,7 +1340,7 @@ void ESBMC_verify_kernel_f(
     arg6,
     arg7);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1351,6 +1359,7 @@ void ESBMC_verify_kernel_c(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3);
 
   ESBMC_verify_kernel_c3(
@@ -1361,7 +1370,7 @@ void ESBMC_verify_kernel_c(
     (void *)arg2,
     (void *)arg3);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1373,6 +1382,7 @@ void ESBMC_verify_kernel_c(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg);
 
   ESBMC_verify_kernel_d1(
@@ -1381,7 +1391,7 @@ void ESBMC_verify_kernel_c(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
     blockDim.x * blockDim.y * blockDim.z,
     (void *)arg);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1398,6 +1408,7 @@ void ESBMC_verify_kernel_c(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel_d2(
@@ -1407,7 +1418,7 @@ void ESBMC_verify_kernel_c(
     arg,
     arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1425,6 +1436,7 @@ void ESBMC_verify_kernel_intt(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel__intt(
@@ -1434,7 +1446,7 @@ void ESBMC_verify_kernel_intt(
     (void *)arg,
     arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1453,6 +1465,7 @@ void ESBMC_verify_kernel_fuintt(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3);
 
   ESBMC_verify_kernel__fuintt(
@@ -1463,7 +1476,7 @@ void ESBMC_verify_kernel_fuintt(
     arg2,
     arg3);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1480,6 +1493,7 @@ void ESBMC_verify_kernel_fuintt(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel__fuint(
@@ -1489,7 +1503,7 @@ void ESBMC_verify_kernel_fuintt(
     (void *)arg,
     arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1508,6 +1522,7 @@ void ESBMC_verify_kernel_fuintint(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3);
 
   ESBMC_verify_kernel__fuintint(
@@ -1518,7 +1533,7 @@ void ESBMC_verify_kernel_fuintint(
     arg2,
     arg3);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1535,6 +1550,7 @@ void ESBMC_verify_kernel_fuintint(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2);
 
   ESBMC_verify_kernel__fint(
@@ -1544,7 +1560,7 @@ void ESBMC_verify_kernel_fuintint(
     (void *)arg,
     arg2);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1563,6 +1579,7 @@ void ESBMC_verify_kernel_three_args_iuull(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3);
 
   ESBMC_verify_kernel_with_three_args_iuull(
@@ -1573,7 +1590,7 @@ void ESBMC_verify_kernel_three_args_iuull(
     (void *)arg2,
     (void *)arg3);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1601,6 +1618,7 @@ void ESBMC_verify_kernel_four(
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg, arg2, arg3, arg4);
 
   ESBMC_verify_kernel_with_four__args_i_ui_ull_f(
@@ -1612,7 +1630,7 @@ void ESBMC_verify_kernel_four(
     (void *)arg3,
     (void *)arg4);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();
@@ -1625,6 +1643,7 @@ void ESBMC_verify_kernel_ui(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
   // ESBMC_atomic_begin();
   gridDim = dim3(blocks);
   blockDim = dim3(threads);
+  const unsigned int n_threads = GPU_threads;
   __cudaCheckKernelArgs(arg);
 
   ESBMC_verify_kernel_one_ui(
@@ -1633,7 +1652,7 @@ void ESBMC_verify_kernel_ui(RET *kernel, BLOCK blocks, THREAD threads, T1 arg)
     blockDim.x * blockDim.y * blockDim.z,
     (void *)arg);
 
-  for (unsigned short int i = 0; i < GPU_threads; i++)
+  for (unsigned int i = 0; i < n_threads; i++)
     pthread_join(threads_id[i], NULL);
 
   // ESBMC_atomic_end();

@@ -202,17 +202,19 @@ std::pair<size_t, size_t> int_length_bounds(
 // finite, 8-bit-element array keeps the byte size well-defined without a
 // namespace; anything else (a bare pointer of unknown extent, an
 // incomplete/VLA array, a non-char element type) has no statically-known
-// bound.
-std::optional<size_t> string_length_bound(const expr2tc &object)
+// bound but the precision. An array the precision does not run past needs no
+// NUL (C11 7.21.6.1p8).
+std::optional<size_t>
+string_length_bound(const expr2tc &object, std::optional<size_t> precision)
 {
   if (
     !is_array_type(object->type) ||
     array_or_vector_size_is_infinite(object->type) ||
     !is_byte_type(to_array_type(object->type).subtype))
-    return std::nullopt;
+    return precision;
   const BigInt nbytes = type_byte_size_default(object->type, BigInt(0));
-  if (nbytes <= 0)
-    return std::nullopt;
+  if (nbytes <= 0 || (precision && nbytes >= BigInt(*precision)))
+    return precision;
   return (nbytes - 1).to_uint64();
 }
 
@@ -240,19 +242,24 @@ std::optional<std::string> wide_literal_as_ascii(const expr2tc &arg)
   return str;
 }
 
-// The text a %s argument prints when it is a string literal; `wide` for %ls.
+// The text a %s argument prints when it points into a string literal, up to
+// its first NUL (C11 7.21.6.1p8); `wide` for %ls.
 std::optional<std::string> literal_text(const expr2tc &arg, bool wide)
 {
   if (wide)
-  {
-    std::optional<std::string> text = wide_literal_as_ascii(arg);
-    if (text)
-      return text;
-  }
-  const exprt char_array = migrate_expr_back(get_base_object(arg));
-  if (char_array.id() == "string-constant")
-    return char_array.value().as_string();
-  return std::nullopt;
+    return wide_literal_as_ascii(arg);
+  const exprt literal = migrate_expr_back(get_base_object(arg));
+  const std::optional<uint64_t> start = constant_string_index(arg);
+  if (literal.id() != "string-constant" || !start)
+    return std::nullopt;
+  const std::string text = literal.value().as_string();
+  // Only in a narrow literal is an element a byte of the text.
+  if (
+    *start > text.size() ||
+    (*start != 0 &&
+     !is_byte_type(to_array_type(get_base_object(arg)->type).subtype)))
+    return std::nullopt;
+  return text.substr(*start, text.find('\0', *start) - *start);
 }
 
 // The digits of |v| rounded half-to-even to `n` significant digits, and the
@@ -667,11 +674,9 @@ void printf_formattert::process_format(std::ostream &out)
         false));
       break;
     }
-    std::optional<size_t> max_len =
-      args_reliable ? string_length_bound(symbol2) : std::nullopt;
-    if (conv.precision)
-      max_len =
-        std::min(max_len.value_or(*conv.precision), size_t(*conv.precision));
+    std::optional<size_t> max_len = conv.precision;
+    if (args_reliable)
+      max_len = string_length_bound(symbol2, max_len);
     if (!max_len)
     {
       bounded = false;
@@ -776,6 +781,26 @@ void printf_formattert::process_char(std::ostream &out)
     min_outlen++;
     max_outlen++;
   }
+}
+
+std::optional<uint64_t> constant_string_index(const expr2tc &ptr)
+{
+  if (is_typecast2t(ptr))
+    return constant_string_index(to_typecast2t(ptr).from);
+  expr2tc obj = is_address_of2t(ptr) ? to_address_of2t(ptr).ptr_obj : ptr;
+  uint64_t start = 0;
+  if (is_index2t(obj))
+  {
+    const expr2tc &index = to_index2t(obj).index;
+    if (
+      !is_constant_int2t(index) || to_constant_int2t(index).value.is_negative())
+      return std::nullopt;
+    start = to_constant_int2t(index).value.to_uint64();
+    obj = to_index2t(obj).source_value;
+  }
+  if (!is_symbol2t(obj) && !is_constant_string2t(obj))
+    return std::nullopt;
+  return start;
 }
 
 bool is_literal_string_start(const expr2tc &e)

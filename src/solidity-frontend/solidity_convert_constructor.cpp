@@ -16,6 +16,7 @@
 #include <util/arith/mp_arith.h>
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
+#include <util/symtab/replace_symbol.h>
 #include <fstream>
 
 // parse the explicit ctor, or add the implicit ctor
@@ -387,30 +388,6 @@ bool solidity_convertert::move_initializer_to_ctor(
     based_contracts, current_contract, contract_name, false);
 }
 
-// move library initializer and bind-name initializer to main
-bool solidity_convertert::move_initializer_to_main(codet &func_body)
-{
-  side_effect_expr_function_callt call;
-  get_library_function_call_no_args(
-    "initialize", "c:@F@initialize", empty_typet(), locationt(), call);
-  convert_expression_to_code(call);
-  func_body.move_to_operands(call);
-
-  for (auto str : contractNamesList)
-  {
-    std::string fname, fid;
-    get_bind_cname_func_name(str, fname, fid);
-    if (context.find_symbol(fid) == nullptr)
-      return true;
-    exprt func = symbol_expr(*context.find_symbol(fid));
-    side_effect_expr_function_callt _call;
-    _call.function() = func;
-    convert_expression_to_code(_call);
-    func_body.move_to_operands(_call);
-  }
-  return false;
-}
-
 // convert the initialization of the state variable
 // into the equivalent assignmment in the ctor
 // for inheritance_ctor, we skip the builtin assignment
@@ -459,6 +436,22 @@ bool solidity_convertert::move_initializer_to_ctor(
     return true;
   }
 
+  // The initializers were converted against the contract's own constructor.
+  // Any other constructor running them has its own `this`.
+  exprt own_this;
+  if (get_ctor_decl_this_ref(contract_name, own_this))
+    return true;
+  replace_symbolt own_to_base;
+  own_to_base.insert(own_this.identifier(), base);
+  const auto rebind_this = [&own_to_base](exprt expr) {
+    own_to_base.replace(expr);
+    return expr;
+  };
+
+  // A base constructor may be given a mapping of this contract, so the
+  // mappings, and the address they hold, are set before it is called.
+  exprt::operandst before_bases;
+
   // queue insert initialization of the state
   for (auto it = initializers.operands().rbegin();
        it != initializers.operands().rend();
@@ -478,7 +471,7 @@ bool solidity_convertert::move_initializer_to_ctor(
       if (!is_state)
       {
         // auxiliary local variable we created
-        exprt tmp = *it;
+        exprt tmp = rebind_this(*it);
         sym_value.operands().insert(sym_value.operands().begin(), tmp);
         continue;
       }
@@ -497,7 +490,7 @@ bool solidity_convertert::move_initializer_to_ctor(
         abort();
       }
       symbolt *symbol = context.find_symbol(comp.identifier());
-      exprt rhs = symbol->get_value();
+      exprt rhs = rebind_this(symbol->get_value());
       exprt _assign;
       if (
         get_sol_type(lhs.type()) == SolidityGrammar::SolType::STRING &&
@@ -520,8 +513,12 @@ bool solidity_convertert::move_initializer_to_ctor(
       }
       convert_expression_to_code(_assign);
 
-      // insert before the sym.value.operands
-      sym_value.operands().insert(sym_value.operands().begin(), _assign);
+      exprt::operandst &target =
+        comp.name() == "$address" ||
+            get_sol_type(comp.type()) == SolidityGrammar::SolType::MAPPING
+          ? before_bases
+          : sym_value.operands();
+      target.insert(target.begin(), _assign);
 
       // we might need to insert some expression
       // due to the convert_type_expr and get_string_assignment
@@ -530,14 +527,14 @@ bool solidity_convertert::move_initializer_to_ctor(
         for (auto &op : ctor_frontBlockDecl.operands())
         {
           convert_expression_to_code(op);
-          sym_value.operands().insert(sym_value.operands().begin(), op);
+          target.insert(target.begin(), op);
         }
         ctor_frontBlockDecl.clear();
       }
     }
     else
     {
-      exprt tmp = *it;
+      exprt tmp = rebind_this(*it);
       convert_expression_to_code(tmp);
       sym_value.operands().insert(sym_value.operands().begin(), tmp);
     }
@@ -548,6 +545,8 @@ bool solidity_convertert::move_initializer_to_ctor(
   if (move_inheritance_to_ctor(based_contracts, contract_name, ctor_id, sym))
     return true;
   sym_value = sym.get_value();
+  sym_value.operands().insert(
+    sym_value.operands().begin(), before_bases.begin(), before_bases.end());
 
   if (is_aux_ctor)
   {

@@ -26,6 +26,27 @@ This replaces the `static llvm-22 DebugOpt` jobs for rest, Python, NumPy
 and other Python suites with one shared build.
 The native C/C++ and tool regressions are also split into four executors.
 
+## Skipped jobs
+
+`changes` passes the PR's changed paths to `scripts/ci/ci_changes.py`. A PR
+that only touches documentation skips the build, the regression, CPython,
+Rust, coverage and summary jobs; GitHub counts a skipped required check as
+passed. The Rust job is also skipped when no changed path can alter its
+result. A path the script does not know runs every job.
+
+When only Python code changed (`src/python-frontend/`, `unit/python-frontend/`
+and the Python regression suites), the plan's scope is `python`: native tests
+with no Python file in their directory are left out, and the rest run in
+`native-1` alone. A small C/C++ sample (`PYTHON_SCOPE_SAMPLE`) stays, because the
+Python frontend also runs code during C/C++ verification. The summary derives
+the expected reports from the same scope. Such a run cannot refresh the native
+timing profile.
+
+When only the Rust frontend changed (`src/rust-frontend/` and
+`regression/rust-frontend/`), the Rust job is the only build and test job that
+runs, since no other builds that frontend. The summary then requires the Rust job, `changes` and
+`ci-helpers` instead of the build and its reports.
+
 ## What runs where
 
 The PR baseline is `ctest -LE python-intensive` after `cmake
@@ -59,7 +80,7 @@ renamed, previously skipped or zero-duration test uses the maximum measured
 duration under its test-name parent, or the global maximum if that parent has
 no positive measurement. Removed tests never enter the current inventory.
 The plan records the source, predicted per-shard sums and fallback counts.
-These sums estimate work; they are not predicted CTest wall times under `-j2`.
+These sums estimate work; they are not predicted CTest wall times of the parallel runs.
 `linux_tests.py plan` asks CTest for each selection and fails unless the
 producer and the shards cover the baseline exactly once; it also fails on a
 test with `DEPENDS`, `FIXTURES_*`, `RESOURCE_LOCK`, `RUN_SERIAL` or `PROCESSORS`,
@@ -123,7 +144,7 @@ their tests and CPython check in the build job unless they opt in.
 
 ## Results and the summary
 
-Each executor runs `ctest ... -j2 --no-tests=error --output-junit` under
+Each executor runs `ctest --no-tests=error --output-junit` (`-j3` in the shards, `-j2` in the producer) under
 `linux_tests.py run`, which samples the job's cgroup memory once a second and
 writes `report.json` into the artifact `linux-result-<executor>-<attempt>`.
 The same artifact retains the resource specification, selected inventory,

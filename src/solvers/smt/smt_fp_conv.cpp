@@ -858,6 +858,11 @@ smt_astt smt_solver_baset::convert_signbit(const expr2tc &expr)
     // The real zero standing for -0.0 carries no sign of its own; the
     // tracked negative-zero predicate recovers it.
     is_neg = ir_ieee_api->is_negative(value);
+    // IEEE 754-2019 6.3 does not specify the sign of a NaN, and x86 gives
+    // inf - inf a negative one.
+    if (smt_astt nan = ir_ieee_api->get_nan_pred(value))
+      is_neg =
+        mk_ite(nan, mk_fresh(mk_bool_sort(), "ir_ieee::nan_sign::"), is_neg);
   }
   else
   {

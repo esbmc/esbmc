@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+main\.rs line 6 function
+dereference failure
+^VERIFICATION FAILED$

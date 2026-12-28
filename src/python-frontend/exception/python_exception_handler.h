@@ -92,6 +92,11 @@ public:
     const nlohmann::json &type_node,
     codet &block);
 
+  // The symbol a handler binds its exception to, of @p exception_type.
+  symbolt *bind_handler_target(
+    const nlohmann::json &element,
+    const typet &exception_type);
+
   // Class named by a raise's exception expression read at @p use, or "" when
   // unknown.
   std::string
@@ -153,6 +158,11 @@ public:
    */
   exprt
   gen_exception_raise(const std::string &exc, const std::string &message) const;
+
+  /// The one argument whose str() is the message of a builtin exception built
+  /// from @p args: their text when all are constants, the lone argument
+  /// itself, else `"(" + repr(a) + ", " + ... + ")"` (#12711).
+  nlohmann::json message_argument(const nlohmann::json &args) const;
 
 private:
   python_converter &converter_;
@@ -216,6 +226,11 @@ private:
   code_blockt save_handled_exception(
     const nlohmann::json &element,
     std::vector<handled_exceptiont> &handled_stack);
+
+  // Copies the exception-state globals into fresh temporaries, recorded in
+  // @p handled, and returns the statements doing so.
+  code_blockt
+  save_exception_state(const locationt &location, handled_exceptiont &handled);
 
   // The saved state a `raise` of @p exc restores: the innermost for a bare
   // `raise`, the handler binding the variable for `raise var`.

@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--goto2lean --goto2lean-program
+^ERROR: goto2lean: unsupported call to noexcept function .* at .*

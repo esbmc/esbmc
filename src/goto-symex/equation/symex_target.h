@@ -100,7 +100,8 @@ public:
   /// \p cond_neg is `exec_guard -> !(guard -> claim)`, so a probe can ask
   /// whether some execution avoids the violation, by holding the claim or by
   /// leaving its path untaken, in the encoding the violation query uses
-  /// (issues #7585, #10642).
+  /// (issues #7585, #10642). \p pointer is the source-level pointer a
+  /// dereference check is about, nil for any other claim.
   virtual void assertion(
     const expr2tc &guard,
     const expr2tc &cond,
@@ -109,7 +110,8 @@ public:
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
     unsigned loop_number,
-    const irep_idt &instance) = 0;
+    const irep_idt &instance,
+    const expr2tc &pointer) = 0;
 
   /// Record a --partial-order event. \p symbol is the SSA symbol a shared
   /// read or write accesses, the thread id a spawn creates or a join waits

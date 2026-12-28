@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: up.base\(\) == 106$
+^VERIFICATION FAILED$

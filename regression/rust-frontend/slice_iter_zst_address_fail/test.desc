@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: p as usize != q as usize$
+^VERIFICATION FAILED$

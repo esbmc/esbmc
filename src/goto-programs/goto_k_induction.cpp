@@ -98,10 +98,6 @@ struct head_valuest
   }
 };
 
-void for_each_subexpr(
-  const expr2tc &e,
-  const std::function<void(const expr2tc &)> &f);
-
 /// Calls @p write with each symbol @p instr may write, or with nil when it may
 /// write what a pointer reaches or anything a callee can.
 void for_each_write(
@@ -960,41 +956,6 @@ bool names(const loopst::loop_varst &vars, const irep_idt &name)
   });
 }
 
-void for_each_subexpr(
-  const expr2tc &e,
-  const std::function<void(const expr2tc &)> &f)
-{
-  if (is_nil_expr(e))
-    return;
-  f(e);
-  e->foreach_operand([&f](const expr2tc &op) { for_each_subexpr(op, f); });
-}
-
-/// Whether \p code allocates; on the stack too unless \p heap_only.
-bool allocates(const expr2tc &code, bool heap_only = false)
-{
-  bool found = false;
-  for_each_subexpr(code, [&found, heap_only](const expr2tc &e) {
-    if (!is_sideeffect2t(e))
-      return;
-    switch (to_sideeffect2t(e).kind)
-    {
-    case sideeffect2t::allockind::alloca:
-      found |= !heap_only;
-      break;
-    case sideeffect2t::allockind::malloc:
-    case sideeffect2t::allockind::realloc:
-    case sideeffect2t::allockind::cpp_new:
-    case sideeffect2t::allockind::cpp_new_arr:
-      found = true;
-      break;
-    default:
-      break;
-    }
-  });
-  return found;
-}
-
 /// Whether an expression has no side effect but a nondet value.
 bool only_nondet_effects(const expr2tc &e)
 {
@@ -1012,9 +973,7 @@ bool writes_tracked_variable(
   expr2tc lvalue,
   const std::unordered_set<irep_idt, irep_id_hash> &declared)
 {
-  while (is_index2t(lvalue) || is_member2t(lvalue))
-    lvalue = is_index2t(lvalue) ? to_index2t(lvalue).source_value
-                                : to_member2t(lvalue).source_value;
+  lvalue = whole_object(lvalue);
   return check_var_name(lvalue) ||
          (is_symbol2t(lvalue) && declared.count(to_symbol2t(lvalue).thename));
 }
@@ -1114,28 +1073,6 @@ bool changes_only_tracked_variables(
     if (it == end)
       return true;
   }
-}
-
-/// Whether a value of \p type can hold a data address. CIL computes field
-/// addresses in integers, `(unsigned long)p + off`, so a pointer-wide integer
-/// can, unless \p wide_integers is unset.
-bool carries_address(const type2tc &type, bool wide_integers = true)
-{
-  if (is_pointer_type(type))
-    return !is_code_type(to_pointer_type(type).subtype);
-  if (is_bv_type(type))
-    return wide_integers && type->get_width() >= config.ansi_c.pointer_width();
-  if (is_array_type(type))
-    return carries_address(to_array_type(type).subtype, wide_integers);
-  if (is_struct_type(type) || is_union_type(type))
-  {
-    const std::vector<type2tc> members = struct_union_members(type);
-    return std::any_of(
-      members.begin(), members.end(), [wide_integers](const type2tc &m) {
-        return carries_address(m, wide_integers);
-      });
-  }
-  return is_symbol_type(type);
 }
 
 /// Where the program's loops and direct calls are, and so which instructions
@@ -2196,48 +2133,6 @@ bool holds_no_address(
   return t.named.empty() && !t.heap && !t.anything;
 }
 
-/// What \p instr reads, and the variable it assigns whole, if any. A DEAD
-/// reads nothing.
-void reads_and_assigns(
-  const instructiont &instr,
-  std::vector<irep_idt> &reads,
-  irep_idt &assigned)
-{
-  const auto read = [&reads](const expr2tc &e) {
-    for_each_subexpr(e, [&reads](const expr2tc &sub) {
-      if (is_symbol2t(sub))
-        reads.push_back(to_symbol2t(sub).thename);
-    });
-  };
-  expr2tc target;
-  if (instr.is_assign())
-  {
-    target = to_code_assign2t(instr.code).target;
-    read(to_code_assign2t(instr.code).source);
-  }
-  else if (instr.is_function_call())
-  {
-    const code_function_call2t &call = to_code_function_call2t(instr.code);
-    target = call.ret;
-    read(call.function);
-    for (const expr2tc &op : call.operands)
-      read(op);
-  }
-  else if (instr.is_decl())
-  {
-    assigned = to_code_decl2t(instr.code).value;
-    read(to_code_decl2t(instr.code).init);
-  }
-  else if (instr.type != DEAD)
-    read(instr.code);
-  read(instr.guard);
-
-  if (!is_nil_expr(target) && is_symbol2t(target))
-    assigned = to_symbol2t(target).thename;
-  else
-    read(target);
-}
-
 /// A loop's body in program order, and the position of each instruction.
 struct loop_bodyt
 {
@@ -2728,23 +2623,6 @@ bool pin_havoced_pointers(
   return true;
 }
 
-/// Whether \p code frees heap memory, as a realloc may.
-bool frees(const expr2tc &code)
-{
-  if (is_nil_expr(code))
-    return false;
-  if (
-    is_code_free2t(code) || is_code_cpp_delete2t(code) ||
-    is_code_cpp_del_array2t(code))
-    return true;
-  bool found = false;
-  for_each_subexpr(code, [&found](const expr2tc &e) {
-    found |= is_sideeffect2t(e) &&
-             to_sideeffect2t(e).kind == sideeffect2t::allockind::realloc;
-  });
-  return found;
-}
-
 /// Whether some reachable function runs code that \p does at an instruction
 /// that may run inside a loop, its own or a caller's.
 bool loop_may(
@@ -3203,6 +3081,12 @@ bool list_writes_of_range(
     case RETURN:
       record_return(to_code_return2t(it->code).operand, out);
       break;
+    case OTHER:
+      if (
+        config.language.lid != language_idt::C ||
+        !is_code_expression2t(it->code) || !only_nondet_effects(it->code))
+        return false;
+      break;
     case DEAD:
     case GOTO:
     case ASSUME:
@@ -3242,16 +3126,30 @@ bool cover_field_writes(
   const goto_functionst &goto_functions,
   const goto_functiont &fn,
   const loop_writest &w,
+  bool scalar_only,
   havocst &havocs)
 {
+  const auto head = w.loop.get_original_loop_head();
+  const auto exit = w.loop.get_original_loop_exit();
+  if (scalar_only && std::any_of(head, exit, [](const instructiont &i) {
+        return i.is_function_call() || !only_nondet_effects(i.code);
+      }))
+    return false;
+
   list_writest writes;
   std::vector<irep_idt> in_progress{w.function};
-  if (!list_writes_of_range(
-        goto_functions,
-        w.loop.get_original_loop_head(),
-        w.loop.get_original_loop_exit(),
-        in_progress,
-        writes))
+  if (!list_writes_of_range(goto_functions, head, exit, in_progress, writes))
+    return false;
+  // The scalar fallback only adds field havocs. Every named assignment must
+  // already be covered by the loop's ordinary havoc.
+  if (
+    scalar_only && (!writes.elements.empty() ||
+                    std::any_of(
+                      writes.poisoned.begin(),
+                      writes.poisoned.end(),
+                      [&w](const irep_idt &name) {
+                        return !names(w.loop.get_modified_loop_vars(), name);
+                      })))
     return false;
   const std::set<irep_idt> frame = frame_names(fn);
   for (const irep_idt &t : writes.through_locals)
@@ -3260,10 +3158,17 @@ bool cover_field_writes(
   for (const auto *m : {&writes.scalars, &writes.elements})
     for (const expr2tc &field : *m)
     {
-      const irep_idt &p = to_symbol2t(list_pointer(field)).thename;
+      const expr2tc &pointer = list_pointer(field);
+      const irep_idt &p = to_symbol2t(pointer).thename;
       if (
         !frame.count(p) || w.address_taken.count(p) ||
         names(w.loop.get_modified_loop_vars(), p))
+        return false;
+      if (
+        scalar_only &&
+        (!is_bv_type(field->type) || carries_address(field->type) ||
+         !check_var_name(pointer) || w.derivations.assigned_in_loop(p) ||
+         writes.declared.count(p) || dead_at_head(w, p)))
         return false;
     }
   havocs.vars.assign(writes.scalars.begin(), writes.scalars.end());
@@ -3281,11 +3186,14 @@ bool covers_pointer_writes(
   loopst::loop_varst &through,
   havocst &lists)
 {
-  // Validated on Python programs only, so C and C++ keep today's behaviour.
+  const bool scalar_only =
+    config.language.lid == language_idt::C && w.drops_unresolved;
   return !w.loop.writes_through_pointer() ||
          havoc_written_objects(w, through) ||
-         (w.decides && config.language.lid == language_idt::PYTHON &&
-          cover_field_writes(goto_functions, goto_function, w, lists));
+         (w.decides &&
+          (config.language.lid == language_idt::PYTHON || scalar_only) &&
+          cover_field_writes(
+            goto_functions, goto_function, w, scalar_only, lists));
 }
 
 /// The function @p i calls by name, if its body is available.

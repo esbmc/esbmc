@@ -26,10 +26,6 @@ public:
     return get("statement");
   }
 
-  codet &first_statement();
-  const codet &first_statement() const;
-  codet &last_statement();
-  const codet &last_statement() const;
   class code_blockt &make_block();
 };
 

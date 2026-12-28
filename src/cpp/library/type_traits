@@ -692,7 +692,7 @@ struct decay
 private:
   typedef typename remove_reference<T>::type U;
   typedef typename conditional<
-    false /* is_function<U> */,
+    is_function<U>::value,
     U *,
     typename remove_cv<U>::type>::type non_array_type;
 

@@ -30,6 +30,14 @@ typedef struct BytesDynamic
   int initialized;
 } BytesDynamic;
 
+/* Storage of the dynamic bytes values — see solidity_bytes.c. Packed because
+ * --32 would otherwise pad the struct after its initializer is compiled. */
+typedef struct BytesPool
+{
+  unsigned char *pool;
+  size_t pool_cursor;
+} __attribute__((packed)) BytesPool;
+
 struct sol_llc_ret
 {
   unsigned int x;

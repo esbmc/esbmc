@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: size\(&E::Map\(HashMap::new\(\)\), Some\(HashSet::from\(\[x\]\)\)\) == 2$
+^VERIFICATION FAILED$

@@ -1,0 +1,4 @@
+CORE
+main.c
+--loop-invariant-check --loop-frame-rule
+__ESBMC_loop_assigns takes at most 16 targets

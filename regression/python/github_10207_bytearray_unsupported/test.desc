@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 8
+^ERROR: .*main\.py:2:7: unsupported: bytearray\.hex is not modelled$

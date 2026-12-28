@@ -288,6 +288,14 @@ public:
    *  @return Result code of the call to the solver. */
   virtual smt_resultt dec_solve() = 0;
 
+  /** dec_solve, giving up with P_ERROR after @p ms milliseconds where the
+   *  backend can limit one solve (Bitwuzla and Z3); others have no limit. */
+  virtual smt_resultt dec_solve_within(unsigned ms)
+  {
+    (void)ms;
+    return dec_solve();
+  }
+
   /** Solve with each boolean ast in @p assumptions held true for this query
    *  only. Backends without support abort; check supports_assumptions(). */
   virtual smt_resultt dec_solve_assuming(const ast_vec &assumptions);
@@ -299,6 +307,10 @@ public:
   }
 
   void pre_solve();
+  /** Closes the pointers made from integers over the objects registered so
+   *  far. pre_solve() does it; doing it once ahead of several solves in nested
+   *  contexts lets them share the constraints. */
+  void close_int_to_ptr();
 
   /** Convert @p expr, laying out the objects it first registers lazily:
    *  their non-overlap constraints wait for assert_overlapping_layouts(). An
@@ -306,8 +318,9 @@ public:
    *  int-to-pointer casts, so a model rarely overlaps it and most of those
    *  quadratic constraints are never asserted (#10796). */
   void convert_laid_out_lazily(const expr2tc &expr);
-  /** Assert the deferred non-overlap constraints the current model violates.
-   *  @return Whether any was asserted, i.e. whether the model is spurious. */
+  /** Assert the deferred non-overlap constraints the current model violates
+   *  and every range held back.
+   *  @return Whether any was asserted, i.e. whether to solve again. */
   bool assert_overlapping_layouts();
 
   /** Get the satisfying assignment using the type.
@@ -982,6 +995,15 @@ public:
   bool pointer_repr_applies(const type2tc &ptr_type, const type2tc &bv_type);
   /** Convert the given expr to AST, then assert that AST */
   void assert_expr(const expr2tc &e);
+  /** Under the abstract-nonlinear option, @p expr -- a product, quotient or
+   *  remainder of two non-constant integers -- as an uninterpreted function of
+   *  its operands; null for any other expression or without the
+   *  option. Unsatisfiability of the result carries over to the exact formula,
+   *  satisfiability does not. */
+  smt_astt abstract_nonlinear(const expr2tc &expr);
+  /** Whether abstract_nonlinear replaced anything. */
+  bool abstracted_nonlinear = false;
+
   /** Record every division's operand pair in @p expr, recursively.
    *  convert_modulus lowers a remainder compositionally only when its
    *  operands appear here; unconditional lowering costs 3-5x on
@@ -1044,14 +1066,26 @@ public:
   /** init_addr_space_array() starts the version count here; every other
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
-  void tie_base_addrspace(unsigned int idx, const expr2tc &val);
-  /** Gives the base version every object's range, now and on registration,
-   *  for convert_typecast_to_ptr(), the only reader of a slot before it is
-   *  stored. */
-  void tie_base_addrspace_to_objects();
-  /** The context level the base version was tied at; empty when no cast to a
-   *  pointer needed it. */
-  std::optional<unsigned int> base_addrspace_tied;
+  void tie_base_addrspace(unsigned int idx, const expr2tc &val, bool lazily);
+  /** A range tie_base_addrspace() holds back until a model is found or a
+   *  context is pushed: asserted at once, they slow Z3 down (#13449). */
+  struct lazy_tiet
+  {
+    expr2tc tie;
+    unsigned int level;
+    std::optional<unsigned int> asserted_at;
+  };
+  std::vector<lazy_tiet> lazy_ties;
+  /** @return Whether any was still held back. */
+  bool assert_lazy_ties();
+  /** The context level of the first live read. It finds an object registered
+   *  later only in the base version, which is therefore given that object's
+   *  range. */
+  std::optional<unsigned int> base_addrspace_read_at;
+  /** Gives the base version INVALID's range, for a cast from an integer to
+   *  name it; done at the context level invalid_tied_at. */
+  void tie_base_addrspace_to_invalid();
+  std::optional<unsigned int> invalid_tied_at;
   /** The object of a pointer convert_typecast_to_ptr() made, the context
    *  level it was made at, and the one close_int_to_ptr_objects() closed it
    *  at. */
@@ -1063,6 +1097,32 @@ public:
   };
   std::vector<int_to_ptr_objectt> int_to_ptr_objects;
   void close_int_to_ptr_objects();
+
+  /** A heap object symex allocated: the guard of the step that marks it valid
+   *  in `__ESBMC_alloc`, the condition under which that step allocates it, and
+   *  whether a free precedes it. In program order. On a path that does not
+   *  allocate it, the object can still overlap a live one. */
+  struct heap_allocationt
+  {
+    unsigned int obj;
+    smt_astt guard;
+    expr2tc allocates;
+    bool may_reuse;
+    unsigned int level;
+  };
+  std::vector<heap_allocationt> heap_allocations;
+  /** The context level of the first free; empty before it. */
+  std::optional<unsigned int> heap_freed_at;
+  /** The number of the object @p address is the address of; none when it is not
+   *  the address of a known object, or realloc renumbered that object. */
+  std::optional<unsigned int> registered_object(const expr2tc &address);
+  void note_heap_validity(const expr2tc &lhs, const expr2tc &rhs);
+  /** Given which registered objects' ranges hold an integer, whether an object
+   *  allocated after each of them holds it too, having taken its address once
+   *  it was freed; null where none can. The integer names the newest one:
+   *  naming each would rule the execution out (#13403). */
+  std::vector<smt_astt>
+  held_by_newer_object(const std::vector<smt_astt> &is_in_range);
 
   /** A pointer (in)equality convert_ptr_eq() made, whose address clause
    *  close_ptr_eq_sites() defines once every int-to-pointer object is known. */
@@ -1118,6 +1178,11 @@ public:
   std::optional<provenance_tagt>
   struct_provenance_tag(const expr2tc &x, provenance_memot &memo);
   void track_pointer_provenance();
+  /** The symbols symbol_provenance holds, in the order recorded, each with the
+   *  context level it was recorded at. Another interleaving may define the
+   *  same name differently, so a pop forgets them. */
+  std::vector<std::pair<irep_idt, unsigned int>> provenance_levels;
+  void pop_pointer_provenance();
   void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
   struct operand_pair_hash
@@ -1178,6 +1243,9 @@ public:
     std::optional<unsigned int> asserted_at;
   };
   std::vector<lazy_layoutt> lazy_layouts;
+  /** Whether the solver can be asked again after a model, and no formula is
+   *  dumped that would lack the constraints held back. */
+  bool may_assert_lazily() const;
   bool registering_lazily = false;
 
   /** Typecast data to bools */
@@ -1199,6 +1267,7 @@ public:
     const expr2tc &ptr,
     const expr2tc &target,
     smt_astt not_matched,
+    smt_astt reused,
     bool from_byte_update);
   smt_astt address_holds(
     const expr2tc &ptr,
@@ -1394,6 +1463,23 @@ public:
   /** Counter for generating unique bound-variable names in quantifiers. */
   size_t quantifier_counter = 0;
 
+  /** An array lambda array_convt encodes as an unbounded array. It only
+   *  constrains the elements at the indices it has recorded, so a quantified
+   *  definition would constrain none of them (#13478). */
+  struct flattened_lambda
+  {
+    expr2tc lambda;
+    smt_astt array;
+    unsigned int level;
+    /** The indices defined so far, and the context level of each. */
+    std::unordered_map<expr2tc, unsigned int, irep2_hash> defined;
+  };
+  std::vector<flattened_lambda> flattened_lambdas;
+  /** Define every flattened lambda at the indices its array has recorded. */
+  void define_flattened_lambdas();
+  void define_flattened_lambdas_from(size_t first);
+  void define_flattened_lambda_at(size_t lambda, const expr2tc &idx);
+
   /** One recorded uninterpreted-function application in the Ackermannisation
    *  fallback: the argument asts, the fresh result ast, and the context level
    *  at which it was created (so it can be pruned on the matching pop, since
@@ -1423,6 +1509,8 @@ public:
     /** The flattening step's guard: an unexecuted step can flatten any
      *  pointer. */
     smt_astt guard;
+    /** points_into_heap() of the pointer. */
+    smt_astt in_heap;
     unsigned int level;
     size_t id;
   };
@@ -1437,7 +1525,8 @@ public:
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned int>> fp_bits;
   /** fp_bits for a float stored into an array symbol: the bits behind
    *  `symbol[index]` once `symbol` is assigned `with(..., index, float)`.
-   *  The read is a select, not the float itself, so fp_bits misses it. */
+   *  The read is a select, not the float itself, so fp_bits misses it.
+   *  The first entry is kept, as in ptr_flow. */
   std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
     stored_fp_bits;
   /** fp_bits under --ir, keyed by the float's real and its width: a widening
@@ -1470,7 +1559,18 @@ public:
     std::vector<std::pair<unsigned int, size_t>>,
     irep2_hash>
     flattened_values;
-  void record_flattened_pointer(smt_astt address, smt_astt pointer);
+  void record_flattened_pointer(
+    smt_astt address,
+    smt_astt pointer,
+    smt_astt in_heap);
+  /** Whether @p ptr names a heap object and its address lies in that object's
+   *  range, one past the end included. */
+  smt_astt points_into_heap(const expr2tc &ptr);
+  /** Whether a step converted so far may free a heap object, and whether a
+   *  heap object was registered after one. Never reset: a stale value only
+   *  weakens the address tie. */
+  bool heap_freed = false;
+  bool address_reusable = false;
 
   /** The SSA step being converted: its guard, the flattens its operands may
    *  hold (all a rebuild in it reads), those it makes, and the symbol it
@@ -1492,7 +1592,9 @@ public:
   std::unordered_map<smt_astt, pointer_address_bytest> pointer_address_bytes;
   size_t flatten_count = 0;
   /** The flattens each SSA symbol's value may hold, and the context level it
-   *  was recorded at. */
+   *  was recorded at. The first entry is kept: with --smt-during-symex,
+   *  --multi-property encodes a step again in a context it then pops, while
+   *  the first encoding stays asserted (#13327). */
   std::unordered_map<std::string, std::pair<unsigned int, std::set<size_t>>>
     ptr_flow;
   void begin_step(const expr2tc &guard, const expr2tc &cond);
@@ -1530,6 +1632,9 @@ public:
   /** Holds the `__ESBMC_alloc` symbol convert_terminal() was last invoked with.
    */
   expr2tc current_valid_objects_sym;
+  /** Its value at each open push_ctx(), restored by pop_ctx(): a version from
+   *  the popped context has lost its definition. */
+  std::vector<expr2tc> valid_objects_sym_stack;
 
   // XXX - push-pop will break here.
   typedef std::map<std::string, smt_astt> renumber_mapt;
@@ -1554,6 +1659,16 @@ public:
   smt_astt int_shift_op_array;
   /** 2^count under integer encoding, for the shift operators. */
   smt_astt int_shift_power(const expr2tc &count);
+
+  /** a & mask in two's complement over unbounded integers, or nullptr when the
+   *  mask has too many runs of ones for a sum of remainders to pay off. */
+  smt_astt int_and_constant(smt_astt a, const BigInt &mask);
+  /** The bitand, bitor or bitxor `expr` under integer encoding if an operand is
+   *  a constant int_and_constant() takes, else nullptr. */
+  smt_astt
+  int_constant_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
+  smt_astt
+  convert_bitop(const expr2tc &expr, const std::vector<smt_astt> &args);
 
 private:
   // A solver's native interface is the solver itself, so only these are freed.

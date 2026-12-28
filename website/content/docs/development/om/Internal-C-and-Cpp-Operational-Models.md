@@ -65,4 +65,5 @@ In ESBMC linking actually means merging two contexts (i.e. two symbol tables), a
 ![Screenshot 2023-05-21 at 22 29 23](https://github.com/esbmc/esbmc/assets/32592800/5ab975fe-ca23-4d30-9b72-9cf74f86c5d3)
 
 # C++ OMs
-ESBMC's C++ OMs are used in a different way from C's. It's not part of the build process and there are no binaries or cryptic char arrays generated. For the time being it's included in the source files under verification directly, and we just use the in-memory AST to generate the symbol table and the corresponding goto functions.  
+ESBMC's C++ OMs are used in a different way from C's. They are not compiled to GOTO binaries. At build time the headers under `src/cpp/library/` are embedded in the `esbmc` binary as char arrays (`src/clang-cpp-frontend/abstract_includes/CMakeLists.txt`), and the C++ frontend serves them to Clang through a virtual file system under `/esbmc-vfs`. They are parsed together with the program under verification, as its standard headers, and the in-memory AST yields the symbol table and the corresponding GOTO functions. Because the headers are embedded, a change to one takes effect only after `esbmc` is rebuilt.
+ 

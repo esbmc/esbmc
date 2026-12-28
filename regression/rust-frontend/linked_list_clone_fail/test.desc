@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: \*\*a.front\(\).unwrap\(\) == 1
+^VERIFICATION FAILED$

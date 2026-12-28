@@ -1,0 +1,6 @@
+CORE
+main.c
+--all-runs --context-bound 2
+^\[Counterexample\]$
+^Number of failed interleavings: 4$
+^VERIFICATION FAILED$

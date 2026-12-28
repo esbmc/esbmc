@@ -96,29 +96,11 @@ static exprt build_runtime_list_len_expr(
   return migrate_expr_back(typecast2tc(migrate_type(int_type()), size_call));
 }
 
-static bool is_python_list_model_type(
-  typet type,
-  const typet &list_type,
-  const namespacet &ns)
+/// Whether @p type is the list model behind at most two pointers.
+static bool is_python_list_model_type(const typet &type)
 {
-  if (type.id() == "symbol")
-    type = ns.follow(type);
-  if (type == list_type)
-    return true;
-
-  typet list_object_type = list_type;
-  if (list_object_type.is_pointer())
-    list_object_type = ns.follow(list_object_type.subtype());
-
-  if (type == list_object_type)
-    return true;
-  if (!type.is_pointer())
-    return false;
-
-  typet subtype = type.subtype();
-  if (subtype.id() == "symbol")
-    subtype = ns.follow(subtype);
-  return subtype == list_type || subtype == list_object_type;
+  return type_handler::is_list_model(type) ||
+         (type.is_pointer() && type_handler::is_list_model(type.subtype()));
 }
 
 static nlohmann::json normalize_bool_index_node(const nlohmann::json &node)
@@ -481,22 +463,10 @@ bool python_converter::is_bytes_literal(const nlohmann::json &element)
   // Check if this is an array of uint8 (bytes representation)
   if (current_element_type.id() == "array")
   {
-    const typet &subtype = current_element_type.subtype();
-    if (subtype.id() == "unsignedbv")
-    {
-      // Convert irep_idt width to integer
-      const irep_idt &width_str = subtype.width();
-      try
-      {
-        int width = std::stoi(width_str.as_string());
-        if (width == 8)
-          return true;
-      }
-      catch (const std::exception &)
-      {
-        // If conversion fails, continue with other checks
-      }
-    }
+    const type2tc probe =
+      python_expr::scalar_probe_type(current_element_type.subtype());
+    if (is_unsignedbv_type(probe) && probe->get_width() == 8)
+      return true;
   }
 
   return false;
@@ -603,7 +573,12 @@ exprt python_converter::get_named_expr(const nlohmann::json &element)
   lhs_store_target_ = saved_store_target;
   current_element_type = saved_elem_type;
 
-  return get_expr(target);
+  // The assignment declares nothing; declare_walrus_locals declares a target
+  // local to a function, so each call has its own (#12986).
+  exprt bound = get_expr(target);
+  if (bound.is_symbol())
+    walrus_locals_.insert(bound.identifier().as_string());
+  return bound;
 }
 /// Whether an attribute access reads off the value \p node produces: an
 /// expression, or a name read through that is bound to an Optional struct, as
@@ -644,7 +619,7 @@ symbolt *python_converter::contract_return_value_symbol(
     func_symbol && is_code_type(migrate_symbol_type(*func_symbol))
       ? to_code_type(func_symbol->get_type()).return_type()
       : typet();
-  if (returns_no_value(ret_type))
+  if (type_utils::returns_no_value(ret_type))
     return nullptr;
 
   ret_sid.set_object(var_name);
@@ -1644,10 +1619,7 @@ void python_converter::reject_numpy_shape_attr_on_nonobject_call_result(
   if (base_type.id() == "symbol")
     base_type = ns.follow(base_type);
 
-  const typet list_type = type_handler_.get_list_type();
-  if (
-    base_type.is_array() ||
-    is_python_list_model_type(base_expr.type(), list_type, ns))
+  if (base_type.is_array() || is_python_list_model_type(base_expr.type()))
     throw std::runtime_error(
       fmt::format("Cannot resolve attribute '{}' on Call result", attr_name));
 }
@@ -1671,8 +1643,7 @@ bool python_converter::should_reject_numpy_shape_attr_on_symbol(
   if (sym_type.is_array())
     return true;
 
-  const typet list_type = type_handler_.get_list_type();
-  return is_python_list_model_type(symbol.get_type(), list_type, ns);
+  return is_python_list_model_type(symbol.get_type());
 }
 
 std::optional<exprt> python_converter::try_get_numpy_bool_mask_rows_shape_attr(
@@ -1796,7 +1767,14 @@ std::optional<exprt> python_converter::try_fold_constant_string_slice(
     python_consteval slice_evaluator(*ast_json);
     if (auto folded = slice_evaluator.try_eval_global_expr(element))
       if (folded->kind == PyConstValue::STRING)
-        return string_builder_->build_string_literal(folded->string_val);
+      {
+        const std::string &s = folded->string_val;
+        // A bytes method result arrives typed as a str; its slice is bytes.
+        if (folded->from_bytes)
+          return string_builder_->build_raw_byte_array(
+            std::vector<uint8_t>(s.begin(), s.end()));
+        return string_builder_->build_string_literal(s);
+      }
   }
   return std::nullopt;
 }
@@ -1815,7 +1793,7 @@ void python_converter::unwrap_subscript_base_types(
   if (array_type_for_dict.is_pointer())
   {
     typet pointed = ns.follow(array_type_for_dict.subtype());
-    if (pointed.is_struct() && dict_handler_->is_dict_type(pointed))
+    if (dict_handler_->is_dict_type(pointed))
     {
       array_type_for_dict = pointed;
       array_is_dict_pointer = true;
@@ -1839,9 +1817,7 @@ void python_converter::unwrap_subscript_base_types(
   }
   // Unwrap Optional[tuple] (e.g. `v = d.get(k); v[0]`): subscripting None
   // raises TypeError, so guard the read of the value field.
-  if (
-    array_type.is_struct() &&
-    to_struct_type(array_type).tag().as_string().starts_with("tag-Optional_"))
+  if (type_utils::is_optional_struct(array_type))
   {
     exprt unwrapped = optional_tuple_payload(
       array, element, "'NoneType' object is not subscriptable");
@@ -1871,9 +1847,7 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   const nlohmann::json &element)
 {
   // Handle dictionary subscript with type inference from annotations
-  if (
-    !array_type_for_dict.is_struct() ||
-    !dict_handler_->is_dict_type(array_type_for_dict))
+  if (!dict_handler_->is_dict_type(array_type_for_dict))
     return std::nullopt;
 
   // Dereference once so the handler operates on the dict struct.
@@ -1896,8 +1870,7 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   const nlohmann::json &base = element["value"];
   bool check_type = false;
   if (
-    (expected_type.is_nil() || expected_type.is_empty()) &&
-    base.value("_type", "") == "Subscript" &&
+    expected_type.is_empty() && base.value("_type", "") == "Subscript" &&
     base["value"].value("_type", "") == "Name")
   {
     symbol_id list_id = create_symbol_id();
@@ -1925,7 +1898,9 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
     expected_type = *returned;
     check_type = !type_handler_.type_to_string(expected_type).empty();
   }
-  else if (is_call_bound_dict(base))
+  else if (
+    is_call_bound_dict(base) ||
+    dict_handler_->type_unnamed_dict_read(array, element, expected_type))
     check_type = !type_handler_.type_to_string(expected_type).empty();
 
   expected_type = dict_read_function_type(element).value_or(expected_type);
@@ -2099,8 +2074,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_axes(
 std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
   const exprt &array,
   const nlohmann::json &element,
-  const std::vector<nlohmann::json> &idx_nodes,
-  const typet &list_type)
+  const std::vector<nlohmann::json> &idx_nodes)
 {
   python_list list(*this, element);
   exprt current = array;
@@ -2109,10 +2083,7 @@ std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
     if (axis > 0)
     {
       const typet current_type = ns.follow(current.type());
-      const bool current_is_list_like = current_type.is_array() ||
-                                        current_type.is_pointer() ||
-                                        current_type == list_type;
-      if (!current_is_list_like)
+      if (!current_type.is_array() && !current_type.is_pointer())
         throw_numpy_too_many_indices_error(*this, element, idx_nodes.size());
     }
 
@@ -2129,15 +2100,15 @@ std::optional<exprt> python_converter::try_dispatch_chained_axis_index(
 }
 
 bool python_converter::subscript_targets_list_model(
-  const typet &array_type,
-  const typet &list_type) const
+  const typet &array_type) const
 {
   // A parameter used in an `a[mask]` pattern decays to pointer-to-whole-
   // array (see register_function_argument), so recognizing it here needs
   // the same pointer unwrap already used for the dict/tuple cases above.
   const bool array_is_runtime_list =
-    array_type == list_type ||
-    (array_type.is_pointer() && ns.follow(array_type.subtype()) == list_type);
+    type_handler::is_list_type(array_type) ||
+    (array_type.is_pointer() &&
+     type_handler::is_list_type(ns.follow(array_type.subtype())));
   const bool array_is_builtin_array =
     array_type.is_array() ||
     (array_type.is_pointer() && ns.follow(array_type.subtype()).is_array());
@@ -2149,8 +2120,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_index(
   const typet &,
   const nlohmann::json &slice,
   const nlohmann::json &element,
-  bool tuple_index_targets_list_model,
-  const typet &list_type)
+  bool tuple_index_targets_list_model)
 {
   // Multi-dimensional indexing ``a[i, j, k, ...]`` for list/array-backed
   // models: lower to chained single-axis indexing `a[i][j][k]...`, one
@@ -2180,7 +2150,7 @@ std::optional<exprt> python_converter::try_dispatch_multidim_tuple_index(
   if (has_slice_dim)
     return try_dispatch_multidim_tuple_axes(array, element, idx_nodes);
 
-  return try_dispatch_chained_axis_index(array, element, idx_nodes, list_type);
+  return try_dispatch_chained_axis_index(array, element, idx_nodes);
 }
 
 std::optional<exprt> python_converter::try_dispatch_fancy_list_index(
@@ -2292,7 +2262,9 @@ std::optional<exprt> python_converter::try_dispatch_bool_mask_variable_index(
   }
   if (mask_type.is_array())
   {
-    if (ns.follow(mask_type.subtype()).is_bool())
+    if (
+      is_bool_type(
+        python_expr::scalar_probe_type(ns.follow(mask_type.subtype()))))
     {
       exprt mask_array = array;
       if (array_type.is_pointer())
@@ -2324,7 +2296,7 @@ std::optional<exprt> python_converter::try_dispatch_bool_mask_variable_index(
 
   // Fancy indexing through a variable holding a concrete literal
   // list of integers, e.g. `idx = [0, 2]; a[idx]`.
-  if (mask_type == type_handler_.get_list_type())
+  if (type_handler::is_list_type(mask_type))
     return try_dispatch_fancy_index_via_list_variable(array, slice, element);
 
   return std::nullopt;
@@ -2384,7 +2356,7 @@ void python_converter::reject_scalar_subscript(
   // (#8358). A numpy value of unknown type is a void* too, but is not
   // declared Any, and its own lowering reads it.
   if (
-    array_type.is_pointer() && array_type.subtype().is_empty() &&
+    python_expr::is_void_pointer(array_type) &&
     is_declared_any(element["value"], current_func_name_, *ast_json))
     throw std::runtime_error(
       "subscripting a value whose type is not known is not supported");
@@ -2401,7 +2373,8 @@ void python_converter::reject_scalar_subscript(
     // A tuple with a bool member read from a list at a variable index keeps
     // the literal-derived layout, which no tuple lowering accepts (#12446).
     const struct_typet &st = to_struct_type(array_type);
-    if (st.tag().empty() && st.get_component("element_0").is_not_nil())
+    if (
+      struct_name_of(st).empty() && st.get_component("element_0").is_not_nil())
       throw std::runtime_error(
         "unsupported: a tuple with a bool member read from a list at a "
         "variable index cannot be subscripted");
@@ -2482,8 +2455,11 @@ std::optional<exprt> python_converter::try_index_tagged_str(
 
   const typet int_type = type_handler::python_int_typet();
   const exprt zero = from_integer(0, int_type);
-  const exprt index =
-    python_expr::build_typecast(get_expr(element["slice"]), int_type);
+  const exprt slice = get_expr(element["slice"]);
+  if (type_utils::is_string_type(slice.type()))
+    throw std::runtime_error(
+      "indexing a dynamically-typed value with a str is not supported");
+  const exprt index = python_expr::build_typecast(slice, int_type);
   const exprt length = python_expr::build_sub(
     python_expr::build_typecast(
       python_expr::build_member(array, "size", size_type()), int_type),
@@ -2575,18 +2551,12 @@ exprt python_converter::handle_subscript_expr(const nlohmann::json &element)
       array, array_type_for_dict, array_is_dict_pointer, element))
     return *dict_result;
 
-  const typet list_type = type_handler_.get_list_type();
   const bool tuple_index_targets_list_model =
-    subscript_targets_list_model(array_type, list_type);
+    subscript_targets_list_model(array_type);
 
   if (
     std::optional<exprt> multidim_result = try_dispatch_multidim_tuple_index(
-      array,
-      array_type,
-      slice,
-      element,
-      tuple_index_targets_list_model,
-      list_type))
+      array, array_type, slice, element, tuple_index_targets_list_model))
     return *multidim_result;
 
   if (
@@ -2721,12 +2691,108 @@ static void collect_self_stores(
     collect_self_stores(child, at_top && !block, top, nested);
 }
 
+// Whether @p node reads `self.<attr>`: loads it, or is an augmented assignment
+// to it, which reads it before the store.
+static bool
+reads_self_attribute(const nlohmann::json &node, const std::string &attr)
+{
+  if (!node.is_structured())
+    return false;
+  const auto is_self_attr = [&attr](const nlohmann::json &e) {
+    return e.is_object() && e.value("_type", "") == "Attribute" &&
+           e.value("attr", "") == attr && e["value"].value("id", "") == "self";
+  };
+  if (
+    node.is_object() &&
+    ((node.value("_type", "") == "AugAssign" && is_self_attr(node["target"])) ||
+     (is_self_attr(node) &&
+      node.value("ctx", nlohmann::json()).value("_type", "") == "Load")))
+    return true;
+  for (const auto &child : node)
+    if (reads_self_attribute(child, attr))
+      return true;
+  return false;
+}
+
+// The int, float and bool class attributes the body of @p class_node binds
+// before its `__init__`, each with its annotation, that the `__init__` reads
+// through `self` before a statement at the top of its body stores them. Such a
+// read finds the class attribute, as the instance has none of its own yet
+// (#13049).
+static std::vector<std::pair<std::string, std::string>>
+class_attrs_read_in_init(const nlohmann::json &class_node)
+{
+  std::vector<std::pair<std::string, std::string>> attrs;
+  const nlohmann::json &body = class_node["body"];
+  const auto init =
+    std::find_if(body.begin(), body.end(), [](const nlohmann::json &stmt) {
+      return stmt.value("_type", "") == "FunctionDef" &&
+             stmt.value("name", "") == "__init__";
+    });
+  if (init == body.end())
+    return attrs;
+  for (auto stmt = body.begin(); stmt != init; ++stmt)
+  {
+    if (stmt->value("_type", "") != "AnnAssign")
+      continue;
+    const std::string attr = (*stmt)["target"].value("id", "");
+    const std::string type = (*stmt)["annotation"].value("id", "");
+    if (type != "int" && type != "float" && type != "bool")
+      continue;
+    for (const auto &init_stmt : (*init)["body"])
+    {
+      if (reads_self_attribute(init_stmt, attr))
+      {
+        attrs.emplace_back(attr, type);
+        break;
+      }
+      std::set<std::string> top, nested;
+      collect_self_stores(init_stmt, true, top, nested);
+      if (top.count(attr))
+        break;
+    }
+  }
+  return attrs;
+}
+
+// Adds to @p clazz, the class @p class_name, the presence flag `<attr>$set`.
+static void add_presence_flag(
+  struct_typet &clazz,
+  const std::string &class_name,
+  const std::string &attr)
+{
+  const std::string flag = attr + "$set";
+  if (!clazz.has_component(flag))
+    clazz.components().push_back(
+      python_frontend::build_component(class_name, flag, bool_type()));
+}
+
+// Gives each class attribute that `__init__` of @p class_node reads before it
+// stores it a presence flag, so that the read finds the class attribute, and
+// the field the flag guards where only an augmented assignment stores it
+// (#13049).
+void python_converter::flag_class_attrs_read_in_init(
+  const nlohmann::json &class_node,
+  struct_typet &clazz)
+{
+  const std::string class_name = class_node.value("name", "");
+  for (const auto &[attr, type] : class_attrs_read_in_init(class_node))
+  {
+    if (!clazz.has_component(attr))
+      clazz.components().push_back(
+        python_frontend::build_component(
+          class_name, attr, type_handler_.get_typet(type)));
+    add_presence_flag(clazz, class_name, attr);
+  }
+}
+
 // Adds to @p clazz a presence flag `<attr>$set` for each attribute that
 // `__init__` of @p class_node stores on `self` only inside a block and that
 // nothing else binds: no other method and no base. An instance whose
 // constructor took no such path lacks the attribute, and a read of it raises
 // AttributeError (#10587), or reads the class attribute it would have
-// shadowed (#10588).
+// shadowed (#10588). A class attribute `__init__` reads through `self` before
+// storing it gets one too (#13049).
 void python_converter::add_presence_flags(
   const nlohmann::json &class_node,
   struct_typet &clazz)
@@ -2744,11 +2810,9 @@ void python_converter::add_presence_flags(
   }
   const std::string class_name = class_node.value("name", "");
   auto add_flag = [&](const std::string &attr) {
-    const std::string flag = attr + "$set";
-    if (!clazz.has_component(flag))
-      clazz.components().push_back(
-        python_frontend::build_component(class_name, flag, bool_type()));
+    add_presence_flag(clazz, class_name, attr);
   };
+  flag_class_attrs_read_in_init(class_node, clazz);
   // A subclass that skips this class's __init__ lacks these (#11152).
   for (const std::string &attr :
        class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))
@@ -2803,8 +2867,7 @@ exprt python_converter::guard_presence_flagged_read(
   if (shadowed.is_not_nil())
     return shadowed;
   const typet object_type = ns.follow(to_member_expr(expr).struct_op().type());
-  const std::string class_name =
-    extract_class_name_from_tag(to_struct_type(object_type).tag().as_string());
+  const std::string class_name = class_name_of(object_type);
   emit_guarded_raise(
     not_exprt(flag),
     "AttributeError",
@@ -2823,7 +2886,7 @@ exprt python_converter::read_unless_shadowed(
   const typet object_type =
     ns.follow(to_member_expr(member).struct_op().type());
   const symbolt *shadowed = find_class_attribute_symbol(
-    extract_class_name_from_tag(to_struct_type(object_type).tag().as_string()),
+    class_name_of(object_type),
     to_member_expr(member).get_component_name().as_string());
   return shadowed ? exprt(if_exprt(
                       flag,
@@ -3052,9 +3115,8 @@ void python_converter::reject_model_private_attribute(
   const typet &followed = ns.follow(object_type);
   if (!followed.is_struct())
     return;
-  const symbolt *class_symbol = symbol_table_.find_symbol(
-    "tag-" +
-    extract_class_name_from_tag(to_struct_type(followed).tag().as_string()));
+  const symbolt *class_symbol =
+    symbol_table_.find_symbol("tag-" + class_name_of(followed));
   if (class_symbol)
     reject_model_private_name(
       attr_name, class_symbol->location.get_file().as_string());
@@ -3080,7 +3142,12 @@ exprt python_converter::get_function_name(const nlohmann::json &value)
     if (
       (is_def || is_lambda) &&
       stmt.value("lineno", 0) < value.value("lineno", 0))
-      return string_builder_->build_string_literal(is_def ? name : "<lambda>");
+    {
+      // The preprocessor renames a def `f` to `f__esbmc_<why>`.
+      const std::string written = name.substr(0, name.find("__esbmc_"));
+      return string_builder_->build_string_literal(
+        is_def ? written : "<lambda>");
+    }
   }
   return nil_exprt();
 }
@@ -3102,13 +3169,14 @@ is_exception_class(const std::string &name, const nlohmann::json &ast)
   return false;
 }
 
-/// Whether \p node names a variable bound once in its scope, by
-/// `name = E("...")` for a builtin exception E and one string argument.
-bool python_converter::bound_to_exception_of_one_string(
-  const nlohmann::json &node) const
+/// The arguments of `E(...)` when \p node names a variable bound once in its
+/// scope, by `name = E(...)` for a builtin exception E called without
+/// keywords. Null otherwise.
+nlohmann::json
+python_converter::builtin_exception_args(const nlohmann::json &node) const
 {
   if (node.value("_type", "") != "Name")
-    return false;
+    return nullptr;
   const std::string var = node["id"].get<std::string>();
   const nlohmann::json function = json_utils::find_function_by_path(
     *ast_json, json_utils::split_function_path(current_func_name_));
@@ -3123,17 +3191,26 @@ bool python_converter::bound_to_exception_of_one_string(
     json_utils::count_name_bindings(scope, var) != 1 || !value ||
     value->value("_type", "") != "Call" ||
     !type_utils::is_python_exceptions((*value)["func"].value("id", "")) ||
-    (*value)["args"].size() != 1 || !(*value)["keywords"].empty())
-    return false;
-  const nlohmann::json &arg = (*value)["args"][0];
-  return arg.value("_type", "") == "JoinedStr" ||
-         (arg.value("_type", "") == "Constant" && arg["value"].is_string());
+    !(*value)["keywords"].empty())
+    return nullptr;
+  return (*value)["args"];
+}
+
+/// Whether \p arg is a literal such as `"x"`, `1` or `-1`: reading it again
+/// later gives the value it had when the exception was built.
+static bool is_literal_argument(const nlohmann::json &arg)
+{
+  const std::string type = arg.value("_type", "");
+  if (type == "UnaryOp")
+    return arg["operand"].value("_type", "") == "Constant";
+  return type == "Constant";
 }
 
 /// Reading \p element, `obj.attr` for an attribute the class \p class_name
 /// does not define: AttributeError, except for `args` on an exception. The
-/// model keeps only an exception's message, which gives `args` only for one
-/// built from one string (#12543); any other `args` read is refused.
+/// model keeps only an exception's message, so `args` is read only for one
+/// built from literals, or from one f-string, whose text is the message
+/// (#12543); any other `args` read is refused.
 exprt python_converter::read_undefined_attribute(
   const nlohmann::json &element,
   const std::string &class_name,
@@ -3143,18 +3220,25 @@ exprt python_converter::read_undefined_attribute(
     return get_exception_handler().gen_exception_raise(
       "AttributeError",
       "'" + class_name + "' object has no attribute '" + attr_name + "'");
+  nlohmann::json elts = type_utils::is_python_exceptions(class_name)
+                          ? builtin_exception_args(element["value"])
+                          : nullptr;
   if (
-    !type_utils::is_python_exceptions(class_name) ||
-    !bound_to_exception_of_one_string(element["value"]))
+    elts.is_array() && elts.size() == 1 &&
+    elts[0].value("_type", "") == "JoinedStr")
+  {
+    // The f-string's text is fixed when the exception is built.
+    elts[0] = element;
+    elts[0]["attr"] = "message";
+  }
+  else if (
+    !elts.is_array() ||
+    !std::all_of(elts.begin(), elts.end(), is_literal_argument))
     throw std::runtime_error(
       "Reading an exception's args is supported only on a name bound once to "
-      "a builtin exception built from one string");
-  nlohmann::json message = element;
-  message["attr"] = "message";
+      "a builtin exception built from literals or one f-string");
   nlohmann::json args = {
-    {"_type", "Tuple"},
-    {"elts", nlohmann::json::array({message})},
-    {"ctx", {{"_type", "Load"}}}};
+    {"_type", "Tuple"}, {"elts", elts}, {"ctx", {{"_type", "Load"}}}};
   copy_location_fields_from_decl(element, args);
   return get_expr(args);
 }
@@ -3342,13 +3426,10 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           base_type = ns.follow(base_type);
 
         // Unwrap Optional[T] before attribute access.
-        if (base_type.is_struct())
+        if (type_utils::is_optional_struct(base_type))
         {
           const struct_typet &opt_st = to_struct_type(base_type);
-          const std::string &tag = opt_st.tag().as_string();
-          if (
-            tag.rfind("tag-Optional_", 0) == 0 &&
-            opt_st.has_component("value") && !opt_st.has_component(attr_name))
+          if (opt_st.has_component("value") && !opt_st.has_component(attr_name))
           {
             guard_attribute_on_none(base_expr, attr_name, base_node);
             const typet &inner_raw = opt_st.get_component("value").type();
@@ -3425,7 +3506,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (!is_converting_lhs && base_expr.is_symbol())
             if (
               symbolt *class_attr = find_class_attribute_symbol(
-                struct_type.tag().as_string(), attr_name))
+                struct_name_of(base_type).as_string(), attr_name))
               return symbol_expr(*class_attr);
         }
 
@@ -3493,7 +3574,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             {
               // Return a constant char-array so that string comparisons can be
               // resolved at compile time via compare_constants_internal.
-              expr = string_builder_->build_string_literal(member_name);
+              expr = string_builder_->build_string_literal(
+                python_frontend::enum_canonical_member(
+                  class_name, member_name, *ast_json));
               break;
             }
           }
@@ -3682,6 +3765,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
     expr = symbol_expr(*symbol);
     reject_inexact_number_join(element, expr);
+    record_int_read(element, expr);
 
     // If the looked-up symbol is an enum class attribute with int type,
     // wrap it in the proper enum struct expression so callers that expect
@@ -3731,10 +3815,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           break;
         }
 
-        const typet list_type = type_handler_.get_list_type();
         if (
           numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
-          is_python_list_model_type(symbol->get_type(), list_type, ns))
+          is_python_list_model_type(symbol->get_type()))
         {
           exprt list_len = build_runtime_list_len_expr(
             symbol_table_,
@@ -3763,10 +3846,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           break;
         }
 
-        const typet list_type = type_handler_.get_list_type();
         if (
           numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
-          is_python_list_model_type(symbol->get_type(), list_type, ns))
+          is_python_list_model_type(symbol->get_type()))
         {
           expr = from_integer(1, int_type());
           break;
@@ -3791,10 +3873,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           break;
         }
 
-        const typet list_type = type_handler_.get_list_type();
         if (
           numpy_array_symbols_.count(symbol->id.as_string()) != 0 &&
-          is_python_list_model_type(symbol->get_type(), list_type, ns))
+          is_python_list_model_type(symbol->get_type()))
         {
           expr = build_runtime_list_len_expr(
             symbol_table_,
@@ -3953,20 +4034,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       }
 
       if (is_struct_type(value_type2))
-      {
-        // Struct types store class name in "tag" field
-        const struct_typet &struct_type = to_struct_type(symbol_type);
-        obj_type_name = "tag-" + struct_type.tag().as_string();
-      }
-      else
-      {
-        // Search named_sub for identifier
-        for (const auto &it : symbol_type.get_named_sub())
-        {
-          if (it.first == "identifier")
-            obj_type_name = it.second.id_string();
-        }
-      }
+        obj_type_name = "tag-" + to_struct_type(value_type2).name.as_string();
+      else if (is_symbol_type(value_type2))
+        obj_type_name = to_symbol_type(value_type2).symbol_name.as_string();
 
       // Get class definition from symbols table.
       symbolt *class_symbol = obj_type_name.empty()
@@ -4017,6 +4087,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       // type, so own it locally and set it back at the end.
       typet class_symbol_type = class_symbol->get_type();
       struct_typet &class_type = static_cast<struct_typet &>(class_symbol_type);
+      const std::string class_tag = struct_name_of(class_type).as_string();
       auto build_member_expr_from_class = [&](const typet &attr_type) -> exprt {
         guard_attribute_on_none(
           symbol_expr(*symbol), attr_name, element, var_name == "self");
@@ -4064,9 +4135,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         if (!class_type.has_component(attr_name))
         {
           struct_typet::componentt comp = python_frontend::build_component(
-            class_type.tag().as_string(),
-            attr_name,
-            stored_member_type(current_element_type));
+            class_tag, attr_name, stored_member_type(current_element_type));
           class_type.components().push_back(comp);
           // Persist the mutation back to the symbol (read-modify-set).
           class_symbol->set_type(migrate_type(class_symbol_type));
@@ -4074,18 +4143,12 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         // Register instance attribute for both regular and normalized keys
         register_instance_attribute(
-          symbol->id.as_string(),
-          attr_name,
-          var_name,
-          class_type.tag().as_string());
+          symbol->id.as_string(), attr_name, var_name, class_tag);
       }
 
       // Check if this specific instance has explicitly set this attribute
       bool instance_has_attr = is_instance_attribute(
-        symbol->id.as_string(),
-        attr_name,
-        var_name,
-        class_type.tag().as_string());
+        symbol->id.as_string(), attr_name, var_name, class_tag);
 
       // For LHS (writing): always use instance member and register it
       if (is_converting_lhs && class_type.has_component(attr_name))
@@ -4095,10 +4158,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
         // Register as instance attribute
         register_instance_attribute(
-          symbol->id.as_string(),
-          attr_name,
-          var_name,
-          class_type.tag().as_string());
+          symbol->id.as_string(), attr_name, var_name, class_tag);
       }
       // For RHS (reading): use instance member if explicitly set OR if symbol
       // is a parameter This allows parameter objects like 'f: Foo' to access
@@ -4416,9 +4476,20 @@ python_converter::scope_numeric_bindings(
     before,
     include_later,
     bindings,
-    [this](const nlohmann::json &call) { return call_number_kind(call); },
+    [this](const nlohmann::json &node) -> std::string {
+      if (node.value("_type", "") != "AugAssign")
+        return call_number_kind(node);
+      const auto kind = augassign_kinds_.find(source_position(node));
+      return kind == augassign_kinds_.end() ? "" : kind->second;
+    },
     (*ast_json)["body"]);
   return bindings;
+}
+
+std::string python_converter::source_position(const nlohmann::json &node) const
+{
+  return current_python_file + ":" + std::to_string(node.value("lineno", 0)) +
+         ":" + std::to_string(node.value("col_offset", 0));
 }
 
 /// "int" or "float" for a call of a function, by name or through a module,
@@ -4436,9 +4507,7 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
     (kind != "Name" || is_class(func.value("id", ""), *ast_json)))
     return "";
 
-  const std::string key = current_python_file + ":" +
-                          std::to_string(call.value("lineno", 0)) + ":" +
-                          std::to_string(call.value("col_offset", 0));
+  const std::string key = source_position(call);
   if (
     const auto known = call_number_kinds_.find(key);
     known != call_number_kinds_.end())
@@ -4534,6 +4603,21 @@ static bool is_literal_range_counter(
       advance = true;
   }
   return initial && advance;
+}
+
+/// Whether every int bound to `name` in this scope is known and stored exactly
+/// by a double.
+bool python_converter::has_only_exact_int_bindings(
+  const std::string &name) const
+{
+  const auto bindings = scope_numeric_bindings(name, 0, true);
+  const type2tc type = migrate_type(double_type());
+  const auto is_int = [](const auto &binding) { return binding.kind == "int"; };
+  return std::any_of(bindings.begin(), bindings.end(), is_int) &&
+         std::all_of(
+           bindings.begin(), bindings.end(), [&](const auto &binding) {
+             return !is_int(binding) || stored_exactly(binding.value, type);
+           });
 }
 
 /// A name bound an int on one path and a float on another ends up one C

@@ -187,7 +187,7 @@ void goto_convertt::convert_label(const code_labelt &code, goto_programt &dest)
   const irep_idt &label = code.get_label();
   goto_programt tmp;
 
-  convert(to_code(code.op0()), tmp);
+  convert_full_expression(to_code(code.op0()), tmp);
 
   // magic ERROR label?
 
@@ -229,7 +229,7 @@ void goto_convertt::convert_switch_case(
 
   const destructor_stackt stack = targets.destructor_stack;
   goto_programt tmp;
-  convert(code.code(), tmp);
+  convert_full_expression(code.code(), tmp);
 
   goto_programt::targett target = tmp.insert(tmp.instructions.begin());
   target->make_skip();
@@ -700,11 +700,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
       abort();
     }
 
-    const codet &code_it = to_code(it);
-    if (code_it.get_statement() == "expression")
-      convert_full_expression(code_it, dest);
-    else
-      convert(code_it, dest);
+    convert_full_expression(to_code(it), dest);
   }
 
   // see if we need to do any destructors -- may have been processed
@@ -812,7 +808,8 @@ void goto_convertt::convert_full_expression(
 {
   const std::size_t stack_size = targets.destructor_stack.size();
   convert(code, dest);
-  destroy_full_expression_temporaries(stack_size, code.location(), dest);
+  if (code.get_statement() == "expression")
+    destroy_full_expression_temporaries(stack_size, code.location(), dest);
 }
 
 bool goto_convertt::rewrite_vla_decl_size(exprt &size, goto_programt &dest)
@@ -1294,23 +1291,51 @@ void goto_convertt::convert_decl_initializer(
       new_code.location(),
       dest);
   else
-    destroy_comma_operand_temporaries(stack_size, new_code.location(), dest);
+    destroy_unextended_temporaries(stack_size, new_code.location(), dest);
 }
 
 /// A reference declaration keeps its initializer's temporaries to the end of
-/// the scope, but those of a discarded comma operand still die with it.
-void goto_convertt::destroy_comma_operand_temporaries(
+/// the scope, but those of a discarded comma operand still die with it, and
+/// so do those created for a call: the reference binds to the call's result,
+/// and a temporary bound to a reference parameter dies with the
+/// full-expression ([class.temporary]/6). These end here even without a
+/// destructor, so a read through a reference into one finds it dead. A C++23
+/// range-for's range declaration extends them all, as the frontend marks.
+void goto_convertt::destroy_unextended_temporaries(
   std::size_t stack_size,
   const locationt &location,
   goto_programt &dest)
 {
   auto &stack = targets.destructor_stack;
+  const bool extends_all = location.get_bool("#extends_all_temporaries");
   const auto kept = std::stable_partition(
     stack.begin() + stack_size, stack.end(), [&](const codet &entry) {
-      return comma_operand_temporaries.count(destructor_entry_symbol(entry)) ==
-             0;
+      const irep_idt id = destructor_entry_symbol(entry);
+      return comma_operand_temporaries.count(id) == 0 &&
+             (extends_all || call_temporaries.count(id) == 0);
     });
-  destroy_full_expression_temporaries(kept - stack.begin(), location, dest);
+  const bool ends_call_temporary =
+    std::any_of(kept, stack.end(), [&](const codet &entry) {
+      return call_temporaries.count(destructor_entry_symbol(entry)) != 0;
+    });
+  const std::size_t size = kept - stack.begin();
+  if (
+    !destroy_full_expression_temporaries(size, location, dest) &&
+    ends_call_temporary)
+  {
+    unwind_destructor_stack(location, size, dest);
+    stack.resize(size);
+  }
+}
+
+/// Record the temporaries pushed since the stack held \p stack_size entries
+/// as created for a function call.
+void goto_convertt::note_call_temporaries(std::size_t stack_size)
+{
+  const auto &stack = targets.destructor_stack;
+  for (std::size_t i = stack_size; i < stack.size(); ++i)
+    if (const irep_idt id = destructor_entry_symbol(stack[i]); !id.empty())
+      call_temporaries.insert(id);
 }
 
 /// The temporaries a braced aggregate initialiser binds to reference members,
@@ -1347,6 +1372,19 @@ std::size_t goto_convertt::keep_reference_member_temporaries(
       return temporaries.count(destructor_entry_symbol(entry)) != 0;
     });
   return kept - stack.begin();
+}
+
+void goto_convertt::end_lifetime_with_scope(
+  const symbol_exprt &symbol,
+  const locationt &decl_location)
+{
+  if (!decl_location.get_bool("#unscoped"))
+    targets.destructor_stack.push_back(code_deadt(symbol));
+
+  if (
+    const symbolt *cleanup =
+      context.find_symbol(id2string(symbol.get_identifier()) + "$cleanup"))
+    targets.destructor_stack.push_back(to_code(cleanup->get_value()));
 }
 
 void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
@@ -1422,10 +1460,7 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
   // top of the destructor stack
   const symbol_exprt symbol_expr(s->id, s->get_type());
 
-  {
-    code_deadt code_dead(symbol_expr);
-    targets.destructor_stack.push_back(code_dead);
-  }
+  end_lifetime_with_scope(symbol_expr, new_code.location());
 
   // do destructor
   //

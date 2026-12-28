@@ -1,5 +1,6 @@
 #include <python-frontend/type/element_type_registry.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_expr_builder.h>
 #include <irep2/irep2_utils.h>
 
@@ -8,13 +9,14 @@
 #include <algorithm>
 #include <functional>
 #include <stdexcept>
+#include <utility>
 
 namespace
 {
 bool is_string_type(const typet &t)
 {
-  return (t.is_array() && t.subtype() == char_type()) ||
-         (t.is_pointer() && t.subtype() == char_type());
+  return (t.is_array() && type_utils::is_char_integer(t.subtype())) ||
+         (t.is_pointer() && type_utils::is_char_integer(t.subtype()));
 }
 
 bool is_integer_type(const typet &t)
@@ -28,13 +30,19 @@ bool is_float_type(const typet &t)
   return is_floatbv_type(python_expr::scalar_probe_type(t));
 }
 
-// A char comes from indexing a str; it is stored as a one-character str
-// (python_list::get_list_element_info), so it is read back as one.
+bool is_int_or_float(const typet &t)
+{
+  return is_integer_type(t) || is_float_type(t);
+}
+
+// The type python_list::get_list_element_info stores an element as, so the type
+// it is read back as: a char from indexing a str becomes a one-character str,
+// and an int takes its storage type.
 typet stored_element_type(const typet &t)
 {
-  if (t == char_type())
+  if (type_utils::is_char_integer(t))
     return array_typet(char_type(), from_integer(2, size_type()));
-  return t;
+  return type_handler::int_storage_type(t);
 }
 } // namespace
 
@@ -44,6 +52,8 @@ void element_type_registry::record(
   const typet &elem_type,
   type_slot slot)
 {
+  if (settle_placeholder(id, slot))
+    map_for(slot).erase(id);
   map_for(slot)[id].emplace_back(elem_id, stored_element_type(elem_type));
 }
 
@@ -52,7 +62,58 @@ void element_type_registry::assign(
   const typet &elem_type,
   type_slot slot)
 {
+  if (slot == type_slot::elements)
+    placeholders_.erase(id);
   map_for(slot)[id] = {entry(std::string(), elem_type)};
+}
+
+bool element_type_registry::assign_join(
+  const std::string &a,
+  const std::string &b,
+  const std::string &to,
+  type_slot slot)
+{
+  const entries *ea = find(a, slot), *eb = find(b, slot);
+  if (!ea || !eb)
+    return false;
+  entries joined;
+  for (size_t i = 0; i < std::max(ea->size(), eb->size()); ++i)
+  {
+    if (i >= ea->size() || i >= eb->size())
+    {
+      joined.push_back(i < ea->size() ? (*ea)[i] : (*eb)[i]);
+      continue;
+    }
+    const entry &l = (*ea)[i], &r = (*eb)[i];
+    if (l == r)
+      joined.push_back(l);
+    else if (is_int_or_float(l.second) && is_int_or_float(r.second))
+      joined.emplace_back("", double_type());
+    else
+      return false;
+  }
+  if (slot == type_slot::elements)
+    placeholders_.erase(to);
+  map_for(slot)[to] = std::move(joined);
+  return true;
+}
+
+void element_type_registry::assign_placeholder(
+  const std::string &id,
+  const typet &elem_type)
+{
+  assign(id, elem_type);
+  placeholders_[id] = {elem_type, true};
+}
+
+bool element_type_registry::settle_placeholder(
+  const std::string &id,
+  type_slot slot)
+{
+  if (slot != type_slot::elements)
+    return false;
+  auto it = placeholders_.find(id);
+  return it != placeholders_.end() && std::exchange(it->second.active, false);
 }
 
 void element_type_registry::set_element_type(
@@ -61,6 +122,7 @@ void element_type_registry::set_element_type(
   const typet &elem_type,
   type_slot slot)
 {
+  settle_placeholder(id, slot);
   auto &entries_list = map_for(slot)[id];
   if (index < entries_list.size())
     entries_list[index].second = elem_type;
@@ -76,14 +138,32 @@ void element_type_registry::assign_from(
   const std::string &to,
   type_slot slot)
 {
-  const entries *source = find(from, slot);
-  if (!source)
+  assign_from(*this, from, to, slot);
+}
+
+void element_type_registry::assign_from(
+  const element_type_registry &source,
+  const std::string &from,
+  const std::string &to,
+  type_slot slot)
+{
+  const entries *found = source.find(from, slot);
+  if (!found)
     return;
 
   // @p from may be @p to; copy first so the assignment does not overwrite the
   // sequence being read.
-  entries copied = *source;
+  entries copied = *found;
   map_for(slot)[to] = std::move(copied);
+  if (slot != type_slot::elements || from == to)
+    return;
+  placeholders_.erase(to);
+  if (
+    auto it = source.placeholders_.find(from); it != source.placeholders_.end())
+  {
+    const placeholder held = it->second;
+    placeholders_[to] = held;
+  }
 }
 
 void element_type_registry::append_from(
@@ -100,6 +180,8 @@ void element_type_registry::append_from(
   // invalidate the source iterators and let each repetition read back what the
   // previous one appended, growing the sequence exponentially in @p times.
   const entries copied = *source;
+  if (settle_placeholder(to, slot))
+    map_for(slot).erase(to);
   entries &target = map_for(slot)[to];
   target.reserve(target.size() + copied.size() * times);
   for (size_t i = 0; i < times; ++i)
@@ -108,14 +190,28 @@ void element_type_registry::append_from(
 
 void element_type_registry::pop_last(const std::string &id, type_slot slot)
 {
+  if (const size_t n = size(id, slot))
+    erase_at(id, n - 1, slot);
+}
+
+void element_type_registry::erase_at(
+  const std::string &id,
+  size_t index,
+  type_slot slot)
+{
   slot_map &m = map_for(slot);
   auto it = m.find(id);
-  if (it == m.end())
+  if (it == m.end() || index >= it->second.size())
     return;
 
-  it->second.pop_back();
-  if (it->second.empty())
-    m.erase(it);
+  it->second.erase(it->second.begin() + index);
+  if (!it->second.empty())
+    return;
+  m.erase(it);
+  if (slot != type_slot::elements)
+    return;
+  if (auto held = placeholders_.find(id); held != placeholders_.end())
+    assign_placeholder(id, typet(held->second.type));
 }
 
 void element_type_registry::reverse(const std::string &id, type_slot slot)
@@ -134,6 +230,7 @@ void element_type_registry::replace(
   const typet &elem_type,
   type_slot slot)
 {
+  settle_placeholder(id, slot);
   slot_map &m = map_for(slot);
   auto it = m.find(id);
   if (it == m.end())
@@ -230,7 +327,8 @@ bool element_type_registry::mixes_str_and_number(
   const std::vector<typet> &types)
 {
   auto is_str = [](const typet &t) {
-    return (t.is_array() || t.is_pointer()) && t.subtype() == char_type();
+    return (t.is_array() || t.is_pointer()) &&
+           type_utils::is_char_integer(t.subtype());
   };
   auto is_number = [](const typet &t) {
     const type2tc probe = python_expr::scalar_probe_type(t);

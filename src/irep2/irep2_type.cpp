@@ -480,6 +480,16 @@ bool struct_union_packed(const type2tc &t)
   }
 }
 
+type2tc struct_layout(const type2tc &t)
+{
+  if (is_struct_type(t))
+    return t;
+  assert(is_complex_type(t));
+  const std::vector<irep_idt> &names = member_names_of(t);
+  return struct_type2tc(
+    struct_union_members(t), names, names, struct_union_name(t));
+}
+
 std::optional<unsigned int>
 struct_union_get_component_number(const type2tc &t, const irep_idt &comp)
 {

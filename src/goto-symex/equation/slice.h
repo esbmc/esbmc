@@ -107,12 +107,16 @@ public:
   explicit symex_slicet(const optionst &options)
     : slice_assumes(options.get_bool_option("slice-assumes")),
       // A YAML witness names every nondet call's result, and a validator
-      // binds each to the next call at its location.
+      // binds each to the next call at its location. A forward-condition or
+      // inductive-step model reports no violation, so neither needs them.
       slice_nondet(
-        !options.get_bool_option("generate-testcase") &&
-        !options.get_bool_option("generate-ctest-testcase") &&
-        options.get_option("witness-output-yaml").empty()),
-      hide_unconstrained_prints(options.get_bool_option("field-sensitive-ssa"))
+        options.get_bool_option("forward-condition") ||
+        options.get_bool_option("inductive-step") ||
+        (!options.get_bool_option("generate-testcase") &&
+         !options.get_bool_option("generate-ctest-testcase") &&
+         options.get_option("witness-output-yaml").empty())),
+      hide_unconstrained_prints(options.get_bool_option("field-sensitive-ssa")),
+      keep_dead_stores(options.get_bool_option("smt-during-symex"))
   {
   }
 
@@ -131,6 +135,11 @@ public:
    * Holds the symbols the current equation depends on.
    */
   std::unordered_set<std::string> depends;
+
+  /// Whether a step kept so far reads an object's address, or any step makes a
+  /// pointer from an integer. Either brings in the memory layout, which depends
+  /// on __ESBMC_alloc.
+  bool address_read = false;
 
   /// BLACK set (two-color DFS in collect_dependencies): nodes already fully
   /// collected into #depends. Persists across steps so the shared guard
@@ -179,6 +188,9 @@ protected:
   const bool slice_nondet;
   /// Whether a kept step whose printed rhs reads a sliced definition is hidden
   const bool hide_unconstrained_prints;
+  /// Whether to keep dead stores: the --smt-during-symex solver already holds
+  /// them as symex wrote them, and `a2 == a1` would contradict that (#13301)
+  const bool keep_dead_stores;
 
   /**
    * Collect every symbol of \expr into #depends (mutating "reverse-taint"

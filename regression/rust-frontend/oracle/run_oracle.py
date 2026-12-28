@@ -30,7 +30,20 @@ for FAILED the check ESBMC reported (same line and message).
 A FAILED fixture whose source contains `esbmc-oracle: enclosure draws` may
 have extra values after its inputs in ESBMC's counterexample: the nondet
 results ESBMC draws for enclosures such as `powi`, which natively the library
-computes.
+computes, for the bits of a NaN stored in a union, which natively the
+hardware picks, and for the iteration order of a hash table, if the failure
+does not depend on it.
+
+A fixture whose source contains `esbmc-oracle: random hasher` depends on the
+bucket std's randomly seeded hasher gives an entry. A FAILED one is replayed
+until a run panics, at most --random times. ESBMC reports the use of the stale
+pointer, and natively an assertion on that line or a later one fails instead. A
+SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
+
+A loop invariant is evaluated natively on entry to the loop only, and becomes
+Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
+`esbmc-oracle: not inductive` fails because an iteration breaks the invariant,
+which no native run shows: only Kani checks it.
 
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
@@ -50,7 +63,7 @@ from pathlib import Path
 
 ORACLE_DIR = Path(__file__).resolve().parent
 SUITE_DIR = ORACLE_DIR.parent
-RUSTFLAGS = ["--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on"]
+RUSTFLAGS = ["-Coverflow-checks=on", "-Cdebug-assertions=on", "-Cdebuginfo=line-tables-only"]
 NEED = re.compile(r"^esbmc-oracle: need (\w+)$", re.M)
 PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.*)")
 # Rust integer literals: decimal, 0x/0o/0b, `_` separators, type suffix.
@@ -60,6 +73,14 @@ FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?
 # Rust char literals: one character or a `\u{...}` escape.
 CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 ENCLOSURE_DRAWS = "esbmc-oracle: enclosure draws"
+RANDOM_HASHER = "esbmc-oracle: random hasher"
+NOT_INDUCTIVE = "esbmc-oracle: not inductive"
+LOOP_INVARIANT = re.compile(r"esbmc::loop_invariant\(\|\| (.*)\);$", re.M)
+KANI_INVARIANT = {
+    "loop invariant base case": "Check invariant before entry",
+    "loop invariant inductive step": "Check invariant after step",
+}
+KANI_LOOPS = "#![feature(stmt_expr_attributes, proc_macro_hygiene)] "
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 SIGSEGV = -11
@@ -74,20 +95,74 @@ PROPERTY = re.compile(
 
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "box_error_from_send_sync_pass": 3,
+    "box_error_from_send_sync_fail": 3,
+    "slice_sort_runs_fail": 4098,
+    "slice_sort_pass": 4,
+    "slice_sort_fail": 4,
+    "slice_sort_unstable_pass": 4,
+    "slice_sort_unstable_fail": 4,
+    "slice_sort_by_key_pass": 4,
+    "slice_sort_by_key_fail": 3,
+    "slice_sort_by_float_pass": 3,
+    "slice_sort_by_nan_fail": 3,
+    "slice_sort_unstable_by_pass": 4,
+    "slice_sort_unstable_by_fail": 3,
+    "slice_sort_unstable_by_key_pass": 4,
+    "slice_sort_unstable_by_key_fail": 3,
+    "slice_sort_short_pass": 4,
+    "vec_sort_by_pass": 3,
+    "vec_sort_by_fail": 3,
+    "vec_sort_boxes_pass": 3,
+    "vec_sort_boxes_fail": 3,
+    "slice_sort_long_pass": 22,
+    "slice_sort_long_fail": 22,
+    "slice_sort_unstable_long_pass": 22,
+    "slice_sort_unstable_long_fail": 22,
+    "slice_sort_merge_fail": 22,
+    "slice_sort_unstable_merge_fail": 22,
+    "slice_sort_total_order_fail": 22,
+    "string_clone_containers_pass": 4,
     "scalar_loop_pass": 101,
     "scalar_loop_fail": 101,
     "ref_loop_kinduction_pass": 11,
     "ref_loop_kinduction_fail": 11,
     "recursion_pass": 12,
     "recursion_fail": 7,
+    "recursive_tree_pass": 4,
+    "recursive_tree_fail": 4,
     "generic_bound_pass": 10,
     "generic_bound_fail": 10,
     "box_recursion_pass": 5,
+    "box_eq_list_pass": 4,
+    "box_eq_list_fail": 4,
+    "box_eq_unsized_pass": 4,
+    "box_eq_unsized_fail": 4,
+    "box_order_sort_pass": 4,
+    "box_order_sort_fail": 3,
     "string_from_pass": 8,
+    "string_from_utf16_pass": 8,
+    "string_from_utf16_fail": 8,
+    "string_from_utf16_lone_pass": 8,
+    "string_from_utf16_lossy_pass": 8,
+    "string_from_utf16_lossy_fail": 8,
+    "string_from_utf16_lone_fail": 8,
+    "string_from_utf16_odd_pass": 8,
+    "string_from_utf16_odd_fail": 8,
+    "string_from_utf16be_pass": 8,
+    "string_from_utf16be_fail": 8,
+    "string_from_utf16be_lone_pass": 8,
+    "string_from_utf16be_lone_fail": 8,
+    "string_from_utf16be_lossy_pass": 8,
+    "string_from_utf16be_lossy_fail": 8,
+    "string_from_utf16le_pass": 3,
+    "string_from_utf16le_fail": 3,
     "str_from_utf8_pass": 12,
     "str_eq_fail": 7,
     "str_eq_symbolic_pass": 7,
     "box_dyn_pass": 4,
+    "dyn_iterator_ref_pass": 5,
+    "dyn_iterator_ref_fail": 5,
     "option_expect_fail": 4,
     "range_slice_pass": 5,
     "range_slice_mut_pass": 4,
@@ -103,6 +178,99 @@ KANI_UNWIND = {
     "enumerate_fail": 6,
     "str_iter_pass": 8,
     "str_iter_fail": 8,
+    "vec_unit_collect_pass": 4,
+    "vec_unit_collect_fail": 4,
+    "vec_drop_cond_pass": 4,
+    "vec_drop_cond_fail": 4,
+    "vec_drop_into_iter_pass": 4,
+    "vec_drop_into_iter_fail": 4,
+    "vec_into_iter_box_pass": 4,
+    "vec_into_iter_zst_for_pass": 4,
+    "vec_into_iter_zst_for_fail": 4,
+    "vec_into_iter_zst_drop_pass": 4,
+    "vec_into_iter_zst_drop_fail": 4,
+    "slice_iter_unit_pass": 4,
+    "slice_iter_unit_fail": 4,
+    "slice_iter_zst_fn_address_pass": 4,
+    "slice_iter_zst_fn_address_fail": 4,
+    "slice_iter_zst_no_std_pass": 4,
+    "slice_iter_zst_no_std_fail": 4,
+    "slice_iter_mut_zst_pass": 4,
+    "slice_iter_mut_zst_fail": 4,
+    "vec_drain_unit_pass": 4,
+    "vec_drain_unit_fail": 4,
+    "vec_drain_zst_pass": 4,
+    "vec_drain_zst_fail": 4,
+    "vec_drain_zst_drop_pass": 4,
+    "vec_drain_zst_drop_fail": 4,
+    "vec_extend_from_within_zst_pass": 4,
+    "vec_extend_from_within_zst_fail": 4,
+    "vec_for_ref_pass": 4,
+    "vec_for_ref_last_fail": 4,
+    "vec_for_ref_wide_pass": 4,
+    "vec_for_ref_wide_fail": 4,
+    "vec_for_mut_pass": 4,
+    "vec_for_mut_fail": 4,
+    "vec_for_value_pass": 4,
+    "vec_for_value_fail": 4,
+    "vec_for_value_break_pass": 4,
+    "vec_for_generic_pass": 4,
+    "vec_for_symbolic_len_pass": 4,
+    "vec_for_symbolic_len_fail": 4,
+    "vecdeque_for_ref_pass": 4,
+    "vecdeque_for_ref_fail": 4,
+    "binary_heap_for_ref_pass": 4,
+    "binary_heap_for_ref_fail": 4,
+    "str_string_pattern_pass": 6,
+    "str_string_pattern_fail": 6,
+    "string_drain_collect_fail": 8,
+    "string_drain_collect_pass": 10,
+    "string_drain_drop_fail": 8,
+    "string_drain_drop_pass": 8,
+    "string_drain_fail": 8,
+    "string_drain_forget_fail": 8,
+    "string_drain_forget_pass": 8,
+    "string_drain_last_pass": 8,
+    "string_drain_pass": 8,
+    "string_drain_push_fail": 8,
+    "string_drain_push_pass": 8,
+    "string_drain_size_hint_fail": 8,
+    "string_drain_size_hint_pass": 8,
+    "string_drain_symbolic_fail": 8,
+    "string_drain_symbolic_pass": 8,
+    "string_drain_utf8_fail": 8,
+    "string_drain_utf8_pass": 8,
+    "linked_list_pass": 5,
+    "linked_list_order_fail": 4,
+    "linked_list_empty_fail": 4,
+    "linked_list_mut_pass": 4,
+    "linked_list_alias_fail": 3,
+    "linked_list_hash_pass": 10,
+    "linked_list_hash_fail": 10,
+    "linked_list_iter_pass": 5,
+    "linked_list_iter_fail": 4,
+    "linked_list_append_split_pass": 5,
+    "linked_list_split_oob_fail": 3,
+    "linked_list_append_fail": 4,
+    "linked_list_compare_pass": 4,
+    "linked_list_clone_fail": 3,
+    "linked_list_collect_pass": 6,
+    "linked_list_extract_if_pass": 5,
+    "linked_list_extract_if_fail": 3,
+    "linked_list_drop_pass": 6,
+    "linked_list_drop_fail": 4,
+    "linked_list_leak_pass": 5,
+    "linked_list_leak_fail": 3,
+    "linked_list_freed_fail": 3,
+    "linked_list_elements_pass": 34,
+    "linked_list_unit_pass": 5,
+    "linked_list_unit_fail": 4,
+    "linked_list_symbolic_pass": 6,
+    "linked_list_symbolic_fail": 6,
+    "tuple_clone_heap_pass": 4,
+    "tuple_clone_value_pass": 4,
+    "vec_macro_tuple_pass": 4,
+    "vec_macro_tuple_fail": 4,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -134,7 +302,11 @@ FLOATS = {
 
 def to_float(ty, text):
     """text rounded to ty, as a double."""
-    return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], float(text)))[0]
+    value = float(text)
+    try:
+        return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
 
 
 def same_input(ty, value, expected):
@@ -225,9 +397,11 @@ def same_kani_property(message, esbmc_message):
     return same_property(message, esbmc_message)
 
 
-EXTERN_BLOCK = re.compile(r'extern\s+"C"\s*\{([^}]*)\}')
+EXTERN_BLOCK = re.compile(r'extern\s+"(?:C|system)"\s*\{([^}]*)\}')
 EXTERN_STATIC = re.compile(
     r"\bstatic\s+(?:mut\s+)?(\w+)\s*:\s*(bool|[iu](?:8|16|32|64|128|size)|f32|f64)\s*;")
+EXTERN_FN = re.compile(
+    r'(?:#\[link_name = "(\w+)"\]\s*)?\b((?:safe )?fn (\w+)\(([^)]*)\)(?: -> (\w+))?);')
 ZERO = {t: ("false" if t == "bool" else "0.0" if t[0] == "f" else "0")
         for t in "bool f32 f64 u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize".split()}
 
@@ -249,8 +423,8 @@ def parse_desc(path):
     return lines[1], shlex.split(lines[2]), verdict
 
 
-def run(binary, inputs, seed=None, timeout=20):
-    env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE="0")
+def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
+    env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE=backtrace)
     env.pop("ESBMC_ORACLE_SEED", None)
     if seed is not None:
         env["ESBMC_ORACLE_SEED"] = str(seed)
@@ -271,33 +445,76 @@ class Fixture:
         self.name = name
         self.dir = SUITE_DIR / name
         self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
+        self.invariants = "--loop-invariant-check" in self.flags
         self.leaks = "--memory-leak-check" in self.flags
         self.args = args
         text = (self.dir / self.source).read_text()
+        self.not_inductive = NOT_INDUCTIVE in text
         chars = {
             int(code.replace("_", ""), 16) if code else ord(c)
             for code, c in CHAR_LITERAL.findall(text)
         }
-        ints = {int(m.replace("_", ""), 0) for m in LITERAL.findall(text)}
+        # Python rejects the leading zeros of a decimal literal such as `04`.
+        literals = [m.replace("_", "") for m in LITERAL.findall(text)]
+        ints = {int(re.sub(r"^0+(?=\d)", "", m), 0) for m in literals}
         self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
+        self.random_hasher = RANDOM_HASHER in text
         self.cex = None
 
+    @staticmethod
+    def extern_functions(text, kani):
+        """A definition of each `extern` function, which reads what its
+        reference arguments point to, assigns the next input to every `extern`
+        `static mut` and returns another. The declaration stays, so that a native
+        call goes through the linker; Kani does not resolve it to a definition in
+        the crate, so there it is replaced."""
+        blocks = "".join(EXTERN_BLOCK.findall(text))
+        writes = "".join(f"{n} = esbmc::any_{t}(); "
+                         for n, t in dict.fromkeys(EXTERN_STATIC.findall(blocks))
+                         if re.search(rf"static mut {n}\b", blocks))
+        if len(re.findall(r"\bfn\s", blocks)) != len(EXTERN_FN.findall(blocks)):
+            raise RuntimeError("an `extern` function has a declaration the oracle cannot define")
+        defs = ""
+        for link_name, declaration, name, params, result in EXTERN_FN.findall(blocks):
+            reads = "".join(f"std::ptr::read({n}); " for n in re.findall(r"(\w+): &", params))
+            body = f"unsafe {{ {reads}{writes}}} " if reads or writes else ""
+            body += f"esbmc::any_{result}()" if result else ""
+            returns = f" -> {result}" if result else ""
+            # C's calling convention lets a definition ignore variadic arguments.
+            params = params.removesuffix(", ...")
+            if kani:
+                blank = "\n" * declaration.count("\n")
+                text = text.replace(f"{declaration};", blank, 1)
+                text = text.replace(f'#[link_name = "{link_name}"]', "", 1)
+                unsafe = "" if declaration.startswith("safe ") else "unsafe "
+                defs += f"\n{unsafe}fn {name}({params}){returns} {{ {body} }}"
+            else:
+                defs += (f'\n#[export_name = "{link_name or name}"] '
+                         f'extern "C" fn __oracle_{name}({params}){returns} {{ {body} }}')
+        return text + defs
+
     def source_path(self, workdir):
-        """The fixture source; one declaring `extern` statics is copied with a
-        definition for each (assigned the next input at the start of `main`,
-        as ESBMC's nondet global is assigned at entry). Lines are kept."""
+        """The fixture source; one declaring `extern` items is copied with a
+        definition for each. A static is assigned the next input at the start of
+        `main`, as ESBMC's nondet global is assigned at entry. Lines are kept."""
         text = (self.dir / self.source).read_text()
-        names = [
-            m for block in EXTERN_BLOCK.findall(text) for m in EXTERN_STATIC.findall(block)
-        ]
-        if not names:
+        names = list(
+            dict.fromkeys(m for block in EXTERN_BLOCK.findall(text)
+                          for m in EXTERN_STATIC.findall(block)))
+        if not names and not EXTERN_FN.search("".join(EXTERN_BLOCK.findall(text))):
             return self.dir / self.source
+        text = self.extern_functions(text, False)
         defs = "".join(
             f'\n#[allow(non_upper_case_globals)] #[export_name = "{n}"] '
             f"static mut __oracle_{n}: {t} = {ZERO[t]};" for n, t in names)
         sets = "".join(f"__oracle_{n} = esbmc::any_{t}(); " for n, t in names)
-        text, count = re.subn(r"fn main\(\) \{", "fn main() { unsafe { " + sets + "} ", text, count=1)
+        count = 1
+        if names:
+            text, count = re.subn(r"fn main\(\) \{",
+                                  "fn main() { unsafe { " + sets + "} ",
+                                  text,
+                                  count=1)
         if count != 1:
             raise RuntimeError("no `fn main() {` to initialise the extern statics")
         out = Path(workdir) / f"{self.name}_src" / self.source
@@ -309,8 +526,12 @@ class Fixture:
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
         rlib = self.args.leak_rlib if self.leaks else self.args.rlib
+        edition = "2021"
+        if "--rust-edition" in self.flags:
+            edition = self.flags[self.flags.index("--rust-edition") + 1]
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, *sanitizer, "--extern", f"esbmc={rlib}", "-o",
+            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern",
+            f"esbmc={rlib}", "-o",
             str(binary),
             str(self.source_path(workdir))
         ],
@@ -323,14 +544,20 @@ class Fixture:
 
     def counterexample(self):
         """ESBMC's violated property and the nondet values of its trace, which
-        --generate-testcase writes to testcase.xml in trace order."""
+        --generate-testcase writes to testcase.xml in trace order. A source that
+        draws none runs without it: it turns off the splitting of structs, and
+        some loops then do not fold."""
         if self.cex is not None:
             return self.cex
+        source = (self.dir / self.source).read_text()
+        # An `extern` item is a draw too, which source_path() adds.
+        draws = (ANY_CALL.search(source) or EXTERN_BLOCK.search(source)
+                 or ENCLOSURE_DRAWS in source)
         with tempfile.TemporaryDirectory() as cwd:
             cmd = [
                 self.args.esbmc,
                 str(self.dir / self.source), *self.flags, *self.args.esbmc_flag,
-                "--generate-testcase"
+                *(["--generate-testcase"] if draws else [])
             ]
             proc = subprocess.run(cmd,
                                   cwd=cwd,
@@ -343,7 +570,7 @@ class Fixture:
                 raise RuntimeError(f"ESBMC did not report a violation:\n{out[-2000:]}")
             testcase = Path(cwd) / "testcase.xml"
             values = INPUT.findall(testcase.read_text()) if testcase.exists() else []
-        if not values and ANY_CALL.search((self.dir / self.source).read_text()):
+        if not values and ANY_CALL.search(source):
             raise RuntimeError("ESBMC wrote no test case")
         prop = PROPERTY.search(out)
         if not prop and self.leaks and FORGOTTEN in out:
@@ -356,7 +583,10 @@ class Fixture:
 
     def check_failed(self, binary):
         values, line, msg = self.counterexample()
-        status, stderr = run(binary, values)
+        for _ in range(max(1, self.args.random) if self.random_hasher else 1):
+            status, stderr = run(binary, values)
+            if status != 0:
+                break
         panic = PANIC.search(stderr)
         segfault = False
         if msg == FORGOTTEN:
@@ -372,10 +602,12 @@ class Fixture:
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
+        # The havoc of a loop with an invariant also draws values after them.
         # A fixture marked `esbmc-oracle: enclosure draws` calls library
-        # functions the frontend models as an enclosure; ESBMC draws their
-        # results after the inputs, and natively the library computes them.
-        if ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
+        # functions the frontend models as an enclosure, or stores a float in a
+        # union; ESBMC draws the results, or the bits of a NaN, after the
+        # inputs, and natively the library or the hardware computes them.
+        if self.invariants or ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
             values = values[:len(used)]
         if len(used) != len(values) or not all(
                 same_input(ty, {"true": "1", "false": "0"}.get(v, v), expected)
@@ -385,6 +617,21 @@ class Fixture:
             return True, f"inputs {values} leak: {LEAK}"
         if segfault:
             return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
+        if (self.random_hasher and panic["file"].endswith(f"/{self.source}")
+                and int(panic["line"]) >= line):
+            return True, (f"inputs {values} may panic at line {panic['line']} with "
+                          f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
+        # A library panic without #[track_caller] names a line of the library;
+        # ESBMC reports the crate's line that called it, the backtrace's
+        # innermost frame in the fixture.
+        if panic["file"].startswith("/rustc/"):
+            _, trace = run(binary, values, backtrace="1")
+            frame = re.search(rf"/{re.escape(self.source)}:(\d+):\d+$", trace, re.M)
+            if frame and int(frame[1]) == line and same_property(panic["msg"], msg):
+                return True, f"inputs {values} panic in a call at line {line}: {msg}"
+        # ESBMC reports a base case at the loop, not at the invariant.
+        if msg in KANI_INVARIANT and panic["msg"] == msg:
+            return True, f"inputs {values} break the invariant on entry"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
@@ -432,7 +679,7 @@ class Fixture:
             if result is None:
                 raise RuntimeError(f"more than {self.args.max_runs} boundary input sequences")
         runs, feasible, failures, exhaustive = result
-        if exhaustive and kind == "8-bit exhaustive":
+        if exhaustive and kind == "8-bit exhaustive" and not self.random_hasher:
             kind = "exhaustive"
         else:
             kind += f", wide boundary + {self.args.random} random"
@@ -459,20 +706,27 @@ class Fixture:
 
     def check(self, workdir):
         binary = self.compile(workdir)
+        if self.not_inductive:
+            return self.check_successful(binary)
         if self.verdict == "FAILED":
             return self.check_failed(binary)
         return self.check_successful(binary)
 
     def check_kani(self, workdir):
-        text = (self.dir / self.source).read_text()
+        text = self.extern_functions((self.dir / self.source).read_text(), True)
         text = re.sub(r"esbmc::any_(\w+)\(\)", r"kani::any::<\1>()", text)
         text = text.replace("esbmc::assume", "kani::assume")
+        contracts = ["-Zloop-contracts"] if self.invariants else []
+        text = LOOP_INVARIANT.sub(
+            r"#[kani::loop_invariant(\1)]" if self.invariants else "", text)
         unwind = KANI_UNWIND.get(self.name)
         attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
+        if self.invariants:
+            text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
-        proc = subprocess.run([self.args.kani, harness.name, "--harness", "main"],
+        proc = subprocess.run([self.args.kani, harness.name, "--harness", "main", *contracts],
                               cwd=workdir,
                               capture_output=True,
                               text=True,
@@ -490,6 +744,9 @@ class Fixture:
         failed = KANI_FAILED.search(out)
         if not failed:
             return False, f"Kani FAILED without a failed check:\n{out[-2000:]}"
+        if msg in KANI_INVARIANT:
+            ok = failed["msg"].startswith(KANI_INVARIANT[msg])
+            return ok, f"Kani fails {failed['msg']!r}; ESBMC reported {msg!r}"
         if int(failed["line"]) != line or not same_kani_property(failed["msg"], msg):
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")
@@ -525,8 +782,8 @@ def main():
         Path(args.leak_rlib).parent.mkdir()
         for rlib, sanitizer in ((args.rlib, []), (args.leak_rlib, ["-Zsanitizer=leak"])):
             subprocess.run([
-                args.rustc, *RUSTFLAGS, *sanitizer, "--crate-type=rlib", "--crate-name=esbmc",
-                "-o", rlib,
+                args.rustc, *RUSTFLAGS, "--edition=2021", *sanitizer, "--crate-type=rlib",
+                "--crate-name=esbmc", "-o", rlib,
                 str(ORACLE_DIR / "esbmc.rs")
             ],
                            check=True)

@@ -1,0 +1,9 @@
+regression/esbmc/path_guard_subsumption_scaled
+regression/esbmc/path_guard_subsumption_scaled_fail
+regression/esbmc/q6_computed_condition_formula
+regression/esbmc/q6_computed_condition_outside_fail
+regression/esbmc/q6_scaled_copy_bound
+regression/esbmc/q6_scaled_copy_bound_fail
+regression/esbmc/q6_scaled_copy_bound_formula
+regression/esbmc/q6_scaled_copy_bound_outside_fail
+regression/esbmc/q6_loop_increment_bound_formula

@@ -359,7 +359,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (str.empty())
   {
     log_error("Empty memlimit value");
-    abort();
+    exit(1);
   }
   uint64_t mult = 1024ULL * 1024ULL;
   size_t digits = str.size();
@@ -381,7 +381,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
       break;
     default:
       log_error("Unrecognized memlimit suffix");
-      abort();
+      exit(1);
     }
     --digits;
   }
@@ -390,7 +390,7 @@ uint64_t esbmc_parseoptionst::read_mem_spec(std::string_view str)
   if (ec != std::errc() || ptr != str.data() + digits)
   {
     log_error("Invalid memlimit value '{}'", std::string(str));
-    abort();
+    exit(1);
   }
   size *= mult;
   return size;
@@ -560,6 +560,28 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
 // ESBMC stages but which are not available via CMD.
 //
 // \param options - the options object created and updated by this method.
+// --k-step-factor scales k between steps (#13445).
+static void check_k_step_factor(const cmdlinet &cmdline)
+{
+  const long factor = strtol(cmdline.getval("k-step-factor"), nullptr, 10);
+  if (factor < 1)
+  {
+    log_error("--k-step-factor ({}) must be at least 1.", factor);
+    exit(1);
+  }
+}
+
+static void check_probe_time_limit(const cmdlinet &cmdline)
+{
+  if (
+    cmdline.isset("smt-symex-probe-time-limit") &&
+    atoi(cmdline.getval("smt-symex-probe-time-limit")) < 1)
+  {
+    log_error("--smt-symex-probe-time-limit must be at least 1");
+    exit(1);
+  }
+}
+
 void esbmc_parseoptionst::get_command_line_options(optionst &options)
 {
   if (config.set(cmdline))
@@ -679,6 +701,8 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     options.set_option("smt-during-symex", false);
   }
 
+  check_probe_time_limit(cmdline);
+
   // A base-case start of k = 0 sets --unwind 0, which ESBMC treats as
   // "unlimited" (loop termination is gated on max_unwind != 0), so the base
   // case would unwind forever instead of running k = 0. Reject it up front,
@@ -690,6 +714,8 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "--unwind 0, which ESBMC treats as unlimited unwinding.");
     exit(1);
   }
+
+  check_k_step_factor(cmdline);
 
   // check the user's parameters to run incremental verification
   if (!cmdline.isset("unlimited-k-steps"))
@@ -871,7 +897,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   {
 #ifdef _WIN32
     log_error("Can't memlimit on Windows, sorry");
-    abort();
+    exit(1);
 #else
     uint64_t size = read_mem_spec(cmdline.getval("memlimit"));
 
@@ -881,7 +907,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     if (setrlimit(RLIMIT_DATA, &lim) != 0)
     {
       perror("Couldn't set memory limit");
-      abort();
+      exit(1);
     }
 #endif
   }

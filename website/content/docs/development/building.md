@@ -17,6 +17,26 @@ than 18 and warns on one newer than 22 (`CMakeLists.txt`,
 > [!NOTE] At least 6 GB of RAM is recommended. ESBMC is distributed mainly under
 > the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
+When no solver is named on the command line, ESBMC uses the first one built in,
+in the order Bitwuzla, Boolector, Z3, CVC4, CVC5, MathSAT, Yices
+(`src/solvers/solve.cpp`). `scripts/build.sh` builds Bitwuzla, so it is the
+default there. To add it to the builds below, pass `-DENABLE_BITWUZLA=On`; with
+`-DDOWNLOAD_DEPENDENCIES=On` CMake downloads and builds Bitwuzla 0.9.0, which
+needs Meson (`src/solvers/bitwuzla/CMakeLists.txt`).
+
+Contributors validate a change with both Bitwuzla and Z3
+(`docs/agents/regression-tests.md`). CI checks that the C and C++ lines a pull
+request changes are formatted with clang-format 23
+(`scripts/install-format-hook.sh` installs a pre-commit hook, and `--fix`
+reformats committed lines); Python follows `.style.yapf`.
+`python3 scripts/complexity/ccn_report.py --gate` reports the cyclomatic
+complexity a branch adds; the check is advisory for now. `AGENTS.md` in the
+repository root collects these rules.
+
+Always configure into `build/` or a subdirectory of it, as every command on
+this page does. Never run CMake in the repository root: `.gitignore` covers
+only `build/`, so an in-tree build leaves hundreds of untracked files.
+
 For a build with several solvers, or CHERI/fuzzing support, see
 [Building with all solvers](#building-with-all-solvers) and
 [Advanced](#advanced).
@@ -140,6 +160,8 @@ cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 \
 ninja -C build
 ```
 
+The binary is written to `build/src/esbmc/esbmc`.
+
 {{% details title="Easiest: use the helper script" closed="true" %}} The
 repository ships `scripts/build-esbmc-mac.sh`, which creates the build folder,
 optionally installs Boolector/Bitwuzla, and installs `esbmc` globally:
@@ -194,6 +216,8 @@ cmake -GNinja -Bbuild -DDOWNLOAD_DEPENDENCIES=1 -DENABLE_Z3=1 -DZ3_DIR=/usr/loca
 ninja -C build
 ```
 
+The binary is written to `build/src/esbmc/esbmc`.
+
 {{% /steps %}} {{< /tab >}}
 
 {{< tab name="Windows" >}} {{% steps %}}
@@ -229,9 +253,10 @@ cmake.exe .. -A x64 -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_TOOLCHAIN_
 cmake --build . --target INSTALL --config RelWithDebInfo
 ```
 
-This mirrors `scripts/build.ps1`, which ESBMC's Windows CI runs; the script
-additionally enables the Python, Solidity and Jimple frontends and the
-regression tests.
+The `INSTALL` target puts the binary at `C:\deps\esbmc\bin\esbmc.exe`, from
+`CMAKE_INSTALL_PREFIX`. This mirrors `scripts/build.ps1`, which ESBMC's Windows
+CI runs; the script additionally enables the Python, Solidity and Jimple
+frontends and the regression tests.
 
 {{% details title="Build inside WSL" closed="true" %}} With
 [WSL](https://docs.microsoft.com/en-us/windows/wsl/install-win10) you can build
@@ -250,20 +275,21 @@ building LLVM from source.
 
 ## Dependency reference
 
-| package   | required | minimum version |
-| --------- | -------- | --------------- |
-| clang     | yes      | 18.0.0          |
-| boost     | yes      | 1.77            |
-| CMake     | yes      | 3.22            |
-| Boolector | no       | 3.2.2           |
-| CVC4      | no       | 1.8             |
-| CVC5      | no       | 1.1.2           |
-| MathSAT   | no       | 5.5.4           |
-| Yices     | no       | 2.6.4 (2.7 also supported) |
-| Z3        | no       | 4.13.3          |
-| Bitwuzla  | no       | 0.9.0           |
+| package   | required | minimum checked by CMake | version in the recipes on this page |
+| --------- | -------- | ------------------------ | ----------------------------------- |
+| clang     | yes      | 18                       | 18 to 22                            |
+| boost     | yes      | not checked              | 1.77 or newer                       |
+| CMake     | yes      | 3.22                     |                                     |
+| Bitwuzla  | no       | 0.4                      | 0.9.0                               |
+| Boolector | no       | 3.2.0                    | 3.2.3                               |
+| CVC4      | no       | 1.6                      | commit `b826fc8ae95fc`              |
+| CVC5      | no       | 1.0.2                    | 1.1.2                               |
+| MathSAT   | no       | 5.5.4                    | 5.5.4                               |
+| Yices     | no       | 2.6.1                    | 2.6.4 (2.7 also supported)          |
+| Z3        | no       | 4.8.9                    | 4.13.3                              |
 
-The version requirements are stable but can change between releases. For all
+The minimum versions come from the `*_MIN_VERSION` checks in
+`src/solvers/*/CMakeLists.txt` and can change between releases. For all
 available CMake options, see
 [Options.cmake](https://github.com/esbmc/esbmc/blob/master/scripts/cmake/Options.cmake).
 
@@ -287,6 +313,27 @@ built with `-fsanitize-recover=address`, so — combined with
 aborting on the first. The older `-DCMAKE_BUILD_TYPE=Sanitizer` with
 `-DSANITIZER_TYPE=ASAN`, and `scripts/build.sh -s ASAN`, still work.
 
+## Building with profile-guided optimization
+
+With Clang or AppleClang, `-DESBMC_PGO=generate` builds an instrumented
+`esbmc` that writes a profile on every run, and `-DESBMC_PGO=use` rebuilds
+it with those profiles merged. Train it on programs like the ones you verify:
+
+```sh
+cmake -GNinja -Bbuild-gen -S . <your options> -DESBMC_PGO=generate
+ninja -C build-gen esbmc
+LLVM_PROFILE_FILE=$PWD/prof/esbmc-%p.profraw build-gen/src/esbmc/esbmc file.c
+llvm-profdata merge -o esbmc.profdata prof/*.profraw
+cmake -GNinja -Bbuild -S . <your options> -DESBMC_PGO=use \
+  -DESBMC_PGO_PROFILE=$PWD/esbmc.profdata
+ninja -C build esbmc
+```
+
+Use the `llvm-profdata` that matches the compiler (`xcrun llvm-profdata` with
+AppleClang). `ESBMC_PGO` cannot be combined with `ENABLE_COVERAGE`, and other
+compilers build without it, with a warning. How much it helps depends on how
+closely the training runs match the programs you verify.
+
 ## Optional frontends
 
 These are extra CMake flags added to the configure step in any platform tab
@@ -308,6 +355,30 @@ Python type checks. {{% /details %}}
 verifies smart contracts against predefined safety properties (bounds, overflow,
 underflow) and user-defined assertions. {{% /details %}}
 
+{{% details title="Java and Kotlin (Jimple)" closed="true" %}} Add
+`-DENABLE_JIMPLE_FRONTEND=On` to the configure step. The frontend reads Jimple
+converted to JSON; see [Java and Kotlin](/docs/jimple) for producing the input.
+{{% /details %}}
+
+{{% details title="Ladder Diagram (IEC 61131-3)" closed="true" %}} Add
+`-DENABLE_LD_FRONTEND=On` to the configure step; see
+[Ladder Diagram usage](/docs/ld/usage). {{% /details %}}
+
+{{% details title="Rust (experimental)" closed="true" %}} Add
+`-DENABLE_RUST_FRONTEND=On -DRUSTC=<absolute path to rustc>` to the configure
+step ([#12025](https://github.com/esbmc/esbmc/pull/12025)), or pass `-R ON` to
+`scripts/build.sh`, which also installs the toolchain through `rustup`. The configure step
+(`src/rust-frontend/CMakeLists.txt`) stops with an error unless:
+
+- the host is Linux x86_64 or macOS arm64;
+- `RUSTC` is the pinned nightly toolchain, `nightly-2026-05-01` (rustc commit
+  `f53b654a8`), with its `rustc-dev` component installed.
+
+`ninja install` puts `esbmc-rust-driver` next to `esbmc`. Keep the two together.
+The helper links glibc dynamically even with `-DBUILD_STATIC=On`, so it needs a
+glibc at least as new as the build machine's.
+{{% /details %}}
+
 {{% details title="IBEX (interval constraint solving)" closed="true" %}} Enables
 `--goto-contractor`. Install IBEX following its
 [instructions](http://ibex-team.github.io/ibex-lib/install.html), then:
@@ -315,6 +386,11 @@ underflow) and user-defined assertions. {{% /details %}}
 ```sh
 cmake -GNinja -Bbuild -DENABLE_GOTO_CONTRACTOR=ON -DIBEX_DIR=path-to-ibex
 ```
+
+With `-DDOWNLOAD_DEPENDENCIES=On` and no `IBEX_DIR`, CMake downloads and builds
+IBEX 2.9.1 itself. That works on Linux x86_64 and macOS arm64, where
+`scripts/build.sh` turns the contractor on; IBEX's bundled math library does not
+support Linux ARM64 or Intel macOS.
 
 {{% /details %}}
 
@@ -475,8 +551,11 @@ cd esbmc && cmake -GNinja -Bbuild -DBUILD_TESTING=On -DENABLE_REGRESSION=On \
 ninja -C build && ninja -C build install
 ```
 
-ESBMC is installed into the `release` folder. Add `-DCMAKE_BUILD_TYPE=Debug` to
-enable ESBMC's internal assertions.
+`ninja -C build install` puts ESBMC in a `release` folder next to the `esbmc`
+checkout (`$PWD/../release` above), so from the checkout the binary is
+`../release/bin/esbmc`. Before installing, the same binary is at
+`build/src/esbmc/esbmc`. Add `-DCMAKE_BUILD_TYPE=Debug` to enable ESBMC's
+internal assertions.
 
 {{% /steps %}}
 

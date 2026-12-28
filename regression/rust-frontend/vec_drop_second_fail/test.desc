@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function .*\n\s+assertion failed: self\.0 != 9$
+^VERIFICATION FAILED$

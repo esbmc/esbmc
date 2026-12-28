@@ -25,28 +25,40 @@ extern "C"
 
   /*__device_builtin__ __STORAGE__ */ dim3 gridDim;
 
+/* Threads in the current launch, one pthread each. Read it before they start:
+   each read of a shared variable afterwards is a context switch to explore. */
+#  define GPU_threads                                                          \
+    (gridDim.x * gridDim.y * gridDim.z * blockDim.x * blockDim.y * blockDim.z)
+
   __device_builtin__ __STORAGE__ int warpSize = 32;
 
-  uint3 indexOfThread[1024];
-  uint3 indexOfBlock[1024];
+#  define __CUDA_MAX_LAUNCH 1024
+  uint3 indexOfThread[__CUDA_MAX_LAUNCH];
+  uint3 indexOfBlock[__CUDA_MAX_LAUNCH];
 
   uint3 getThreadIdx(unsigned int id);
   uint3 getBlockIdx(unsigned int id);
 
-  uint3 getThreadIdx_table(unsigned int id);
-  uint3 getBlockIdx_table(unsigned int id);
-
   void assignIndexes()
   {
     __ESBMC_atomic_begin();
-    int i;
 
-    // for(i = 0; i < GPU_threads; i++)
-    for (i = 0; i < 2; i++)
-      indexOfBlock[i] = getBlockIdx_table(i);
-    // for(i = 0; i < GPU_threads; i++)
-    for (i = 0; i < 2; i++)
-      indexOfThread[i] = getThreadIdx_table(i);
+    /* Bounding each dimension first keeps the product from wrapping. */
+    __ESBMC_assert(
+      gridDim.x <= __CUDA_MAX_LAUNCH && gridDim.y <= __CUDA_MAX_LAUNCH &&
+        gridDim.z <= __CUDA_MAX_LAUNCH && blockDim.x <= __CUDA_MAX_LAUNCH &&
+        blockDim.y <= __CUDA_MAX_LAUNCH && blockDim.z <= __CUDA_MAX_LAUNCH &&
+        1ULL * gridDim.x * gridDim.y * gridDim.z * blockDim.x * blockDim.y *
+            blockDim.z <=
+          __CUDA_MAX_LAUNCH &&
+        GPU_threads > 0,
+      "CUDA launch has between 1 and 1024 threads");
+
+    for (unsigned int i = 0; i < GPU_threads; i++)
+    {
+      indexOfBlock[i] = getBlockIdx(i);
+      indexOfThread[i] = getThreadIdx(i);
+    }
 
     __ESBMC_atomic_end();
   }
@@ -89,50 +101,6 @@ extern "C"
       (unsigned int)((linear_value % (gridDim.x * gridDim.y)) / gridDim.x);
     block_index.x =
       (unsigned int)((linear_value % (gridDim.x * gridDim.y)) % gridDim.x);
-
-    __ESBMC_atomic_end();
-    return block_index;
-  }
-
-  /**
-   * Apply a lookup table to drastically reduce validation time
-   * while retaining the same behavior
-   */
-  uint3 getThreadIdx_table(unsigned int id)
-  {
-    __ESBMC_atomic_begin();
-
-    unsigned int lookup3Dx[2][2][2] = {{{0, 0}, {0, 0}}, {{0, 1}, {0, 1}}};
-
-    unsigned int gridDim_index = (unsigned int)(gridDim.x - 1);
-    unsigned int blockDim_index = (unsigned int)(blockDim.x - 1);
-
-    uint3 thread_index;
-
-    /* The table only covers blockDim (1|2, 1, 1), so .z is always 0. */
-    thread_index.z = (unsigned int)0;
-    thread_index.y = (unsigned int)0;
-    thread_index.x =
-      (unsigned int)(lookup3Dx[id][gridDim_index][blockDim_index]);
-
-    __ESBMC_atomic_end();
-    return thread_index;
-  }
-
-  uint3 getBlockIdx_table(unsigned int id)
-  {
-    __ESBMC_atomic_begin();
-
-    unsigned int lookup3D[2][2][2] = {{{0, 0}, {0, 0}}, {{1, 0}, {1, 0}}};
-
-    unsigned int gridDim_index = (unsigned int)(gridDim.x - 1);
-    unsigned int blockDim_index = (unsigned int)(blockDim.x - 1);
-
-    uint3 block_index;
-
-    block_index.z = (unsigned int)0;
-    block_index.y = (unsigned int)0;
-    block_index.x = (unsigned int)(lookup3D[id][gridDim_index][blockDim_index]);
 
     __ESBMC_atomic_end();
     return block_index;

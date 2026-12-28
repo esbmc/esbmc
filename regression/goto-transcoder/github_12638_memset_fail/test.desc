@@ -1,0 +1,5 @@
+CORE
+github_12638_memset_fail.goto
+--binary
+^ *FAILED +\[memset\.assertion\.[0-9]+\] +line +38 +Check that array_replace\(.*\) is allowed by the assigns clause$
+^VERIFICATION FAILED$

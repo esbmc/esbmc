@@ -101,8 +101,7 @@ public:
   }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
-  std::string
-  promote_to_float_operand(const Json &stmt, const std::string &type);
+  std::string arithmetic_result_type(const Json &stmt, const std::string &type);
   bool annotate_from_call_sites(
     Json &root,
     Json &param,
@@ -135,6 +134,7 @@ private:
   std::map<Json *, std::set<std::string>> constructor_arg_types_;
   std::set<Json *> constructor_typed_params_;
   void refuse_mixed_constructor_args() const;
+  void refuse_overriding_constructor_args();
   void mark_mixed_constructor_classes();
   // Implementations live in annotation_conversion.inl unless noted.
 
@@ -201,10 +201,15 @@ private:
     std::string &base_type,
     std::string &element_type);
   std::string infer_dict_value_type(const Json &var_node);
+  // The type of `d[k0][k1]...[k<depth>]` for a dict `d` whose values are
+  // dicts, read from d's `dict[K, dict[...]]` annotation or else from the
+  // nested dict displays it is bound to; "Any" when neither says.
+  std::string nested_dict_value_type(const Json &var_node, unsigned depth);
+  // @p depth counts the subscripts applied above @p subscript_node.
   std::string resolve_subscript_type(
     const Json &subscript_node,
     const Json &body,
-    bool nested = false);
+    unsigned depth = 0);
 
   // The type of `f(...)[i]` read from f's `list[T]` return annotation, or "Any"
   // when the subscript's base is not such a call.
@@ -257,6 +262,10 @@ private:
   std::string
   specialised_call_type(const std::string &func_name, const Json &call);
   std::string user_method_call_type(const Json &call);
+  std::string
+  user_method_type(const std::string &receiver, const std::string &method);
+  std::string
+  operator_result_type(const Json &binop, const std::string &left_type);
   std::string get_attribute_type(const Json &arg);
   std::string class_attribute_type(
     const std::string &cls,
@@ -292,9 +301,14 @@ private:
   std::string get_type_from_call(const Json &element);
   std::optional<std::string> get_type_from_literal_method(const Json &call);
   std::string get_type_from_method(const Json &call);
+
+  /// The type a method on a receiver with no name returns: a BinOp such as
+  /// `(a - b).pop()`, or a list or set display; empty for any other receiver.
+  std::string temporary_receiver_type(const Json &call);
   std::string imported_call_type(const Json &call);
   std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);
+  bool is_function_arm(const Json &arm);
   InferResult infer_type_from_ifexp(
     const Json &ifexp_node,
     const Json &body,
@@ -389,6 +403,26 @@ private:
   // ----- class inheritance and specialisation (annotation_symbolic.inl) -----
   bool are_all_user_classes(const std::vector<std::string> &types) const;
   bool is_refinable_annotation(const std::string &type) const;
+  /// Argument types each parameter annotated with a subclassed class
+  /// receives from the calls not yet weighed, by parameter.
+  std::map<Json *, std::set<std::string>> base_annotated_args_;
+  /// The argument types each kind of call passes such a parameter.
+  std::map<Json *, std::map<std::string, std::set<std::string>>>
+    base_param_calls_;
+  bool has_base_annotated_params_ = false;
+  void mark_base_annotated_params();
+  void note_base_annotated_arg(Json &param, const Json &arg);
+  bool retype_base_annotated_param(Json &param, std::set<std::string> types);
+  bool retype_from_calls(
+    Json &param,
+    const std::string &calls,
+    const std::set<std::string> &types);
+  void retype_noted_base_params(const std::string &calls);
+  void note_self_call_base_args(
+    const std::string &cls,
+    const Json &call,
+    const Json &caller,
+    std::map<Json *, std::set<std::string>> &seen);
   bool are_specializable_types(const std::vector<std::string> &types) const;
   static bool are_scalar_list_types(const std::vector<std::string> &types);
   bool is_specialization_pending(
@@ -507,6 +541,8 @@ private:
   bool is_missing_method_call(const Json &value);
   bool stores_call_on_unannotated_param(const Json &element);
   std::string returned_optional_scalar(const Json &function, const Json &body);
+  bool returns_name_stored_none(const Json &function, const Json &body);
+  bool may_return_none(const Json &function);
   void collect_name_stores(
     const std::string &name,
     const Json &body,

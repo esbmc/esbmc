@@ -1,6 +1,8 @@
 #include <python-frontend/model_path.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 #include <filesystem>
 #include <python-frontend/symbol_id.h>
 #include <util/arith/arith_tools.h>
@@ -83,7 +85,8 @@ void python_converter::update_symbol(const exprt &expr) const
         // Convert binary string to integer. binary2integer accepts any width,
         // so we don't lose precision on bignum constants emitted by the
         // --ir-gated ** widening for #1964 Part 2 / #4642.
-        const bool is_signed = expr_type.is_signedbv();
+        const bool is_signed =
+          is_signedbv_type(python_expr::scalar_probe_type(expr_type));
         const BigInt int_val = binary2integer(binary_value_str, is_signed);
 
         // Create a new constant expression with the converted value and type.
@@ -1173,8 +1176,8 @@ import_lookup_name(const std::string &id, const ::symbol_id &parsed)
   return parsed.get_object();
 }
 
-/// The imports of the module being converted, top-level ones first and then
-/// those directly inside its functions. `from pkg import mod` names pkg's own
+/// The imports of the module being converted, in json_utils::for_each_import's
+/// order. `from pkg import mod` names pkg's own
 /// file, so each submodule it binds follows it as an import of that
 /// submodule's file, held in @p submodules (#8375).
 std::vector<const nlohmann::json *>
@@ -1202,15 +1205,7 @@ python_converter::import_nodes(std::deque<nlohmann::json> &submodules) const
     }
   };
 
-  const nlohmann::json &body = (*ast_json)["body"];
-  for (const auto &node : body)
-    add(node);
-  for (const auto &node : body)
-    if (
-      node["_type"] == "FunctionDef" && node.contains("body") &&
-      node["body"].is_array())
-      for (const auto &stmt : node["body"])
-        add(stmt);
+  json_utils::for_each_import((*ast_json)["body"], add);
   return imports;
 }
 
@@ -1252,11 +1247,11 @@ imported_module_name(const nlohmann::json &obj, const std::string &lookup_name)
   for (const auto &name : obj["names"])
   {
     const std::string &n = name["name"].get<std::string>();
-    if ((n == "*" && !module_dunder) || n == lookup_name)
+    // `from m import f as h` binds h, not f (#13183).
+    const bool aliased = name.contains("asname") && !name["asname"].is_null();
+    if ((n == "*" && !module_dunder) || (n == lookup_name && !aliased))
       return lookup_name;
-    if (
-      name.contains("asname") && !name["asname"].is_null() &&
-      name["asname"].get<std::string>() == lookup_name)
+    if (aliased && name["asname"].get<std::string>() == lookup_name)
       return n;
   }
   return std::nullopt;
@@ -1305,6 +1300,37 @@ symbolt *python_converter::find_symbol_in_module(
   imported_sid.set_function("");
   imported_sid.set_object(name);
   return symbol_table_.find_symbol(imported_sid.to_string().c_str());
+}
+
+// `m.f` where m binds f by `from lib import f` reads lib's f (#13081). A
+// chain of such modules is followed, at most once through each module.
+symbolt *python_converter::find_reexported_symbol(
+  const std::string &symbol_id,
+  const std::string &module_file,
+  const std::string &name) const
+{
+  std::string file = module_file;
+  std::string defined = name;
+  for (std::size_t hops = 0; hops < module_ast_pool_.size(); ++hops)
+  {
+    const auto module = std::find_if(
+      module_ast_pool_.begin(), module_ast_pool_.end(), [&file](const auto &m) {
+        return m.second.value("filename", "") == file;
+      });
+    if (module == module_ast_pool_.end())
+      return nullptr;
+    const auto [origin, origin_name] =
+      from_import_binding(module->second, defined);
+    if (origin.empty() || origin == file)
+      return nullptr;
+    if (
+      symbolt *symbol =
+        find_symbol_in_module(symbol_id, origin, name, origin_name))
+      return symbol;
+    file = origin;
+    defined = origin_name;
+  }
+  return nullptr;
 }
 
 // The symbol `symbol_id` names in the module the import statement `obj`
@@ -1440,7 +1466,9 @@ python_converter::find_symbol_through_module(const std::string &sym_id) const
   if (!file.empty() && file != current_python_file && at != std::string::npos)
   {
     const std::string name = sym_id.substr(at + 1);
-    return find_symbol_in_module(sym_id, file, name, name);
+    if (symbolt *symbol = find_symbol_in_module(sym_id, file, name, name))
+      return symbol;
+    return find_reexported_symbol(sym_id, file, name);
   }
 
   // Every module has its own __name__ and __file__, which no import rebinds.
@@ -1478,7 +1506,12 @@ symbolt *python_converter::find_symbol(const std::string &sym_id) const
   std::string obj = (pos == std::string::npos) ? "" : sym_id.substr(pos + 1);
   nested_sym_id.set_object(obj);
 
-  for (int i = scope_stack_.size(); i >= 0; --i)
+  // A `global` name is the module's, never an enclosing function's local of
+  // the same name (#13739), so it walks no enclosing scope.
+  const int depth = is_global_variable(nested_sym_id)
+                      ? 0
+                      : static_cast<int>(scope_stack_.size());
+  for (int i = depth; i >= 0; --i)
   {
     // Build id prefix from module + outer scopes
     for (int j = 0; j < i; ++j)

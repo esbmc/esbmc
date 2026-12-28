@@ -1,5 +1,5 @@
 CORE
 main.cpp
 --std c++14
-^  FAILED .* line +44  dereference failure: invalidated dynamic object$
+^  FAILED .* line +44  dereference failure: invalidated dynamic object \[kept->p\]$
 ^VERIFICATION FAILED$

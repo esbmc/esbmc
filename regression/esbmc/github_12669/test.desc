@@ -1,0 +1,5 @@
+CORE
+main.c
+--sv-comp --multi-property --parallel-solving --unwind 2
+^\*\* 1 of 9 properties failed
+^VERIFICATION FAILED$

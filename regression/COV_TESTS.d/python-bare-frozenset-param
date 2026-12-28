@@ -1,0 +1,3 @@
+regression/python/frozenset_param
+regression/python/frozenset_param_fail
+regression/python/typing_frozenset_bare_param_fail

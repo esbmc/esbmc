@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:10:0: defining 'f' over a def of that name, which a function that may already have run reads, is not supported$

@@ -1,0 +1,2 @@
+regression/esbmc/realloc23_copy_past_limit
+regression/esbmc/realloc23_copy_past_limit_fail

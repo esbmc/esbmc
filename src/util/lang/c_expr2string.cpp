@@ -854,7 +854,8 @@ c_expr2stringt::convert_array_of(const exprt &src, unsigned precedence)
   {
     /* It appears that we need to duplicate the init terms... */
     BigInt N = binary2integer(sz.value().as_string(), sz.type().is_signedbv());
-    if (N.is_uint64() && !N.is_negative())
+    // Above that the text takes too long to build, and nobody can read it.
+    if (N <= (1 << 17) && !N.is_negative())
     {
       uint64_t n = N.to_uint64();
       std::ostringstream oss;

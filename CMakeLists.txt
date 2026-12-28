@@ -12,13 +12,13 @@ endforeach()
 # VERSION also sets ESBMC_VERSION and ESBMC_VERSION_{MAJOR,MINOR,PATCH}, which
 # cmake_config.in and CPack read.
 project(ESBMC
-  VERSION 8.9.0
+  VERSION 9.0.0
   DESCRIPTION "Efficient SMT-based Context-Bounded Model Checker"
   HOMEPAGE_URL "https://github.com/esbmc/esbmc"
   LANGUAGES C CXX)
 
-# The only default solver available is smtlib
-set(ESBMC_AVAILABLE_SOLVERS "smtlib")
+# Each solver's CMakeLists.txt appends its name, smtlib included.
+set(ESBMC_AVAILABLE_SOLVERS "")
 
 set(MIN_SUPPORTED_LLVM_VERSION_MAJOR 18)
 set(MAX_SUPPORTED_LLVM_VERSION_MAJOR 22)

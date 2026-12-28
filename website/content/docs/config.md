@@ -3,22 +3,22 @@ title: Config
 weight: 3
 ---
 
-ESBMC supports specifying options through TOML-formatted config files. To use a
-config file, export an environment variable:
+ESBMC can read options from a TOML config file. Name the file in the
+`ESBMC_CONFIG_FILE` environment variable:
 
 ```sh
 export ESBMC_CONFIG_FILE="path/to/config.toml"
 ```
 
-If no environment file is specified, then the default locations will be checked:
+When the variable is not set, ESBMC reads the file at the default location, if
+it exists:
 
 - Windows: `%userprofile%\esbmc.toml`
 - UNIX: `~/.config/esbmc.toml`
 
-If nothing is found, then nothing is loaded. If `ESBMC_CONFIG_FILE` names a file
-that does not exist, ESBMC stops with `ERROR: Config: File not found: PATH`. If
-you set the environment variable to the empty string, then it disables the
-entire config file loading process.
+If `ESBMC_CONFIG_FILE` names a file that does not exist, ESBMC stops with
+`ERROR: Config: File not found: PATH`. Setting it to the empty string turns
+config files off, including the default location.
 
 ```sh
 export ESBMC_CONFIG_FILE=""

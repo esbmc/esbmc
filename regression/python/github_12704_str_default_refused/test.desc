@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 8
+^ERROR: unsupported: dict\.get\(\) with an int default on a dict of str values; the result may be either$

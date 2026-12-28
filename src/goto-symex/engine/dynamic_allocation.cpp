@@ -179,48 +179,49 @@ void goto_symext::default_replace_dynamic_allocation(expr2tc &expr)
 
     convert_capability_member(expr, size.value, irep_idt("top"), ns);
   }
-  else if (is_ptr_mem2t(expr))
+  else if (is_ptr_mem2t(expr) && !resolve_ptr_mem(expr))
   {
-    const ptr_mem2t &ptr = to_ptr_mem2t(expr);
-
-    expr2tc source = ptr.source_value;
-    expr2tc member = ptr.member_pointer;
-
-    cur_state->rename(member);
-
-    // `&C::m` written inline reaches here as the address of a symbol named
-    // after the member, whereas one that has gone through a pointer-to-member
-    // variable arrives as a member_ref because renaming substitutes the
-    // variable's value. Normalise the first spelling onto the second so both
-    // resolve through the same path (issue #6717).
-    if (is_address_of2t(member))
-    {
-      const expr2tc &inner = to_address_of2t(member).ptr_obj;
-      if (is_symbol2t(inner))
-        member =
-          member_ref2tc(member->type, to_symbol2t(inner).get_symbol_name());
-    }
-
-    if (is_member_ref2t(member))
-    {
-      const member_ref2t &ref = to_member_ref2t(member);
-
-      // give the pm = &S::x and s.*pm
-      // convert the s.*pm into s.x. Under the nested base-subobject layout an
-      // inherited member lives inside a "@base@" component, so resolve the
-      // access through that path when it is not a direct member (#1866, #3894).
-      const type2tc member_type = to_pointer_type(ref.type).subtype;
-      expr2tc nested;
-      if (
-        build_nested_member_access(source, ref.member, member_type, ns, nested))
-        expr = nested;
-      else
-        expr = member2tc(member_type, source, ref.member);
-    }
-    else
-    {
-      log_error("pointer-to-member: constant propagation failed");
-      abort();
-    }
+    log_error("pointer-to-member: constant propagation failed");
+    abort();
   }
+}
+
+bool goto_symext::resolve_ptr_mem(expr2tc &expr)
+{
+  const ptr_mem2t &ptr = to_ptr_mem2t(expr);
+
+  expr2tc source = ptr.source_value;
+  expr2tc member = ptr.member_pointer;
+
+  cur_state->rename(member);
+
+  // `&C::m` written inline reaches here as the address of a symbol named
+  // after the member, whereas one that has gone through a pointer-to-member
+  // variable arrives as a member_ref because renaming substitutes the
+  // variable's value. Normalise the first spelling onto the second so both
+  // resolve through the same path (issue #6717).
+  if (is_address_of2t(member))
+  {
+    const expr2tc &inner = to_address_of2t(member).ptr_obj;
+    if (is_symbol2t(inner))
+      member =
+        member_ref2tc(member->type, to_symbol2t(inner).get_symbol_name());
+  }
+
+  if (!is_member_ref2t(member))
+    return false;
+
+  const member_ref2t &ref = to_member_ref2t(member);
+
+  // give the pm = &S::x and s.*pm
+  // convert the s.*pm into s.x. Under the nested base-subobject layout an
+  // inherited member lives inside a "@base@" component, so resolve the
+  // access through that path when it is not a direct member (#1866, #3894).
+  const type2tc member_type = ns.follow(to_pointer_type(ref.type).subtype);
+  expr2tc nested;
+  if (build_nested_member_access(source, ref.member, member_type, ns, nested))
+    expr = nested;
+  else
+    expr = member2tc(member_type, source, ref.member);
+  return true;
 }

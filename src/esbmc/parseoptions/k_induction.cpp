@@ -187,6 +187,19 @@ int esbmc_parseoptionst::build_k_induction_child_program(optionst &options)
   return -1;
 }
 
+// The base case catches up to a k another process reached, which a k that
+// skips values could jump past, so the processes keep the plain increment
+// (#13445).
+#ifndef _WIN32
+static void require_plain_k_step(const cmdlinet &cmdline)
+{
+  if (strtol(cmdline.getval("k-step-factor"), nullptr, 10) == 1)
+    return;
+  log_error("--k-step-factor is not supported with --k-induction-parallel");
+  exit(1);
+}
+#endif
+
 // This is the parallel version of k-induction algorithm.
 // This is an old implementation and should be revisited sometime in the
 // future.
@@ -196,6 +209,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   log_error("Windows does not support parallel kind");
   abort();
 #else
+  require_plain_k_step(cmdline);
+
   // Pipes for communication between processes
   int forward_pipe[2], backward_pipe[2];
 
@@ -830,9 +845,12 @@ void esbmc_parseoptionst::record_base_case_cut_loops(
   base.set_option("multi-property", false);
   base.set_option("smt-during-symex", false);
   // The equation below is not a runtime_encoded_equationt, which these probes
-  // dereference (#12458).
+  // dereference (#12458, #13210).
   for (const char *probe :
-       {"smt-symex-guard", "smt-symex-assert", "smt-symex-assume"})
+       {"smt-symex-guard",
+        "smt-symex-assert",
+        "smt-symex-assume",
+        "smt-thread-guard"})
     base.set_option(probe, false);
 
   const namespacet ns(context);
@@ -925,6 +943,27 @@ tvt esbmc_parseoptionst::does_forward_condition_hold(
   return tvt(tvt::TV_UNKNOWN);
 }
 
+/// Whether the inductive step may first run with nonlinear operations
+/// abstracted. Only its proof is used, so a mode that reads more than a proof
+/// from the step stays exact: the violations found for each property, a
+/// counterexample, the formula itself, or non-termination (#13763).
+static bool may_abstract_nonlinear(const optionst &options)
+{
+  if (!options.get_bool_option("abstract-nonlinear-step"))
+    return false;
+  for (const char *exact :
+       {"termination",
+        "multi-property",
+        "bidirectional",
+        "show-cex",
+        "check-vacuity",
+        "smt-formula-only",
+        "smt-formula-too"})
+    if (options.get_bool_option(exact))
+      return false;
+  return true;
+}
+
 // This tries to prove the inductive step: "assuming nondeterministic
 // inputs for every loop, and assuming that all assertions hold for
 // the first k iterations of every loop, all assertions will also hold
@@ -958,11 +997,28 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   options.set_option("partial-loops", true);
   options.set_option("unwind", integer2string(k_step));
 
-  bmct bmc(goto_functions, options, context);
-  bmc.loop_invariants = reachable_state_invariants;
+  auto run = [&](bool abstract_nonlinear) {
+    options.set_option("abstract-nonlinear", abstract_nonlinear);
+    bmct bmc(goto_functions, options, context);
+    bmc.loop_invariants = reachable_state_invariants;
+    const smt_resultt res = static_cast<smt_resultt>(do_bmc(bmc));
+    options.set_option("abstract-nonlinear", false);
+    return std::make_pair(res, bmc.abstracted_nonlinear.load());
+  };
 
   log_progress("Checking inductive step, k = {:d}", k_step);
-  smt_resultt res = static_cast<smt_resultt>(do_bmc(bmc));
+  auto [res, abstracted] = run(may_abstract_nonlinear(options));
+
+  // An operation the abstraction leaves open says nothing about the program.
+  if (
+    abstracted && res != P_UNSATISFIABLE &&
+    !options.get_bool_option("disable-inductive-step"))
+  {
+    log_progress(
+      "Checking inductive step with exact nonlinear arithmetic, k = {:d}",
+      k_step);
+    res = run(false).first;
+  }
 
   // Symex may flip `disable-inductive-step` mid-run when it encounters
   // a construct the IS cannot soundly handle (recursion, threads,
@@ -1033,7 +1089,11 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
         "volatile-check",
         "unknown-method-args-check",
         "generate-testcase",
-        "generate-json-report"})
+        "generate-json-report",
+        // violated_claim, read below, is only set where one trace is built.
+        "multi-property",
+        "parallel-solving",
+        "result-only"})
     run.set_option(unwanted, false);
   for (const char *output :
        {"witness-output-yaml",
@@ -1056,7 +1116,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
   if (!fails())
     return {};
   if (recurrent_state_loops.size() == 1)
-    return recurrent_state_loops.front().head;
+    return recurrent_state_loops.front().entry;
 
   // Name the loop: the one whose check fails on its own.
   std::vector<expr2tc> guards;
@@ -1069,7 +1129,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
       recurrent_state_loops[j].check->guard =
         i == j ? guards[j] : gen_true_expr();
     if (fails())
-      found = recurrent_state_loops[i].head;
+      found = recurrent_state_loops[i].entry;
   }
   for (size_t j = 0; j < guards.size(); j++)
     recurrent_state_loops[j].check->guard = guards[j];
@@ -1080,6 +1140,10 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
 // final per-VCC inductive-step check at the last k to identify which specific
 // properties could not be resolved, without impacting the main k-induction
 // loop.
+//
+// Each claim is proved with the others as induction hypotheses, so a proof
+// counts only if they are proved too. The check is repeated without the claims
+// it could not prove until it proves every claim it assumes.
 void esbmc_parseoptionst::diagnose_unknown_properties(
   optionst &options,
   goto_functionst &goto_functions,
@@ -1119,11 +1183,31 @@ void esbmc_parseoptionst::diagnose_unknown_properties(
   options.set_option("unwind", integer2string(k_step));
   options.set_option("diagnose-unknown-properties", true);
 
-  bmct bmc(goto_functions, options, context);
-
   log_progress(
     "\nDiagnosing unresolved properties (inductive step, k = {:d}):", k_step);
-  do_bmc(bmc);
+
+  // Without the one table for all k steps, each pass clears what the previous
+  // one recorded.
+  const bool one_table = options.get_bool_option("k-step-property-table");
+  auto &verdicts = goto_functionst::property_verdicts;
+  const auto unproved_count = [&verdicts] {
+    return verdicts.unproved_count() +
+           goto_functionst::reported_verdicts.unproved_count();
+  };
+  const bool undecided_before = verdicts.is_incomplete();
+  std::size_t unproved_before;
+  do
+  {
+    unproved_before = unproved_count();
+    bmct bmc(goto_functions, options, context);
+    do_bmc(bmc);
+  } while (one_table && !verdicts.is_incomplete() &&
+           unproved_count() != unproved_before);
+
+  if (undecided_before)
+    verdicts.note_incomplete();
+  if (one_table)
+    verdicts.promote_unchecked_to_passed();
 
   options.set_option("base-case", saved_base_case);
   options.set_option("forward-condition", saved_forward_condition);

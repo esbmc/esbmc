@@ -88,6 +88,7 @@ void goto_symext::symex_decl(const expr2tc &code)
   const code_decl2t &decl_code = to_code_decl2t(code2);
 
   const irep_idt &identifier = decl_code.value;
+  forget_unresolved_reads(identifier);
 
   // Generate dummy symbol as a vehicle for renaming.
   expr2tc l1_sym = symbol2tc(get_empty_type(), identifier);
@@ -171,6 +172,7 @@ void goto_symext::symex_dead(const expr2tc &code)
   // drop the variable's L1 identity from value-set tracking and the
   // live-locals map
   const irep_idt &identifier = dead_code.value;
+  forget_unresolved_reads(identifier);
 
   // Generate dummy symbol as a vehicle for renaming.
   expr2tc l1_sym = symbol2tc(dead_code.type, identifier);
@@ -185,6 +187,19 @@ void goto_symext::symex_dead(const expr2tc &code)
   const bool live = cur_state->top().local_variables.erase(rec);
   if (live && stack_checks_enabled())
     cur_state->top().decrease_stack_frame_size(code2);
+
+  // One 'dead' of a flow graph may end the instances of several loop
+  // iterations, whose exits merge before it. A path has one live instance.
+  if (cur_state->source.pc->location.get_bool("#unscoped"))
+  {
+    auto &locals = cur_state->top().local_variables;
+    std::vector<renaming::level2t::name_record> merged;
+    for (const auto &local : locals)
+      if (local.base_name == identifier)
+        merged.push_back(local);
+    for (const auto &local : merged)
+      locals.erase(local);
+  }
 
   // A Python local outlives its DEAD: readers reach its members through a
   // stored reference (#9169).

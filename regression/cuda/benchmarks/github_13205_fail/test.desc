@@ -1,0 +1,5 @@
+CORE
+main.cu
+--unwind 5
+^  assertion powf_gpu\(2.5f, 2.0f\) == 5.0f$
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+assertion i < 3
+^VERIFICATION FAILED$

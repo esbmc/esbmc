@@ -4,7 +4,8 @@ next: /docs/setup
 ---
 
 ESBMC is an SMT-based bounded model checker for C, C++, CUDA, CHERI, Python,
-Solidity, Java and Kotlin. It detects runtime errors and violations of
+Solidity, Java, Kotlin and Ladder Diagram programs, with an experimental Rust
+frontend. It detects runtime errors and violations of
 user-defined assertions, without requiring pre- or post-conditions. When every
 loop is fully unwound, or k-induction or loop invariants close the proof, it
 also proves their absence; otherwise a result holds up to the unwinding bound
@@ -28,8 +29,8 @@ Other checks are enabled by options, among them arithmetic overflow
 
 For concurrent (pthread) programs it can additionally check for deadlock, data
 races, atomicity violations and lock-ordering issues by exploring thread
-interleavings. Each reported violation is annotated with its matching
-[CWE identifier](/docs/cwe-mapping).
+interleavings. A violation of a built-in check is annotated with its
+[CWE identifiers](/docs/cwe-mapping).
 
 ## Explore the docs
 
@@ -45,6 +46,7 @@ interleavings. Each reported violation is annotated with its matching
 {{< card link="/docs/c-cpp" title="C / C++" >}}
 {{< card link="/docs/python" title="Python" >}}
 {{< card link="/docs/jimple" title="Java / Kotlin" >}}
+{{< card link="/docs/rust" title="Rust (experimental)" >}}
 {{< card link="/docs/ld" title="Ladder Diagram" >}}
 {{< card link="/docs/solidity" title="Solidity" >}}
 {{< card link="/docs/cwe-mapping" title="CWE Mapping" >}}

@@ -1,0 +1,6 @@
+CORE
+main.c
+--memlimit=5q
+^ERROR: Unrecognized memlimit suffix$
+CHECK_EXIT 1
+REQUIRES posix_host

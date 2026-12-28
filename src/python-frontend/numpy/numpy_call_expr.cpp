@@ -40,6 +40,7 @@
 #include <ostream>
 #include <unordered_set>
 
+using python_expr::scalar_probe_type;
 using python_frontend::ieee_op;
 
 const char *kConstant = "Constant";
@@ -3623,12 +3624,7 @@ exprt numpy_call_expr::handle_axis_permutation_view_call(
 
   if (axis_values[0] == axis_values[1])
   {
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = source_expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return source_expr;
+    return retype_current_lhs_and_return(converter_, source_expr);
   }
 
   std::vector<std::size_t> axes(rank);
@@ -3648,14 +3644,10 @@ exprt numpy_call_expr::handle_axis_permutation_view_call(
     axes.insert(axes.begin() + destination, moved_axis);
   }
 
-  exprt transposed = build_numpy_axis_permuted_expr(
-    type_handler_, source_expr, source_shape, axes);
-  if (converter_.current_lhs)
-  {
-    converter_.current_lhs->type() = transposed.type();
-    converter_.update_symbol(*converter_.current_lhs);
-  }
-  return transposed;
+  return retype_current_lhs_and_return(
+    converter_,
+    build_numpy_axis_permuted_expr(
+      type_handler_, source_expr, source_shape, axes));
 }
 
 exprt numpy_call_expr::handle_broadcast_to_call()
@@ -4431,8 +4423,9 @@ static bool numpy_reducer_has_unsupported_keywords(const nlohmann::json &call)
 
 static exprt numpy_cast_to_double(const exprt &value)
 {
-  return value.type() == double_type() ? value
-                                       : typecast_exprt(value, double_type());
+  return type_utils::scalar_kind(value.type()) == double_type2()
+           ? value
+           : typecast_exprt(value, double_type());
 }
 
 static exprt reduce_numpy_descriptor_values(
@@ -5137,9 +5130,10 @@ static exprt make_filled_ndarray(
 
 static exprt make_numpy_one(const typet &type)
 {
-  if (type.is_bool())
+  const type2tc kind = scalar_probe_type(type);
+  if (is_bool_type(kind))
     return migrate_expr_back(gen_true_expr());
-  if (type.is_floatbv())
+  if (is_floatbv_type(kind))
     return from_double(1.0, type);
   return from_integer(1, type);
 }
@@ -5853,9 +5847,8 @@ exprt numpy_call_expr::full_of_runtime_fill(
   const auto dtype = runtime_fill_dtype();
   const exprt fill = converter_.get_expr(fill_node);
   const typet type = fill.type();
-  if (
-    !type.is_signedbv() && !type.is_unsignedbv() && !type.is_floatbv() &&
-    !type.is_bool())
+  const type2tc kind = scalar_probe_type(type);
+  if (!type_utils::is_number_type(kind))
     throw std::runtime_error(
       "TypeError: numpy.full() with a non-literal fill value that is not a "
       "number is not supported");
@@ -5881,7 +5874,7 @@ exprt numpy_call_expr::full_of_runtime_fill(
   typet shape = element;
   for (auto dim = dims.rbegin(); dim != dims.rend(); ++dim)
     shape = type_handler_.build_array(shape, *dim);
-  if (type.is_signedbv() && dtype)
+  if (is_signedbv_type(kind) && dtype)
     converter_.raise_if_outside_numpy_integer(
       symbol_expr(tmp), element, shape, location);
   const exprt read = symbol_expr(tmp);
@@ -7662,8 +7655,9 @@ array_entries(const exprt &array, const std::vector<int> &shape)
       const exprt entry =
         np_index(row, from_integer(j, size_type()), row.type().subtype());
       entries.back().push_back(
-        entry.type() == double_type() ? entry
-                                      : typecast_exprt(entry, double_type()));
+        type_utils::scalar_kind(entry.type()) == double_type2()
+          ? entry
+          : typecast_exprt(entry, double_type()));
     }
   }
   return entries;
@@ -7681,7 +7675,7 @@ std::vector<std::vector<exprt>> numpy_call_expr::runtime_entries(
   const exprt value = converter_.get_expr(arg);
   converter_.current_lhs = lhs;
   const typet &leaf = array_leaf_type(value.type());
-  if (!type_utils::is_number_type(leaf) || leaf == char_type())
+  if (!type_utils::is_number_type(leaf) || type_utils::is_char_integer(leaf))
     return {};
   shape = type_handler_.get_array_type_shape(value.type());
   if (shape->empty())
@@ -8431,6 +8425,17 @@ exprt numpy_call_expr::runtime_singular_values_of(
   return double_array(sigmas);
 }
 
+// The square matrix numpy.linalg reads with hermitian=True: the lower
+// triangle mirrored.
+template <typename T>
+static std::vector<std::vector<T>> mirrored_lower(std::vector<std::vector<T>> m)
+{
+  for (std::size_t i = 0; i < m.size(); ++i)
+    for (std::size_t j = i + 1; j < m.size(); ++j)
+      m[i][j] = m[j][i];
+  return m;
+}
+
 // svd(hermitian=True, compute_uv=False) of a square matrix known only at run
 // time: the singular values of the lower triangle mirrored, which is what
 // eigvalsh reads. eigvalsh raises nothing for a non-finite triangle and
@@ -8438,10 +8443,7 @@ exprt numpy_call_expr::runtime_singular_values_of(
 exprt numpy_call_expr::runtime_hermitian_values(
   const std::vector<std::vector<exprt>> &m)
 {
-  std::vector<std::vector<exprt>> lower = m;
-  for (std::size_t i = 0; i < m.size(); ++i)
-    for (std::size_t j = 0; j < m.size(); ++j)
-      lower[i][j] = m[std::max(i, j)][std::min(i, j)];
+  std::vector<std::vector<exprt>> lower = mirrored_lower(m);
   const exprt finite = entries_finite(lower);
   for (auto &row : lower)
     for (exprt &entry : row)
@@ -8623,7 +8625,13 @@ exprt numpy_call_expr::runtime_decomposition(
   const std::vector<std::vector<exprt>> &m)
 {
   if (route == runtime_route::svd_factors)
+  {
+    if (svd_flag("hermitian", false))
+      throw std::runtime_error(
+        "TypeError: numpy.linalg.svd(hermitian=True) factors require "
+        "constant real matrices");
     return runtime_svd_factors(m);
+  }
   if (route == runtime_route::singular_values && svd_flag("hermitian", false))
     return runtime_hermitian_values(m);
   if (route == runtime_route::singular_values)
@@ -9231,13 +9239,8 @@ exprt numpy_call_expr::norm_array(
   std::vector<exprt> arrays;
   for (const auto &row : rows)
     arrays.push_back(double_array(row));
-  const exprt result = as_matrix ? double_array(arrays) : arrays.front();
-  if (converter_.current_lhs)
-  {
-    converter_.current_lhs->type() = result.type();
-    converter_.update_symbol(*converter_.current_lhs);
-  }
-  return result;
+  return retype_current_lhs_and_return(
+    converter_, as_matrix ? double_array(arrays) : arrays.front());
 }
 
 // inv: exact when LU's factors are exact, otherwise rounded by about
@@ -9431,15 +9434,9 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigen_decomposition(m);
   if (function == "eigvals")
     return eigenvalues(m);
-  if (svd_values_only() && svd_flag("hermitian", false))
-  {
-    std::vector<std::vector<double>> effective = m;
-    for (std::size_t i = 0; i < m.size(); ++i)
-      for (std::size_t j = i + 1; j < m.size(); ++j)
-        effective[i][j] = m[j][i];
-    return singular_values(effective);
-  }
-  return svd_values_only() ? singular_values(m) : svd_factors(m);
+  const std::vector<std::vector<double>> read =
+    svd_flag("hermitian", false) ? mirrored_lower(m) : m;
+  return svd_values_only() ? singular_values(read) : svd_factors(read);
 }
 
 // The value of svd's boolean keyword `name` (the preprocessor binds the
@@ -9466,10 +9463,6 @@ bool numpy_call_expr::svd_flag(const std::string &name, bool fallback) const
 
 bool numpy_call_expr::svd_values_only() const
 {
-  if (svd_flag("hermitian", false) && svd_flag("compute_uv", true))
-    throw std::runtime_error(
-      "TypeError: numpy.linalg.svd(hermitian=True) factors are not "
-      "supported");
   return !svd_flag("compute_uv", true);
 }
 
@@ -9538,11 +9531,46 @@ static bool dense_factor_route(const std::vector<std::vector<double>> &m)
   return triples[0].sigma - triples[1].sigma <= 2e-12 * frobenius_norm(m);
 }
 
+// Whether two entries of a diagonal matrix share a magnitude. eigh, which
+// hermitian=True calls, may return the vectors of such a singular value in
+// any order: NumPy 2.5.5 swaps the columns of the identity.
+static bool repeated_magnitude(const std::vector<std::vector<double>> &m)
+{
+  const std::vector<singular_triple> triples = diagonal_singular_triples(m);
+  return std::adjacent_find(
+           triples.begin(),
+           triples.end(),
+           [](const singular_triple &a, const singular_triple &b) {
+             return a.sigma == b.sigma;
+           }) != triples.end();
+}
+
+// A row of Vh whose singular value `sigma` is within `radius` of `computed`.
+// With hermitian=True NumPy before 2.5 scales it by the eigenvalue's sign,
+// so that of an exactly zero one is a zero row.
+std::vector<exprt> numpy_call_expr::vh_row(
+  std::vector<exprt> row,
+  const exprt &sigma,
+  double computed,
+  double radius)
+{
+  if (computed > radius || !svd_flag("hermitian", false))
+    return row;
+  const exprt zero = from_double(0.0, double_type());
+  const exprt zeroed =
+    and_exprt(nondet_bool(), binary_relation_exprt(sigma, "=", zero));
+  for (exprt &entry : row)
+    entry = if_exprt(zeroed, zero, entry);
+  return row;
+}
+
 exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
 {
   const std::size_t n = svd_order(m);
   const bool diagonal = n != 0 && is_diagonal(m);
-  if (!diagonal && dense_factor_route(m))
+  if (
+    diagonal ? svd_flag("hermitian", false) && repeated_magnitude(m)
+             : dense_factor_route(m))
     return dense_svd_factors(m);
   const std::vector<singular_triple> triples =
     diagonal ? diagonal_singular_triples(m) : singular_triples_2x2(m);
@@ -9578,7 +9606,8 @@ exprt numpy_call_expr::svd_factors(const std::vector<std::vector<double>> &m)
     for (std::size_t k = 0; k < n; ++k)
       row.push_back(us[k][i]);
     u_rows.push_back(double_array(row));
-    vh_rows.push_back(double_array(vs[i]));
+    vh_rows.push_back(
+      double_array(vh_row(vs[i], sigmas[i], triples[i].sigma, value_radius)));
   }
   return linalg_tuple(
     {double_array(u_rows), double_array(sigmas), double_array(vh_rows)});
@@ -10007,7 +10036,12 @@ exprt numpy_call_expr::dense_svd_factors(
   bind_svd_relations(
     m, system, {u, s, vh}, {value_radius, vector_radius}, boxed);
   relate_singular_vectors(m, {u, s, vh}, free_columns);
-  return linalg_tuple({u, s, vh});
+  if (!svd_flag("hermitian", false))
+    return linalg_tuple({u, s, vh});
+  for (std::size_t j = 0; j < k; ++j)
+    vh_rows[j] =
+      double_array(vh_row(vs[j], element(s, j), system.sigma[j], value_radius));
+  return linalg_tuple({u, s, double_array(vh_rows)});
 }
 
 // NumPy evaluates these with its own vectorised code where the CPU has it
@@ -10135,13 +10169,13 @@ arithmetic_leaf(const std::string &function, const std::vector<exprt> &operands)
     function == "divide" || function == "true_divide" || function == "fabs";
   for (const exprt &operand : operands)
   {
-    const typet &leaf = array_leaf_type(operand.type());
-    if (leaf.is_bool() || !type_utils::is_number_type(leaf))
+    const type2tc leaf = scalar_probe_type(array_leaf_type(operand.type()));
+    if (is_bool_type(leaf) || !type_utils::is_number_type(leaf))
       throw std::runtime_error(
         "TypeError: numpy." + function + "() of " +
-        (leaf.is_bool() ? "a bool operand" : "this operand") +
+        (is_bool_type(leaf) ? "a bool operand" : "this operand") +
         " is not supported");
-    floating = floating || leaf.is_floatbv();
+    floating = floating || is_floatbv_type(leaf);
   }
   return floating ? double_type() : signedbv_typet(64);
 }
@@ -10226,7 +10260,7 @@ numpy_call_expr::unary_element(const std::string &function, const exprt &x)
 exprt numpy_call_expr::reciprocal_element(const exprt &x)
 {
   const typet &type = x.type();
-  if (type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(type)))
   {
     exprt quotient("ieee_div", type);
     quotient.copy_to_operands(from_double(1.0, type), x);
@@ -10255,7 +10289,7 @@ std::optional<exprt> numpy_call_expr::power_element(
 {
   if (function != "power" && function != "pow")
     return std::nullopt;
-  if (!leaf.is_floatbv())
+  if (!is_floatbv_type(scalar_probe_type(leaf)))
     return integer_power(a, b);
   return bounded_math(converter_, call_)
     .binary("pow", a, b, math_module::numpy);
@@ -10277,7 +10311,7 @@ std::optional<exprt> numpy_call_expr::division_element(
     return converter_.numpy_element_op(op->second, a, b, leaf);
   if (function != "fmod")
     return std::nullopt;
-  if (leaf.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(leaf)))
     return converter_.get_math_handler().handle_fmod(a, b, nlohmann::json());
   exprt truncated("mod", leaf);
   truncated.copy_to_operands(a, b);
@@ -10310,9 +10344,10 @@ exprt numpy_call_expr::arithmetic_element(
   if (std::optional<exprt> power = power_element(function, leaf, a, b))
     return *power;
   const auto &[ieee_op_id, integer_op] = ops.at(function);
-  exprt result(leaf.is_floatbv() ? ieee_op_id : integer_op, leaf);
+  const bool floating = is_floatbv_type(scalar_probe_type(leaf));
+  exprt result(floating ? ieee_op_id : integer_op, leaf);
   result.copy_to_operands(a, b);
-  if (leaf.is_floatbv())
+  if (floating)
     result.add("rounding_mode") =
       symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
   return result;
@@ -10357,8 +10392,8 @@ numpy_call_expr::try_arithmetic_ufunc(const std::string &function)
         element.type() == leaf ? element : typecast_exprt(element, leaf));
     return x;
   };
-  const bool integer_power =
-    !leaf.is_floatbv() && (function == "power" || function == "pow");
+  const bool integer_power = !is_floatbv_type(scalar_probe_type(leaf)) &&
+                             (function == "power" || function == "pow");
   const ufunc_check negative_exponent{
     "ValueError",
     "Integers to negative integer powers are not allowed.",
@@ -10411,10 +10446,11 @@ numpy_call_expr::try_runtime_power(const std::string &function)
 bool numpy_call_expr::may_hold_float(const nlohmann::json &arg)
 {
   if (std::optional<exprt> literal = literal_array_operand(arg))
-    return array_leaf_type(literal->type()).is_floatbv();
+    return is_floatbv_type(scalar_probe_type(array_leaf_type(literal->type())));
   if (arg.value("_type", "") != "Name")
     return true;
-  return array_leaf_type(converter_.get_expr(arg).type()).is_floatbv();
+  return is_floatbv_type(
+    scalar_probe_type(array_leaf_type(converter_.get_expr(arg).type())));
 }
 
 namespace
@@ -10839,12 +10875,13 @@ std::optional<exprt> numpy_call_expr::ufunc_mask(const std::string &function)
 
 static std::string dtype_name(const typet &type)
 {
-  if (type.is_bool())
+  const type2tc kind = scalar_probe_type(type);
+  if (is_bool_type(kind))
     return "bool";
-  if (type.is_floatbv())
+  if (is_floatbv_type(kind))
     return "float" + type.width().as_string();
   const std::string width = type.width().as_string();
-  return (type.is_unsignedbv() ? "uint" : "int") + width;
+  return (is_unsignedbv_type(kind) ? "uint" : "int") + width;
 }
 
 // A comparison, ~, &, | or ^ in a mask is taken element-wise, as NumPy
@@ -10882,14 +10919,15 @@ exprt numpy_call_expr::mask_operand(
       "not", {boolean_mask(function, node["operand"])});
   const exprt mask = elementwise_operand(function, node);
   const typet &leaf = array_leaf_type(mask.type());
-  if (!type_utils::is_number_type(leaf))
+  const type2tc kind = scalar_probe_type(leaf);
+  if (!type_utils::is_number_type(kind))
     throw std::runtime_error(
       "TypeError: numpy." + function +
       "() where= of this argument is not supported");
   // NumPy converts a literal sequence to bool, but casts an array under the
   // safe rule, which only a bool array passes.
   if (
-    mask.type().is_array() && !leaf.is_bool() && type != "List" &&
+    mask.type().is_array() && !is_bool_type(kind) && type != "List" &&
     type != "Tuple")
     throw numpy_ufunc_error(
       "TypeError",
@@ -10903,7 +10941,7 @@ exprt numpy_call_expr::boolean_mask(
   const nlohmann::json &node)
 {
   const exprt mask = mask_operand(function, node);
-  if (!array_leaf_type(mask.type()).is_bool())
+  if (!is_bool_type(scalar_probe_type(array_leaf_type(mask.type()))))
     throw std::runtime_error(
       "TypeError: numpy." + function +
       "() where= with a bitwise operator on non-booleans is not supported");
@@ -11006,8 +11044,10 @@ std::optional<numpy_call_expr::ufunc_output> numpy_call_expr::ufunc_out(
       "TypeError: numpy." + function +
       " of an array whose shape is known only at run time is not supported");
   const typet &out_leaf = array_leaf_type(value.type());
-  const bool narrows = (leaf.is_floatbv() && !out_leaf.is_floatbv()) ||
-                       (!leaf.is_bool() && out_leaf.is_bool());
+  const type2tc kind = scalar_probe_type(leaf);
+  const type2tc out_kind = scalar_probe_type(out_leaf);
+  const bool narrows = (is_floatbv_type(kind) && !is_floatbv_type(out_kind)) ||
+                       (!is_bool_type(kind) && is_bool_type(out_kind));
   if (narrows)
     throw numpy_ufunc_error(
       "TypeError",
@@ -11193,7 +11233,7 @@ void numpy_call_expr::reject_non_numeric_elements(
   const typet &type)
 {
   const typet &leaf = array_leaf_type(type);
-  if (type.is_array() && leaf == char_type())
+  if (type.is_array() && type_utils::is_char_integer(leaf))
     throw std::runtime_error(
       "TypeError: numpy." + function + " of a string array is not supported");
   if (is_complex_type(leaf))
@@ -11831,7 +11871,7 @@ std::optional<exprt> numpy_call_expr::try_transpose_name_arg(
       return tmp_expr;
     }
 
-    const bool is_float = base_type.is_floatbv();
+    const bool is_float = is_floatbv_type(scalar_probe_type(base_type));
     function_id_.set_function(is_float ? "transpose_double" : "transpose");
 
     code_function_callt call =
@@ -12385,27 +12425,18 @@ exprt numpy_call_expr::create_expr_from_call()
       const std::string &operation = function_id_.get_function();
       if (operation == "floor" || operation == "fabs" || operation == "trunc")
       {
-        exprt folded = fold_numpy_unary_constant_list(
-          converter_, operation, call_["args"][0]);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_,
+          fold_numpy_unary_constant_list(
+            converter_, operation, call_["args"][0]));
       }
 
       if (operation == "arccos")
       {
         try
         {
-          exprt folded = numpy_math_list(operation, call_["args"][0]);
-          if (converter_.current_lhs)
-          {
-            converter_.current_lhs->type() = folded.type();
-            converter_.update_symbol(*converter_.current_lhs);
-          }
-          return folded;
+          return retype_current_lhs_and_return(
+            converter_, numpy_math_list(operation, call_["args"][0]));
         }
         catch (const std::runtime_error &)
         {
@@ -12439,13 +12470,8 @@ exprt numpy_call_expr::create_expr_from_call()
 
       if (is_supported_numpy_unary_math(operation))
       {
-        exprt folded = numpy_math_list(operation, call_["args"][0]);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, numpy_math_list(operation, call_["args"][0]));
       }
 
       if (operation == "transpose")
@@ -12458,13 +12484,8 @@ exprt numpy_call_expr::create_expr_from_call()
              list_arg["elts"][0].contains("_type") &&
              list_arg["elts"][0]["_type"] == "List")))
         {
-          exprt folded = converter_.get_expr(list_arg);
-          if (converter_.current_lhs)
-          {
-            converter_.current_lhs->type() = folded.type();
-            converter_.update_symbol(*converter_.current_lhs);
-          }
-          return folded;
+          return retype_current_lhs_and_return(
+            converter_, converter_.get_expr(list_arg));
         }
 
         // Constant-fold transpose for fully constant 2D numeric lists.
@@ -12530,13 +12551,8 @@ exprt numpy_call_expr::create_expr_from_call()
 
             if (all_numeric_constants)
             {
-              exprt folded = converter_.get_expr(transposed);
-              if (converter_.current_lhs)
-              {
-                converter_.current_lhs->type() = folded.type();
-                converter_.update_symbol(*converter_.current_lhs);
-              }
-              return folded;
+              return retype_current_lhs_and_return(
+                converter_, converter_.get_expr(transposed));
             }
           }
         }
@@ -12579,12 +12595,7 @@ exprt numpy_call_expr::create_expr_from_call()
             std::optional<exprt> folded =
               try_fold_transpose_literal_2d(*materialized, converter_))
           {
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded->type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return *folded;
+            return retype_current_lhs_and_return(converter_, *folded);
           }
 
           return build_default_axis_transpose_expr(
@@ -12621,13 +12632,8 @@ exprt numpy_call_expr::create_expr_from_call()
           {
             if (allow_numpy_fold)
             {
-              exprt folded = numpy_math_list(function, list_arg);
-              if (converter_.current_lhs)
-              {
-                converter_.current_lhs->type() = folded.type();
-                converter_.update_symbol(*converter_.current_lhs);
-              }
-              return folded;
+              return retype_current_lhs_and_return(
+                converter_, numpy_math_list(function, list_arg));
             }
           }
           catch (const std::runtime_error &)
@@ -12668,13 +12674,8 @@ exprt numpy_call_expr::create_expr_from_call()
           typet t = type_handler_.get_list_type(list_arg);
           if (allow_numpy_fold && !t.subtype().is_array())
           {
-            exprt folded = converter_.get_expr(list_arg);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(list_arg));
           }
 
           std::vector<int> shape = type_handler_.get_array_type_shape(t);
@@ -12687,7 +12688,7 @@ exprt numpy_call_expr::create_expr_from_call()
           }
 
           typet base_type = t.subtype().subtype();
-          const bool is_float = base_type.is_floatbv();
+          const bool is_float = is_floatbv_type(scalar_probe_type(base_type));
 
           function_id_.set_function(
             is_float ? "transpose_double" : "transpose");
@@ -12729,13 +12730,8 @@ exprt numpy_call_expr::create_expr_from_call()
         {
           if (allow_numpy_fold)
           {
-            exprt folded = numpy_math_list(function, list_arg);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded;
+            return retype_current_lhs_and_return(
+              converter_, numpy_math_list(function, list_arg));
           }
         }
 
@@ -12758,13 +12754,8 @@ exprt numpy_call_expr::create_expr_from_call()
               elem["value"] = std::ceil(to_double(value));
               out["elts"].push_back(elem);
             }
-            exprt folded = converter_.get_expr(out);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(out));
           }
         }
 
@@ -13012,13 +13003,8 @@ exprt numpy_call_expr::create_expr_from_call()
         for (const auto &v : lhs_1d)
           out["elts"].push_back(
             to_json_constant(apply_complex_binary(function, v, rhs_scalar)));
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         try_extract_scalar_constant(lhs, lhs_scalar) &&
@@ -13030,13 +13016,8 @@ exprt numpy_call_expr::create_expr_from_call()
         for (const auto &v : rhs_1d)
           out["elts"].push_back(
             to_json_constant(apply_complex_binary(function, lhs_scalar, v)));
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         try_extract_scalar_2d_list(lhs, lhs_2d) &&
@@ -13055,13 +13036,8 @@ exprt numpy_call_expr::create_expr_from_call()
               to_json_constant(apply_complex_binary(function, v, rhs_scalar)));
           out["elts"].push_back(row);
         }
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         try_extract_scalar_constant(lhs, lhs_scalar) &&
@@ -13080,13 +13056,8 @@ exprt numpy_call_expr::create_expr_from_call()
               to_json_constant(apply_complex_binary(function, lhs_scalar, v)));
           out["elts"].push_back(row);
         }
-        exprt folded = converter_.get_expr(out);
-        if (converter_.current_lhs)
-        {
-          converter_.current_lhs->type() = folded.type();
-          converter_.update_symbol(*converter_.current_lhs);
-        }
-        return folded;
+        return retype_current_lhs_and_return(
+          converter_, converter_.get_expr(out));
       }
       if (
         get_literal_shape(lhs, lhs_shape) && get_literal_shape(rhs, rhs_shape))
@@ -13110,13 +13081,8 @@ exprt numpy_call_expr::create_expr_from_call()
               0,
               folded))
           {
-            exprt result_expr = converter_.get_expr(folded);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = result_expr.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return result_expr;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(folded));
           }
         }
       }
@@ -13179,13 +13145,8 @@ exprt numpy_call_expr::create_expr_from_call()
           nlohmann::json folded;
           if (fold_literal_dot(lhs, rhs, folded))
           {
-            exprt folded_expr = converter_.get_expr(folded);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = folded_expr.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return folded_expr;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(folded));
           }
         }
 
@@ -13319,10 +13280,10 @@ exprt numpy_call_expr::create_expr_from_call()
         // unsound (#5115). "matmul" is normalised to the matching backend.
         // Scoped to the default floatbv encoding; the non-default --fixedbv
         // float path is left as-is (a separate, pre-existing concern).
-        const bool is_float = base_type.is_floatbv();
-        unsigned dtype_bits = 64;
-        if (!is_float && (base_type.is_signedbv() || base_type.is_unsignedbv()))
-          dtype_bits = static_cast<const bv_typet &>(base_type).get_width();
+        const type2tc base_kind = scalar_probe_type(base_type);
+        const bool is_float = is_floatbv_type(base_kind);
+        const unsigned dtype_bits =
+          is_bv_type(base_kind) ? base_kind->get_width() : 64;
         function_id_.set_function(is_float ? "dot_double" : "dot");
         // Update the symbol associated with the result
         if (converter_.current_lhs != nullptr)
@@ -13444,17 +13405,18 @@ exprt numpy_call_expr::create_expr_from_call()
             return array_type;
           };
 
-        typet lhs_scalar_type =
-          type_utils::array_scalar_type(type_handler_.get_typet(lhs));
-        typet rhs_scalar_type =
-          type_utils::array_scalar_type(type_handler_.get_typet(rhs));
+        const type2tc lhs_scalar_type = scalar_probe_type(
+          type_utils::array_scalar_type(type_handler_.get_typet(lhs)));
+        const type2tc rhs_scalar_type = scalar_probe_type(
+          type_utils::array_scalar_type(type_handler_.get_typet(rhs)));
         const bool is_float =
-          lhs_scalar_type.is_floatbv() || rhs_scalar_type.is_floatbv();
+          is_floatbv_type(lhs_scalar_type) || is_floatbv_type(rhs_scalar_type);
 
         typet elem_type =
           is_float ? double_type()
-          : lhs_scalar_type.is_bool() || rhs_scalar_type.is_bool() ? bool_type()
-                                                                   : int_type();
+          : is_bool_type(lhs_scalar_type) || is_bool_type(rhs_scalar_type)
+            ? bool_type()
+            : int_type();
         typet t = build_array_type(result_shape, elem_type);
         function_id_.set_function(operation + (is_float ? "_double" : ""));
 
@@ -13567,10 +13529,10 @@ exprt numpy_call_expr::create_expr_from_call()
       }
 
       typet base_type = type_utils::array_scalar_type(lhs_arg.type());
-      const bool is_float = base_type.is_floatbv();
-      unsigned dtype_bits = 64;
-      if (!is_float && (base_type.is_signedbv() || base_type.is_unsignedbv()))
-        dtype_bits = static_cast<const bv_typet &>(base_type).get_width();
+      const type2tc base_kind = scalar_probe_type(base_type);
+      const bool is_float = is_floatbv_type(base_kind);
+      const unsigned dtype_bits =
+        is_bv_type(base_kind) ? base_kind->get_width() : 64;
       function_id_.set_function(is_float ? "dot_double" : "dot");
       converter_.update_symbol(*converter_.current_lhs);
 
@@ -13805,14 +13767,10 @@ exprt numpy_call_expr::get_arange_expr()
   const arange_materialize_result result = materialize_arange_ex(resolved_args);
   if (result.list)
   {
-    exprt expr = literal_constructor_expr(
-      *materialize_arange_dtype(resolved_args, get_dtype()));
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return expr;
+    return retype_current_lhs_and_return(
+      converter_,
+      literal_constructor_expr(
+        *materialize_arange_dtype(resolved_args, get_dtype())));
   }
 
   switch (result.reason)
@@ -14356,10 +14314,7 @@ static nlohmann::json build_hoist_temp_name_node(
   node["_type"] = "Name";
   node["id"] = id;
   node["ctx"] = {{"_type", ctx}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (loc_source.contains(key))
-      node[key] = loc_source[key];
+  json_utils::copy_location(loc_source, node);
   return node;
 }
 
@@ -14387,10 +14342,7 @@ numpy_call_expr::hoist_call_argument_into_temp(const nlohmann::json &call_node)
   synthetic["targets"] = nlohmann::json::array(
     {build_hoist_temp_name_node(call_node, temp_id, "Store")});
   synthetic["value"] = call_node;
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (call_node.contains(key))
-      synthetic[key] = call_node[key];
+  json_utils::copy_location(call_node, synthetic);
 
   if (!converter_.emit_statement_into_current_block(synthetic))
     return std::nullopt;
@@ -15656,7 +15608,8 @@ std::optional<exprt> numpy_call_expr::fold_scalar_binary(
     fold_double(function, to_double(lhs), to_double(rhs));
   if (!value)
     return std::nullopt;
-  exprt folded = from_double(*value, t.is_floatbv() ? t : cached_double_type());
+  exprt folded = from_double(
+    *value, is_floatbv_type(scalar_probe_type(t)) ? t : cached_double_type());
   folded.cformat(std::to_string(*value));
   return folded;
 }
@@ -15677,7 +15630,8 @@ exprt numpy_call_expr::unfolded_scalar_binary(
   exprt wide = converter_.get_expr(op);
   if (t.id().empty())
     return wide;
-  if (t.is_floatbv())
+  const type2tc kind = scalar_probe_type(t);
+  if (is_floatbv_type(kind))
   {
     for (exprt &operand : wide.operands())
       operand = typecast_exprt(operand, t);
@@ -15689,7 +15643,7 @@ exprt numpy_call_expr::unfolded_scalar_binary(
     !is_floatbv_type(python_expr::scalar_probe_type(wide.type())))
   {
     const std::size_t bits = get_dtype_size();
-    const bool is_unsigned = t.is_unsignedbv();
+    const bool is_unsigned = is_unsignedbv_type(kind);
     const BigInt low = is_unsigned ? BigInt(0) : -BigInt::power2(bits - 1);
     const BigInt high =
       is_unsigned ? BigInt::power2(bits) - 1 : BigInt::power2(bits - 1) - 1;
@@ -15835,13 +15789,7 @@ numpy_call_expr::narrow_ufunc_as_operator(const std::string &function)
   binop["left"] = args[0];
   binop["right"] = args[1];
   binop["op"] = {{"_type", op->second}};
-  exprt result = converter_.get_expr(binop);
-  if (converter_.current_lhs)
-  {
-    converter_.current_lhs->type() = result.type();
-    converter_.update_symbol(*converter_.current_lhs);
-  }
-  return result;
+  return retype_current_lhs_and_return(converter_, converter_.get_expr(binop));
 }
 
 // The literal folds read an inline constructor without its dtype, so a call
@@ -16773,12 +16721,7 @@ exprt numpy_call_expr::get()
       expr = make_filled_ndarray(type_handler_, elem_type, dims, 0, fill);
     }
 
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return expr;
+    return retype_current_lhs_and_return(converter_, expr);
   }
 
   if (function == "empty")
@@ -16852,18 +16795,14 @@ exprt numpy_call_expr::get()
         "TypeError: empty() argument must be int or tuple of ints");
 
     validate_ndarray_shape(dims);
-    exprt expr = make_nondet_ndarray(
-      type_handler_,
-      elem_type,
-      dims,
-      0,
-      converter_.get_location_from_decl(call_));
-    if (converter_.current_lhs)
-    {
-      converter_.current_lhs->type() = expr.type();
-      converter_.update_symbol(*converter_.current_lhs);
-    }
-    return expr;
+    return retype_current_lhs_and_return(
+      converter_,
+      make_nondet_ndarray(
+        type_handler_,
+        elem_type,
+        dims,
+        0,
+        converter_.get_location_from_decl(call_)));
   }
 
   // Create array from numpy.zeros() or numpy.ones()
@@ -17513,23 +17452,18 @@ exprt numpy_call_expr::get()
               0,
               folded))
           {
-            exprt result_expr = converter_.get_expr(folded);
-            if (converter_.current_lhs)
-            {
-              converter_.current_lhs->type() = result_expr.type();
-              converter_.update_symbol(*converter_.current_lhs);
-            }
-            return result_expr;
+            return retype_current_lhs_and_return(
+              converter_, converter_.get_expr(folded));
           }
         }
       }
 
       exprt lhs_expr = converter_.get_expr(lhs);
       exprt rhs_expr = converter_.get_expr(rhs);
-      const typet list_type = type_handler_.get_list_type();
-      auto is_container = [&list_type](const exprt &e) {
-        return e.type().is_array() || e.type() == list_type ||
-               (e.type().is_pointer() && e.type().subtype() == list_type);
+      auto is_container = [](const exprt &e) {
+        return e.type().is_array() || type_handler::is_list_type(e.type()) ||
+               (e.type().is_pointer() &&
+                type_handler::is_list_type(e.type().subtype()));
       };
       if (is_container(lhs_expr) || is_container(rhs_expr))
         throw std::runtime_error(

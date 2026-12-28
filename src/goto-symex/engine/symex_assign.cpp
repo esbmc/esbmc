@@ -20,15 +20,6 @@
 #include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 
-/// Whether \p e denotes a place whose address can be taken. Dereference
-/// lowering can turn a member read through an untyped allocation into a value
-/// rebuilt from bytes, and that has no address.
-static bool is_lvalue(const expr2tc &e)
-{
-  return is_symbol2t(e) || is_member2t(e) || is_index2t(e) ||
-         is_dereference2t(e);
-}
-
 /// A literal holding one lvalue per element: an array member, or a vector a
 /// dereference rebuilt lane by lane (#7907).
 static bool is_elementwise_literal(const expr2tc &e)
@@ -379,6 +370,7 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   no_return_value_opt = sym.no_return_value_opt;
   validate_witness = sym.validate_witness;
   witness_cursor = sym.witness_cursor;
+  unresolved_reads = sym.unresolved_reads;
 
   // Art ptr is shared
   art1 = sym.art1;
@@ -718,6 +710,8 @@ void goto_symext::symex_assign_symbol(
   const bool hidden,
   const bool full_rhs_after_write)
 {
+  forget_unresolved_reads(to_symbol2t(lhs).thename);
+
   // Each failed dereference makes a fresh sink (make_failed_symbol), so a
   // write to one is never read back; its validity claim is already emitted.
   if (has_prefix(to_symbol2t(lhs).thename.as_string(), "symex::invalid_object"))
@@ -726,7 +720,8 @@ void goto_symext::symex_assign_symbol(
   // The step is guarded by the path guard, so its values are read only where
   // it holds (plan §16, Q6).
   const simplify_assumptions::sourcet source = path_conditions();
-  const simplify_assumptions under_path_guard(source);
+  const simplify_assumptions::canonicalt canonical = canonicaliser();
+  const simplify_assumptions under_path_guard(source, canonical);
 
   // The step records the guard read in the state before the write, as the rhs
   // reads it; unrenamed, its L1 names would be free in the formula.
@@ -813,7 +808,8 @@ void goto_symext::symex_assign_structure(
   guard2tc &guard,
   const bool hidden)
 {
-  const struct_type2t &structtype = to_struct_type(lhs->type);
+  const type2tc layout = struct_layout(lhs->type);
+  const struct_type2t &structtype = to_struct_type(layout);
   const constant_struct2t &the_structure = to_constant_struct2t(lhs);
 
   // Explicitly project lhs fields out of structure, assignment will just undo

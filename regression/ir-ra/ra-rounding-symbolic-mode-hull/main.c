@@ -1,4 +1,4 @@
-/* With a symbolic rounding mode the sum takes the hull of the round-up and
+/* With a symbolic rounding mode the product takes the hull of the round-up and
  * round-down enclosures, and overflow and underflow may go either way. */
 #include <assert.h>
 
@@ -11,7 +11,7 @@ int main(void)
   __ESBMC_rounding_mode = __VERIFIER_nondet_int();
   double x = __VERIFIER_nondet_double();
   double y = __VERIFIER_nondet_double();
-  double z = x + y;
-  assert(z != x + y);
+  double z = x * y;
+  assert(z != x * y);
   return 0;
 }

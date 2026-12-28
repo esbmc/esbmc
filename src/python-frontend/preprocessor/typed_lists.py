@@ -1515,11 +1515,6 @@ class TypedListGate:
                 else:
                     _lower_dict_site(site, components, counter)
 
-    def builder_sites(self):
-        """(typed, poison reason) for each nondet_list builder site."""
-        return [(self.classes.typed(loc), self.classes.poison.get(self.classes.find(loc)))
-                for _, value, loc in self.allocations if isinstance(value, ast.Call)]
-
 
 def _dict_call(name, args):
     call = ast.Call(func=ast.Name(id=name, ctx=ast.Load()), args=args, keywords=[])

@@ -1,0 +1,5 @@
+CORE
+main.c
+--z3
+assertion bits\[0\] == bits\[1\]$
+^VERIFICATION FAILED$

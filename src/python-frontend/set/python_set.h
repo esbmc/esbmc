@@ -158,6 +158,24 @@ private:
    */
   symbolt &create_set_list();
 
+  /// The set the augmented set operator @p op updates in place, @p lhs being
+  /// its target; null for any other statement or operator, or when the target
+  /// may be a frozenset, which `|=` and the others rebind.
+  const symbolt *in_place_target(const std::string &op, const exprt &lhs);
+
+  /// `s op= t` for the set operator @p op: updates @p target, which @p lhs
+  /// names, in place so an alias of it sees the change, and returns @p lhs.
+  exprt update_in_place(
+    const symbolt &target,
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs);
+
+  /// Whether python_list::contains tells elements of @p type apart by value.
+  /// It cannot for a function, a value of erased or tagged type, a str
+  /// holding a NUL (#12762), or a tuple holding a str.
+  bool compares_by_value(const typet &type) const;
+
   /**
    * @brief Walk @p source list, push every element into @p sink whose
    *        membership in @p ref matches @p want_in_ref. Used by

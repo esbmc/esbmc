@@ -288,24 +288,70 @@ SLICE = {
 """, None),
 }
 
+# Zero-sized pointees, at any byte offset of a buffer or one past its end. An
+# access reads no byte but needs an aligned pointer: a `_fail` crate assumes
+# that it is not. A `()` is aligned everywhere, so it has no `_fail` crate.
+ZST = {
+    "unit": ("()", "()", 1),
+    "array_u32": ("[u32; 0]", "[]", 4),
+    "array_u64": ("[u64; 0]", "[]", 8),
+    "align16": ("Align16", "Align16", 16),
+}
+ZST_OPS = {
+    "read": "let _ = p.read();",
+    "write": "p.write({v});",
+    "swap": "p.swap(q);",
+    "swap_second": "q.swap(p);",
+}
+ZST_CRATE = """use core::ptr::NonNull;
+
+#[allow(dead_code)]
+#[repr(align(16))]
+struct Align16;
+
+fn main() {
+    let mut buf = [esbmc::any_u128(); 2];
+    let base = NonNull::new(&raw mut buf as *mut u8).unwrap();
+    let k = esbmc::any_usize();
+    esbmc::assume(k <= 32 && k % {align} {cmp} 0);
+    let p = unsafe { base.add(k) }.cast::<{t}>();
+    let mut z: {t} = {v};
+    #[allow(unused)]
+    let q = NonNull::from(&mut z);
+    let orig = buf;
+    unsafe { {op} }
+    assert!(buf[0] == orig[0] && buf[1] == orig[1]);
+}
+"""
+
+
+def zst_crates():
+    for name, (t, v, align) in ZST.items():
+        for op, call in ZST_OPS.items():
+            for suffix, cmp in (("", "=="), ("_fail", "!=")):
+                if suffix and align == 1:
+                    continue
+                src = ZST_CRATE.replace("{op}", call).replace("{t}", t)
+                src = src.replace("{v}", v).replace("{cmp}", cmp)
+                yield (f"zst_{op}_{name}{suffix}",
+                       src.replace("{align}", str(align)))
+
 
 def main():
     out = sys.argv[1]
-    n = 0
+    sources = dict(zst_crates())
     for t in TYPES:
-        crates = {}
         for name, (ok, bad) in {**OPS, **SLICE}.items():
-            crates[f"{name}_{t}"] = ok
+            sources[f"{name}_{t}"] = (HEAD + ok + "}\n").replace("{t}", t)
             if bad is not None:
-                crates[f"{name}_{t}_fail"] = bad
-        for name, body in crates.items():
-            src = (HEAD + body + "}\n").replace("{t}", t)
-            os.makedirs(os.path.join(out, name), exist_ok=True)
-            with open(os.path.join(out, name, "main.rs"), "w",
-                      encoding="utf-8") as f:
-                f.write(src)
-            n += 1
-    print(n, "crates in", out)
+                sources[f"{name}_{t}_fail"] = (HEAD + bad + "}\n").replace(
+                    "{t}", t)
+    for name, src in sources.items():
+        os.makedirs(os.path.join(out, name), exist_ok=True)
+        with open(os.path.join(out, name, "main.rs"), "w",
+                  encoding="utf-8") as f:
+            f.write(src)
+    print(len(sources), "crates in", out)
 
 
 main()

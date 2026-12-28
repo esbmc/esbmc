@@ -42,9 +42,9 @@ assume/assert/havoc steps and the flags that drive them
 guide's [Two modes](/docs/function-contracts#two-modes-enforce-and-replace)
 section.
 
-Enforcing each function once and replacing it everywhere it is called yields a
-proof whose cost does not blow up with call depth — the key scalability win over
-inlining everything into one [bounded model checking](/docs/theory/verification-algorithms#bmc)
+Enforcing each function once and replacing it everywhere it is called gives a
+proof whose cost does not grow with call depth, unlike inlining every callee
+into one [bounded model checking](/docs/theory/verification-algorithms#bmc)
 query.
 
 ## Relationship to the other algorithms

@@ -5,15 +5,17 @@
 #include <util/symtab/context.h>
 #include <vector>
 
-/// A loop whose head goto_recurrent_state instrumented.
+/// A loop that goto_recurrent_state instrumented.
 struct recurrent_state_loopt
 {
-  locationt head;
-  /// Fails when a state of the loop comes back at its head.
+  /// Where every way into the loop goes first: its head, or where the jumps
+  /// past its head land.
+  locationt entry;
+  /// Fails when a state of the loop comes back at its entry.
   goto_programt::targett check;
 };
 
-/// The non-termination check of Metta et al. (arXiv:2409.12985): at the head
+/// The non-termination check of Metta et al. (arXiv:2409.12985): at the entry
 /// of each loop, save on a nondet visit what the loop writes, and assert that
 /// no later visit sees it again. A failed check is a reachable state the loop
 /// returns to, so the loop can run forever.

@@ -3,8 +3,11 @@ title: CWE Mapping
 weight: 12
 ---
 
-ESBMC annotates every reported property violation with the matching Common
-Weakness Enumeration (CWE) identifiers. The mapping is pinned to **MITRE CWE
+ESBMC annotates a reported violation of one of its built-in checks with the
+matching Common Weakness Enumeration (CWE) identifiers. A violation whose
+description matches no row of the [mapping table](#mapping-table), such as a
+user assertion or an unwinding assertion, carries no CWE. The mapping is pinned
+to **MITRE CWE
 4.20** (published 2024-11-19, <https://cwe.mitre.org/data/index.html>) and only
 retains ids whose Vulnerability Mapping Usage is `ALLOWED` or
 `ALLOWED-WITH-REVIEW`.
@@ -200,9 +203,10 @@ detection is a future extension.
 `ALLOWED` for vulnerability mapping in CWE 4.20, but ESBMC treats it as an
 **advisory** rather than a violation: it is the dual of the CWE-617
 reachability check. Where CWE-617 reports that an error location *is* reachable,
-dead-code detection reports that a statement is provably *unreachable* under all
-inputs. Unlike a compiler's `-Wunreachable-code`, BMC-based detection is sound
-under non-trivial guards.
+dead-code detection reports that a branch is unreachable for every input, up to
+the unwinding bound. Unlike a compiler's `-Wunreachable-code`, it asks the
+solver about each guard, so it also handles guards whose value depends on
+earlier computation, such as `x > 10` after `x = 5`.
 
 Detection is off by default and enabled with `--dead-code-check`. It reuses the
 branch-coverage instrumentation: each conditional branch is probed with a

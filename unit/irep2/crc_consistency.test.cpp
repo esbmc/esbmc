@@ -57,6 +57,17 @@ expr2tc deep_add_chain(unsigned depth)
     acc = add2tc(u32, acc, constant_int2tc(u32, BigInt(i)));
   return acc;
 }
+
+// Each level references the one below twice, so a walk that does not memoise
+// visits 2^depth nodes.
+expr2tc shared_add_dag(unsigned depth, unsigned leaf)
+{
+  type2tc u32 = get_uint_type(32);
+  expr2tc acc = constant_int2tc(u32, BigInt(leaf));
+  for (unsigned i = 0; i < depth; ++i)
+    acc = add2tc(u32, acc, acc);
+  return acc;
+}
 } // namespace
 
 TEST_CASE("expr crc is consistent with equality (H-B2)", "[core][irep2]")
@@ -155,4 +166,22 @@ TEST_CASE("an edited copy compares equal to its fresh twin", "[core][irep2]")
   twin->crc();
 
   REQUIRE(edited == twin);
+}
+
+TEST_CASE("separately built DAGs compare in linear time", "[core][irep2]")
+{
+  // Double parentheses: a failing REQUIRE would print the DAG as a tree.
+  const expr2tc a = shared_add_dag(64, 1);
+  const expr2tc b = shared_add_dag(64, 1);
+  REQUIRE((a == b));
+
+  // No hash has been computed, so only the walk can tell these apart.
+  REQUIRE((a != shared_add_dag(64, 2)));
+
+  // The walk of a and b passes the threshold, so the last operands are
+  // compared while pairs are being recorded.
+  const type2tc u32 = get_uint_type(32);
+  const expr2tc one = shared_add_dag(12, 1), two = shared_add_dag(12, 2);
+  REQUIRE((add2tc(u32, a, one) != add2tc(u32, b, two)));
+  REQUIRE((add2tc(u32, a, one) == add2tc(u32, b, shared_add_dag(12, 1))));
 }

@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --unwind 34 --no-unwinding-assertions
+^  file contract\.sol line 9 function C$
+^VERIFICATION FAILED$

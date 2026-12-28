@@ -9,7 +9,7 @@ import copy
 from collections import Counter
 
 from preprocessor.check_type_lowering import _bound_names
-from preprocessor.rejection import attach_location
+from preprocessor.rejection import refuse
 
 UNDECORATED_PREFIX = "ESBMC_undecorated_"
 NOT_CALLABLE_PREFIX = "ESBMC_not_callable_"
@@ -22,12 +22,6 @@ def _decorator_root(decorator):
 def _is_user_decorator(decorator, user_functions):
     root = _decorator_root(decorator)
     return isinstance(root, ast.Name) and root.id in user_functions
-
-
-def _refuse(node, what, module_name):
-    exc = NotImplementedError(f"{what} is not supported")
-    attach_location(exc, node, module_name)
-    raise exc
 
 
 def _returns_lambda(function):
@@ -47,15 +41,15 @@ def _check_decorators(function, defined, original, module_name):
     for decorator in function.decorator_list:
         spelled = ast.unparse(decorator)
         if not (isinstance(decorator, ast.Name) or _is_factory_call(decorator)):
-            _refuse(decorator, f"the decorator @{spelled}", module_name)
+            refuse(decorator, f"the decorator @{spelled}", module_name)
         if not _is_user_decorator(decorator, defined):
-            _refuse(decorator, f"the decorator @{spelled} beside one this program defines",
-                    module_name)
+            refuse(decorator, f"the decorator @{spelled} beside one this program defines",
+                   module_name)
         root = _decorator_root(decorator).id
         if any(_is_user_decorator(d, defined) for d in original[id(defined[root])]):
-            _refuse(decorator, f"the decorator @{spelled}, itself decorated,", module_name)
+            refuse(decorator, f"the decorator @{spelled}, itself decorated,", module_name)
         if _returns_lambda(defined[root]):
-            _refuse(decorator, f"the decorator @{spelled}, which returns a lambda,", module_name)
+            refuse(decorator, f"the decorator @{spelled}, which returns a lambda,", module_name)
 
 
 def _returned_wrapper(decorator):
@@ -754,8 +748,8 @@ def _refuse_later_decorators(function, user_functions, defined, module_name):
     for decorator in function.decorator_list:
         if _is_user_decorator(decorator,
                               user_functions) and _decorator_root(decorator).id not in defined:
-            _refuse(decorator, f"the decorator @{ast.unparse(decorator)}, defined after its use,",
-                    module_name)
+            refuse(decorator, f"the decorator @{ast.unparse(decorator)}, defined after its use,",
+                   module_name)
 
 
 def _refuse_local_decorators(module, module_name):
@@ -770,7 +764,7 @@ def _refuse_local_decorators(module, module_name):
             decorators = node.decorator_list if isinstance(node, scopes) else []
             for decorator in decorators:
                 if node is not func and _is_user_decorator(decorator, local):
-                    _refuse(decorator, "a decorator a function body defines", module_name)
+                    refuse(decorator, "a decorator a function body defines", module_name)
 
 
 def _refuse_nested_decorators(module, user_functions, module_name):
@@ -783,9 +777,9 @@ def _refuse_nested_decorators(module, user_functions, module_name):
             continue
         for decorator in node.decorator_list:
             if _is_user_decorator(decorator, user_functions):
-                _refuse(decorator,
-                        "a decorator this program defines on a method, nested function or class",
-                        module_name)
+                refuse(decorator,
+                       "a decorator this program defines on a method, nested function or class",
+                       module_name)
 
 
 def _module_scope_nodes(node):
@@ -864,8 +858,8 @@ def _resolve_decorator_aliases(module, module_name):
                     continue
                 target = None if root.id in shadowed else _alias_target(root.id, position, module)
                 if target is None:
-                    _refuse(decorator, f"the decorator @{ast.unparse(decorator)}, bound by an "
-                            "assignment,", module_name)
+                    refuse(decorator, f"the decorator @{ast.unparse(decorator)}, bound by an "
+                           "assignment,", module_name)
                 root.id = target
 
 

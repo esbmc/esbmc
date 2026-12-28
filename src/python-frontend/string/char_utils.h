@@ -1,9 +1,17 @@
 #pragma once
 
 #include <util/irep/expr.h>
+#include <cctype>
 
 namespace python_char_utils
 {
+// Whether `c` is whitespace: for a str method (`str_ws`) the C set and
+// \x1c-\x1f, for a bytes method the C set only.
+inline bool is_space(unsigned char c, bool str_ws = true)
+{
+  return std::isspace(c) != 0 || (str_ws && c >= 0x1c && c <= 0x1f);
+}
+
 // Attempt to extract a single character expression from `expr`.
 // When allow_void_pointer is true, treat void* values (empty subtype pointers)
 // as pointers to a single-character buffer.

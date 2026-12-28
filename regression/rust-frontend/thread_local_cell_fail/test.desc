@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: COUNT.get\(\) == n.wrapping_add\(3\)$
+^VERIFICATION FAILED$

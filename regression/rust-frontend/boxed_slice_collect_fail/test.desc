@@ -1,0 +1,5 @@
+CORE
+main.rs
+--memory-leak-check
+assertion failed: sum != 36
+^VERIFICATION FAILED$

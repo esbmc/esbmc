@@ -786,7 +786,7 @@ bool dynamic_type_handler::joins_divergent_kinds(
   bool keeps_value) const
 {
   const bool declared_any =
-    existing && migrate_symbol_type(*existing) == migrate_type(any_type());
+    existing && python_expr::is_void_pointer(migrate_symbol_type(*existing));
   if (
     existing && !declared_any &&
     !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
@@ -934,7 +934,7 @@ void dynamic_type_handler::declare_dynamic_type_names(
       // A name declared Any holds no scalar to copy, and both arms assign it.
       if (
         !copy_existing ||
-        migrate_symbol_type(*existing_symbol) == migrate_type(any_type()))
+        python_expr::is_void_pointer(migrate_symbol_type(*existing_symbol)))
         continue;
       exprt existing_value = build_symbol(*existing_symbol);
       for (const codet &instr : build_tag_field_assigns(
@@ -1107,7 +1107,7 @@ exprt dynamic_type_handler::build_scalar_payload(
   exprt &elem_size)
 {
   exprt value_to_store = rhs;
-  if (rhs.type() == bool_type())
+  if (is_bool_type(type_utils::scalar_kind(rhs.type())))
     value_to_store =
       build_typecast(rhs, signedbv_typet(config.ansi_c.long_long_int_width));
 
@@ -1122,7 +1122,7 @@ exprt dynamic_type_handler::build_scalar_payload(
   // the bounded-length helper, +1 for the trailing NUL.
   if (
     value_to_store.type().is_pointer() &&
-    value_to_store.type().subtype() == char_type())
+    type_utils::is_char_integer(value_to_store.type().subtype()))
   {
     const symbolt *strlen_func = converter_.symbol_table().find_symbol(
       "c:@F@__python_scalar_strlen_bounded");
@@ -1143,10 +1143,11 @@ exprt dynamic_type_handler::build_scalar_payload(
   if (value_to_store.type().is_pointer())
     return build_typecast(build_symbol(backing), pointer_typet(empty_typet()));
 
-  if (value_to_store.type() == long_long_int_type())
+  const type2tc stored_kind = type_utils::scalar_kind(value_to_store.type());
+  if (stored_kind == long_long_int_type2())
     return int_payload(build_symbol(backing));
 
-  if (value_to_store.type() == double_type())
+  if (stored_kind == double_type2())
     return double_payload(build_symbol(backing));
 
   const symbolt *copy_func =
@@ -1172,7 +1173,7 @@ std::vector<codet> dynamic_type_handler::build_tag_field_assigns(
   exprt tag_value;
   if (
     interned_text && rhs.type().is_array() &&
-    rhs.type().subtype() == char_type())
+    type_utils::is_char_integer(rhs.type().subtype()))
     tag_value = interned_str_payload(*interned_text, rhs, elem_size);
   else
     tag_value = module_name_payload(rhs, location, instructions, elem_size);
@@ -1510,7 +1511,8 @@ exprt dynamic_type_handler::build_addsub_literal(
   const exprt &literal,
   bool tagged_is_left)
 {
-  const bool float_literal = literal.type().is_floatbv();
+  const bool float_literal =
+    is_floatbv_type(python_expr::scalar_probe_type(literal.type()));
   if (!float_literal && !is_int_or_bool_type(literal.type()))
     throw std::runtime_error(
       "operator '" + op +
@@ -2179,10 +2181,15 @@ exprt dynamic_type_handler::build_numeric_conversion(
   if (!is_valid || !parse)
     throw std::runtime_error("str conversion models not in symbol table");
 
-  std::vector<exprt> parse_args{
-    build_typecast(value, pointer_typet(char_type()))};
+  const exprt text = build_typecast(value, pointer_typet(char_type()));
+  std::vector<exprt> valid_args{text}, parse_args{text};
   if (!to_float)
-    parse_args.push_back(from_integer(10, int_type()));
+  {
+    const exprt base = from_integer(10, int_type());
+    valid_args = {text, base};
+    parse_args = {
+      text, base, gen_boolean(!config.options.get_bool_option("int-encoding"))};
+  }
 
   auto raise_if = [&](
                     code_blockt &target,
@@ -2202,7 +2209,7 @@ exprt dynamic_type_handler::build_numeric_conversion(
   code_blockt from_str;
   raise_if(
     from_str,
-    build_not(build_call_expr(*is_valid, bool_type(), parse_args)),
+    build_not(build_call_expr(*is_valid, bool_type(), valid_args)),
     "ValueError",
     to_float ? "could not convert string to float"
              : "invalid literal for int()");

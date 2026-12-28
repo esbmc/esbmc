@@ -1,6 +1,7 @@
 #pragma once
 
 #include <python-frontend/json_utils.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_utils.h>
 #include <util/message/message.h>
 #include <util/irep/std_types.h>
@@ -11,6 +12,8 @@
 #include <cctype>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 #include <unordered_map>
 
 namespace python_frontend
@@ -42,6 +45,11 @@ inline bool contains_cpp_throw(const exprt &expr)
   }
 
   return false;
+}
+
+inline bool has_bool_type(const exprt &e)
+{
+  return is_bool_type(python_expr::scalar_probe_type(e.type()));
 }
 
 // Python AST statement-id (e.g. "If", "Return") -> internal StatementType.
@@ -106,12 +114,14 @@ inline std::string map_operator(const std::string &op, const typet &type)
       return std::tolower(c);
     });
 
+  const type2tc probe = python_expr::scalar_probe_type(type);
+
   // A right shift of an unsigned value fills with zeros, not the sign bit.
-  if (type.is_unsignedbv() && lower_op == "rshift")
+  if (is_unsignedbv_type(probe) && lower_op == "rshift")
     return "lshr";
 
   // If the type is floating-point, use IEEE-specific operators.
-  if (type.is_floatbv())
+  if (is_floatbv_type(probe))
   {
     static const std::unordered_map<std::string, std::string> float_ops = {
       {"add", "ieee_add"},
@@ -178,6 +188,44 @@ is_enum_class(const std::string &class_name, const nlohmann::json &ast_json)
         return true;
     }
   return false;
+}
+
+// The member that @p member of an Enum class is: the first member the class
+// body binds to the same constant, as `B = 1` after `A = 1` makes `E.B` the
+// member `E.A`, named "A" (#13045); @p member itself otherwise.
+inline std::string enum_canonical_member(
+  const std::string &class_name,
+  const std::string &member,
+  const nlohmann::json &ast_json)
+{
+  const nlohmann::json class_node =
+    json_utils::find_class(ast_json["body"], class_name);
+  std::vector<std::pair<std::string, nlohmann::json>> constants;
+  for (const auto &stmt : class_node.value("body", nlohmann::json::array()))
+  {
+    const nlohmann::json target =
+      stmt.value("_type", "") == "Assign" && stmt["targets"].size() == 1
+        ? stmt["targets"][0]
+        : stmt.value("target", nlohmann::json());
+    const nlohmann::json value = stmt.value("value", nlohmann::json());
+    if (
+      target.value("_type", "") == "Name" &&
+      value.value("_type", "") == "Constant")
+      constants.emplace_back(target["id"].get<std::string>(), value["value"]);
+  }
+  const auto own = std::find_if(
+    constants.begin(), constants.end(), [&member](const auto &binding) {
+      return binding.first == member;
+    });
+  if (own == constants.end())
+    return member;
+  return std::find_if(
+           constants.begin(),
+           own,
+           [&own](const auto &binding) {
+             return binding.second == own->second;
+           })
+    ->first;
 }
 
 // An integer literal, possibly negated (`3`, `-3`).

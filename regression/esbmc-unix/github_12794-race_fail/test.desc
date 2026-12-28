@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^Violated property:$
+^  assertion x == 5$
+^VERIFICATION FAILED$

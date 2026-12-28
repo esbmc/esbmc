@@ -87,30 +87,45 @@ static z3::config &context_config(z3::config &&cfg, const optionst &options)
   return static_cast<z3::config &>(cfg);
 }
 
+/// How long `qfbv`, then `smt`, has to decide a bit-vector goal before the
+/// next tactic takes it. `qfbv` decides builtin_overflow_generic in under
+/// 0.1 s, and `smt` the loop invariant of github_12552 in about 2 s.
+static constexpr unsigned bv_tactic_time_limit_ms = 10000;
+
 z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   : smt_solver_baset(_ns, _options),
     array_iface(true, true),
     fp_convt(this),
     z3_ctx(context_config(z3::config(), _options)),
-    /* A goal in pure bit-vector logic goes to the `qfbv` tactic: the lazy
-     * bit-blasting of `smt` does not finish on a widening multiplication
-     * overflow check (builtin_overflow_generic). Otherwise `smt` is incomplete
-     * for nonlinear real arithmetic, which the integer/real encoding (--ir)
-     * produces from a float multiplication, and the relevancy=0 below makes it
-     * give up rather than grind: it reports "incomplete (theory arithmetic)",
-     * which reaches the user as "SMT solver failed" with no verdict. Fall back
-     * to the complete NRA procedure, which declines any goal outside QF_NRA and
-     * leaves the result unknown exactly as before. */
-    solver((z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
-            z3::tactic(z3_ctx, "simplify") &
-            z3::tactic(
-              z3_ctx,
-              Z3_tactic_cond(
-                z3_ctx,
-                z3::probe(z3_ctx, "is-qfbv"),
-                z3::tactic(z3_ctx, "qfbv"),
-                z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
-             .mk_solver())
+    /* A goal in pure bit-vector logic goes to `qfbv`: the lazy bit-blasting
+     * of `smt` does not finish on a widening multiplication overflow check
+     * (builtin_overflow_generic). `qfbv` does not finish on the loop invariant
+     * of github_12552, which `smt` answers in seconds, so a goal `qfbv` has
+     * not decided within bv_tactic_time_limit_ms goes to `smt` instead. One
+     * `smt` has not decided in that time either goes back to `qfbv`, now with
+     * no limit: `qfbv` takes 18 s on the base case of the Rust test
+     * binary_heap_concrete_pass, which `smt` does not finish.
+     *
+     * Otherwise `smt` is incomplete for nonlinear real arithmetic, which the
+     * integer/real encoding (--ir) produces from a float multiplication, and
+     * the relevancy=0 below makes it give up rather than grind: it reports
+     * "incomplete (theory arithmetic)", which reaches the user as "SMT solver
+     * failed" with no verdict. Fall back to the complete NRA procedure, which
+     * declines any goal outside QF_NRA and leaves the result unknown exactly
+     * as before. */
+    solver(
+      (z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
+       z3::tactic(z3_ctx, "simplify") &
+       z3::tactic(
+         z3_ctx,
+         Z3_tactic_cond(
+           z3_ctx,
+           z3::probe(z3_ctx, "is-qfbv"),
+           z3::try_for(z3::tactic(z3_ctx, "qfbv"), bv_tactic_time_limit_ms) |
+             z3::try_for(z3::tactic(z3_ctx, "smt"), bv_tactic_time_limit_ms) |
+             z3::tactic(z3_ctx, "qfbv"),
+           z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
+        .mk_solver())
 {
   if (_options.get_bool_option("smt-assumptions"))
     solver = z3::solver(z3_ctx);
@@ -121,7 +136,11 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   auto user = _options.option_values.find("z3-opt");
   if (user != _options.option_values.end())
     for (const std::string &kv : user->second)
+    {
       set_user_param(p, kv);
+      if (kv.rfind("timeout=", 0) == 0)
+        timeout_ms = strtoul(kv.c_str() + 8, nullptr, 10);
+    }
   // Z3 checks the parameters when the solver first runs, so a name or value
   // it rejects reaches error_handler.
   solver.set(p);
@@ -176,6 +195,14 @@ smt_resultt z3_convt::dec_solve()
 
   log_warning("Z3 solver returned unknown: {}", solver.reason_unknown());
   return P_ERROR;
+}
+
+smt_resultt z3_convt::dec_solve_within(unsigned ms)
+{
+  solver.set("timeout", std::min(ms, timeout_ms));
+  const smt_resultt result = dec_solve();
+  solver.set("timeout", timeout_ms);
+  return result;
 }
 
 smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)
@@ -1136,9 +1163,11 @@ smt_sortt z3_convt::mk_struct_sort(const type2tc &type)
   }
 
   // Z3 identifies a datatype by name, so anonymous structs need distinct names
-  // or a struct holding another anonymous struct reads as self-recursive.
-  const std::string suffix =
-    name.empty() ? "anon" + std::to_string(t->crc()) : name.as_string();
+  // or a struct holding another anonymous struct reads as self-recursive. So do
+  // complex types, which are all named alike whatever their element type.
+  const std::string suffix = name.empty() || is_complex_type(t)
+                               ? "anon" + std::to_string(t->crc())
+                               : name.as_string();
   z3::symbol tuple_name = z3_ctx.str_symbol(("struct_type_" + suffix).c_str());
 
   Z3_func_decl mk_tuple_decl;
@@ -1750,11 +1779,16 @@ smt_astt z3_convt::mk_from_fp_to_bv(smt_astt op)
 {
   smt_sortt to = mk_bvfp_sort(
     op->sort->get_exponent_width(), op->sort->get_significand_width() - 1);
-  return new_ast(
+  /* Z3's fp.to_ieee_bv gives every NaN the same bits, so two NaNs would always
+   * compare equal as integers. A converted NaN gets bits of its own instead. */
+  smt_astt nan = mk_smt_symbol(mk_fresh_name("z3_convt::nan_bits"), to);
+  assert_ast(mk_smt_fpbv_is_nan(mk_from_bv_to_fp(nan, op->sort)));
+  smt_astt bits = new_ast(
     z3::to_expr(
       z3_ctx,
       Z3_mk_fpa_to_ieee_bv(z3_ctx, to_solver_smt_ast<z3_smt_ast>(op)->a)),
     to);
+  return mk_ite(mk_smt_fpbv_is_nan(op), nan, bits);
 }
 
 smt_astt

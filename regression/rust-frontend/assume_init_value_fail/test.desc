@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: v != 9$
+^VERIFICATION FAILED$

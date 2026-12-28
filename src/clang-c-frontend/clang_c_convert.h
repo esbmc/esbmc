@@ -32,6 +32,7 @@ class BinaryOperator;
 class CompoundAssignOperator;
 class UnaryOperator;
 class AtomicExpr;
+class GCCAsmStmt;
 class CallExpr;
 class CastExpr;
 class CXXBaseSpecifier;
@@ -133,6 +134,12 @@ protected:
    *  (C11 6.7.6.2p5, 6.7.8p3). Keyed by clang's size expression, which every
    *  expression typed by that declarator shares. */
   std::unordered_map<const clang::Expr *, exprt> vla_size_snapshots;
+
+  /** A side-effecting initializer that clang gives every element of a GNU
+   *  range designator (`[0 ... 3] = f()`), mapped to the local that holds its
+   *  value once its first use has run it, nil before (#13727). */
+  std::unordered_map<const clang::Expr *, exprt> range_init_values;
+
   bool snapshot_vla_sizes(const clang::Decl &decl, codet &dest);
   bool get_vla_size(const clang::Expr &size, exprt &new_expr);
 
@@ -156,7 +163,6 @@ protected:
 
   void collect_address_taken_labels(const clang::Stmt &body);
 
-  bool convert_builtin_types();
   virtual bool convert_top_level_decl();
 
   /**
@@ -170,6 +176,7 @@ protected:
   virtual const clang::Expr &elided_copy_source(const clang::Expr &init);
   bool has_dynamic_local_init(const clang::VarDecl &vd) const;
   void add_init_guard(const symbolt &var);
+  bool add_cleanup(const clang::VarDecl &vd, const symbolt &var);
   bool get_static_var_init(
     const clang::VarDecl &vd,
     symbolt &symbol,
@@ -284,9 +291,18 @@ protected:
 
   virtual bool get_expr(const clang::Stmt &stmt, exprt &new_expr);
 
+  /** Convert the body of a selection or loop statement. A body that is not a
+   *  CompoundStmt is still a block of its own (C11 6.8.4p3, 6.8.5p5), so the
+   *  declarations it introduces, e.g. compound literals, end with it. */
+  bool get_scoped_body(const clang::Stmt &body, exprt &new_expr);
+
   bool get_base_flattened_inits(
     const clang::InitListExpr &init,
     std::vector<exprt> &flat);
+
+  bool
+  get_list_inits(const clang::InitListExpr &init, std::vector<exprt> &flat);
+  bool get_list_element(const clang::Expr &init, exprt &new_expr);
 
   /* The value `init`'s array filler gives each element past its explicit
    * initialisers, or nil where that value is zero. */
@@ -315,6 +331,10 @@ protected:
   get_unary_operator_expr(const clang::UnaryOperator &uniop, exprt &new_expr);
 
   bool get_atomic_expr(const clang::AtomicExpr &atm, exprt &new_expr);
+
+  /// Assign each output operand of a GCC asm statement the value the
+  /// uninterpreted assembly may leave in it.
+  bool get_gcc_asm_stmt(const clang::GCCAsmStmt &asm_stmt, exprt &new_expr);
 
   virtual bool get_member_expr(const clang::MemberExpr &memb, exprt &new_expr);
 

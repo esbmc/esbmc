@@ -1,5 +1,6 @@
 #include <python-frontend/model_path.h>
 #include <python-frontend/attribute_elements.h>
+#include <python-frontend/consteval/python_consteval.h>
 #include <python-frontend/function_call/builder.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/function_call/expr.h>
@@ -8,11 +9,12 @@
 #include <python-frontend/python-dict/python_dict_handler.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/string/string_builder.h>
 #include <python-frontend/symbol_id.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/type/type_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
-#include <util/lang/python_types.h>
 #include <util/message/message.h>
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
@@ -43,33 +45,12 @@ tagged_scalar_method_class()
 
 using json_utils::is_full_slice_node;
 
-static typet normalize_pylist_candidate_type(typet type, const namespacet &ns)
-{
-  if (type.is_pointer())
-    type = type.subtype();
-  if (type.id() == "symbol")
-    type = ns.follow(type);
-  return type;
-}
-
 static std::optional<struct_typet>
 try_get_pylist_struct_type(const typet &type, const namespacet &ns)
 {
-  typet actual_type = normalize_pylist_candidate_type(type, ns);
-  if (!actual_type.is_struct())
+  if (!type_handler::is_list_model(type))
     return std::nullopt;
-
-  const struct_typet &struct_type = to_struct_type(actual_type);
-  const std::string tag = struct_type.tag().as_string();
-  if (tag.find("__ESBMC_PyListObj") == std::string::npos)
-    return std::nullopt;
-
-  return struct_type;
-}
-
-static bool is_pylist_object_type(const typet &type, const namespacet &ns)
-{
-  return try_get_pylist_struct_type(type, ns).has_value();
+  return to_struct_type(ns.follow(type.is_pointer() ? type.subtype() : type));
 }
 
 /// `len(list)`. A contract clause cannot name the result of a call, so there it
@@ -493,7 +474,7 @@ bool function_call_builder::is_pure_list_query(const nlohmann::json &node) const
   if (base == nullptr || base->value("_type", "") != "Name")
     return false;
   const symbolt *sym = clause_name_symbol(base->value("id", ""));
-  return sym && is_pylist_object_type(sym->get_type(), converter_.ns);
+  return sym && type_handler::is_list_model(sym->get_type());
 }
 
 void function_call_builder::check_clause_name(
@@ -513,7 +494,7 @@ void function_call_builder::check_clause_name(
           node.value("lineno", 0),
           kEsbmcReturnValue));
 
-    if (returns_no_value(enclosing_return_type()))
+    if (type_utils::returns_no_value(enclosing_return_type()))
       throw std::runtime_error(
         fmt::format(
           "{} clause at line {} references {}, but '{}' returns None",
@@ -524,7 +505,7 @@ void function_call_builder::check_clause_name(
   }
 
   const symbolt *sym = clause_name_symbol(name);
-  if (sym && migrate_symbol_type(*sym) == migrate_type(any_type()))
+  if (sym && python_expr::is_void_pointer(migrate_symbol_type(*sym)))
     throw std::runtime_error(
       fmt::format(
         "{} clause at line {} references '{}', whose type could not be "
@@ -613,6 +594,17 @@ void function_call_builder::check_clause_planted_nothing(
         "must be a pure expression",
         clause,
         call_.value("lineno", 0)));
+}
+
+// The call built after the len() fast paths converts the argument again, so
+// what converting it for them planted would run twice: a walrus in it, and the
+// operands read ahead of the walrus (#13228).
+void function_call_builder::drop_len_argument_statements(size_t planted) const
+{
+  if (
+    converter_.current_block &&
+    converter_.contains_named_expr(call_["args"][0]))
+    converter_.current_block->operands().resize(planted);
 }
 
 function_call_builder::function_call_builder(
@@ -852,11 +844,8 @@ static std::set<std::string> recorded_element_classes(
   {
     typet type = elem.second.is_pointer() ? elem.second.subtype() : elem.second;
     type = converter.name_space().follow(type);
-    std::string tag =
-      type.is_struct() ? to_struct_type(type).tag().as_string() : std::string();
-    if (tag.rfind("tag-", 0) == 0)
-      tag = tag.substr(4);
-    classes.insert(json_utils::is_class(tag, converter.ast()) ? tag : "");
+    const std::string cls = python_converter::class_name_of(type);
+    classes.insert(json_utils::is_class(cls, converter.ast()) ? cls : "");
   }
   return classes;
 }
@@ -991,12 +980,8 @@ std::string function_call_builder::dict_value_class(const symbolt &dict) const
   if (value_type.is_pointer())
     value_type = value_type.subtype();
   value_type = converter_.ns.follow(value_type);
-  if (!value_type.is_struct())
-    return "";
-  std::string tag = to_struct_type(value_type).tag().as_string();
-  if (tag.rfind("tag-", 0) == 0)
-    tag = tag.substr(4);
-  return json_utils::is_class(tag, converter_.ast()) ? tag : "";
+  const std::string cls = converter_.class_name_of(value_type);
+  return json_utils::is_class(cls, converter_.ast()) ? cls : "";
 }
 
 std::string function_call_builder::subscript_receiver_class(
@@ -1022,7 +1007,7 @@ std::string function_call_builder::subscript_receiver_class(
   const symbolt *base_sym = converter_.find_symbol(base_sid.to_string());
   if (!base_sym)
     return "str";
-  if (base_sym->get_type() != converter_.get_type_handler().get_list_type())
+  if (!type_handler::is_list_type(base_sym->get_type()))
   {
     const std::string cls = dict_sole_class(*base_sym);
     return cls.empty() ? "str" : cls;
@@ -1263,8 +1248,7 @@ function_call_builder::called_name_receiver(const std::string &name) const
     symbol_id(converter_.python_file(), "", name).to_string());
   const bool returns_list =
     fn && is_code_type(migrate_symbol_type(*fn)) &&
-    is_pylist_object_type(
-      to_code_type(fn->get_type()).return_type(), converter_.ns);
+    type_handler::is_list_model(to_code_type(fn->get_type()).return_type());
   return returns_list ? "list" : name;
 }
 
@@ -1388,7 +1372,8 @@ symbol_id function_call_builder::build_function_id() const
               return struct_type.get_component(attr).type();
             // Not an instance member — check for class-level symbol
             // (e.g. mutable_attr = [] declared in the class body).
-            symbol_id cls_sid(python_file, struct_type.tag().as_string(), "");
+            symbol_id cls_sid(
+              python_file, struct_name_of(base_type).as_string(), "");
             cls_sid.set_object(attr);
             symbolt *cls_sym = converter_.find_symbol(cls_sid.to_string());
             if (cls_sym)
@@ -1409,7 +1394,7 @@ symbol_id function_call_builder::build_function_id() const
 
         // If the resolved type is a list (e.g. class-level mutable_attr = []),
         // map directly to the "list" builtin name.
-        if (is_pylist_object_type(obj_type, converter_.ns))
+        if (type_handler::is_list_model(obj_type))
         {
           obj_name = "list";
         }
@@ -1423,10 +1408,7 @@ symbol_id function_call_builder::build_function_id() const
 
           // Extract class name from struct type
           if (obj_type.is_struct())
-          {
-            std::string tag = to_struct_type(obj_type).tag().as_string();
-            obj_name = (tag.find("tag-") == 0) ? tag.substr(4) : tag;
-          }
+            obj_name = converter_.class_name_of(obj_type);
           else
           {
             obj_name = th.type_to_string(obj_type);
@@ -1651,7 +1633,7 @@ symbol_id function_call_builder::build_function_id() const
       symbolt *var_symbol = converter_.find_symbol(var_sid.to_string());
 
       auto symbol_points_to_list = [&](const symbolt *sym) -> bool {
-        return sym && is_pylist_object_type(sym->get_type(), converter_.ns);
+        return sym && type_handler::is_list_model(sym->get_type());
       };
 
       const bool var_symbol_is_list = symbol_points_to_list(var_symbol);
@@ -1712,21 +1694,16 @@ symbol_id function_call_builder::build_function_id() const
       // Check if this is a tuple by looking up the variable's type
       if (var_type == "tuple" || var_type.empty())
       {
-        if (var_symbol && is_struct_type(migrate_symbol_type(*var_symbol)))
+        if (
+          var_symbol &&
+          tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol)))
         {
-          const struct_typet &struct_type =
-            to_struct_type(var_symbol->get_type());
-
-          // Check if this is a tuple by examining the tag
-          if (struct_type.tag().as_string().find("tag-tuple") == 0)
-          {
-            // Mark this as a tuple len() call
-            func_name = "__ESBMC_len_tuple";
-            function_id.clear();
-            function_id.set_prefix("esbmc:");
-            function_id.set_function(func_name);
-            return function_id;
-          }
+          // Mark this as a tuple len() call
+          func_name = "__ESBMC_len_tuple";
+          function_id.clear();
+          function_id.set_prefix("esbmc:");
+          function_id.set_function(func_name);
+          return function_id;
         }
       }
       if (var_type == "dict" || var_symbol_is_dict)
@@ -1757,7 +1734,8 @@ symbol_id function_call_builder::build_function_id() const
       }
       else if (
         var_symbol && converter_.ns.follow(var_symbol->get_type()).is_array() &&
-        converter_.ns.follow(var_symbol->get_type()).subtype() != char_type())
+        !type_utils::is_char_integer(
+          converter_.ns.follow(var_symbol->get_type()).subtype()))
       {
         // A non-char array reaching here unannotated — e.g. a bytes slice
         // (s = b[a:b]), which loses its "bytes" frontend type — must be sized
@@ -1854,8 +1832,7 @@ symbol_id function_call_builder::build_function_id() const
 
         if (var_type.is_struct())
         {
-          const struct_typet &struct_type = to_struct_type(var_type);
-          class_name = struct_type.tag().as_string();
+          class_name = struct_name_of(var_type).as_string();
           use_imported_class_file(function_id, *var_symbol, class_name);
         }
         else
@@ -1977,8 +1954,13 @@ exprt function_call_builder::len_of_scalar_operand(
   const exprt &operand) const
 {
   if (converter_.get_type_handler().is_tagged_scalar_type(operand.type()))
+  {
+    // build_len reads the tag's members, and a call is a statement: hold
+    // its result first, as len(r) after r = f() does (#12761).
+    const locationt location = converter_.get_location_from_decl(call_);
     return converter_.dynamic_type_handler_.build_len(
-      operand, converter_.get_location_from_decl(call_));
+      converter_.store_call_result(operand, location, "len"), location);
+  }
   return len_of_bitvector_operand(arg, operand.type());
 }
 
@@ -2126,12 +2108,7 @@ function_call_builder::instance_class_name(const nlohmann::json &node) const
 
   if (type.is_pointer())
     type = type.subtype();
-  std::string tag;
-  if (type.id() == "symbol")
-    tag = type.identifier().as_string();
-  else if (type.is_struct())
-    tag = to_struct_type(type).tag().as_string();
-  return boost::starts_with(tag, "tag-") ? tag.substr(4) : tag;
+  return converter_.class_name_of(type);
 }
 
 bool function_call_builder::receiver_class_defines_method() const
@@ -2160,7 +2137,26 @@ bool function_call_builder::receiver_is_untyped_name() const
     converter_.current_function_name());
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  return symbol && migrate_symbol_type(*symbol) == migrate_type(any_type());
+  return symbol && python_expr::is_void_pointer(migrate_symbol_type(*symbol));
+}
+
+// A bytes method over literals, folded to its bytes value. The str models
+// that would run it answer with a str, but b"ab".upper() is b"AB", which never
+// equals "AB". The evaluator sees no module, so a named receiver, which may
+// be shadowed or rebound, is left to those models.
+static std::optional<exprt> fold_constant_bytes_method(
+  python_converter &converter,
+  const nlohmann::json &call)
+{
+  static const nlohmann::json no_module;
+  python_consteval evaluator(no_module);
+  const std::optional<PyConstValue> folded =
+    evaluator.try_eval_global_expr(call);
+  if (!folded || folded->kind != PyConstValue::STRING || !folded->from_bytes)
+    return std::nullopt;
+  const std::string &s = folded->string_val;
+  return converter.get_string_builder().build_raw_byte_array(
+    std::vector<uint8_t>(s.begin(), s.end()));
 }
 
 exprt function_call_builder::build_method_call_on_receiver() const
@@ -2185,6 +2181,9 @@ exprt function_call_builder::build_method_call_on_receiver() const
   exprt number_error = str_method_on_number_error();
   if (!number_error.is_nil())
     return number_error;
+  if (
+    std::optional<exprt> bytes = fold_constant_bytes_method(converter_, call_))
+    return *bytes;
   return converter_.get_string_handler().handle_string_attribute_call(call_);
 }
 
@@ -2308,6 +2307,7 @@ exprt function_call_builder::build() const
   symbol_id function_id = build_function_id();
   if (is_len_call(function_id) && !call_["args"].empty())
   {
+    const size_t planted = converter_.current_block_statement_count();
     exprt arg_expr = converter_.optional_tuple_payload(
       converter_.get_expr(call_["args"][0]),
       call_["args"][0],
@@ -2334,25 +2334,25 @@ exprt function_call_builder::build() const
       return len_of_scalar_operand(call_["args"][0], arg_expr);
 
     typet len_arg_type = converter_.ns.follow(arg_expr.type());
-    if (len_arg_type.is_array() && len_arg_type.subtype() != char_type())
+    if (
+      len_arg_type.is_array() &&
+      !type_utils::is_char_integer(len_arg_type.subtype()))
       return to_array_type(len_arg_type).size();
 
     // len() of a tuple-typed expression (e.g. an inline str.partition() result
     // that is not bound to a Name, so the __ESBMC_len_tuple routing above never
     // fires) is the number of components. Without this the call falls through
     // to strlen() and reports the wrong length (#5114).
-    if (arg_expr.type().id() == "struct")
-    {
-      const struct_typet &struct_type = to_struct_type(arg_expr.type());
-      if (struct_type.tag().as_string().find("tag-tuple") == 0)
-        return from_integer(struct_type.components().size(), size_type());
-    }
+    if (tuple_handler::is_tuple_type(arg_expr.type()))
+      return from_integer(
+        to_struct_type(arg_expr.type()).components().size(), size_type());
 
     exprt len_string_fast_path =
       converter_.get_string_handler().try_handle_len_string_fast_path(
         call_, arg_expr);
     if (!len_string_fast_path.is_nil())
       return len_string_fast_path;
+    drop_len_argument_statements(planted);
   }
 
   if (function_id.get_function() == "__ESBMC_len_tuple")

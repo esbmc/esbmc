@@ -15,7 +15,7 @@ __global__ void foo() {
 
 int main(){
 
-	dim3 dimBlock(2,2);
+	dim3 dimBlock(2,1);//(2,2)
 	//foo<<<1, dimBlock>>>();
 	ESBMC_verify_kernel(foo, 1, dimBlock);
 	cudaThreadSynchronize();

@@ -44,6 +44,28 @@ void solidity_convertert::add_inherit_label(
   }
 }
 
+// Whether two functions of the same name in one inheritance chain override
+// each other, rather than being overloads.
+bool solidity_convertert::is_same_virtual_function(
+  const nlohmann::json &a,
+  const nlohmann::json &b)
+{
+  if (a["name"] == "") // receive, fallback
+    return true;
+
+  const nlohmann::json &a_params = a["parameters"]["parameters"];
+  const nlohmann::json &b_params = b["parameters"]["parameters"];
+  return std::equal(
+    a_params.begin(),
+    a_params.end(),
+    b_params.begin(),
+    b_params.end(),
+    [](const nlohmann::json &x, const nlohmann::json &y) {
+      return x["typeDescriptions"]["typeString"] ==
+             y["typeDescriptions"]["typeString"];
+    });
+}
+
 /*
   prefix:
     c_: current contract, we need to merged the inherited contract nodes to it
@@ -140,7 +162,7 @@ void solidity_convertert::merge_inheritance_ast(
                                       : c_i["name"].get<std::string>();
               assert(!c_iname.empty());
 
-              if (i_name == c_iname)
+              if (i_name == c_iname && is_same_virtual_function(i, c_i))
               {
                 /*
                    A
@@ -160,7 +182,20 @@ void solidity_convertert::merge_inheritance_ast(
             }
           }
           if (is_conflict)
+          {
+            // `super` may still call this function, and must run it on the
+            // derived contract. Copies inherited by the base are skipped: the
+            // contract that defines them is itself in the linearization.
+            if (
+              !i.contains("is_inherited") && i["name"] != "" &&
+              i.contains("body"))
+            {
+              add_inherit_label(i, c_name);
+              i["name"] = contractNamesMap[*i_ptr] + "." + i_name;
+              c_node["superFunctions"].push_back(i);
+            }
             continue;
+          }
         }
 
         // Here we have ruled out the special cases

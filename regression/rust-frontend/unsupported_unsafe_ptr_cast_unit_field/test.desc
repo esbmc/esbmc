@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust raw pointer cast of a type that holds a \(\) at .*main\.rs:3:
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

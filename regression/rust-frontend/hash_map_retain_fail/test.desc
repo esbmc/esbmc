@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: m\.len\(\) == 1
+^VERIFICATION FAILED$

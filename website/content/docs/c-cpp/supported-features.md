@@ -12,10 +12,10 @@ supported, see [Limitations](/docs/c-cpp/limitations).
 
 | Standard | Language features | Library | Regression suite |
 | --- | --- | --- | --- |
-| C++98 / C++03 | Full | Containers, streams, strings | `regression/esbmc-cpp` |
-| C++11 | Full | Move semantics, smart pointers, `<chrono>`, `<atomic>`, `<thread>` | `regression/esbmc-cpp11` |
-| C++14 | Full | `std::make_unique` | `regression/esbmc-cpp14` |
-| C++17 | Full | `std::optional`, `std::variant`, `std::any`, `std::string_view` | `regression/esbmc-cpp17` |
+| C++98 / C++03 | Most | Containers, streams, strings | `regression/esbmc-cpp` |
+| C++11 | Most | Move semantics, smart pointers, `<chrono>`, `<atomic>`, `<thread>` | `regression/esbmc-cpp11` |
+| C++14 | Most | `std::make_unique` | `regression/esbmc-cpp14` |
+| C++17 | Most | `std::optional`, `std::variant`, `std::any`, `std::string_view` | `regression/esbmc-cpp17` |
 | C++20 | Broad | `std::span`, `<compare>`, `std::source_location`, `<concepts>`, `<numbers>`, `<latch>`, `<semaphore>`, `<stop_token>` | `regression/esbmc-cpp20` |
 | C++23 | Selected | `std::expected`, `<flat_map>`, `<flat_set>`, `<mdspan>` | `regression/esbmc-cpp23`, `regression/esbmc-cpp` |
 
@@ -133,7 +133,9 @@ then produce ambiguity errors at parse time.
   includes an array, such as `static int a[2] = {f(), f()};`
 - Under `--std c++14` and earlier, the copy clang elides in `C c = C::make();`
   and `return C(x);` is elided, as it is natively
-- Unions, including anonymous unions
+- Unions, including anonymous unions. The implicit copy and move assignment of
+  a union copy its stored value
+  ([#12411](https://github.com/esbmc/esbmc/pull/12411))
 - A data member of empty class type occupies one byte ([intro.object]/8), so
   a write through its address stays inside the enclosing object. A
   `[[no_unique_address]]` member is not given the byte
@@ -194,7 +196,13 @@ case. See [Limitations](/docs/c-cpp/limitations#constructor-and-destructor-order
 
 - Single-level and multi-level polymorphism
 - Pure virtual methods and abstract classes
-- Virtual inheritance, including the diamond problem
+- Virtual inheritance, including the diamond problem. When no virtual base in
+  the program is polymorphic, a class nests its bases and stores each virtual
+  base once, so in `struct D : B, C` with a shared `virtual V` the members of
+  `B` and `C` read their own bytes
+  ([#12200](https://github.com/esbmc/esbmc/pull/12200)); see
+  [Limitations](/docs/c-cpp/limitations#inheritance-and-polymorphism) for the
+  polymorphic case
 - Multiple inheritance: nested base subobjects, `dynamic_cast<T*>` re-offsetting
   across bases, override thunks keyed by each base's virtual name and adjusted
   by the indirect base's cumulative offset, and catch-by-base binding re-offset
@@ -312,7 +320,34 @@ by regression tests under `regression/esbmc-cpp*`.
 | `<valarray>` | |
 
 `std::multimap` and `std::multiset` track `std::map` and `std::set`, including
-`contains` and `cbegin`/`cend`.
+`contains` and `cbegin`/`cend`. The `unordered_*` containers have `rehash` and
+`reserve` ([#12205](https://github.com/esbmc/esbmc/pull/12205)).
+
+#### Iterator and element-access checks
+
+Several models check that an iterator is valid when it is dereferenced, and
+report a violation otherwise:
+
+| Containers | Claim on failure |
+| --- | --- |
+| `set`, `multiset`, `map`, `multimap`, including const and reverse iterators | `Dereference of an erased or end iterator` |
+| `list`, `forward_list` | `Dereference of an erased list iterator`, `dereference of an erased forward_list iterator` |
+| `deque` | `dereference of an erased or out-of-range deque iterator` |
+| `unordered_map`, `unordered_set` and their multi forms, after `clear`, `rehash` or `reserve` | `dereference of an invalidated unordered_map iterator` (or `unordered_set`) |
+| `basic_string`, `string_view`, `span`, `flat_set` | `Dereference of an invalid string iterator` (and the `string_view`, `span` and `flat_set` forms) |
+
+`deque::front` and `back` on an empty deque, and `string_view::front`, `back`
+and `operator[]` out of range, fail their own claims.
+
+These checks are not complete. For the ordered associative containers, `deque`
+and `basic_string`, the check compares the iterator's position with the
+container's current size. It catches `*end()` and an iterator left past the
+end by `erase` or `clear`, but not an erased iterator whose position is still
+in range: after `s.insert(1); s.insert(2); auto it = s.find(1); s.erase(1);`,
+`*it` is not reported. `list` and `forward_list` do report a dereference of an
+erased element. `vector` iterators get only the bounds check on the heap
+buffer, so `*v.end()` is reported as an out-of-bounds access, and an iterator
+kept across `clear()` is not reported.
 
 `list`, `set`, `multiset`, `map` and `multimap` gained the
 [container.requirements] relational operators, comparing lexicographically over
@@ -354,7 +389,7 @@ members are `constexpr`, and `char_traits<char>` compares as `unsigned char`
 | Header | Notes |
 | --- | --- |
 | `<type_traits>` | Classification traits and the `_t` / `_v` forms, including `is_trivial`, `is_standard_layout`, `is_aggregate`, `is_assignable` and the copy/move/destructible variants, `remove_cvref`, `aligned_storage`, `invoke_result`, and the logical traits `conjunction` / `disjunction` / `negation`. Also `is_object`, `is_scalar`, `is_compound`, `is_fundamental`, `rank`, `add_cv`, `add_volatile`, `has_virtual_destructor`, `is_member_object_pointer`, `is_member_function_pointer`, `is_default_constructible`, `is_move_constructible` / `is_move_assignable`, and the `is_nothrow_*` and `is_trivially_*_constructible` families. `is_convertible` is defined by copy-initialization rather than `static_cast`, so an explicit constructor no longer makes it `true` ([meta.rel]). The `_t` aliases that were missing from [meta.trans] are there — `add_volatile_t`, `add_cv_t` and `add_rvalue_reference_t` alongside the traits themselves — and `remove_all_extents` is modelled, with `type_identity` gated on C++20 as P0887R1 specifies |
-| `<utility>` | Including `index_sequence_for` and C++23 `std::unreachable` |
+| `<utility>` | Including `index_sequence_for`, the C++17 in-place tags `in_place_t`, `in_place_type_t` and `in_place_index_t`, and C++23 `std::unreachable` |
 | `<functional>`, `<memory>`, `<initializer_list>` | `<functional>` has the transparent operation functors (`plus<>`, `less<>`, …), `std::reference_wrapper` with `ref`/`cref` and its call operator, `std::placeholders`, and a `std::function` whose call target is templated on its signature; `<memory>` has `std::allocate_shared`, a correct default-constructed `unique_ptr`, `shared_ptr<void>` and `unique_ptr<void, D>`, the `uninitialized_copy` / `uninitialized_fill` family, and an `allocator_traits` that works with a minimal allocator — `rebind_alloc`, the nothrow copy traits, and `construct`/`destroy` templated on the pointee |
 | `<tuple>` | `std::tie`, `std::ignore`, structured binding over a tuple, `tuple_size_v`; `tuple_size` and `tuple_element` of a cv-qualified tuple, `pair` or `array`, so `const auto [a, b] = t` binds ([#11181](https://github.com/esbmc/esbmc/pull/11181)) |
 | `<optional>` | `emplace`, `swap`, `std::make_optional`; comparison and ordering against a bare value as well as another `optional` |
@@ -382,7 +417,7 @@ members are `constexpr`, and `char_traits<char>` compares as `unsigned char`
 
 | Header | Notes |
 | --- | --- |
-| `<algorithm>` | Including the C++11 algorithms and `move_backward` |
+| `<algorithm>` | Including the C++11 algorithms and `move_backward`. `std::min` and `std::max` are `constexpr` from C++11 on, so they work in a `static_assert` ([#12378](https://github.com/esbmc/esbmc/pull/12378)) |
 | `<numeric>` | `iota`, `gcd`, `lcm`, `reduce` |
 | `<cmath>` | The C99 `<cmath>` functions resolve in namespace `std`, as [cmath.syn] requires: the classifiers `std::isnan`, `std::isinf`, `std::isfinite`, `std::isnormal` and `std::signbit` are re-declared as `std::` overloads lowered to ESBMC's native FP intrinsics, and `std::ilogb`, `logb`, `scalbn`, `scalbln`, `fma`, `remquo`, `lround`, `llround`, `lrint`, `llrint`, `nexttoward` and `nan` resolve as well. `fmod`, `remainder` and `remquo` lower to the solver's exact FP remainder rather than being computed as `x - y*(int)(x/y)`, which double-rounded and overflowed the cast for a large quotient |
 | `<complex>`, `<random>` | |
@@ -438,7 +473,8 @@ does not have; and `jthread`.
 `<csignal>`, `<cstdalign>`, `<cstdarg>`, `<cstdbool>`, `<cstddef>`,
 `<cstdint>`, `<cstdio>`, `<cstdlib>`, `<cstring>`, `<ctgmath>`, `<ctime>`,
 `<cuchar>`, `<cwchar>` and `<cwctype>` are available. `<csetjmp>` declares
-`std::jmp_buf` and `std::longjmp`.
+`std::jmp_buf` and `std::longjmp`, and `<ctime>` declares `std::timespec` and
+`std::timespec_get`.
 `<cstdio>` also declares POSIX `getline`, modelled as returning a fresh buffer
 of nondeterministic bytes read from the stream.
 

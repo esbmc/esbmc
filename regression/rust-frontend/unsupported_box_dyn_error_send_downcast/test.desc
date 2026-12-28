@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust expression at .*boxed/convert\.rs:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

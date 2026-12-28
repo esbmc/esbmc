@@ -1,5 +1,7 @@
 #include <util/lang/python_types.h>
+#include <irep2/irep2_utils.h>
 #include <util/irep/std_types.h>
+#include <util/symtab/namespace.h>
 
 typet none_type()
 {
@@ -13,36 +15,48 @@ typet any_type()
   return pointer_typet(empty_typet()); // void*
 }
 
-bool returns_no_value(const typet &t)
+bool is_optional_struct(const type2tc &type)
 {
-  return t.is_nil() || t == none_type() || t.id() == "empty";
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().starts_with("tag-Optional_");
 }
 
-bool should_skip_type_assertion(const typet &annotated_type)
+const type2tc &optional_value_type(const type2tc &optional)
 {
-  if (annotated_type.is_nil() || annotated_type.id().empty())
-    return true;
+  return to_struct_type(optional)
+    .members[*struct_union_get_component_number(optional, "value")];
+}
 
-  // Empty type represents unknown/unsupported annotation (e.g., Any, invalid or
-  // unresolved types). We cannot sensibly build an isinstance check for this,
-  // and attempting to do so leads to gen_zero on an empty type, which fails.
-  if (annotated_type.id() == "empty")
-    return true;
+expr2tc python_optional_struct(const expr2tc &value, const namespacet &ns)
+{
+  const type2tc type = ns.follow(value->type);
+  if (is_optional_struct(type))
+    return value;
+  if (!is_pointer_type(type))
+    return expr2tc();
+  const type2tc pointee = ns.follow(to_pointer_type(type).subtype);
+  return is_optional_struct(pointee) ? dereference2tc(pointee, value)
+                                     : expr2tc();
+}
 
-  if (
-    annotated_type.id() == "pointer" &&
-    annotated_type.subtype().id() == "empty")
-    return true;
+expr2tc python_none_check(const expr2tc &value, const namespacet &ns)
+{
+  const expr2tc optional = python_optional_struct(value, ns);
+  if (!is_nil_expr(optional))
+    return member2tc(get_bool_type(), optional, "is_none");
+  return is_pointer_type(ns.follow(value->type))
+           ? equality2tc(value, gen_zero(value->type))
+           : expr2tc();
+}
 
-  if (annotated_type.id() == "struct")
-  {
-    const struct_typet &struct_type = to_struct_type(annotated_type);
-    const std::string &tag = struct_type.tag().as_string();
-    if (tag.rfind("tag-Optional_", 0) == 0)
-      return true;
-  }
-
-  return false;
+bool should_skip_type_assertion(const type2tc &annotated_type)
+{
+  // migrate_type gives an empty type for a missing or unresolved annotation;
+  // gen_zero has no value of one.
+  return is_nil_type(annotated_type) || is_empty_type(annotated_type) ||
+         (is_pointer_type(annotated_type) &&
+          is_empty_type(to_pointer_type(annotated_type).subtype)) ||
+         is_optional_struct(annotated_type);
 }
 
 void set_python_aggregate_kind(typet &type, const irep_idt &kind)

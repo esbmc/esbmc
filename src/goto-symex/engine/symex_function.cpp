@@ -68,6 +68,18 @@ bool is_terminating_call(const irep_idt &identifier)
   return terminators.count(trailing_symbol_name(identifier)) != 0;
 }
 
+// Whether symex_assign can assign to \p e. `&x`, a decayed array or `p + 1`
+// is held in no variable, so an unknown call cannot invalidate it either.
+bool is_assignable(const expr2tc &e)
+{
+  if (is_typecast2t(e))
+    return is_assignable(to_typecast2t(e).from);
+  if (is_if2t(e))
+    return is_assignable(to_if2t(e).true_value) &&
+           is_assignable(to_if2t(e).false_value);
+  return is_lvalue(e);
+}
+
 // A function declared noreturn does not return to its caller (C11 6.7.4p8),
 // so with no body to run, a call to it ends the path. Not so for longjmp and
 // the thread exits: control goes on at setjmp or in the other threads, which
@@ -208,7 +220,7 @@ void goto_symext::havoc_bodyless_call_writes(
     // A string literal, a function or a const static is not written.
     if (
       !is_symbol2t(target.object) || is_code_type(target.object->type) ||
-      dereferencet::is_read_only(target.object, ns))
+      is_read_only(target.object))
       continue;
     symex_assign(
       code_assign2tc(target.object, gen_nondet(target.object->type)),
@@ -219,6 +231,49 @@ void goto_symext::havoc_bodyless_call_writes(
       interval_domain_state->havoc_rec(
         symbol2tc(get_empty_type(), to_symbol2t(target.object).thename));
   }
+}
+
+void goto_symext::havoc_bodyless_targets(
+  const code_function_call2t &call,
+  const std::list<std::pair<guard2tc, expr2tc>> &targets)
+{
+  if (!options.get_bool_option("havoc-undefined-functions"))
+  {
+    for (const auto &target : targets)
+    {
+      const std::string &id = to_symbol2t(target.second).thename.as_string();
+      log_warning(
+        "no body for function {}", id.substr(id.find_last_of('@') + 1));
+    }
+    return;
+  }
+
+  // Each target writes under its own guard, so this state stays the one
+  // where the pointer reaches none of them.
+  const guard2tc entry = cur_state->guard;
+  expr2tc reached = gen_false_expr();
+  for (const auto &[guard, target] : targets)
+  {
+    expr2tc g = guard.as_expr();
+    cur_state->rename(g);
+    do_simplify(g);
+    cur_state->guard.add(g);
+    code_function_call2t direct = call;
+    direct.function = target;
+    havoc_bodyless_call_writes(direct, to_symbol2t(target).thename);
+    assign_nondet_call_result(call.ret, cur_state->guard);
+    cur_state->guard = entry;
+    reached = or2tc(reached, g);
+  }
+
+  // With no target that has a body, the call goes on in this state.
+  if (targets.empty() || cur_state->top().cur_function_ptr_targets.empty())
+    return;
+  statet::merge_state_listt &merge_state_list =
+    cur_state->top().merge_state_map[std::next(cur_state->source.pc)];
+  merge_state_list.emplace_back(*cur_state);
+  snapshot_interval_domain(merge_state_list.back());
+  merge_state_list.back().guard.add(reached);
 }
 
 void goto_symext::recursion_bound(
@@ -728,9 +783,9 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
      */
     if (options.get_bool_option("unknown-method-args-check"))
     {
-      for (auto argument : call.operands)
+      for (const expr2tc &argument : call.operands)
       {
-        if (is_pointer_type(argument->type))
+        if (is_pointer_type(argument->type) && is_assignable(argument))
         {
           // Create an invalid pointer
           type2tc ptr_type = pointer_type2tc(get_empty_type());
@@ -809,22 +864,48 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   havoc_parameters(interval_domain_state, function_type);
 }
 
+// Whether calls through @p type must pass exactly its parameters. A C
+// prototype fixes them even when there are none, as in `int (*)(void)`; an
+// unprototyped `int (*)()` or a variadic type does not (#40).
+static bool fixes_arity(const code_type2t &type)
+{
+  if (type.ellipsis)
+    return false;
+  return !type.arguments.empty() ||
+         (type.prototyped && config.language.lid == language_idt::C);
+}
+
+// Whether one return type is floating-point and the other an integer, so the
+// caller would read the value in the wrong format. Pointer and integer returns
+// keep the interchange the arguments allow (#40).
+static bool returns_differ_in_kind(const type2tc &a, const type2tc &b)
+{
+  auto is_float = [](const type2tc &t) {
+    return is_floatbv_type(t) || is_fixedbv_type(t);
+  };
+  return is_number_type(a) && is_number_type(b) && is_float(a) != is_float(b);
+}
+
 // True if a function of type `candidate` may be called through a function
 // pointer whose declared pointed-to type is `declared_type`. Mirrors CBMC's
-// remove_function_pointers signature check, adapted to ESBMC's representation
-// in which an unprototyped `void (*)()` is indistinguishable from a prototyped
-// `void (*)(void)` (both carry no arguments and no ellipsis). Such pointers are
-// treated as matching any target, preserving ESBMC's permissive K&R dispatch
-// (regression/esbmc/function_deref_{2,3,4}). Return types are intentionally not
-// compared, to avoid pruning the common void*/typed-pointer casts.
+// remove_function_pointers signature check. An unprototyped `void (*)()`
+// matches any target, preserving ESBMC's permissive K&R dispatch
+// (regression/esbmc/function_deref_{2,3,4}); in C a prototyped
+// `void (*)(void)` does not. Return types are compared in C only where one is
+// an integer and the other floating-point, so the common void*/typed-pointer
+// casts still match.
 static bool function_is_type_compatible(
   const code_type2t &declared_type,
   const code_type2t &candidate,
   const namespacet &ns)
 {
-  // An unprototyped (`void (*)()`) or variadic pointer does not pin the
-  // argument count, so any target is admissible.
-  if (declared_type.arguments.empty() || declared_type.ellipsis)
+  if (
+    config.language.lid == language_idt::C &&
+    returns_differ_in_kind(declared_type.ret_type, candidate.ret_type))
+    return false;
+
+  // A pointer that does not fix the argument count admits any target.
+  if (!fixes_arity(declared_type))
     return true;
 
   // A variadic or unprototyped target accepts the declared arguments.
@@ -908,13 +989,19 @@ get_function_list(const expr2tc &expr)
   return l;
 }
 
-void goto_symext::assign_nondet_call_result(const expr2tc &ret)
+void goto_symext::assign_nondet_call_result(
+  const expr2tc &ret,
+  const guard2tc &guard)
 {
   if (is_nil_expr(ret))
     return;
-  symex_assign(code_assign2tc(
-    ret,
-    symbol2tc(ret->type, "nondet$symex::" + i2string(get_nondet_counter()++))));
+  symex_assign(
+    code_assign2tc(
+      ret,
+      symbol2tc(
+        ret->type, "nondet$symex::" + i2string(get_nondet_counter()++))),
+    false,
+    guard);
 }
 
 void goto_symext::claim_compatible_target(const guard2tc &guard)
@@ -1080,18 +1167,16 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   assert(std::all_of(l.begin(), l.end(), maybe_called_symbol_is_code));
 
   // Store.
+  std::list<std::pair<guard2tc, expr2tc>> bodiless;
   for (auto &it : l)
   {
     const symbol2t &sym = to_symbol2t(it.second);
     goto_functionst::function_mapt::const_iterator fit =
       goto_functions.function_map.find(sym.thename);
 
-    const std::string pretty_name = sym.thename.as_string().substr(
-      sym.thename.as_string().find_last_of('@') + 1);
-
     if (fit == goto_functions.function_map.end() || !fit->second.body_available)
     {
-      log_warning("no body for function {}", pretty_name);
+      bodiless.push_back(it);
 
       continue; // XXX, find out why this fires on SV-COMP 14 benchmark
       // 32_7a_cilled_true_linux-3.8-rc1-drivers--ata--pata_legacy.ko-main.cil.out.c
@@ -1114,6 +1199,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     do_simplify(guardexpr);
     new_state.guard.add(guardexpr);
   }
+  havoc_bodyless_targets(call, bodiless);
 
   cur_state->top().function_ptr_call_loc = cur_state->source.pc;
   cur_state->top().function_ptr_combine_target = cur_state->source.pc;

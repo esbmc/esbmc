@@ -1,0 +1,6 @@
+CORE
+main.py
+--multi-property
+^VERIFICATION FAILED$
+^\s*FAILED\s+\[.*TypeError
+^\s*FAILED\s+\[global\.assertion\.\d+\]\s+line\s+18\s+assertion

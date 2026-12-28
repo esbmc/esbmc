@@ -1,0 +1,4 @@
+regression/python/github_12711_ctor
+regression/python/github_12711_ctor_fail
+regression/python/github_12711_raise_repr
+regression/python/github_12711_raise_repr_fail

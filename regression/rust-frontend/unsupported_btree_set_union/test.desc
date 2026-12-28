@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^unsupported Rust local type at .*main\.rs:6:13: 6:24$
+^ERROR: CONVERSION ERROR$

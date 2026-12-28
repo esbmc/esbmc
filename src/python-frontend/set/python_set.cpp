@@ -1,4 +1,8 @@
 #include <python-frontend/set/python_set.h>
+#include <python-frontend/converter/converter_internal.h>
+#include <python-frontend/function_call/expr.h>
+#include <python-frontend/json_utils.h>
+#include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python-list/python_list.h>
@@ -12,6 +16,8 @@
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
 #include <util/lang/c_typecast.h>
+#include <algorithm>
+#include <set>
 
 using namespace python_expr;
 
@@ -21,6 +27,89 @@ namespace
 exprt build_size_inc(const exprt &v)
 {
   return build_add(v, gen_one(size_type()), size_type());
+}
+
+// Whether the set or list @p e records an int, float or bool element.
+bool records_number(python_converter &converter, const exprt &e)
+{
+  if (!e.is_symbol())
+    return false;
+  const std::string &id = e.identifier().as_string();
+  const auto &registry = converter.get_element_type_registry();
+  return registry.numeric_element_type(id) != typet() ||
+         registry.mixes_str_and_number(id);
+}
+
+// Records on @p result the element types of @p a and @p b when both record a
+// number, so a set operation on @p result also compares numbers by value. The
+// entries are copied rather than joined: a single double would claim that an
+// int element of a mixed set is a float.
+void record_shared_number(
+  python_converter &converter,
+  const symbolt &result,
+  const exprt &a,
+  const exprt &b)
+{
+  if (!a.is_symbol() || !b.is_symbol())
+    return;
+  auto &registry = converter.get_element_type_registry();
+  const std::string &a_id = a.identifier().as_string();
+  const std::string &b_id = b.identifier().as_string();
+  if (
+    registry.numeric_element_type(a_id) == typet() ||
+    registry.numeric_element_type(b_id) == typet())
+    return;
+  registry.assign_from(a_id, result.id.as_string());
+  if (b_id != a_id)
+    registry.append_from(b_id, result.id.as_string());
+}
+
+// The function of `elem in set` for a PyObject *elem, and its arguments after
+// the set. __ESBMC_set_contains_obj equates 1, 1.0 and True. It is used only
+// when @p a or @p b records a number: an element read from a list has a
+// symbolic type, which would put every lookup through a floating-point compare.
+void set_contains_args(
+  python_converter &converter,
+  code_function_callt &call,
+  const exprt &elem,
+  const exprt &a,
+  const exprt &b)
+{
+  const bool by_number =
+    records_number(converter, a) || records_number(converter, b);
+  const symbolt *func = converter.symbol_table().find_symbol(
+    by_number ? "c:@F@__ESBMC_set_contains_obj" : "c:@F@__ESBMC_list_contains");
+  assert(func);
+  call.function() = build_symbol(*func);
+  if (!by_number)
+  {
+    call.arguments().push_back(
+      build_deref_member(elem, "value", pointer_typet(empty_typet())));
+    call.arguments().push_back(
+      build_deref_member(elem, "type_id", size_type()));
+    call.arguments().push_back(build_deref_member(elem, "size", size_type()));
+    return;
+  }
+  const type_handler &th = converter.get_type_handler();
+  call.arguments().push_back(elem);
+  call.arguments().push_back(th.tagged_scalar_type_id(long_long_int_type()));
+  call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
+  call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
+}
+
+// Whether @p node names frozenset: `frozenset` or `FrozenSet`, subscripted,
+// reached as an attribute or called.
+bool names_frozenset(const nlohmann::json &node)
+{
+  if (!node.is_object())
+    return false;
+  const std::string kind = node.value("_type", "");
+  if (kind == "Subscript" || kind == "Call")
+    return names_frozenset(
+      node.value(kind == "Call" ? "func" : "value", nlohmann::json()));
+  const std::string name =
+    kind == "Attribute" ? node.value("attr", "") : node.value("id", "");
+  return name == "frozenset" || name == "FrozenSet";
 }
 } // namespace
 
@@ -58,6 +147,25 @@ symbolt &python_set::create_set_list()
   return list_symbol;
 }
 
+bool python_set::compares_by_value(const typet &type) const
+{
+  const auto is_scalar = [](const typet &t) {
+    return is_number(t) || t.is_bool();
+  };
+  if (type_utils::is_string_type(type))
+    return !converter_.may_hold_nul_str();
+  if (converter_.get_tuple_handler().is_tuple_type(type))
+  {
+    const auto &members = to_struct_type(type).components();
+    return std::all_of(members.begin(), members.end(), [&](const auto &m) {
+      return is_scalar(m.type());
+    });
+  }
+  // An array that is no str is a bytes.
+  return is_scalar(type) || type.is_array() || type_utils::is_none_type(type) ||
+         converter_.is_user_class_pointer(type);
+}
+
 exprt python_set::get()
 {
   symbolt &set_symbol = create_set_list();
@@ -66,25 +174,45 @@ exprt python_set::get()
   // Create a python_list helper to reuse push functionality
   python_list list_helper(converter_, set_value_);
 
-  // Track unique elements (sets don't allow duplicates)
-  std::set<exprt> elements;
+  // Literals are told apart here; any other element may equal an earlier one
+  // only at run time.
+  std::set<exprt> earlier;
+  bool only_literals = true;
+  bool comparable = true;
 
   for (auto &e : set_value_["elts"])
   {
-    exprt elem = converter_.get_expr(e);
-    converter_.refuse_skipped_hash(
-      elem.type(), "set or dict hashing", converter_.get_location_from_decl(e));
+    exprt elem = list_helper.as_object_reference(
+      set_value_,
+      to_value_expr(
+        converter_.get_expr_without_lhs(e), converter_.name_space()));
+    const locationt loc = converter_.get_location_from_decl(e);
+    converter_.refuse_skipped_hash(elem.type(), "set or dict hashing", loc);
 
-    // Skip duplicates
-    if (elements.count(elem))
+    only_literals = only_literals && (e["_type"] == "Constant" ||
+                                      python_frontend::literal_int_value(e));
+    comparable = comparable && compares_by_value(elem.type());
+    const bool repeated = !earlier.insert(elem).second;
+    if (repeated && (only_literals || !comparable))
       continue;
 
-    elements.insert(elem);
-
-    // Use list push functionality
-    exprt set_push_func_call =
-      list_helper.build_push_list_call(set_symbol, set_value_, elem);
-    converter_.add_instruction(set_push_func_call);
+    const exprt set_expr = build_symbol(set_symbol);
+    if (
+      !comparable || &e == &set_value_["elts"].front() ||
+      (only_literals &&
+       !list_helper.may_equal_other_number_type(elem, set_expr)))
+      converter_.add_instruction(
+        list_helper.build_push_list_call(set_symbol, set_value_, elem));
+    else
+    {
+      elem = converter_.hoist_side_effecting_operand(elem, e, "$set_elem$");
+      code_ifthenelset guard;
+      guard.location() = loc;
+      guard.cond() = not_exprt(list_helper.contains(elem, set_expr));
+      guard.then_case() =
+        to_code(list_helper.build_push_list_call(set_symbol, set_value_, elem));
+      converter_.add_instruction(guard);
+    }
 
     // Track type information
     converter_.get_element_type_registry().record(
@@ -114,7 +242,6 @@ exprt python_set::get_from_iterable(
 
   python_list list_helper(converter_, element);
   const type_handler &th = converter_.get_type_handler();
-  const typet list_type = th.get_list_type();
 
   // Fast path for concrete string literals to avoid symbolic loop expansion.
   if (iterable.id() == "string-constant")
@@ -144,7 +271,7 @@ exprt python_set::get_from_iterable(
 
   // Determine length expression for the iterable
   exprt length_expr;
-  if (iterable.type() == list_type)
+  if (type_handler::is_list_type(iterable.type()))
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
@@ -169,7 +296,8 @@ exprt python_set::get_from_iterable(
     length_expr = build_symbol(len_sym);
   }
   else if (
-    iterable.type().is_array() && iterable.type().subtype() == char_type())
+    iterable.type().is_array() &&
+    type_utils::is_char_integer(iterable.type().subtype()))
   {
     const array_typet &arr_type = to_array_type(iterable.type());
     // V.1k keystone (W): build `size - 1` in IREP2. The array dimension is not
@@ -187,7 +315,8 @@ exprt python_set::get_from_iterable(
     length_expr = migrate_expr_back(sub2tc(size2->type, size2, one2));
   }
   else if (
-    iterable.type().is_pointer() && iterable.type().subtype() == char_type())
+    iterable.type().is_pointer() &&
+    type_utils::is_char_integer(iterable.type().subtype()))
   {
     // Use bounded length from runtime to avoid unbounded strlen
     const symbolt *strlen_bounded =
@@ -279,10 +408,9 @@ exprt python_set::get_from_iterable(
 
     exprt elem_expr;
     bool use_pyobject = false;
-    const symbolt *contains_func = nullptr;
     const symbolt *push_obj_func = nullptr;
     symbolt *elem_obj_sym = nullptr;
-    if (iterable.type() == list_type)
+    if (type_handler::is_list_type(iterable.type()))
     {
       // Build list_at call (cannot use python_list::build_list_at_call here)
       pointer_typet obj_type(th.get_list_element_type());
@@ -327,16 +455,13 @@ exprt python_set::get_from_iterable(
       list_at_call.location() = loc;
       loop_body.copy_to_operands(list_at_call);
 
-      if (elem_type == any_type())
+      if (python_expr::is_void_pointer(elem_type))
       {
         use_pyobject = true;
-        contains_func =
-          converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains");
         push_obj_func = converter_.symbol_table().find_symbol(
           "c:@F@__ESBMC_list_push_object");
-        if (!contains_func || !push_obj_func)
-          throw std::runtime_error(
-            "__ESBMC_list_contains/__ESBMC_list_push_object not found");
+        if (!push_obj_func)
+          throw std::runtime_error("__ESBMC_list_push_object not found");
 
         elem_obj_sym = &tmp_obj;
       }
@@ -356,7 +481,8 @@ exprt python_set::get_from_iterable(
       }
     }
     else if (
-      iterable.type().is_array() && iterable.type().subtype() == char_type())
+      iterable.type().is_array() &&
+      type_utils::is_char_integer(iterable.type().subtype()))
     {
       exprt array_index =
         build_index(iterable, build_symbol(idx_sym), char_type());
@@ -396,7 +522,6 @@ exprt python_set::get_from_iterable(
       loop_body.copy_to_operands(contains_decl);
 
       code_function_callt contains_call;
-      contains_call.function() = build_symbol(*contains_func);
       contains_call.lhs() = build_symbol(contains_result);
       contains_call.arguments().push_back(
         is_pointer_type(migrate_symbol_type(set_symbol))
@@ -404,12 +529,8 @@ exprt python_set::get_from_iterable(
           : build_address_of(build_symbol(set_symbol)));
 
       const exprt elem_obj = build_symbol(*elem_obj_sym);
-      contains_call.arguments().push_back(
-        build_deref_member(elem_obj, "value", pointer_typet(empty_typet())));
-      contains_call.arguments().push_back(
-        build_deref_member(elem_obj, "type_id", size_type()));
-      contains_call.arguments().push_back(
-        build_deref_member(elem_obj, "size", size_type()));
+      set_contains_args(
+        converter_, contains_call, elem_obj, iterable, iterable);
 
       contains_call.type() = bool_type();
       contains_call.location() = loc;
@@ -482,6 +603,7 @@ exprt python_set::build_set_difference_call(
 {
   symbolt &result_set = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result_set, false, element);
+  record_shared_number(converter_, result_set, lhs, lhs);
   return build_symbol(result_set);
 }
 
@@ -492,6 +614,7 @@ exprt python_set::build_set_intersection_call(
 {
   symbolt &result_set = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result_set, true, element);
+  record_shared_number(converter_, result_set, lhs, rhs);
   return build_symbol(result_set);
 }
 
@@ -534,12 +657,10 @@ exprt python_set::build_set_union_call(
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
   const symbolt *at_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_at");
-  const symbolt *contains_func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains");
   const symbolt *push_obj_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_push_object");
 
-  assert(size_func && at_func && contains_func && push_obj_func);
+  assert(size_func && at_func && push_obj_func);
 
   // Get size of RHS set
   symbolt &n_sym = converter_.create_tmp_symbol(
@@ -594,18 +715,12 @@ exprt python_set::build_set_union_call(
   body.copy_to_operands(contains_decl);
 
   code_function_callt contains_call;
-  contains_call.function() = build_symbol(*contains_func);
   contains_call.lhs() = build_symbol(contains_result);
   contains_call.arguments().push_back(build_symbol(result_set));
 
   // Extract element value/type_id/size from (*elem) (V.3).
   const exprt elem = build_symbol(elem_sym);
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "value", pointer_typet(empty_typet())));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "type_id", size_type()));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "size", size_type()));
+  set_contains_args(converter_, contains_call, elem, lhs, rhs);
 
   contains_call.type() = bool_type();
   contains_call.location() = loc;
@@ -645,6 +760,7 @@ exprt python_set::build_set_union_call(
   loop.copy_to_operands(cond, body);
   converter_.add_instruction(loop);
 
+  record_shared_number(converter_, result_set, lhs, rhs);
   return build_symbol(result_set);
 }
 
@@ -664,11 +780,9 @@ void python_set::emit_filtered_extend(
   contextt &symtab = converter.symbol_table();
   const symbolt *size_func = symtab.find_symbol("c:@F@__ESBMC_list_size");
   const symbolt *at_func = symtab.find_symbol("c:@F@__ESBMC_list_at");
-  const symbolt *contains_func =
-    symtab.find_symbol("c:@F@__ESBMC_list_contains");
   const symbolt *push_obj_func =
     symtab.find_symbol("c:@F@__ESBMC_list_push_object");
-  assert(size_func && at_func && contains_func && push_obj_func);
+  assert(size_func && at_func && push_obj_func);
 
   locationt loc = converter.get_location_from_decl(element);
 
@@ -717,16 +831,10 @@ void python_set::emit_filtered_extend(
   body.copy_to_operands(code_declt(build_symbol(contains_result)));
 
   code_function_callt contains_call;
-  contains_call.function() = build_symbol(*contains_func);
   contains_call.lhs() = build_symbol(contains_result);
   contains_call.arguments().push_back(as_ptr(ref_expr));
   const exprt elem = build_symbol(elem_sym);
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "value", pointer_typet(empty_typet())));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "type_id", size_type()));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "size", size_type()));
+  set_contains_args(converter, contains_call, elem, source_expr, ref_expr);
   contains_call.type() = bool_type();
   contains_call.location() = loc;
   body.copy_to_operands(contains_call);
@@ -793,9 +901,7 @@ exprt python_set::build_set_relation_call(
 
   const symbolt *size_func = symtab.find_symbol("c:@F@__ESBMC_list_size");
   const symbolt *at_func = symtab.find_symbol("c:@F@__ESBMC_list_at");
-  const symbolt *contains_func =
-    symtab.find_symbol("c:@F@__ESBMC_list_contains");
-  assert(size_func && at_func && contains_func);
+  assert(size_func && at_func);
 
   symbolt &n_sym = converter_.create_tmp_symbol(
     element, "$" + method_name + "_n$", size_type(), gen_zero(size_type()));
@@ -838,16 +944,10 @@ exprt python_set::build_set_relation_call(
   body.copy_to_operands(code_declt(build_symbol(in)));
 
   code_function_callt contains_call;
-  contains_call.function() = build_symbol(*contains_func);
   contains_call.lhs() = build_symbol(in);
   contains_call.arguments().push_back(container);
   const exprt elem = build_symbol(elem_sym);
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "value", pointer_typet(empty_typet())));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "type_id", size_type()));
-  contains_call.arguments().push_back(
-    build_deref_member(elem, "size", size_type()));
+  set_contains_args(converter_, contains_call, elem, self, other);
   contains_call.type() = bool_type();
   contains_call.location() = loc;
   body.copy_to_operands(contains_call);
@@ -923,18 +1023,20 @@ exprt python_set::handle_operations(
   exprt &rhs,
   const nlohmann::json &element)
 {
-  const type_handler &type_handler = converter.get_type_handler();
-  typet list_type = type_handler.get_list_type();
+  const typet list_type = converter.get_type_handler().get_list_type();
 
   // Ensure both operands are lists (sets are represented as lists)
-  if (lhs.type() != list_type || rhs.type() != list_type)
+  if (
+    !type_handler::is_list_type(lhs.type()) ||
+    !type_handler::is_list_type(rhs.type()))
     return nil_exprt();
 
   // Resolve function calls to temporary variables
   auto resolve_list_call = [&](exprt &expr) -> bool {
     if (
       expr.id().as_string() != "sideeffect" ||
-      expr.get("statement") != "function_call" || expr.type() != list_type)
+      expr.get("statement") != "function_call" ||
+      !type_handler::is_list_type(expr.type()))
       return false;
 
     locationt location = converter.get_location_from_decl(element);
@@ -966,6 +1068,8 @@ exprt python_set::handle_operations(
   resolve_list_call(rhs);
 
   python_set set_handler(converter, element);
+  if (const symbolt *target = set_handler.in_place_target(op, lhs))
+    return set_handler.update_in_place(*target, op, lhs, rhs);
 
   // Map Python set operations to internal functions
   if (op == "Sub") // Set difference: a - b
@@ -980,6 +1084,55 @@ exprt python_set::handle_operations(
   return nil_exprt();
 }
 
+const symbolt *
+python_set::in_place_target(const std::string &op, const exprt &lhs)
+{
+  static const std::set<std::string> set_ops = {
+    "BitOr", "BitAnd", "Sub", "BitXor"};
+  if (set_value_.value("_type", "") != "AugAssign" || !set_ops.count(op))
+    return nullptr;
+  // A frozenset has no in-place operators: `fs |= t` binds fs to a new
+  // frozenset and leaves an alias of the old one unchanged.
+  const nlohmann::json &target = set_value_["target"];
+  if (target.value("_type", "") == "Name")
+  {
+    const nlohmann::json decl = json_utils::find_var_decl(
+      target.value("id", ""),
+      converter_.current_function_name(),
+      converter_.ast());
+    if (
+      decl.is_object() &&
+      (names_frozenset(decl.value("annotation", nlohmann::json())) ||
+       names_frozenset(decl.value("value", nlohmann::json()))))
+      return nullptr;
+  }
+  return python_list(converter_, set_value_).in_place_target(lhs, set_value_);
+}
+
+exprt python_set::update_in_place(
+  const symbolt &target,
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const exprt self = build_symbol(target);
+  // As set.update: push each element of rhs that self lacks.
+  if (op == "BitOr")
+    emit_filtered_extend(converter_, rhs, self, target, false, set_value_);
+  else
+  {
+    // The result is built apart first, so rhs may be self.
+    const exprt result =
+      op == "Sub" ? build_set_difference_call(self, rhs, set_value_)
+      : op == "BitAnd"
+        ? build_set_intersection_call(self, rhs, set_value_)
+        : build_set_symmetric_difference_call(self, rhs, set_value_);
+    python_list(converter_, set_value_)
+      .replace_items(target, result, set_value_);
+  }
+  return lhs;
+}
+
 exprt python_set::build_set_symmetric_difference_call(
   const exprt &lhs,
   const exprt &rhs,
@@ -990,5 +1143,6 @@ exprt python_set::build_set_symmetric_difference_call(
   symbolt &result = create_set_list();
   emit_filtered_extend(converter_, lhs, rhs, result, false, element);
   emit_filtered_extend(converter_, rhs, lhs, result, false, element);
+  record_shared_number(converter_, result, lhs, rhs);
   return build_symbol(result);
 }

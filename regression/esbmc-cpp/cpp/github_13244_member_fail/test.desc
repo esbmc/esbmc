@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+^\s+FAILED\s+\[main\.assertion\.\d+\]\s+line\s+21\s
+^VERIFICATION FAILED$

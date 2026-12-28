@@ -179,6 +179,13 @@ public:
   void record_guard_definition(const expr2tc &guard_expr, const expr2tc &rhs);
 
   /**
+   *  \p cond with the guard symbols its connectives join replaced by what
+   *  they stand for. Paths merged at a label leave such a disjunction. At most
+   *  \p budget nodes are visited; the rest keep their symbols.
+   */
+  expr2tc expand_guard_symbols(const expr2tc &cond, size_t &budget) const;
+
+  /**
    *  Pass \p visit each branch condition among the latest conjuncts of the
    *  path guard, with guard symbols replaced by what they stand for.
    */
@@ -193,8 +200,18 @@ public:
   simplify_assumptions::sourcet path_conditions() const
   {
     return [this](const simplify_assumptions::visitort &visit) {
-      for_each_path_condition(visit);
+      for_each_path_condition([this, &visit](const expr2tc &cond) {
+        expr2tc canonical = cond;
+        chase_copies(canonical);
+        visit(canonical);
+      });
     };
+  }
+
+  /** What path_conditions() states conditions over: copies resolved. */
+  simplify_assumptions::canonicalt canonicaliser() const
+  {
+    return [this](expr2tc &e) { chase_copies(e); };
   }
 
   /**
@@ -215,10 +232,10 @@ public:
   /**
    *  Record a copy chain for chase_copies after an unconditional
    *  assignment, when the rhs is a stable value: a (possibly
-   *  typecast) L2 symbol, or a pure bitvector computation over such
-   *  leaves. The rhs is canonicalized through existing chains first
-   *  and dropped if the canonical form exceeds
-   *  max_copy_definition_nodes.
+   *  typecast) L2 symbol, or a pure bitvector computation or
+   *  condition over such leaves. The rhs is canonicalized through
+   *  existing chains first, kept as it is if the canonical form exceeds
+   *  max_copy_definition_nodes, and dropped if it exceeds that itself.
    *  @param renamed_lhs L2 symbol generation just assigned.
    *  @param rhs Renamed, simplified assignment rhs.
    */
@@ -430,6 +447,14 @@ protected:
     bool user_assertion = false);
 
   /**
+   *  Whether an earlier base case of this k-step run already violated the claim
+   *  \p msg of the current instruction. The closing phases then neither assert
+   *  it, which would keep them from ever holding, nor assume it, as it is
+   * false.
+   */
+  bool is_settled_violation(const std::string &msg) const;
+
+  /**
    *  Record a verdict for the claim being symbolically executed.
    *  Used for claims symex discharges itself, so that they are reported once
    *  per run alongside the ones the solver discharges, rather than once per
@@ -557,6 +582,10 @@ protected:
   /// Whether the inductive step assumes the claim at the current pc after
   /// asserting it.
   bool claim_strengthens_inductive_step();
+  /// Whether an earlier diagnostic pass of the inductive step failed to prove
+  /// the claim \p msg at the current pc. Later passes neither check nor assume
+  /// it.
+  bool diagnosed_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
 
@@ -643,8 +672,10 @@ protected:
   virtual void symex_function_call_code(const expr2tc &call);
 
   /** Assign a fresh nondet value to @p ret, the result of a call that symex
-   *  skips; a nil @p ret is left alone. */
-  void assign_nondet_call_result(const expr2tc &ret);
+   *  skips, where @p guard holds; a nil @p ret is left alone. */
+  void assign_nondet_call_result(
+    const expr2tc &ret,
+    const guard2tc &guard = guard2tc());
 
   /** Report a call to @p identifier, which has no body, and model what it
    *  writes: nothing by default, or under --havoc-undefined-functions a nondet
@@ -652,6 +683,15 @@ protected:
   void havoc_bodyless_call_writes(
     const code_function_call2t &call,
     const irep_idt &identifier);
+
+  /** Reports the @p targets of a function-pointer @p call that have no body.
+   *  Under --havoc-undefined-functions, also models the call reaching each as
+   *  a direct call to it under its guard: the writes of
+   *  havoc_bodyless_call_writes and a nondet result. The paths that reach
+   *  them join the call's other targets after the call (#12005). */
+  void havoc_bodyless_targets(
+    const code_function_call2t &call,
+    const std::list<std::pair<guard2tc, expr2tc>> &targets);
 
   /**
    *  Model a call to a "__ESBMC_uninterpreted_*" or "__CPROVER_uninterpreted_*"
@@ -1309,6 +1349,9 @@ protected:
   void replace_valid_object(expr2tc &expr);
   void replace_dynamic_size(expr2tc &expr);
   void default_replace_dynamic_allocation(expr2tc &expr);
+  /** Turn `obj.*pm` into the member access it selects.
+   *  @return False, leaving \p expr as it was, if `pm` has no known value. */
+  bool resolve_ptr_mem(expr2tc &expr);
 
   /**
    *  Decide if symbol is valid or not.
@@ -1898,9 +1941,10 @@ protected:
   /** Write through each %n operand `formatter` recorded the number of
    *  characters output before it (C11 7.21.6.1p8). */
   void assign_printf_percent_n(const printf_formattert &formatter);
-  /** Fold each char-array argument with a static initializer to a string
-   *  constant, which printf_formattert can measure. */
-  void fold_printf_char_arrays(std::list<expr2tc> &args);
+  /** The string the renamed `arg` points to, as a constant, when it points
+   *  into a char array whose current elements are constant up to a NUL;
+   *  otherwise `arg` itself. */
+  expr2tc fold_printf_char_array(const expr2tc &arg);
   /** Run `formatter` over an unrenamed printf-family call; false when the
    *  format is not a constant. `constant_args` is set when every argument
    *  is a constant. */
@@ -2109,6 +2153,9 @@ protected:
   bool claim_skips_deferred = false;
   /** Set while claim() handles a user claim --check-vacuity probes. */
   bool claim_probes_vacuity = false;
+  /// The source-level pointer the dereference check being claimed is about;
+  /// nil for any other claim.
+  expr2tc claim_pointer;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -2277,9 +2324,23 @@ protected:
    *  a call to dereference (in INTERNAL mode) completes. */
   std::list<dereference_callbackt::internal_item> internal_deref_items;
 
+  /** The free values that stand for unresolvable locations read since the last
+   *  step that may have changed memory. Symex runs through every step between
+   *  two reads on any path, so no path writes between a read and its entry's
+   *  reuse (#5369). */
+  std::vector<std::pair<dereference_callbackt::read_locationt, expr2tc>>
+    unresolved_reads;
+
+  /** Drop unresolved_reads if a pointer may reach \p object, which is written
+   *  or whose lifetime changes. */
+  void forget_unresolved_reads(const irep_idt &object);
+
   /** Fail an intrinsic's write to @p object, made when @p cond holds, if the
    *  object is read-only, as valid_check does for a WRITE-mode dereference. */
   void check_read_only_write(const expr2tc &object, const expr2tc &cond);
+
+  /** dereferencet::is_read_only in the current state. */
+  bool is_read_only(const expr2tc &object);
 
   /** An object an intrinsic writes, and the condition under which it does. */
   struct write_targett
@@ -2324,10 +2385,15 @@ protected:
   goto_symext &goto_symex;
   goto_symext::statet &state;
 
+  /// The pointer that \p expr, a part of the current instruction, dereferences
+  /// and symex evaluates as \p pointer; nil if it dereferences no such pointer.
+  expr2tc source_pointer(const expr2tc &expr, const expr2tc &pointer) const;
+
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 
@@ -2340,9 +2406,18 @@ protected:
 
   void rename(expr2tc &expr) override;
 
+  bool resolve_ptr_mem(expr2tc &expr) override;
+
+  expr2tc *unresolved_read(const read_locationt &location) override;
+
   void
   dump_internal_state(const std::list<struct internal_item> &data) override;
   bool is_live_variable(const expr2tc &sym) override;
+  bool is_immutable_now(const expr2tc &sym) override;
+
+  /// The active stack frame in which the level 1 variable \p sym is live, or
+  /// nullptr.
+  const goto_symex_statet::framet *live_frame(const expr2tc &sym) const;
 };
 
 namespace goto_symex_utils

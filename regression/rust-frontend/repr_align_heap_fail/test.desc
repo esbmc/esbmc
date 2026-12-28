@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: p as usize % 64 == 0
+^VERIFICATION FAILED$

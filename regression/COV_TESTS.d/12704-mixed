@@ -1,0 +1,4 @@
+regression/python/github_12704_mixed
+regression/python/github_12704_mixed_fail
+regression/python/github_12704_str_default_refused
+regression/python/github_12704_setdefault_refused

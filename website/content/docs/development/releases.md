@@ -44,8 +44,7 @@ git push
 
 > [!NOTE]
 >
-> You can do this from the GitHub UI as well. But for convenience I show the
-> commands.
+> You can also create the PR from the GitHub web interface.
 
 Make sure to change the title and body to your version number.
 
@@ -84,6 +83,9 @@ git push --tags
 > `esbmc-macos.zip` and `esbmc.info` assets already attached. You do **not**
 > need to run the workflow manually, create the release by hand, or upload any
 > artifacts yourself.
+
+To try the release build first, run the workflow by hand on a branch other than
+`master`: it builds and checks every platform but publishes nothing.
 
 ### Publish the Draft Release
 

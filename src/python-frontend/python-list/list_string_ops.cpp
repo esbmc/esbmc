@@ -1,4 +1,5 @@
 #include "python_list_internal.h"
+#include <python-frontend/string/char_utils.h>
 
 using namespace python_expr;
 
@@ -8,7 +9,8 @@ exprt python_list::build_split_list(
   const std::string &input,
   const std::string &separator,
   long long count,
-  bool from_right)
+  bool from_right,
+  bool bytes)
 {
   if (separator.empty())
   {
@@ -22,8 +24,8 @@ exprt python_list::build_split_list(
         "rsplit() with maxsplit and no separator is not supported");
 
     // Whitespace split: split on any whitespace and collapse runs.
-    auto is_space = [](char c) {
-      return std::isspace(static_cast<unsigned char>(c)) != 0;
+    auto is_space = [bytes](char c) {
+      return python_char_utils::is_space(static_cast<unsigned char>(c), !bytes);
     };
 
     if (count == 0)
@@ -227,7 +229,8 @@ exprt python_list::build_split_list(
   const exprt &input_expr,
   const std::string &separator,
   long long count,
-  bool from_right)
+  bool from_right,
+  bool bytes)
 {
   // For symbolic strings, we create a runtime call to __python_str_split
   // This function will handle the splitting at runtime with symbolic
@@ -243,8 +246,9 @@ exprt python_list::build_split_list(
 
   locationt location = converter.get_location_from_decl(call_node);
 
-  // Create function symbol for __python_str_split if it doesn't exist
-  const std::string func_name = "c:@F@__python_str_split";
+  // Create the split model's symbol if it doesn't exist
+  const std::string func_name =
+    bytes ? "c:@F@__python_bytes_split" : "c:@F@__python_str_split";
   const symbolt *func_symbol = converter.symbol_table().find_symbol(func_name);
 
   if (!func_symbol)

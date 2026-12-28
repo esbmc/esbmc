@@ -336,6 +336,13 @@ const struct group_opt_templ all_cmd_options[] = {
      "Tolerated iterations before the --ld-scan-watchdog assertion fails "
      "(default 8); keep <= the BMC --unwind so the assertion is reachable"}}},
 #endif
+#ifdef ENABLE_RUST_FRONTEND
+  {"Rust frontend",
+   {{"rust-edition",
+     boost::program_options::value<std::string>()->value_name(
+       "2015|2018|2021|2024"),
+     "Set the Rust edition of the source file (default: 2021)"}}},
+#endif
 #ifdef ENABLE_SOLIDITY_FRONTEND
   {"Solidity frontend",
    {{"sol",
@@ -507,6 +514,10 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Translate the GOTO program reachable from the entry function to Lean 4 "
      "(prototype; scalar fragment)"},
+    {"goto2lean-program",
+     NULL,
+     "With --goto2lean, print the entry function as data for the Lean "
+     "soundness proof in src/goto2lean/lean, with calls inlined"},
     {"generate-testcase",
      NULL,
      "If a solution is found, generates a testcase in XML"},
@@ -673,6 +684,10 @@ const struct group_opt_templ all_cmd_options[] = {
     {"k-step",
      boost::program_options::value<int>()->default_value(1)->value_name("nr"),
      "Set k increment (default is 1)"},
+    {"k-step-factor",
+     boost::program_options::value<int>()->default_value(1)->value_name("nr"),
+     "Multiply k by nr before adding --k-step (default is 1); with 2 and "
+     "--k-step 1, k is 1, 3, 7, 15, ..."},
     {"max-k-step",
      boost::program_options::value<int>()->default_value(50)->value_name("nr"),
      "Set max number of iteration (default is 50)"},
@@ -690,6 +705,11 @@ const struct group_opt_templ all_cmd_options[] = {
     {"unlimited-k-steps",
      NULL,
      "Remove the upper bound on the number of k-induction steps"},
+    {"abstract-nonlinear-step",
+     NULL,
+     "Try each inductive step first with products, quotients and remainders of "
+     "two non-constant integers as uninterpreted functions, and exactly only "
+     "if that proves nothing"},
     {"max-inductive-step",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Set max k value for the inductive step"},
@@ -927,7 +947,12 @@ const struct group_opt_templ all_cmd_options[] = {
      "Check assertion statements during symbolic execution"},
     {"smt-symex-assume",
      NULL,
-     "Check assume statements during symbolic execution"}}},
+     "Check assume statements during symbolic execution"},
+    {"smt-symex-probe-time-limit",
+     boost::program_options::value<int>()->value_name("ms"),
+     "Give up on each solver check the options above make after ms "
+     "milliseconds and keep both outcomes (Bitwuzla and Z3 only; the final "
+     "check has no limit)"}}},
   {"Property checking",
    {{"multi-property",
      NULL,
@@ -979,6 +1004,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "Affects --memory-leak-check; if both are enabled, the check for memory "
      "leaks is only performed for normal termination, that is, not for "
      "abort()"},
+    {"exit-memory-leak",
+     NULL,
+     "Affects --memory-leak-check; if both are enabled, the check for memory "
+     "leaks is also performed at exit() without an atexit() handler and at "
+     "_exit()"},
     {"no-reachable-memory-leak",
      NULL,
      "Exclude still reachable objects from --memory-leak-check"},
@@ -1069,8 +1099,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "from a small integer never aliases one"},
     {"max-symbolic-realloc-copy",
      boost::program_options::value<int>()->default_value(128)->value_name("nr"),
-     "Set maximum number of elements to copy symbolically in realloc (default "
-     "is 128)"},
+     "Set maximum number of elements realloc copies when their count is not "
+     "a constant (default is 128)"},
     {"max-quantifier-summary-nodes",
      boost::program_options::value<int>()->value_name("nr"),
      "Set maximum expression size when summarizing a function called inside "

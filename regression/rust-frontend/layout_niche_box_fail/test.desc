@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: \*old.unwrap\(\) == n
+^VERIFICATION FAILED$
