@@ -13,3 +13,4 @@ regression/python/tuple_remove_tuple_calls_fail
 regression/python/list_sort_inner_lists
 regression/python/list_sort_inner_lists_fail
 regression/python/sorted_inner_lists_reverse
+regression/python/sorted_inner_lists_reverse_fail
