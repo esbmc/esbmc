@@ -994,6 +994,7 @@ void interval_domaint::transform(
   const namespacet &ns)
 {
   (void)ns;
+  left_call_cycle = false;
 
   const goto_programt::instructiont &instruction = *from;
 
@@ -1125,6 +1126,7 @@ void interval_domaint::apply_return(
   // caller's own locals.
   if (const std::vector<expr2tc> *locals = ai.reentered_locals(caller, callee))
   {
+    left_call_cycle = true;
     for (const expr2tc &decl : *locals)
       havoc_rec(decl);
   }
@@ -1351,11 +1353,11 @@ bool interval_domaint::join(
   copy_if_needed();
 
   // Widen only where a cycle closes: a loop's back edge, or a call into a
-  // function's entry (recursion). Widening at a guard inside the body would
-  // throw away the bound the loop condition just gave.
+  // function's entry or a return from it (recursion). Widening at a guard
+  // inside the body would throw away the bound the loop condition just gave.
   const bool closes_cycle =
     (from->is_goto() && to->location_number <= from->location_number) ||
-    (from->is_function_call() && std::next(from) != to);
+    (from->is_function_call() && std::next(from) != to) || b.left_call_cycle;
 
   // Prevent short-circuit
   bool result = join(

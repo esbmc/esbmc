@@ -140,7 +140,7 @@ void ai_baset::build_pointer_call(const goto_functionst &goto_functions)
     next->make_skip();
     skip_target->make_goto(next, gen_nondet(get_bool_type()));
   }
-  body.compute_location_numbers();
+  body.update();
   initialize(body);
 }
 

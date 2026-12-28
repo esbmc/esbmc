@@ -1,4 +1,7 @@
 regression/esbmc-unix/static_reachability_check_threads_unknown
+regression/esbmc/gcse_recursion
+regression/esbmc/interval_analysis_mutual_recursion_widening
+regression/esbmc/interval_analysis_mutual_recursion_widening_fail
 regression/esbmc/interval_analysis_nil_operand_fail
 regression/esbmc/interval_analysis_printf_fail
 regression/esbmc/interval_analysis_printf_result_fail
