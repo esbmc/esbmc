@@ -1547,7 +1547,7 @@ void python_converter::refuse_lossy_any_boolop_operand(
     throw std::runtime_error(
       "returning an and/or whose value is a list or another type is not "
       "supported");
-  if (!is_void_pointer(result_type) || !stored)
+  if (!is_void_pointer(result_type) || !(stored || returned))
     return;
   for (std::size_t i = 0; i < operands.size(); ++i)
   {
@@ -1556,7 +1556,7 @@ void python_converter::refuse_lossy_any_boolop_operand(
       logical_expr.is_and() || i + 1 == operands.size();
     if (
       is_floatbv_type(scalar_probe_type(operands[i].type())) ||
-      (result_when_false && boolop_operand_may_be_empty(operands[i])))
+      (stored && result_when_false && boolop_operand_may_be_empty(operands[i])))
       throw std::runtime_error(
         "an and/or whose value may be a float, or an empty str or list, "
         "next to another type is not supported");
