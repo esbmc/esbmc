@@ -2041,7 +2041,9 @@ exprt string_handler::format_fstring_part(const nlohmann::json &value)
   if (has_spec)
     return apply_format_specification(
       expr, process_format_spec(value["format_spec"]));
-  return convert_to_string(expr);
+  // An instance renders as str() does, running its class's __str__ (#13733).
+  const exprt str_call = converter_.str_dunder_call(expr, expr.location());
+  return convert_to_string(str_call.is_nil() ? expr : str_call);
 }
 
 exprt string_handler::get_fstring_expr(const nlohmann::json &element)
