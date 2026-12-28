@@ -1176,18 +1176,7 @@ public:
     if (is_sub2t(value))
       return add(to_sub2t(value).side_1);
     if (is_address_of2t(value))
-    {
-      const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
-      if (is_dereference2t(object))
-        return add(to_dereference2t(object).value);
-      if (!is_symbol2t(object))
-        return record(value);
-      // The havoc covers the whole object, and an index in the address may
-      // have no value at the head yet, which a bounds check would report.
-      return declared_in_loop(to_symbol2t(object).thename) ||
-             record(
-               typecast2tc(value->type, address_of2tc(object->type, object)));
-    }
+      return add_address(value);
     if (is_symbol2t(value))
       return add_variable(value);
     return is_stable(value) && record(value);
@@ -1223,6 +1212,20 @@ private:
     if (std::find(found.begin(), found.end(), pointer) == found.end())
       found.push_back(pointer);
     return true;
+  }
+
+  bool add_address(const expr2tc &value)
+  {
+    const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
+    if (is_dereference2t(object))
+      return add(to_dereference2t(object).value);
+    if (!is_symbol2t(object))
+      return record(value);
+    // The havoc covers the whole object, and an index in the address may
+    // have no value at the head yet, which a bounds check would report.
+    return declared_in_loop(to_symbol2t(object).thename) ||
+           record(
+             typecast2tc(value->type, address_of2tc(object->type, object)));
   }
 
   /// A `void *` has no pointee to size the havoc by, so what it points to keeps
