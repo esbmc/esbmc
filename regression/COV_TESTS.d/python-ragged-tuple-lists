@@ -3,3 +3,4 @@ regression/python/list_index_inner_list_fail
 regression/python/list_count_inner_list
 regression/python/list_count_inner_list_fail
 regression/python/list_remove_inner_list
+regression/python/list_remove_inner_list_fail
