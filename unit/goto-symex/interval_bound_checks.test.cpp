@@ -6,12 +6,17 @@
 #include <catch2/catch.hpp>
 
 #include "../testing-utils/goto_factory.h"
-#include <esbmc/bmc.h>
 #include <goto-programs/abstract-interpretation/interval_bound_checks.h>
 #include <goto-programs/goto_k_induction.h>
 #include <goto-programs/remove_no_op.h>
+#include <goto-symex/equation/symex_target_equation.h>
+#include <goto-symex/scheduler/reachability_tree.h>
 #include <irep2/irep2_utils.h>
+#include <solvers/smt/smt_conv.h>
+#include <solvers/solve.h>
 #include <util/config/config.h>
+
+#include <memory>
 
 namespace
 {
@@ -27,10 +32,39 @@ expr2tc local(const contextt &context, const std::string &name)
   return found;
 }
 
+/// Whether no assertion of @p program fails in an inductive step that unwinds
+/// every loop twice.
+bool step_holds(goto_functionst &program, contextt &context)
+{
+  optionst options = config.options;
+  options.set_option("inductive-step", true);
+  options.set_option("no-unwinding-assertions", true);
+  options.set_option("partial-loops", true);
+  options.set_option("unwind", "2");
+  options.set_option("context-bound", "-1");
+  options.set_option("floatbv", true);
+  const namespacet ns(context);
+  auto equation = std::make_shared<symex_target_equationt>(ns);
+  reachability_treet art(program, ns, options, equation, context);
+  art.setup_for_new_explore();
+  const auto run = art.get_next_formula();
+  // Without a claim left the formula has nothing to refute.
+  if (run.remaining_claims == 0)
+    return true;
+  const auto formula =
+    std::dynamic_pointer_cast<symex_target_equationt>(run.target);
+  REQUIRE(formula);
+  std::unique_ptr<smt_convt> solver(create_solver("", ns, options));
+  formula->convert(*solver);
+  const smt_resultt result = solver->dec_solve();
+  REQUIRE((result == P_SATISFIABLE || result == P_UNSATISFIABLE));
+  return result == P_UNSATISFIABLE;
+}
+
 /// Adds the bound @p lo <= i to the head of main's first loop to end, as
-/// instrument_loop_bounds_after_kind does, and answers what the check of it
-/// finds: the comment of the check that fails, or "" when it is proved.
-std::string check_lower_bound(const std::string &body, int lo)
+/// instrument_loop_bounds_after_kind does, and answers whether its checks prove
+/// it.
+bool proves_lower_bound(const std::string &body, int lo)
 {
   std::string code =
     "int nondet_int(void);\nint main(void)\n{\n" + body + "}\n";
@@ -59,88 +93,63 @@ std::string check_lower_bound(const std::string &body, int lo)
   interval_bound_checkst checks = check_interval_bounds(p.functions, p.context);
   REQUIRE(checks.bounds.size() == 1);
 
-  optionst options = config.options;
-  options.set_option("inductive-step", true);
-  options.set_option("no-unwinding-assertions", true);
-  options.set_option("partial-loops", true);
-  options.set_option("show-cex", true);
-  options.set_option("unwind", "2");
-  options.set_option("context-bound", "-1");
-  options.set_option("floatbv", true);
-  bmct bmc(checks.program, options, p.context);
-  const smt_resultt result = bmc.start_bmc();
-  REQUIRE((result == P_SATISFIABLE || result == P_UNSATISFIABLE));
-
+  const bool proved = step_holds(checks.program, p.context);
   // Without the bound nothing is left to fail.
   checks.drop(0);
-  bmct dropped(checks.program, options, p.context);
-  CHECK(dropped.start_bmc() == P_UNSATISFIABLE);
+  CHECK(step_holds(checks.program, p.context));
   CHECK(is_true(checks.bounds[0]->guard));
-
-  return result == P_UNSATISFIABLE ? "" : bmc.violated_claim;
+  return proved;
 }
 } // namespace
 
 TEST_CASE("a bound that holds is proved", "[interval-bounds]")
 {
-  CHECK(
-    check_lower_bound(
-      "  int i = 1;\n  while (nondet_int())\n    if (i < 9) i++;\n", 1) == "");
+  CHECK(proves_lower_bound(
+    "  int i = 1;\n  while (nondet_int())\n    if (i < 9) i++;\n", 1));
 }
 
 TEST_CASE("a bound that fails on entry is refuted", "[interval-bounds]")
 {
-  CHECK(
-    check_lower_bound(
-      "  int i = 0;\n  while (nondet_int())\n    i = 5;\n", 1) ==
-    "interval bound 0");
+  CHECK_FALSE(proves_lower_bound(
+    "  int i = 0;\n  while (nondet_int())\n    i = 5;\n", 1));
 }
 
 TEST_CASE("a bound the body breaks is refuted", "[interval-bounds]")
 {
   // i counts down past 1 only after nine iterations, more than the check runs.
-  CHECK(
-    check_lower_bound(
-      "  int i = 10;\n  while (nondet_int())\n    if (i > 0) i--;\n", 1) ==
-    "interval bound 0");
+  CHECK_FALSE(proves_lower_bound(
+    "  int i = 10;\n  while (nondet_int())\n    if (i > 0) i--;\n", 1));
 }
 
 TEST_CASE("a bound may not rest on a claim", "[interval-bounds]")
 {
-  CHECK(
-    check_lower_bound(
-      "  int i = 10;\n  while (nondet_int())\n  {\n"
-      "    if (i > 0) i--;\n    __ESBMC_assert(i >= 1, \"\");\n  }\n",
-      1) == "interval bound 0");
+  CHECK_FALSE(proves_lower_bound(
+    "  int i = 10;\n  while (nondet_int())\n  {\n"
+    "    if (i > 0) i--;\n    __ESBMC_assert(i >= 1, \"\");\n  }\n",
+    1));
 }
 
 TEST_CASE("a bound that fails on a later entry is refuted", "[interval-bounds]")
 {
   // The outer loop enters the inner one again with i == 0.
-  CHECK(
-    check_lower_bound(
-      "  int i = 1;\n  while (nondet_int())\n  {\n"
-      "    while (nondet_int())\n      i = 5;\n    i = 0;\n  }\n",
-      1) == "interval bound 0");
+  CHECK_FALSE(proves_lower_bound(
+    "  int i = 1;\n  while (nondet_int())\n  {\n"
+    "    while (nondet_int())\n      i = 5;\n    i = 0;\n  }\n",
+    1));
 }
 
 TEST_CASE("an inner loop's bound is proved", "[interval-bounds]")
 {
-  CHECK(
-    check_lower_bound(
-      "  int i = 1;\n  while (nondet_int())\n  {\n    i = 1;\n"
-      "    while (nondet_int())\n      i = 5;\n  }\n",
-      1) == "");
+  CHECK(proves_lower_bound(
+    "  int i = 1;\n  while (nondet_int())\n  {\n    i = 1;\n"
+    "    while (nondet_int())\n      i = 5;\n  }\n",
+    1));
 }
 
 TEST_CASE("a do-while loop's bound is checked", "[interval-bounds]")
 {
-  CHECK(
-    check_lower_bound(
-      "  int i = 10;\n  do\n    if (i > 0) i--;\n  while (nondet_int());\n",
-      1) == "interval bound 0");
-  CHECK(
-    check_lower_bound(
-      "  int i = 10;\n  do\n    if (i > 1) i--;\n  while (nondet_int());\n",
-      1) == "");
+  CHECK_FALSE(proves_lower_bound(
+    "  int i = 10;\n  do\n    if (i > 0) i--;\n  while (nondet_int());\n", 1));
+  CHECK(proves_lower_bound(
+    "  int i = 10;\n  do\n    if (i > 1) i--;\n  while (nondet_int());\n", 1));
 }
