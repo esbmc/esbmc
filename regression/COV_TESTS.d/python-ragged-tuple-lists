@@ -10,3 +10,4 @@ regression/python/tuple_index_count_tuple_calls
 regression/python/tuple_index_count_tuple_calls_fail
 regression/python/tuple_remove_tuple_calls
 regression/python/tuple_remove_tuple_calls_fail
+regression/python/list_sort_inner_lists
