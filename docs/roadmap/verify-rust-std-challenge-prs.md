@@ -4889,3 +4889,8 @@ again.
 Bounded evidence (12 keys, concrete); no challenge is solved.
 
 Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
+
+### Challenges 10 and 17: the low bits of an address of known alignment (PR vrs/fold-address-low-bits)
+
+Status: in progress (this PR). Next item of the entry for `retain` and `replace_range`: `align_offset`, and with it `align_to`,
+computes with the integer of an address, which symex does not fold even for an object whose alignment is known.
