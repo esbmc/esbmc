@@ -9014,6 +9014,21 @@ static void refuse_dropped_attribute_store(const exprt &lhs)
       "changes is not modelled");
 }
 
+// Indexing a str gives a char here, but in Python it is a one-character str.
+// A name whose str has a length already takes the char as it is.
+static exprt indexed_char_to_string(
+  string_handler &strings,
+  const std::string &lhs_type,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  if (
+    lhs_type != "str" || !strings.is_zero_length_array(lhs) ||
+    !type_utils::is_char_storage(rhs.type()))
+    return rhs;
+  return strings.char_to_string(rhs);
+}
+
 void python_converter::get_var_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
@@ -9674,6 +9689,7 @@ void python_converter::get_var_assign(
 
     // Handle string literal conversion
     rhs = handle_string_literal_rhs(effective_ast_node, lhs_type, rhs);
+    rhs = indexed_char_to_string(string_handler_, lhs_type, lhs, rhs);
     fit_numpy_string_store(lhs, rhs);
     reject_numpy_scalar_in_attribute(lhs, rhs);
     rhs = fit_numpy_integer_store(lhs, rhs, effective_ast_node["value"]);
