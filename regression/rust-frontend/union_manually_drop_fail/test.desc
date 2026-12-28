@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: w.parts.high as u32 == w.raw & 0xffff
+^VERIFICATION FAILED$

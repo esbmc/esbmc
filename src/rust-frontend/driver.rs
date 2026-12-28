@@ -1310,9 +1310,9 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, floats, `()` and arrays of integers are accepted,
-// and only when rustc's layout has that size. An array of floats is not: the
-// solver has one NaN, so the array would not keep the bits of its elements.
+// integers, floats, `()` and arrays, tuples, structs and unions of integers
+// are accepted, and only when rustc's layout has that size. A float inside one
+// of these is not: the solver has one NaN, so its bits would not be kept.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1320,32 +1320,60 @@ fn union_fields<'tcx>(
     args: ty::GenericArgsRef<'tcx>,
 ) -> Option<Vec<(String, Ty<'tcx>)>> {
     let env = ty::TypingEnv::fully_monomorphized();
+    let size_of = |t| Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes());
     let repr = def.repr();
     if repr.pack.is_some() || repr.align.is_some() {
         return None;
     }
-    let bytes = |t: Ty<'tcx>| match t.kind() {
-        ty::Int(_) | ty::Uint(_) | ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => {
-            Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes())
-        }
-        ty::Tuple(ts) if ts.is_empty() => Some(0),
-        ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
-            tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
-                * n.try_to_target_usize(tcx)?,
-        ),
-        _ => None,
-    };
     let mut size = 0;
     let mut fields = Vec::new();
     for f in &def.non_enum_variant().fields {
         let ty = tcx
             .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
             .ok()?;
-        size = size.max(bytes(ty)?);
+        let accepted = match ty.kind() {
+            ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => true,
+            ty::Tuple(ts) if ts.is_empty() => true,
+            _ => integer_data(tcx, ty, 0),
+        };
+        if !accepted {
+            return None;
+        }
+        size = size.max(size_of(ty)?);
         fields.push((f.name.to_string(), ty));
     }
-    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    (!fields.is_empty() && layout.size.bytes() == size).then_some(fields)
+    (!fields.is_empty() && size_of(t)? == size).then_some(fields)
+}
+// Whether `t` is an integer or an array, tuple, struct or union of integers
+// that the frontend lays out as rustc does, with or without padding.
+fn integer_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let Ok(t) = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t)) else {
+        return false;
+    };
+    let inner = |t| depth < 32 && integer_data(tcx, t, depth + 1);
+    let sized = || {
+        tcx.layout_of(env.as_query_input(t))
+            .is_ok_and(|layout| !layout.is_zst())
+    };
+    match t.kind() {
+        ty::Int(_) | ty::Uint(_) => true,
+        ty::Array(element, _) => inner(*element),
+        ty::Tuple(ts) => sized() && ts.iter().all(inner),
+        ty::Adt(..) if maybe_uninit(tcx, t) => false,
+        ty::Adt(def, args) if def.is_union() => {
+            def.all_fields()
+                .all(|f| inner(f.ty(tcx, args)) || f.ty(tcx, args).is_unit())
+                && union_fields(tcx, t, *def, args).is_some()
+        }
+        ty::Adt(def, args) if def.is_struct() => {
+            sized()
+                && !def.repr().packed()
+                && def.all_fields().all(|f| inner(f.ty(tcx, args)))
+                && rust_layout(tcx, t, 0)
+        }
+        _ => false,
+    }
 }
 // Whether the crate defines a union that may have a float field.
 fn float_union(tcx: TyCtxt<'_>) -> bool {
@@ -1926,26 +1954,23 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, traits: &[Option<DefId>]) ->
 // that calls an impl of the crate; the trait; and the `style` for `Append::append`.
 const FORMATS: [(&str, &str, u8); 6] = [
     ("display", "Display", b'd'),
-    ("debug", "Debug", b'd'),
+    ("debug", "Debug", b'?'),
     ("lower_hex", "LowerHex", b'x'),
     ("upper_hex", "UpperHex", b'X'),
     ("octal", "Octal", b'o'),
     ("binary", "Binary", b'b'),
 ];
-// Whether `Append` of `runtime.rs` formats a `t` as the `format` trait does.
-fn appends<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
+// Whether `runtime.rs` has an impl of `Append` for `t`.
+fn appends<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
-    // The runtime does not escape text.
-    let escaped = format == "Debug" && !matches!(t.kind(), ty::Bool | ty::Int(_) | ty::Uint(_));
     // The impl does not depend on the output, for which any type will do.
     let generics = tcx.mk_args(&[t.into(), tcx.types.unit.into()]);
-    !escaped
-        && runtime_item(tcx, &["format", "Append", "append"]).is_some_and(|append| {
-            matches!(
-                ty::Instance::try_resolve(tcx, env, append, generics),
-                Ok(Some(_))
-            )
-        })
+    runtime_item(tcx, &["format", "Append", "append"]).is_some_and(|append| {
+        matches!(
+            ty::Instance::try_resolve(tcx, env, append, generics),
+            Ok(Some(_))
+        )
+    })
 }
 // The inherent method of the type `t` with that name.
 fn named_method(tcx: TyCtxt<'_>, t: DefId, name: &str) -> Option<DefId> {
@@ -1988,7 +2013,7 @@ fn format_instance<'tcx>(
         FORMATS.into_iter().find(|format| format.1 == name)
     });
     match format {
-        Some((_, name, style)) if !owner.is_ref() && appends(tcx, name, owner) => {
+        Some((_, _, style)) if !owner.is_ref() && appends(tcx, owner) => {
             let style = ty::Const::from_bits(
                 tcx,
                 style.into(),
@@ -4175,7 +4200,7 @@ fn format_steps<'tcx>(
         let constructor = tcx.item_name(constructor);
         let name = constructor.as_str().strip_prefix("new_")?;
         let (format, of, style) = FORMATS.into_iter().find(|format| format.0 == name)?;
-        let style = appends(tcx, of, t.peel_refs()).then_some(style);
+        let style = appends(tcx, t.peel_refs()).then_some(style);
         if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
             return None;
         }
@@ -5151,6 +5176,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         if maybe_uninit(self.tcx, t) {
             return self.maybe_uninit_constant(value, t);
+        }
+        // Its bytes do not say which field was written.
+        if t.is_union() {
+            return None;
         }
         let parts = self
             .tcx

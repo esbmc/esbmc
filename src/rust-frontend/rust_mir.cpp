@@ -659,9 +659,11 @@ private:
   // Some statement offsets a pointer without staying inside its object.
   bool wrapping_offset = false;
   // The crate has `unsafe` code and may allocate memory without writing it, or
-  // make an uninitialised `MaybeUninit` or a union with a field smaller than
-  // it.
+  // make an uninitialised `MaybeUninit` or a union with a field that is smaller
+  // than it or has padding.
   bool track_uninit = false;
+  // Some union has a field with padding, which other fields can read.
+  bool padded_union = false;
   // Some function has places that nothing may write while it runs.
   bool track_frozen = false;
   // Whether each such place of the current function was chosen as the one that
@@ -807,6 +809,7 @@ private:
     const expr2tc &pointer,
     const expr2tc &size,
     const locationt &loc);
+  void scan_unions();
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
   expr2tc address(const expr2tc &pointer) const;
@@ -885,6 +888,7 @@ private:
     const expr2tc &offset,
     const locationt &loc);
   void initialise(const expr2tc &where, const locationt &loc);
+  expr2tc union_data(size_t type, const expr2tc &offset) const;
   expr2tc holds_data(size_t type, const expr2tc &offset, bool is_write) const;
   expr2tc tracked_data(const rust_operandt &object, bool is_write) const;
   expr2tc
@@ -898,6 +902,15 @@ private:
     const rust_operandt &object,
     const locationt &loc,
     const BigInt &start = 0);
+  void deinitialise(
+    const expr2tc &pointer,
+    const expr2tc &offset,
+    const expr2tc &where,
+    const locationt &loc);
+  void deinitialise_padding(
+    const expr2tc &pointer,
+    size_t type,
+    const locationt &loc);
   void copy_tracked(
     const expr2tc &source,
     const expr2tc &target,
@@ -2805,8 +2818,18 @@ void convertert::statement(const rust_statementt &object)
   check_frozen(object.dst, object.line);
   lower_statement(object);
   written(object.dst, object.line);
-  if (track_uninit)
-    copy_values(object);
+  if (!track_uninit)
+    return;
+  copy_values(object);
+  if (const expr2tc pointer = followed_address(object.dst))
+  {
+    size_t type = place(object.dst).second;
+    if (
+      object.op == rust_opt::union_aggregate &&
+      kind(type) == rust_typet::union_)
+      type = mir.types.data[type].fields.data[object.variant];
+    deinitialise_padding(pointer, type, location(object.line));
+  }
 }
 
 void convertert::lower_statement(const rust_statementt &object)
@@ -3321,16 +3344,29 @@ void convertert::record_extent(
     body.push_back(code_assign2tc(extent(pointer), size, loc));
 }
 
+// Whether a union can hold bytes that a write of one of its fields leaves
+// uninitialised: those after a smaller field, and the field's padding.
+void convertert::scan_unions()
+{
+  for (size_t i = 0; i < mir.types.size; ++i)
+  {
+    const auto &fields = mir.types.data[i].fields;
+    if (kind(i) != rust_typet::union_)
+      continue;
+    for (size_t j = 0; j < fields.size; ++j)
+    {
+      const size_t field = fields.data[j];
+      track_uninit |= type_byte_size(types[field]) < type_byte_size(types[i]);
+      padded_union |= kind(field) != rust_typet::unit &&
+                      holds_data(field, gen_zero(size_type2()), true);
+    }
+  }
+  track_uninit |= padded_union;
+}
+
 // Collects what the lowering of a statement needs to know of all the others.
 void convertert::scan_statements()
 {
-  track_uninit = mir.is_unsafe && std::ranges::any_of(types, [](const auto &t) {
-                   return is_union_type(t) &&
-                          std::ranges::any_of(
-                            to_union_type(t).members, [&](const type2tc &m) {
-                              return type_byte_size(m) < type_byte_size(t);
-                            });
-                 });
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
     track_frozen |= mir.functions.data[i].frozen.size != 0;
@@ -3516,9 +3552,11 @@ void convertert::box_new(const rust_terminatort &object)
     pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
   if (value)
   {
-    body.push_back(
-      code_assign2tc(dereference2tc(content, pointer), value, loc));
-    copy_value(object.arg, pointer, mir.types.data[pointer_type].pointee, loc);
+    const expr2tc pointee_place = dereference2tc(content, pointer);
+    body.push_back(code_assign2tc(pointee_place, value, loc));
+    const size_t type = mir.types.data[pointer_type].pointee;
+    copy_value(object.arg, pointer, type, loc);
+    deinitialise_padding(followed_address(pointee_place, false), type, loc);
   }
   else if (track_uninit)
     allocate_tracked(pointer, gen_zero(size_type2()), loc);
@@ -4801,6 +4839,10 @@ void convertert::swap_nonoverlapping(
   body.push_back(code_assign2tc(scratch, dereference2tc(element, x), loc));
   store(dereference2tc(element, x), dereference2tc(element, y), loc);
   store(dereference2tc(element, y), scratch, loc);
+  // `ptr::swap` copies the padding.
+  if (!overlap_ok)
+    for (const expr2tc &pointer : {x, y})
+      deinitialise_padding(pointer, place(object.operands.data[0]).second, loc);
 }
 
 // The undefined behaviour of the unchecked intrinsics: a zero divisor, a signed
@@ -5307,15 +5349,44 @@ void convertert::deinitialise(
   if (!pointer)
     return;
   const expr2tc offset = arbitrary(size_type2(), loc);
-  const expr2tc chosen = arbitrary(get_bool_type(), loc);
   const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
   const expr2tc in_object =
     lessthan2tc(distance, size_of(place(object).second));
   const expr2tc after_start =
     greaterthanequal2tc(distance, constant_int2tc(size_type2(), start));
-  const expr2tc when = and2tc(chosen, and2tc(after_start, in_object));
+  deinitialise(pointer, offset, and2tc(after_start, in_object), loc);
+}
+
+// If `where` holds, the byte at `offset` in the object `pointer` points into
+// has no value, and may be the tracked one.
+void convertert::deinitialise(
+  const expr2tc &pointer,
+  const expr2tc &offset,
+  const expr2tc &where,
+  const locationt &loc)
+{
+  const expr2tc when = and2tc(arbitrary(get_bool_type(), loc), where);
   track(when, pointer, offset, loc);
   body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
+}
+
+// Writing a value of the type to `pointer` gives its padding no value.
+void convertert::deinitialise_padding(
+  const expr2tc &pointer,
+  size_t type,
+  const locationt &loc)
+{
+  if (!padded_union || !pointer || type_byte_size(types[type]).is_zero())
+    return;
+  const expr2tc offset = arbitrary(size_type2(), loc);
+  const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
+  const expr2tc data = holds_data(type, distance, true);
+  if (data)
+    deinitialise(
+      pointer,
+      offset,
+      and2tc(lessthan2tc(distance, size_of(type)), not2tc(data)),
+      loc);
 }
 
 // A copy of `size` untyped bytes also copies that they are uninitialised: the
@@ -5374,10 +5445,29 @@ void convertert::swap_tracked(
   track(from_y, x, to_x, loc);
 }
 
+// Whether some field of the union type has data in the byte `offset`, or nil if
+// one has in every byte.
+expr2tc convertert::union_data(size_t type, const expr2tc &offset) const
+{
+  const auto &fields = mir.types.data[type].fields;
+  std::vector<expr2tc> members;
+  for (size_t i = 0; i < fields.size; ++i)
+  {
+    const BigInt size = type_byte_size(types[fields.data[i]]);
+    const expr2tc data = holds_data(fields.data[i], offset, true);
+    if (!data && size == type_byte_size(types[type]))
+      return expr2tc();
+    members.push_back(
+      conjoin(lessthan2tc(offset, constant_int2tc(offset->type, size)), data));
+  }
+  return disjunction(members);
+}
+
 // Whether the byte `offset` of a value of the type holds data, or nil if every
 // byte does. Padding holds none. A read may find any byte of a `MaybeUninit`, a
 // union or an enum's payload uninitialised, but not of an enum's tag; a write
-// counts as writing them all.
+// counts as writing them all, except those of a union that are padding in each
+// of its fields.
 expr2tc
 convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
 {
@@ -5405,7 +5495,7 @@ convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
       is_write);
   }
   case rust_typet::union_:
-    return is_write ? expr2tc() : gen_false_expr();
+    return is_write ? union_data(type, offset) : gen_false_expr();
   case rust_typet::enum_:
     if (is_write)
       return expr2tc();
@@ -5431,7 +5521,14 @@ convertert::holds_data(size_t type, const expr2tc &offset, bool is_write) const
       if (
         info.validity.size &&
         info.validity.data[i].kind == rust_validity_kindt::any)
-        return is_write ? expr2tc() : gen_false_expr();
+      {
+        if (!is_write)
+          return gen_false_expr();
+        // A coroutine's locals or, if nothing reads its padding, a
+        // `MaybeUninit`.
+        if (info.fields.size != 1 || !padded_union)
+          return expr2tc();
+      }
       const BigInt size = type_byte_size(types[member]);
       if (size.is_zero())
         continue;
@@ -5674,13 +5771,12 @@ void convertert::receive_result(const rust_terminatort &object)
   if (object.op != rust_opt::call && object.op != rust_opt::call_indirect)
     return;
   const size_t type = place(object.dst).second;
+  const expr2tc target = followed_address(object.dst);
+  const auto loc = location(object.line);
   if (maybe_uninit[type])
     copy_tracked(
-      passed(gen_zero(size_type2())),
-      followed_address(object.dst),
-      size_of(type),
-      location(object.line),
-      true);
+      passed(gen_zero(size_type2())), target, size_of(type), loc, true);
+  deinitialise_padding(target, type, loc);
 }
 
 void convertert::receive_parameters(const rust_functiont &input)
@@ -5691,15 +5787,19 @@ void convertert::receive_parameters(const rust_functiont &input)
   for (size_t i = 1; i <= input.arg_count; ++i)
   {
     const size_t type = locals[i].type;
-    if (!maybe_uninit[type])
-      continue;
-    copy_tracked(
-      passed(constant_int2tc(size_type2(), start)),
-      followed_address(locals[i].symbol, true),
-      size_of(type),
-      location(0),
-      true);
-    start += type_byte_size(types[type]);
+    const expr2tc target =
+      followed_address(locals[i].symbol, locals[i].followed);
+    if (maybe_uninit[type])
+    {
+      copy_tracked(
+        passed(constant_int2tc(size_type2(), start)),
+        target,
+        size_of(type),
+        location(0),
+        true);
+      start += type_byte_size(types[type]);
+    }
+    deinitialise_padding(target, type, location(0));
   }
 }
 
@@ -6537,6 +6637,8 @@ void convertert::convert()
   if (!mir.functions.size || mir.functions.data[0].arg_count)
     invalid("expected an entry point without parameters");
   declare_types();
+  if (mir.is_unsafe)
+    scan_unions();
   scan_statements();
   find_maybe_uninit();
   find_heap_scale();

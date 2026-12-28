@@ -1,0 +1,5 @@
+CORE
+main.c
+--show-stacktrace
+^VERIFICATION FAILED$
+function inner\n  assertion x != 2\n  .*\nStack trace:\n  inner at file .*main\.c line 10 column 3 function middle$

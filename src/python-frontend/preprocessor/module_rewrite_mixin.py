@@ -597,7 +597,7 @@ class ModuleRewriteMixin:
         rename_rebound_defs(node, self.module_name)
         if entry:
             unalias_imported_classes(node, self.module_name)
-            rename_builtin_defs(node)
+            rename_builtin_defs(node, self.module_name)
             mark_unread_loop_targets(node)
             mark_lenless_len_calls(node)
             inline_def_aliases(node)

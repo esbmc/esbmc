@@ -643,6 +643,23 @@ static size_t expr_depth(const expr2tc &e, size_t cap)
   return 1 + d;
 }
 
+// True when `e` can be the variable side of a comparison atom: a symbol or
+// integer casts over one, as C's promotions put on char and short operands
+// (`(signed int)c == 1`). A goal's atoms are evaluated in one state and casts
+// are pure, so equal operands have equal values. Keying by the whole operand,
+// not the symbol under it, keeps `(signed char)x == 1` apart from `x == 257`,
+// which hold together. Float and pointer sources are excluded.
+static bool kpath_comparison_operand(const expr2tc &e)
+{
+  if (is_symbol2t(e))
+    return true;
+  if (!is_typecast2t(e) || !is_bv_type(e->type))
+    return false;
+  const expr2tc &from = to_typecast2t(e).from;
+  return (is_bv_type(from->type) || is_bool_type(from->type)) &&
+         kpath_comparison_operand(from);
+}
+
 // True when the conjunction of `atoms` ((guard, polarity) pairs) is
 // unsatisfiable because some scalar variable is pinned to an empty integer
 // range — e.g. `x==1 && x==2` or `x<0 && x>10`. This catches mutually
@@ -669,11 +686,11 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     R_GE
   };
 
-  // Normalise `g` to (symbol-name, rel, constant), folding Boolean
+  // Normalise `g` to (operand, rel, constant), folding Boolean
   // negations into `pol`. Returns false unless `g` is a comparison between
-  // a scalar symbol and an integer constant (either operand order).
+  // a scalar operand and an integer constant (either operand order).
   auto normalise =
-    [](expr2tc g, bool pol, irep_idt &var, relt &rel, BigInt &c) -> bool {
+    [](expr2tc g, bool pol, expr2tc &var, relt &rel, BigInt &c) -> bool {
     while (is_not2t(g))
     {
       pol = !pol;
@@ -721,18 +738,18 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     else
       return false;
 
-    // Require one symbol and one integer-constant operand; put the symbol
+    // Require one scalar operand and one integer constant; put the operand
     // on the left, mirroring the relation if the operands were swapped.
     bool swapped = false;
-    if (is_constant_int2t(s1) && is_symbol2t(s2))
+    if (is_constant_int2t(s1) && kpath_comparison_operand(s2))
     {
       std::swap(s1, s2);
       swapped = true;
     }
-    else if (!(is_symbol2t(s1) && is_constant_int2t(s2)))
+    else if (!(kpath_comparison_operand(s1) && is_constant_int2t(s2)))
       return false;
 
-    var = to_symbol2t(s1).get_symbol_name();
+    var = s1;
     c = to_constant_int2t(s2).value;
 
     // Swapping operands mirrors the relation (c < x  <=>  x > c).
@@ -794,7 +811,7 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     BigInt lo, hi;
     std::set<BigInt> excluded;
   };
-  std::map<irep_idt, boundst> vars;
+  std::map<expr2tc, boundst> vars;
 
   auto raise_lo = [](boundst &b, const BigInt &v) {
     if (!b.has_lo || v > b.lo)
@@ -813,7 +830,7 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
 
   for (const auto &[g, pol] : atoms)
   {
-    irep_idt var;
+    expr2tc var;
     relt rel;
     BigInt c;
     if (!normalise(g, pol, var, rel, c))

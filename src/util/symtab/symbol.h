@@ -25,7 +25,7 @@ public:
 
   // For python use
   bool is_set;
-  std::vector<typet> python_annotation_types;
+  std::vector<type2tc> python_annotation_types;
 
   symbolt();
 
