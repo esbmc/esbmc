@@ -856,7 +856,7 @@ for {i} in range(0, len({seq})):
         self.list_literal_values, self.dict_literal_values = (dict(before[0]), dict(before[1]))
         else_arm = ast.Module(body=orelse, type_ignores=[])
         node.orelse = self.generic_visit(else_arm).body
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         prefix, new_test, _ = self._lower_listcomp_in_expr(node.test)
         node.test = new_test
         node.test = self._transform_list_truthiness(node.test, node)
@@ -892,9 +892,9 @@ for {i} in range(0, len({seq})):
         # A handler runs after any prefix of the body, and the code after the
         # statement follows either, so no literal the statement changes is
         # known inside it or after it (#8617).
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         node = self.generic_visit(node)
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         return node
 
     def visit_While(self, node):
@@ -906,11 +906,11 @@ for {i} in range(0, len({seq})):
         # progress (wedges into an unbounded loop). Mirrors the range-for path
         # in _visit_for_inner.
         gen_pre_stmts = self._hoist_generator_inits(node.body, node)
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         node = self.generic_visit(node)
         # A break skips the else arm, so neither the body's literals nor the
         # else arm's are known after the loop (#8617).
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         # Lower `while ... else: <orelse>` (the else runs when the loop ends
         # without break) into a did-not-break flag, the same desugaring used for
         # for-else. Without this the while node keeps its orelse, which the

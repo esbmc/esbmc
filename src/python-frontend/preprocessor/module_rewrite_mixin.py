@@ -693,6 +693,7 @@ class ModuleRewriteMixin:
                 self.called_names.add(n.func.id)
         self.referenced_names = _referenced_names(node)
         self.outer_stored_names = self._outer_stored_names(node)
+        self.literals_changed_across_scopes = self._literals_changed_across_scopes(node)
         self.rebindable_names = self._rebindable_names(node)
         self.rebindable_attributes = self._rebindable_attributes(node)
         self._scan_fixed_receivers(node)

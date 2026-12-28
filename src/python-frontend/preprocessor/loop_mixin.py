@@ -238,7 +238,9 @@ class LoopMixin:
         """Lower a for loop once comprehensions nested in its iterable are."""
         node.iter = self._enum_members(node.iter)
         self._update_assignment_call_origins([node.target], None)
-        self._forget_literals_changed_in_loop(node)
+        # A statement late in the body runs before the early ones on the next
+        # iteration, so a literal it changes is not known anywhere in it (#8506).
+        self._forget_literals_changed_in(node)
         node.iter = self._unwrap_list_of_str(self._unwrap_nditer_iter(node.iter))
         lowered = self._lower_iterator_protocol_for(node)
         if lowered is not None:
@@ -390,29 +392,6 @@ class LoopMixin:
                     and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == name):
                 return stmt.value
         return None
-
-    def _forget_literals_changed_in_loop(self, loop):
-        """Drop the tracked literals that @p loop rebinds or mutates anywhere.
-
-        A statement late in the body runs before the early ones on the next
-        iteration, so a literal it changes is not known anywhere in the loop
-        (#8506).
-        """
-        for n in ast.walk(loop):
-            if isinstance(n, ast.Call):
-                self._invalidate_list_literals_for_call(n)
-                continue
-            if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Name):
-                base = n.value
-            elif isinstance(n, (ast.Name, ast.Subscript)) and not isinstance(n.ctx, ast.Load):
-                base = n
-                while isinstance(base, ast.Subscript):
-                    base = base.value
-            else:
-                continue
-            if isinstance(base, ast.Name):
-                self.list_literal_values.pop(base.id, None)
-                self.dict_literal_values.pop(base.id, None)
 
     def _lower_iterator_protocol_for(self, node):
         """Lower `for x in Obj(...)` over a class with `__iter__`.

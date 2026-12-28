@@ -1,6 +1,7 @@
 import ast
 import copy
 import keyword
+from collections import Counter
 
 from preprocessor.binding_sites import has_yield
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
@@ -15,17 +16,9 @@ class CallBindingError(TypeError):
 
 class CoreVisitorsMixin:
 
-    _MUTATING_LIST_METHODS = {
-        "append",
-        "clear",
-        "extend",
-        "insert",
-        "pop",
-        "remove",
-        "reverse",
-        "sort",
+    _PURE_CONTAINER_METHODS = {
+        "__getitem__", "copy", "count", "get", "index", "items", "keys", "values"
     }
-    _PURE_DICT_METHODS = {"__getitem__", "copy", "get", "items", "keys", "values"}
     # Positional-or-keyword parameters of the builtins whose call paths read
     # positional arguments only, in declaration order (CPython 3.12). A leading
     # positional-only parameter is spelled None so no keyword can bind it:
@@ -207,24 +200,10 @@ class CoreVisitorsMixin:
         receiver = arg.func.value
         return receiver.id if isinstance(receiver, ast.Name) else None
 
-    def _invalidate_list_literals_for_assign_targets(self, targets):
-
-        def invalidate(target):
-            # Recurse into tuple/list unpacking targets so a subscript store
-            # nested in a swap (a[i], a[j] = a[j], a[i]) still invalidates the
-            # literal const-fold for its container; otherwise later reads fold
-            # to the stale original element (#4792).
-            if isinstance(target, (ast.Tuple, ast.List)):
-                for elt in target.elts:
-                    invalidate(elt)
-            elif isinstance(target, ast.Starred):
-                invalidate(target.value)
-            elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-                self.list_literal_values.pop(target.value.id, None)
-                self.dict_literal_values.pop(target.value.id, None)
-
-        for target in targets:
-            invalidate(target)
+    def _invalidate_list_literals_for_assign(self, node):
+        # _track_literal_binding handles `name = value`, once the value is visited
+        if not all(isinstance(target, ast.Name) for target in node.targets):
+            self._forget_literals_changed_in(node)
 
     def _maybe_record_type_alias_assign(self, node):
         if (len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
@@ -277,7 +256,7 @@ class CoreVisitorsMixin:
             return None
         # These assigns skip visit_Assign's own bookkeeping, so a literal the
         # target held must be forgotten here or later reads fold to it.
-        self._invalidate_list_literals_for_assign_targets(node.targets)
+        self._invalidate_list_literals_for_assign(node)
         assigns = []
         for target in node.targets:
             assign = ast.Assign(targets=[target], value=node.value)
@@ -769,9 +748,13 @@ class CoreVisitorsMixin:
         # `axis = [axis]`: replaying the literal would read the new binding.
         reads_self = isinstance(value, (ast.List, ast.Dict)) and any(
             isinstance(n, ast.Name) and n.id == name for n in ast.walk(value))
+        # A list that value holds may change through name unseen
+        if value is not None:
+            self._forget_literals_changed_in(value)
         for store, kind in ((self.list_literal_values, ast.List), (self.dict_literal_values,
                                                                    ast.Dict)):
-            if isinstance(value, kind) and not reads_self:
+            if (isinstance(value, kind) and not reads_self
+                    and name not in self.literals_changed_across_scopes):
                 store[name] = copy.deepcopy(value)
             else:
                 store.pop(name, None)
@@ -779,18 +762,68 @@ class CoreVisitorsMixin:
             if isinstance(value, ast.Name):
                 store.pop(value.id, None)
 
-    def _invalidate_list_literals_for_call(self, node):
-        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-            if node.func.attr in self._MUTATING_LIST_METHODS:
-                self.list_literal_values.pop(node.func.value.id, None)
-            if node.func.attr not in self._PURE_DICT_METHODS:
-                self.dict_literal_values.pop(node.func.value.id, None)
-        if isinstance(node.func, ast.Name) and node.func.id in self._PURE_LIST_CONSUMERS:
-            return
-        for arg in list(node.args) + [kw.value for kw in node.keywords]:
-            if isinstance(arg, ast.Name):
-                self.list_literal_values.pop(arg.id, None)
-                self.dict_literal_values.pop(arg.id, None)
+    def _unpacks_constants(self, node):
+        """Whether @p node unpacks a name tracked as a list of constants, which
+        gives none of the targets anything that can change."""
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Name):
+            return False
+        literal = self.list_literal_values.get(node.value.id)
+        return (literal is not None
+                and all(isinstance(e, (ast.Constant, ast.UnaryOp)) for e in literal.elts)
+                and all(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets))
+
+    def _names_shared_by(self, node):
+        """The names whose value @p node, apart from its children, gives another
+        name or holder, through which it may change."""
+        held = []
+        if isinstance(node, ast.Call):
+            if not (isinstance(node.func, ast.Name) and node.func.id in self._PURE_LIST_CONSUMERS):
+                held = node.args + [kw.value for kw in node.keywords]
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            held = node.elts
+        elif isinstance(node, ast.Dict):
+            held = node.values
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return, ast.Yield)):
+            held = [] if self._unpacks_constants(node) else [node.value]
+        return [n.id for n in held if isinstance(n, ast.Name)]
+
+    def _literals_changed_by(self, node):
+        """The names whose list or dict @p node, apart from its children, binds,
+        changes or shares."""
+        changed = None
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr not in self._PURE_CONTAINER_METHODS:
+                changed = node.func.value
+        elif isinstance(node, (ast.Name, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
+            changed = node
+        while isinstance(changed, ast.Subscript):
+            changed = changed.value
+        names = self._names_shared_by(node)
+        return names + [changed.id] if isinstance(changed, ast.Name) else names
+
+    def _forget_literals_changed_in(self, tree):
+        """Drop the tracked literals that @p tree changes anywhere."""
+        for node in ast.walk(tree):
+            self._forget_literals_changed_by(node)
+
+    def _forget_literals_changed_by(self, node):
+        for name in self._literals_changed_by(node):
+            self.list_literal_values.pop(name, None)
+            self.dict_literal_values.pop(name, None)
+
+    def _literals_changed_across_scopes(self, module):
+        """The names that a function reads or changes in a scope around it, and
+        that are changed after they are bound. The order of the calls, not that
+        of the text, decides which value a read finds (#13716)."""
+        outer = set()
+        for scope in ast.walk(module):
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                parameters = {n.arg for n in ast.walk(scope.args) if isinstance(n, ast.arg)}
+                used = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+                outer |= used - parameters - self._locally_bound_names(scope)
+        changes = Counter(name for node in ast.walk(module)
+                          for name in self._literals_changed_by(node))
+        return {name for name in outer if changes[name] > 1}
 
     def _is_sorted_over_str(self, node):
         """Whether node is sorted(s), with no key, of a str constant or name."""
@@ -1737,7 +1770,7 @@ class CoreVisitorsMixin:
         split = self._split_assign(node)
         if split is not None:
             return split
-        self._invalidate_list_literals_for_assign_targets(node.targets)
+        self._invalidate_list_literals_for_assign(node)
         self._update_assignment_call_origins(node.targets, node.value)
         neutralized_target = self._neutralize_sorted_items_view(node)
 
@@ -2154,7 +2187,7 @@ class CoreVisitorsMixin:
 
     def visit_Call(self, node):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements,import-outside-toplevel,no-else-raise
         self._expand_starred_call_args(node)
-        self._invalidate_list_literals_for_call(node)
+        self._forget_literals_changed_by(node)
         rewritten_nondet = self._rewrite_nondet_collection_call(node)
         if rewritten_nondet is not None:
             self.generic_visit(rewritten_nondet)

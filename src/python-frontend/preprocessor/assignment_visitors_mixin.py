@@ -82,10 +82,7 @@ class AssignmentVisitorsMixin:
 
     def visit_AugAssign(self, node):
         """Lower augmented assignment into simple assignment when needed."""
-        if isinstance(node.target, ast.Subscript) and isinstance(node.target.value, ast.Name):
-            self.list_literal_values.pop(node.target.value.id, None)
-            self.dict_literal_values.pop(node.target.value.id, None)
-
+        self._forget_literals_changed_in(node.target)
         self._update_assignment_call_origins([node.target], None)
 
         node = self.generic_visit(node)

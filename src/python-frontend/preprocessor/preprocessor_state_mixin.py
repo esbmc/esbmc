@@ -58,6 +58,7 @@ class PreprocessorStateMixin:
         self.listcomp_counter = 0
         self.comprehension_targets = set()
         self.outer_stored_names = set()
+        self.literals_changed_across_scopes = set()
         self.rebindable_names = None
         self.rebindable_attributes = set()
         self.functools_reduce_names = set()
