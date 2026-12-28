@@ -705,9 +705,12 @@ clang_c_convertert::elided_copy_source(const clang::Expr &init)
 
 bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
 {
-  // Get type
+  // Get type. An array declared without a size takes it from a later
+  // declaration (C17 6.2.7p4), which the last one's type includes.
   typet t;
-  if (get_type(vd.getType(), t))
+  const clang::VarDecl &sized =
+    vd.getType()->isIncompleteArrayType() ? *vd.getMostRecentDecl() : vd;
+  if (get_type(sized.getType(), t))
     return true;
 
   // Check if we annotated it to have an infinity size
@@ -760,8 +763,7 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
     location_begin);
 
   symbol.lvalue = true;
-  symbol.static_lifetime =
-    (vd.getStorageClass() == clang::SC_Static) || vd.hasGlobalStorage();
+  symbol.static_lifetime = vd.hasGlobalStorage();
   // extern variables with initializers are no longer considered extern
   // in the resulting object file by at least gcc.
   // See TC linking-8 or try readelf -s on main_init_extern.o
