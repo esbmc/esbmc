@@ -759,7 +759,12 @@ static std::string witness_specification(
   const std::string memsafety = "G valid-free|valid-deref|valid-memtrack";
   if (invalid_memory_access)
     return memsafety;
-  if (options.get_bool_option("overflow-check"))
+  if (
+    options.get_bool_option("overflow-check") ||
+    options.get_bool_option("unsigned-overflow-check") ||
+    options.get_bool_option("signed-underflow-check") ||
+    options.get_bool_option("unsigned-underflow-check") ||
+    options.get_bool_option("fp-overflow-check"))
     return "G ! overflow";
   if (options.get_bool_option("memory-leak-check"))
     return options.get_bool_option("no-reachable-memory-leak")
