@@ -83,6 +83,10 @@ PROPERTY = re.compile(
 
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "align_offset_loop_pass": 18,
+    "align_offset_loop_fail": 18,
+    "align_to_loop_pass": 34,
+    "align_to_loop_fail": 34,
     "box_error_from_send_sync_pass": 3,
     "box_error_from_send_sync_fail": 3,
     "slice_sort_runs_fail": 4098,

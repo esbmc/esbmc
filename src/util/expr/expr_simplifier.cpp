@@ -5161,14 +5161,12 @@ fold_mask_of_address(const type2tc &type, const expr2tc &a, const expr2tc &mask)
     m += modulus;
 
   const expr2tc masked = bitand2tc(type, pos, mask);
-  if (is_power_of_two(modulus - m))
-    return base_is_aligned(root, modulus - m)
-             ? add2tc(
-                 type,
-                 typecast2tc(type, address_of2tc(root->type, root)),
-                 masked)
-             : expr2tc();
-  return base_is_aligned(root, m + 1) ? masked : expr2tc();
+  if (base_is_aligned(root, m + 1))
+    return masked;
+  if (!is_power_of_two(modulus - m) || !base_is_aligned(root, modulus - m))
+    return expr2tc();
+  return add2tc(
+    type, typecast2tc(type, address_of2tc(root->type, root)), masked);
 }
 
 /// `a % A` for the unsigned integer a of an address, as `a & (A - 1)`.
