@@ -4433,6 +4433,14 @@ private:
   bool has_dunder_method(
     const nlohmann::json &value_node,
     const std::string &dunder_name);
+  std::string new_instance_class(const exprt &operand) const;
+  /// `C() == C()` for classes that define no equality: each call makes an
+  /// object of its own, so equal fields do not make them equal (#13737). Nil
+  /// for any other operator or operands.
+  exprt compare_new_instances(
+    const std::string &op,
+    const exprt &lhs,
+    const exprt &rhs);
   exprt dispatch_dunder_operator(
     const std::string &op,
     exprt &lhs,
