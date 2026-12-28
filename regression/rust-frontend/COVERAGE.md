@@ -7345,9 +7345,10 @@ No irep2 extension, no FFI change, no C++ change and no shared code.
 - GOTO (`extern_fn_static_order_fail`), the call of `update`: `ASSIGN FIRST=NONDET(unsigned char)`,
   `ASSIGN SECOND=NONDET(signed short int)`, `ASSIGN _3=(unsigned char)(NONDET(_Bool))`. A reference argument (`extern_fn_ref_fail`) is
   read through: `ASSIGN const#14=*const#13`.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): @SUITE@
-  Unit tests: @UNIT@. Built with LLVM 18.1.3.
-- The driver writes the same MIR as master `c7d7488f5` for the 2994 older fixtures.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3034/3034, Z3 4.13.3 3020/3020; 14
+  are pinned to Bitwuzla. With master `2e8268ed2` merged, the 40 new ones and the 55 of that merge ran again on the final build: all pass.
+  Unit tests: 997/997. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `2e8268ed2` for its 3048 fixtures.
 - Native oracle, which now defines each `extern` function: 18/22 agree, with the counterexamples of either solver. The other 4,
   `extern_fn_{freed_ref,uninit_ref,uninit_arg,invalid_ref}_fail`, are undefined behaviour with no panic; Miri (nightly-2026-05-01) reports
   all 4 and accepts `extern_fn_freed_ref_pass`.
