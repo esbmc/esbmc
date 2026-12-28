@@ -665,9 +665,11 @@ public:
     const exprt &list,
     const nlohmann::json &node);
   /// The list @p item is compared with by value in @p list: the item itself
-  /// when it is a list, nil otherwise.
+  /// when it is a list, a tuple struct built as a marked list among marked
+  /// lists, nil otherwise.
   exprt
   list_needle(const exprt &item, const symbolt &item_copy, const exprt &list);
+  exprt tuple_as_marked_list(const exprt &item, const exprt &list);
 
   /// The index in list[start:end] of the first element equal by value to the
   /// int, bool or float @p item (1 matches 1.0), or SIZE_MAX (is_absent).

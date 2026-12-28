@@ -860,6 +860,24 @@ python_list::tuples_as_marked_lists(const symbolt &tuples, const symbolt &other)
     build_list_from_exprs(lists).identifier().as_string());
 }
 
+// A tuple struct searched for in a list of tuples stored as marked lists, as
+// tuples of different sizes are, built as one of them; nil otherwise.
+exprt python_list::tuple_as_marked_list(const exprt &item, const exprt &list)
+{
+  if (!tuple_handler::is_tuple_type(item.type()) || !list.is_symbol())
+    return nil_exprt();
+  const auto *rows = elem_types().find(list.identifier().as_string());
+  if (
+    !rows || rows->empty() ||
+    !std::all_of(rows->begin(), rows->end(), [](const auto &e) {
+      return type_handler::is_list_type(e.second);
+    }))
+    return nil_exprt();
+  const exprt row = build_list_from_tuple(converter_, item, list_value_);
+  build_mark_tuple_call(row);
+  return row;
+}
+
 // Lists, tuples, dicts and class instances share one element type id, so the
 // model can only tell a nested list from them by what the frontend recorded.
 bool python_list::holds_list_lookalike(
@@ -931,8 +949,9 @@ exprt python_list::list_needle(
   const symbolt &item_copy,
   const exprt &list)
 {
-  return compares_as_lists(item, item_copy, list) ? build_symbol(item_copy)
-                                                  : nil_exprt();
+  if (compares_as_lists(item, item_copy, list))
+    return build_symbol(item_copy);
+  return tuple_as_marked_list(item, list);
 }
 
 exprt python_list::find_number(
