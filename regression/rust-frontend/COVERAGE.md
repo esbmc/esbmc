@@ -278,7 +278,8 @@ limitations.
 | a reference or box to a `dyn` whose vtable is that of another trait, of the same concrete type: another trait, a subtrait, or another instance of a generic trait | the tag numbers each (`dyn` type without auto traits, concrete type) pair; the assertion is that of the row on references and boxes to a `dyn`. `dyn_upcast` maps each tag of the source to the target's by the concrete type, from the tables of both `dyn` types; in a pointer to a struct with a `dyn` tail it keeps the alignment above the tag | supported, except the cases under Notes (this PR) | `dyn_vtable_*` | auto traits do not count (`dyn_vtable_same_type_pass`). Raw pointers and structs with a `dyn` tail are in the next row |
 | a raw pointer or `NonNull` to a `dyn`, and any pointer to a struct with a `dyn` tail (also in `Rc` and `Arc`), whose vtable is that of another trait | the same assertion, for a raw pointer only `vtable == tag` for one of the tags; behind a struct, the tag is compared together with the alignment of its concrete type in the bits above, or alone if the tail starts at the same place without that alignment (`ManuallyDrop<dyn T>`), as such a pointer may be read from one to the `dyn` | supported (this PR) | `dyn_vtable_{raw,non_null,tail,rc,arc,transparent}_*`, `dyn_vtable_upcast_invalid_fail` | a raw pointer may still be null or dangle (`dyn_vtable_raw_dangling_pass`). False alarms (`KNOWNBUG`, on master too): a pointer to a `dyn` read from one to such a wrapper (`dyn_vtable_unwrapped_pass`), and one to a struct whose tail moves with its alignment read from one to the `dyn` (`dyn_vtable_tail_from_dyn_pass`). Not reported: a vtable made from an integer that equals the tag of a type, as the tags are small numbers; a struct with a `dyn` tail that is misaligned or dangles. False alarm, on master too: a reference or `Rc` to such a struct read through a pointer cast that changes the auto traits of its `dyn` (`incompatible base type`) |
 | `String::from_utf16`, and with `str_from_utf16_endian` `from_utf16le`, `from_utf16be` and their `_lossy` forms | alloc's bodies, for which rustc exports no MIR, from `runtime.rs`; `FromUtf16Error(())` is a `constant_struct2t` the driver builds. `align_to`, `decode_utf16` and `push` are rustc's MIR | supported (PR vrs/string-from-utf16) | `string_from_utf16_*`, `string_from_utf16be_*`, `string_from_utf16le_*` | core's checks of `align_to` (alignment, `from_raw_parts`) stay. The little-endian forms need `--incremental-bmc` for an even length, as the alignment of the slice is symbolic; `from_utf16le_lossy` lowers but no crate tried got a verdict within 60 s. `from_utf16_lossy` already worked (`string_from_utf16_lossy_*`) |
-| `{:?}` and `{:#?}` in `format!`, and `write!` to a `String` or a `Formatter`, of a derived `Debug` impl; `Formatter`'s `debug_struct` and `debug_tuple` with `field`, `finish` and `finish_non_exhaustive`; core's and alloc's impls for `Option`, `Result`, tuples, `()`, `Box`, `Rc` and `Arc` (esbmc#13627) | core's builders are those of the same name in `runtime.rs`: `struct_type2t` with a pointer to the `Formatter`, the `fmt::Result` and whether there was a field. Each `&dyn Debug` argument is a temporary cast in the same body, so the driver undoes the cast and calls `field::<T>` (`expand_debug`); the arrays of the derived impls with more than 5 fields become one local for each element. Core's `PadAdapter` is a depth in the `Formatter`: it indents after a newline and, by the length of the output when it was made, before its first text | supported (this PR) | `github_13627_derived_*`, `format_derived_*`, `format_debug_*`, `format_builder_*`, `to_string_debug_field_*`, `unsupported_debug_builder_dyn`, `unsupported_format_debug_{list,text}`, `unsupported_format_derived_{text,float}` | rejected: fields of text, `char`, floats, arrays, slices and collections, `debug_list`, `debug_set` and `debug_map`, a `&dyn Debug` in a variable, and code of core that reads a field of a builder. `print!` still rejects these types |
+| `{:?}` and `{:#?}` in `format!`, and `write!` to a `String` or a `Formatter`, of a derived `Debug` impl; `Formatter`'s `debug_struct` and `debug_tuple` with `field`, `finish` and `finish_non_exhaustive`; core's and alloc's impls for `Option`, `Result`, tuples, `()`, `Box`, `Rc` and `Arc` (esbmc#13627) | core's builders are those of the same name in `runtime.rs`: `struct_type2t` with a pointer to the `Formatter`, the `fmt::Result` and whether there was a field. Each `&dyn Debug` argument is a temporary cast in the same body, so the driver undoes the cast and calls `field::<T>` (`expand_debug`); the arrays of the derived impls with more than 5 fields become one local for each element. Core's `PadAdapter` is a depth in the `Formatter`: it indents after a newline and, by the length of the output when it was made, before its first text | supported (this PR) | `github_13627_derived_*`, `format_derived_*`, `format_debug_*`, `format_builder_*`, `to_string_debug_field_*`, `unsupported_debug_builder_dyn`, `unsupported_format_debug_list`, `unsupported_format_derived_float` | rejected: fields of floats, arrays, slices and collections, `debug_list`, `debug_set` and `debug_map`, a `&dyn Debug` in a variable, and code of core that reads a field of a builder. `print!` still rejects these types |
+| `{:?}` of `str`, `String` and `char`, with core's escapes, in `format!`, `write!` and derived `Debug` impls (esbmc#13627) | `Append` of `runtime.rs` with the style `?`. An escape is written to the end of a 10-byte array at constant indices, then appended as one piece, as are the characters between two escapes, so that the `String` grows as in std. core's `is_printable` and `is_grapheme_extended` have neither MIR nor tables in the exported metadata: `escapes.rs` lists the 905 ranges, lowered to `and2t`/`or2t` of unsigned `lessthanequal2t`, without a branch or an array | supported (this PR) | `format_debug_{str,char,unicode,options,text_capacity,char_any,char_symbolic,str_symbolic}_*`, `format_derived_text_*`, `format_derived_text_pretty_*`, `string_write_debug_text_*`, `string_write_debug_char_symbolic_*`, `to_string_debug_text_*`, `unsupported_char_escape_debug` | text whose length symex does not know unwinds without bound, as with `{}`. A symbolic `char` written to a `String`, also as a field of a derived impl, is out of reach of Z3 (60 s). `escape_debug`, `escape_default` and `escape_unicode` called by the crate are rejected |
 
 ## Kani suite
 
@@ -7194,3 +7195,41 @@ of padding would have verified. No irep2 extension, no FFI change and no shared 
 - Limitation, a wrong SUCCESSFUL: a copy of an enum keeps the padding of its payload, so a raw read of that padding is not reported, as
   on master for `Option<Padded>` without a union. Bytes that are padding in every field of a union are now also such padding.
 - Next run: that limitation (padding of the active variant), or `extern` functions, which stop 8 harnesses of the Kani suite.
+## `{:?}` of text and `char` increment
+
+Part of esbmc#13627. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 27): those in the matrix row. Removed: `unsupported_format_debug_text` and `unsupported_format_derived_text`,
+  which now verify.
+- GOTO (`format_debug_char_any_pass`): `in_escaped_range` is `_4=127 <= c`, `_5=c <= 160`, `_3=_4 && _5`, `found=found || _3` for each
+  of the 905 ranges, `c` an `unsigned int`; `escape_unicode` keeps `ASSERT _21 // attempt to shift right with overflow` and
+  `ASSERT _40 // index out of bounds` before `(*out)[_35]=_10`.
+- A binary search in a table took 0.3 s under Bitwuzla and over 55 s under Z3 for a symbolic `char`; a `match` took symex 7 s.
+- `write!` appends digits and escapes with one `reserve` and a write for each byte, not a copy for each length. The verdicts of the
+  `string_write_*`, `format_derived_*` and `format_user_*` fixtures are the same, in 162 s instead of 208 s in total.
+- `oracle/format_options.rs`: 14294248 comparisons of text and capacity with std agree, with every `char` alone, doubled and
+  inside text, and every text of up to 5 of 8 characters.
+- Rust fixtures, `testing_tool.py --timeout 120`, 4 jobs, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0 2867/2867, Z3 4.8.12 2854/2854;
+  13 are pinned to Bitwuzla. The formatting fixtures (176 and 172) ran again after a cleanup from review, and the new ones after
+  two of the pairs changed. Unit tests: 995/995. Built with LLVM 18.1.3.
+- Native oracle, on the new fixtures: 26/26 agree with Bitwuzla's counterexamples, 24/24 with Z3's.
+- Kani, on the new fixtures (`unwind(26)`, 40 for `string_write_debug_text_pass`): 12/26 agree, 14 have no verdict (120 s, or
+  CBMC runs out of memory).
+- Mutation (Bitwuzla): each of 21 mutants fails a fixture: a wrong letter, quote, hex case, digit count, range bound or decoded character;
+  an escaped character kept; the ranges ignored; a width applied; growth byte by byte; no `reserve`; room too small.
+- Kani suite (`oracle/adapt_kani.py --memlimit 3g`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped), both columns measured in full;
+  every harness has the same outcome:
+
+| Outcome (per harness) | master `9ec1d7589` | this PR |
+|---|---|---|
+| verdict matches Kani | 323 (39.9%) | 323 (39.9%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 37 (4.6%) | 37 (4.6%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- The rejected ones by folder: `ForeignItems` 8, `Uninit` 8, `FunctionSymbols` 4, then at most 2 each. No harness needs `{:?}` of
+  text; this increment was chosen because most derived `Debug` impls do.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: `debug_list` (`{:?}` of arrays, slices and `Vec`), or `extern` functions, the largest group of rejected harnesses.

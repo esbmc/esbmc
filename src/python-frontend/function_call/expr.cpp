@@ -8154,6 +8154,9 @@ static typet forward_return_type(
   const nlohmann::json &ast,
   const type_handler &types)
 {
+  // A def the preprocessor marked returns a tagged value (#13314).
+  if (func_node.contains("esbmc_tagged_return"))
+    return types.get_tagged_object_type();
   if (ret_cls == "str")
     return gen_pointer_type(char_type());
   const typet type = types.get_typet(ret_cls);
@@ -10378,8 +10381,10 @@ bool function_call_expr::argument_matches_parameter(
   const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());
   assert(param_symbol != nullptr);
 
-  for (const typet &alternative : param_symbol->python_annotation_types)
-    if (matches(alternative))
+  // Compared as typets: migrate_type crashes on an argument whose type is an
+  // array without a size.
+  for (const type2tc &alternative : param_symbol->python_annotation_types)
+    if (matches(migrate_type_back(alternative)))
       return true;
 
   return false;

@@ -738,9 +738,9 @@ public:
    *         of a constant aggregate is still selected, since navigating to it
    *         inserts nothing by itself.
    */
-  /// Stop an operand whose set is only `unknown` from vetoing the other's;
-  /// the `unknown` moves into @p dest. See
-  /// docs/design/pointer-integer-provenance.md.
+  /// Stop an operand whose set is only `unknown`, or only what an integer
+  /// constant gets, from vetoing the other's; `unknown` moves into @p dest.
+  /// See docs/design/pointer-integer-provenance.md.
   void retire_objectless_operand(
     object_mapt &op0_set,
     object_mapt &op1_set,

@@ -90,6 +90,12 @@ public:
    *  @return AST representing the chosen element / element-array */
   virtual smt_astt project(smt_solver_baset *ctx, unsigned int elem) const;
 
+  /** Whether this array is only constrained at the indices recorded for it. */
+  virtual bool constrained_at_recorded_indexes() const
+  {
+    return false;
+  }
+
   virtual void dump() const
   {
     log_status("Chosen solver doesn't support printing the AST\n");
