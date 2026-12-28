@@ -1675,6 +1675,16 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       }
       if (all_lists && !list_type.empty())
         return list_type;
+      // An Optional[T] next to T: an `or` ending in a T gives a T, and any
+      // other may give the Optional operand itself.
+      for (const char *scalar : {"int", "float", "bool", "str"})
+        if (
+          operand_types ==
+          std::set<std::string>{scalar, "Optional[" + std::string(scalar) + "]"})
+          return arg["op"].value("_type", "") == "Or" &&
+                     get_argument_type(arg["values"].back()) == scalar
+                   ? scalar
+                   : "Optional[" + std::string(scalar) + "]";
       return python_annotation_utils::boolop_numeric_type(operand_types);
     }
     return "bool";
@@ -7009,7 +7019,10 @@ void python_annotation<Json>::preprocess_method_calls(
                 if (
                   param.contains("annotation") &&
                   !param["annotation"].is_null())
+                {
+                  note_base_annotated_arg(param, call_args[i - first]);
                   continue;
+                }
                 const Json &arg = call_args[i - first];
                 if (is_dynamically_typed_name(arg, ast_["body"]))
                   continue;
@@ -7227,7 +7240,7 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
       add_parameter_annotation(param, *types.begin());
       typed.push_back(owner[key.first]);
     }
-    else if (retype_base_annotated_param(param, types))
+    else if (retype_from_calls(param, "receiver", types))
       typed.push_back(owner[key.first]);
   }
   return typed;
@@ -7342,6 +7355,7 @@ bool python_annotation<Json>::preprocess_self_method_calls()
   scan(ast_["body"]);
 
   std::map<std::pair<Json *, size_t>, std::set<std::string>> seen;
+  std::map<Json *, std::set<std::string>> base_seen;
   for (Json &cls : ast_["body"])
   {
     if (cls.value("_type", "") != "ClassDef")
@@ -7363,6 +7377,8 @@ bool python_annotation<Json>::preprocess_self_method_calls()
         const std::string kind = node.value("_type", "");
         if (kind == "FunctionDef" || kind == "ClassDef" || kind == "Lambda")
           return;
+        if (has_base_annotated_params_ && is_self_call(node))
+          note_self_call_base_args(cls_name, node, caller, base_seen);
         Json *method =
           is_self_call(node)
             ? class_method(
@@ -7403,6 +7419,8 @@ bool python_annotation<Json>::preprocess_self_method_calls()
       annotated = true;
     }
   }
+  for (const auto &[param, types] : base_seen)
+    annotated |= retype_from_calls(*param, "self", types);
   return annotated;
 }
 
@@ -7635,6 +7653,34 @@ void python_annotation<Json>::refuse_mixed_constructor_args() const
 }
 
 /// A constructor parameter typed from its first call keeps that type for the
+/// other calls', so a method call through it runs that class's method for an
+/// instance of a class that overrides it, or that it overrides. Calls the
+/// class copy pass gave their own class are not mixed here (#13679).
+template <class Json>
+void python_annotation<Json>::refuse_overriding_constructor_args()
+{
+  for (const auto &[param, types] : constructor_arg_types_)
+    for (const std::string &derived : types)
+    {
+      const std::vector<std::string> ancestors = get_class_ancestors(derived);
+      for (const std::string &base : types)
+      {
+        const std::string method =
+          json_utils::overridden_method(ast_["body"], derived, base);
+        if (
+          !method.empty() &&
+          std::find(ancestors.begin(), ancestors.end(), base) != ancestors.end())
+          throw std::runtime_error(
+            "unsupported: constructor parameter '" +
+            (*param)["arg"].template get<std::string>() + "' is passed a '" +
+            base + "' and a '" + derived + "', which overrides '" + method +
+            "'; a method call through the parameter would run one class's "
+            "method for both");
+      }
+    }
+}
+
+/// A constructor parameter typed from its first call keeps that type for the
 /// other calls' arguments, so a value typed as a class passed there may hold
 /// another type (#10326). None is modelled alongside the class. Marks those
 /// classes for the converter.
@@ -7654,6 +7700,7 @@ template <class Json>
 void python_annotation<Json>::add_type_annotation()
 {
   python_annotation_utils::return_none_on_fall_off(ast_);
+  mark_base_annotated_params();
   // Iterated so a constructor called with its caller's parameter sees the
   // type that parameter gets from a later call (GitHub #8963).
   while (preprocess_constructor_calls(ast_))
@@ -7665,11 +7712,10 @@ void python_annotation<Json>::add_type_annotation()
       param->value("annotation", Json()).is_null())
       add_parameter_annotation(*param, *types.begin());
   inherited_init_args_.clear();
-  for (const auto &[param, types] : base_annotated_args_)
-    retype_base_annotated_param(*param, types);
-  base_annotated_args_.clear();
+  retype_noted_base_params("constructor");
   // Also preprocess method calls on temporary instances: A().method(args)
   preprocess_method_calls(ast_);
+  retype_noted_base_params("temporary");
   preprocess_receiver_method_calls();
   // Preprocess top-level function calls f(arg) so unannotated parameters of
   // top-level functions inherit a type from their callers. Runs after the
@@ -7710,7 +7756,10 @@ void python_annotation<Json>::add_type_annotation()
   while (specialize_callees_of_copies())
     apply_pending_specializations();
   retype_methods_called_on_receivers();
+  refuse_overriding_constructor_args();
   mark_mixed_constructor_classes();
+  base_annotated_args_.clear();
+  base_param_calls_.clear();
 }
 
 template <class Json>

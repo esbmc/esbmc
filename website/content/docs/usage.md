@@ -684,6 +684,17 @@ checks it, so it is never reported as a property of the program
 ([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
 when one of those variables is an array or a pointer.
 
+`--abstract-nonlinear-step` runs each inductive step first with every product,
+quotient and remainder of two non-constant integers as an uninterpreted
+function: equal operands give equal results, and nothing else is known. A proof
+of that step holds for the program. Otherwise ESBMC runs the step again with
+exact arithmetic, as it always does for the base case and the forward
+condition. It helps when a claim needs only that equal factors have equal
+products, and costs a second solver call when the claim needs more. It has no
+effect with `--termination`, `--multi-property`, `--bidirectional`,
+`--show-cex` or `--k-induction-parallel`
+([#13763](https://github.com/esbmc/esbmc/issues/13763)).
+
 A forward condition or an inductive step that fails prints no counterexample,
 since it starts from a state the program may never reach. `--show-cex` prints
 it, which shows why a property is not yet proved. Under `--k-induction` this
@@ -2547,6 +2558,15 @@ does not recognise is reported as a Bitwuzla error
 `--z3 --z3-opt relevancy=2`. It is applied after ESBMC's own defaults
 (`relevancy=0`, `model=true`, `proof=false`), so it can override them, and a
 parameter Z3 does not recognise is reported as a Z3 error.
+
+`--smt-symex-probe-time-limit ms` gives each solver check that symbolic
+execution makes under `--smt-thread-guard`, `--smt-symex-guard`,
+`--smt-symex-assert` or `--smt-symex-assume` at most `ms` milliseconds. A check
+that runs out of time keeps both of its outcomes, as one the solver cannot
+decide does, so only its pruning is lost; the final check has no such limit.
+Bitwuzla and Z3 apply it, and the other backends ignore it. A time limit given
+with `--bitwuzla-opt` or `--z3-opt` still applies to every check. The option is
+off by default ([#12432](https://github.com/esbmc/esbmc/issues/12432)).
 
 Floating-point arithmetic is encoded with the SMT floating-point theory
 (`fp.add`, `fp.lt`, …) on every backend that offers it — Bitwuzla, Z3, MathSAT,

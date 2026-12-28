@@ -37,6 +37,12 @@ void for_each_subexpr(
   const expr2tc &e,
   const std::function<void(const expr2tc &)> &f);
 
+/// Whether \p code allocates; on the stack too unless \p heap_only.
+bool allocates(const expr2tc &code, bool heap_only = false);
+
+/// Whether \p code frees heap memory, as a realloc may.
+bool frees(const expr2tc &code);
+
 /// Whether a value of \p type can hold a data address. CIL computes field
 /// addresses in integers, `(unsigned long)p + off`, so a pointer-wide integer
 /// can, unless \p wide_integers is unset.

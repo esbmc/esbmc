@@ -159,3 +159,11 @@ pub fn assume(condition: bool) {
         std::process::exit(0);
     }
 }
+
+/// Checks the base case: `main` cannot see whether an iteration keeps the invariant.
+#[track_caller]
+pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
+    if !invariant() {
+        panic!("loop invariant base case");
+    }
+}

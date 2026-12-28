@@ -943,6 +943,27 @@ tvt esbmc_parseoptionst::does_forward_condition_hold(
   return tvt(tvt::TV_UNKNOWN);
 }
 
+/// Whether the inductive step may first run with nonlinear operations
+/// abstracted. Only its proof is used, so a mode that reads more than a proof
+/// from the step stays exact: the violations found for each property, a
+/// counterexample, the formula itself, or non-termination (#13763).
+static bool may_abstract_nonlinear(const optionst &options)
+{
+  if (!options.get_bool_option("abstract-nonlinear-step"))
+    return false;
+  for (const char *exact :
+       {"termination",
+        "multi-property",
+        "bidirectional",
+        "show-cex",
+        "check-vacuity",
+        "smt-formula-only",
+        "smt-formula-too"})
+    if (options.get_bool_option(exact))
+      return false;
+  return true;
+}
+
 // This tries to prove the inductive step: "assuming nondeterministic
 // inputs for every loop, and assuming that all assertions hold for
 // the first k iterations of every loop, all assertions will also hold
@@ -976,11 +997,28 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   options.set_option("partial-loops", true);
   options.set_option("unwind", integer2string(k_step));
 
-  bmct bmc(goto_functions, options, context);
-  bmc.loop_invariants = reachable_state_invariants;
+  auto run = [&](bool abstract_nonlinear) {
+    options.set_option("abstract-nonlinear", abstract_nonlinear);
+    bmct bmc(goto_functions, options, context);
+    bmc.loop_invariants = reachable_state_invariants;
+    const smt_resultt res = static_cast<smt_resultt>(do_bmc(bmc));
+    options.set_option("abstract-nonlinear", false);
+    return std::make_pair(res, bmc.abstracted_nonlinear.load());
+  };
 
   log_progress("Checking inductive step, k = {:d}", k_step);
-  smt_resultt res = static_cast<smt_resultt>(do_bmc(bmc));
+  auto [res, abstracted] = run(may_abstract_nonlinear(options));
+
+  // An operation the abstraction leaves open says nothing about the program.
+  if (
+    abstracted && res != P_UNSATISFIABLE &&
+    !options.get_bool_option("disable-inductive-step"))
+  {
+    log_progress(
+      "Checking inductive step with exact nonlinear arithmetic, k = {:d}",
+      k_step);
+    res = run(false).first;
+  }
 
   // Symex may flip `disable-inductive-step` mid-run when it encounters
   // a construct the IS cannot soundly handle (recursion, threads,
