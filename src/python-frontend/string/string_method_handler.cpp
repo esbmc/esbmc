@@ -3467,6 +3467,8 @@ exprt string_handler::handle_string_format(
   const exprt &string_obj,
   const locationt &location)
 {
+  evaluate_format_arguments(call);
+
   std::string format_str;
   if (!try_extract_const_string_expr(string_obj, format_str))
   {
@@ -3588,6 +3590,25 @@ exprt string_handler::handle_string_format(
   exprt out = string_builder_->build_string_literal(result);
   out.location() = location;
   return out;
+}
+
+void string_handler::evaluate_format_arguments(const nlohmann::json &call)
+{
+  std::vector<const nlohmann::json *> nodes;
+  for (const auto &arg : call["args"])
+    nodes.push_back(arg.value("_type", "") == "Starred" ? &arg["value"] : &arg);
+  for (const auto &kw : call["keywords"])
+    nodes.push_back(&kw["value"]);
+
+  for (const nlohmann::json *node : nodes)
+  {
+    const std::string kind = node->value("_type", "");
+    if (kind == "Constant" || kind == "Name")
+      continue;
+    exprt value = converter_.get_expr(*node);
+    if (value.is_code() || has_side_effect(value))
+      converter_.add_instruction(converter_.convert_expression_to_code(value));
+  }
 }
 
 exprt string_handler::handle_string_partition(
