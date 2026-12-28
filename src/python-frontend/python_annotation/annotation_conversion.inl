@@ -2103,10 +2103,8 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
       return "";
     if (current_type.empty())
       continue;
-    if (current_type == "float")
-      saw_float = true;
-    if (!is_numeric(current_type))
-      all_numeric = false;
+    saw_float |= current_type == "float";
+    all_numeric &= is_numeric(current_type);
 
     if (current_type != element_type)
     {
@@ -2128,6 +2126,13 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
           (current_type.rfind("list", 0) == 0) ||
         (element_type == "str") != (current_type == "str"))
         return "";
+      // An empty inner list is spelled a bare "list", which the list[T]
+      // beside it refines; "list" is a prefix of it, so std::max picks it.
+      if (element_type == "list" || current_type == "list")
+      {
+        element_type = std::max(element_type, current_type);
+        continue;
+      }
       // Other non-numeric heterogeneity (e.g. None vs int) has no common
       // element type we can represent, so keep the historical int fallback.
       if (!all_numeric)
