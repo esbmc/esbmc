@@ -144,9 +144,10 @@ class Program:
         self.path = path
         self.references = []  # (name, offset), or (name, None) outside the file
         self.decls = []
+        tops = tree.get("inner", [])
         ids = set()
         current = ""
-        for top in tree.get("inner", []):
+        for top in tops:
             for node in walk(top):
                 current = note_files(node, current)
             if top["kind"] in ("FunctionDecl", "VarDecl") and not top.get("isImplicit"):
@@ -154,15 +155,22 @@ class Program:
                 self.note_reference(top["name"], top["loc"])
                 if expansion(top["loc"]).get("file") == path:
                     self.decls.append(Decl(top, text))
-            for node in walk(top):
-                if node is not top and node.get("storageClass") == "extern":
-                    raise Skip("a declaration in a function names a global")
-                target = node.get("referencedDecl", {})
-                if node.get("kind") == "DeclRefExpr" and target.get("id") in ids:
-                    self.note_reference(target["name"], node["range"]["begin"])
+            self.note_uses(top, ids)
+        self.refuse_unsupported(tops)
+
+    def note_uses(self, top, ids):
+        """The references below top to the declarations in ids."""
+        for node in walk(top):
+            if node is not top and node.get("storageClass") == "extern":
+                raise Skip("a declaration in a function names a global")
+            target = node.get("referencedDecl", {})
+            if node.get("kind") == "DeclRefExpr" and target.get("id") in ids:
+                self.note_reference(target["name"], node["range"]["begin"])
+
+    def refuse_unsupported(self, tops):
         begins = collections.Counter(
-            start_of(top) for top in tree.get("inner", [])
-            if expansion(top["range"]["begin"]).get("file") == path)
+            start_of(top) for top in tops
+            if expansion(top["range"]["begin"]).get("file") == self.path)
         if any(begins[d.begin] > 1 for d in self.decls):
             raise Skip("one declaration declares several names")
         if not any(d.name == "main" and d.defined for d in self.decls):
