@@ -7445,3 +7445,33 @@ shared code.
 - Coverage: no C++ line is added; the driver's and the runtime's are unmeasured.
 - Limitations: those in the matrix row.
 - Next run: a precision and floats in `format!` (esbmc#13627).
+
+## Hashers other than `RandomState` increment (esbmc#13628)
+
+A `HashMap` or `HashSet` with `BuildHasherDefault<H>` was rejected. Chosen as an open issue: no construct stops more than two
+harnesses of the Kani suite. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 41): those in the matrix row. Removed: `unsupported_hash_set_hasher`, which now verifies as `hash_set_default_hasher_pass`.
+- GOTO (`github_13628_pass`, `H::write`): `ASSIGN _16_overflow=overflow("*", _15, 31)`, `ASSERT !_16_overflow` (`attempt to multiply
+  with overflow`); `write_u8` calls `H::write(self, _3)` with `_3={ .data=&(*_4)[0], .len=1 }`.
+- Where std hashes, from hashbrown 0.17 and native runs: `insert`, `entry`, `remove`, `remove_entry`, `replace` and `take` always; `get`,
+  `get_mut`, `get_key_value`, `contains_key` and `contains` only if the map is not empty.
+- Two false proofs found in review, before merging: a hasher that compares addresses with `ptr::eq`, and one that counts its calls through a raw
+  pointer in a constant. `unsupported_hash_map_hasher_{ptr_eq,const_pointer,static_pointer}` pin them.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3212/3212, Z3 4.13.3 3192/3192; 20 are pinned to
+  Bitwuzla. Unit tests: 997/997. Built with LLVM 18.1.3. Only programs with a hash table lower differently from master `debe40132`,
+  and those without another hasher only in the name of `place`.
+- Native oracle: 25/26 agree, with the counterexamples of either solver. The other, `hash_map_hasher_growth_fail`, reads freed memory,
+  which does not panic; Miri (nightly-2026-05-01) reports it and accepts `hash_map_hasher_growth_pass`.
+- Kani 0.69.0 (`unwind(18)`, 100 s, 7 GB, 3 at a time): 3/26 agree (`entry`, `remove_empty` and `replace`, `_fail`). Of the other 23,
+  its compiler panics on the 2 with a `RandomState` and 21 have no verdict in time. None contradicts ESBMC.
+- Mutation (both solvers): 20 of 21 mutants fail a fixture: each hash left out, or made for an empty map; each check of `pure_call`
+  dropped but those of inline assembly, `const_eval_select` and thread-local places, which no fixture reaches; a `BuildHasher` of the crate admitted; std's hasher run. The other admits `esbmc::any_*` in a hasher, which is rejected all the
+  same while `runtime.rs` is built without optimisation, as those functions then export no MIR.
+- Z3 gave no verdict in 120 s for `iter` after `extend` and `values_mut` with a symbolic key, with `RandomState` either, so the fixtures
+  take these apart.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same MIR as master
+  for all: 348 (43.0%) lower, the frontend rejects 28 (3.5%) and rustc 433 (53.5%).
+- Coverage: no C++ line is added; the driver's and the model's are unmeasured.
+- Limitations: those in the matrix row.
+- Next run: a precision and floats in `format!` (esbmc#13627), or pointers to `extern` functions (2 harnesses).

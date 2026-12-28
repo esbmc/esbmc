@@ -1635,8 +1635,8 @@ fn pure_call<'tcx>(tcx: TyCtxt<'tcx>, root: ty::Instance<'tcx>) -> bool {
                 .def_path(instance.def_id())
                 .to_string_no_crate_verbose()
                 .starts_with("::slice::iter::");
+        // The `any_*` functions return a constant in `runtime.rs`.
         if matches!(instance.def, ty::InstanceKind::Virtual(..))
-            || tcx.is_foreign_item(instance.def_id())
             || tcx.crate_name(instance.def_id().krate).as_str() == "esbmc"
             || matches!(instance.def, ty::InstanceKind::Item(def) if !tcx.is_mir_available(def))
         {
