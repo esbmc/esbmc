@@ -1153,7 +1153,7 @@ bool recognize_loop(
   // when G).
   bool bottom_test = false;
   expr2tc pos_guard;
-  if (!out.back->is_goto() || !out.back->is_backwards_goto())
+  if (!out.back->is_backwards_goto())
     return false;
   if (is_true(out.back->guard))
   {
@@ -3491,7 +3491,8 @@ enum class recursiont
                // such f is in @ref self_recursive. Tractable: try to
                // prove each by a ranking function over its parameters.
   unsupported, // mutual recursion (cycle spanning >1 function) or a
-               // function-pointer call — out of scope, force UNKNOWN.
+               // function-pointer call, or a program that starts threads —
+               // out of scope, force UNKNOWN.
 };
 
 struct recursion_infot
@@ -3511,6 +3512,12 @@ struct recursion_infot
 recursion_infot analyze_recursion(const goto_functionst &goto_functions)
 {
   recursion_infot info;
+  // Each loop is ranked as if no other thread wrote its variables.
+  if (spawns_threads(goto_functions))
+  {
+    info.kind = recursiont::unsupported;
+    return info;
+  }
   info.kind = recursiont::none;
 
   std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash> callees;
@@ -3553,7 +3560,7 @@ recursion_infot analyze_recursion(const goto_functionst &goto_functions)
           info.self_recursive.insert(f); // direct self-call
           continue;
         }
-        int c = color.count(g) ? color[g] : 0;
+        const int c = color[g];
         if (c == 1)
           mutual = true; // back-edge across functions
         else if (c == 0 && callees.count(g))
@@ -3729,10 +3736,6 @@ tvt try_prove_termination_by_ranking(
   std::vector<locationt> &terminating_loops,
   std::vector<std::pair<locationt, std::string>> &transition_invariants)
 {
-  // Each loop is ranked as if no other thread wrote its variables.
-  if (spawns_threads(goto_functions))
-    return tvt(tvt::TV_UNKNOWN);
-
   // Classify recursion. Mutual recursion / function pointers are out of
   // scope (UNKNOWN). Self-recursion is handled per-function by a ranking
   // argument over the parameters; if any self-recursive function can't
