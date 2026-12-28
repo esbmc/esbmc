@@ -3367,7 +3367,8 @@ exprt string_handler::try_len_fast_path_from_constant_arg(
 }
 
 /// Whether @p var_name is bound exactly once in the current scope, by a plain
-/// assignment, so a value recorded at that binding holds on every path.
+/// assignment, and by no function in it, so a value recorded at that binding
+/// holds on every path.
 bool string_handler::is_single_binding(const std::string &var_name)
 {
   const std::string current_scope_id = converter_.get_current_func_name();
@@ -3390,7 +3391,8 @@ bool string_handler::is_single_binding(const std::string &var_name)
     if (current_scope_id.empty())
     {
       assign_count =
-        count_name_assignments_in_node(ast["body"], var_name, has_augassign);
+        count_name_assignments_in_node(ast["body"], var_name, has_augassign) +
+        json_utils::rebinds_outer(ast["body"], var_name);
     }
     else
     {
@@ -3401,7 +3403,8 @@ bool string_handler::is_single_binding(const std::string &var_name)
       if (!func_node.empty() && func_node.contains("body"))
       {
         assign_count = count_name_assignments_in_node(
-          func_node["body"], var_name, has_augassign);
+                         func_node["body"], var_name, has_augassign) +
+                       json_utils::rebinds_outer(func_node["body"], var_name);
       }
     }
 

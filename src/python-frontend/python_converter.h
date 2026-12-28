@@ -1508,6 +1508,8 @@ private:
     const nlohmann::json &node,
     const std::string &name,
     const typet &type);
+  const nlohmann::json &scope_statements(const symbolt &symbol) const;
+  bool rebound_across_scopes(const symbolt &symbol);
   bool may_be_rebound(const nlohmann::json &call, const exprt &arg);
   exprt detach_argument(const nlohmann::json &call, const exprt &arg);
   exprt convert_argument(
@@ -2646,6 +2648,11 @@ private:
 
   void set_assigned_value(symbolt &symbol, const exprt &rhs);
   void retype_resized_str(symbolt &symbol, exprt &lhs, exprt &rhs);
+  void read_str_variable(
+    const nlohmann::json &ast_node,
+    symbolt &symbol,
+    exprt &lhs,
+    exprt &rhs);
   bool store_optional_str(symbolt *lhs_symbol, const exprt &lhs, exprt &rhs);
 
   /// True when an assignment's annotation is only a guess that the rhs type
@@ -5100,6 +5107,8 @@ private:
   std::unordered_map<std::string, std::string> call_temp_callees_;
   /// Symbols whose stored value is a str literal; see str_value_scope_guard.
   std::unordered_set<std::string> str_valued_symbols_;
+  /// The answers of rebound_across_scopes, by symbol.
+  std::unordered_map<std::string, bool> rebound_across_scopes_;
   /// Symbols ever assigned a str literal; see retype_resized_str.
   std::unordered_set<std::string> str_assigned_symbols_;
   /// Locals declared directly in a nested body that has been closed.
