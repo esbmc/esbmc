@@ -1203,6 +1203,15 @@ bool python_converter::annotation_yields_to_rhs(
   // sites, e.g. `a = heappop(h)` on a heap of tuples (#8359).
   if (inferred && tuple_handler_->is_tuple_type(rhs.type()))
     return true;
+  // CPython does not apply the annotation: a tuple keeps its own shape, as
+  // the loop unrolling writes `x: tuple[int] = item` for each item. Only on
+  // the straight-line spine, where no path skips the retype.
+  if (
+    block_nesting_ == function_body_depth_ + 1 &&
+    tuple_handler_->is_tuple_type(rhs.type()) &&
+    ast_node["annotation"].value("_type", std::string()) == "Subscript" &&
+    ast_node["annotation"]["value"].value("id", std::string()) == "tuple")
+    return true;
 
   return ast_node["annotation"].value("id", std::string()) == "Any" &&
          (inferred || ast_node.value("esbmc_synthesized", false) ||
@@ -1221,37 +1230,6 @@ std::string python_converter::user_class_of(const typet &type)
     return "";
   const std::string name = class_name_of(held);
   return json_utils::is_class(name, *ast_json) ? name : "";
-}
-
-/// A method of @p derived, or of a class between it and @p base, that @p base
-/// also defines, or "". `__init__` is left out: a constructor call runs its own
-/// class's.
-static std::string overridden_method(
-  const nlohmann::json &body,
-  const std::string &derived,
-  const std::string &base)
-{
-  if (derived == base)
-    return "";
-  const nlohmann::json cls = json_utils::find_class(body, derived);
-  if (cls.empty())
-    return "";
-  for (const auto &stmt : cls["body"])
-  {
-    const std::string name = stmt.value("name", "");
-    if (
-      stmt.value("_type", "") == "FunctionDef" && name != "__init__" &&
-      json_utils::class_defines_method(body, base, name))
-      return name;
-  }
-  for (const auto &parent : cls["bases"])
-  {
-    const std::string found =
-      overridden_method(body, parent.value("id", ""), base);
-    if (!found.empty())
-      return found;
-  }
-  return "";
 }
 
 /// An attribute is typed by the class of the instance it first holds, so
@@ -1276,7 +1254,7 @@ void python_converter::reject_attribute_class_change(
   if (type_handler_.class_derives_from(assigned, held))
   {
     const std::string method =
-      overridden_method((*ast_json)["body"], assigned, held);
+      json_utils::overridden_method((*ast_json)["body"], assigned, held);
     if (method.empty())
       return;
     throw std::runtime_error(
@@ -7866,6 +7844,30 @@ void python_converter::reject_bool_to_int_retype(
       "' to an int inside a branch or loop is not supported");
 }
 
+// A number rebound to a str in a loop body, where the name gets no fresh
+// symbol (see may_have_retype_slot): the store would turn the str into a
+// number.
+void python_converter::reject_number_to_str_retype_in_loop(
+  const symbolt *symbol,
+  const exprt &lhs,
+  const typet &type) const
+{
+  if (
+    symbol == nullptr || !lhs.is_symbol() || loop_body_depth_ == 0 ||
+    !current_class_name_.empty())
+    return;
+  const auto alias = retype_aliases_.find(symbol->id.as_string());
+  const symbolt *live = alias == retype_aliases_.end()
+                          ? symbol
+                          : symbol_table_.find_symbol(alias->second);
+  if (
+    live && type_handler_.is_numeric_scalar_type(live->get_type()) &&
+    type_handler_.is_string_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding the number '" + symbol->name.as_string() +
+      "' to a str inside a loop is not supported");
+}
+
 // A NumPy array rebound to an array of another shape or dtype: the symbol
 // holds one type, so retyping it in place would retype every earlier read.
 bool python_converter::is_numpy_array_reshape_rebind(
@@ -8334,6 +8336,38 @@ static bool list_arms_record_alike(
            a.identifier().as_string(), b.identifier().as_string());
 }
 
+/// Gives @p to the element types of `then if c else else_expr`: those of
+/// then when the arms record alike, else a type per index that reads either
+/// arm's element. With no such type (a str and a number) it takes both arms'
+/// entries, so a read sees the mix and is refused.
+static void join_list_arms(
+  element_type_registry &registry,
+  const exprt &then,
+  const exprt &else_expr,
+  const std::string &to)
+{
+  if (list_arms_record_alike(registry, then, else_expr))
+    registry.assign_from(then.identifier().as_string(), to);
+  else if (
+    then.is_symbol() && else_expr.is_symbol() &&
+    !registry.assign_join(
+      then.identifier().as_string(), else_expr.identifier().as_string(), to))
+  {
+    const std::string a = then.identifier().as_string();
+    const std::string b = else_expr.identifier().as_string();
+    std::vector<typet> types;
+    for (const std::string &id : {a, b})
+      if (const auto *entries = registry.find(id))
+        for (const auto &e : *entries)
+          types.push_back(e.second);
+    if (element_type_registry::mixes_str_and_number(types))
+    {
+      registry.assign_from(a, to);
+      registry.append_from(b, to);
+    }
+  }
+}
+
 /// The list arm of `None if c else xs` (or `xs if c else None`): the None arm
 /// holds no elements, so the binding's element types are the list arm's. For
 /// `xs if c else ys` it is xs when ys records the same element types.
@@ -8383,6 +8417,12 @@ void python_converter::propagate_list_type_info(
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
   else if (names_record)
     element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
+  else if (rhs.id() == "if")
+    join_list_arms(
+      element_type_registry_,
+      to_if_expr(rhs).true_case(),
+      to_if_expr(rhs).false_case(),
+      lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
   // rather than a list symbol), rhs_identifier is empty and
@@ -9690,12 +9730,12 @@ void python_converter::get_var_assign(
     //
     // Refused inside a while/for body (loop_body_depth_ > 0): a loop target
     // variable leaks past the loop in Python, so the retyped value must remain
-    // visible after the body rather than be reverted at the join. Leaving the
-    // rebinding to the existing fallback there preserves the pre-#5716 verdict
-    // (see github_3647_15_fail). Class bodies are excluded via
-    // current_class_name_: their attribute symbols are managed separately by
-    // python_class_builder. A bytes is let through in both: a store in a loop
-    // must reach the slot an earlier rebinding took (#13014).
+    // visible after the body rather than be reverted at the join. A number
+    // rebound to a str there is refused (reject_number_to_str_retype_in_loop);
+    // other rebindings keep the existing fallback. Class bodies are excluded
+    // via current_class_name_: their attribute symbols are managed separately
+    // by python_class_builder. A bytes is let through in both: a store in a
+    // loop must reach the slot an earlier rebinding took (#13014).
     if (lhs_symbol && may_have_retype_slot(lhs))
     {
       // The LHS lookup above returns the ORIGINAL symbol. If this variable was
@@ -9739,6 +9779,7 @@ void python_converter::get_var_assign(
     }
 
     reject_bool_to_int_retype(lhs_symbol, rhs.type(), ast_node);
+    reject_number_to_str_retype_in_loop(lhs_symbol, lhs, rhs.type());
 
     // Python dynamic typing: if a variable already has a numeric type (e.g.
     // double from float()) and is being reassigned to a pointer/string type
@@ -10135,12 +10176,14 @@ symbolt *python_converter::resolve_subscript_base_symbol(
 {
   if (found || target.value("_type", "") != "Subscript")
     return found;
-  if (symbolt *enclosing = find_symbol_in_enclosing_scopes(name))
-    return enclosing;
-  // Storing into an element never binds the name, so it reads the global.
   symbol_id global = create_symbol_id();
-  global.set_function("");
   global.set_object(name);
+  // A `global` name skips the enclosing functions' locals (#13739).
+  if (!is_global_variable(global))
+    if (symbolt *enclosing = find_symbol_in_enclosing_scopes(name))
+      return enclosing;
+  // Storing into an element never binds the name, so it reads the global.
+  global.set_function("");
   return symbol_table_.find_symbol(global.to_string());
 }
 
@@ -11076,7 +11119,7 @@ static exprt coerce_ternary_branch(
 }
 
 /// A result temp for `None if c else xs` takes the element types of xs, and
-/// one for `xs if c else ys` those of xs when ys records the same.
+/// one for `xs if c else ys` those join_list_arms gives.
 static void copy_list_arm_types(
   element_type_registry &registry,
   const exprt &then,
@@ -11088,8 +11131,8 @@ static void copy_list_arm_types(
   const exprt &value_arm = then_is_none ? else_expr : then;
   if (then_is_none != else_is_none && value_arm.is_symbol())
     registry.assign_from(value_arm.identifier().as_string(), result_id);
-  else if (list_arms_record_alike(registry, then, else_expr))
-    registry.assign_from(then.identifier().as_string(), result_id);
+  else
+    join_list_arms(registry, then, else_expr, result_id);
 }
 
 exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)

@@ -41,6 +41,37 @@ void python_dict_handler::refuse_untyped_key(
       location);
 }
 
+// The name of the function whose result @p dict is bound to, or "".
+static std::string
+returning_function(const python_converter &converter, const symbolt &dict)
+{
+  const auto &temps = converter.call_temp_callees();
+  if (const auto it = temps.find(dict.id.as_string()); it != temps.end())
+    return it->second;
+  const nlohmann::json decl = json_utils::find_var_decl(
+    dict.name.as_string(),
+    converter.get_current_func_name(),
+    converter.get_ast_json());
+  const nlohmann::json value =
+    decl.is_object() ? decl.value("value", nlohmann::json()) : nlohmann::json();
+  return value.is_object() && value.value("_type", "") == "Call" &&
+             value["func"].value("_type", "") == "Name"
+           ? value["func"]["id"].get<std::string>()
+           : "";
+}
+
+// Whether @p dict is bound to the result of a call to a function this module
+// defines, which may hold a float or bool key no recorded key type shows.
+static bool returned_by_module_function(
+  const python_converter &converter,
+  const symbolt &dict)
+{
+  const std::string function = returning_function(converter, dict);
+  return !function.empty() && !json_utils::try_find_function(
+                                 converter.get_ast_json()["body"], function)
+                                 .empty();
+}
+
 bool python_dict_handler::may_hold_other_number_key(
   const exprt &key,
   const exprt &keys) const
@@ -58,11 +89,13 @@ bool python_dict_handler::may_hold_other_number_key(
   const std::string &keys_id =
     get_internal_list_id(dict.identifier().as_string(), true);
   // A dict built elsewhere (a returned or nondet dict) records no key types.
-  // An int lookup in it stays on the typed search: the number search makes
-  // nondet dicts with int keys too slow to verify.
+  // An int lookup in it stays on the typed search unless a function of this
+  // module returned it: the number search makes nondet dicts, built by the
+  // models, too slow to verify.
   if (
     !converter_.get_element_type_registry().find(keys_id) &&
-    key.type() == long_long_int_type())
+    key.type() == long_long_int_type() &&
+    !(symbol && returned_by_module_function(converter_, *symbol)))
     return false;
   return list_handler.may_equal_other_number_type(
     key, symbol_exprt(keys_id, keys.type()));

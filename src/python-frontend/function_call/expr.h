@@ -687,6 +687,10 @@ private:
   exprt handle_list_method() const;
   exprt none_if_assigned(exprt call) const;
   exprt handle_list_append() const;
+  void record_appended_type(
+    const symbolt &list,
+    const nlohmann::json &arg,
+    const exprt &value) const;
   exprt handle_typed_list_method() const;
   exprt handle_list_insert() const;
   exprt handle_list_extend() const;
@@ -706,7 +710,24 @@ private:
   /// did.
   bool refuse_skipped_ordering(const typet &t) const;
   /// The same for each element type recorded for @p list_id.
-  void refuse_skipped_ordering(const std::string &list_id) const;
+  bool refuse_skipped_ordering(const std::string &list_id) const;
+  /// The type of the tuples recorded for @p list_id, or nullopt when it holds
+  /// no tuple. Throws when its elements differ in type.
+  std::optional<typet> sorted_tuple_type(const std::string &list_id) const;
+  /// The call sorting @p list, whose elements are of @p tuple_type, in place
+  /// in Python's order. Throws for an item that is not an int or a float.
+  code_function_callt tuple_sort_call(
+    const typet &tuple_type,
+    const exprt &list,
+    const exprt &reverse) const;
+  /// reversed() or sorted() of @p list_arg, whose elements of @p elem_type
+  /// the typed models cannot read, as a reordered copy; nullopt otherwise,
+  /// and for sorted() when @p ordering_refused, the elements' ordering having
+  /// been refused already.
+  std::optional<exprt> reorder_by_copy(
+    const exprt &list_arg,
+    const typet &elem_type,
+    bool ordering_refused) const;
   exprt handle_list_reverse() const;
   exprt handle_list_count() const;
   exprt handle_list_index() const;
@@ -1206,6 +1227,7 @@ private:
     const exprt &arg,
     const typet &param_type,
     const symbolt &callee) const;
+  std::optional<exprt> float_range_bound(const symbolt &callee) const;
 
   void refuse_number_to_list_argument(const exprt &arg, const typet &param_type)
     const;
@@ -1234,6 +1256,11 @@ private:
   exprt build_dict_size_call(const exprt &dict);
   exprt len_of_instance(exprt object, const locationt &location);
   exprt size_of_aggregate(const exprt &arg, const locationt &location);
+  std::optional<exprt> positional_arguments_or_raise(
+    code_function_callt &call,
+    size_t param_offset,
+    const locationt &location,
+    const symbolt *func_symbol);
   std::optional<exprt> build_positional_arguments(
     code_function_callt &call,
     size_t param_offset,

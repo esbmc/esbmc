@@ -1,4 +1,4 @@
 CORE
 main.c
---termination
+--termination --max-inductive-step 3
 ^VERIFICATION FAILED$

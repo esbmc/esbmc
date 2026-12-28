@@ -1,3 +1,4 @@
+// x wraps to 0 in the second iteration, after which y stays at 8.
 int main(void)
 {
   unsigned x = 1;
@@ -6,7 +7,7 @@ int main(void)
   {
     if (x != 0)
       y--;
-    x = x * 65536u; /* 0 after two iterations */
+    x = x * 65536u;
   }
   return 0;
 }

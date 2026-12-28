@@ -814,7 +814,74 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   }
 
   new_expr = decl;
+  return add_cleanup(vd, *added_symbol);
+}
+
+/// GCC's cleanup attribute: the call of the cleanup function with @p var's
+/// address, which goto_convert runs wherever @p var's scope ends. Like the
+/// init guard, it is kept in the symbol table so it survives the
+/// declaration's round trip through IREP2.
+bool clang_c_convertert::add_cleanup(
+  const clang::VarDecl &vd,
+  const symbolt &var)
+{
+  const auto *attr = vd.getAttr<clang::CleanupAttr>();
+  if (attr == nullptr)
+    return false;
+
+  const clang::FunctionDecl &fd = *attr->getFunctionDecl();
+  code_function_callt call;
+  typet parameter;
+  if (
+    get_decl_ref(fd, call.function()) ||
+    get_type(fd.getParamDecl(0)->getType(), parameter))
+    return true;
+
+  exprt argument = address_of_exprt(symbol_expr(var));
+  gen_typecast(ns, argument, parameter);
+  call.arguments().push_back(argument);
+  call.location() = var.location;
+
+  symbolt cleanup;
+  cleanup.id = var.id.as_string() + "$cleanup";
+  cleanup.name = var.name.as_string() + "$cleanup";
+  cleanup.set_type(empty_typet());
+  cleanup.mode = var.mode;
+  cleanup.module = var.module;
+  cleanup.location = var.location;
+  cleanup.file_local = true;
+  cleanup.set_value(call);
+  context.move_symbol_to_context(cleanup);
   return false;
+}
+
+// Clang 22 keeps a constructor/destructor priority as an expression, older
+// releases as an int.
+[[maybe_unused]] static long
+attribute_priority(int priority, const clang::ASTContext &)
+{
+  return priority;
+}
+
+[[maybe_unused]] static long
+attribute_priority(const clang::Expr *priority, const clang::ASTContext &ctx)
+{
+  if (priority == nullptr)
+    return clang::ConstructorAttr::DefaultPriority;
+  return priority->EvaluateKnownConstInt(ctx).getExtValue();
+}
+
+// GCC calls a constructor function before main and a destructor function
+// after main returns or exit() is called, by priority (clang_c_maint).
+static void annotate_constructor_destructor(
+  const clang::FunctionDecl &fd,
+  const clang::ASTContext &ctx,
+  code_typet &type)
+{
+  if (const auto *attr = fd.getAttr<clang::ConstructorAttr>())
+    type.set("#constructor", attribute_priority(attr->getPriority(), ctx));
+  if (const auto *attr = fd.getAttr<clang::DestructorAttr>())
+    type.set("#destructor", attribute_priority(attr->getPriority(), ctx));
 }
 
 bool clang_c_convertert::get_function_signature(
@@ -851,6 +918,8 @@ bool clang_c_convertert::get_function_signature(
       }
     }
   }
+
+  annotate_constructor_destructor(fd, *ASTContext, type);
 
   // Record the C++ exception specification (noexcept / dynamic throw(...)) as
   // function-boundary metadata on the type. No-op for C.
@@ -893,6 +962,9 @@ bool clang_c_convertert::get_function(
   code_typet type;
   if (get_function_signature(fd, type))
     return true;
+  // The entry point does not call it (#13724), so --static-race-check asks.
+  if (fd.hasAttr<clang::ConstructorAttr>())
+    type.set("#runs_before_main", true);
 
   locationt location_begin;
   get_location_from_decl(fd, location_begin);
@@ -2273,7 +2345,7 @@ bool clang_c_convertert::get_base_flattened_inits(
     for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
     {
       exprt val;
-      if (get_expr(elided_copy_source(*init.getInit(j)), val))
+      if (get_list_element(elided_copy_source(*init.getInit(j)), val))
         return true;
       flat.push_back(std::move(val));
     }
@@ -2308,10 +2380,116 @@ bool clang_c_convertert::get_base_flattened_inits(
       continue;
     }
     exprt val;
-    if (get_expr(elided_copy_source(*e), val))
+    if (get_list_element(elided_copy_source(*e), val))
       return true;
     flat.push_back(std::move(val));
   }
+  return false;
+}
+
+/// Whether @p init is written with a GNU range designator, `[a ... b] = v`.
+static bool has_range_designator(const clang::InitListExpr &init)
+{
+  const clang::InitListExpr *written = init.getSyntacticForm();
+  for (unsigned j = 0, n = written ? written->getNumInits() : 0; j < n; ++j)
+  {
+    const auto *d =
+      llvm::dyn_cast_or_null<clang::DesignatedInitExpr>(written->getInit(j));
+    if (d && llvm::any_of(d->designators(), [](const auto &designator) {
+          return designator.isArrayRangeDesignator();
+        }))
+      return true;
+  }
+  return false;
+}
+
+static void count_list_elements(
+  const clang::InitListExpr &init,
+  std::unordered_map<const clang::Expr *, unsigned> &uses)
+{
+  for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
+  {
+    const clang::Expr *e = init.getInit(j);
+    const auto *list = llvm::dyn_cast<clang::InitListExpr>(e);
+    if (++uses[e] == 1 && list)
+      count_list_elements(*list, uses);
+  }
+}
+
+/// GCC evaluates a range designator's value once and copies it to each element
+/// of the range (GCC manual, "Designated Inits"), but clang gives each element
+/// the same node, nested lists' elements included. So while @p init's
+/// elements are converted, a side-effecting node several of them share is
+/// bound to a local by get_list_element (#13727).
+bool clang_c_convertert::get_list_inits(
+  const clang::InitListExpr &init,
+  std::vector<exprt> &flat)
+{
+  // The local is declared before the enclosing statement, as a compound
+  // literal's is; without a block there is none, and each use runs the node.
+  std::unordered_map<const clang::Expr *, unsigned> uses;
+  if (current_block && has_range_designator(init))
+    count_list_elements(init, uses);
+
+  std::vector<const clang::Expr *> shared;
+  for (const auto &[e, n] : uses)
+  {
+    if (n == 1 || !e->HasSideEffects(*ASTContext))
+      continue;
+    const clang::Expr *key = &elided_copy_source(*e);
+    if (range_init_values.emplace(key, nil_exprt()).second)
+      shared.push_back(key);
+  }
+
+  const bool failed = get_base_flattened_inits(init, flat);
+  for (const clang::Expr *key : shared)
+    range_init_values.erase(key);
+  return failed;
+}
+
+/// Convert @p init, an element of an initializer list. If get_list_inits
+/// found it shared, its first use assigns its value to a local and every use
+/// reads that local.
+bool clang_c_convertert::get_list_element(
+  const clang::Expr &init,
+  exprt &new_expr)
+{
+  auto shared = range_init_values.find(&init);
+  if (shared == range_init_values.end())
+    return get_expr(init, new_expr);
+
+  // A reference into the map survives the insertions of nested lists.
+  exprt &local = shared->second;
+  if (local.is_not_nil())
+  {
+    new_expr = local;
+    return false;
+  }
+
+  exprt value;
+  if (get_expr(init, value))
+    return true;
+
+  locationt location;
+  get_start_location_from_stmt(init, location);
+  const std::string path = location.file().as_string();
+  const typet &t = value.type();
+  symbolt &sym = anon_symbol.new_symbol(
+    context, t, path + ":" + location.get_line().as_string() + "$range-init$");
+  get_default_symbol(
+    sym, get_modulename_from_path(path), t, sym.name, sym.id, location);
+  sym.file_local = true;
+  sym.lvalue = true;
+  local = symbol_expr(sym);
+
+  code_declt decl(local);
+  decl.location() = location;
+  current_block->operands().push_back(decl);
+
+  side_effect_exprt assign("assign", t);
+  assign.copy_to_operands(local, value);
+  new_expr = exprt("comma", t);
+  new_expr.copy_to_operands(assign, local);
   return false;
 }
 
@@ -3211,7 +3389,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       // InitListExpr per base-class sub-object, but ESBMC's IR flattens all
       // base-class components into the struct. Flatten before matching.
       std::vector<exprt> flat_inits;
-      if (get_base_flattened_inits(init_stmt, flat_inits))
+      if (get_list_inits(init_stmt, flat_inits))
         return true;
 
       unsigned int num = static_cast<unsigned>(flat_inits.size());
@@ -3269,7 +3447,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       {
         assert(init_stmt.getNumInits() == 1);
         exprt init;
-        if (get_expr(*init_stmt.getInit(0), init))
+        if (get_list_element(*init_stmt.getInit(0), init))
           return true;
         inits.operands().at(0) = init;
 
@@ -4080,8 +4258,17 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     new_expr = code_skipt();
     break;
 
-  // GCC or MS Assembly instruction. We ignore them
+  // GCC assembly instruction: only its operands are modeled
   case clang::Stmt::GCCAsmStmtClass:
+  {
+    const auto &asm_stmt = static_cast<const clang::GCCAsmStmt &>(stmt);
+    config.ansi_c.has_hidden_writes = true;
+    if (get_gcc_asm_stmt(asm_stmt, new_expr))
+      return true;
+    break;
+  }
+
+  // MS assembly instruction. We ignore it
   case clang::Stmt::MSAsmStmtClass:
     config.ansi_c.has_hidden_writes = true;
     new_expr = code_skipt();
@@ -4787,12 +4974,11 @@ bool clang_c_convertert::get_cast_expr(
   case clang::CK_FloatingCast:
 
   case clang::CK_ToVoid:
-
-  case clang::CK_PointerToBoolean:
-  case clang::CK_PointerToIntegral:
     gen_typecast(ns, expr, type);
     break;
 
+  case clang::CK_PointerToBoolean:
+  case clang::CK_PointerToIntegral:
   case clang::CK_BitCast:
   case clang::CK_LValueBitCast:
     // A decayed function designator still has code type until the adjust pass
@@ -4800,8 +4986,12 @@ bool clang_c_convertert::get_cast_expr(
     // (#10820).
     if (expr.type().is_code())
       expr = typecast_exprt(expr, type);
-    else
+    else if (
+      cast.getCastKind() == clang::CK_BitCast ||
+      cast.getCastKind() == clang::CK_LValueBitCast)
       convert_bit_cast(ns, expr, type);
+    else
+      gen_typecast(ns, expr, type);
     break;
 
   // Member-pointer casts. ESBMC stores data-member pointers as plain pointers
@@ -5604,6 +5794,75 @@ bool clang_c_convertert::get_atomic_expr(
   fake_call.function() = symbol_exprt("c:@F@" + name, t);
   fake_call.function().name(name);
   new_expr.swap(fake_call);
+  return false;
+}
+
+/* The input operand tied to `output` by a matching constraint ("0" or
+ * "[name]"), which starts in the same register; -1 if there is none. */
+static int tied_input(const clang::GCCAsmStmt &asm_stmt, unsigned output)
+{
+  const std::string number = std::to_string(output);
+  const std::string name = "[" + asm_stmt.getOutputName(output).str() + "]";
+  for (unsigned i = 0; i < asm_stmt.getNumInputs(); ++i)
+  {
+    const std::string constraint(asm_stmt.getInputConstraint(i));
+    if (constraint == number || (name != "[]" && constraint == name))
+      return i;
+  }
+  return -1;
+}
+
+bool clang_c_convertert::get_gcc_asm_stmt(
+  const clang::GCCAsmStmt &asm_stmt,
+  exprt &new_expr)
+{
+  locationt location;
+  get_start_location_from_stmt(asm_stmt, location);
+
+  // ESBMC does not interpret the assembly text, so an output operand may hold
+  // any value afterwards. An empty template runs no instruction: a "+"
+  // operand then keeps its value, and an output tied to an input gets the
+  // input's value.
+  const bool no_code =
+    asm_stmt.generateAsmString(*ASTContext).find_first_not_of(" \t\n") ==
+    std::string::npos;
+
+  code_blockt block;
+  for (unsigned i = 0; i < asm_stmt.getNumOutputs(); ++i)
+  {
+    if (no_code && asm_stmt.isOutputPlusConstraint(i))
+      continue;
+
+    exprt output;
+    if (get_expr(*asm_stmt.getOutputExpr(i), output))
+      return true;
+
+    exprt value = side_effect_expr_nondett(output.type());
+    const int input = no_code ? tied_input(asm_stmt, i) : -1;
+    if (input >= 0)
+    {
+      if (get_expr(*asm_stmt.getInputExpr(input), value))
+        return true;
+      gen_typecast(ns, value, output.type());
+    }
+
+    code_assignt assign(output, value);
+    assign.location() = location;
+    block.move_to_operands(assign);
+  }
+
+  // Havocking all memory is not modeled; an empty template writes none.
+  for (unsigned i = 0; !no_code && i < asm_stmt.getNumClobbers(); ++i)
+    if (std::string(asm_stmt.getClobber(i)) == "memory")
+      log_warning(
+        "{}: memory that inline assembly writes under a \"memory\" clobber "
+        "is not modeled and keeps its old value",
+        location.as_string());
+
+  if (block.operands().empty())
+    new_expr = code_skipt();
+  else
+    new_expr = block;
   return false;
 }
 

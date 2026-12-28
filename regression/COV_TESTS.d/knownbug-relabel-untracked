@@ -1,0 +1,13 @@
+regression/cstd/printf_bug_1
+regression/cstd/printf_bug_1_fail
+regression/cstd/printf_bug_2
+regression/cstd/printf_bug_2_long32
+regression/cstd/printf_bug_3
+regression/cstd/printf_bug_3_checked
+regression/llvm/indirect_goto
+regression/llvm/indirect_goto_safe
+regression/esbmc/github_197
+regression/esbmc/github_197_argv_ptrs
+regression/esbmc/github_159_postdecrement_fail
+regression/goto-coverage/github_1720_6
+regression/goto-coverage/github_1720_6_nondet
