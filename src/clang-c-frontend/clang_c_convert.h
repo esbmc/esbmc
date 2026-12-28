@@ -175,6 +175,7 @@ protected:
   virtual const clang::Expr &elided_copy_source(const clang::Expr &init);
   bool has_dynamic_local_init(const clang::VarDecl &vd) const;
   void add_init_guard(const symbolt &var);
+  bool add_cleanup(const clang::VarDecl &vd, const symbolt &var);
   bool get_static_var_init(
     const clang::VarDecl &vd,
     symbolt &symbol,
