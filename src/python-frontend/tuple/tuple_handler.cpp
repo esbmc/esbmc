@@ -459,6 +459,30 @@ void tuple_handler::raise_index_error(
   converter_.add_instruction(guard);
 }
 
+/// The index \p node selects. CPython raises TypeError for one that is not an
+/// int, so 0 then stands in for it on the path no execution takes.
+exprt tuple_handler::tuple_index(const nlohmann::json &node)
+{
+  const exprt index = converter_.get_expr(node);
+  const std::string kind = converter_.get_python_type_category(index.type());
+  const bool is_none = type_utils::is_none_type(index.type());
+  const bool is_float =
+    is_floatbv_type(python_expr::scalar_probe_type(index.type()));
+  if (
+    !converter_.can_emit_operand_statement() ||
+    (!is_none && !is_float && (kind.empty() || kind == "numeric")))
+    return index;
+  converter_.emit_guarded_raise(
+    true_exprt(),
+    "TypeError",
+    "tuple indices must be integers or slices, not " +
+      (is_none
+         ? std::string("NoneType")
+         : converter_.get_type_handler().get_python_type_name(index.type())),
+    converter_.get_location_from_decl(node));
+  return from_integer(0, long_long_int_type());
+}
+
 exprt tuple_handler::handle_tuple_subscript(
   const exprt &array,
   const nlohmann::json &slice,
@@ -566,7 +590,7 @@ exprt tuple_handler::handle_tuple_subscript(
   }
 
   // Convert subscript to member access
-  exprt index_expr = converter_.get_expr(slice);
+  const exprt index_expr = tuple_index(slice);
 
   BigInt index_val;
 

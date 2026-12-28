@@ -613,6 +613,15 @@ static exprt symbolic_replace_count(const exprt &count)
       typecast_exprt(n, int_type())));
 }
 
+/// Whether \p type is a number: a one-character str is modelled as one too.
+static bool is_number_type(const typet &type)
+{
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return !type_utils::is_char_type(type) &&
+         (is_bool_type(probe) || is_floatbv_type(probe) ||
+          is_signedbv_type(probe) || is_unsignedbv_type(probe));
+}
+
 std::optional<exprt> dispatch_replace_method(
   string_handler &self,
   const std::string &method_name,
@@ -668,12 +677,23 @@ std::optional<exprt> dispatch_replace_method(
                    : symbolic_replace_count(converter.get_expr(*count_node));
   }
 
+  const exprt old_expr = converter.get_expr(*old_node);
+  const exprt new_expr = converter.get_expr(*new_node);
+  for (const exprt *arg : {&old_expr, &new_expr})
+  {
+    const typet &type = arg->type();
+    const bool is_none = type_utils::is_none_type(type);
+    if (is_none || is_number_type(type))
+      return converter.get_exception_handler().gen_exception_raise(
+        "TypeError",
+        std::string("replace() argument ") + (arg == &old_expr ? "1" : "2") +
+          " must be str, not " +
+          (is_none ? "None"
+                   : converter.get_type_handler().get_python_type_name(type)));
+  }
+
   return self.handle_string_replace(
-    get_receiver_expr(),
-    converter.get_expr(*old_node),
-    converter.get_expr(*new_node),
-    count_expr,
-    get_location());
+    get_receiver_expr(), old_expr, new_expr, count_expr, get_location());
 }
 
 static bool is_none_literal_json(const nlohmann::json &node);
