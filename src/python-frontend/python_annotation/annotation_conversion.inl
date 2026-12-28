@@ -976,7 +976,7 @@ std::string python_annotation<Json>::list_copy_type(
   const std::string source = get_argument_type(iterable);
   if (source == "range")
     return "list[int]";
-  if (source.rfind("list[", 0) == 0)
+  if (source.rfind("list", 0) == 0)
     return source;
   return reverses ? "" : dict_view_list_type(iterable);
 }
