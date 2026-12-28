@@ -1,0 +1,5 @@
+regression/loop-invariants/github_13877
+regression/loop-invariants/github_13877_fail
+regression/loop-invariants/github_13877_global_fail
+regression/loop-invariants/github_13877_integer_fail
+regression/loop-invariants/github_13877_parameter_address_fail
