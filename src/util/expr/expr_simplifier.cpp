@@ -5108,10 +5108,17 @@ static bool base_is_aligned(const expr2tc &root, const BigInt &align)
 {
   const symbolt *sym =
     migrate_namespace_lookup->lookup(to_symbol2t(root).thename);
-  return sym && object_base_alignment(
-                  sym->get_type(),
-                  type_byte_size_expr(root->type, migrate_namespace_lookup),
-                  *migrate_namespace_lookup) >= align;
+  try
+  {
+    return sym && object_base_alignment(
+                    sym->get_type(),
+                    type_byte_size_expr(root->type, migrate_namespace_lookup),
+                    *migrate_namespace_lookup) >= align;
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return false; // an object of incomplete type
+  }
 }
 
 /// \p sum as the address of the object \p root plus \p pos bytes, modulo the
