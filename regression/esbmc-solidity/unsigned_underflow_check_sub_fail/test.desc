@@ -1,0 +1,5 @@
+CORE
+contract.solast
+--sol contract.sol --contract C --function g --unsigned-underflow-check --unwind 3 --no-unwinding-assertions
+^VERIFICATION FAILED$
+^  arithmetic underflow on sub$
