@@ -824,7 +824,11 @@ private:
     const locationt &loc);
   void scan_unions();
   bool has_padding(size_t type) const;
-  bool exposes_padding(const rust_statementt &object) const;
+  std::set<size_t> parts(size_t type, bool pointees) const;
+  // The two pointees of a pointer cast, or nothing for one that is an address.
+  using castt = std::pair<std::optional<size_t>, std::optional<size_t>>;
+  bool exposes_padding(const castt &cast) const;
+  std::optional<size_t> pointee(const rust_operandt &pointer) const;
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
   expr2tc address(const expr2tc &pointer) const;
@@ -2850,12 +2854,13 @@ void convertert::statement(const rust_statementt &object)
   if (const expr2tc pointer = followed_address(object.dst))
   {
     auto [value, type] = place(object.dst);
-    if (
-      object.op == rust_opt::union_aggregate &&
-      kind(type) == rust_typet::union_)
+    // Variant 0 of a `MaybeUninit`, a struct with one field, has no value.
+    const bool is_union = kind(type) == rust_typet::union_;
+    if (object.op == rust_opt::union_aggregate && (is_union || object.variant))
     {
-      value = field(value, type, object.variant);
-      type = mir.types.data[type].fields.data[object.variant];
+      const size_t member = is_union ? object.variant : 0;
+      value = field(value, type, member);
+      type = mir.types.data[type].fields.data[member];
     }
     deinitialise_padding(pointer, value, type, location(object.line));
   }
@@ -3402,30 +3407,65 @@ bool convertert::has_padding(size_t type) const
            symbol2tc(types[type], "value"));
 }
 
-// Whether the statement casts a pointer to or from one to a type with padding.
-// So does rustc's null check of each raw pointer that is dereferenced.
-bool convertert::exposes_padding(const rust_statementt &object) const
+// The types of the values in a value of the type, itself included, and with
+// `pointees` those that can be reached from it through pointers.
+std::set<size_t> convertert::parts(size_t type, bool pointees) const
 {
-  if (object.op != rust_opt::cast)
-    return false;
-  const auto pointee =
-    [&](const rust_operandt &pointer) -> std::optional<size_t> {
-    if (pointer.is_local != 1)
-      return std::nullopt;
-    const auto &info = mir.types.data[place(pointer).second];
-    if (info.kind != rust_typet::reference)
-      return std::nullopt;
-    return info.pointee;
+  std::set<size_t> result;
+  std::vector<size_t> next{type};
+  while (!next.empty())
+  {
+    const size_t part = next.back();
+    next.pop_back();
+    if (!result.insert(part).second)
+      continue;
+    const auto &info = mir.types.data[part];
+    if (
+      info.kind == rust_typet::array || info.kind == rust_typet::slice ||
+      (pointees && info.kind == rust_typet::reference))
+      next.push_back(info.pointee);
+    else if (info.kind != rust_typet::fn_pointer)
+      next.insert(
+        next.end(), info.fields.data, info.fields.data + info.fields.size);
+  }
+  return result;
+}
+
+// Whether the padding of a value can be read or written through a cast of a
+// pointer from one pointee to another: a value there has padding or, if the
+// cast may change the type of a pointer there, one behind that pointer. So does
+// rustc's null check of each raw pointer that is dereferenced.
+bool convertert::exposes_padding(const castt &cast) const
+{
+  const auto &[from, to] = cast;
+  const auto holds_pointer = [this](const std::optional<size_t> &type) {
+    return type && std::ranges::any_of(parts(*type, false), [this](size_t t) {
+             return kind(t) == rust_typet::reference;
+           });
   };
-  const auto from = pointee(object.lhs);
-  const auto to = pointee(object.dst);
-  return from != to &&
-         ((from && has_padding(*from)) || (to && has_padding(*to)));
+  const bool inner = holds_pointer(from) && holds_pointer(to);
+  const auto padded = [&](const std::optional<size_t> &type) {
+    return type && std::ranges::any_of(parts(*type, inner), [this](size_t t) {
+             return has_padding(t);
+           });
+  };
+  return from != to && (padded(from) || padded(to));
+}
+
+std::optional<size_t> convertert::pointee(const rust_operandt &pointer) const
+{
+  if (pointer.is_local != 1)
+    return std::nullopt;
+  const auto &info = mir.types.data[place(pointer).second];
+  if (info.kind != rust_typet::reference)
+    return std::nullopt;
+  return info.pointee;
 }
 
 // Collects what the lowering of a statement needs to know of all the others.
 void convertert::scan_statements()
 {
+  std::set<castt> casts;
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
     const auto &function = mir.functions.data[i];
@@ -3448,11 +3488,11 @@ void convertert::scan_statements()
       std::for_each(
         statements.data,
         statements.data + statements.size,
-        [this](const rust_statementt &s) {
+        [this, &casts](const rust_statementt &s) {
           track_uninit |=
             mir.is_unsafe && s.op == rust_opt::union_aggregate && !s.variant;
-          track_padding |=
-            mir.is_unsafe && !track_padding && exposes_padding(s);
+          if (s.op == rust_opt::cast)
+            casts.emplace(pointee(s.lhs), pointee(s.dst));
           identity |= s.op == rust_opt::offset_from && s.variant == 2;
           fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
           wrapping_offset |= s.op == rust_opt::offset && !s.variant;
@@ -3461,6 +3501,10 @@ void convertert::scan_statements()
         });
     }
   }
+  track_padding |=
+    mir.is_unsafe && std::ranges::any_of(casts, [this](const castt &cast) {
+      return exposes_padding(cast);
+    });
   track_uninit |= track_padding;
 }
 
@@ -5439,7 +5483,8 @@ void convertert::deinitialise(
   const expr2tc &where,
   const locationt &loc)
 {
-  const expr2tc when = and2tc(arbitrary(get_bool_type(), loc), where);
+  const expr2tc when = arbitrary(get_bool_type(), loc);
+  body.push_back(code_assign2tc(when, and2tc(when, where), loc));
   track(when, pointer, offset, loc);
   body.push_back(code_assign2tc(uninit(), or2tc(uninit(), when), loc));
 }
@@ -5525,6 +5570,12 @@ expr2tc member_distance(const expr2tc &offset, const expr2tc &member)
 {
   expr2tc start = typecast2tc(offset->type, compute_pointer_offset(member));
   simplify(start);
+  if (is_sub2t(offset) && is_constant_int2t(to_sub2t(offset).side_2))
+  {
+    start = add2tc(offset->type, to_sub2t(offset).side_2, start);
+    simplify(start);
+    return sub2tc(offset->type, to_sub2t(offset).side_1, start);
+  }
   return sub2tc(offset->type, offset, start);
 }
 
