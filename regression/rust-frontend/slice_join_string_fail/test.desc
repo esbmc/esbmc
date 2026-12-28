@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: words\.join\("/"\) == "ab/c"$
+^VERIFICATION FAILED$
