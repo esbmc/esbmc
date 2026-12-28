@@ -3,6 +3,7 @@
 
 use std::borrow::Borrow;
 use std::cell::OnceCell;
+use std::fmt;
 use std::hash::RandomState;
 use std::marker::PhantomData;
 use std::ops::Index;
@@ -567,6 +568,11 @@ impl<K: Eq, V: PartialEq, S> PartialEq for HashMap<K, V, S> {
         same
     }
 }
+impl<K: fmt::Debug, V: fmt::Debug, S> fmt::Debug for HashMap<K, V, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
 impl<K, V, S> Default for HashMap<K, V, S> {
     fn default() -> Self {
         HashMap {
@@ -653,6 +659,11 @@ pub struct Iter<'a, K, V> {
 impl<K, V> Clone for Iter<'_, K, V> {
     fn clone(&self) -> Self {
         Iter { ..*self }
+    }
+}
+impl<K: fmt::Debug, V: fmt::Debug> fmt::Debug for Iter<'_, K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.clone()).finish()
     }
 }
 impl<'a, K, V> Iterator for Iter<'a, K, V> {
@@ -789,6 +800,16 @@ impl<K, V> Clone for Values<'_, K, V> {
         Values {
             inner: self.inner.clone(),
         }
+    }
+}
+impl<K: fmt::Debug, V> fmt::Debug for Keys<'_, K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.clone()).finish()
+    }
+}
+impl<K, V: fmt::Debug> fmt::Debug for Values<'_, K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.clone()).finish()
     }
 }
 // `len` is the trait's own, which compares the bounds of `size_hint`.
@@ -929,6 +950,7 @@ pub mod set {
     use super::{HashMap, Slot, Table, ENTRIES_MOVE};
     use std::borrow::Borrow;
     use std::cell::OnceCell;
+    use std::fmt;
     use std::hash::RandomState;
     use std::ops::{BitAnd, BitOr, BitXor, Sub};
 
@@ -1142,6 +1164,11 @@ pub mod set {
     impl<T: Eq, S> PartialEq for HashSet<T, S> {
         fn eq(&self, other: &Self) -> bool {
             self.map == other.map
+        }
+    }
+    impl<T: fmt::Debug, S> fmt::Debug for HashSet<T, S> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_set().entries(self.iter()).finish()
         }
     }
     impl<T, S> Default for HashSet<T, S> {
@@ -1369,6 +1396,11 @@ pub mod set {
             Iter {
                 inner: self.inner.clone(),
             }
+        }
+    }
+    impl<K: fmt::Debug> fmt::Debug for Iter<'_, K> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_list().entries(self.clone()).finish()
         }
     }
     macro_rules! keys {

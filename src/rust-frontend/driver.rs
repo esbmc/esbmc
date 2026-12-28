@@ -1893,6 +1893,7 @@ fn is_format_type(tcx: TyCtxt<'_>, def: DefId) -> bool {
                     | "::fmt::builders::DebugTuple"
                     | "::fmt::builders::DebugList"
                     | "::fmt::builders::DebugSet"
+                    | "::fmt::builders::DebugMap"
             )
 }
 // The type of `runtime.rs` that stands for `def`, a type of std.
@@ -4160,7 +4161,7 @@ fn estimated_capacity(pieces: &[Piece]) -> usize {
         length * 2
     }
 }
-// Whether the `format` trait for `t` has an impl in the crate, or in a library with MIR.
+// Whether the `format` trait for `t` has an impl in the crate, in a library with MIR or in the runtime.
 fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     let core = tcx.lang_items().sized_trait().unwrap().krate;
@@ -4169,8 +4170,12 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
     let format = traits.find(|&&t| tcx.def_path_str(t) == path);
     format.is_some_and(|&format| {
         let method = tcx.associated_item_def_ids(format)[0];
-        matches!(ty::Instance::try_resolve(tcx, env, method, tcx.mk_args(&[t.into()])),
-            Ok(Some(callee)) if lowerable(tcx, callee.def))
+        let args = tcx.mk_args(&[t.into()]);
+        let callee = ty::Instance::try_resolve(tcx, env, method, args);
+        let callee = callee.ok().flatten();
+        callee
+            .and_then(|callee| model_instance(tcx, method, args, callee))
+            .is_some_and(|callee| lowerable(tcx, callee.def))
     })
 }
 // The steps that append the `fmt::Arguments` in `arguments` to a `String`, after the
@@ -4567,7 +4572,7 @@ fn split_debug_array<'tcx>(
 }
 // Replaces the calls of core's `Formatter` and builder methods that take fields as `&dyn
 // Debug`, if the types behind them are known, with calls of the generic
-// `field` or `entry` of the builders of the runtime. A derived impl makes
+// `field`, `entry`, `key` or `value` of the builders of the runtime. A derived impl makes
 //     debug_struct_field2_finish(f, "S", "x", &self.x, "y", &self.y)
 // which becomes
 //     let mut builder = debug_struct(f, "S");
@@ -4604,7 +4609,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         // The builder, and where the operands for the fields start.
         let name = tcx.item_name(callee);
         let (builder_type, first) = match name.as_str() {
-            "field" | "entry" => (tcx.item_name(owner).to_string(), 1),
+            "field" | "entry" | "key" | "value" => (tcx.item_name(owner).to_string(), 1),
             name if name.starts_with("debug_struct_field") => ("DebugStruct".into(), 2),
             name if name.starts_with("debug_tuple_field") => ("DebugTuple".into(), 2),
             _ => continue,
@@ -4631,17 +4636,19 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             continue;
         };
         undo_debug_casts(tcx, body, &values);
-        let method = |owner: &str, name: &str, field: Ty<'tcx>| {
+        let method = |owner: &str, name: &str, fields: &[Ty<'tcx>]| {
+            let mut fields = fields.iter();
             let owner = runtime_item(tcx, &["format", owner]).unwrap();
             let method = named_method(tcx, owner, name).unwrap();
             let generics = ty::GenericArgs::for_item(tcx, method, |param, _| match param.kind {
                 ty::GenericParamDefKind::Lifetime => tcx.lifetimes.re_erased.into(),
-                _ => field.into(),
+                _ => (*fields.next().unwrap()).into(),
             });
             (method, generics)
         };
         if first == 1 {
-            let (field, generics) = method(&builder_type, name.as_str(), values[0].1);
+            let fields: Vec<_> = values.iter().map(|value| value.1).collect();
+            let (field, generics) = method(&builder_type, name.as_str(), &fields);
             let terminator = body.basic_blocks_mut()[id].terminator_mut();
             let span = terminator.source_info.span;
             if let TerminatorKind::Call { func, .. } = &mut terminator.kind {
@@ -4658,7 +4665,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             new.assign(op.ty(&body.local_decls, tcx), Rvalue::Use(op.clone()))
         };
         let constructor = if named { "debug_struct" } else { "debug_tuple" };
-        let (constructor, generics) = method("Formatter", constructor, tcx.types.unit);
+        let (constructor, generics) = method("Formatter", constructor, &[]);
         let sig = tcx.fn_sig(constructor).instantiate_identity();
         let sig = tcx.instantiate_bound_regions_with_erased(sig.skip_normalization());
         let t = tcx.erase_and_anonymize_regions(sig.output());
@@ -4681,11 +4688,11 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             }
             inputs.push(value);
             let result = new.local(Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, t));
-            let (field, generics) = method(&builder_type, name, field);
+            let (field, generics) = method(&builder_type, name, &[field]);
             new.call(field, generics, inputs, result);
         }
         let this = new.borrow(t, Mutability::Mut, builder);
-        let (finish, generics) = method(&builder_type, "finish", tcx.types.unit);
+        let (finish, generics) = method(&builder_type, "finish", &[]);
         new.call(finish, generics, vec![this], destination);
         new.splice(body, target);
     }
