@@ -21,3 +21,4 @@ regression/python/ragged_tuple_literal_len_index_fail
 regression/python/ragged_tuple_literal_param_names
 regression/python/ragged_tuple_literal_param_names_fail
 regression/python/ragged_tuple_literal_truth
+regression/python/ragged_tuple_literal_truth_fail
