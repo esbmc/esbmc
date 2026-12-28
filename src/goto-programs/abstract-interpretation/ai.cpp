@@ -90,17 +90,14 @@ void ai_baset::initialize(const goto_functionst &goto_functions)
 std::set<irep_idt> address_taken_functions(const goto_functionst &functions)
 {
   std::unordered_set<irep_idt, irep_id_hash> taken;
-  for (const irep_idt &id : reachable_functions(functions))
-  {
-    const auto f = functions.function_map.find(id);
-    if (f == functions.function_map.end())
-      continue;
-    forall_goto_program_instructions (it, f->second.body)
-    {
-      get_address_taken(it->code, taken);
-      get_address_taken(it->guard, taken);
-    }
-  }
+  const auto reachable = reachable_functions(functions);
+  forall_goto_functions (f, functions)
+    if (reachable.count(f->first))
+      forall_goto_program_instructions (it, f->second.body)
+      {
+        get_address_taken(it->code, taken);
+        get_address_taken(it->guard, taken);
+      }
   std::erase_if(taken, [&functions](const irep_idt &id) {
     return !functions.function_map.count(id);
   });
