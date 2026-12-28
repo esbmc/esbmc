@@ -31,6 +31,10 @@
 /// or none.
 std::optional<size_t> first_written_argument(const irep_idt &callee);
 
+/// Whether evaluating \p instruction runs a printf, whose %n conversion writes
+/// through its argument.
+bool contains_printf(const goto_programt::instructiont &instruction);
+
 class ai_baset
 {
 public:

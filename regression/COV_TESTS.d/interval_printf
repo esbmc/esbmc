@@ -1,0 +1,2 @@
+regression/esbmc/interval_analysis_printf_fail
+regression/esbmc/interval_analysis_printf_result_fail
