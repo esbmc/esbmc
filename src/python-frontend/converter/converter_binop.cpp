@@ -2808,6 +2808,7 @@ exprt python_converter::handle_membership_operator(
     // this `x in {…comprehension…}` wrongly hit the unsupported-operand throw.
     if (kind == "dict" || dict_handler_->is_dict_type(rhs_resolved_type))
     {
+      raise_if_unhashable(element.value("left", nlohmann::json::object()));
       return dict_handler_->handle_dict_membership(lhs, rhs, invert);
     }
 

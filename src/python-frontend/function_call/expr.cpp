@@ -527,6 +527,7 @@ exprt function_call_expr::handle_generic_hash()
     return build_symbol(tmp);
   }
 
+  converter_.raise_if_unhashable(arg_node);
   converter_.refuse_skipped_hash(arg.type(), "hash()", location);
   exprt nondet_value("sideeffect", int_type);
   nondet_value.statement("nondet");
@@ -3866,6 +3867,7 @@ exprt function_call_expr::handle_set_method() const
   if (method_name == "add" || method_name == "discard")
   {
     exprt elem = get_expr_without_lhs(args[0]);
+    converter_.raise_if_unhashable(args[0]);
     python_list helper(converter_, call_);
     return helper.build_set_membership_call(
       *set_symbol, call_, elem, method_name);
