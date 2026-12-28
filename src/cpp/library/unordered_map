@@ -91,11 +91,11 @@ public:
 
     // Increment operators
     esbmc_unordered_map_iterator& operator++() {
-        if (pos_ < size_) {
+        __ESBMC_assert(is_valid(),
+                       "increment of an invalidated unordered_map iterator");
+        ++pos_;
+        while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
-            while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
-                ++pos_;
-            }
         }
         return *this;
     }
@@ -177,11 +177,11 @@ public:
 
     // Increment operators
     esbmc_unordered_map_const_iterator& operator++() {
-        if (pos_ < size_) {
+        __ESBMC_assert(is_valid(),
+                       "increment of an invalidated unordered_map iterator");
+        ++pos_;
+        while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
             ++pos_;
-            while (pos_ < size_ && ((*dead_ >> pos_) & 1)) {
-                ++pos_;
-            }
         }
         return *this;
     }

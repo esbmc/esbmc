@@ -401,9 +401,11 @@ def same_kani_property(message, esbmc_message):
     return same_property(message, esbmc_message)
 
 
-EXTERN_BLOCK = re.compile(r'extern\s+"C"\s*\{([^}]*)\}')
+EXTERN_BLOCK = re.compile(r'extern\s+"(?:C|system)"\s*\{([^}]*)\}')
 EXTERN_STATIC = re.compile(
     r"\bstatic\s+(?:mut\s+)?(\w+)\s*:\s*(bool|[iu](?:8|16|32|64|128|size)|f32|f64)\s*;")
+EXTERN_FN = re.compile(
+    r'(?:#\[link_name = "(\w+)"\]\s*)?\b((?:safe )?fn (\w+)\(([^)]*)\)(?: -> (\w+))?);')
 ZERO = {t: ("false" if t == "bool" else "0.0" if t[0] == "f" else "0")
         for t in "bool f32 f64 u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize".split()}
 
@@ -464,21 +466,59 @@ class Fixture:
         self.random_hasher = RANDOM_HASHER in text
         self.cex = None
 
+    @staticmethod
+    def extern_functions(text, kani):
+        """A definition of each `extern` function, which reads what its
+        reference arguments point to, assigns the next input to every `extern`
+        `static mut` and returns another. The declaration stays, so that a native
+        call goes through the linker; Kani does not resolve it to a definition in
+        the crate, so there it is replaced."""
+        blocks = "".join(EXTERN_BLOCK.findall(text))
+        writes = "".join(f"{n} = esbmc::any_{t}(); "
+                         for n, t in dict.fromkeys(EXTERN_STATIC.findall(blocks))
+                         if re.search(rf"static mut {n}\b", blocks))
+        if len(re.findall(r"\bfn\s", blocks)) != len(EXTERN_FN.findall(blocks)):
+            raise RuntimeError("an `extern` function has a declaration the oracle cannot define")
+        defs = ""
+        for link_name, declaration, name, params, result in EXTERN_FN.findall(blocks):
+            reads = "".join(f"std::ptr::read({n}); " for n in re.findall(r"(\w+): &", params))
+            body = f"unsafe {{ {reads}{writes}}} " if reads or writes else ""
+            body += f"esbmc::any_{result}()" if result else ""
+            returns = f" -> {result}" if result else ""
+            # C's calling convention lets a definition ignore variadic arguments.
+            params = params.removesuffix(", ...")
+            if kani:
+                blank = "\n" * declaration.count("\n")
+                text = text.replace(f"{declaration};", blank, 1)
+                text = text.replace(f'#[link_name = "{link_name}"]', "", 1)
+                unsafe = "" if declaration.startswith("safe ") else "unsafe "
+                defs += f"\n{unsafe}fn {name}({params}){returns} {{ {body} }}"
+            else:
+                defs += (f'\n#[export_name = "{link_name or name}"] '
+                         f'extern "C" fn __oracle_{name}({params}){returns} {{ {body} }}')
+        return text + defs
+
     def source_path(self, workdir):
-        """The fixture source; one declaring `extern` statics is copied with a
-        definition for each (assigned the next input at the start of `main`,
-        as ESBMC's nondet global is assigned at entry). Lines are kept."""
+        """The fixture source; one declaring `extern` items is copied with a
+        definition for each. A static is assigned the next input at the start of
+        `main`, as ESBMC's nondet global is assigned at entry. Lines are kept."""
         text = (self.dir / self.source).read_text()
         names = list(
             dict.fromkeys(m for block in EXTERN_BLOCK.findall(text)
                           for m in EXTERN_STATIC.findall(block)))
-        if not names:
+        if not names and not EXTERN_FN.search("".join(EXTERN_BLOCK.findall(text))):
             return self.dir / self.source
+        text = self.extern_functions(text, False)
         defs = "".join(
             f'\n#[allow(non_upper_case_globals)] #[export_name = "{n}"] '
             f"static mut __oracle_{n}: {t} = {ZERO[t]};" for n, t in names)
         sets = "".join(f"__oracle_{n} = esbmc::any_{t}(); " for n, t in names)
-        text, count = re.subn(r"fn main\(\) \{", "fn main() { unsafe { " + sets + "} ", text, count=1)
+        count = 1
+        if names:
+            text, count = re.subn(r"fn main\(\) \{",
+                                  "fn main() { unsafe { " + sets + "} ",
+                                  text,
+                                  count=1)
         if count != 1:
             raise RuntimeError("no `fn main() {` to initialise the extern statics")
         out = Path(workdir) / f"{self.name}_src" / self.source
@@ -514,7 +554,7 @@ class Fixture:
         if self.cex is not None:
             return self.cex
         source = (self.dir / self.source).read_text()
-        # An `extern` static is a draw too, which source_path() adds.
+        # An `extern` item is a draw too, which source_path() adds.
         draws = (ANY_CALL.search(source) or EXTERN_BLOCK.search(source)
                  or ENCLOSURE_DRAWS in source)
         with tempfile.TemporaryDirectory() as cwd:
@@ -677,7 +717,7 @@ class Fixture:
         return self.check_successful(binary)
 
     def check_kani(self, workdir):
-        text = (self.dir / self.source).read_text()
+        text = self.extern_functions((self.dir / self.source).read_text(), True)
         text = re.sub(r"esbmc::any_(\w+)\(\)", r"kani::any::<\1>()", text)
         text = text.replace("esbmc::assume", "kani::assume")
         contracts = ["-Zloop-contracts"] if self.invariants else []
