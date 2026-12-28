@@ -18,3 +18,4 @@ regression/python/sort_tuple_calls_of_sizes
 regression/python/sort_tuple_calls_of_sizes_fail
 regression/python/ragged_tuple_literal_len_index
 regression/python/ragged_tuple_literal_len_index_fail
+regression/python/ragged_tuple_literal_param_names
