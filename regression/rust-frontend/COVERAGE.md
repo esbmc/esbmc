@@ -245,8 +245,9 @@ limitations.
 | `Vec::into_boxed_slice`, `String::into_boxed_str`, `Box<[T]>::from(Vec<T>)`, `Vec::from(Box<[T]>)`, `clone` and `clone_from` of a `Box<[T]>`, `collect` into a `Box<[T]>` or `Box<str>`, `into_vec`, `into_string`, `into_boxed_bytes`, iterating a `Box<[T]>` by value or reference | alloc's own bodies. The `transmute` of `*mut [MaybeUninit<T>]` to `NonNull<[T]>` (or between `[u8]` and `str`) that rustc's inlining leaves is the `typecast2t` of a wide pointer: the address is cast, the length kept | supported (this PR) | `vec_into_boxed_slice_*`, `boxed_slice_*`, `string_into_boxed_str_*` | the buffer is shrunk to the length first, so a pointer taken before may dangle, and one past the end is out of bounds. Not covered: `Box::from` of a slice or `&str` (`unsupported_boxed_slice_from_ref`), `Box<str>::clone` and `From<String>` for `Box<str>`, for which rustc exports no MIR (`unsupported_boxed_str_clone`), `Box::default` of a slice, `Box::new_uninit_slice`, `TryFrom` for `Box<[T; N]>`, and `assume_init` and `Box::from_raw` of a slice in the crate. `clone` of a `Box<[String]>` has no bound in plain BMC, as that of a `Vec<String>` |
 | validity of a `bool` object (a local, element, field or heap value) written through a pointer to its byte, and that byte read back (esbmc#13361) | in a crate with `unsafe` code (`rust_mirt::is_unsafe`) the type of a `bool` is `unsignedbv_type2t` 8, not `bool_type2t`: conditions are `typecast2t`s of the byte to `bool`, results `typecast2t`s of a `bool` to the byte. The check is the `rust_opt::valid_value` assertion of the rows above | supported (this PR) | `github_13361_*`, `validity_bool_*`, `bool_byte_*` | crates without `unsafe` code keep `bool_type2t`: they cannot write a `bool`'s byte. `esbmc::any_bool()` and an `extern` static are 0 or 1. Unions with `bool` fields, `align_to::<bool>` and `MaybeUninit::assume_init` stay rejected |
 | writes through a pointer to an immutable `static`, a promoted constant or a string literal (esbmc#13180) | the driver sets `read_only` when rustc's allocation is immutable; the global's type is then `#constant`, so symex's `write access to const object` check applies to `write`, `*p = v`, `write_bytes`, `swap`, `replace`, `copy` and `copy_nonoverlapping` | supported (this PR) | `github_13180_*`, `immutable_*` | `static mut` and statics with interior mutability stay writable; a copy of 0 elements and a write of a zero-sized value are allowed (the pointer is read instead). Not reported: a write to the bytes of a static outside its `UnsafeCell` when another field has one. The native oracle (each write faults with SIGSEGV) and Miri confirm every fixture; Kani 0.69.0 has no such check and reads the 10 `_fail` ones SUCCESSFUL |
-| reads of heap memory that was never written (esbmc#12850): a typed read through a pointer or reference, in the crate and in library bodies, of a scalar, pointer, array, tuple or struct | one arbitrary heap byte stands for all: the globals `__ESBMC_rust_tracked_object` and `_offset` name it and `__ESBMC_rust_uninit` says that it was allocated and not written since. `alloc` and the new part of a `realloc` may choose it (`code_assign2t` of an `if2t` on an unassigned local), a write through a pointer, `write_bytes` and `write_unaligned` initialise it, `copy`, `swap` and `realloc` move it. Before a read, a `code_assert2t` states that it is not uninitialised data of the read type (`read of uninitialised memory`) | supported, except the reads under Notes (this PR) | `github_12850_*`, `uninit_heap_*` | only in crates with `unsafe` code. Padding, `()`, `MaybeUninit` and unions need no initialised byte, and a write of one of these counts as writing them all. A copy of an enum and a discriminant read need the bytes of its tag, also of a tag that is a niche (esbmc#13534, `github_13534_*`, `uninit_niche_*`). Not reported: an uninitialised payload of an enum, unless its value is invalid; padding of a `Box::new` value, and padding that a typed write makes uninitialised again. Miri confirms every fixture; the native run has no such check |
-| reads of stack memory that was never written (esbmc#13501): a read through a pointer, or by name of a local whose address the function takes, of bytes that come from `MaybeUninit::uninit()` or were copied from uninitialised memory | the byte of the row above may also be one of the place that `MaybeUninit::uninit()` is assigned to. It moves with a `MaybeUninit` that is copied by value: assignments, `Box::new`, the operands of an aggregate or a repeat, `MaybeUninit::new`, and arguments and results of calls, for which it is in the global `__ESBMC_rust_passed` between caller and callee. Writes by name initialise the bytes of such a local | supported, except the reads under Notes (this PR) | `github_13501_*`, `uninit_stack_*`, `uninit_heap_copy_stack_fail` | the Notes of the row above on `unsafe` code, padding and enums apply. The bytes of a union outside the field it is built with count as uninitialised (esbmc#13531, `github_13531_*`, `uninit_union_*`). Not reported: padding inside that field, and an uninitialised `[MaybeUninit<T>; N]` that core transmutes to `[T; N]`, a check that no program the driver accepts can fail. Miri confirms every fixture; the native run has no such check |
+| reads of heap memory that was never written (esbmc#12850): a typed read through a pointer or reference, in the crate and in library bodies, of a scalar, pointer, array, tuple or struct | one arbitrary heap byte stands for all: the globals `__ESBMC_rust_tracked_object` and `_offset` name it and `__ESBMC_rust_uninit` says that it was allocated and not written since. `alloc` and the new part of a `realloc` may choose it (`code_assign2t` of an `if2t` on an unassigned local), a write through a pointer, `write_bytes` and `write_unaligned` initialise it, `copy`, `swap` and `realloc` move it. Before a read, a `code_assert2t` states that it is not uninitialised data of the read type (`read of uninitialised memory`) | supported, except the reads under Notes (this PR) | `github_12850_*`, `uninit_heap_*` | only in crates with `unsafe` code. Padding, `()`, `MaybeUninit` and unions need no initialised byte, and a write of one of these counts as writing them all. A copy of an enum and a discriminant read need the bytes of its tag, also of a tag that is a niche (esbmc#13534, `github_13534_*`, `uninit_niche_*`). Not reported: an uninitialised payload of an enum, unless its value is invalid. Padding has a row below. Miri confirms every fixture; the native run has no such check |
+| reads of stack memory that was never written (esbmc#13501): a read through a pointer, or by name of a local whose address the function takes, of bytes that come from `MaybeUninit::uninit()` or were copied from uninitialised memory | the byte of the row above may also be one of the place that `MaybeUninit::uninit()` is assigned to. It moves with a `MaybeUninit` that is copied by value: assignments, `Box::new`, the operands of an aggregate or a repeat, `MaybeUninit::new`, and arguments and results of calls, for which it is in the global `__ESBMC_rust_passed` between caller and callee. Writes by name initialise the bytes of such a local | supported, except the reads under Notes (this PR) | `github_13501_*`, `uninit_stack_*`, `uninit_heap_copy_stack_fail` | the Notes of the row above on `unsafe` code, padding and enums apply. The bytes of a union outside the field it is built with count as uninitialised (esbmc#13531, `github_13531_*`, `uninit_union_*`). Not reported: an uninitialised `[MaybeUninit<T>; N]` that core transmutes to `[T; N]`, a check that no program the driver accepts can fail. Miri confirms every fixture; the native run has no such check |
+| padding of structs, tuples and enums, read through a pointer cast from or to one of their type | in a crate that casts such a pointer, or one to a pointer to the type (`exposes_padding`), or has a union with a padded field, a value written by type leaves its padding without a value: the tracked byte of the two rows above may be one of it (`code_assign2t` of an `if2t`). For an enum that is every byte outside its tag and the data of the variant that is active after the write: `tag(i) \|\| (discriminant == v && data_v(i)) \|\| ...` | supported (PR #13857) | `uninit_enum_padding_*`, `hash_map_bucket_reuse_present_pass` | without this a read of padding, or of the payload of a `None`, verified. A copy of a `MaybeUninit` drops only a byte that is padding in every variant, as in Miri; making one from a value drops those of its variant. The payload of a removed entry of a hash table keeps its bytes (`is_bucket`), and padding inside an entry is not reported. An enum or struct that the frontend lays out unlike rustc cannot be cast to another pointer type |
 | writes through a pointer to an immutable `let` binding or parameter (esbmc#13276) | the driver sets `read_only` on a named local without `mut`; its symbol's type then has `#immutable_binding`, which symex's `write access to const object` check reads. Assignments by name, which initialise the binding, are not checked | supported (this PR) | `github_13276_*`, `immutable_binding_*` | only in bodies of the crate. A type with a destructor is esbmc#13374's row. Not reported: a type with an `UnsafeCell` anywhere in it. Miri confirms every fixture; the native run and Kani 0.69.0 have no such check |
 | writes through a pointer to an immutable variable that a closure captures by value (esbmc#13373) | the driver also sets `read_only` on a local that holds the environment of a closure of the crate, named or not, in crate and library bodies; the check is the one of the row above | supported | `github_13373_*`, `immutable_capture_*` | only if every variable captured by value is immutable and the body never borrows the environment mutably (`mem::swap` of two closures is allowed). The next row covers the other environments. Nor is a write through a `&raw const` of a `mut` captured variable |
 | writes to an immutable variable that a closure captured by value, while the closure runs, wherever its environment is: in a `Box` or another value, or beside a captured `mut` variable (esbmc#13630) | the driver lists the places of those variables in the environment (`rust_functiont::frozen`); at the entry of the closure's body `__ESBMC_rust_frozen` and `__ESBMC_rust_frozen_size` may take one of them, chosen arbitrarily, until it returns; `code_assert2t` before each write through a pointer that its range and that one do not overlap | supported (this PR) | `github_13630_pass`, `immutable_capture_*` | only in crates with `unsafe` code. Not reported (`KNOWNBUG`): a write between two calls (`immutable_capture_later_fail`), one to a variable with a destructor in a closure called by value (`immutable_capture_once_drop_fail`), whose drop glue may write it, and one to a variable that an `async` block captured (`immutable_capture_async_fail`), whose environment is pinned. Nor is one to a type with an `UnsafeCell` in it or to a captured `HashMap` or `HashSet`, whose model writes through shared references |
@@ -1593,9 +1594,10 @@ changed line were each reported as disagreements.
 
 ## Open limitations
 
-- A copy of an enum keeps the padding of its payload, so `unsafe` code that reads it through a raw pointer to bytes reads
-  SUCCESSFUL, though it is undefined behaviour. So does a read of padding written through a cast pointer in a crate without a
-  union that has a padded field.
+- Padding read through a raw pointer to a field and stepped out of that field (`(&raw const s.0).add(1)`) reads SUCCESSFUL in
+  a crate without a pointer cast that turns on the check of padding. Miri reports the access itself, as an aliasing violation.
+- The conditions for the padding of nested enums grow with the number of paths through their variants: an enum that holds the
+  previous one in two variants, nested 9 deep, takes 20 s to lower (0.3 s before).
 - `unsafe { p.sub(p as usize) }`, which is undefined behaviour, reads SUCCESSFUL: the step reaches
   address 0, which the solver layer rules out for a pointer into an object
   (`convert_typecast_from_ptr`), so the bounds check cannot fail there. Any other out-of-bounds step
@@ -7253,12 +7255,57 @@ Part of esbmc#13627, named next by the derived `Debug` increment. No irep2 exten
   have no verdict in 100 s, none differs.
 - Mutation (Bitwuzla): each of 17 mutants fails a fixture.
 - After the merge of `{:?}` of text (#13782), lists of text and `char` verify too: `format_debug_list_text_{pass,fail}`. Both
-  agree with the native oracle under both solvers, and both change verdict if the driver asks for no escapes. Kani was not run
-  on them. A `Vec<String>` of two elements runs out of memory (3 GB under Bitwuzla, 6 GB under Z3).
+  agree with the native oracle under both solvers, and both change verdict if the driver asks for no escapes. Kani 0.69.0
+  (`unwind(40)`) fails the same assertion of the `_fail` one and runs out of memory (9 GB, beside other jobs) on the `_pass` one.
+  A `Vec<String>` of two elements runs out of memory (3 GB under Bitwuzla, 6 GB under Z3).
+- With master `3e11afdb5` merged, which has `esbmc::loop_invariant` and the padding of structs and enums, `CORE`, `KNOWNBUG` and
+  `THOROUGH`: Bitwuzla 0.9.0 3049/3049, Z3 4.8.12 3033/3033; 16 are pinned to Bitwuzla. Unit tests: 997/997. Native oracle: 50/50 with
+  Bitwuzla, 48/48 with Z3.
 - Coverage: no C++ line is added; the driver's and the runtime's are unmeasured.
 - Limitations: those in the matrix row.
 - Next run: `debug_map`, for `{:?}` of `BTreeMap`, then of `HashMap` and `HashSet` in their arbitrary order; or `extern` functions, which
   stop the most harnesses of the Kani suite.
+
+## Padding of structs and enums increment
+
+A false proof, named by the increment on struct fields of unions: a copy of an enum kept the padding of its payload, and
+outside of unions no padding was tracked at all, so `unsafe` code that reads it verified. No irep2 extension and no shared code.
+FFI: `rust_type_infot::is_bucket`, set for the runtime's `Slot`.
+
+- Fixtures (new, 58): `uninit_enum_padding_*`. Master reads SUCCESSFUL on 28 of the 29 `_fail` ones; `_full_fail` fails an
+  assertion on both.
+- GOTO (`uninit_enum_padding_none_fail`), after `ASSIGN x={ .discriminant = 0 }`, with `i` for
+  `arbitrary$18 - (unsigned long int)(POINTER_OFFSET((unsigned char *)(&x)))`:
+  `ASSIGN arbitrary$19=arbitrary$19 && i < 8 && !(i - 0 < 4 || (unsigned int)x.discriminant == 1 && i - 4 < 4)`, then
+  `ASSIGN rust_uninit=rust_uninit || arbitrary$19`; the read asserts `!(rust_uninit && ... < 1)`, `read of uninitialised memory`.
+- Only types whose padding a pointer cast or a union exposes are tracked. Tracking every type of such a crate took
+  `hash_set_growth_tombstone_pass` from 9 s to over 90 s; it now takes 8 s.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`), with master `0198c2a01` merged: Bitwuzla 0.9.0 2995/2995,
+  Z3 4.13.3 2981/2981; 14 are pinned to Bitwuzla. Those with `unsafe` code or a loop invariant ran on the merged build; the others ran
+  before, on builds that give the same GOTO programs. `regression/loop-invariants` passes under Bitwuzla.
+  Unit tests: 997/997. Built with LLVM 18.1.3.
+- Miri (nightly-2026-05-01): agrees on all 58. Of 400 bytes read from copies of random structs and enums, nested up to 3 deep,
+  ESBMC and Miri agree on each (204 initialised, 196 not); 15 more were rejected for their layout.
+- Native oracle: 30/58 agree. The other 28, `_fail`, read padding, which a native run does not report.
+- Kani 0.69.0 with `-Z uninit-checks`, on the first 50 fixtures: 15 agree, 34 have no verdict, as its check does not support their
+  enums, and it alarms on `_raw_slice_pass`, counting the borrow of a slice as a read of all of it, which Miri does not.
+- Mutation (both solvers): 14 of 17 mutants fail a fixture. Two of the others change no verdict, only speed (a niche tag not
+  counted as data, a cast from a wrapper such as `UnsafeCell` taken to expose padding). The third ignores the target type of a
+  cast: rustc's null check of the pointer is a cast from that type.
+- Coverage (gcov, Bitwuzla, the new fixtures and three others): 194 of 194 added C++ lines. The driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py --timeout 30 --memlimit 3g -j 4`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped),
+  Bitwuzla, both columns measured in full:
+
+| Outcome (per harness) | master `7004afa10` | this PR |
+|---|---|---|
+| verdict matches Kani | 328 (40.5%) | 328 (40.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 32 (4.0%) | 32 (4.0%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- Limitations: those in the matrix row and the first two under Open limitations.
+- Next run: `extern` functions, which stop 8 harnesses of the Kani suite.
 
 ## `esbmc::loop_invariant` increment
 

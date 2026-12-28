@@ -32,6 +32,7 @@ class BinaryOperator;
 class CompoundAssignOperator;
 class UnaryOperator;
 class AtomicExpr;
+class GCCAsmStmt;
 class CallExpr;
 class CastExpr;
 class CXXBaseSpecifier;
@@ -330,6 +331,10 @@ protected:
   get_unary_operator_expr(const clang::UnaryOperator &uniop, exprt &new_expr);
 
   bool get_atomic_expr(const clang::AtomicExpr &atm, exprt &new_expr);
+
+  /// Assign each output operand of a GCC asm statement the value the
+  /// uninterpreted assembly may leave in it.
+  bool get_gcc_asm_stmt(const clang::GCCAsmStmt &asm_stmt, exprt &new_expr);
 
   virtual bool get_member_expr(const clang::MemberExpr &memb, exprt &new_expr);
 

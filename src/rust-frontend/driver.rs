@@ -357,6 +357,7 @@ struct TypeInfo {
     uninhabited: Vec<usize>,
     niche_path: Vec<usize>,
     validity: Vec<Validity>,
+    is_bucket: bool,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -758,6 +759,7 @@ impl<'tcx> Types<'tcx> {
             name: t.to_string(),
             fields: vec![self.entry(tcx, tag)?],
             field_names: vec!["discriminant".into()],
+            is_bucket: is_bucket(tcx, def.did()),
             ..Default::default()
         };
         // Every payload spans from the first field that has a size to the end.
@@ -1812,6 +1814,12 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
         let child = children.find(|child| child.ident.name.as_str() == *name)?;
         child.res.opt_def_id()
     })
+}
+// Whether `def` is the enum that stands for a bucket of a hash table.
+fn is_bucket(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    ["collections", "moving_collections"]
+        .iter()
+        .any(|module| runtime_item(tcx, &[module, "Slot"]) == Some(def))
 }
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -10357,7 +10365,8 @@ encode_fields!(SwitchTarget { value, target, high });
 #[rustfmt::skip]
 encode_fields!(TypeInfo {
     kind, pointee, name, fields, field_names, length, discriminants, offsets,
-    align, untagged, niche_values, absent, uninhabited, niche_path, validity, size
+    align, untagged, niche_values, absent, uninhabited, niche_path, validity, size,
+    is_bucket
 });
 impl Encode for String {
     fn encode(&self, out: &mut Vec<u8>) {
