@@ -130,7 +130,7 @@ TEST_CASE(
   rw.read_rec(sym("x"));
 
   REQUIRE(rw.entries.size() == 1);
-  auto it = rw.entries.find("x");
+  auto it = rw.entries.find(sym("x"));
   REQUIRE(it != rw.entries.end());
   REQUIRE(it->second.object == irep_idt("x"));
   REQUIRE(it->second.r);
@@ -144,7 +144,7 @@ TEST_CASE(
 {
   // arr[0]: is_index2t around symbol2tc(arr). Per rw_set.cpp the recursion
   // descends into source_value and DROPS the index from the suffix -- the
-  // object key is "arr" verbatim.
+  // object is "arr" verbatim, and the entry is keyed by the whole access.
   expr2tc idx_zero = constant_int2tc(get_uint_type(64), BigInt(0));
   expr2tc index_expr = index2tc(get_int_type(32), sym("arr"), idx_zero);
 
@@ -152,8 +152,9 @@ TEST_CASE(
   rw.read_rec(index_expr);
 
   REQUIRE(rw.entries.size() == 1);
-  auto it = rw.entries.find("arr");
+  auto it = rw.entries.find(index_expr);
   REQUIRE(it != rw.entries.end());
+  REQUIRE(it->second.object == irep_idt("arr"));
   REQUIRE(it->second.r);
   REQUIRE_FALSE(it->second.w);
   // original_expr is preserved as the index expression so downstream
@@ -174,9 +175,10 @@ TEST_CASE(
   rw.read_rec(member_expr);
 
   REQUIRE(rw.entries.size() == 1);
-  // Key is "g_struct.x" (symbol id + ".x" suffix).
-  auto it = rw.entries.find("g_struct.x");
+  auto it = rw.entries.find(member_expr);
   REQUIRE(it != rw.entries.end());
+  // The object is symbol id + ".x" suffix.
+  REQUIRE(it->second.object == irep_idt("g_struct.x"));
   REQUIRE(it->second.r);
   REQUIRE_FALSE(it->second.w);
 }
@@ -195,16 +197,16 @@ TEST_CASE(
 
   // Three entries: cond (the discriminator) plus x and y on the two branches.
   REQUIRE(rw.entries.size() == 3);
-  REQUIRE(rw.entries.find("cond") != rw.entries.end());
-  REQUIRE(rw.entries.find("x") != rw.entries.end());
-  REQUIRE(rw.entries.find("y") != rw.entries.end());
+  REQUIRE(rw.entries.find(sym("cond")) != rw.entries.end());
+  REQUIRE(rw.entries.find(sym("x")) != rw.entries.end());
+  REQUIRE(rw.entries.find(sym("y")) != rw.entries.end());
 
   // The cond entry's guard is the empty / outer guard (no parent if-split
   // is in scope on the top-level call).
   // The x branch carries a guard with cond; the y branch carries a guard
   // with not(cond). Both guards must be non-trivial (their as_expr() form
   // is not the bare cond, because the guard is the accumulated chain).
-  REQUIRE(rw.entries["x"].guard != rw.entries["y"].guard);
+  REQUIRE(rw.entries[sym("x")].guard != rw.entries[sym("y")].guard);
 }
 
 TEST_CASE(
@@ -236,10 +238,31 @@ TEST_CASE(
   rw.compute(assign);
 
   REQUIRE(rw.entries.size() == 2);
-  REQUIRE(rw.entries["y"].r);
-  REQUIRE_FALSE(rw.entries["y"].w);
-  REQUIRE(rw.entries["x"].w);
-  REQUIRE_FALSE(rw.entries["x"].r);
+  REQUIRE(rw.entries[sym("y")].r);
+  REQUIRE_FALSE(rw.entries[sym("y")].w);
+  REQUIRE(rw.entries[sym("x")].w);
+  REQUIRE_FALSE(rw.entries[sym("x")].r);
+}
+
+TEST_CASE(
+  "rw_set: two elements of one array keep an entry each",
+  "[core][goto-programs][rw_set]")
+{
+  // arr[1] = arr[0] (#13748)
+  auto element = [](unsigned i) {
+    return index2tc(
+      get_int_type(32),
+      sym("arr"),
+      constant_int2tc(get_uint_type(64), BigInt(i)));
+  };
+  rw_sett rw = make_rw_set();
+  rw.compute(code_assign2tc(element(1), element(0)));
+
+  REQUIRE(rw.entries.size() == 2);
+  REQUIRE(rw.entries[element(0)].r);
+  REQUIRE_FALSE(rw.entries[element(0)].w);
+  REQUIRE(rw.entries[element(1)].w);
+  REQUIRE_FALSE(rw.entries[element(1)].r);
 }
 
 TEST_CASE(
@@ -258,7 +281,7 @@ TEST_CASE(
   rw.compute(call);
 
   REQUIRE(rw.entries.size() == 1);
-  auto it = rw.entries.find("fp");
+  auto it = rw.entries.find(sym("fp"));
   REQUIRE(it != rw.entries.end());
   REQUIRE(it->second.r);
   REQUIRE_FALSE(it->second.w);
@@ -280,7 +303,7 @@ TEST_CASE(
   rw.compute(call);
 
   REQUIRE(rw.entries.size() == 1);
-  auto it = rw.entries.find("fp");
+  auto it = rw.entries.find(sym("fp"));
   REQUIRE(it != rw.entries.end());
   REQUIRE(it->second.r);
   REQUIRE_FALSE(it->second.w);
