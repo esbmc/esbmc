@@ -1294,6 +1294,10 @@ protected:
 /// can be used as a value expression (e.g., as an operand of if_exprt).
 exprt to_value_expr(const exprt &arg, const namespacet &ns);
 
+/// A call converted as a statement, as a side-effect expression: goto-convert
+/// hoists it in evaluation order (short-circuit, loop guards).
+exprt call_as_value(const exprt &call);
+
 /// The address passed for the array \p arg: for a str, its first character.
 exprt array_argument_address(const exprt &arg);
 
