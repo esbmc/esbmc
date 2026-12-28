@@ -25,6 +25,7 @@ CC_DIAGNOSTIC_POP()
 
 #include <clang-cpp-frontend/clang_cpp_convert.h>
 #include <clang-cpp-frontend/clang_cpp_exception_id.h>
+#include <util/config/config.h>
 #include <util/expr/expr_util.h>
 #include <util/message/message.h>
 #include <util/irep/std_code.h>
@@ -964,6 +965,15 @@ static typet type_info_impl_type(const namespacet &ns, const typet &t)
   return pointer_typet(empty_typet());
 }
 
+/// C++23 extends every temporary of a range-for's initializer to the end of
+/// the loop (P2718R0, [class.temporary]), not only the one the range
+/// reference binds to: mark the range declaration so goto_convert keeps them.
+static void mark_range_declaration(exprt &decl)
+{
+  if (config.language.cpp_std >= cxx_stdt::cpp23)
+    decl.location().set("#extends_all_temporaries", true);
+}
+
 bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -1816,6 +1826,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     exprt range;
     if (get_expr(*cxxfor.getRangeStmt(), range))
       return true;
+    mark_range_declaration(range.op0());
 
     exprt begin;
     if (get_expr(*cxxfor.getBeginStmt(), begin))
