@@ -687,6 +687,10 @@ private:
   exprt handle_list_method() const;
   exprt none_if_assigned(exprt call) const;
   exprt handle_list_append() const;
+  void record_appended_type(
+    const symbolt &list,
+    const nlohmann::json &arg,
+    const exprt &value) const;
   exprt handle_typed_list_method() const;
   exprt handle_list_insert() const;
   exprt handle_list_extend() const;
