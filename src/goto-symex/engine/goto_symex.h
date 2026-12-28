@@ -1978,6 +1978,14 @@ protected:
     const expr2tc &operand,
     uint64_t store_bytes,
     const guard2tc &stored);
+  /** Point the `char *` one %ms, %m[ or %mc conversion writes through `operand`
+   *  at a fresh heap buffer: of `store_bytes` bytes, or when that is 0 of a
+   *  string of up to `field_width` characters, or any number if that is 0. */
+  void symex_scanf_allocate(
+    const expr2tc &operand,
+    uint64_t store_bytes,
+    uint64_t field_width,
+    const guard2tc &stored);
   /** Symbolic implementation of va_arg */
   void symex_va_arg(
     const expr2tc &lhs,
