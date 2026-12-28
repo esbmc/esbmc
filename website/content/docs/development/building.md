@@ -366,6 +366,11 @@ glibc at least as new as the build machine's.
 cmake -GNinja -Bbuild -DENABLE_GOTO_CONTRACTOR=ON -DIBEX_DIR=path-to-ibex
 ```
 
+With `-DDOWNLOAD_DEPENDENCIES=On` and no `IBEX_DIR`, CMake downloads and builds
+IBEX 2.9.1 itself. That works on Linux x86_64 and macOS arm64, where
+`scripts/build.sh` turns the contractor on; IBEX's bundled math library does not
+support Linux ARM64 or Intel macOS.
+
 {{% /details %}}
 
 ## API documentation
