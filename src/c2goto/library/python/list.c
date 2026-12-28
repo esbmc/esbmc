@@ -1718,9 +1718,28 @@ bool __ESBMC_list_contains_opt_str(
   return false;
 }
 
-// `item in l` for a list-valued item: an element matches when it is a list
-// equal to item, not when its stored pointer bytes match (#9960).
-bool __ESBMC_list_contains_list(
+// A list-valued item matches an element that is a list equal to it, not one
+// whose stored pointer bytes match (#9960).
+static inline bool __ESBMC_list_elem_eq_list(
+  const PyObject *elem,
+  const PyListObject *item,
+  size_t list_type_id,
+  size_t max_depth,
+  size_t float_type_id)
+{
+  return elem->type_id == list_type_id &&
+         elem->size == sizeof(PyListObject *) &&
+         __ESBMC_list_eq(
+           *(const PyListObject **)elem->value,
+           item,
+           list_type_id,
+           max_depth,
+           float_type_id,
+           0);
+}
+
+// l.index(item) for a list-valued item, or SIZE_MAX when absent.
+size_t __ESBMC_list_find_list(
   const PyListObject *l,
   const PyListObject *item,
   size_t list_type_id,
@@ -1728,25 +1747,52 @@ bool __ESBMC_list_contains_list(
   size_t float_type_id)
 {
   if (!l || !item)
-    return false;
+    return SIZE_MAX;
 
   size_t i = 0;
   while (i < l->size)
   {
-    const PyObject *elem = &l->items[i];
     if (
-      elem->type_id == list_type_id && elem->size == sizeof(PyListObject *) &&
-      __ESBMC_list_eq(
-        *(const PyListObject **)elem->value,
-        item,
-        list_type_id,
-        max_depth,
-        float_type_id,
-        0))
-      return true;
+      __ESBMC_list_elem_eq_list(
+        &l->items[i], item, list_type_id, max_depth, float_type_id))
+      return i;
     ++i;
   }
-  return false;
+  return SIZE_MAX;
+}
+
+bool __ESBMC_list_contains_list(
+  const PyListObject *l,
+  const PyListObject *item,
+  size_t list_type_id,
+  size_t max_depth,
+  size_t float_type_id)
+{
+  return __ESBMC_list_find_list(
+           l, item, list_type_id, max_depth, float_type_id) != SIZE_MAX;
+}
+
+size_t __ESBMC_list_count_list(
+  const PyListObject *l,
+  const PyListObject *item,
+  size_t list_type_id,
+  size_t max_depth,
+  size_t float_type_id)
+{
+  if (!l || !item)
+    return 0;
+
+  size_t cnt = 0;
+  size_t i = 0;
+  while (i < l->size)
+  {
+    if (
+      __ESBMC_list_elem_eq_list(
+        &l->items[i], item, list_type_id, max_depth, float_type_id))
+      ++cnt;
+    ++i;
+  }
+  return cnt;
 }
 
 size_t __ESBMC_list_count(
