@@ -7262,3 +7262,15 @@ whole object instead of `&a[k]`.
 - Rust fixtures, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 2874/2874, Z3 4.8.12 2862/2862 (12 are pinned to Bitwuzla).
   Unit tests: 995/995. Built with LLVM 18.1.3.
 - Coverage: unmeasured.
+
+## `esbmc::loop_invariant` in a callee increment (esbmc#13860)
+
+A loop that called a function whose own loop has an invariant aborted ESBMC, in C too: the pass called `__ESBMC_havoc_object`
+without adding it to `function_map`. Functions are converted in the order of their names, so the callee's had to come first.
+
+- Fixtures (new): `loop_invariant_callee_loop_{pass,fail}`; in `regression/loop-invariants`, `callee_loop_havoc{,_fail}`. Without the
+  fix all 4 abort under both solvers. The native oracle agrees on the Rust ones; Kani not run.
+- Tests with a loop-invariant option, all suites: 387 of 389 under Bitwuzla 0.9.0 and under Z3 4.8.12; 2 need the Python frontend, not
+  built. `regression/esbmc` (Bitwuzla, cut off after 10 minutes, at 4297 of 4771): the 58 that fail also fail on master `7004afa10`.
+  Unit tests: 997/997. Built with LLVM 18.1.3.
+- Coverage: unmeasured.

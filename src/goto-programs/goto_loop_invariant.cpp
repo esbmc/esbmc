@@ -1357,6 +1357,14 @@ goto_loop_invariantt::written_targets(const loopst &loop)
   return targets;
 }
 
+/// Symex answers a havoc by name, but goto_loopst resolves every call through
+/// function_map when a loop still to come calls this function.
+void goto_loop_invariantt::declare_havoc(const expr2tc &function)
+{
+  goto_functions.function_map[to_symbol2t(function).thename].type =
+    function->type;
+}
+
 /// Storage a loop writes through a pointer has no named symbol, so havoc every
 /// object the pointer may reach, which symex resolves against its own value
 /// set. Without this the pointee keeps its pre-loop value across the abstract
@@ -1367,7 +1375,7 @@ void goto_loop_invariantt::havoc_pointees(
   const std::vector<expr2tc> *targets,
   const std::vector<expr2tc> &loop_assigns,
   const locationt &loc,
-  goto_programt &dest) const
+  goto_programt &dest)
 {
   if (!targets)
     return havoc_declared(loop_assigns, loc, dest);
@@ -1375,6 +1383,7 @@ void goto_loop_invariantt::havoc_pointees(
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
   for (const expr2tc &ptr : *targets)
   {
+    declare_havoc(havoc_object);
     goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
     t->code = code_function_call2tc(
       expr2tc(),
@@ -1392,7 +1401,7 @@ void goto_loop_invariantt::havoc_pointees(
 void goto_loop_invariantt::havoc_declared(
   const std::vector<expr2tc> &targets,
   const locationt &loc,
-  goto_programt &dest) const
+  goto_programt &dest)
 {
   const expr2tc havoc_object = symbol2tc(
     code_type2tc(
@@ -1406,6 +1415,7 @@ void goto_loop_invariantt::havoc_declared(
     goto_programt::targett t;
     if (is_sideeffect2t(target))
     {
+      declare_havoc(havoc_object);
       t = dest.add_instruction(FUNCTION_CALL);
       t->code = code_function_call2tc(
         expr2tc(),
