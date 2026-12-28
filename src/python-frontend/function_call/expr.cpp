@@ -1232,7 +1232,7 @@ default_repr_class(const exprt &value, const python_converter &converter)
   const typet &followed = converter.name_space().follow(type);
   if (!followed.is_struct())
     return "";
-  const std::string name = to_struct_type(followed).tag().as_string();
+  const std::string name = struct_name_of(followed).as_string();
   const nlohmann::json &ast = converter.get_ast_json();
   if (
     converter.python_file() != converter.main_python_filename() ||
@@ -7573,18 +7573,85 @@ bool constant_reverse_keyword(const nlohmann::json &call)
   return reverse;
 }
 
-// The elements of a literal of int and float constants, in order.
-std::vector<std::pair<numeric_constant, nlohmann::json>>
-mixed_numeric_literal(const nlohmann::json &arg, const std::string &func_name)
+// Whether @p node passes the list @p name holds, alone, to sorted(), min(),
+// max() or len(), none of which changes it.
+bool passes_list_to_reader(const nlohmann::json &node, const std::string &name)
+{
+  static const std::set<std::string> readers = {"sorted", "min", "max", "len"};
+  return json_utils::is_named_call(node) &&
+         readers.count(node["func"]["id"].get<std::string>()) &&
+         node["args"].size() == 1 && json_utils::is_name(node["args"][0], name);
+}
+
+// The name the statement @p node binds to @p name, as `alias = name` or
+// `alias: T = name`, or "".
+std::string alias_of(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.value("_type", "");
+  if (!json_utils::is_name(node.value("value", nlohmann::json()), name))
+    return "";
+  if (kind == "AnnAssign")
+    return node["target"].value("id", "");
+  return kind == "Assign" && node["targets"].size() == 1
+           ? node["targets"][0].value("id", "")
+           : "";
+}
+
+// Whether every use of @p name under @p node, other than a binding, reads the
+// list it holds without changing it: an element read, a reader call, or an
+// alias used only that way, as a lowered for loop over it binds. @p body is
+// the module's.
+bool only_reads_list(
+  const nlohmann::json &body,
+  const nlohmann::json &node,
+  const std::string &name)
+{
+  if (json_utils::is_name(node, name))
+    return node["ctx"].value("_type", "") != "Load";
+  if (passes_list_to_reader(node, name))
+    return only_reads_list(body, node["keywords"], name);
+  if (node.is_object())
+  {
+    if (
+      node.value("_type", "") == "Subscript" &&
+      json_utils::is_name(node["value"], name))
+      return node["ctx"].value("_type", "") == "Load" &&
+             only_reads_list(body, node["slice"], name);
+    const std::string alias = alias_of(node, name);
+    if (!alias.empty())
+      return dynamic_type_detail::count_bindings(body, alias) == 1 &&
+             only_reads_list(body, body, alias);
+  }
+  for (const auto &child : node)
+    if (child.is_structured() && !only_reads_list(body, child, name))
+      return false;
+  return true;
+}
+
+// The elements of a literal of int and float constants, in order: @p arg
+// itself, or the literal a name bound once to it holds when no use of the
+// name can change the list (#10465).
+std::vector<std::pair<numeric_constant, nlohmann::json>> mixed_numeric_literal(
+  const nlohmann::json &arg,
+  const std::string &func_name,
+  const nlohmann::json &module)
 {
   const std::string unsupported = "Unsupported: " + func_name +
                                   "() over a mixed int/float list that is not "
                                   "a literal of numeric constants";
-  if (arg.value("_type", "") != "List")
+  const nlohmann::json *literal = &arg;
+  if (json_utils::is_name(arg))
+  {
+    const std::string name = arg["id"].get<std::string>();
+    literal = dynamic_type_detail::single_assigned_value(module["body"], name);
+    if (literal && !only_reads_list(module["body"], module["body"], name))
+      literal = nullptr;
+  }
+  if (!literal || literal->value("_type", "") != "List")
     throw std::runtime_error(unsupported);
 
   std::vector<std::pair<numeric_constant, nlohmann::json>> elements;
-  for (const auto &elt : arg["elts"])
+  for (const auto &elt : (*literal)["elts"])
   {
     const std::optional<numeric_constant> value = numeric_constant_of(elt);
     if (!value)
@@ -7621,8 +7688,8 @@ bool function_call_expr::sorts_mixed_numeric(const std::string &list_id) const
 
 exprt function_call_expr::select_mixed_numeric_literal(bool is_max)
 {
-  const auto elements =
-    mixed_numeric_literal(call_["args"][0], function_id_.get_function());
+  const auto elements = mixed_numeric_literal(
+    call_["args"][0], function_id_.get_function(), converter_.ast());
   // The first of equal extremes wins, as in Python.
   auto best = elements.begin();
   for (auto it = std::next(best); it != elements.end(); ++it)
@@ -7637,7 +7704,7 @@ exprt function_call_expr::sort_mixed_numeric_literal()
 {
   const bool reverse = constant_reverse_keyword(call_);
   const nlohmann::json &arg = call_["args"][0];
-  auto elements = mixed_numeric_literal(arg, "sorted");
+  auto elements = mixed_numeric_literal(arg, "sorted", converter_.ast());
 
   // Python's sort is stable for reverse=True too, so equal elements keep
   // their order either way.
@@ -10311,8 +10378,10 @@ bool function_call_expr::argument_matches_parameter(
   const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());
   assert(param_symbol != nullptr);
 
-  for (const typet &alternative : param_symbol->python_annotation_types)
-    if (matches(alternative))
+  // Compared as typets: migrate_type crashes on an argument whose type is an
+  // array without a size.
+  for (const type2tc &alternative : param_symbol->python_annotation_types)
+    if (matches(migrate_type_back(alternative)))
       return true;
 
   return false;

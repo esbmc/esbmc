@@ -1487,6 +1487,7 @@ private:
   static bool may_write(const exprt &code, const exprt &read, bool shared);
   static exprt with_binding(code_blockt binding, const exprt &value);
   exprt current_storage(const exprt &value, bool hoist);
+  exprt read_stored_str(const exprt &value);
   void keep_argument(
     const nlohmann::json &call,
     exprt &arg,
@@ -3161,6 +3162,8 @@ private:
   reject_number_to_list_retype(const symbolt &symbol, const typet &type) const;
   void
   reject_list_to_str_retype(const symbolt &symbol, const typet &type) const;
+  void
+  reject_tuple_retype_off_spine(const symbolt &symbol, const typet &type) const;
   void reject_bool_to_int_retype(
     const symbolt *symbol,
     const typet &type,
@@ -4341,6 +4344,14 @@ private:
     const exprt &logical_expr,
     const typet &result_type,
     const nlohmann::json &element) const;
+  bool boolop_takes_tagged_value(
+    const exprt &logical_expr,
+    const typet &result_type,
+    const nlohmann::json &element) const;
+  exprt build_tagged_boolop(
+    const exprt &logical_expr,
+    const std::function<exprt(const exprt &)> &truthy,
+    const locationt &location);
   void refuse_lossy_instance_boolop_operand(
     const exprt &logical_expr,
     const typet &result_type,

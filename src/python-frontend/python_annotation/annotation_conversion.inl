@@ -4743,19 +4743,20 @@ InferResult python_annotation<Json>::infer_type_from_ifexp(
   // If both branches have the same type, return that type
   if (body_result == InferResult::OK && orelse_result == InferResult::OK)
   {
+    // Two list arms give `list[T]` when both hold T, as a single list does,
+    // and a bare list otherwise.
+    if (body_type.rfind("list", 0) == 0 && orelse_type.rfind("list", 0) == 0)
+    {
+      const std::string body_list = get_argument_type(ifexp_node["body"]);
+      inferred_type = body_list.rfind("list[", 0) == 0 &&
+                          body_list == get_argument_type(ifexp_node["orelse"])
+                        ? body_list
+                        : "list";
+      return InferResult::OK;
+    }
     if (body_type == orelse_type)
     {
       inferred_type = body_type;
-      // Two list literals of one element type give `list[T]`, as a single
-      // list literal does.
-      if (body_type == "list")
-      {
-        const std::string body_list = get_argument_type(ifexp_node["body"]);
-        if (
-          body_list.rfind("list[", 0) == 0 &&
-          body_list == get_argument_type(ifexp_node["orelse"]))
-          inferred_type = body_list;
-      }
       return InferResult::OK;
     }
 
@@ -6866,7 +6867,10 @@ bool python_annotation<Json>::preprocess_constructor_calls(Json &node)
           if (
             param.contains("annotation") && !param["annotation"].is_null() &&
             !typed_here)
+          {
+            note_base_annotated_arg(param, call_args[i - 1]);
             continue;
+          }
           const Json &arg = call_args[i - 1];
           const Json &scope =
             current_func != nullptr ? (*current_func)["body"] : ast_["body"];
@@ -6932,6 +6936,26 @@ bool python_annotation<Json>::preprocess_constructor_calls(Json &node)
   return annotated;
 }
 
+/// The index of the parameter that receives the first argument of a call to
+/// @p method made on an instance, or on its class when @p on_class: past the
+/// `self` or `cls` the call binds. None when the call binds no argument the
+/// way the parameters read, as for a plain method called on its class.
+template <class Json>
+static std::optional<size_t>
+first_passed_param(const Json &method, bool on_class)
+{
+  const Json &decorators = method["decorator_list"];
+  if (json_utils::is_staticmethod_def(method) && decorators.size() == 1)
+    return 0;
+  if (
+    decorators.size() == 1 && decorators[0].value("_type", "") == "Name" &&
+    decorators[0].value("id", "") == "classmethod")
+    return 1;
+  if (decorators.empty() && !on_class)
+    return 1;
+  return std::nullopt;
+}
+
 template <class Json>
 void python_annotation<Json>::preprocess_method_calls(
   const Json &node,
@@ -6974,9 +6998,10 @@ void python_annotation<Json>::preprocess_method_calls(
               member["args"].contains("args"))
             {
               Json &params = member["args"]["args"];
-              // Skip self (index 0); match remaining params to call args
-              for (size_t i = 1;
-                   i < params.size() && (i - 1) < call_args.size();
+              const size_t first =
+                first_passed_param(member, false).value_or(params.size());
+              for (size_t i = first;
+                   i < params.size() && (i - first) < call_args.size();
                    ++i)
               {
                 Json &param = params[i];
@@ -6985,7 +7010,7 @@ void python_annotation<Json>::preprocess_method_calls(
                   param.contains("annotation") &&
                   !param["annotation"].is_null())
                   continue;
-                const Json &arg = call_args[i - 1];
+                const Json &arg = call_args[i - first];
                 if (is_dynamically_typed_name(arg, ast_["body"]))
                   continue;
                 std::string arg_type = get_argument_type(arg);
@@ -7160,21 +7185,25 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
       receiver.value("_type", "") == "Name" &&
       !is_rebound_in_scope(receiver["id"].template get<std::string>()))
     {
+      const std::string name = receiver["id"].template get<std::string>();
+      const bool on_class = !json_utils::find_class(ast_["body"], name).empty();
       for (const std::string &cls :
-           get_class_ancestors(get_argument_type(receiver)))
+           get_class_ancestors(on_class ? name : get_argument_type(receiver)))
         if (Json *method = class_method(cls, attr))
         {
-          // A static or class method has no `self` to skip.
-          if (!(*method)["decorator_list"].empty())
+          const std::optional<size_t> first =
+            first_passed_param(*method, on_class);
+          if (!first)
             break;
           const Json &params = (*method)["args"]["args"];
           owner[method] = {cls, attr};
-          for (size_t i = 1; i < params.size(); ++i)
+          for (size_t i = *first; i < params.size(); ++i)
           {
+            const size_t a = i - *first;
             const std::string type =
-              i - 1 < args.size() &&
-                  !is_dynamically_typed_name(args[i - 1], ast_["body"])
-                ? get_argument_type(args[i - 1])
+              a < args.size() &&
+                  !is_dynamically_typed_name(args[a], ast_["body"])
+                ? get_argument_type(args[a])
                 : std::string();
             seen[{method, i}].insert(is_unresolved_arg_type(type) ? "" : type);
           }
@@ -7198,6 +7227,8 @@ python_annotation<Json>::preprocess_receiver_method_calls(bool inside_functions)
       add_parameter_annotation(param, *types.begin());
       typed.push_back(owner[key.first]);
     }
+    else if (retype_base_annotated_param(param, types))
+      typed.push_back(owner[key.first]);
   }
   return typed;
 }
@@ -7634,6 +7665,9 @@ void python_annotation<Json>::add_type_annotation()
       param->value("annotation", Json()).is_null())
       add_parameter_annotation(*param, *types.begin());
   inherited_init_args_.clear();
+  for (const auto &[param, types] : base_annotated_args_)
+    retype_base_annotated_param(*param, types);
+  base_annotated_args_.clear();
   // Also preprocess method calls on temporary instances: A().method(args)
   preprocess_method_calls(ast_);
   preprocess_receiver_method_calls();

@@ -144,9 +144,7 @@ static void collect_same_loop_invariants(
     scanned.insert(&*it);
     if (it->is_loop_invariant())
     {
-      const std::list<expr2tc> &extra = it->get_loop_invariants();
-      if (!extra.empty())
-        collect(extra);
+      collect(*it);
       continue;
     }
     if (is_compiler_temp(it))
@@ -164,10 +162,12 @@ static void collect_same_loop_invariants(
 /// Walk backwards from @p loop_head (up to kMaxInvariantSearchBack steps) and
 /// return the invariant expression(s) for the nearest LOOP_INVARIANT found.
 /// Multiple conjuncts are folded into a single and2tc.  Returns an empty
-/// vector when no annotated LOOP_INVARIANT is in range.
+/// vector when no annotated LOOP_INVARIANT is in range. Adds each
+/// LOOP_INVARIANT taken to \p used, if given.
 static std::vector<expr2tc> extract_invariants_near(
   goto_programt::targett loop_head,
-  goto_programt::targett begin)
+  goto_programt::targett begin,
+  std::unordered_set<const goto_programt::instructiont *> *used = nullptr)
 {
   std::vector<expr2tc> invariants;
 
@@ -179,7 +179,12 @@ static std::vector<expr2tc> extract_invariants_near(
 
   // Fold a LOOP_INVARIANT instruction's expression list into `invariants`.
   // Multiple sub-expressions are combined with &&.
-  auto collect = [&](const std::list<expr2tc> &lst) {
+  auto collect = [&](const goto_programt::instructiont &instr) {
+    const std::list<expr2tc> lst = instr.get_loop_invariants();
+    if (lst.empty())
+      return;
+    if (used)
+      used->insert(&instr);
     auto jt = lst.begin();
     expr2tc combined = *jt;
     for (++jt; jt != lst.end(); ++jt)
@@ -234,7 +239,7 @@ static std::vector<expr2tc> extract_invariants_near(
       return invariants;
     }
 
-    collect(inv_list);
+    collect(*it);
     // Phase 2: the loop's further invariants.
     collect_same_loop_invariants(it, begin, collect);
     break; // done: found the invariant group for this loop
@@ -303,8 +308,29 @@ static void capture_old_values(
   }
 }
 
+/// Warns about each loop invariant the user wrote in \p body that no loop of
+/// \p loops takes, such as one inside the loop body: it would otherwise be
+/// dropped silently, leaving the loop to the unwinder (#8090).
+static void
+warn_unattached_invariants(goto_programt &body, const std::list<loopst> &loops)
+{
+  std::unordered_set<const goto_programt::instructiont *> used;
+  for (const loopst &loop : loops)
+    extract_invariants_near(
+      loop.get_original_loop_head(), body.instructions.begin(), &used);
+  for (const goto_programt::instructiont &instr : body.instructions)
+    if (
+      instr.is_loop_invariant() && !is_tool_placed_invariant(instr) &&
+      !instr.get_loop_invariants().empty() && !used.count(&instr))
+      log_warning(
+        "loop invariant at {} not used: it is not written immediately before "
+        "a loop",
+        instr.location.as_string());
+}
+
 void goto_loop_invariantt::goto_loop_invariant()
 {
+  warn_unattached_invariants(goto_function.body, function_loops);
   for (auto &function_loop : function_loops)
   {
     // If the loop modifies no variables the havoc step is empty and the
@@ -1651,6 +1677,7 @@ void goto_loop_invariant_combined(
 
 void goto_loop_invariant_combinedt::process_loops_combined()
 {
+  warn_unattached_invariants(goto_function.body, function_loops);
   for (auto &loop : function_loops)
   {
     const goto_programt::targett head = loop.get_original_loop_head();

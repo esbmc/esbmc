@@ -107,7 +107,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y llvm-22 clang-22 libclang-22-dev libclang-cpp22-dev
     - name: Install dependencies and configure a shared build
-      run: ./scripts/build.sh -b Release -S OFF -c 22 -e OFF -R ON deps
+      run: ./scripts/build.sh -b Release -S OFF -c 22 -e ON -R ON deps
     - name: Build ESBMC with the Rust frontend
       run: cmake --build build --target esbmc rust_mir_file_test
     - name: Run the Rust unit test

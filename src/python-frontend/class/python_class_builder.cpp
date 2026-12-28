@@ -286,13 +286,7 @@ void python_class_builder::get_members(
   symbolt *const class_sym = ensure_sym(pc_.name());
   std::string saved_class_name = conv_.current_class_name_;
   if (conv_.current_class_name_.empty())
-  {
-    // Extract class name from struct tag (e.g., "tag-int" -> "int")
-    std::string class_name = st.tag().as_string();
-    if (class_name.starts_with("tag-"))
-      class_name = class_name.substr(4);
-    conv_.current_class_name_ = class_name;
-  }
+    conv_.current_class_name_ = python_converter::class_name_of(st);
 
   refuse_dropped_statements(conv_, cls_);
   for (const auto &n : cls_.at("body"))

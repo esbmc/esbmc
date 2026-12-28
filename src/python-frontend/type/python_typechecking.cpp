@@ -5,10 +5,7 @@
 #include <python-frontend/python-dict/python_dict_handler.h>
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/type/type_utils.h>
-#include <python-frontend/python_expr_builder.h>
 #include <unordered_set>
-
-using namespace python_expr;
 
 python_typechecking::python_typechecking(python_converter &converter)
   : converter_(converter)
@@ -108,20 +105,21 @@ void python_typechecking::cache_annotation_types(
 {
   if (annotation.is_null())
     return;
-  auto key = symbol.id.as_string();
-  if (annotation_type_cache_.find(key) != annotation_type_cache_.end())
+  const std::string key = symbol.id.as_string();
+  auto cached = annotation_type_cache_.find(key);
+  if (cached == annotation_type_cache_.end())
   {
-    if (symbol.python_annotation_types.empty())
-      symbol.python_annotation_types = annotation_type_cache_.at(key);
+    std::vector<typet> types = collect_annotation_types(annotation);
+    if (types.empty())
+      return;
+    cached = annotation_type_cache_.emplace(key, std::move(types)).first;
+  }
+  else if (!symbol.python_annotation_types.empty())
     return;
-  }
 
-  auto types = collect_annotation_types(annotation);
-  if (!types.empty())
-  {
-    annotation_type_cache_[key] = types;
-    symbol.python_annotation_types = types;
-  }
+  symbol.python_annotation_types.clear();
+  for (const typet &type : cached->second)
+    symbol.python_annotation_types.push_back(migrate_type(type));
 }
 
 std::vector<typet>
@@ -133,92 +131,36 @@ python_typechecking::get_annotation_types(const std::string &symbol_id) const
   return {};
 }
 
-exprt python_typechecking::build_isinstance_check(
-  const exprt &value_expr,
-  const typet &annotated_type) const
+expr2tc python_typechecking::build_isinstance_check(
+  const expr2tc &value,
+  const type2tc &annotated_type) const
 {
-  if (type_utils::should_skip_type_assertion(annotated_type))
-    return nil_exprt();
-
-  typet effective_type = annotated_type;
+  if (should_skip_type_assertion(annotated_type))
+    return expr2tc();
 
   const namespacet &ns = converter_.name_space();
-
-  if (effective_type.id() == "pointer")
+  if (is_symbol_type(annotated_type))
   {
-    typet pointed_type = effective_type.subtype();
-
-    if (pointed_type.is_symbol())
-    {
-      const symbolt *symbol = ns.lookup(pointed_type);
-      if (symbol != nullptr)
-        pointed_type = symbol->get_type();
-    }
-
-    if (pointed_type.is_struct())
-      effective_type = pointed_type;
+    const symbolt *symbol =
+      ns.lookup(to_symbol_type(annotated_type).symbol_name);
+    return symbol ? isinstance2tc(value, symbol_expr2tc(*symbol)) : expr2tc();
   }
 
-  if (effective_type.id() == "empty")
-    return nil_exprt();
-
-  exprt type_operand;
-  if (effective_type.is_symbol())
+  // A list or an instance is annotated by a pointer to its struct.
+  type2tc effective = annotated_type;
+  if (is_pointer_type(effective))
   {
-    const symbolt *symbol = ns.lookup(effective_type);
-    if (symbol == nullptr)
-      return nil_exprt();
-    type_operand = build_symbol(*symbol);
+    type2tc pointee = to_pointer_type(effective).subtype;
+    if (is_symbol_type(pointee))
+      if (const symbolt *s = ns.lookup(to_symbol_type(pointee).symbol_name))
+        pointee = migrate_symbol_type(*s);
+    if (is_struct_type(pointee))
+      effective = pointee;
   }
-  else
-    type_operand = gen_zero(effective_type);
-
-  // V.3: build the isinstance node in IREP2. isinstance2t is a 2-operand
-  // custom kind with forward/back migrate arms (since #3289), so this is the
-  // exact round-trip of the legacy node.
-  expr2tc value2, type2;
-  migrate_expr(value_expr, value2);
-  migrate_expr(type_operand, type2);
-  return migrate_expr_back(isinstance2tc(value2, type2));
-}
-
-exprt python_typechecking::optional_struct(const exprt &value_expr) const
-{
-  const namespacet &ns = converter_.name_space();
-  const typet resolved_type = ns.follow(value_expr.type());
-  if (type_utils::is_optional_struct(resolved_type))
-    return value_expr;
-  if (!resolved_type.is_pointer())
-    return nil_exprt();
-  const typet subtype = ns.follow(resolved_type.subtype());
-  return type_utils::is_optional_struct(subtype)
-           ? build_dereference(value_expr, subtype)
-           : nil_exprt();
-}
-
-exprt python_typechecking::build_none_check(const exprt &value_expr) const
-{
-  const namespacet &ns = converter_.name_space();
-  const typet &original_type = value_expr.type();
-  typet resolved_type = ns.follow(original_type);
-
-  const exprt optional = optional_struct(value_expr);
-  if (!optional.is_nil())
-    return build_member(optional, "is_none", bool_type());
-
-  if (resolved_type.is_pointer())
-  {
-    // V.3: build the `value == NULL` check in IREP2. Keep the legacy
-    // gen_zero(original_type) so the null-pointer constant is preserved
-    // exactly (round-tripped through migrate), then compare in IREP2.
-    exprt null_expr = gen_zero(original_type);
-    expr2tc ve2, null2;
-    migrate_expr(value_expr, ve2);
-    migrate_expr(null_expr, null2);
-    return migrate_expr_back(equality2tc(ve2, null2));
-  }
-
-  return nil_exprt();
+  // The IREP2 gen_zero aborts on a member without a type, as in
+  // tuple[int | str, int]; the legacy one leaves it nil.
+  return isinstance2tc(
+    value, migrate_expr(gen_zero(migrate_type_back(effective))));
 }
 
 bool python_typechecking::build_type_assertion(
@@ -237,49 +179,50 @@ bool python_typechecking::build_type_assertion(
 
   // An Optional[T] holds its T in `value`; the struct itself is no T.
   const namespacet &ns = converter_.name_space();
-  const exprt optional = optional_struct(value_expr);
-  const exprt held = optional.is_nil()
-                       ? value_expr
-                       : build_member(
-                           optional,
-                           "value",
-                           to_struct_type(ns.follow(optional.type()))
-                             .get_component("value")
-                             .type());
+  expr2tc value = migrate_expr(value_expr);
+  // migrate_expr types a symbol by the symbol table, which can disagree with
+  // the declared type of a parameter.
+  if (is_symbol2t(value))
+    value =
+      symbol2tc(migrate_type(value_expr.type()), to_symbol2t(value).thename);
+  const expr2tc optional = python_optional_struct(value, ns);
+  const expr2tc held =
+    is_nil_expr(optional)
+      ? value
+      : member2tc(
+          optional_value_type(ns.follow(optional->type)), optional, "value");
 
   std::vector<expr2tc> checks;
   bool allow_none = false;
-  for (const auto &type : effective_types)
+  const type2tc none = migrate_type(none_type());
+  for (const typet &allowed : effective_types)
   {
-    if (type_utils::is_none_type(type))
+    const type2tc type = migrate_type(allowed);
+    if (type == none)
     {
       allow_none = true;
       continue;
     }
 
-    const typet followed = ns.follow(type);
-    const bool optional_type = type_utils::is_optional_struct(followed);
+    const type2tc followed = ns.follow(type);
+    const bool optional_type = is_optional_struct(followed);
     allow_none |= optional_type;
-    const typet &held_type =
-      optional_type ? to_struct_type(followed).get_component("value").type()
-                    : type;
-    exprt isinstance_expr = build_isinstance_check(held, held_type);
-    if (!isinstance_expr.is_nil())
-      checks.push_back(migrate_expr(isinstance_expr));
+    const expr2tc check = build_isinstance_check(
+      held, optional_type ? optional_value_type(followed) : type);
+    if (!is_nil_expr(check))
+      checks.push_back(check);
   }
 
   if (allow_none)
   {
-    exprt none_check = build_none_check(value_expr);
-    if (!none_check.is_nil())
-      checks.push_back(migrate_expr(none_check));
+    const expr2tc none_check = python_none_check(value, ns);
+    if (!is_nil_expr(none_check))
+      checks.push_back(none_check);
   }
 
   if (checks.empty())
     return false;
 
-  // V.3: the OR-fold of the type checks is built in IREP2 and back-migrated
-  // once at the legacy code_assertt seam.
   out_assert = code_assertt(migrate_expr_back(disjunction(checks)));
   out_assert.location() = location;
 

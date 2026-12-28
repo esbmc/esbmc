@@ -1,0 +1,7 @@
+regression/esbmc-cpp/set/github_13067_erase_key_fail
+regression/esbmc-cpp/set/github_13067_erase_range_fail
+regression/esbmc-cpp/multiset/github_13067_erase_key_fail
+regression/esbmc-cpp/deque/github_13067_erase_middle_fail
+regression/esbmc-cpp/deque/github_13067_pop_front_fail
+regression/esbmc-cpp/deque/github_13067_pop_back_fail
+regression/esbmc-cpp/string/github_13067_erase_fail

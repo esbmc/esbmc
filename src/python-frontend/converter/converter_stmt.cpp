@@ -1223,37 +1223,6 @@ std::string python_converter::user_class_of(const typet &type)
   return json_utils::is_class(name, *ast_json) ? name : "";
 }
 
-/// A method of @p derived, or of a class between it and @p base, that @p base
-/// also defines, or "". `__init__` is left out: a constructor call runs its own
-/// class's.
-static std::string overridden_method(
-  const nlohmann::json &body,
-  const std::string &derived,
-  const std::string &base)
-{
-  if (derived == base)
-    return "";
-  const nlohmann::json cls = json_utils::find_class(body, derived);
-  if (cls.empty())
-    return "";
-  for (const auto &stmt : cls["body"])
-  {
-    const std::string name = stmt.value("name", "");
-    if (
-      stmt.value("_type", "") == "FunctionDef" && name != "__init__" &&
-      json_utils::class_defines_method(body, base, name))
-      return name;
-  }
-  for (const auto &parent : cls["bases"])
-  {
-    const std::string found =
-      overridden_method(body, parent.value("id", ""), base);
-    if (!found.empty())
-      return found;
-  }
-  return "";
-}
-
 /// An attribute is typed by the class of the instance it first holds, so
 /// storing an instance of an unrelated class would read one class's storage
 /// as the other's (#8461). A method call through it resolves against that
@@ -1276,7 +1245,7 @@ void python_converter::reject_attribute_class_change(
   if (type_handler_.class_derives_from(assigned, held))
   {
     const std::string method =
-      overridden_method((*ast_json)["body"], assigned, held);
+      json_utils::overridden_method((*ast_json)["body"], assigned, held);
     if (method.empty())
       return;
     throw std::runtime_error(
@@ -1815,6 +1784,7 @@ void python_converter::handle_assignment_type_adjustments(
       !(tuple_handler_->is_tuple_type(lhs_symbol->get_type()) &&
         !tuple_handler_->is_tuple_type(rhs.type())))
     {
+      reject_tuple_retype_off_spine(*lhs_symbol, rhs.type());
       const typet old_lhs_type = lhs.type();
       lhs_symbol->set_type(migrate_type(rhs.type()));
       lhs.type() = rhs.type();
@@ -7750,6 +7720,23 @@ void python_converter::reject_list_to_str_retype(
       "TypeError: rebinding a list to a str is not supported");
 }
 
+// A tuple rebound to a tuple of another shape or element type in a branch or
+// loop: retyping its one symbol in place makes the paths that skip the rebind
+// read the old tuple as the new one.
+void python_converter::reject_tuple_retype_off_spine(
+  const symbolt &symbol,
+  const typet &type) const
+{
+  if (
+    block_nesting_ != function_body_depth_ + 1 &&
+    tuple_handler_->is_tuple_type(symbol.get_type()) &&
+    tuple_handler_->is_tuple_type(type) &&
+    migrate_type(symbol.get_type()) != migrate_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding a tuple to a tuple of another shape or element "
+      "type inside a branch or loop is not supported");
+}
+
 // A NumPy array rebound to another shape or dtype where it cannot get its own
 // symbol (in a branch or loop, or read by another function): retyping the
 // symbol in place would retype every read of the earlier binding.
@@ -8316,6 +8303,38 @@ static bool list_arms_record_alike(
            a.identifier().as_string(), b.identifier().as_string());
 }
 
+/// Gives @p to the element types of `then if c else else_expr`: those of
+/// then when the arms record alike, else a type per index that reads either
+/// arm's element. With no such type (a str and a number) it takes both arms'
+/// entries, so a read sees the mix and is refused.
+static void join_list_arms(
+  element_type_registry &registry,
+  const exprt &then,
+  const exprt &else_expr,
+  const std::string &to)
+{
+  if (list_arms_record_alike(registry, then, else_expr))
+    registry.assign_from(then.identifier().as_string(), to);
+  else if (
+    then.is_symbol() && else_expr.is_symbol() &&
+    !registry.assign_join(
+      then.identifier().as_string(), else_expr.identifier().as_string(), to))
+  {
+    const std::string a = then.identifier().as_string();
+    const std::string b = else_expr.identifier().as_string();
+    std::vector<typet> types;
+    for (const std::string &id : {a, b})
+      if (const auto *entries = registry.find(id))
+        for (const auto &e : *entries)
+          types.push_back(e.second);
+    if (element_type_registry::mixes_str_and_number(types))
+    {
+      registry.assign_from(a, to);
+      registry.append_from(b, to);
+    }
+  }
+}
+
 /// The list arm of `None if c else xs` (or `xs if c else None`): the None arm
 /// holds no elements, so the binding's element types are the list arm's. For
 /// `xs if c else ys` it is xs when ys records the same element types.
@@ -8365,6 +8384,12 @@ void python_converter::propagate_list_type_info(
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
   else if (names_record)
     element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
+  else if (rhs.id() == "if")
+    join_list_arms(
+      element_type_registry_,
+      to_if_expr(rhs).true_case(),
+      to_if_expr(rhs).false_case(),
+      lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
   // rather than a list symbol), rhs_identifier is empty and
@@ -11058,7 +11083,7 @@ static exprt coerce_ternary_branch(
 }
 
 /// A result temp for `None if c else xs` takes the element types of xs, and
-/// one for `xs if c else ys` those of xs when ys records the same.
+/// one for `xs if c else ys` those join_list_arms gives.
 static void copy_list_arm_types(
   element_type_registry &registry,
   const exprt &then,
@@ -11070,8 +11095,8 @@ static void copy_list_arm_types(
   const exprt &value_arm = then_is_none ? else_expr : then;
   if (then_is_none != else_is_none && value_arm.is_symbol())
     registry.assign_from(value_arm.identifier().as_string(), result_id);
-  else if (list_arms_record_alike(registry, then, else_expr))
-    registry.assign_from(then.identifier().as_string(), result_id);
+  else
+    join_list_arms(registry, then, else_expr, result_id);
 }
 
 exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
@@ -13015,7 +13040,7 @@ void python_converter::get_delete_statement(
       }
 
       const struct_typet &struct_type = to_struct_type(resolved);
-      const std::string class_tag = struct_type.tag().as_string();
+      const std::string class_tag = struct_name_of(resolved).as_string();
       const std::string class_name = class_name_of(resolved);
 
       // Look up the authoritative class-type symbol so we see any dynamically

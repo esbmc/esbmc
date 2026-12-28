@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+deadlock: RwLock locked by the current thread$
+^VERIFICATION FAILED$

@@ -1356,6 +1356,10 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     if (func.isVariadic())
       type.make_ellipsis();
 
+    // A prototype fixes the arity even when it is empty: `int (*)(void)` takes
+    // no argument, where an unprototyped `int (*)()` takes any (#40).
+    type.set("#prototyped", true);
+
     new_type = type;
     break;
   }
@@ -4460,7 +4464,7 @@ void clang_c_convertert::rewrite_builtin_ref(
       "^__builtin_neon_v((ld|st)(1q?(_x[234])?|[234]q?)_v|"
       "(get|set)q?_lane_(i8|i16|i32|i64|f32|f64)|(max|min|bsl|ext)q?_v|"
       "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|q?r?shru?n_n_v|"
-      "(add|max|min)vq?_([su](8|16|32|64)|f32|f64)|"
+      "(add|max|min)vq?_([su](8|16|32|64)|f32|f64)|addlvq?_[su](8|16|32)|"
       "(q?abs|abd|q(add|sub)|c(eq|gt|lt)z|tst)q?_v|"
       "p(add(q|lq?)?|adalq?)_v|paddd_([su]64|f64)|"
       "cvt[amnp]?q?_([su](32|64)|f32|f64)_v|rnd[amnpix]?q?_v|"

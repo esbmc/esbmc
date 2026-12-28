@@ -1563,6 +1563,74 @@ void python_converter::refuse_lossy_any_boolop_operand(
   }
 }
 
+/// Whether the stored and/or \p logical_expr, whose value is Any, has str and
+/// bool or int operands only, none with a side effect. A tagged value holds
+/// each, and keeps an empty str false (#10130).
+bool python_converter::boolop_takes_tagged_value(
+  const exprt &logical_expr,
+  const typet &result_type,
+  const nlohmann::json &element) const
+{
+  if (
+    &element != assigned_value_ || !is_void_pointer(result_type) ||
+    !current_block)
+    return false;
+  bool has_str = false;
+  for (const exprt &operand : logical_expr.operands())
+  {
+    const type2tc probe = scalar_probe_type(operand.type());
+    const bool is_str = type_utils::is_string_type(operand.type());
+    if (
+      has_side_effect(operand) ||
+      !(is_str || is_bool_type(probe) || is_signedbv_type(probe)))
+      return false;
+    has_str |= is_str;
+  }
+  return has_str;
+}
+
+/// \p logical_expr as a tagged value: the first operand boxed, then each later
+/// one boxed into it under the truth of the one before, so an operand Python
+/// skips is not evaluated. The operands have no side effect, so testing one
+/// again runs nothing twice.
+exprt python_converter::build_tagged_boolop(
+  const exprt &logical_expr,
+  const std::function<exprt(const exprt &)> &truthy,
+  const locationt &location)
+{
+  const exprt::operandst &operands = logical_expr.operands();
+  const auto guard = [&](const exprt &operand, const code_blockt &rest) {
+    exprt cond = truthy(operand);
+    if (!has_bool_type(cond))
+      cond = typecast_exprt(cond, bool_type());
+    if (!logical_expr.is_and())
+      cond = not_exprt(cond);
+    code_ifthenelset guarded;
+    guarded.cond() = cond;
+    guarded.then_case() = rest;
+    guarded.location() = location;
+    guarded.location().property("skipped");
+    return guarded;
+  };
+  const exprt result = dynamic_type_handler_.build_tagged_value(
+    operands.front(), location, *current_block);
+  code_blockt rest;
+  for (std::size_t i = operands.size() - 1; i > 0; --i)
+  {
+    code_blockt block;
+    code_assignt update(
+      result,
+      dynamic_type_handler_.build_tagged_value(operands[i], location, block));
+    update.location() = location;
+    block.copy_to_operands(update);
+    if (i + 1 < operands.size())
+      block.copy_to_operands(guard(operands[i], rest));
+    rest = block;
+  }
+  current_block->copy_to_operands(guard(operands.front(), rest));
+  return result;
+}
+
 // A stored and/or value has one C type. When its operands are not all
 // instances of one class, a bool cast to an instance is not one, and an Any
 // holding a false instance is a non-null pointer, so it would read as true.
@@ -1857,6 +1925,24 @@ exprt python_converter::list_truthiness(
   return cond;
 }
 
+// A truthy operand of `or` is not None, so an Optional scalar one that `or`
+// can yield gives its value: type it so.
+static exprt or_yielded_types(const exprt &logical_expr)
+{
+  exprt typed = logical_expr;
+  exprt::operandst &ops = typed.operands();
+  for (std::size_t i = 0; typed.is_or() && i + 1 < ops.size(); ++i)
+  {
+    if (!type_utils::is_optional_struct(ops[i].type()))
+      continue;
+    const typet &value =
+      to_struct_type(ops[i].type()).get_component("value").type();
+    if (type_utils::is_optional_scalar(value))
+      ops[i] = gen_zero(value);
+  }
+  return typed;
+}
+
 exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
 {
   // `and`/`or` short-circuit: a later operand may not execute. get_named_expr
@@ -1921,11 +2007,15 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
   if (contains_non_boolean)
   {
     type_none_operands_as_list(logical_expr);
-    typet t = extract_type_from_boolean_op(logical_expr).type();
+    const exprt yielded = or_yielded_types(logical_expr);
+    typet t = extract_type_from_boolean_op(yielded).type();
     // Are we dealing with an actual bool expression?
     if (is_bool_type(scalar_probe_type(t)))
       return build_boolean_chain(logical_expr);
     refuse_bool_with_list_operand(logical_expr);
+    if (boolop_takes_tagged_value(logical_expr, t, element))
+      return build_tagged_boolop(
+        logical_expr, get_truthy_condition, get_location_from_decl(element));
     refuse_lossy_any_boolop_operand(logical_expr, t, element);
     refuse_lossy_instance_boolop_operand(logical_expr, t, element);
     // Result expression starts from last operand as default else branch.
@@ -1934,9 +2024,12 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
     for (int i = logical_expr.operands().size() - 2; i >= 0; i--)
     {
       code_blockt binding;
-      const exprt current =
+      const exprt bound =
         bind_boolop_operand(logical_expr.operands()[i], element, binding);
-      exprt current_cond = get_truthy_condition(current);
+      exprt current_cond = get_truthy_condition(bound);
+      const exprt current = yielded.operands()[i].type() == bound.type()
+                              ? bound
+                              : unwrap_optional_if_needed(bound, element);
       // V.3: build the short-circuit select in IREP2 when both branches
       // share the result type-id. A mixed-type BoolOp keeps the result type
       // as any_type() while the operands stay concrete (extract_type_from_
@@ -3807,7 +3900,7 @@ exprt python_converter::snapshot_left_operand(
   code_declt decl(symbol_expr(tmp));
   decl.location() = get_location_from_decl(right);
   current_block->copy_to_operands(decl);
-  code_assignt assign(symbol_expr(tmp), value);
+  code_assignt assign(symbol_expr(tmp), read_stored_str(value));
   assign.location() = decl.location();
   current_block->copy_to_operands(assign);
   // The copy holds the list's elements, so `xs + [f()]` still reads xs's
