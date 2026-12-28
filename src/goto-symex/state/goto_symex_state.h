@@ -598,4 +598,7 @@ private:
   void rename(expr2tc &expr, renamed_exprst &renamed);
 };
 
+/// Whether @p a and @p b name the same object, whatever their L2 generations.
+bool same_l1_object(const symbol2t &a, const symbol2t &b);
+
 #endif
