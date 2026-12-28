@@ -1171,6 +1171,46 @@ exprt python_converter::guard_int_to_float(
     });
 }
 
+exprt python_converter::guard_int_fits_bytes(
+  exprt operand,
+  std::size_t length,
+  bool is_signed,
+  const nlohmann::json &element)
+{
+  const type2tc type = scalar_probe_type(operand.type());
+  if (
+    !is_signedbv_type(type) || !current_block ||
+    !safe_to_emit_side_effecting_statement())
+    return operand;
+
+  return guard_operand(
+    std::move(operand),
+    element,
+    "to_bytes",
+    [this, length, is_signed](const expr2tc &value, const locationt &loc) {
+      const type2tc &type = value->type;
+      if (!is_signed)
+        emit_guarded_raise(
+          migrate_expr_back(lessthan2tc(value, gen_zero(type))),
+          "OverflowError",
+          "can't convert negative int to unsigned",
+          loc);
+      // Every value fits in as many bits as its type has.
+      if (length >= type->get_width() / 8)
+        return;
+      const BigInt limit =
+        BigInt::power2(8 * length - (is_signed && length != 0));
+      const BigInt least = is_signed && length != 0 ? -limit : BigInt(0);
+      emit_guarded_raise(
+        migrate_expr_back(or2tc(
+          greaterthanequal2tc(value, constant_int2tc(type, limit)),
+          lessthan2tc(value, constant_int2tc(type, least)))),
+        "OverflowError",
+        "int too big to convert",
+        loc);
+    });
+}
+
 void python_converter::guard_ints_to_float(
   exprt::operandst &args,
   const std::vector<bool> &converted,
