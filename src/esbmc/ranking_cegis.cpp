@@ -287,21 +287,27 @@ private:
 
   /// Look for a transition of @p s that no component changes and that decreases
   /// the sum with @p weights by less than @p least, and add it to the samples.
-  /// Returns false if the search has to be given up.
+  /// One that increases the sum by more than any weight is preferred: if the
+  /// solver always answers with the nearest one, each sample can raise a weight
+  /// by 1 only. Returns false if the search has to be given up.
   bool sample(const stept &s, const valuest &weights, int least)
   {
     std::vector<expr2tc> conjuncts = {s.relation}, symbols;
     for (const valuest &c : components)
       conjuncts.push_back(equality2tc(weighted_sum(c, s.drops), constant(0)));
-    conjuncts.push_back(
-      lessthan2tc(weighted_sum(weights, s.drops), constant(least)));
+    const expr2tc drop = weighted_sum(weights, s.drops);
+    conjuncts.push_back(lessthan2tc(drop, constant(least)));
     for (size_t i = 0; i < s.drops.size(); i++)
     {
       symbols.push_back(symbol2tc(wide, "$rank_drop$" + std::to_string(i)));
       conjuncts.push_back(equality2tc(symbols.back(), s.drops[i]));
     }
-    if (std::optional<valuest> v = solve(conjunction(conjuncts), symbols))
-      samples.push_back(std::move(*v));
+    if (std::optional<valuest> nearest = solve(conjunction(conjuncts), symbols))
+    {
+      conjuncts.push_back(lessthan2tc(drop, constant(-2 * max_weight)));
+      std::optional<valuest> distant = solve(conjunction(conjuncts), symbols);
+      samples.push_back(std::move(distant ? *distant : *nearest));
+    }
     gave_up |= samples.size() > max_samples;
     return !gave_up;
   }
