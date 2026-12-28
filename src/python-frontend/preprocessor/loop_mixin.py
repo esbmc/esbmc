@@ -217,11 +217,30 @@ class LoopMixin:
         their `while ... orelse=[]` shape uniformly without each having to
         remember to preserve the original `orelse`.
         """
+        self._inline_generator_iterable(node)
         prefix = self._lower_nested_comprehensions(node)
         result = self._visit_for(node)
         if not prefix:
             return result
         return prefix + (result if isinstance(result, list) else [result])
+
+    def _inline_generator_iterable(self, node):
+        """Rewrite `for x in (E for v in I if C)` to `for v in I: if C: x = E`,
+        with v renamed. A generator evaluates one item per iteration, so C and
+        E run as often there, and in the same order (#13718)."""
+        while isinstance(node.iter, ast.GeneratorExp) and len(node.iter.generators) == 1:
+            element, clause = node.iter.elt, node.iter.generators[0]
+            for old in sorted(self._bound_target_names(clause.target)):
+                new = f"ESBMC_gen_{self.listcomp_counter}_{old}"
+                self.listcomp_counter += 1
+                for scope in [clause.target, element] + clause.ifs:
+                    self._rename_free_name(scope, old, new)
+            node.body.insert(0, ast.Assign(targets=[node.target], value=element))
+            for condition in reversed(clause.ifs):
+                node.body = [ast.If(test=condition, body=node.body, orelse=[])]
+            node.target, node.iter = clause.target, clause.iter
+            node.esbmc_unread_target = False
+            ast.fix_missing_locations(node)
 
     def _lower_nested_comprehensions(self, node):
         """Lower a list comprehension nested in the loop's iterable, such as an
