@@ -227,6 +227,11 @@ private:
     const nlohmann::json &element,
     std::vector<handled_exceptiont> &handled_stack);
 
+  // Copies the exception-state globals into fresh temporaries, recorded in
+  // @p handled, and returns the statements doing so.
+  code_blockt
+  save_exception_state(const locationt &location, handled_exceptiont &handled);
+
   // The saved state a `raise` of @p exc restores: the innermost for a bare
   // `raise`, the handler binding the variable for `raise var`.
   const handled_exceptiont *handled_by(const nlohmann::json &exc) const;
