@@ -4892,5 +4892,43 @@ Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--increm
 
 ### Challenges 10 and 17: the low bits of an address of known alignment (PR vrs/fold-address-low-bits)
 
-Status: in progress (this PR). Next item of the entry for `retain` and `replace_range`: `align_offset`, and with it `align_to`,
-computes with the integer of an address, which symex does not fold even for an object whose alignment is known.
+Status: done in this PR (`vrs/fold-address-low-bits`, esbmc#13828). Next item of the entry for `retain` and `replace_range`.
+
+`align_offset`, and with it `align_to`, computes `((p + a - 1) & -a) - p` and `p % size` on the integer of an address. Symex folded
+the mask only under a cast back to a pointer, so the lengths of the parts were symbolic and a loop over one had no end, even for
+an object whose alignment is known. C has the same gap. The integer itself is folded now, if the alignment that the address model
+gives the object covers the mask. For an object of alignment 1, such as a `[u8; 4]`, nothing is folded.
+
+Measured 2026-12-28 on ESBMC 9.0.0, master `0486a02fa` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged; only `runtime.rs`'s copies of alloc's
+`from_utf16le*` are not the library itself). The generators gain 48 crates whose data starts at each distance from an aligned
+address: `from_utf16le{,_lossy}` at an even and an odd address (Ch10, 16) and `align_to{,_mut}::<u32>` over 8 and 16 bytes at
+distances 0 to 3 (Ch17, 32), each with a `_fail` twin. Plain `esbmc main.rs`, 20 s, 7 GB, 4 jobs:
+
+| Result (48 new crates) | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 0 | 40 (83%) | 40 (83%) |
+| wrong verdict | 0 | 0 | 0 |
+| no verdict | 48 (100%) | 8 (17%): the `ascii` ones of Ch10 | the same 8 |
+
+The 8 have a nondeterministic char, so the length of the string is symbolic, as for the other `ascii` crates of Ch10. CBMC was not
+run on the crates; Kani agrees on 5 of the 7 new Rust fixtures (COVERAGE.md).
+
+No verdict changes on the 517 existing crates of Ch1, 2, 6, 10, 16, 17 and 18 that use addresses, offsets or alignments (Bitwuzla, 6 s).
+
+**All crates on master.** The 3554 crates of `ch*_harnesses.py`, Bitwuzla, 6 s, 4 jobs beside a build, so the time limit hides some
+verdicts of the entries above: 2890 (81.3%) the expected verdict, 0 wrong, 547 (15.4%) none, 117 (3.3%) rejected. The rejections by
+construct:
+
+| Construct | Crates |
+|---|---|
+| a library feature the driver does not admit: `nonzero_from_mut` | 24 |
+| the same: `core_intrinsics` 8, `slice_swap_unchecked` 4, nine others 20 | 32 |
+| `Box`, `Rc` and `Arc` of `MaybeUninit`: `assume_init` 9, `new_zeroed` 3, `new_uninit_slice` and `new_zeroed_slice` 4 | 16 |
+| `Arc`'s `Weak`: `downgrade` 6, `new_cyclic` 1 | 7 |
+| `dyn Debug` for `size_of_val` and `align_of_val` | 6 |
+| a call in `Rc::from` 4, `Arc::from` 4 and `Box::from` 4 of slices | 12 |
+
+**Bounded evidence** (4 to 16 bytes, one element type); no challenge is solved.
+
+Next: admit `nonzero_from_mut` (Ch12, 24 crates), then `Box`, `Rc` and `Arc` of `MaybeUninit` (Ch29, Ch26, Ch27, 16 crates).

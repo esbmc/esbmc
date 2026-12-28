@@ -7151,3 +7151,26 @@ no FFI change.
 - Coverage: unmeasured; no C++ line is added.
 - Limitations: `dedup` of a `Vec` of raw pointers needs `--incremental-bmc`: plain BMC gives no verdict in 60 s, while it does
   for integers.
+
+## Low bits of an address of known alignment increment (PR vrs/fold-address-low-bits)
+
+`align_offset` masks the integer of an address. The simplifier folds `(p + k) & -A`, `(p + k) & m` and `(p + k) % A` for an address
+in an object whose base the address model puts on a multiple of A (`object_base_alignment`), so the parts `align_to` returns have
+constant lengths and a loop over one ends. Shared code (`src/util/expr/expr_simplifier.cpp`); no irep2 extension, no driver change.
+
+- Fixtures (new, 7): `align_to_loop_{pass,fail}`, `align_offset_loop_{pass,fail}`, `align_offset_unaligned_fail`,
+  `string_from_utf16le_lossy_{pass,fail}`; in C (11) `regression/esbmc/address_low_bits_*`.
+- VCC (`align_offset_unaligned_fail`, alignment 1, not folded): `aligned_address == ((unsigned long int)(&b[0]) + 1 &
+  0xFFFFFFFFFFFFFFFE)`, then `byte_offset == aligned_address - (unsigned long int)(&b[0])`.
+- Native oracle: 7/7 agree with Bitwuzla's and with Z3's counterexamples.
+- Kani 0.69.0 (CBMC 6.11.0): agrees on 5; `string_from_utf16le_lossy_pass` ran out of memory or of 110 s; it verifies
+  `align_offset_unaligned_fail`, as CBMC puts every object on an aligned address, while the native run panics.
+- Mutation (both solvers): master has no verdict on `align_to_loop_*`, `string_from_utf16le_lossy_*` and `address_low_bits_loop*`.
+  Every alignment taken as known makes `align_offset_unaligned_fail` and three C tests SUCCESSFUL; the offset in the object
+  ignored fails `align_offset_loop_pass` and `align_to_loop_pass`. No mutant was found for `align_offset_loop_fail`.
+- Without simplification (`--no-simplify`) the solvers give the same verdicts on five of the C tests.
+- Rust fixtures, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 2858/2858, Z3 4.13.3 2847/2847 (11 are pinned to Bitwuzla).
+  Unit tests: 995/995. `regression/esbmc`: 4707 of 4724; 15 need Boolector, which was not built, and 2 reach a 60 s cap on master
+  too. Built with LLVM 18.1.3.
+- Coverage: unmeasured.
+- Limitations: nothing is folded under `--ir`, for CHERI, or for an address of unknown alignment.
