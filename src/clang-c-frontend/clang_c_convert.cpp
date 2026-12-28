@@ -496,6 +496,24 @@ bool clang_c_convertert::has_dynamic_local_init(const clang::VarDecl &vd) const
          vd.hasInit() && !vd.hasConstantInitialization();
 }
 
+/// Whether the definition @p vd takes its symbol's place in the order, and its
+/// contents, from an earlier declaration.
+static bool defines_init_order(const clang::VarDecl &vd)
+{
+  // A C initializer is constant, so it depends only on the compound literals it
+  // has, whose symbols are added with it (#13806).
+  if (!vd.getASTContext().getLangOpts().CPlusPlus)
+    return true;
+
+  // C++ class static members are inserted when the class body is processed
+  // (in declaration order), but their out-of-class definitions appear later
+  // in textual order, and the later definition supplies the complete type
+  // (e.g. an array's real size). In AST, nodes are also generated for the
+  // template instantiation, already initialized — skip those.
+  return vd.isStaticDataMember() && vd.isOutOfLine() &&
+         vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation;
+}
+
 /// The static-storage arm of get_var: converts @p vd's initializer and adds
 /// @p symbol to the context.
 bool clang_c_convertert::get_static_var_init(
@@ -572,23 +590,10 @@ bool clang_c_convertert::get_static_var_init(
       aggregate_without_init = false;
   }
 
-  if (vd.isStaticDataMember() && vd.isOutOfLine())
-  {
-    // Reorder to respect definition order for static_lifetime_init().
-    // C++ class static members are inserted when the class body is processed
-    // (in declaration order), but their out-of-class definitions appear later
-    // in textual order, and the later definition supplies the complete type
-    // (e.g. an array's real size). Erase the incomplete declaration-order
-    // symbol so move_symbol_to_context below re-adds the complete one at the
-    // end — both replacing its contents and fixing the init order.
-    symbolt *s = context.find_symbol(symbol.id);
-    if (
-      s &&
-      vd.getTemplateSpecializationKind() != clang::TSK_ImplicitInstantiation)
-      // In AST, nodes are also generated for the template instantiation,
-      // already initialized — skip those.
-      context.erase_symbol(s->id);
-  }
+  // Erased, the symbol is added again at the end, where static_lifetime_init()
+  // initializes it after what its initializer reads.
+  if (defines_init_order(vd) && context.find_symbol(symbol.id))
+    context.erase_symbol(symbol.id);
 
   aggregate_without_init &= !dynamic_local_init;
   added_symbol = context.move_symbol_to_context(symbol);
