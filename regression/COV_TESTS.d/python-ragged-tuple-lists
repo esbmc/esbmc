@@ -5,3 +5,4 @@ regression/python/list_count_inner_list_fail
 regression/python/list_remove_inner_list
 regression/python/list_remove_inner_list_fail
 regression/python/tuple_in_tuple_calls
+regression/python/tuple_in_tuple_calls_fail
