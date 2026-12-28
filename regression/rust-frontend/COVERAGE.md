@@ -7235,3 +7235,39 @@ Part of esbmc#13627. No irep2 extension, no FFI change, no C++ change and no sha
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row.
 - Next run: `debug_list` (`{:?}` of arrays, slices and `Vec`), or `extern` functions, the largest group of rejected harnesses.
+## Padding of structs and enums increment
+
+A false proof, named by the increment on struct fields of unions: a copy of an enum kept the padding of its payload, and
+outside of unions no padding was tracked at all, so `unsafe` code that reads it verified. No irep2 extension and no shared code.
+FFI: `rust_type_infot::is_bucket`, set for the runtime's `Slot`.
+
+- Fixtures (new, 58): `uninit_enum_padding_*`. Master reads SUCCESSFUL on 28 of the 29 `_fail` ones; `_full_fail` fails an
+  assertion on both.
+- GOTO (`uninit_enum_padding_none_fail`), after `ASSIGN x={ .discriminant = 0 }`, with `i` for
+  `arbitrary$18 - (unsigned long int)(POINTER_OFFSET((unsigned char *)(&x)))`:
+  `ASSIGN arbitrary$19=arbitrary$19 && i < 8 && !(i - 0 < 4 || (unsigned int)x.discriminant == 1 && i - 4 < 4)`, then
+  `ASSIGN rust_uninit=rust_uninit || arbitrary$19`; the read asserts `!(rust_uninit && ... < 1)`, `read of uninitialised memory`.
+- Only types whose padding a pointer cast or a union exposes are tracked. Tracking every type of such a crate took
+  `hash_set_growth_tombstone_pass` from 9 s to over 90 s; it now takes 8 s.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 2972/2972, Z3 4.13.3 2959/2959; 13 are pinned
+  to Bitwuzla. The 1628 without `unsafe` code, hash tables or thread-locals ran before the last three changes to `rust_mir.cpp`, which
+  leave their GOTO programs as they were. Unit tests: not run yet. Built with LLVM 18.1.3.
+- Miri (nightly-2026-05-01): agrees on all 58. Of 400 bytes read from copies of random structs and enums, nested up to 3 deep,
+  ESBMC and Miri agree on each (204 initialised, 196 not); 15 more were rejected for their layout.
+- Native oracle: 30/58 agree. The other 28, `_fail`, read padding, which a native run does not report.
+- Kani 0.69.0 with `-Z uninit-checks`, on the first 50 fixtures: 15 agree, 34 have no verdict, as its check does not support their
+  enums, and it alarms on `_raw_slice_pass`, counting the borrow of a slice as a read of all of it, which Miri does not.
+- Mutation: not run yet.
+- Coverage (gcov, Bitwuzla, the new fixtures and three others): 194 of 194 added C++ lines. The driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py --timeout 30 --memlimit 3g -j 4`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped), Bitwuzla, both columns measured in full:
+
+| Outcome (per harness) | master `7004afa10` | this PR |
+|---|---|---|
+| verdict matches Kani | 328 (40.5%) | 328 (40.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 32 (4.0%) | 32 (4.0%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- Limitations: those in the matrix row and the first two under Open limitations.
+- Next run: `extern` functions, which stop 8 harnesses of the Kani suite.
