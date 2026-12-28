@@ -744,7 +744,7 @@ class LoopMixin:
         # stay a literal for the converter, so element sub-expressions are not
         # snapshotted -- a tuple element naming a body-mutated variable would read
         # the mutated value (evaluate-once divergence). Constant tuples are exact.
-        if (isinstance(node.iter, ast.List) and isinstance(node.target, (ast.Tuple, ast.List))
+        if (isinstance(node.iter, ast.List) and self._unrolls_inline_list_literal(node)
                 and self._can_safely_unroll_list_literal_for(node, node.iter)):
             self.is_range_loop = False
             return self._unroll_list_literal_for(node, node.iter)
@@ -781,6 +781,16 @@ class LoopMixin:
         # Handle general iteration over iterables (strings, lists, etc.)
         self.is_range_loop = False
         return self._transform_iterable_for(node)
+
+    @staticmethod
+    def _unrolls_inline_list_literal(node):
+        """Whether a `for` over a list literal is unrolled as a name-bound one is:
+        an unpacking target needs each element's shape, and so does a name bound
+        to tuples of more than one size, whose len() no one tuple type gives."""
+        if isinstance(node.target, (ast.Tuple, ast.List)):
+            return True
+        elts = node.iter.elts
+        return all(isinstance(e, ast.Tuple) for e in elts) and len({len(e.elts) for e in elts}) > 1
 
     def _can_safely_unroll_list_literal_for(self, node, list_literal):
         """Decide whether a `for` over a tracked list literal is safe to unroll.
