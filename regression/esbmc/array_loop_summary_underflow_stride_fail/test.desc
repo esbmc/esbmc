@@ -1,0 +1,5 @@
+CORE
+main.c
+--signed-underflow-check --unwind 3 --no-unwinding-assertions
+^VERIFICATION FAILED$
+arithmetic underflow on sub
