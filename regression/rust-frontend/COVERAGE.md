@@ -7270,6 +7270,7 @@ without adding it to `function_map`. Functions are converted in the order of the
 
 - Fixtures (new): `loop_invariant_callee_loop_{pass,fail}`; in `regression/loop-invariants`, `callee_loop_havoc{,_fail}`. Without the
   fix all 4 abort under both solvers. The native oracle agrees on the Rust ones; Kani not run.
+- Rust fixtures: Bitwuzla 2939/2939, Z3 2925/2925 (14 are pinned to Bitwuzla).
 - Tests with a loop-invariant option, all suites: 387 of 389 under Bitwuzla 0.9.0 and under Z3 4.8.12; 2 need the Python frontend, not
   built. `regression/esbmc` (Bitwuzla, cut off after 10 minutes, at 4297 of 4771): the 58 that fail also fail on master `7004afa10`.
   Unit tests: 997/997. Built with LLVM 18.1.3.
