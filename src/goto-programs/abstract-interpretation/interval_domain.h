@@ -92,6 +92,9 @@ public:
   // Widening options
   static unsigned
     fixpoint_limit; /// Sets a limit for number of iterations before widening
+  /// Value of return_changes from which a join is widened. Far above
+  /// fixpoint_limit by default, as few of the calls that return are recursive.
+  static unsigned return_limit;
   static bool widening_under_approximate_bound; /// Whether to considers
                                                 /// overflows for Integers
   static bool widening_extrapolate; /// Extrapolate bound to infinity based on
@@ -287,10 +290,6 @@ public:
 
   /// Times a join where a call returns changed this state.
   unsigned return_changes = 0;
-
-  /// Value of return_changes from which --interval-analysis-extrapolate widens.
-  /// Far above fixpoint_limit, as few of the calls that return are recursive.
-  static constexpr unsigned return_limit = 10000;
 
   static std::shared_ptr<interval_map> get_empty()
   {

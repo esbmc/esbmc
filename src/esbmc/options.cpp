@@ -1163,6 +1163,11 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<int>()->default_value(3)->value_name("nr"),
      "Number of times a loop head may change before it is widened (default "
      "is 3)"},
+    {"interval-analysis-extrapolate-return-limit",
+     boost::program_options::value<int>()->default_value(10000)->value_name(
+       "nr"),
+     "Number of times the point where a call returns may change before it is "
+     "widened (default is 10000)"},
     {"interval-analysis-extrapolate-under-approximate",
      NULL,
      "Assume integers will not overflow (Integers)"},

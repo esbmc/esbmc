@@ -1892,6 +1892,10 @@ void interval_domaint::set_options(const optionst &options)
   auto fixpoint_str = options.get_option("interval-analysis-extrapolate-limit");
   fixpoint_limit = fixpoint_str.empty() ? 3 : atoi(fixpoint_str.c_str());
 
+  auto return_str =
+    options.get_option("interval-analysis-extrapolate-return-limit");
+  return_limit = return_str.empty() ? 10000 : atoi(return_str.c_str());
+
   widening_extrapolate =
     options.get_bool_option("interval-analysis-extrapolate");
   widening_under_approximate_bound =
@@ -1952,6 +1956,7 @@ thread_local bool interval_domaint::skip_inductive_step_instructions = false;
 
 // Widening options
 unsigned interval_domaint::fixpoint_limit = 3;
+unsigned interval_domaint::return_limit = 10000;
 bool interval_domaint::widening_under_approximate_bound = false;
 bool interval_domaint::widening_extrapolate = false;
 bool interval_domaint::widening_narrowing = false;
