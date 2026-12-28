@@ -12,7 +12,10 @@ public:
   {
     int i, n = N, sn = 0;
 
-    __ESBMC_loop_invariant(sn == (i - 1) * a);
+    // sn == (i - 1) * a alone lets the havoc pick any i past n, so the
+    // invariant also says where i stops.
+    __ESBMC_loop_invariant(
+      sn == (i - 1) * a && ((n < 1 && i == 1) || (n >= 1 && i - 1 <= n)));
     for (i = 1; i <= n; i++)
       sn = sn + a;
 

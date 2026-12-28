@@ -38,8 +38,10 @@ bool records_number(python_converter &converter, const exprt &e)
          registry.mixes_str_and_number(id);
 }
 
-// Records on @p result the one numeric element type @p a and @p b both
-// record, so a set operation on @p result also compares numbers by value.
+// Records on @p result the element types of @p a and @p b when both record a
+// number, so a set operation on @p result also compares numbers by value. The
+// entries are copied rather than joined: a single double would claim that an
+// int element of a mixed set is a float.
 void record_shared_number(
   python_converter &converter,
   const symbolt &result,
@@ -49,11 +51,15 @@ void record_shared_number(
   if (!a.is_symbol() || !b.is_symbol())
     return;
   auto &registry = converter.get_element_type_registry();
-  const typet type = registry.numeric_element_type(a.identifier().as_string());
+  const std::string &a_id = a.identifier().as_string();
+  const std::string &b_id = b.identifier().as_string();
   if (
-    type != typet() &&
-    type == registry.numeric_element_type(b.identifier().as_string()))
-    registry.assign(result.id.as_string(), type);
+    registry.numeric_element_type(a_id) == typet() ||
+    registry.numeric_element_type(b_id) == typet())
+    return;
+  registry.assign_from(a_id, result.id.as_string());
+  if (b_id != a_id)
+    registry.append_from(b_id, result.id.as_string());
 }
 
 // The function of `elem in set` for a PyObject *elem, and its arguments after

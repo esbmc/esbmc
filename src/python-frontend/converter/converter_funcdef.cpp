@@ -6901,6 +6901,11 @@ const nlohmann::json &python_converter::resolve_return_annotation_node(
   // A class of a module with no model says no more than no annotation.
   if (returns.is_object() && returns.value("unmodelled_class", false))
     return null_return_annotation;
+  // A call through a function value reads a tagged value from each def the
+  // preprocessor marked, so such a def returns one whatever it is annotated
+  // (#13314).
+  if (function_node.contains("esbmc_tagged_return"))
+    return null_return_annotation;
 
   // Only bypass an annotation the annotator itself produced (absent, or
   // marked _inferred_annotation) -- an annotation the user actually wrote

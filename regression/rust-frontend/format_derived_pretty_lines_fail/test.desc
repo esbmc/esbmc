@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "Outer\(\\n    a\\n\\n    b\\n    7,\\n\)"
+^VERIFICATION FAILED$

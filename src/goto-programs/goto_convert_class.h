@@ -261,12 +261,15 @@ protected:
     const locationt &decl_location);
   void discard_comma_operands(exprt &initializer, goto_programt &dest);
   void remove_comma_operand(exprt &operand, goto_programt &dest);
-  void destroy_comma_operand_temporaries(
+  void destroy_unextended_temporaries(
     std::size_t stack_size,
     const locationt &location,
     goto_programt &dest);
   /// Temporaries created by a comma's discarded operands.
   std::set<irep_idt> comma_operand_temporaries;
+  void note_call_temporaries(std::size_t stack_size);
+  /// Temporaries created for a function call's callee and arguments.
+  std::set<irep_idt> call_temporaries;
   void convert_decl_initializer(
     const exprt &var,
     exprt &initializer,

@@ -1206,6 +1206,7 @@ private:
     const exprt &arg,
     const typet &param_type,
     const symbolt &callee) const;
+  std::optional<exprt> float_range_bound(const symbolt &callee) const;
 
   void refuse_number_to_list_argument(const exprt &arg, const typet &param_type)
     const;
@@ -1234,6 +1235,11 @@ private:
   exprt build_dict_size_call(const exprt &dict);
   exprt len_of_instance(exprt object, const locationt &location);
   exprt size_of_aggregate(const exprt &arg, const locationt &location);
+  std::optional<exprt> positional_arguments_or_raise(
+    code_function_callt &call,
+    size_t param_offset,
+    const locationt &location,
+    const symbolt *func_symbol);
   std::optional<exprt> build_positional_arguments(
     code_function_callt &call,
     size_t param_offset,

@@ -4635,6 +4635,42 @@ esbmc#13551; esbmc#13553 changes the fixture, and this PR takes that commit. Ear
 
 Next: `<[T; N]>::try_from(Vec<T>)` (4 crates), then `extend_from_within` of a zero-sized `T` of alignment 4 (2).
 
+### Native frontend: pointers copied out of a `Vec` of structs (esbmc#13564)
+
+Status: done in this PR (`vrs/fix-13564-struct-element-pointers`, esbmc#13578). Chosen as the next item of the
+entry for `<[T; N]>::try_from(Vec<T>)`, a Ch23 target.
+
+The issue reports a false alarm. It is also a false proof: master (`c4628c084`) reports SUCCESSFUL under
+Bitwuzla and Z3 for an out-of-bounds read through such a pointer (`github_13564_oob_fail`), for one with
+no `Vec` (`struct_pointer_array_copy_oob_fail`), and in C (`value_set_struct_element_packed_fail`). Kani
+0.69.0 and Miri report the two Rust ones. Entries above that copy arrays of pointers were measured with this gap.
+
+Three causes in `src/pointer-analysis/value_set.cpp` (shared code, so the PR carries `needs-svcomp-run`): the
+addresses in an array of pointers were lost when its bytes were stored, when the bytes were read back as an
+array, and when a propagated value still named an array that had left scope.
+
+Measured 2026-12-26 on ESBMC 9.0.0, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0,
+Z3 4.13.3. Crates of `scripts/vrs/ch23_harnesses.py` and `ch24_harnesses.py`, plain for 20 s, then
+`--incremental-bmc --max-k-step 8` for 60 s; nothing is copied from verify-rust-std:
+
+| Result, the same under Bitwuzla and Z3 | Ch23 (180), master | Ch23, this PR | Ch24 (94), master | Ch24, this PR |
+|---|---|---|---|---|
+| expected verdict | 174 (96.7%) | 174 (96.7%) | 94 (100%) | 94 (100%) |
+| wrong verdict | 0 | 0 | 0 | 0 |
+| UNKNOWN at bound 8 | 4 (2.2%) | 4 (2.2%) | 0 | 0 |
+| rejected by the frontend | 2 (1.1%) | 2 (1.1%) | 0 | 0 |
+
+No crate has an array of pointers, so none changes; the fixtures show the effect.
+
+**Bounded evidence**, as in the entries for Ch23 and Ch24: neither is solved.
+
+**Cost.** Symex of a struct with an array of 512 pointers copied through the heap: 2.3 s to 4.1 s; 1024: 11.5 s to
+16.1 s; 1024 integers: 13.4 s to 17.6 s (one noisy run each).
+
+**Not covered.** The `HashMap` growth case (`hash_map_growth_dangling_fail`); esbmc#13595 has since fixed it.
+
+Next: the 4 UNKNOWN Ch23 crates of the aligned type. esbmc#13597 has since lowered the 2 rejected ones.
+
 ### Challenges 18 and 23: iterators over slices of zero-sized elements (PR vrs/iterate-zero-sized-slices)
 
 Status: done in this PR (`vrs/iterate-zero-sized-slices`, esbmc#13597). Chosen from the entry for
@@ -4826,3 +4862,30 @@ the ESBMC `--binary` workflow. The crates have no `unsafe` code, so reads of uni
 **Found on the way.** Comparing two maps whose values are raw pointers crashes the driver, on master too (esbmc#13705).
 
 Next: esbmc#13705, then the 4 `values_mut` crates, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.
+
+### Native frontend: raw pointers compared by std's `==` (esbmc#13705)
+
+Status: done in this PR (`vrs/fix-13705-library-pointer-eq`, esbmc#13771). Next item of the entry above: a crash in the module
+of Challenge 4.
+
+The crash was wider than the issue says. The frontend asked for the name of every caller of a pointer comparison, and closures
+have none, so `contains`, `dedup`, `Iterator::eq` and `==` of `LinkedList`s of raw pointers crashed too. `==` of `Vec`s, arrays
+and `VecDeque`s of them was a false alarm. It now asks only for the name of the function that compares.
+
+Measured 2026-12-27 on ESBMC 9.0.0, master `8c321d7bc` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust
+`nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12; nothing is copied from verify-rust-std (`583ec8f9c776`, unchanged).
+`scripts/vrs/ch4_harnesses.py` gains 4 crates, which compare two maps of 12 raw pointers. Plain `esbmc main.rs`, 60 s, 7 GB:
+
+| Result (4 new crates) | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 0 | 4 (100%), 8 to 29 s | 4 (100%), 7 to 39 s |
+| internal compiler error | 4 (100%) | 0 | 0 |
+
+Native runs agree with the 4 expected verdicts. CBMC was not run on them.
+
+The other 100 Ch4 crates, and the 5316 of the other generators, have the same lowered MIR as on master, so they were not run
+again.
+
+Bounded evidence (12 keys, concrete); no challenge is solved.
+
+Next: the 4 `values_mut` crates of Ch4, then symbolic keys, which need `--incremental-bmc` and run out of 4 GB.

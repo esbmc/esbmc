@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.c
 --no-unwinding-assertions --unwind 15 --direct-interleavings --print-stack-traces --z3 --memstats
-^VERIFICATION FAILED$
+^VERIFICATION SUCCESSFUL$

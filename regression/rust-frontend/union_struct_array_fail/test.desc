@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: row.pixels\[i\].green < 8
+^VERIFICATION FAILED$
