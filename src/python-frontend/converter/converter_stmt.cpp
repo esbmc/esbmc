@@ -7844,6 +7844,30 @@ void python_converter::reject_bool_to_int_retype(
       "' to an int inside a branch or loop is not supported");
 }
 
+// A number rebound to a str in a loop body, where the name gets no fresh
+// symbol (see may_have_retype_slot): the store would turn the str into a
+// number.
+void python_converter::reject_number_to_str_retype_in_loop(
+  const symbolt *symbol,
+  const exprt &lhs,
+  const typet &type) const
+{
+  if (
+    symbol == nullptr || !lhs.is_symbol() || loop_body_depth_ == 0 ||
+    !current_class_name_.empty())
+    return;
+  const auto alias = retype_aliases_.find(symbol->id.as_string());
+  const symbolt *live = alias == retype_aliases_.end()
+                          ? symbol
+                          : symbol_table_.find_symbol(alias->second);
+  if (
+    live && type_handler_.is_numeric_scalar_type(live->get_type()) &&
+    type_handler_.is_string_type(type))
+    throw std::runtime_error(
+      "TypeError: rebinding the number '" + symbol->name.as_string() +
+      "' to a str inside a loop is not supported");
+}
+
 // A NumPy array rebound to an array of another shape or dtype: the symbol
 // holds one type, so retyping it in place would retype every earlier read.
 bool python_converter::is_numpy_array_reshape_rebind(
@@ -9706,12 +9730,12 @@ void python_converter::get_var_assign(
     //
     // Refused inside a while/for body (loop_body_depth_ > 0): a loop target
     // variable leaks past the loop in Python, so the retyped value must remain
-    // visible after the body rather than be reverted at the join. Leaving the
-    // rebinding to the existing fallback there preserves the pre-#5716 verdict
-    // (see github_3647_15_fail). Class bodies are excluded via
-    // current_class_name_: their attribute symbols are managed separately by
-    // python_class_builder. A bytes is let through in both: a store in a loop
-    // must reach the slot an earlier rebinding took (#13014).
+    // visible after the body rather than be reverted at the join. A number
+    // rebound to a str there is refused (reject_number_to_str_retype_in_loop);
+    // other rebindings keep the existing fallback. Class bodies are excluded
+    // via current_class_name_: their attribute symbols are managed separately
+    // by python_class_builder. A bytes is let through in both: a store in a
+    // loop must reach the slot an earlier rebinding took (#13014).
     if (lhs_symbol && may_have_retype_slot(lhs))
     {
       // The LHS lookup above returns the ORIGINAL symbol. If this variable was
@@ -9755,6 +9779,7 @@ void python_converter::get_var_assign(
     }
 
     reject_bool_to_int_retype(lhs_symbol, rhs.type(), ast_node);
+    reject_number_to_str_retype_in_loop(lhs_symbol, lhs, rhs.type());
 
     // Python dynamic typing: if a variable already has a numeric type (e.g.
     // double from float()) and is being reassigned to a pointer/string type
