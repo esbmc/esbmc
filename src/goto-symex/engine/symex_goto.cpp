@@ -12,8 +12,8 @@
 #include <util/base/prefix.h>
 #include <util/irep/std_expr.h>
 
-/// A (possibly typecast) SSA symbol, or pure arithmetic over such
-/// leaves: neither changes meaning after its operands' assignments, so
+/// A (possibly typecast) SSA symbol, or pure arithmetic or a condition over
+/// such leaves: neither changes meaning after its operands' assignments, so
 /// a copy chain built from one is a stable renaming of the same value.
 /// The computation form covers the operand-split idiom
 /// `m = (mn >> 4) & 0x0F` a caller and a callee both derive from one
@@ -32,7 +32,7 @@ static bool is_stable_value(const expr2tc &expr)
     b = &to_typecast2t(*b).from;
   if (is_symbol2t(*b) || is_constant_expr(*b))
     return true;
-  if (!is_bv_type((*b)->type))
+  if (!is_bv_type((*b)->type) && !is_bool_type((*b)->type))
     return false;
   switch ((*b)->expr_id)
   {
@@ -47,6 +47,16 @@ static bool is_stable_value(const expr2tc &expr)
   case expr2t::mul_id:
   case expr2t::div_id:
   case expr2t::modulus_id:
+  case expr2t::equality_id:
+  case expr2t::notequal_id:
+  case expr2t::lessthan_id:
+  case expr2t::lessthanequal_id:
+  case expr2t::greaterthan_id:
+  case expr2t::greaterthanequal_id:
+  case expr2t::not_id:
+  case expr2t::and_id:
+  case expr2t::or_id:
+  case expr2t::if_id:
   {
     bool ok = true;
     (*b)->foreach_operand([&ok](const expr2tc &e) {
@@ -54,18 +64,6 @@ static bool is_stable_value(const expr2tc &expr)
         ok = false;
     });
     return ok;
-  }
-  case expr2t::if_id:
-  {
-    const if2t &sel = to_if2t(*b);
-    bool ok = is_comparison_expr(sel.cond);
-    if (ok)
-      sel.cond->foreach_operand([&ok](const expr2tc &e) {
-        if (ok && !is_stable_value(e))
-          ok = false;
-      });
-    return ok && is_stable_value(sel.true_value) &&
-           is_stable_value(sel.false_value);
   }
   default:
     return false;
@@ -126,13 +124,17 @@ void goto_symext::record_copy_definition(
   if (!is_stable_value(rhs) || is_constant_expr(rhs))
     return;
 
-  // Canonicalize so chains resolve in one substitution pass; drop
-  // oversized canonical forms (see max_copy_definition_nodes).
+  // Canonicalize so chains resolve in one substitution pass; keep the rhs
+  // itself when that form is oversized, and drop it when it is oversized too
+  // (see max_copy_definition_nodes).
+  const auto oversized = [](const expr2tc &e) {
+    return count_nodes_up_to(e, max_copy_definition_nodes) >
+           max_copy_definition_nodes;
+  };
   expr2tc value = rhs;
-  chase_copies(value);
-  if (
-    count_nodes_up_to(value, max_copy_definition_nodes) >
-    max_copy_definition_nodes)
+  if (chase_copies(value) && oversized(value))
+    value = rhs;
+  if (oversized(value))
     return;
   copy_definitions.set(
     irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()), value);

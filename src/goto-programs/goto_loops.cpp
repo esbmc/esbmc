@@ -118,6 +118,46 @@ void for_each_subexpr(
   e->foreach_operand([&f](const expr2tc &op) { for_each_subexpr(op, f); });
 }
 
+bool allocates(const expr2tc &code, bool heap_only)
+{
+  bool found = false;
+  for_each_subexpr(code, [&found, heap_only](const expr2tc &e) {
+    if (!is_sideeffect2t(e))
+      return;
+    switch (to_sideeffect2t(e).kind)
+    {
+    case sideeffect2t::allockind::alloca:
+      found |= !heap_only;
+      break;
+    case sideeffect2t::allockind::malloc:
+    case sideeffect2t::allockind::realloc:
+    case sideeffect2t::allockind::cpp_new:
+    case sideeffect2t::allockind::cpp_new_arr:
+      found = true;
+      break;
+    default:
+      break;
+    }
+  });
+  return found;
+}
+
+bool frees(const expr2tc &code)
+{
+  if (is_nil_expr(code))
+    return false;
+  if (
+    is_code_free2t(code) || is_code_cpp_delete2t(code) ||
+    is_code_cpp_del_array2t(code))
+    return true;
+  bool found = false;
+  for_each_subexpr(code, [&found](const expr2tc &e) {
+    found |= is_sideeffect2t(e) &&
+             to_sideeffect2t(e).kind == sideeffect2t::allockind::realloc;
+  });
+  return found;
+}
+
 bool carries_address(const type2tc &type, bool wide_integers)
 {
   if (is_pointer_type(type))

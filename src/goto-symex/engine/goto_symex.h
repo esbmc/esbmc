@@ -232,10 +232,10 @@ public:
   /**
    *  Record a copy chain for chase_copies after an unconditional
    *  assignment, when the rhs is a stable value: a (possibly
-   *  typecast) L2 symbol, or a pure bitvector computation over such
-   *  leaves. The rhs is canonicalized through existing chains first
-   *  and dropped if the canonical form exceeds
-   *  max_copy_definition_nodes.
+   *  typecast) L2 symbol, or a pure bitvector computation or
+   *  condition over such leaves. The rhs is canonicalized through
+   *  existing chains first, kept as it is if the canonical form exceeds
+   *  max_copy_definition_nodes, and dropped if it exceeds that itself.
    *  @param renamed_lhs L2 symbol generation just assigned.
    *  @param rhs Renamed, simplified assignment rhs.
    */

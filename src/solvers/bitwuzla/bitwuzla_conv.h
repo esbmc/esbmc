@@ -1,6 +1,7 @@
 #ifndef _ESBMC_SOLVERS_BITWUZLA_BITWUZLA_CONV_H_
 #define _ESBMC_SOLVERS_BITWUZLA_BITWUZLA_CONV_H_
 
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -32,6 +33,7 @@ public:
   void push_ctx() override;
   void pop_ctx() override;
   smt_resultt dec_solve() override;
+  smt_resultt dec_solve_within(unsigned ms) override;
   smt_resultt dec_solve_assuming(const ast_vec &assumptions) override;
   bool is_unsat_assumption(smt_astt a) override;
   bool supports_assumptions() const override
@@ -170,10 +172,23 @@ public:
     std::vector<smt_astt> lhs,
     smt_astt rhs) override;
 
+  /** Stops a solve once its deadline has passed; dec_solve_within sets it. */
+  class deadline_terminatort : public bitwuzla::Terminator
+  {
+  public:
+    std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::time_point::max();
+    bool terminate() override
+    {
+      return std::chrono::steady_clock::now() >= deadline;
+    }
+  };
+
   /* Declaration order is the destruction contract: bitw is destroyed before
-   * the term manager and options it was built from. */
+   * the term manager, options and terminator it was built from. */
   bitwuzla::TermManager tm;
   bitwuzla::Options bitw_options;
+  deadline_terminatort solve_deadline;
   std::unique_ptr<bitwuzla::Bitwuzla> bitw;
 
   symtabt symtable;

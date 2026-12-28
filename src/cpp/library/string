@@ -17,6 +17,7 @@
 #include "cstdlib"
 #include "memory"
 #if __cplusplus >= 201103L
+#  include "initializer_list"
 #  include "string_view" // string_view itself is C++11-only syntax
 #endif
 
@@ -39,6 +40,7 @@ public:
   static const size_t npos = static_cast<size_t>(-1);
   char str[STRING_CAPACITY];
   int _size;
+  int _erases = 0; // an erase invalidates every iterator
 
   class const_iterator;
   class iterator
@@ -58,16 +60,18 @@ public:
     char *ptr;
     char *it_str;
     int pos;
-    /* The owning string's _size, NULL for an iterator built from a bare
-     * pointer; operator* tests pos against it. */
-    const int *live;
+    /* The owning string, NULL for an iterator built from a bare pointer;
+     * operator* tests pos against it. */
+    const basic_string *owner;
+    int made;
 
     iterator(const iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
       it_str = i.it_str;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     iterator()
@@ -75,7 +79,8 @@ public:
       ptr = NULL;
       pos = 0;
       it_str = NULL;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     iterator(char *p_pointer)
@@ -83,14 +88,16 @@ public:
       ptr = p_pointer;
       pos = 0;
       it_str = p_pointer;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     iterator &operator=(const const_iterator &right)
     {
       this->ptr = right.ptr;
       this->pos = right.pos;
-      this->live = right.live;
+      this->owner = right.owner;
+      this->made = right.made;
       return *this;
     }
 
@@ -99,7 +106,8 @@ public:
       this->ptr = right.ptr;
       this->pos = right.pos;
       this->it_str = right.it_str;
-      this->live = right.live;
+      this->owner = right.owner;
+      this->made = right.made;
       return *this;
     }
 
@@ -118,7 +126,8 @@ public:
     void check_live() const
     {
       __ESBMC_assert(
-        live == NULL || (pos >= 0 && pos < *live),
+        owner == NULL ||
+          (pos >= 0 && pos < owner->_size && made == owner->_erases),
         "Dereference of an invalid string iterator");
     }
 
@@ -131,7 +140,8 @@ public:
       buffer.ptr = ptr - sizeof(char) * n;
       buffer.pos = pos - n;
       buffer.it_str = it_str;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       __ESBMC_assert(buffer.pos >= 0, "underflow");
       return buffer;
     }
@@ -142,7 +152,8 @@ public:
       buffer.ptr = ptr + sizeof(char) * n;
       buffer.pos = pos + n;
       buffer.it_str = it_str;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       return buffer;
     }
 
@@ -289,33 +300,38 @@ public:
 
     char *ptr;
     int pos;
-    const int *live;
+    const basic_string *owner;
+    int made;
 
     const_iterator(const iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     const_iterator(const const_iterator &i)
     {
       ptr = i.ptr;
       pos = i.pos;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     const_iterator()
     {
       ptr = NULL;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     //This creates an iterator that points to the value pointed to by p_pointer.
     const_iterator(char *p_pointer)
     {
       ptr = p_pointer;
-      live = NULL;
+      owner = NULL;
+      made = 0;
     }
 
     char *operator->()
@@ -333,7 +349,8 @@ public:
     void check_live() const
     {
       __ESBMC_assert(
-        live == NULL || (pos >= 0 && pos < *live),
+        owner == NULL ||
+          (pos >= 0 && pos < owner->_size && made == owner->_erases),
         "Dereference of an invalid string iterator");
     }
 
@@ -346,7 +363,8 @@ public:
       const_iterator buffer;
       buffer.ptr = ptr - sizeof(char) * n;
       buffer.pos = pos - n;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       return buffer;
     }
 
@@ -355,7 +373,8 @@ public:
       const_iterator buffer;
       buffer.ptr = ptr + sizeof(char) * n;
       buffer.pos = pos + n;
-      buffer.live = live;
+      buffer.owner = owner;
+      buffer.made = made;
       return buffer;
     }
 
@@ -456,12 +475,26 @@ public:
     {
       ptr = i.ptr;
       pos = i.pos;
-      live = i.live;
+      owner = i.owner;
+      made = i.made;
     }
 
     //operator adds n positions on ptr address, and returns its address value
   };
 
+#if __cplusplus >= 201103L
+  /* [string.cons]: without this, {'d', 'e'} selects (size_t, char). */
+  basic_string(std::initializer_list<CharT> il)
+  {
+  __ESBMC_HIDE:
+    __ESBMC_assert(il.size() < STRING_CAPACITY, "String capacity exceeded");
+    size_t n = il.size();
+    for (size_t i = 0; i < n; i++)
+      this->str[i] = il.begin()[i];
+    this->str[n] = '\0';
+    this->_size = n;
+  }
+#endif
   basic_string();
   basic_string(const CharT *);
   basic_string(const CharT *s, size_t n);
@@ -617,10 +650,10 @@ public:
 #endif
 
   basic_string<CharT, Traits, Alloc> &
-  assign(basic_string<CharT, Traits, Alloc> &s);
+  assign(const basic_string<CharT, Traits, Alloc> &s);
   basic_string<CharT, Traits, Alloc> &assign(const char *s, size_t n);
   basic_string<CharT, Traits, Alloc> &
-  assign(basic_string<CharT, Traits, Alloc> &s, size_t pos, size_t n);
+  assign(const basic_string<CharT, Traits, Alloc> &s, size_t pos, size_t n);
   basic_string<CharT, Traits, Alloc> &assign(const char *s);
   basic_string<CharT, Traits, Alloc> &assign(size_t n, char c);
   basic_string<CharT, Traits, Alloc> &assign(iterator one, iterator two)
@@ -638,10 +671,10 @@ public:
     return *this;
   }
   basic_string<CharT, Traits, Alloc> &
-  append(basic_string<CharT, Traits, Alloc> &s);
+  append(const basic_string<CharT, Traits, Alloc> &s);
   basic_string<CharT, Traits, Alloc> &append(const char *s, size_t n);
   basic_string<CharT, Traits, Alloc> &
-  append(basic_string<CharT, Traits, Alloc> &s, size_t pos, size_t n);
+  append(const basic_string<CharT, Traits, Alloc> &s, size_t pos, size_t n);
   basic_string<CharT, Traits, Alloc> &append(const char *s);
   basic_string<CharT, Traits, Alloc> &append(size_t n, char c);
   basic_string<CharT, Traits, Alloc> &append(iterator one, iterator two)
@@ -738,6 +771,7 @@ public:
     }
     int totalLen = len - n;
     this->_size = totalLen;
+    this->_erases++;
     for (i = 0; i < lenOne - 1; i++)
     {
       this->str[i] = one[i];
@@ -777,6 +811,7 @@ public:
     }
     int totalLen = len - n;
     this->_size = totalLen;
+    this->_erases++;
     for (i = 0; i < lenOne - 1; i++)
     {
       this->str[i] = one[i];
@@ -794,7 +829,7 @@ public:
   basic_string<CharT, Traits, Alloc> &replace(
     size_t pos1,
     size_t n1,
-    basic_string<CharT, Traits, Alloc> &s,
+    const basic_string<CharT, Traits, Alloc> &s,
     size_t pos2,
     size_t n2);
   basic_string<CharT, Traits, Alloc> &
@@ -810,7 +845,7 @@ public:
   basic_string<CharT, Traits, Alloc> &replace(
     basic_string<CharT, Traits, Alloc>::iterator i1,
     basic_string<CharT, Traits, Alloc>::iterator i2,
-    basic_string<CharT, Traits, Alloc> &str);
+    const basic_string<CharT, Traits, Alloc> &str);
   basic_string<CharT, Traits, Alloc> &replace(
     basic_string<CharT, Traits, Alloc>::iterator i1,
     basic_string<CharT, Traits, Alloc>::iterator i2,
@@ -832,10 +867,10 @@ public:
     basic_string<CharT, Traits, Alloc>::iterator i4);
 
   basic_string<CharT, Traits, Alloc> &
-  insert(size_t pos1, basic_string<CharT, Traits, Alloc> &s);
+  insert(size_t pos1, const basic_string<CharT, Traits, Alloc> &s);
   basic_string<CharT, Traits, Alloc> &insert(
     size_t pos1,
-    basic_string<CharT, Traits, Alloc> &s,
+    const basic_string<CharT, Traits, Alloc> &s,
     size_t pos2,
     size_t n);
   basic_string<CharT, Traits, Alloc> &
@@ -1049,7 +1084,8 @@ public:
   {
     basic_string<CharT, Traits, Alloc>::iterator begin(
       const_cast<char *>(this->str));
-    begin.live = &this->_size;
+    begin.owner = this;
+    begin.made = this->_erases;
     return begin;
   }
 
@@ -1064,7 +1100,8 @@ public:
       const_cast<char *>(this->str));
     end.ptr = const_cast<char *>(this->str) + len;
     end.pos = len;
-    end.live = &this->_size;
+    end.owner = this;
+    end.made = this->_erases;
     return end;
   }
 
@@ -1593,6 +1630,8 @@ basic_string<CharT, Traits, Alloc>::operator=(
   const basic_string<CharT, Traits, Alloc> &str)
 {
 __ESBMC_HIDE:
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = str.length();
   __esbmc_string_copy(this->str, str.str, this->_size);
   return *this;
@@ -1606,6 +1645,8 @@ basic_string<CharT, Traits, Alloc>::operator=(
 __ESBMC_HIDE:
   if (this == &str)
     return *this;
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = str.length();
   __esbmc_string_copy(this->str, str.str, this->_size);
   return *this;
@@ -1617,6 +1658,8 @@ basic_string<CharT, Traits, Alloc>::operator=(const char *s)
 {
 __ESBMC_HIDE:
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = strlen(s);
   strcpy(this->str, s); // Copy the contents of s to str
   return *this; // Return a reference to the modified basic_string object
@@ -1627,6 +1670,8 @@ basic_string<CharT, Traits, Alloc> &
 basic_string<CharT, Traits, Alloc>::operator=(char s)
 {
 __ESBMC_HIDE:
+  // The target may be raw storage: std::map assigns to its slots.
+  this->_erases = 0;
   this->_size = 1;
   this->str[0] = s;
   this->str[1] = '\0';
@@ -1792,7 +1837,7 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::assign(
-  basic_string<CharT, Traits, Alloc> &s)
+  const basic_string<CharT, Traits, Alloc> &s)
 {
 __ESBMC_HIDE:
   __ESBMC_assert(s.str != NULL, "The parameter must be different than NULL");
@@ -1802,7 +1847,7 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::assign(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos,
   size_t n)
 {
@@ -1903,7 +1948,7 @@ char *basic_string<CharT, Traits, Alloc>::data()
 
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::append(
-  basic_string<CharT, Traits, Alloc> &s)
+  const basic_string<CharT, Traits, Alloc> &s)
 {
 __ESBMC_HIDE:
   __ESBMC_assert(s.str != NULL, "The parameter must be different than NULL");
@@ -1941,33 +1986,26 @@ __ESBMC_HIDE:
 
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::append(
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos,
   size_t n)
 {
 __ESBMC_HIDE:
-  __ESBMC_assert(pos >= 0, "basic_string overflow");
-  __ESBMC_assert(pos < s.length(), "basic_string overflow");
-  __ESBMC_assert(n <= s.length(), "basic_string overflow");
-  __ESBMC_assert(n > 0, "basic_string overflow");
-  __ESBMC_assert(s.str != NULL, "The parameter must be different than NULL");
-  if ((pos > s._size) || (n > (s._size - pos)))
+  /* [string.append]: as substr, out_of_range only if pos > size(), and the
+   * count is min(n, size() - pos). */
+  size_t len = s.length();
+  if (pos > len)
+    throw std::out_of_range();
+  size_t rlen = n < (len - pos) ? n : (len - pos);
+  size_t lhsLen = this->length();
+  __ESBMC_assert(rlen <= this->max_size() - lhsLen, "String capacity exceeded");
+  // Every source character is before lhsLen when s is *this.
+  for (size_t i = 0; i < rlen; i++)
   {
-    // TODO: when we support try-catch, replace the assert with the throw statement below
-    //throw out_of_range();
-    __ESBMC_assert(0, "basic_string append failed, out_of_range");
+    this->str[lhsLen + i] = s.str[pos + i];
   }
-
-  int rhsLen = n;
-  int totalLen = this->_size + rhsLen;
-  basic_string<CharT, Traits, Alloc> temp(totalLen);
-  int i, j, k;
-  for (i = 0; i < this->_size; i++)
-    temp.str[i] = this->str[i];
-  for (j = i, k = pos; j < totalLen; j++, k++)
-    temp.str[j] = s.str[k];
-  temp.str[totalLen] = '\0';
-  *this = temp;
+  this->_size = lhsLen + rlen;
+  this->str[lhsLen + rlen] = '\0';
   return *this;
 }
 
@@ -2087,7 +2125,7 @@ __ESBMC_HIDE:
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::insert(
   size_t pos1,
-  basic_string<CharT, Traits, Alloc> &s)
+  const basic_string<CharT, Traits, Alloc> &s)
 {
 __ESBMC_HIDE:
   if (pos1 > this->length())
@@ -2098,7 +2136,7 @@ __ESBMC_HIDE:
 template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::insert(
   size_t pos1,
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos2,
   size_t n)
 {
@@ -2271,6 +2309,7 @@ __ESBMC_HIDE:
   }
   this->str[i] = '\0';
   this->_size = len - xlen;
+  this->_erases++;
   return *this;
 }
 
@@ -2295,7 +2334,7 @@ template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::replace(
   size_t pos1,
   size_t n1,
-  basic_string<CharT, Traits, Alloc> &s,
+  const basic_string<CharT, Traits, Alloc> &s,
   size_t pos2,
   size_t n2)
 {
@@ -2363,7 +2402,7 @@ template <typename CharT, typename Traits, typename Alloc>
 basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::replace(
   basic_string<CharT, Traits, Alloc>::iterator i1,
   basic_string<CharT, Traits, Alloc>::iterator i2,
-  basic_string<CharT, Traits, Alloc> &str)
+  const basic_string<CharT, Traits, Alloc> &str)
 {
 __ESBMC_HIDE:
   /* [i1, i2). The +1 that stood here compensated for end() reporting the last
@@ -2420,7 +2459,19 @@ basic_string<CharT, Traits, Alloc> &basic_string<CharT, Traits, Alloc>::replace(
   basic_string<CharT, Traits, Alloc>::iterator i3,
   basic_string<CharT, Traits, Alloc>::iterator i4)
 {
-  return *this;
+__ESBMC_HIDE:
+  size_t pos1 = i1.pos;
+  size_t n1 = i2.pos - i1.pos;
+  // From the pointers: a char * converts to an iterator with pos 0.
+  std::ptrdiff_t n2 = i4.ptr - i3.ptr;
+  __ESBMC_assert(n2 >= 0, "replace from an invalid range");
+  __ESBMC_assert(
+    i3.owner == NULL ||
+      (i3.owner == i4.owner && i3.made == i3.owner->_erases &&
+       i4.made == i4.owner->_erases && i3.pos >= 0 &&
+       i4.pos <= i4.owner->_size),
+    "replace from an invalid range");
+  return this->replace(pos1, n1, i3.ptr, (size_t)n2);
 }
 
 /* [string.compare] defers to [string.view.compare]: compare the common prefix

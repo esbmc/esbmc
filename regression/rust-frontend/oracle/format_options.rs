@@ -1,7 +1,8 @@
 //! Compares the formatting of `runtime.rs` with std's, for the options of a
 //! `format!` placeholder: every 8-bit integer, the boundaries of the wider types,
-//! `bool`, `char` and text. It also compares the capacity of the `String`, and that of
-//! one that `write!` appends to. Link it with the runtime:
+//! `bool`, `char` and text, and `{:?}` of every `char` alone and in text. It also
+//! compares the capacity of the `String`, and that of one that `write!` appends to.
+//! Link it with the runtime:
 //!
 //!     rustc --edition=2021 --crate-name esbmc --crate-type rlib \
 //!       src/rust-frontend/runtime.rs --out-dir build/oracle
@@ -16,7 +17,7 @@ const WIDTHS: [u16; 11] = [0, 1, 2, 3, 4, 5, 6, 9, 10, 20, 140];
 
 fn style(end: &str) -> u8 {
     match end {
-        "" | "?" => b'd',
+        "" => b'd',
         radix => radix.as_bytes()[0],
     }
 }
@@ -131,6 +132,15 @@ macro_rules! integers {
     }),*]};
 }
 
+// `{:?}` ignores the options for these, so without a width.
+fn quoted(v: &(impl Append + std::fmt::Debug + ?Sized)) -> usize {
+    const PLAIN: u32 = 3 << 29 | ' ' as u32;
+    let expected = format!("ab{v:?}");
+    let write = |out: &mut String| write!(out, "{v:?}").unwrap();
+    compare(&expected, v, "?", PLAIN, 0, &expected)
+        + compare_write(write, v, "?", PLAIN, 0, &expected)
+}
+
 fn main() {
     let mut checked = integers!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize)
         .iter()
@@ -141,10 +151,28 @@ fn main() {
     }
     for v in ['a', '\0', 'é', '→', '😀'] {
         checked += placeholders!(v, "");
+        checked += placeholders!(v, "?");
     }
     for v in ["", "a", "é→", "abc😀", "a longer text"] {
         checked += placeholders!(v, "");
+        checked += placeholders!(v, "?");
         checked += placeholders!(String::from(v), "");
+        checked += placeholders!(String::from(v), "?");
+    }
+    for c in '\0'..=char::MAX {
+        checked += quoted(&c);
+        checked += quoted(&*format!("a{c}bc"));
+        checked += quoted(&*format!("{c}{c}"));
+    }
+    // Every text of up to 5 of these characters.
+    let mut texts = vec![String::new()];
+    for _ in 0..5 {
+        let longer = texts.iter().flat_map(|text| {
+            ['a', '"', '\'', '\n', '\x1f', 'é', '\u{301}', '\u{10ffff}']
+                .map(|c| format!("{text}{c}"))
+        });
+        texts = longer.collect();
+        checked += texts.iter().map(|text| quoted(&**text)).sum::<usize>();
     }
     checked += placeholders!(&&7i32, "");
     checked += placeholders!(&mut 7u8, "b");

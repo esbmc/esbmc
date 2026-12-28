@@ -128,6 +128,30 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  partial-order-outcomes:
+    name: partial-order-outcomes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build ESBMC
+        run: ./scripts/build.sh -b RelWithDebInfo -e OFF -C
+
+      # The two corrupted runs show that a wrong tuple in either direction is
+      # detected.
+      - name: Compare with enumerated schedules
+        run: |
+          CHECK="python3 scripts/dev/partial_order_outcomes.py --esbmc build/src/esbmc/esbmc"
+          $CHECK
+          for how in drop add; do
+            if $CHECK --programs 4 --corrupt $how > /dev/null; then
+              echo "--corrupt $how went unnoticed"
+              exit 1
+            fi
+          done
+
   claim-parity:
     name: claim-parity
     runs-on: ubuntu-24.04

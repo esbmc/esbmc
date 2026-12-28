@@ -1,0 +1,6 @@
+regression/esbmc/github_13724_cleanup
+regression/esbmc/github_13724_cleanup_fail
+regression/esbmc/github_13724_constructor
+regression/esbmc/github_13724_constructor_fail
+regression/esbmc/github_13724_destructor
+regression/esbmc/github_13724_destructor_fail
