@@ -7156,3 +7156,41 @@ no FFI change.
 - Coverage: unmeasured; no C++ line is added.
 - Limitations: `dedup` of a `Vec` of raw pointers needs `--incremental-bmc`: plain BMC gives no verdict in 60 s, while it does
   for integers.
+
+## Struct fields of unions increment
+
+`union_fields` admitted only scalars and arrays of integers. It now admits what `integer_data` accepts: arrays, tuples, structs and
+unions of integers that the frontend lays out as rustc does. Skipped before because ESBMC did not track uninitialised bytes, so a read
+of padding would have verified. No irep2 extension, no FFI change and no shared code.
+
+- Fixtures (new, 38): those in the matrix row.
+- GOTO (`uninit_union_padding_store_fail`), `i` for `arbitrary$21 - (unsigned long int)(POINTER_OFFSET((unsigned char *)(&v)))`:
+  `ASSIGN v.padded=_3`, then `ASSIGN rust_uninit=rust_uninit || arbitrary$22 && i < 4 && !(i - 0 < 1 || i - 2 < 2)`, and the same condition
+  for `rust_tracked_object` and `rust_tracked_offset`.
+- Rust fixtures, `testing_tool.py --timeout 120`, `CORE`, `KNOWNBUG` and `THOROUGH`: Bitwuzla 0.9.0
+  2889/2889, Z3 4.8.12 2878/2878; 11 are pinned to Bitwuzla. `hash_set_growth_tombstone_fail` exceeded 120 s beside other jobs and passes
+  alone in 107 s. The older ones ran before `mem::swap` and
+  `MaybeUninit` were handled in a crate with a padded union; the final build gives the same GOTO program for all 2851 of them. Unit
+  tests: 995/995. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `0486a02fa` for the older fixtures.
+- Miri (pinned toolchain): agrees on all 33 fixtures with a verdict.
+- Native oracle: 17/17 agree with Bitwuzla's counterexamples, 4/4 of the `_fail` ones with Z3's. The other 16, `uninit_*_fail`, read padding,
+  which a native run does not report. Kani 0.69.0, without `-Z uninit-checks`: 17/17 agree.
+- Mutation (both solvers): each of 17 mutants fails a fixture.
+- Coverage (gcov, Bitwuzla, the new fixtures and `uninit_stack_union_fail`): 77 of 77 added C++ lines. The driver's is unmeasured.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `25d30eb`, 809 harnesses, 319 dropped): the driver's output differs only for the 7
+  harnesses of `Uninit/fixme_union_copy_padding.rs`. 5 now match under both solvers; `copy_of_constant` and `copy_by_transmute` stay
+  rejected.
+
+| Outcome (per harness) | master `0486a02fa` | this PR |
+|---|---|---|
+| verdict matches Kani | 323 (39.9%) | 328 (40.5%) |
+| verdict differs | 6 (0.7%) | 6 (0.7%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 37 (4.6%) | 32 (4.0%) |
+| rejected by rustc | 434 (53.6%) | 434 (53.6%) |
+
+- The rejections of both columns were measured; the other rows of master are those of the derived `Debug` increment.
+- Limitation, a wrong SUCCESSFUL: a copy of an enum keeps the padding of its payload, so a raw read of that padding is not reported, as
+  on master for `Option<Padded>` without a union. Bytes that are padding in every field of a union are now also such padding.
+- Next run: that limitation (padding of the active variant), or `extern` functions, which stop 8 harnesses of the Kani suite.
