@@ -64,6 +64,7 @@ substring table ordered longest-substring-first.
 | `division by zero`                                           | 369                                         |
 | `NaN on`                                                     | 681                                         |
 | `arithmetic overflow`                                        | 190, 191                                    |
+| `arithmetic underflow`                                       | 191                                         |
 | `Cast arithmetic overflow`                                   | 190, 191                                    |
 | `undefined behavior on shift operation`                      | 1335                                        |
 | `atomicity violation`                                        | 362, 366                                    |

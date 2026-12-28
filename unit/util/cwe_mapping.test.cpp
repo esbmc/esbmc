@@ -52,6 +52,8 @@ TEST_CASE("cwe_for matches arithmetic overflow", "[util][cwe_mapping]")
   REQUIRE(
     cwe_for("Cast arithmetic overflow on `unsigned'") ==
     std::vector<unsigned>{190, 191});
+  REQUIRE(
+    cwe_for("arithmetic underflow on `int'") == std::vector<unsigned>{191});
 }
 
 TEST_CASE("cwe_for matches division by zero", "[util][cwe_mapping]")
