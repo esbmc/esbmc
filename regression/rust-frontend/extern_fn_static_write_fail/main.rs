@@ -5,7 +5,8 @@ extern "C" {
 
 fn main() {
     unsafe {
-        assert!(COUNTER == COUNTER);
+        COUNTER = 7;
         increment();
+        assert!(COUNTER == 7);
     }
 }
