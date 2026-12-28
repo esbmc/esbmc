@@ -674,9 +674,9 @@ private:
   // make an uninitialised `MaybeUninit` or a union with a field that is smaller
   // than it or has padding.
   bool track_uninit = false;
-  // The crate has `unsafe` code, and a union field or a pointer cast through
-  // which it may read the padding of a value.
-  bool track_padding = false;
+  // Whether a write of each type leaves padding that the crate's `unsafe` code
+  // may read, through a union field or a pointer cast.
+  std::vector<bool> leaves_padding;
   // Some function has places that nothing may write while it runs.
   bool track_frozen = false;
   // Whether each such place of the current function was chosen as the one that
@@ -827,7 +827,9 @@ private:
   std::set<size_t> parts(size_t type, bool pointees) const;
   // The two pointees of a pointer cast, or nothing for one that is an address.
   using castt = std::pair<std::optional<size_t>, std::optional<size_t>>;
-  bool exposes_padding(const castt &cast) const;
+  size_t content(size_t type) const;
+  std::set<size_t> exposed_by(const castt &cast) const;
+  void find_exposed_padding(const std::set<castt> &casts);
   std::optional<size_t> pointee(const rust_operandt &pointer) const;
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
@@ -3391,7 +3393,6 @@ void convertert::scan_unions()
     {
       const size_t field = fields.data[j];
       track_uninit |= type_byte_size(types[field]) < type_byte_size(types[i]);
-      track_padding |= has_padding(field);
     }
   }
 }
@@ -3431,25 +3432,61 @@ std::set<size_t> convertert::parts(size_t type, bool pointees) const
   return result;
 }
 
-// Whether the padding of a value can be read or written through a cast of a
-// pointer from one pointee to another: a value there has padding or, if the
-// cast may change the type of a pointer there, one behind that pointer. So does
-// rustc's null check of each raw pointer that is dereferenced.
-bool convertert::exposes_padding(const castt &cast) const
+// The type of what a value of the type consists of: the elements of an array,
+// or the only field of a wrapper such as `UnsafeCell`.
+size_t convertert::content(size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  if (info.kind == rust_typet::array || info.kind == rust_typet::slice)
+    return content(info.pointee);
+  const std::span<const size_t> fields(info.fields.data, info.fields.size);
+  const auto fills = [&](size_t field) {
+    return type_byte_size(types[field]) == type_byte_size(types[type]);
+  };
+  const auto field = std::ranges::find_if(fields, fills);
+  return info.kind == rust_typet::struct_ && field != fields.end()
+           ? content(*field)
+           : type;
+}
+
+// The types of the values that can be read or written through a cast of a
+// pointer from one pointee to another: those there and, if the cast may change
+// the type of a pointer there, those behind that pointer. rustc's null check of
+// each raw pointer that is dereferenced is a cast too.
+std::set<size_t> convertert::exposed_by(const castt &cast) const
 {
   const auto &[from, to] = cast;
+  if (from && to && content(*from) == content(*to))
+    return {};
   const auto holds_pointer = [this](const std::optional<size_t> &type) {
     return type && std::ranges::any_of(parts(*type, false), [this](size_t t) {
              return kind(t) == rust_typet::reference;
            });
   };
   const bool inner = holds_pointer(from) && holds_pointer(to);
-  const auto padded = [&](const std::optional<size_t> &type) {
-    return type && std::ranges::any_of(parts(*type, inner), [this](size_t t) {
-             return has_padding(t);
-           });
-  };
-  return from != to && (padded(from) || padded(to));
+  std::set<size_t> result;
+  for (const auto &type : {from, to})
+    if (type)
+      result.merge(parts(*type, inner));
+  return result;
+}
+
+void convertert::find_exposed_padding(const std::set<castt> &casts)
+{
+  leaves_padding.assign(types.size(), false);
+  if (!mir.is_unsafe)
+    return;
+  std::set<size_t> exposed;
+  for (size_t i = 0; i < types.size(); ++i)
+    if (kind(i) == rust_typet::union_)
+      exposed.merge(parts(i, false));
+  for (const castt &cast : casts)
+    exposed.merge(exposed_by(cast));
+  std::erase_if(exposed, [this](size_t t) { return !has_padding(t); });
+  for (size_t i = 0; i < types.size(); ++i)
+    leaves_padding[i] = std::ranges::any_of(
+      parts(i, false), [&](size_t t) { return exposed.contains(t); });
+  track_uninit |= !exposed.empty();
 }
 
 std::optional<size_t> convertert::pointee(const rust_operandt &pointer) const
@@ -3501,11 +3538,7 @@ void convertert::scan_statements()
         });
     }
   }
-  track_padding |=
-    mir.is_unsafe && std::ranges::any_of(casts, [this](const castt &cast) {
-      return exposes_padding(cast);
-    });
-  track_uninit |= track_padding;
+  find_exposed_padding(casts);
 }
 
 // Whether `pointer` points into a function. Only a cast of a fn pointer makes
@@ -5496,7 +5529,8 @@ void convertert::deinitialise_padding(
   size_t type,
   const locationt &loc)
 {
-  if (!track_padding || !pointer || type_byte_size(types[type]).is_zero())
+  if (
+    !leaves_padding[type] || !pointer || type_byte_size(types[type]).is_zero())
     return;
   const expr2tc offset = arbitrary(size_type2(), loc);
   const expr2tc distance = sub2tc(size_type2(), offset, offset_of(pointer));
