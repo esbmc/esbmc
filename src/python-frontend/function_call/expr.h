@@ -720,6 +720,13 @@ private:
     const typet &tuple_type,
     const exprt &list,
     const exprt &reverse) const;
+  /// The code sorting @p list in place with __ESBMC_list_sort, @p type_flag
+  /// and @p float_type_id as it takes them, then in reverse when @p reverse.
+  codet list_sort_code(
+    const exprt &list,
+    int type_flag,
+    size_t float_type_id,
+    const exprt &reverse) const;
   /// reversed() or sorted() of @p list_arg, whose elements of @p elem_type
   /// the typed models cannot read, as a reordered copy; nullopt otherwise,
   /// and for sorted() when @p ordering_refused, the elements' ordering having

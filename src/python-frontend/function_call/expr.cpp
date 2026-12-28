@@ -3465,7 +3465,15 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
       .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
 
   const typet tuple_type = converter_.ns.follow(elem_type);
-  if (ordering_refused || !tuple_handler::is_tuple_type(tuple_type))
+  int inner_flag = 0;
+  size_t float_type_id = 0;
+  const bool lists = list_arg.is_symbol() &&
+                     converter_.get_element_type_registry().nested_type_flags(
+                       list_arg.identifier().as_string(),
+                       converter_.get_type_handler(),
+                       inner_flag,
+                       float_type_id);
+  if (ordering_refused || (!lists && !tuple_handler::is_tuple_type(tuple_type)))
     return std::nullopt;
 
   exprt reverse = false_exprt();
@@ -3479,7 +3487,11 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
 
   const exprt copy =
     python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
-  converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
+  if (lists)
+    converter_.add_instruction(
+      list_sort_code(copy, 4 + inner_flag, float_type_id, reverse));
+  else
+    converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
   return copy;
 }
 
@@ -3535,14 +3547,32 @@ exprt function_call_expr::handle_list_sort() const
 
   int type_flag = 0;
   size_t float_type_id = 0;
-  converter_.get_element_type_registry().type_flags(
-    list_id, converter_.get_type_handler(), type_flag, float_type_id);
-  // Element reads are typed by position, and the positions of the int and
-  // float elements after the sort depend on their values.
-  if (type_flag == 3)
-    throw std::runtime_error(
-      "Unsupported: sort() over a list mixing int and float");
+  const element_type_registry &registry =
+    converter_.get_element_type_registry();
+  if (
+    registry.nested_type_flags(
+      list_id, converter_.get_type_handler(), type_flag, float_type_id))
+    type_flag += 4;
+  else
+  {
+    registry.type_flags(
+      list_id, converter_.get_type_handler(), type_flag, float_type_id);
+    // Element reads are typed by position, and the positions of the int and
+    // float elements after the sort depend on their values.
+    if (type_flag == 3)
+      throw std::runtime_error(
+        "Unsupported: sort() over a list mixing int and float");
+  }
+  return list_sort_code(
+    build_symbol(*list_symbol), type_flag, float_type_id, reverse);
+}
 
+codet function_call_expr::list_sort_code(
+  const exprt &list,
+  int type_flag,
+  size_t float_type_id,
+  const exprt &reverse) const
+{
   // ── Locate the C model function ────────────────────────────────────────────
   const symbolt *sort_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_sort");
@@ -3553,7 +3583,7 @@ exprt function_call_expr::handle_list_sort() const
   // ── Emit the call: __ESBMC_list_sort(list, type_flag, float_type_id) ──────
   code_function_callt sort_call;
   sort_call.function() = build_symbol(*sort_func);
-  sort_call.arguments().push_back(build_symbol(*list_symbol));
+  sort_call.arguments().push_back(list);
   sort_call.arguments().push_back(from_integer(type_flag, int_type()));
   sort_call.arguments().push_back(
     from_integer(float_type_id, unsignedbv_typet(config.ansi_c.address_width)));
@@ -3573,7 +3603,7 @@ exprt function_call_expr::handle_list_sort() const
 
   code_function_callt reverse_call;
   reverse_call.function() = build_symbol(*reverse_func);
-  reverse_call.arguments().push_back(build_symbol(*list_symbol));
+  reverse_call.arguments().push_back(list);
   reverse_call.type() = empty_typet();
   reverse_call.location() = converter_.get_location_from_decl(call_);
 
