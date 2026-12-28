@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: .*main\.py:5:4: defining 'abs' here, over the builtin of that name, is not supported$

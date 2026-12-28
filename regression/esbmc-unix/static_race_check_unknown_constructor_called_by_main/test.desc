@@ -1,0 +1,4 @@
+CORE
+main.c
+--static-race-check
+^Static race check: unknown, a thread created outside main's own body

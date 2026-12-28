@@ -1446,6 +1446,23 @@ public:
   /** Counter for generating unique bound-variable names in quantifiers. */
   size_t quantifier_counter = 0;
 
+  /** An array lambda array_convt encodes as an unbounded array. It only
+   *  constrains the elements at the indices it has recorded, so a quantified
+   *  definition would constrain none of them (#13478). */
+  struct flattened_lambda
+  {
+    expr2tc lambda;
+    smt_astt array;
+    unsigned int level;
+    /** The indices defined so far, and the context level of each. */
+    std::unordered_map<expr2tc, unsigned int, irep2_hash> defined;
+  };
+  std::vector<flattened_lambda> flattened_lambdas;
+  /** Define every flattened lambda at the indices its array has recorded. */
+  void define_flattened_lambdas();
+  void define_flattened_lambdas_from(size_t first);
+  void define_flattened_lambda_at(size_t lambda, const expr2tc &idx);
+
   /** One recorded uninterpreted-function application in the Ackermannisation
    *  fallback: the argument asts, the fresh result ast, and the context level
    *  at which it was created (so it can be pruned on the matching pop, since

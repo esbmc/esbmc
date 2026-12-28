@@ -1078,7 +1078,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
   if (!fails())
     return {};
   if (recurrent_state_loops.size() == 1)
-    return recurrent_state_loops.front().head;
+    return recurrent_state_loops.front().entry;
 
   // Name the loop: the one whose check fails on its own.
   std::vector<expr2tc> guards;
@@ -1091,7 +1091,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
       recurrent_state_loops[j].check->guard =
         i == j ? guards[j] : gen_true_expr();
     if (fails())
-      found = recurrent_state_loops[i].head;
+      found = recurrent_state_loops[i].entry;
   }
   for (size_t j = 0; j < guards.size(); j++)
     recurrent_state_loops[j].check->guard = guards[j];

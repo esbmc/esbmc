@@ -226,11 +226,10 @@ class LoopMixin:
     def _lower_nested_comprehensions(self, node):
         """Lower a list comprehension nested in the loop's iterable, such as an
         argument of zip(), into statements that run once before the loop, as
-        the iterable does (#13414). An iterable that is itself a comprehension
-        is left to the loop's own lowering."""
-        if isinstance(node.iter,
-                      (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) or not any(
-                          isinstance(n, ast.ListComp) for n in ast.walk(node.iter)):
+        the iterable does (#13414). A set, dict or generator comprehension
+        iterable is left to the loop's own lowering."""
+        if isinstance(node.iter, (ast.SetComp, ast.DictComp, ast.GeneratorExp)) or not any(
+                isinstance(n, ast.ListComp) for n in ast.walk(node.iter)):
             return []
         prefix, node.iter, _ = self._lower_listcomp_in_expr(node.iter)
         return prefix
@@ -974,22 +973,30 @@ class LoopMixin:
                 factories[stmt.name] = ret.value
         return factories
 
-    def visit_With(self, node):  # pylint: disable=too-many-locals
-        """Desugar 'with EXPR as VAR: BODY' into __enter__/__exit__ calls.
+    def visit_With(self, node):
+        """Desugar 'with EXPR as VAR: BODY' as CPython defines it (#13714).
 
         Transforms each context manager item into:
             __esbmc_mgr_N = EXPR              # annotated if class type is known
             VAR = __esbmc_mgr_N.__enter__()   # omitted when there is no 'as' clause
-            BODY
-            __esbmc_mgr_N.__exit__(0, 0, 0)   # non-exceptional path; zeros for int args
+            try:
+                BODY                          # __exit__ also runs before each
+                                              # return/break/continue leaving it
+            except BaseException:
+                __esbmc_mgr_N.__exit__(0, 0, 0)
+                raise
+            else:
+                __esbmc_mgr_N.__exit__(0, 0, 0)   # zeros for int args
 
-        Multiple items are expanded left-to-right; __exit__ is called in reverse order.
+        When the manager's class may return a true value from __exit__, the
+        handler is `if not __esbmc_mgr_N.__exit__(0, 0, 0): raise`, so that
+        value suppresses the exception. Multiple items nest left-to-right, as
+        `with A: with B:` does, so __exit__ is called in reverse order.
         AsyncWith is handled identically via the class-level alias below.
         """
         self._record_nditer_with_targets(node)
         node = self.generic_visit(node)
-        result = []
-        exit_start = self._with_counter
+        entered = []
 
         for item in node.items:
             mgr_name = f"__esbmc_mgr_{self._with_counter}"
@@ -1012,7 +1019,7 @@ class LoopMixin:
                     targets=[ast.Name(id=mgr_name, ctx=ast.Store())],
                     value=ctx_expr,
                 )
-            result.append(self.ensure_all_locations(mgr_assign, node))
+            result = [self.ensure_all_locations(mgr_assign, node)]
 
             enter_call = ast.Call(
                 func=ast.Attribute(
@@ -1029,74 +1036,104 @@ class LoopMixin:
                         ast.Assign(targets=[item.optional_vars], value=enter_call), node))
             else:
                 result.append(self.ensure_all_locations(ast.Expr(value=enter_call), node))
+            entered.append((mgr_name, class_name, result))
 
-        # Build __exit__ calls in reverse order.  The helper is factored out so
-        # the same call shape can be re-instantiated for both the success path
-        # (statement) and the exception handler (operand of `not`); AST nodes
-        # must not be shared across locations because each carries its own
-        # location/parent metadata.
-        def make_exit_call(i):
-            mgr_name = f"__esbmc_mgr_{exit_start + i}"
-            return ast.Call(
-                func=ast.Attribute(
-                    value=ast.Name(id=mgr_name, ctx=ast.Load()),
-                    attr="__exit__",
-                    ctx=ast.Load(),
-                ),
-                args=[ast.Constant(value=0)] * 3,
-                keywords=[],
-            )
-
-        exit_calls = [
-            self.ensure_all_locations(ast.copy_location(ast.Expr(value=make_exit_call(i)), node),
-                                      node) for i in range(len(node.items) - 1, -1, -1)
-        ]
-
-        # When every manager's class defines (or inherits) __exit__, lower to
-        # CPython's dynamic-suppression form:
-        #   try:
-        #       BODY
-        #       <success-path exit calls>
-        #   except BaseException:
-        #       if not mgr.__exit__(0, 0, 0): raise
-        #       ...                          # one guard per manager, reverse order
-        # __exit__'s return value is consulted at runtime: truthy suppresses,
-        # falsy re-raises via bare `raise`.  Managers without a tracked class
-        # (e.g. `open(...)`) fall back to today's unwrapped lowering.
-        wrap = (hasattr(self, "_classes_with_exit") and len(node.items) > 0 and all(
-            self._with_manager_class(item.context_expr) in self._classes_with_exit
-            for item in node.items))
-
-        if wrap:
-            handler_body = [
-                ast.If(
-                    test=ast.UnaryOp(op=ast.Not(), operand=make_exit_call(i)),
-                    body=[ast.Raise(exc=None, cause=None)],
-                    orelse=[],
-                ) for i in range(len(node.items) - 1, -1, -1)
-            ]
-            try_node = ast.Try(
-                body=list(node.body) + exit_calls,
-                handlers=[
-                    ast.ExceptHandler(
-                        type=ast.Name(id="BaseException", ctx=ast.Load()),
-                        name=None,
-                        body=handler_body,
-                    )
-                ],
-                orelse=[],
-                finalbody=[],
-            )
-            self.ensure_all_locations(try_node, node)
-            ast.fix_missing_locations(try_node)
-            result.append(try_node)
-        else:
-            result.extend(node.body)
-            result.extend(exit_calls)
-
-        return result
+        body = node.body
+        for mgr_name, class_name, result in reversed(entered):
+            body = result + [self._with_try(body, mgr_name, class_name, node)]
+        return body
 
     visit_AsyncWith = visit_With  # noqa: N815
+
+    def _with_exit_stmt(self, mgr_name, node):
+        """A fresh `mgr.__exit__(0, 0, 0)` statement. AST nodes must not be
+        shared across locations because each carries its own location/parent
+        metadata."""
+        call = ast.Call(
+            func=ast.Attribute(
+                value=ast.Name(id=mgr_name, ctx=ast.Load()),
+                attr="__exit__",
+                ctx=ast.Load(),
+            ),
+            args=[ast.Constant(value=0) for _ in range(3)],
+            keywords=[],
+        )
+        return self.ensure_all_locations(ast.Expr(value=call), node)
+
+    def _with_try(self, body, mgr_name, class_name, node):
+        """Wrap a with body so __exit__ runs on every way out of it. The
+        normal exit sits in `else`, so an exception from that __exit__ call is
+        not handled by a second one."""
+        exit_stmt = self._with_exit_stmt(mgr_name, node)
+        reraise = ast.Raise(exc=None, cause=None)
+        # __exit__'s return value is consulted at runtime (truthy suppresses)
+        # only when it may be true: `not` on a None-returning call would not
+        # convert.
+        if class_name in getattr(self, "_classes_with_exit", ()):
+            handler_body = [
+                ast.If(test=ast.UnaryOp(op=ast.Not(), operand=exit_stmt.value),
+                       body=[reraise],
+                       orelse=[])
+            ]
+        else:
+            handler_body = [exit_stmt, reraise]
+        try_node = ast.Try(
+            body=self._exit_before_escapes(body, mgr_name, node, False),
+            handlers=[
+                ast.ExceptHandler(
+                    type=ast.Name(id="BaseException", ctx=ast.Load()),
+                    name=None,
+                    body=handler_body,
+                )
+            ],
+            orelse=[self._with_exit_stmt(mgr_name, node)],
+            finalbody=[],
+        )
+        self.ensure_all_locations(try_node, node)
+        ast.fix_missing_locations(try_node)
+        return try_node
+
+    def _exit_before_escapes(self, body, mgr_name, node, in_loop):
+        """`body` with __exit__ called before each return, and each break or
+        continue outside a nested loop, that leaves the with."""
+        out = []
+        for stmt in body:
+            if isinstance(stmt, ast.Return) or (not in_loop
+                                                and isinstance(stmt, (ast.Break, ast.Continue))):
+                out.extend(self._spill_return_value(stmt))
+                out.append(self._with_exit_stmt(mgr_name, node))
+            elif not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self._exit_before_nested_escapes(stmt, mgr_name, node, in_loop)
+            out.append(stmt)
+        return out
+
+    def _exit_before_nested_escapes(self, stmt, mgr_name, node, in_loop):
+        """_exit_before_escapes on each statement list nested in `stmt`. A
+        loop keeps its own break/continue, except in its else clause."""
+        is_loop = isinstance(stmt, (ast.For, ast.AsyncFor, ast.While))
+        blocks = [(stmt, "body", in_loop or is_loop), (stmt, "orelse", in_loop),
+                  (stmt, "finalbody", in_loop)]
+        blocks += [(h, "body", in_loop) for h in getattr(stmt, "handlers", [])]
+        blocks += [(c, "body", in_loop) for c in getattr(stmt, "cases", [])]
+        for owner, field, block_in_loop in blocks:
+            stmts = getattr(owner, field, None)
+            if isinstance(stmts, list):
+                setattr(owner, field, self._exit_before_escapes(stmts, mgr_name, node,
+                                                                block_in_loop))
+
+    def _spill_return_value(self, stmt):
+        """CPython evaluates a returned value before __exit__ runs, so bind
+        one that could see __exit__'s effects (a call, attribute or
+        subscript, e.g. `f.read()` on a file it closes) to a temporary."""
+        value = stmt.value if isinstance(stmt, ast.Return) else None
+        if value is None or not any(
+                isinstance(n, (ast.Call, ast.Attribute, ast.Subscript)) for n in ast.walk(value)):
+            return []
+        name = f"__esbmc_with_ret_{self._with_counter}"
+        self._with_counter += 1
+        spill = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
+        stmt.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), value)
+        return [self.ensure_all_locations(ast.copy_location(spill, stmt), stmt)]
 
     def _transform_enumerate_for(self, node):
         """
@@ -3948,15 +3985,22 @@ class LoopMixin:
                 return "float" if "float" in operands else "int"
         return None
 
-    def _once_bound_literal_type(self, name):
-        """Type of the number or str that the module binds `name` to, else None."""
+    def _once_bound_value(self, name):
+        """The value of the one binding of `name`, when it is a top-level
+        assignment, else None."""
+        if name not in self.once_bound_names:
+            return None
         for stmt in self.module_statements.values():
             target = (stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
                       else stmt.target if isinstance(stmt, ast.AnnAssign) else None)
-            if isinstance(target, ast.Name) and target.id == name and isinstance(
-                    stmt.value, ast.Constant):
-                return self._fixed_literal_type(stmt.value)
+            if isinstance(target, ast.Name) and target.id == name:
+                return stmt.value
         return None
+
+    def _once_bound_literal_type(self, name):
+        """Type of the number or str that the module binds `name` to, else None."""
+        value = self._once_bound_value(name)
+        return self._fixed_literal_type(value) if isinstance(value, ast.Constant) else None
 
     def _infer_dict_key_type(self, key_node):
         """Infer key type from dict literal's first key"""

@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --no-pointer-check --overflow-check --max-k-step 20
+^The program has no claim to check$
+^VERIFICATION SUCCESSFUL$
