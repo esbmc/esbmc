@@ -344,7 +344,7 @@ for {i} in range(0, len({seq})):
             finally:
                 self.conditional_depth -= 1
 
-        visit_Lambda = _visit_conditionally
+        visit_Lambda = _visit_conditionally  # noqa: N815
 
         def _visit_operand(self, holder, key):
             """Visit the operand @p key of @p holder, which may go unevaluated,
