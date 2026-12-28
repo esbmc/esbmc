@@ -1140,8 +1140,7 @@ bool recognize_loop(
     !is_relational(pos_guard) && !is_disequality(pos_guard) &&
     !is_and2t(pos_guard) && !is_or2t(pos_guard))
     return false;
-  out.guard =
-    deref_map.empty() ? pos_guard : subst_parallel(pos_guard, deref_map);
+  out.guard = subst_parallel(pos_guard, deref_map);
   // Stash the map so the supporting-invariant synthesiser can rewrite
   // prefix `*p = c` assigns into seed constraints on the fresh scalar.
   out.deref_map = deref_map;
@@ -3764,14 +3763,13 @@ tvt try_prove_termination_by_ranking(
       continue;
     for (const auto &instr : f_it->second.body.instructions)
     {
-      if (!instr.is_backwards_goto() || instr.targets.size() != 1)
-        continue;
-      auto tgt = instr.targets.front();
       // Bare self-loop: `1: GOTO 1` (target == this instruction itself).
       // Use location_number for identity since goto_programt iterators
       // are unstable across some passes; identical location_number on a
       // backwards goto's target is the definition the frontend uses.
-      if (tgt->location_number == instr.location_number)
+      if (
+        instr.targets.size() == 1 &&
+        instr.targets.front()->location_number == instr.location_number)
         return tvt(tvt::TV_UNKNOWN);
     }
   }
