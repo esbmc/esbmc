@@ -3,3 +3,4 @@ regression/python/dict_method_float_key_int_read_fail
 regression/python/dict_method_bool_key_int_in
 regression/python/dict_method_bool_key_int_in_fail
 regression/python/dict_method_call_operand_int_key
+regression/python/dict_method_call_operand_int_key_fail
