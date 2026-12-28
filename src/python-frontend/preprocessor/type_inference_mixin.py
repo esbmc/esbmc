@@ -52,21 +52,6 @@ class TypeInferenceMixin:
             return key_type.id
         return None
 
-    def _set_literal_element_type(self, iterable_node):
-        """Type of the elements of a set literal, or of the one a name bound once
-        in the module is bound to, when they are constants of one type."""
-        literal = iterable_node
-        if isinstance(literal, ast.Name) and literal.id in self.once_bound_names:
-            literal = next(
-                (stmt.value for stmt in self.module_statements.values()
-                 if isinstance(stmt, ast.Assign) and [getattr(t, "id", None)
-                                                      for t in stmt.targets] == [literal.id]), None)
-        if not isinstance(literal, ast.Set) or not all(
-                isinstance(e, ast.Constant) for e in literal.elts):
-            return None
-        kinds = {type(e.value).__name__ for e in literal.elts}
-        return kinds.pop() if len(kinds) == 1 else None
-
     def _extract_list_tuple_annotation_element_type(self, iterable_node):
         if not (isinstance(iterable_node, ast.Name) and hasattr(self, "variable_annotations")):
             return None
@@ -362,19 +347,19 @@ class TypeInferenceMixin:
         return None
 
     def _uniform_sequence_literal(self, node):
-        """node when it is a list literal or a tuple literal whose elements are
-        constants of one type, or the tuple a name bound once is bound to; else
-        None. A tuple may mix types, so only then does its first element give
-        the type of all of them."""
+        """node when it is a list literal or a tuple or set literal whose elements
+        are constants of one type, or the tuple or set a name bound once is bound
+        to; else None. Those may mix types, so only then does the first element
+        give the type of all of them."""
         if isinstance(node, ast.Name):
             bound = self._once_bound_value(node.id)
             return bound if isinstance(
-                bound, ast.Tuple) and self._uniform_sequence_literal(bound) else None
+                bound, (ast.Tuple, ast.Set)) and self._uniform_sequence_literal(bound) else None
         if isinstance(node, ast.List):
             return node
-        if isinstance(node, ast.Tuple) and len({type(getattr(e, "value", e))
-                                                for e in node.elts}) == 1 and all(
-                                                    isinstance(e, ast.Constant) for e in node.elts):
+        if isinstance(node, (ast.Tuple, ast.Set)) and len(
+            {type(getattr(e, "value", e))
+             for e in node.elts}) == 1 and all(isinstance(e, ast.Constant) for e in node.elts):
             return node
         return None
 
@@ -393,9 +378,6 @@ class TypeInferenceMixin:
 
         if container_type == "str":
             return "str"
-        set_type = self._set_literal_element_type(iterable_node)
-        if set_type is not None:
-            return set_type
         if isinstance(iterable_node, ast.Attribute):
             attr_class = self.attr_list_element_classes.get(iterable_node.attr)
             if attr_class:
