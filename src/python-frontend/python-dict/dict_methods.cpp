@@ -104,6 +104,47 @@ exprt as_result_type(const exprt &value, const typet &result_type)
                                      : build_typecast(value, result_type);
 }
 
+/// pop() and setdefault() return a None default as None, not as a number
+/// value's zero: the result then holds either, as get(k)'s Optional does. A
+/// str's None is a NULL pointer, which its own type holds (#12704).
+typet result_type_with_none(
+  const type_handler &types,
+  const typet &result_type,
+  const exprt &dflt)
+{
+  const std::string value = scalar_name(result_type);
+  const bool number = value == "int" || value == "float" || value == "bool";
+  return number && type_utils::is_none_type(dflt.type())
+           ? types.build_optional_type(result_type)
+           : result_type;
+}
+
+/// The value setdefault() stores for a missing key: a None default stays None
+/// for a str or a number (#12704). Another value type keeps its zero.
+exprt setdefault_stored_value(const exprt &dflt, const typet &value_type)
+{
+  return type_utils::is_none_type(dflt.type()) &&
+             scalar_name(value_type).empty()
+           ? gen_zero(value_type)
+           : dflt;
+}
+
+/// What setdefault() returns for a missing key: the value it stores (for a
+/// str, the char pointer @p pushed), or None for a stored None, which
+/// @p stored_optional holds already wrapped in the result's Optional.
+exprt setdefault_result(
+  const exprt &stored,
+  const exprt &stored_optional,
+  const exprt &pushed,
+  const typet &result_type,
+  bool is_string_result)
+{
+  if (!type_utils::is_none_type(stored.type()))
+    return is_string_result ? pushed : stored;
+  return type_utils::is_optional_struct(result_type) ? stored_optional
+                                                     : gen_zero(result_type);
+}
+
 // get(k, None) is get(k): the result is None when k is missing.
 bool has_explicit_default(const nlohmann::json &args)
 {
@@ -410,6 +451,8 @@ exprt python_dict_handler::handle_dict_setdefault(
   default_value = stored_default(value_type, default_value);
 
   default_value = converter_.wrap_if_optional(default_value, result_type);
+  const typet effective_result_type =
+    result_type_with_none(type_handler_, result_type, default_value);
 
   // List values are stored by pointer so that
   // `a.setdefault(k, []).append(x)` mutates the stored list.
@@ -462,7 +505,7 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // Create result variable
   symbolt &result_var = converter_.create_tmp_symbol(
-    call_node, "$dict_setdefault_result$", result_type, exprt());
+    call_node, "$dict_setdefault_result$", effective_result_type, exprt());
   code_declt result_decl(build_symbol(result_var));
   result_decl.location() = location;
   converter_.add_instruction(result_decl);
@@ -538,21 +581,18 @@ exprt python_dict_handler::handle_dict_setdefault(
       retrieved_value = build_typecast(obj_value, result_type);
   }
 
-  code_assignt value_assign(build_symbol(result_var), retrieved_value);
+  code_assignt value_assign(
+    build_symbol(result_var),
+    converter_.wrap_if_optional(retrieved_value, effective_result_type));
   value_assign.location() = location;
   then_block.copy_to_operands(value_assign);
 
   // Else branch: key not found — insert (key, default) and return default
   code_blockt else_block;
 
-  // Compute a single effective default used for both insertion and return.
-  // When the caller omits the default or passes None, approximate None as
-  // zero of the result type so that both the stored value and the returned
-  // value are identical.
-  exprt effective_default =
-    (has_explicit_default && !type_utils::is_none_type(default_value.type()))
-      ? default_value
-      : gen_zero(result_type);
+  // A single effective default used for both insertion and return.
+  const exprt effective_default =
+    setdefault_stored_value(default_value, result_type);
 
   // value_arg is the proper char* / typed pointer to the value to insert.
   // Hoisted so the default assignment below can reuse it for string results.
@@ -635,9 +675,13 @@ exprt python_dict_handler::handle_dict_setdefault(
   // Assign effective_default to result.
   // For strings use value_arg (the char* pointer already staged for insertion)
   // so that the returned pointer is identical to what was pushed into the list.
-  // For all other types, effective_default already has the correct type.
   {
-    exprt result_expr = is_string_result ? value_arg : effective_default;
+    const exprt result_expr = setdefault_result(
+      effective_default,
+      converter_.wrap_if_optional(effective_default, effective_result_type),
+      value_arg,
+      effective_result_type,
+      is_string_result);
     code_assignt default_assign(build_symbol(result_var), result_expr);
     default_assign.location() = location;
     else_block.copy_to_operands(default_assign);
@@ -810,6 +854,8 @@ exprt python_dict_handler::handle_dict_pop(
   const typet value_type = result_type;
   reject_str_number_default("pop", value_type, default_value);
   result_type = result_type_with_default(value_type, default_value);
+  const typet effective_result_type =
+    result_type_with_none(type_handler_, result_type, default_value);
 
   exprt keys_member = build_member(dict_expr, "keys", list_type);
   exprt values_member = build_member(dict_expr, "values", list_type);
@@ -865,7 +911,7 @@ exprt python_dict_handler::handle_dict_pop(
 
   // Create result variable
   symbolt &result_var = converter_.create_tmp_symbol(
-    call_node, "$dict_pop_result$", result_type, exprt());
+    call_node, "$dict_pop_result$", effective_result_type, exprt());
   code_declt result_decl(build_symbol(result_var));
   result_decl.location() = location;
   converter_.add_instruction(result_decl);
@@ -892,8 +938,9 @@ exprt python_dict_handler::handle_dict_pop(
   const exprt obj = build_dereference(
     build_symbol(obj_var), type_handler_.get_list_element_type());
 
-  exprt retrieved_value =
-    as_result_type(retrieve_list_value(*this, obj, value_type), result_type);
+  exprt retrieved_value = converter_.wrap_if_optional(
+    as_result_type(retrieve_list_value(*this, obj, value_type), result_type),
+    effective_result_type);
 
   code_assignt value_assign(build_symbol(result_var), retrieved_value);
   value_assign.location() = location;
@@ -921,9 +968,9 @@ exprt python_dict_handler::handle_dict_pop(
 
   if (has_default)
   {
-    exprt coerced_default = default_value;
-    if (default_value.type() != result_type)
-      coerced_default = build_typecast(default_value, result_type);
+    const exprt coerced_default = as_result_type(
+      converter_.wrap_if_optional(default_value, effective_result_type),
+      effective_result_type);
     code_assignt default_assign(build_symbol(result_var), coerced_default);
     default_assign.location() = location;
     else_block.copy_to_operands(default_assign);

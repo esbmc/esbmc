@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--unwind 8
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] +line +33 +assertion f\(0\) == 0$

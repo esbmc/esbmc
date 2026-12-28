@@ -692,6 +692,17 @@ checks it, so it is never reported as a property of the program
 ([#10784](https://github.com/esbmc/esbmc/pull/10784)). No assertion is added
 when one of those variables is an array or a pointer.
 
+`--abstract-nonlinear-step` runs each inductive step first with every product,
+quotient and remainder of two non-constant integers as an uninterpreted
+function: equal operands give equal results, and nothing else is known. A proof
+of that step holds for the program. Otherwise ESBMC runs the step again with
+exact arithmetic, as it always does for the base case and the forward
+condition. It helps when a claim needs only that equal factors have equal
+products, and costs a second solver call when the claim needs more. It has no
+effect with `--termination`, `--multi-property`, `--bidirectional`,
+`--show-cex` or `--k-induction-parallel`
+([#13763](https://github.com/esbmc/esbmc/issues/13763)).
+
 A forward condition or an inductive step that fails prints no counterexample,
 since it starts from a state the program may never reach. `--show-cex` prints
 it, which shows why a property is not yet proved. Under `--k-induction` this
@@ -1841,7 +1852,8 @@ exits 0 too. A script that needs a proof must read the verdict line.
 
 ## Showing the calls behind a violation
 
-`--show-stacktrace` prints the call stack at the violated property.
+`--show-stacktrace` prints the call stack at the violated property, below
+the property's description, so those lines read the same as without it.
 `--show-funccall-trace` instead prints every function call on the
 counterexample path, in the order the calls were made, including calls that had
 already returned:

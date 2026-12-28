@@ -987,6 +987,15 @@ public:
   bool pointer_repr_applies(const type2tc &ptr_type, const type2tc &bv_type);
   /** Convert the given expr to AST, then assert that AST */
   void assert_expr(const expr2tc &e);
+  /** Under the abstract-nonlinear option, @p expr -- a product, quotient or
+   *  remainder of two non-constant integers -- as an uninterpreted function of
+   *  its operands; null for any other expression or without the
+   *  option. Unsatisfiability of the result carries over to the exact formula,
+   *  satisfiability does not. */
+  smt_astt abstract_nonlinear(const expr2tc &expr);
+  /** Whether abstract_nonlinear replaced anything. */
+  bool abstracted_nonlinear = false;
+
   /** Record every division's operand pair in @p expr, recursively.
    *  convert_modulus lowers a remainder compositionally only when its
    *  operands appear here; unconditional lowering costs 3-5x on

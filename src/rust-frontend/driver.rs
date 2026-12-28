@@ -190,6 +190,7 @@ enum Op {
     FloatMax = 115,
     VecRaw = 116,
     SameAddress = 117,
+    LoopInvariant = 118,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -356,6 +357,7 @@ struct TypeInfo {
     uninhabited: Vec<usize>,
     niche_path: Vec<usize>,
     validity: Vec<Validity>,
+    is_bucket: bool,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -757,6 +759,7 @@ impl<'tcx> Types<'tcx> {
             name: t.to_string(),
             fields: vec![self.entry(tcx, tag)?],
             field_names: vec!["discriminant".into()],
+            is_bucket: is_bucket(tcx, def.did()),
             ..Default::default()
         };
         // Every payload spans from the first field that has a size to the end.
@@ -1310,9 +1313,9 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, floats, `()` and arrays of integers are accepted,
-// and only when rustc's layout has that size. An array of floats is not: the
-// solver has one NaN, so the array would not keep the bits of its elements.
+// integers, floats, `()` and arrays, tuples, structs and unions of integers
+// are accepted, and only when rustc's layout has that size. A float inside one
+// of these is not: the solver has one NaN, so its bits would not be kept.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1320,32 +1323,60 @@ fn union_fields<'tcx>(
     args: ty::GenericArgsRef<'tcx>,
 ) -> Option<Vec<(String, Ty<'tcx>)>> {
     let env = ty::TypingEnv::fully_monomorphized();
+    let size_of = |t| Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes());
     let repr = def.repr();
     if repr.pack.is_some() || repr.align.is_some() {
         return None;
     }
-    let bytes = |t: Ty<'tcx>| match t.kind() {
-        ty::Int(_) | ty::Uint(_) | ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => {
-            Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes())
-        }
-        ty::Tuple(ts) if ts.is_empty() => Some(0),
-        ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
-            tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
-                * n.try_to_target_usize(tcx)?,
-        ),
-        _ => None,
-    };
     let mut size = 0;
     let mut fields = Vec::new();
     for f in &def.non_enum_variant().fields {
         let ty = tcx
             .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
             .ok()?;
-        size = size.max(bytes(ty)?);
+        let accepted = match ty.kind() {
+            ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => true,
+            ty::Tuple(ts) if ts.is_empty() => true,
+            _ => integer_data(tcx, ty, 0),
+        };
+        if !accepted {
+            return None;
+        }
+        size = size.max(size_of(ty)?);
         fields.push((f.name.to_string(), ty));
     }
-    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    (!fields.is_empty() && layout.size.bytes() == size).then_some(fields)
+    (!fields.is_empty() && size_of(t)? == size).then_some(fields)
+}
+// Whether `t` is an integer or an array, tuple, struct or union of integers
+// that the frontend lays out as rustc does, with or without padding.
+fn integer_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let Ok(t) = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t)) else {
+        return false;
+    };
+    let inner = |t| depth < 32 && integer_data(tcx, t, depth + 1);
+    let sized = || {
+        tcx.layout_of(env.as_query_input(t))
+            .is_ok_and(|layout| !layout.is_zst())
+    };
+    match t.kind() {
+        ty::Int(_) | ty::Uint(_) => true,
+        ty::Array(element, _) => inner(*element),
+        ty::Tuple(ts) => sized() && ts.iter().all(inner),
+        ty::Adt(..) if maybe_uninit(tcx, t) => false,
+        ty::Adt(def, args) if def.is_union() => {
+            def.all_fields()
+                .all(|f| inner(f.ty(tcx, args)) || f.ty(tcx, args).is_unit())
+                && union_fields(tcx, t, *def, args).is_some()
+        }
+        ty::Adt(def, args) if def.is_struct() => {
+            sized()
+                && !def.repr().packed()
+                && def.all_fields().all(|f| inner(f.ty(tcx, args)))
+                && rust_layout(tcx, t, 0)
+        }
+        _ => false,
+    }
 }
 // Whether the crate defines a union that may have a float field.
 fn float_union(tcx: TyCtxt<'_>) -> bool {
@@ -1784,6 +1815,12 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
         child.res.opt_def_id()
     })
 }
+// Whether `def` is the enum that stands for a bucket of a hash table.
+fn is_bucket(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    ["collections", "moving_collections"]
+        .iter()
+        .any(|module| runtime_item(tcx, &[module, "Slot"]) == Some(def))
+}
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
@@ -1852,7 +1889,10 @@ fn is_format_type(tcx: TyCtxt<'_>, def: DefId) -> bool {
         || tcx.crate_name(def.krate).as_str() == "core"
             && matches!(
                 tcx.def_path(def).to_string_no_crate_verbose().as_str(),
-                "::fmt::builders::DebugStruct" | "::fmt::builders::DebugTuple"
+                "::fmt::builders::DebugStruct"
+                    | "::fmt::builders::DebugTuple"
+                    | "::fmt::builders::DebugList"
+                    | "::fmt::builders::DebugSet"
             )
 }
 // The type of `runtime.rs` that stands for `def`, a type of std.
@@ -1926,26 +1966,23 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, traits: &[Option<DefId>]) ->
 // that calls an impl of the crate; the trait; and the `style` for `Append::append`.
 const FORMATS: [(&str, &str, u8); 6] = [
     ("display", "Display", b'd'),
-    ("debug", "Debug", b'd'),
+    ("debug", "Debug", b'?'),
     ("lower_hex", "LowerHex", b'x'),
     ("upper_hex", "UpperHex", b'X'),
     ("octal", "Octal", b'o'),
     ("binary", "Binary", b'b'),
 ];
-// Whether `Append` of `runtime.rs` formats a `t` as the `format` trait does.
-fn appends<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
+// Whether `runtime.rs` has an impl of `Append` for `t`.
+fn appends<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
-    // The runtime does not escape text.
-    let escaped = format == "Debug" && !matches!(t.kind(), ty::Bool | ty::Int(_) | ty::Uint(_));
     // The impl does not depend on the output, for which any type will do.
     let generics = tcx.mk_args(&[t.into(), tcx.types.unit.into()]);
-    !escaped
-        && runtime_item(tcx, &["format", "Append", "append"]).is_some_and(|append| {
-            matches!(
-                ty::Instance::try_resolve(tcx, env, append, generics),
-                Ok(Some(_))
-            )
-        })
+    runtime_item(tcx, &["format", "Append", "append"]).is_some_and(|append| {
+        matches!(
+            ty::Instance::try_resolve(tcx, env, append, generics),
+            Ok(Some(_))
+        )
+    })
 }
 // The inherent method of the type `t` with that name.
 fn named_method(tcx: TyCtxt<'_>, t: DefId, name: &str) -> Option<DefId> {
@@ -1988,7 +2025,7 @@ fn format_instance<'tcx>(
         FORMATS.into_iter().find(|format| format.1 == name)
     });
     match format {
-        Some((_, name, style)) if !owner.is_ref() && appends(tcx, name, owner) => {
+        Some((_, _, style)) if !owner.is_ref() && appends(tcx, owner) => {
             let style = ty::Const::from_bits(
                 tcx,
                 style.into(),
@@ -4175,7 +4212,7 @@ fn format_steps<'tcx>(
         let constructor = tcx.item_name(constructor);
         let name = constructor.as_str().strip_prefix("new_")?;
         let (format, of, style) = FORMATS.into_iter().find(|format| format.0 == name)?;
-        let style = appends(tcx, of, t.peel_refs()).then_some(style);
+        let style = appends(tcx, t.peel_refs()).then_some(style);
         if style.is_none() && !formats_itself(tcx, of, t.peel_refs()) {
             return None;
         }
@@ -4530,7 +4567,7 @@ fn split_debug_array<'tcx>(
 }
 // Replaces the calls of core's `Formatter` and builder methods that take fields as `&dyn
 // Debug`, if the types behind them are known, with calls of the generic
-// `DebugStruct::field` or `DebugTuple::field` of the runtime. A derived impl makes
+// `field` or `entry` of the builders of the runtime. A derived impl makes
 //     debug_struct_field2_finish(f, "S", "x", &self.x, "y", &self.y)
 // which becomes
 //     let mut builder = debug_struct(f, "S");
@@ -4567,7 +4604,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
         // The builder, and where the operands for the fields start.
         let name = tcx.item_name(callee);
         let (builder_type, first) = match name.as_str() {
-            "field" => (tcx.item_name(owner).to_string(), 1),
+            "field" | "entry" => (tcx.item_name(owner).to_string(), 1),
             name if name.starts_with("debug_struct_field") => ("DebugStruct".into(), 2),
             name if name.starts_with("debug_tuple_field") => ("DebugTuple".into(), 2),
             _ => continue,
@@ -4604,7 +4641,7 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             (method, generics)
         };
         if first == 1 {
-            let (field, generics) = method(&builder_type, "field", values[0].1);
+            let (field, generics) = method(&builder_type, name.as_str(), values[0].1);
             let terminator = body.basic_blocks_mut()[id].terminator_mut();
             let span = terminator.source_info.span;
             if let TerminatorKind::Call { func, .. } = &mut terminator.kind {
@@ -5151,6 +5188,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         if maybe_uninit(self.tcx, t) {
             return self.maybe_uninit_constant(value, t);
+        }
+        // Its bytes do not say which field was written.
+        if t.is_union() {
+            return None;
         }
         let parts = self
             .tcx
@@ -8872,6 +8913,33 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // The closure's captures borrow what the loop writes; its
+                    // environment is copied as MIR ends the original's lifetime
+                    // before the loop.
+                    ("esbmc", "esbmc::loop_invariant", [invariant], Some(target)) => {
+                        let span = term.source_info.span;
+                        let &ty::Closure(def, args) = receiver.kind() else {
+                            return ctx.fail(span, "loop invariant that is not a closure");
+                        };
+                        let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, receiver);
+                        let environment = ctx.operand(&invariant.node)?;
+                        let environment = ctx
+                            .build(receiver, 0, Op::Use, environment)
+                            .and_then(|copy| ctx.build(reference, 0, Op::Ref, copy));
+                        let (Some(environment), Some(holds)) =
+                            (environment, ctx.temp(tcx.types.bool, 0))
+                        else {
+                            return ctx.fail(span, "loop invariant");
+                        };
+                        // The shared pass evaluates again what assigns such names.
+                        ctx.temps.borrow_mut()[holds - ctx.first_temp].name =
+                            format!("invariant${holds}");
+                        call_args.push(environment);
+                        t.op = Op::LoopInvariant;
+                        t.dst = ctx.slot(holds, vec![]);
+                        t.callee = ctx.function_index(ty::Instance::new_raw(def, args), span)?;
+                        t.target = target.as_usize();
+                    }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {
                         t.op = Op::Assume;
                         t.arg = ctx.operand(&arg.node)?;
@@ -10297,7 +10365,8 @@ encode_fields!(SwitchTarget { value, target, high });
 #[rustfmt::skip]
 encode_fields!(TypeInfo {
     kind, pointee, name, fields, field_names, length, discriminants, offsets,
-    align, untagged, niche_values, absent, uninhabited, niche_path, validity, size
+    align, untagged, niche_values, absent, uninhabited, niche_path, validity, size,
+    is_bucket
 });
 impl Encode for String {
     fn encode(&self, out: &mut Vec<u8>) {

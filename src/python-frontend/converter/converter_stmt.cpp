@@ -1203,6 +1203,15 @@ bool python_converter::annotation_yields_to_rhs(
   // sites, e.g. `a = heappop(h)` on a heap of tuples (#8359).
   if (inferred && tuple_handler_->is_tuple_type(rhs.type()))
     return true;
+  // CPython does not apply the annotation: a tuple keeps its own shape, as
+  // the loop unrolling writes `x: tuple[int] = item` for each item. Only on
+  // the straight-line spine, where no path skips the retype.
+  if (
+    block_nesting_ == function_body_depth_ + 1 &&
+    tuple_handler_->is_tuple_type(rhs.type()) &&
+    ast_node["annotation"].value("_type", std::string()) == "Subscript" &&
+    ast_node["annotation"]["value"].value("id", std::string()) == "tuple")
+    return true;
 
   return ast_node["annotation"].value("id", std::string()) == "Any" &&
          (inferred || ast_node.value("esbmc_synthesized", false) ||
@@ -10142,12 +10151,14 @@ symbolt *python_converter::resolve_subscript_base_symbol(
 {
   if (found || target.value("_type", "") != "Subscript")
     return found;
-  if (symbolt *enclosing = find_symbol_in_enclosing_scopes(name))
-    return enclosing;
-  // Storing into an element never binds the name, so it reads the global.
   symbol_id global = create_symbol_id();
-  global.set_function("");
   global.set_object(name);
+  // A `global` name skips the enclosing functions' locals (#13739).
+  if (!is_global_variable(global))
+    if (symbolt *enclosing = find_symbol_in_enclosing_scopes(name))
+      return enclosing;
+  // Storing into an element never binds the name, so it reads the global.
+  global.set_function("");
   return symbol_table_.find_symbol(global.to_string());
 }
 
