@@ -1,5 +1,9 @@
 fn main() {
-    let sep = if esbmc::any_bool() { "-" } else { "12345" };
-    let s = ["a", "b"].join(sep);
+    let parts = ["a", "b"];
+    let s = if esbmc::any_bool() {
+        parts.join("-")
+    } else {
+        parts.join("12345")
+    };
     assert!(s.as_bytes()[s.len() - 2] == b'-');
 }

@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  assertion failed: s\.len\(\) == 3$
+^  assertion failed: s\.as_bytes\(\)\[1\] == b'b'$
 ^VERIFICATION FAILED$

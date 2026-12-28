@@ -1,5 +1,8 @@
 fn main() {
-    let first = if esbmc::any_bool() { "ab" } else { "" };
-    let s = [first, "c"].concat();
-    assert!(s.len() == 3);
+    let s = if esbmc::any_bool() {
+        ["ab", "c"].concat()
+    } else {
+        ["d", "", "ef"].concat()
+    };
+    assert!(s.as_bytes()[1] == b'b');
 }

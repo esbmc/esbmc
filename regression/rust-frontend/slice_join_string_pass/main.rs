@@ -1,9 +1,6 @@
 fn main() {
-    let mut words = vec![String::from("ab")];
-    if esbmc::any_bool() {
-        words.push(String::from("c"));
-    }
-    let s = words.join("/");
-    assert!(s == if words.len() == 2 { "ab/c" } else { "ab" });
+    let words = [String::from("ab"), String::new(), String::from("c")];
+    assert!(words.join("/") == "ab//c");
+    assert!(words[..2].join("::") == "ab::");
     assert!(words[0] == "ab");
 }

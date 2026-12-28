@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-^  assertion failed: words\.join\("/"\) == "ab/c"$
+^  assertion failed: s\.len\(\) == 4$
 ^VERIFICATION FAILED$

@@ -284,7 +284,7 @@ limitations.
 | `{:?}` of `str`, `String` and `char`, with core's escapes, in `format!`, `write!` and derived `Debug` impls (esbmc#13627) | `Append` of `runtime.rs` with the style `?`. An escape is written to the end of a 10-byte array at constant indices, then appended as one piece, as are the characters between two escapes, so that the `String` grows as in std. core's `is_printable` and `is_grapheme_extended` have neither MIR nor tables in the exported metadata: `escapes.rs` lists the 905 ranges, lowered to `and2t`/`or2t` of unsigned `lessthanequal2t`, without a branch or an array | supported (this PR) | `format_debug_{str,char,unicode,options,text_capacity,char_any,char_symbolic,str_symbolic}_*`, `format_derived_text_*`, `format_derived_text_pretty_*`, `string_write_debug_text_*`, `string_write_debug_char_symbolic_*`, `to_string_debug_text_*`, `unsupported_char_escape_debug` | text whose length symex does not know unwinds without bound, as with `{}`. A symbolic `char` written to a `String`, also as a field of a derived impl, is out of reach of Z3 (60 s). `escape_debug`, `escape_default` and `escape_unicode` called by the crate are rejected |
 | `{:?}` and `{:#?}` of arrays, slices, `Vec`, `VecDeque`, `LinkedList`, `BinaryHeap`, `BTreeSet` and the iterators of a `BTreeMap`, in `format!`, `write!` and derived `Debug` impls; `Formatter`'s `debug_list` and `debug_set` with `entry`, `entries`, `finish` and `finish_non_exhaustive` (esbmc#13627) | core's and alloc's impls are rustc's MIR. `DebugList` and `DebugSet` are those of the same name in `runtime.rs`, around one `DebugInner`: `struct_type2t` with a pointer to the `Formatter`, the `fmt::Result` and whether there was an entry. `expand_debug` calls `entry::<T>` for a `&dyn Debug` cast in the same body, as it does `field` | supported (this PR) | `format_debug_{array,slice,vec,nested,vec_deque,linked_list,binary_heap,btree_set,btree_keys}_*`, `format_debug_list_*` (`format_debug_list_text_*` for text and `char`), `format_derived_list_*`, `format_builder_{list,set}_*`, `format_builder_list_{empty,pretty,error_entries}_*`, `format_builder_reused_list_*`, `string_write_debug_list_*`, `unsupported_format_debug_{map,hash_set,list_float}`, `unsupported_debug_list_dyn`, `unsupported_print_debug_list` | the pieces are core's, so the `String` grows as in std, and `entries` takes every element, also after an `Err`. Rejected: elements of floats, `debug_map` (`BTreeMap`, `HashMap`), `HashSet`, a `&dyn Debug` in a variable. A list of symbolic length needs `--incremental-bmc`, and Z3 gives no verdict for one (`format_debug_list_length_*`, pinned to Bitwuzla) |
 | `esbmc::loop_invariant(\|\| condition)` right before a loop of the crate, checked with `--loop-invariant-check` | `rust_opt::loop_invariant`: a call of the closure on a copy of its environment (`code_function_call2t`) and `__ESBMC_loop_invariant` of the result; the shared pass repeats the call at each check. Nothing is emitted unless an invariant option is on. No irep2 extension | supported (PR vrs/loop-invariant) | `loop_invariant_*`, `unsupported_loop_invariant_fn` | one call per loop, an earlier one is dropped with a warning; a closure that may write memory is rejected; a loop that may free memory, or writes through a pointer the havoc cannot follow, is unwound, with a warning; a slice reference or an enum that the loop reassigns gives a false alarm |
-| `concat` and `join` of slices of strings, slices, arrays and `Vec`s | alloc's MIR | in progress (this PR) | | |
+| `concat` and `join` of slices of strings (any `Borrow<str>`), slices, arrays and `Vec`s; `copy_from_slice` and core's other copies of `MaybeUninit`s of integers | alloc's own MIR, with its overflow and bounds panics. `join` of strings copies `MaybeUninit<u8>`s, a `union_type2t`: the checked element loop of `ptr::copy_nonoverlapping`, `code_assign2t` through a `dereference2t` for each | supported (this PR) | `slice_concat_*`, `slice_join_*`, `core_uninit_copy_*`, `unsupported_slice_repeat` | an uninitialised element may be copied and stays uninitialised (`core_uninit_copy_read_fail`). A `Borrow` impl whose second answer is longer than its first panics, as in std (`slice_join_borrow_grows_fail`). A string whose length symex cannot fold, such as one held in a `Vec` or chosen by a nondet value, gets no verdict: the copy loop is unwound without bound, as for `push_str` and `String::clone` before. `repeat` and the deprecated `connect` are rejected |
 
 ## Kani suite
 
@@ -7373,3 +7373,35 @@ No irep2 extension, no FFI change, no C++ change and no shared code.
 - Limitations: those in the matrix row. Two `extern` calls with equal arguments may return different values.
 - Next run: `&mut T` and `*mut T` arguments, whose pointee the call may write; the C sources of `extern` functions need mixed-language
   input, which the frontend rejects.
+
+## `concat` and `join` of slices increment
+
+The driver admits alloc's bodies and models core's copies of `MaybeUninit`s of integers, which `join` of strings makes. No
+irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 24): 20 `slice_{concat,join}_*`, 3 `core_uninit_copy_*`, `unsupported_slice_repeat`.
+- GOTO (`slice_join_str_fail`, `copy_from_slice_impl::<MaybeUninit<u8>>`): `ASSERT count <= 9223372036854775807`, the
+  `copy_nonoverlapping` overlap assertion, `3: IF const#14 >= count THEN GOTO 4`, `ASSIGN dst[const#14]=src[const#14]`,
+  `ASSIGN const#14=const#14 + 1`, `GOTO 3`. Before, it was `ASSERT 0 // copy_nonoverlapping is not modelled`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): run in progress.
+- The driver writes the same MIR as master `c79103572` for the 3088 older fixtures, or the same rejection.
+- Native oracle: 21/23 agree, with the counterexamples of either solver. The other 2, `core_uninit_copy_read_fail` and
+  `slice_join_dangling_fail`, are undefined behaviour without the same panic; Miri (nightly-2026-05-01) reports both.
+- Kani 0.69.0 (`KANI_UNWIND` in `run_oracle.py`): 17/22 agree. It fails `slice_join_dangling_fail`,
+  `slice_concat_len_overflow_fail`, `slice_join_borrow_grows_fail` and `slice_join_len_overflow_fail` too, but names the check
+  differently or at a line of the library, and does not check `core_uninit_copy_read_fail`. It has no leak check for
+  `slice_concat_leak_fail`.
+- Mutation: each of the 8 admitted paths, removed, rejects at least 2 fixtures; without the `MaybeUninit` copies
+  `core_uninit_copy_*`, `slice_join_{str,string}_pass` and `slice_join_borrow_grows_fail` fail under both solvers.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses): `Refs/main` and `FunctionSymbols/issue1243`
+  (`example3`) now lower and match Kani's verdict under both solvers. The others lower to the same MIR. Conversion only:
+
+| Outcome (per harness) | master `c79103572` | this PR |
+|---|---|---|
+| lowered | 347 (42.9%) | 349 (43.1%) |
+| rejected by the frontend | 29 (3.6%) | 27 (3.3%) |
+| rejected by rustc | 433 (53.5%) | 433 (53.5%) |
+
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: bound the copy loop by the size of the object when a length is symbolic, so that strings held in a `Vec` get a verdict.
