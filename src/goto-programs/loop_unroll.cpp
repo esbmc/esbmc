@@ -1,7 +1,9 @@
 #include <goto-programs/loop_unroll.h>
 #include <util/base/prefix.h>
 #include <util/expr/type_byte_size.h>
+#include <algorithm>
 #include <limits>
+#include <optional>
 
 bool unsound_loop_unroller::runOnLoop(loopst &loop, goto_programt &goto_program)
 {
@@ -99,6 +101,13 @@ static bool assigns(
   return false;
 }
 
+static bool
+declares(const goto_programt::instructiont &i, const expr2tc &symbol)
+{
+  return i.is_decl() &&
+         to_code_decl2t(i.code).value == to_symbol2t(symbol).thename;
+}
+
 /// True if symbol is declared in goto_program and no instruction there takes
 /// its address, so only a direct write in this function can change it.
 static bool
@@ -109,8 +118,7 @@ is_unaliased_local(const expr2tc &symbol, const goto_programt &goto_program)
   {
     if (takes_address_of(i.code, symbol) || takes_address_of(i.guard, symbol))
       return false;
-    declared |= i.is_decl() &&
-                to_code_decl2t(i.code).value == to_symbol2t(symbol).thename;
+    declared |= declares(i, symbol);
   }
   return declared;
 }
@@ -134,6 +142,50 @@ static bool only_back_edge_repeats(
         (body.count(&*target) && !body.count(&*it)))
         return false;
   return true;
+}
+
+/// The value the loop's limit has at its head: the limit itself if it is a
+/// constant, or c if it is a local whose only assignment in the function is
+/// `limit = c` and that assignment reaches the head along a path no jump can
+/// enter (#1031).
+static std::optional<BigInt> loop_limit(
+  const expr2tc &limit,
+  goto_programt::const_targett head,
+  goto_programt::const_targett back_edge,
+  const goto_programt &goto_program)
+{
+  if (is_constant_int2t(limit))
+    return to_constant_int2t(limit).value;
+  if (!is_symbol2t(limit) || !is_unaliased_local(limit, goto_program))
+    return std::nullopt;
+
+  // Walk back from the head to the nearest write of limit. No instruction in
+  // between may be a jump target, so every entry into the loop passes it.
+  const auto first = goto_program.instructions.begin();
+  const auto last = goto_program.instructions.end();
+  auto write = head;
+  do
+  {
+    if (write == first || (write != head && write->is_target()))
+      return std::nullopt;
+    --write;
+  } while (!assigns(write, std::next(write), limit) &&
+           !declares(*write, limit));
+
+  if (!write->is_assign())
+    return std::nullopt;
+  expr2tc value = to_code_assign2t(write->code).source;
+  simplify(value);
+
+  // No other assignment anywhere, and no fresh declaration inside the loop,
+  // so limit keeps that value on every iteration.
+  if (
+    !is_constant_int2t(value) || assigns(first, write, limit) ||
+    assigns(std::next(write), last, limit) ||
+    std::any_of(
+      head, back_edge, [&limit](const auto &i) { return declares(i, limit); }))
+    return std::nullopt;
+  return to_constant_int2t(value).value;
 }
 
 int bounded_loop_unroller::get_loop_bounds(
@@ -166,13 +218,16 @@ int bounded_loop_unroller::get_loop_bounds(
     if (!is_lessthan2t(cond) && !is_lessthanequal2t(cond))
       return -1;
 
-    if (
-      !is_symbol2t(*cond->get_sub_expr(0)) ||
-      !is_constant_int2t(*cond->get_sub_expr(1)))
+    const std::optional<BigInt> limit = loop_limit(
+      *cond->get_sub_expr(1),
+      loop.get_original_loop_head(),
+      loop.get_original_loop_exit(),
+      goto_program);
+    if (!is_symbol2t(*cond->get_sub_expr(0)) || !limit)
       return -1;
 
     symbol = *cond->get_sub_expr(0);
-    k = to_constant_int2t(*cond->get_sub_expr(1)).value;
+    k = *limit;
     if (is_lessthanequal2t(cond))
       k += 1;
   }

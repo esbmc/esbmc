@@ -340,6 +340,17 @@ bool configt::set(const cmdlinet &cmdline)
   return false;
 }
 
+/* The name configt::this_architecture gives a host its chain does not list:
+ * RISC-V, told apart by its register width, or "unknown" for something new.
+ * Kept out of that chain, which is already over the complexity gate. */
+#if defined(__riscv) && __riscv_xlen == 64
+#  define ESBMC_OTHER_HOST_ARCH "riscv64"
+#elif defined(__riscv)
+#  define ESBMC_OTHER_HOST_ARCH "riscv32"
+#else
+#  define ESBMC_OTHER_HOST_ARCH "unknown"
+#endif
+
 std::string configt::this_architecture()
 {
   std::string this_arch;
@@ -355,13 +366,13 @@ std::string configt::this_architecture()
   this_arch = "alpha";
 #elif __thumb__
 #  if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  this_arch = "thumbeb"
+  this_arch = "thumbeb";
 #  else
   this_arch = "thumb";
 #  endif
 #elif __aarch64__
 #  if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  this_arch = "aarch64_be"
+  this_arch = "aarch64_be";
 #  else
   this_arch = "aarch64";
 #  endif
@@ -423,8 +434,7 @@ std::string configt::this_architecture()
 #elif _WIN32
   this_arch = "i386";
 #else
-  // something new and unknown!
-  this_arch = "unknown";
+  this_arch = ESBMC_OTHER_HOST_ARCH;
 #endif
 
   return this_arch;
