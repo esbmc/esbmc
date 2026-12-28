@@ -2638,6 +2638,14 @@ bool __ESBMC_set_discard(
   return __ESBMC_list_remove_first(s, item, item_type_id, item_size);
 }
 
+bool __ESBMC_list_lt(
+  const PyListObject *l1,
+  const PyListObject *l2,
+  int type_flag,
+  size_t float_type_id);
+
+// type_flag is that of __ESBMC_list_lt, or 4 plus the flag of the inner
+// lists for a list of lists, which compare as __ESBMC_list_lt does.
 void __ESBMC_list_sort(PyListObject *l, int type_flag, uint64_t float_type_id)
 {
   if (!l || l->size <= 1)
@@ -2669,7 +2677,13 @@ void __ESBMC_list_sort(PyListObject *l, int type_flag, uint64_t float_type_id)
       // does not fold, so leading with it made every numeric comparison also
       // symex the memcmp below and unwind its byte loop to --unwind (#7361's
       // defect class, docs/roadmap/symex-dead-work-cost-plan.md §3).
-      if (type_flag != 2)
+      if (type_flag >= 4)
+        prev_greater = __ESBMC_list_lt(
+          *(const PyListObject **)tmp.value,
+          *(const PyListObject **)prev->value,
+          type_flag - 4,
+          float_type_id);
+      else if (type_flag != 2)
       {
         // Numeric list: no lexicographic arm. The frontend widens every
         // numeric element to 8 bytes (bools arrive as bool_as_long), so the
