@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion !isinf\(f\)$
+^VERIFICATION FAILED$
