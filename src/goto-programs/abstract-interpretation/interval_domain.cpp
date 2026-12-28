@@ -1336,16 +1336,16 @@ bool interval_domaint::join(
 
   // A recursive call also closes one where it returns. Most calls that return
   // are not recursive, so they must not use up the limit of a loop head.
-  unsigned *const changes = closes_cycle              ? &cycle_changes
-                            : from->is_end_function() ? &return_changes
-                                                      : nullptr;
+  // Any other join is never widened.
+  unsigned uncounted = 0;
+  unsigned &changes = closes_cycle              ? cycle_changes
+                      : from->is_end_function() ? return_changes
+                                                : uncounted;
   const unsigned limit =
     widening_extrapolate && closes_cycle ? fixpoint_limit : last_resort_limit;
 
-  const bool result =
-    join(*intervals, *b.intervals, changes && *changes >= limit);
-  if (result && changes)
-    ++*changes;
+  const bool result = join(*intervals, *b.intervals, changes >= limit);
+  changes += result;
   return result;
 }
 
