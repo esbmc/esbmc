@@ -772,6 +772,27 @@ public:
     const exprt &rhs,
     const nlohmann::json &element);
 
+  /// `xs *= n` repeats xs in place, so an alias of xs sees the new items;
+  /// `xs * n` builds a new list.
+  exprt build_repeat_list_call(
+    const nlohmann::json &left_node,
+    const nlohmann::json &right_node,
+    const exprt &lhs,
+    const exprt &rhs);
+
+  /// The list the augmented assignment @p element updates in place, @p lhs
+  /// being its target: the target's symbol, or for an attribute a temp that
+  /// points at the same list. Null for any other statement or target.
+  const symbolt *
+  in_place_target(const exprt &lhs, const nlohmann::json &element);
+
+  /// Replaces the items of @p target with those of @p result, a list built
+  /// apart from it, keeping @p target the same object.
+  void replace_items(
+    const symbolt &target,
+    const exprt &result,
+    const nlohmann::json &element);
+
   // Build: result = lhs + rhs   (concatenation)
   exprt build_concat_list_call(
     const exprt &lhs,

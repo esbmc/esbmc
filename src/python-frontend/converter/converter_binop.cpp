@@ -7046,7 +7046,7 @@ exprt python_converter::handle_list_operations(
     if (is_right)
       return nil_exprt();
     python_list list(*this, element);
-    return list.list_repetition(left, right, lhs, rhs);
+    return list.build_repeat_list_call(left, right, lhs, rhs);
   }
 
   return nil_exprt();
