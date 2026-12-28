@@ -28,7 +28,9 @@ struct PyConstValue
   // Element storage for both TUPLE and LIST values; `kind` disambiguates so
   // that (1,) and [1] never compare equal (Python semantics).
   std::vector<PyConstValue> tuple_val;
-  // A STRING made from bytes: bytes methods take only C whitespace.
+  // A STRING made from bytes: bytes methods take only C whitespace, an item
+  // of it is an int, and it never equals a str. Every fold that yields bytes
+  // must keep this set.
   bool from_bytes = false;
 
   static PyConstValue make_none()

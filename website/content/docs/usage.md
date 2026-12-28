@@ -2508,6 +2508,11 @@ one-shot batch mode:
 | Bitwuzllob | `--bitwuzllob` |
 | NeuroSym | `--neurosym` |
 
+A backend works only if it was built into the binary: `--list-solvers` prints
+the ones a binary has, and [SMT solvers](/docs/setup#smt-solvers) lists them for
+each release archive. Only the SMTLIB, Bitwuzllob and NeuroSym backends run an
+external program; the others never use a solver executable on `PATH`.
+
 Bitwuzllob and NeuroSym are one-shot subprocess backends: ESBMC renders the
 formula to an SMT-LIB2 file and runs an external program on it in batch mode —
 `mallob` in mono mode (Bitwuzla on the massively parallel Mallob platform) for
