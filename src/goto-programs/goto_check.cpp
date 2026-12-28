@@ -44,7 +44,7 @@ public:
         options.get_bool_option("unsigned-underflow-check")),
       enable_fp_overflow_check(
         (options.get_bool_option("fp-overflow-check") ||
-         options.get_bool_option("overflow-check")) &&
+         enable_overflow_check) &&
         !options.get_bool_option("no-fp-overflow-check")),
       enable_ub_shift_check(options.get_bool_option("ub-shift-check")),
       enable_nan_check(options.get_bool_option("nan-check")),
@@ -539,9 +539,9 @@ static expr2tc no_overflow_claim(const expr2tc &expr)
 /// minimum exactly when its first operand is negative, a product exactly when
 /// the operand signs differ; unsigned arithmetic underflows only by subtracting
 /// or negating past zero, where every overflow is an underflow.
-static expr2tc no_underflow_claim(const expr2tc &expr)
+static expr2tc no_underflow_claim(const expr2tc &expr, bool is_signed)
 {
-  if (!is_signedbv_type(expr->type))
+  if (!is_signed)
     return is_sub2t(expr) || is_neg2t(expr) ? no_overflow_claim(expr)
                                             : expr2tc();
   if (!is_add2t(expr) && !is_sub2t(expr) && !is_mul2t(expr))
@@ -595,37 +595,31 @@ void goto_checkt::overflow_check(
 
   // --unsigned-overflow-check extends the signed check to unsigned types;
   // --ub-shift-check covers the overflow of a signed left shift only.
+  const bool shift_overflows = enable_ub_shift_check && is_shl2t(expr);
   const bool full =
-    config.language.lid == language_idt::SOLIDITY
-      ? enable_overflow_check || enable_unsigned_overflow_check ||
-          enable_ub_shift_check
-    : is_signed ? enable_overflow_check || enable_unsigned_overflow_check ||
-                    (enable_ub_shift_check && is_shl2t(expr))
-                : enable_unsigned_overflow_check;
-  if (full)
+    enable_unsigned_overflow_check ||
+    (config.language.lid == language_idt::SOLIDITY
+       ? enable_overflow_check || enable_ub_shift_check
+       : is_signed && (enable_overflow_check || shift_overflows));
+  if (full || reverts)
   {
     const expr2tc claim = no_overflow_claim(expr);
-    add_guarded_claim(
-      claim,
-      "arithmetic overflow on " + get_expr_id(expr),
-      "overflow",
-      loc,
-      guard);
+    if (full)
+      add_guarded_claim(
+        claim,
+        "arithmetic overflow on " + get_expr_id(expr),
+        "overflow",
+        loc,
+        guard);
     if (reverts)
       add_revert_assumption(claim, loc, guard);
-    return;
-  }
-
-  if (reverts)
-  {
-    add_revert_assumption(no_overflow_claim(expr), loc, guard);
     return;
   }
 
   if (!(is_signed ? enable_signed_underflow_check
                   : enable_unsigned_underflow_check))
     return;
-  const expr2tc no_underflow = no_underflow_claim(expr);
+  const expr2tc no_underflow = no_underflow_claim(expr, is_signed);
   if (!is_nil_expr(no_underflow))
     add_guarded_claim(
       no_underflow,
