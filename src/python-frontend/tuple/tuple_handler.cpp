@@ -733,6 +733,9 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
     symbolt *added_temp =
       converter_.symbol_table().move_symbol_to_context(temp_symbol);
     exprt temp_var = build_symbol(*added_temp);
+    if (const std::string ret = converter_.returned_list_id(rhs); !ret.empty())
+      converter_.get_element_type_registry().assign_from(
+        ret, temp_sid.to_string());
 
     if (rhs.is_function_call())
     {
