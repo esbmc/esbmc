@@ -2,7 +2,7 @@
 
 #include <goto-programs/goto_functions.h>
 #include <util/config/options.h>
-#include <util/symtab/context.h>
+#include <util/symtab/namespace.h>
 
 #include <string>
 
@@ -27,6 +27,6 @@ struct static_reachability_resultt
 ///    dropped by the frontend, as for every other check.
 ///  - claims that symex adds, such as pointer checks, are not covered.
 static_reachability_resultt static_reachability_check(
-  goto_functionst goto_functions,
-  contextt &context,
+  const goto_functionst &goto_functions,
+  const namespacet &ns,
   const optionst &options);

@@ -290,7 +290,7 @@ static void answer_static_reachability_check(
   const cmdlinet &cmdline,
   optionst &options,
   const goto_functionst &goto_functions,
-  contextt &context)
+  const namespacet &ns)
 {
   if (!cmdline.isset("static-reachability-check"))
     return;
@@ -319,10 +319,10 @@ static void answer_static_reachability_check(
     atol(options.get_option("total-stack-limit").c_str()) > 0)
     result.reason = "a stack limit is not covered";
   else
-    result = static_reachability_check(goto_functions, context, options);
+    result = static_reachability_check(goto_functions, ns, options);
   if (result.unreachable)
   {
-    write_correctness_witnesses(options, namespacet(context), goto_tracet());
+    write_correctness_witnesses(options, ns, goto_tracet());
     log_status("Static reachability check: no claim can fail");
   }
   else
@@ -958,7 +958,7 @@ bool esbmc_parseoptionst::process_goto_program(
     }
 
     answer_static_race_check(cmdline, goto_functions, context);
-    answer_static_reachability_check(cmdline, options, goto_functions, context);
+    answer_static_reachability_check(cmdline, options, goto_functions, ns);
 
     if (adds_race_assertions(cmdline))
     {

@@ -1095,7 +1095,7 @@ void interval_domaint::transform(
    * instruction is a function call!
    */
   if (from->is_end_function() && std::prev(to)->is_function_call())
-    apply_return(std::prev(to), ai, ns);
+    apply_return(std::prev(to), ai);
 
   if (to->is_function_call())
   {
@@ -1110,18 +1110,16 @@ void interval_domaint::transform(
   }
 }
 
-/// The edge from the callee's END_FUNCTION back to @p call. A body is entered
-/// only through a direct call (see ai_baset::do_function_call_rec), and the
-/// caller is the function holding @p call, which an inlined instruction's
-/// own `function` does not name (#9500).
+/// The edge from the callee's END_FUNCTION back to @p call. The caller is the
+/// function holding @p call, which an inlined instruction's own `function` does
+/// not name (#9500).
 void interval_domaint::apply_return(
   goto_programt::const_targett call,
-  const ai_baset &ai,
-  const namespacet &ns)
+  const ai_baset &ai)
 {
   const code_function_call2t &code = to_code_function_call2t(call->code);
   const irep_idt &caller = ai.function_of(call);
-  const irep_idt &callee = to_symbol2t(code.function).thename;
+  const irep_idt &callee = ai.callee_of(code);
 
   // The callee's exit state may hold a nested activation's values for the
   // caller's own locals.
@@ -1129,13 +1127,19 @@ void interval_domaint::apply_return(
   {
     for (const expr2tc &decl : *locals)
       havoc_rec(decl);
-    havoc_arguments(caller, ns);
   }
   else
     restore_unwritten(call, callee, ai);
 
   if (is_nil_expr(code.ret))
     return;
+
+  // The targets of a function pointer may return different types.
+  if (!is_symbol2t(code.function))
+  {
+    havoc_target(code.ret, &ai);
+    return;
+  }
 
   // c:callee:ret is not tracked across a self-recursive return.
   if (caller == callee)

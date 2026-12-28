@@ -238,10 +238,7 @@ public:
   void havoc_arguments(const irep_idt &function_id, const namespacet &ns);
   /// Binds each parameter of the function @p call enters to its argument.
   void assign_call_parameters(const code_function_call2t &call);
-  void apply_return(
-    goto_programt::const_targett call,
-    const ai_baset &ai,
-    const namespacet &ns);
+  void apply_return(goto_programt::const_targett call, const ai_baset &ai);
 
   /// Forget what a body-less call that symex models may write through its
   /// pointer arguments (#8083).
