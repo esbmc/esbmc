@@ -23,3 +23,4 @@ regression/python/ragged_tuple_literal_param_names_fail
 regression/python/ragged_tuple_literal_truth
 regression/python/ragged_tuple_literal_truth_fail
 regression/python/ragged_tuple_literal_search
+regression/python/ragged_tuple_literal_search_fail
