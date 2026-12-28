@@ -74,6 +74,14 @@ public:
   bool preprocess_def_method_calls(const Json &node, bool in_class);
   std::vector<std::pair<std::string, std::string>>
   preprocess_receiver_method_calls(bool inside_functions = false);
+  /// A call and the type of the argument it passes a parameter.
+  using site_typet = std::pair<Json *, std::string>;
+  using call_sitest =
+    std::map<std::pair<Json *, size_t>, std::vector<site_typet>>;
+  std::vector<std::pair<std::string, std::string>> split_static_method_calls(
+    const std::map<std::pair<Json *, size_t>, std::set<std::string>> &seen,
+    const std::map<Json *, std::pair<std::string, std::string>> &owner,
+    const call_sitest &sites);
   void retype_methods_called_on_receivers();
   bool preprocess_self_method_calls();
   void settle_self_method_calls();
