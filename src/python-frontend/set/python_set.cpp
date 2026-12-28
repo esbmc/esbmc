@@ -555,7 +555,7 @@ exprt python_set::get_from_iterable(
            ? build_symbol(set_symbol)
            : build_address_of(build_symbol(set_symbol)),
          build_symbol(*elem_obj_sym),
-         from_integer(BigInt(0), size_type()),
+         float_type_id(converter_),
          from_integer(BigInt(0), int_type())});
       push_call.location() = loc;
       push_block.copy_to_operands(
