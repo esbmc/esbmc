@@ -873,10 +873,15 @@ expr2tc goto_symext::printf_return_length(
 
 void goto_symext::assume_printf_length(
   const expr2tc &retval,
-  const expr2tc &len)
+  const expr2tc &len,
+  bool may_fail)
 {
-  if (!is_nil_expr(retval) && !is_nil_expr(len))
-    assume(equality2tc(retval, len));
+  if (is_nil_expr(retval) || is_nil_expr(len))
+    return;
+  expr2tc is_length = equality2tc(retval, len);
+  if (may_fail)
+    is_length = or2tc(is_length, lessthan2tc(retval, gen_zero(retval->type)));
+  assume(is_length);
 }
 
 void goto_symext::assume_printf_range(
@@ -888,7 +893,7 @@ void goto_symext::assume_printf_range(
   expr2tc in_range = and2tc(
     greaterthanequal2tc(retval, constant_int2tc(retval->type, lo)),
     lessthanequal2tc(retval, constant_int2tc(retval->type, hi)));
-  // asprintf still returns -1 when its allocation fails.
+  // A failed call returns -1.
   if (may_fail)
     in_range =
       or2tc(in_range, equality2tc(retval, constant_int2tc(retval->type, -1)));
@@ -1014,6 +1019,23 @@ void goto_symext::assign_printf_percent_n(const printf_formattert &formatter)
       count = typecast2tc(count_type, nondet);
     }
     symex_assign(code_assign2tc(dereference2tc(count_type, pn.target), count));
+  }
+}
+
+/// Whether a call of `kind` may return -1: an allocation can fail, and so can
+/// output to a stream or a descriptor (C11 7.21.6.1p14).
+static bool printf_may_fail(printf_kindt kind)
+{
+  switch (kind)
+  {
+  case printf_kindt::ASPRINTF:
+  case printf_kindt::VASPRINTF:
+  case printf_kindt::FPRINTF:
+  case printf_kindt::DPRINTF:
+  case printf_kindt::VFPRINTF:
+    return true;
+  default:
+    return false;
   }
 }
 
@@ -1253,6 +1275,8 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
   const expr2tc output_len =
     printf_return_length(lhs, to_code_printf2t(rhs), fmt_idx);
 
+  const bool may_fail = printf_may_fail(new_rhs.kind);
+
   // The value assigned to the return lvalue, nil when the result is discarded.
   // Needed below to keep the asprintf/vasprintf *strp allocation off the
   // failure path.
@@ -1304,7 +1328,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     {
       const bool sound_bound = format_is_constant && printf_formatter.bounded;
       if (
-        sound_bound && !is_allocating &&
+        sound_bound && !may_fail &&
         printf_formatter.min_outlen == printf_formatter.max_outlen)
       {
         retval =
@@ -1327,19 +1351,18 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
             nondet,
             printf_formatter.min_outlen,
             printf_formatter.max_outlen,
-            is_allocating);
+            may_fail);
         else if (is_allocating)
           // -1 on allocation failure; cap success side at INT_MAX/2.
           assume_printf_range(nondet, -1, INT_MAX / 2, false);
         else
-          assume(greaterthanequal2tc(
-            nondet, constant_int2tc(int_type2(), BigInt(0))));
+          assume_printf_range(nondet, 0, INT_MAX, may_fail);
         symex_assign(code_assign2tc(lhs, nondet));
       }
     }
   }
 
-  assume_printf_length(retval, output_len);
+  assume_printf_length(retval, output_len, may_fail);
 
   if (is_allocating && !is_nil_expr(strp) && is_pointer_type(strp->type))
     symex_asprintf_buffer(strp, retval);
