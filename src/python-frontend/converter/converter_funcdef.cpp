@@ -7621,6 +7621,9 @@ void python_converter::get_function_definition(
   }
 
   scope_stack_.push_back("@F@" + func_name);
+  // The body's `global` declarations end with it. A method, or a function
+  // converted at its first call, left them to the code converted after it.
+  const std::vector<std::string> saved_globals = global_declarations;
 
   symbol_id id = create_symbol_id();
 
@@ -7909,6 +7912,7 @@ void python_converter::get_function_definition(
   pending_captures_ = std::move(captures);
   enclosing_function_node_ = enclosing_node;
 
+  global_declarations = saved_globals;
   scope_stack_.pop_back();
 
   // Restore caller function name

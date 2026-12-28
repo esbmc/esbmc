@@ -39,7 +39,9 @@ crate-local traits, those core traits and `Fn`/`FnMut`/`FnOnce` (dynamic calls, 
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
-`esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, `fn`
+`esbmc::assume` restricts it; `esbmc::loop_invariant(|| condition)` right before a loop of
+the crate states what holds whenever control reaches its head, which `--loop-invariant-check`
+proves and then uses in place of unwinding (one call per loop: join conditions with `&&`). Cargo projects, std and alloc calls other than those, `fn`
 pointers to a library `unsafe fn`, core
 functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls,
@@ -52,7 +54,7 @@ verification (`read of an invalid value`); so does reading
 a dangling reference or `Box` of a sized value, slice or `dyn` (`dereference failure`), any pointer to a `dyn` or to a struct that ends in one with the
 vtable of another trait (`read of an invalid value`), one of an
 uninhabited type (`read of an invalid value`) and memory
-that was never written (`read of uninitialised memory`). `COVERAGE.md`
+that was never written or is padding (`read of uninitialised memory`). `COVERAGE.md`
 records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:

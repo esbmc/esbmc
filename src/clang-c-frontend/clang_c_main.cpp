@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
@@ -94,8 +95,38 @@ bool clang_c_maint::atexit_may_register() const
   return found;
 }
 
+/// Appends to @p dest a call of each defined function the frontend marked with
+/// @p attribute, GCC's "#constructor" or "#destructor" and its priority.
+/// Constructors run by ascending priority, then in declaration order;
+/// destructors in the reverse of that order, as GCC and Clang emit them.
+void clang_c_maint::call_marked_functions(
+  codet &dest,
+  const irep_idt &attribute) const
+{
+  std::vector<std::pair<long, const symbolt *>> marked;
+  context.foreach_operand_in_order([&](const symbolt &s) {
+    const irep_idt &priority = s.get_type().get(attribute);
+    if (!priority.empty() && s.get_value().is_not_nil())
+      marked.emplace_back(std::stol(id2string(priority)), &s);
+  });
+  std::stable_sort(
+    marked.begin(), marked.end(), [](const auto &a, const auto &b) {
+      return a.first < b.first;
+    });
+  if (attribute == "#destructor")
+    std::reverse(marked.begin(), marked.end());
+
+  for (const auto &[priority, s] : marked)
+  {
+    code_function_callt call;
+    call.location() = s->location;
+    call.function() = symbol_expr(*s);
+    dest.move_to_operands(call);
+  }
+}
+
 // What exit() does after main returns: the atexit handlers (C11 7.22.4.4p4),
-// then any static-storage-duration destructors.
+// then any static-storage-duration destructors and GCC destructor functions.
 void clang_c_maint::add_exit_code(codet &dest, const locationt &location)
 {
   if (atexit_may_register())
@@ -109,6 +140,7 @@ void clang_c_maint::add_exit_code(codet &dest, const locationt &location)
   // exit() in the C library model calls this too.
   code_blockt destructors;
   static_lifetime_destroy(destructors);
+  call_marked_functions(destructors, "#destructor");
   const bool any = destructors.has_operands();
 
   symbolt *existing = context.find_symbol(static_destructors_id);
@@ -525,6 +557,7 @@ bool clang_c_maint::clang_main()
     symbol_exprt("c:@F@__ESBMC_pthread_end_main_hook");
 
   init_code.move_to_operands(thread_start_call);
+  call_marked_functions(init_code, "#constructor");
   init_code.move_to_operands(call);
   add_exit_code(init_code, symbol.location);
   init_code.move_to_operands(thread_end_call);

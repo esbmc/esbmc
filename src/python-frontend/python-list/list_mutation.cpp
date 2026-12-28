@@ -1019,26 +1019,85 @@ exprt python_list::build_add_list_call(
   const exprt &rhs,
   const nlohmann::json &element)
 {
-  if (element.value("_type", "") != "AugAssign")
-    return build_concat_list_call(lhs, rhs, element);
-  // An attribute target is held in a temp that points at the same list, as a
-  // method called on it is.
-  const symbolt *target =
-    lhs.is_symbol() ? converter_.symbol_table().find_symbol(lhs.identifier())
-    : lhs.id() == "member"
-      ? &converter_.create_tmp_symbol(element, "$attr_list$", lhs.type(), lhs)
-      : nullptr;
+  const symbolt *target = in_place_target(lhs, element);
   if (!target)
     return build_concat_list_call(lhs, rhs, element);
-  if (!lhs.is_symbol())
-  {
-    code_declt decl(build_symbol(*target));
-    decl.copy_to_operands(lhs);
-    decl.location() = converter_.get_location_from_decl(element);
-    converter_.add_instruction(decl);
-  }
   converter_.add_instruction(build_extend_list_call(*target, element, rhs));
   return lhs;
+}
+
+exprt python_list::build_repeat_list_call(
+  const nlohmann::json &left_node,
+  const nlohmann::json &right_node,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const symbolt *target = type_handler::is_list_type(lhs.type())
+                            ? in_place_target(lhs, list_value_)
+                            : nullptr;
+  const exprt repeated = list_repetition(left_node, right_node, lhs, rhs);
+  if (!target)
+    return repeated;
+  // tuple(xs) is held as a list too, and a tuple has no in-place *=: the name
+  // is bound to the repeated tuple, as in `t = t * n`.
+  symbolt &is_tuple = converter_.create_tmp_symbol(
+    list_value_, "$is_tuple$", bool_type(), exprt());
+  code_declt decl(build_symbol(is_tuple));
+  decl.copy_to_operands(build_is_tuple_call(build_symbol(*target)));
+  converter_.add_instruction(decl);
+  code_blockt in_place;
+  code_blockt *const outer = converter_.current_block;
+  converter_.current_block = &in_place;
+  replace_items(*target, repeated, list_value_);
+  converter_.current_block = outer;
+  code_ifthenelset guard;
+  guard.cond() = not_exprt(build_symbol(is_tuple));
+  guard.then_case() = in_place;
+  guard.location() = converter_.get_location_from_decl(list_value_);
+  converter_.add_instruction(guard);
+  return if_exprt(build_symbol(is_tuple), repeated, lhs);
+}
+
+const symbolt *
+python_list::in_place_target(const exprt &lhs, const nlohmann::json &element)
+{
+  if (element.value("_type", "") != "AugAssign")
+    return nullptr;
+  if (lhs.is_symbol())
+    return converter_.symbol_table().find_symbol(lhs.identifier());
+  if (lhs.id() != "member")
+    return nullptr;
+  // An attribute target is held in a temp that points at the same list, as a
+  // method called on it is.
+  const symbolt &target =
+    converter_.create_tmp_symbol(element, "$attr_list$", lhs.type(), lhs);
+  code_declt decl(build_symbol(target));
+  decl.copy_to_operands(lhs);
+  decl.location() = converter_.get_location_from_decl(element);
+  converter_.add_instruction(decl);
+  return &target;
+}
+
+void python_list::replace_items(
+  const symbolt &target,
+  const exprt &result,
+  const nlohmann::json &element)
+{
+  const symbolt *clear_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_clear");
+  assert(clear_func);
+  code_function_callt clear_call;
+  clear_call.function() = build_symbol(*clear_func);
+  clear_call.arguments().push_back(build_symbol(target));
+  clear_call.type() = empty_typet();
+  clear_call.location() = converter_.get_location_from_decl(element);
+  converter_.add_instruction(clear_call);
+  converter_.add_instruction(build_extend_list_call(target, element, result));
+  // The extend appended result's records to the old ones; target now holds
+  // result's items only.
+  if (result.is_symbol())
+    elem_types().assign_from(
+      result.identifier().as_string(), target.id.as_string());
 }
 
 exprt python_list::build_concat_list_call(
