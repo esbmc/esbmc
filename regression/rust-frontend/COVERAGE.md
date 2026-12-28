@@ -7387,16 +7387,19 @@ shared code.
   `1: write_literal(_30, _8)` with `{ 10 }`, `2: f=Formatter::deeper(_31)`, `_12=debug_value::<()>(key, _13)`.
 - The value continues the line of its key, in core through a `PadAdapter` state that both share; here its `Formatter` starts
   at 0, a length the output never has, so nothing is indented before its first text.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): @SUITE@
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 3104/3104, Z3 4.13.3 3084/3084;
   20 are pinned to Bitwuzla, 4 of them new: `format_debug_btree_map_symbolic_fail`, `format_debug_hash_map_order_fail` (no
   verdict in 120 s under Z3) and `format_debug_hash_set_order_{pass,fail}` (70 to 78 s). Unit tests: 997/997. Built with
-  LLVM 18.1.3.
+  LLVM 18.1.3. With master `1550d99d5` merged, which has `extern` functions, the 3103 fixtures from before the merge lower to the
+  same MIR; the 57 new ones and the 40 of that merge ran again (Bitwuzla 97/97, Z3 93/93).
 - The driver writes the same MIR as master `5d7fc285f` for its 2890 other fixtures that lower and the same rejection for the
   other 157, and the same for the 809 harnesses of the Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 319
   dropped: 342 lowered, 32 rejected by the frontend, 435 by rustc), so no harness changes outcome.
-- Native oracle: 54/54 agree with Bitwuzla's counterexamples@Z3O@. The order of std's hash tables is random, so
+- Native oracle: 54/54 agree with Bitwuzla's counterexamples, 26/26 with Z3's. The order of std's hash tables is random, so
   `format_debug_hash_{map,set}_order_*` are marked `random hasher`: the `_fail` ones ran until a panic, the `_pass` ones 10001 times.
-- @KANI@
+- Kani 0.69.0 (`unwind(40)`, 110 s and 7 GB each): 17/54 agree, one of them (`format_debug_btree_map_fail`) only with 13.5 GB. The 4 that
+  fail one of core's assertions on the order of calls fail in Kani at that assertion too, but Kani does not print its message. 33 have
+  no verdict: 16 time out, 3 run out of memory, and Kani's compiler panics on `RandomState` in the 14 with a hash table. None contradicts ESBMC.
 - Mutation (Bitwuzla): each of 23 mutants fails a fixture: a wrong separator, indent or line end; each assertion dropped, or
   checked after an `Err`; an `Err` ignored, or that ends `entries`; `has_fields` or `has_key` not kept; `finish_non_exhaustive` as `finish`;
   one entry only; a hash table as a list; a fixed iteration order. At first `format_debug_hash_map_order_fail` did not notice the
