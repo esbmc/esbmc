@@ -1580,6 +1580,207 @@ fn entries_move(tcx: TyCtxt<'_>) -> bool {
     static MOVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MOVE.get_or_init(|| crate_unsafe(tcx) || crate_raw_pointers(tcx))
 }
+// Whether `t` is `BuildHasherDefault`, whose hasher it returns.
+fn default_hasher<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    match t.kind() {
+        ty::Adt(def, args)
+            if tcx.crate_name(def.did().krate).as_str() == "core"
+                && tcx.item_name(def.did()).as_str() == "BuildHasherDefault" =>
+        {
+            Some(args.type_at(0))
+        }
+        _ => None,
+    }
+}
+// Whether an expression or binding of the crate has a type with `BuildHasherDefault`
+// in it. One named only through an associated type is not found, and
+// `model_instance` rejects a map with it.
+fn names_hasher(tcx: TyCtxt<'_>) -> bool {
+    static NAMES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NAMES.get_or_init(|| {
+        tcx.hir_body_owners().any(|id| {
+            let types = tcx.typeck(id).node_types().items_in_stable_order();
+            types.iter().any(|(_, t)| {
+                t.walk()
+                    .filter_map(|arg| arg.as_type())
+                    .any(|t| default_hasher(tcx, t).is_some())
+            })
+        })
+    })
+}
+// Whether a call of `root` always has the same outcome for equal arguments and leaves
+// no trace: it reads no static that can change, no address and no unknown value.
+fn pure_call<'tcx>(tcx: TyCtxt<'tcx>, root: ty::Instance<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let pointer = |t: Ty<'tcx>| t.is_any_ptr();
+    let leads = |t: Ty<'tcx>| pointer(t) || reaches(tcx, t, pointer) != Some(false);
+    let shared = |t: Ty<'tcx>| {
+        let cell = |t: Ty<'tcx>| matches!(t.kind(), ty::Adt(def, _) if def.is_unsafe_cell());
+        cell(t) || reaches(tcx, t, cell) != Some(false)
+    };
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut work = vec![root];
+    while let Some(instance) = work.pop() {
+        if matches!(instance.def, ty::InstanceKind::Intrinsic(_)) {
+            // Its arguments are functions that it calls.
+            if tcx.item_name(instance.def_id()).as_str() == "const_eval_select" {
+                return false;
+            }
+            continue;
+        }
+        // The iterator of a slice compares pointers into that slice, and keeps a count
+        // instead of its end if the elements are zero-sized.
+        let iterates = tcx.crate_name(instance.def_id().krate).as_str() == "core"
+            && tcx
+                .def_path(instance.def_id())
+                .to_string_no_crate_verbose()
+                .starts_with("::slice::iter::");
+        if matches!(instance.def, ty::InstanceKind::Virtual(..))
+            || tcx.is_foreign_item(instance.def_id())
+            || tcx.crate_name(instance.def_id().krate).as_str() == "esbmc"
+            || matches!(instance.def, ty::InstanceKind::Item(def) if !tcx.is_mir_available(def))
+        {
+            return false;
+        }
+        let body = instance.instantiate_mir_and_normalize_erasing_regions(
+            tcx,
+            env,
+            ty::EarlyBinder::bind(tcx.instance_mir(instance.def).clone()),
+        );
+        if body.local_decls.iter().any(|decl| shared(decl.ty)) {
+            return false;
+        }
+        let ty_of = |op: &Operand<'tcx>| op.ty(&body.local_decls, tcx);
+        for block in body.basic_blocks.iter() {
+            for statement in &block.statements {
+                let StatementKind::Assign(assignment) = &statement.kind else {
+                    continue;
+                };
+                let known = match &assignment.1 {
+                    Rvalue::Cast(CastKind::PointerExposeProvenance, ..)
+                    | Rvalue::ThreadLocalRef(_) => false,
+                    Rvalue::Cast(CastKind::Transmute, op, to) => {
+                        iterates || !leads(ty_of(op)) || leads(*to)
+                    }
+                    // The bytes of a pointer hold its address.
+                    Rvalue::Cast(CastKind::PtrToPtr, op, to) => {
+                        let pointee = |t: Ty<'tcx>| t.builtin_deref(true).is_some_and(leads);
+                        !pointee(ty_of(op)) || pointee(*to)
+                    }
+                    Rvalue::BinaryOp(op, operands) => {
+                        iterates || *op == BinOp::Offset || !pointer(ty_of(&operands.0))
+                    }
+                    _ => true,
+                };
+                if !known {
+                    return false;
+                }
+            }
+            let next = match &block.terminator().kind {
+                TerminatorKind::InlineAsm { .. } => return false,
+                TerminatorKind::Drop { place, .. } => {
+                    let t = place.ty(&body.local_decls, tcx).ty;
+                    if !t.needs_drop(tcx, env) {
+                        continue;
+                    }
+                    ty::Instance::resolve_drop_in_place(tcx, t)
+                }
+                TerminatorKind::Call { func, target, .. } => {
+                    let &ty::FnDef(def, args) = ty_of(func).kind() else {
+                        return false;
+                    };
+                    // A panic ends the run. core's checks of its preconditions look at
+                    // addresses, but only to decide whether to panic.
+                    if target.is_none() && !def.is_local()
+                        || !def.is_local() && tcx.item_name(def).as_str() == "precondition_check"
+                    {
+                        continue;
+                    }
+                    match ty::Instance::try_resolve(tcx, env, def, args) {
+                        Ok(Some(callee)) => callee,
+                        _ => return false,
+                    }
+                }
+                _ => continue,
+            };
+            if seen.insert(next) {
+                work.push(next);
+            }
+        }
+        let mut constants = PureConstants { tcx, pure: true };
+        rustc_middle::mir::visit::Visitor::visit_body(&mut constants, &body);
+        if !constants.pure {
+            return false;
+        }
+    }
+    true
+}
+// Finds constants that are or may hold the address of a static whose value can change.
+struct PureConstants<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    pure: bool,
+}
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for PureConstants<'tcx> {
+    fn visit_const_operand(
+        &mut self,
+        constant: &rustc_middle::mir::ConstOperand<'tcx>,
+        _: rustc_middle::mir::Location,
+    ) {
+        let tcx = self.tcx;
+        let holds_raw = |t: Ty<'tcx>| {
+            t.is_raw_ptr() || reaches(tcx, t, |t| t.is_raw_ptr()) != Some(false)
+        };
+        self.pure &= match constant.check_static_ptr(tcx) {
+            Some(id) => {
+                let env = ty::TypingEnv::fully_monomorphized();
+                let t = tcx.type_of(id).instantiate_identity().skip_normalization();
+                !tcx.is_mutable_static(id)
+                    && !tcx.is_foreign_item(id)
+                    && t.is_freeze(tcx, env)
+                    && !holds_raw(t)
+            }
+            None => {
+                let t = constant.const_.ty();
+                matches!(t.kind(), ty::FnDef(..)) || !holds_raw(t)
+            }
+        };
+    }
+}
+// Whether the model of a map may have the hasher `s` for keys and lookups of the types
+// `keys`: `RandomState`, or `BuildHasherDefault` of std's hasher or of one
+// of the crate that gives equal keys the same hash. How often it runs must not be
+// observable either, as the model does not run it when std moves the entries.
+fn models_hasher<'tcx>(tcx: TyCtxt<'tcx>, s: Ty<'tcx>, keys: &[Ty<'tcx>]) -> bool {
+    if std_hasher(tcx, s) {
+        return default_hasher(tcx, s).is_none() || names_hasher(tcx);
+    }
+    let Some(hash_one) = names_hasher(tcx)
+        .then(|| tcx.get_diagnostic_item(rustc_span::sym::BuildHasher))
+        .flatten()
+        .and_then(|t| {
+            let mut items = tcx.associated_items(t).in_definition_order();
+            let hash_one = items.find(|item| item.name().as_str() == "hash_one")?;
+            Some(hash_one.def_id)
+        })
+    else {
+        return false;
+    };
+    default_hasher(tcx, s).is_some()
+        && keys.iter().all(|&key| {
+            let key = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, key);
+            let args = tcx.mk_args(&[s.into(), key.into()]);
+            pure_call(tcx, ty::Instance::new_raw(hash_one, args))
+        })
+}
+// Whether `s` is `RandomState`, or `BuildHasherDefault` of std's hasher. Neither panics.
+fn std_hasher<'tcx>(tcx: TyCtxt<'tcx>, s: Ty<'tcx>) -> bool {
+    let named = |t: Ty<'tcx>, name| {
+        matches!(t.kind(), ty::Adt(def, _)
+            if tcx.def_path_str(def.did()) == name)
+    };
+    named(s, "std::hash::RandomState")
+        || default_hasher(tcx, s).is_some_and(|h| named(h, "std::hash::DefaultHasher"))
+}
 // The size of a local, static or box of type t, or 0 if a pointer into it may
 // lie at another offset than in Rust, or if it is zero-sized.
 fn extent<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> usize {
@@ -1847,11 +2048,18 @@ fn runtime_item(tcx: TyCtxt<'_>, path: &[&str]) -> Option<DefId> {
         child.res.opt_def_id()
     })
 }
+// The modules of `runtime.rs` that model hash tables, each with that of its sets.
+const HASH_MODELS: [[&str; 2]; 4] = [
+    ["collections", "set"],
+    ["moving_collections", "set"],
+    ["hashed_collections", "set"],
+    ["moving_hashed_collections", "set"],
+];
 // Whether `def` is the enum that stands for a bucket of a hash table.
 fn is_bucket(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    ["collections", "moving_collections"]
+    HASH_MODELS
         .iter()
-        .any(|module| runtime_item(tcx, &[module, "Slot"]) == Some(def))
+        .any(|[module, _]| runtime_item(tcx, &[module, "Slot"]) == Some(def))
 }
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
@@ -1860,6 +2068,9 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::format::",
         "::collections::",
         "::moving_collections::",
+        "::hashed_collections::",
+        "::moving_hashed_collections::",
+        "::tables::",
         "::utf16::",
         "::locks::",
     ]
@@ -1894,21 +2105,15 @@ fn hash_model(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static [&'static str]> {
         return None;
     }
     let path = tcx.def_path(def).to_string_no_crate_verbose();
-    if path.starts_with("::collections::hash::map::") {
-        Some(if entries_move(tcx) {
-            &["moving_collections"]
-        } else {
-            &["collections"]
-        })
+    let depth = if path.starts_with("::collections::hash::map::") {
+        1
     } else if path.starts_with("::collections::hash::set::") {
-        Some(if entries_move(tcx) {
-            &["moving_collections", "set"]
-        } else {
-            &["collections", "set"]
-        })
+        2
     } else {
-        None
-    }
+        return None;
+    };
+    let index = usize::from(entries_move(tcx)) + 2 * usize::from(names_hasher(tcx));
+    Some(&HASH_MODELS[index][..depth])
 }
 // core's `Formatter`, whose model in `runtime.rs` writes to the buffer of a `String`.
 fn is_formatter(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
@@ -2084,6 +2289,14 @@ fn model_instance<'tcx>(
 ) -> Option<ty::Instance<'tcx>> {
     let env = ty::TypingEnv::fully_monomorphized();
     let def = callee.def_id();
+    for [module, _] in HASH_MODELS {
+        if runtime_item(tcx, &[module, "hash"]) == Some(def)
+            && std_hasher(tcx, callee.args.type_at(1))
+        {
+            let skip = runtime_item(tcx, &[module, "skip_hash"])?;
+            return Some(ty::Instance::new_raw(skip, callee.args));
+        }
+    }
     if hash_model(tcx, def).is_none() {
         return format_instance(tcx, callee);
     }
@@ -2092,10 +2305,6 @@ fn model_instance<'tcx>(
         (0..generics.count())
             .find(|&i| generics.param_at(i, tcx).name.as_str() == name)
             .and_then(|i| callee.args[i].as_type())
-    };
-    let random = |s: Ty<'tcx>| {
-        matches!(s.kind(), ty::Adt(state, _)
-            if tcx.def_path_str(state.did()) == "std::hash::RandomState")
     };
     // `K: Borrow<Q>` written in the crate may give keys and queries that are
     // equal but hash differently.
@@ -2110,8 +2319,8 @@ fn model_instance<'tcx>(
     let key = generic("K").or_else(|| generic("T"))?;
     let equal = tcx.lang_items().eq_trait();
     let hash = tcx.get_diagnostic_item(rustc_span::sym::Hash);
-    // The model never hashes a key, and clones and compares the entries in its own
-    // order, which code of the crate could observe.
+    // The model finds a key by `==` alone, and clones and compares the entries in its
+    // own order, which code of the crate could observe.
     let observed = match tcx.item_name(def).as_str() {
         "clone" | "clone_from" | "bitor" | "bitand" | "bitxor" | "sub" => {
             tcx.lang_items().clone_trait()
@@ -2121,8 +2330,8 @@ fn model_instance<'tcx>(
     };
     if implements(tcx, key, &[equal, hash, observed])
         || generic("V").is_some_and(|v| observed.is_some() && implements(tcx, v, &[observed]))
-        || !generic("S").is_none_or(random)
         || !generic("Q").is_none_or(|q| borrows(key, q) == Some(true))
+        || !generic("S").is_none_or(|s| models_hasher(tcx, s, &[key, generic("Q").unwrap_or(key)]))
     {
         return None;
     }
@@ -9111,7 +9320,9 @@ fn lower<'tcx>(
                     (
                         "esbmc",
                         "esbmc::collections::drops_visibly"
-                        | "esbmc::moving_collections::drops_visibly",
+                        | "esbmc::moving_collections::drops_visibly"
+                        | "esbmc::hashed_collections::drops_visibly"
+                        | "esbmc::moving_hashed_collections::drops_visibly",
                         [],
                         Some(target),
                     ) => {
