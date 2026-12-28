@@ -538,7 +538,9 @@ static expr2tc no_overflow_claim(const expr2tc &expr)
 /// it cannot. A signed sum or difference that overflows lands below the
 /// minimum exactly when its first operand is negative, a product exactly when
 /// the operand signs differ; unsigned arithmetic underflows only by subtracting
-/// or negating past zero, where every overflow is an underflow.
+/// or negating past zero, where every overflow is an underflow. Shifts are not
+/// covered here: a left shift's overflow and undefined behavior belong to
+/// --ub-shift-check.
 static expr2tc no_underflow_claim(const expr2tc &expr, bool is_signed)
 {
   if (!is_signed)
@@ -594,39 +596,39 @@ void goto_checkt::overflow_check(
     return;
 
   // --unsigned-overflow-check extends the signed check to unsigned types;
-  // --ub-shift-check covers the overflow of a signed left shift only.
+  // --ub-shift-check covers the overflow of a signed left shift only. In
+  // Solidity shifts are skipped above, so there --ub-shift-check keeps
+  // enabling the arithmetic claims it enabled before the check was split.
   const bool shift_overflows = enable_ub_shift_check && is_shl2t(expr);
   const bool full =
     enable_unsigned_overflow_check ||
     (config.language.lid == language_idt::SOLIDITY
        ? enable_overflow_check || enable_ub_shift_check
        : is_signed && (enable_overflow_check || shift_overflows));
-  if (full || reverts)
-  {
-    const expr2tc claim = no_overflow_claim(expr);
-    if (full)
-      add_guarded_claim(
-        claim,
-        "arithmetic overflow on " + get_expr_id(expr),
-        "overflow",
-        loc,
-        guard);
-    if (reverts)
-      add_revert_assumption(claim, loc, guard);
-    return;
-  }
-
-  if (!(is_signed ? enable_signed_underflow_check
-                  : enable_unsigned_underflow_check))
-    return;
-  const expr2tc no_underflow = no_underflow_claim(expr, is_signed);
-  if (!is_nil_expr(no_underflow))
+  if (full)
     add_guarded_claim(
-      no_underflow,
-      "arithmetic underflow on " + get_expr_id(expr),
+      no_overflow_claim(expr),
+      "arithmetic overflow on " + get_expr_id(expr),
       "overflow",
       loc,
       guard);
+  else if (
+    is_signed ? enable_signed_underflow_check : enable_unsigned_underflow_check)
+  {
+    const expr2tc no_underflow = no_underflow_claim(expr, is_signed);
+    if (!is_nil_expr(no_underflow))
+      add_guarded_claim(
+        no_underflow,
+        "arithmetic underflow on " + get_expr_id(expr),
+        "overflow",
+        loc,
+        guard);
+  }
+
+  // Solidity >=0.8 reverts on overflow, so the code after a checked operation
+  // assumes it did not wrap. The check above still reports it when reachable.
+  if (reverts)
+    add_revert_assumption(no_overflow_claim(expr), loc, guard);
 }
 
 void goto_checkt::add_revert_assumption(
