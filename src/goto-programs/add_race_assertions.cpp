@@ -158,7 +158,10 @@ static void collect_thread_escaped_locals(
         const symbolt *dsym = ns.lookup(dname);
         if (!dsym)
           continue;
-        if (!dsym->static_lifetime && out.count(dname) == 0)
+        // Another thread cannot read this thread's copy of a thread-local.
+        if (
+          (!dsym->static_lifetime || dsym->is_thread_local) &&
+          out.count(dname) == 0)
           continue;
       }
       /* A nil root means the destination is a dereference (`*p = &i`), whose

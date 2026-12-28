@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust .* at 
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

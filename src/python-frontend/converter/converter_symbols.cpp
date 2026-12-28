@@ -1506,7 +1506,12 @@ symbolt *python_converter::find_symbol(const std::string &sym_id) const
   std::string obj = (pos == std::string::npos) ? "" : sym_id.substr(pos + 1);
   nested_sym_id.set_object(obj);
 
-  for (int i = scope_stack_.size(); i >= 0; --i)
+  // A `global` name is the module's, never an enclosing function's local of
+  // the same name (#13739), so it walks no enclosing scope.
+  const int depth = is_global_variable(nested_sym_id)
+                      ? 0
+                      : static_cast<int>(scope_stack_.size());
+  for (int i = depth; i >= 0; --i)
   {
     // Build id prefix from module + outer scopes
     for (int j = 0; j < i; ++j)

@@ -1203,6 +1203,15 @@ bool python_converter::annotation_yields_to_rhs(
   // sites, e.g. `a = heappop(h)` on a heap of tuples (#8359).
   if (inferred && tuple_handler_->is_tuple_type(rhs.type()))
     return true;
+  // CPython does not apply the annotation: a tuple keeps its own shape, as
+  // the loop unrolling writes `x: tuple[int] = item` for each item. Only on
+  // the straight-line spine, where no path skips the retype.
+  if (
+    block_nesting_ == function_body_depth_ + 1 &&
+    tuple_handler_->is_tuple_type(rhs.type()) &&
+    ast_node["annotation"].value("_type", std::string()) == "Subscript" &&
+    ast_node["annotation"]["value"].value("id", std::string()) == "tuple")
+    return true;
 
   return ast_node["annotation"].value("id", std::string()) == "Any" &&
          (inferred || ast_node.value("esbmc_synthesized", false) ||
@@ -8303,6 +8312,38 @@ static bool list_arms_record_alike(
            a.identifier().as_string(), b.identifier().as_string());
 }
 
+/// Gives @p to the element types of `then if c else else_expr`: those of
+/// then when the arms record alike, else a type per index that reads either
+/// arm's element. With no such type (a str and a number) it takes both arms'
+/// entries, so a read sees the mix and is refused.
+static void join_list_arms(
+  element_type_registry &registry,
+  const exprt &then,
+  const exprt &else_expr,
+  const std::string &to)
+{
+  if (list_arms_record_alike(registry, then, else_expr))
+    registry.assign_from(then.identifier().as_string(), to);
+  else if (
+    then.is_symbol() && else_expr.is_symbol() &&
+    !registry.assign_join(
+      then.identifier().as_string(), else_expr.identifier().as_string(), to))
+  {
+    const std::string a = then.identifier().as_string();
+    const std::string b = else_expr.identifier().as_string();
+    std::vector<typet> types;
+    for (const std::string &id : {a, b})
+      if (const auto *entries = registry.find(id))
+        for (const auto &e : *entries)
+          types.push_back(e.second);
+    if (element_type_registry::mixes_str_and_number(types))
+    {
+      registry.assign_from(a, to);
+      registry.append_from(b, to);
+    }
+  }
+}
+
 /// The list arm of `None if c else xs` (or `xs if c else None`): the None arm
 /// holds no elements, so the binding's element types are the list arm's. For
 /// `xs if c else ys` it is xs when ys records the same element types.
@@ -8352,6 +8393,12 @@ void python_converter::propagate_list_type_info(
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
   else if (names_record)
     element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
+  else if (rhs.id() == "if")
+    join_list_arms(
+      element_type_registry_,
+      to_if_expr(rhs).true_case(),
+      to_if_expr(rhs).false_case(),
+      lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
   // rather than a list symbol), rhs_identifier is empty and
@@ -10104,12 +10151,14 @@ symbolt *python_converter::resolve_subscript_base_symbol(
 {
   if (found || target.value("_type", "") != "Subscript")
     return found;
-  if (symbolt *enclosing = find_symbol_in_enclosing_scopes(name))
-    return enclosing;
-  // Storing into an element never binds the name, so it reads the global.
   symbol_id global = create_symbol_id();
-  global.set_function("");
   global.set_object(name);
+  // A `global` name skips the enclosing functions' locals (#13739).
+  if (!is_global_variable(global))
+    if (symbolt *enclosing = find_symbol_in_enclosing_scopes(name))
+      return enclosing;
+  // Storing into an element never binds the name, so it reads the global.
+  global.set_function("");
   return symbol_table_.find_symbol(global.to_string());
 }
 
@@ -11045,7 +11094,7 @@ static exprt coerce_ternary_branch(
 }
 
 /// A result temp for `None if c else xs` takes the element types of xs, and
-/// one for `xs if c else ys` those of xs when ys records the same.
+/// one for `xs if c else ys` those join_list_arms gives.
 static void copy_list_arm_types(
   element_type_registry &registry,
   const exprt &then,
@@ -11057,8 +11106,8 @@ static void copy_list_arm_types(
   const exprt &value_arm = then_is_none ? else_expr : then;
   if (then_is_none != else_is_none && value_arm.is_symbol())
     registry.assign_from(value_arm.identifier().as_string(), result_id);
-  else if (list_arms_record_alike(registry, then, else_expr))
-    registry.assign_from(then.identifier().as_string(), result_id);
+  else
+    join_list_arms(registry, then, else_expr, result_id);
 }
 
 exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)

@@ -739,6 +739,11 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
       code_function_callt &call = static_cast<code_function_callt &>(rhs);
       call.lhs() = temp_var;
       target_block.copy_to_operands(rhs);
+      if (
+        const symbolt *callee =
+          converter_.find_symbol(call.function().identifier().as_string()))
+        converter_.call_temp_callees()[temp_sid.to_string()] =
+          callee->name.as_string();
     }
     else
     {

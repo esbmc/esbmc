@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: r.parts.rest as u32 == v >> 16
+^VERIFICATION FAILED$

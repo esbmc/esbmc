@@ -1,5 +1,5 @@
-# The functions return different types, so the choice is refused (#8355,
-# #8404).
+# The functions return different types, so the call returns a tagged value
+# (#8355, #8404, #13314).
 def f() -> int:
     return 1
 

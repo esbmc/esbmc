@@ -44,6 +44,14 @@ static expr2tc pointer_base(expr2tc e)
   }
 }
 
+// The object `*ptr` accesses when ptr is formed from its address, e.g. `x` in
+// the byte-wise access `*(char *)&x`; nil otherwise.
+static expr2tc addressed_object(const expr2tc &ptr)
+{
+  const expr2tc base = pointer_base(ptr);
+  return is_address_of2t(base) ? to_address_of2t(base).ptr_obj : expr2tc();
+}
+
 // C11 §5.1.2.4p4: concurrent accesses to _Atomic objects are not data races.
 // irep2 has no atomic-type node (see the FIXME in clang_c_convert's Atomic
 // case), so the `#atomic` flag survives only on legacy types. Rebuild the
@@ -301,15 +309,15 @@ void rw_sett::read_write_rec(
     // sets file_local=false on them so this filter recognises them
     // as race-eligible shared state.
     const bool python_global = symbol->mode == "Python" && !symbol->file_local;
-    // A non-static local whose address is taken may alias a pointer passed to
-    // another thread (e.g. via pthread_create), so a direct access to it by
-    // name is still race-relevant even though it is not a global (issue #4424).
+    // A non-static local or a thread-local whose address is taken may alias a
+    // pointer passed to another thread (e.g. via pthread_create), so a direct
+    // access to it by name is still race-relevant (issues #4424, #13749).
     const bool address_escaped =
       shared_locals && shared_locals->count(symbol_expr.thename);
     if (
-      (!symbol->static_lifetime && !dereferenced && !python_global &&
-       !address_escaped) ||
-      symbol->is_thread_local)
+      !address_escaped &&
+      ((!symbol->static_lifetime && !dereferenced && !python_global) ||
+       symbol->is_thread_local))
     {
       return; // ignore for now
     }
@@ -353,8 +361,10 @@ void rw_sett::read_write_rec(
   }
   else if (is_dereference2t(expr))
   {
+    const expr2tc &ptr = to_dereference2t(expr).value;
+    read_write_rec(ptr, r, w, suffix, guard, access, true);
     read_write_rec(
-      to_dereference2t(expr).value, r, w, suffix, guard, access, true);
+      addressed_object(ptr), r, w, suffix, guard, access, dereferenced);
   }
   else if (is_address_of2t(expr))
   {

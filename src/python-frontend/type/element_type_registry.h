@@ -162,6 +162,17 @@ public:
     type_slot slot = type_slot::elements) const;
   static bool mixes_str_and_number(const std::vector<typet> &types);
 
+  /// Records for @p to, index by index, a type that reads the element either
+  /// @p a or @p b holds there: their shared type, double_type() for an int and
+  /// a float (a float read dispatches on the stored type_id), or the one entry
+  /// when only one has that index. Records nothing, and returns false, when
+  /// either records nothing or a pair has no common read type, such as two
+  /// nested lists with records of their own.
+  bool assign_join(
+    const std::string &a,
+    const std::string &b,
+    const std::string &to,
+    type_slot slot = type_slot::elements);
   /// True when @p a and @p b are both recorded with the same element types, and
   /// every recorded element of one pairs with an equally recorded element of
   /// the other, so a read through either types alike.
