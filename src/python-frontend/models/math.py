@@ -305,15 +305,18 @@ def isqrt(n: int) -> int:
     return x
 
 
-def perm(n: int, k: int = -1) -> int:
+# The default k stands for a call without one. No other negative k is accepted.
+def perm(n: int, k: int = -9223372036854775807) -> int:
     if not isinstance(n, int):
         raise TypeError("n must be an integer")
     if n < 0:
         raise ValueError("n must be >= 0")
     if not isinstance(k, int):
         raise TypeError("k must be an integer")
-    if k < 0:
+    if k == -9223372036854775807:
         return factorial(n)
+    if k < 0:
+        raise ValueError("k must be a non-negative integer")
     if k > n:
         return 0
     result: int = 1
