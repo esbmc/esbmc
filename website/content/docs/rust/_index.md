@@ -226,8 +226,8 @@ lists what is supported and what is not.
 
 **Types.** `bool`, `()`, `char`, integers of 8 to 128 bits (`usize` and
 `isize` are 64 bits), `f32` and `f64`, tuples, structs, enums (including
-recursive ones such as linked lists and trees), unions of integers, and
-fixed-size arrays.
+recursive ones such as linked lists and trees), unions of integers, floats
+and structs of integers, and fixed-size arrays.
 
 **Floating point.** IEEE 754 arithmetic, `%`, comparisons and saturating `as`
 casts, and the methods with exactly specified results: `abs`, `sqrt`,

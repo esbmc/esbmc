@@ -1767,7 +1767,14 @@ std::optional<exprt> python_converter::try_fold_constant_string_slice(
     python_consteval slice_evaluator(*ast_json);
     if (auto folded = slice_evaluator.try_eval_global_expr(element))
       if (folded->kind == PyConstValue::STRING)
-        return string_builder_->build_string_literal(folded->string_val);
+      {
+        const std::string &s = folded->string_val;
+        // A bytes method result arrives typed as a str; its slice is bytes.
+        if (folded->from_bytes)
+          return string_builder_->build_raw_byte_array(
+            std::vector<uint8_t>(s.begin(), s.end()));
+        return string_builder_->build_string_literal(s);
+      }
   }
   return std::nullopt;
 }
@@ -3162,13 +3169,14 @@ is_exception_class(const std::string &name, const nlohmann::json &ast)
   return false;
 }
 
-/// Whether \p node names a variable bound once in its scope, by
-/// `name = E("...")` for a builtin exception E and one string argument.
-bool python_converter::bound_to_exception_of_one_string(
-  const nlohmann::json &node) const
+/// The arguments of `E(...)` when \p node names a variable bound once in its
+/// scope, by `name = E(...)` for a builtin exception E called without
+/// keywords. Null otherwise.
+nlohmann::json
+python_converter::builtin_exception_args(const nlohmann::json &node) const
 {
   if (node.value("_type", "") != "Name")
-    return false;
+    return nullptr;
   const std::string var = node["id"].get<std::string>();
   const nlohmann::json function = json_utils::find_function_by_path(
     *ast_json, json_utils::split_function_path(current_func_name_));
@@ -3183,17 +3191,26 @@ bool python_converter::bound_to_exception_of_one_string(
     json_utils::count_name_bindings(scope, var) != 1 || !value ||
     value->value("_type", "") != "Call" ||
     !type_utils::is_python_exceptions((*value)["func"].value("id", "")) ||
-    (*value)["args"].size() != 1 || !(*value)["keywords"].empty())
-    return false;
-  const nlohmann::json &arg = (*value)["args"][0];
-  return arg.value("_type", "") == "JoinedStr" ||
-         (arg.value("_type", "") == "Constant" && arg["value"].is_string());
+    !(*value)["keywords"].empty())
+    return nullptr;
+  return (*value)["args"];
+}
+
+/// Whether \p arg is a literal such as `"x"`, `1` or `-1`: reading it again
+/// later gives the value it had when the exception was built.
+static bool is_literal_argument(const nlohmann::json &arg)
+{
+  const std::string type = arg.value("_type", "");
+  if (type == "UnaryOp")
+    return arg["operand"].value("_type", "") == "Constant";
+  return type == "Constant";
 }
 
 /// Reading \p element, `obj.attr` for an attribute the class \p class_name
 /// does not define: AttributeError, except for `args` on an exception. The
-/// model keeps only an exception's message, which gives `args` only for one
-/// built from one string (#12543); any other `args` read is refused.
+/// model keeps only an exception's message, so `args` is read only for one
+/// built from literals, or from one f-string, whose text is the message
+/// (#12543); any other `args` read is refused.
 exprt python_converter::read_undefined_attribute(
   const nlohmann::json &element,
   const std::string &class_name,
@@ -3203,18 +3220,25 @@ exprt python_converter::read_undefined_attribute(
     return get_exception_handler().gen_exception_raise(
       "AttributeError",
       "'" + class_name + "' object has no attribute '" + attr_name + "'");
+  nlohmann::json elts = type_utils::is_python_exceptions(class_name)
+                          ? builtin_exception_args(element["value"])
+                          : nullptr;
   if (
-    !type_utils::is_python_exceptions(class_name) ||
-    !bound_to_exception_of_one_string(element["value"]))
+    elts.is_array() && elts.size() == 1 &&
+    elts[0].value("_type", "") == "JoinedStr")
+  {
+    // The f-string's text is fixed when the exception is built.
+    elts[0] = element;
+    elts[0]["attr"] = "message";
+  }
+  else if (
+    !elts.is_array() ||
+    !std::all_of(elts.begin(), elts.end(), is_literal_argument))
     throw std::runtime_error(
       "Reading an exception's args is supported only on a name bound once to "
-      "a builtin exception built from one string");
-  nlohmann::json message = element;
-  message["attr"] = "message";
+      "a builtin exception built from literals or one f-string");
   nlohmann::json args = {
-    {"_type", "Tuple"},
-    {"elts", nlohmann::json::array({message})},
-    {"ctx", {{"_type", "Load"}}}};
+    {"_type", "Tuple"}, {"elts", elts}, {"ctx", {{"_type", "Load"}}}};
   copy_location_fields_from_decl(element, args);
   return get_expr(args);
 }

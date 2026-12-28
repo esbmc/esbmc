@@ -103,6 +103,11 @@ bool smt_convt::has_model() const
   return solver_impl->has_model();
 }
 
+bool smt_convt::abstracted_nonlinear() const
+{
+  return solver_impl->abstracted_nonlinear;
+}
+
 void smt_convt::assert_expr(const expr2tc &e)
 {
   solver_impl->assert_expr(e);

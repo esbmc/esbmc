@@ -3368,14 +3368,119 @@ bool function_call_expr::refuse_skipped_ordering(const typet &t) const
            converter_.get_location_from_decl(call_));
 }
 
-void function_call_expr::refuse_skipped_ordering(
+bool function_call_expr::refuse_skipped_ordering(
   const std::string &list_id) const
 {
   const auto *recorded = converter_.get_element_type_registry().find(list_id);
   if (recorded)
     for (const auto &entry : *recorded)
       if (refuse_skipped_ordering(entry.second))
-        return;
+        return true;
+  return false;
+}
+
+std::optional<typet>
+function_call_expr::sorted_tuple_type(const std::string &list_id) const
+{
+  const auto *recorded = converter_.get_element_type_registry().find(list_id);
+  if (!recorded || recorded->empty())
+    return std::nullopt;
+  const typet first = converter_.ns.follow(recorded->front().second);
+  bool holds_tuple = false;
+  bool differ = false;
+  for (const auto &entry : *recorded)
+  {
+    const typet type = converter_.ns.follow(entry.second);
+    holds_tuple |= tuple_handler::is_tuple_type(type);
+    differ |= type != first;
+  }
+  if (!holds_tuple)
+    return std::nullopt;
+  // Element reads are typed by position, and which element lands at a
+  // position depends on the values.
+  if (differ)
+    throw std::runtime_error(
+      "Unsupported: " + function_id_.get_function() +
+      "() over a list of tuples of different types");
+  return first;
+}
+
+code_function_callt function_call_expr::tuple_sort_call(
+  const typet &tuple_type,
+  const exprt &list,
+  const exprt &reverse) const
+{
+  // The model reads item k at byte 8 * k, as a double where bit k of the mask
+  // is set and as an int64 otherwise.
+  const auto &items =
+    to_struct_type(converter_.ns.follow(tuple_type)).components();
+  uint64_t float_items = 0;
+  for (size_t k = 0; k < items.size(); ++k)
+  {
+    const type2tc item = migrate_type(items[k].type());
+    const bool is_float = is_floatbv_type(item) && item->get_width() == 64;
+    if (
+      k >= 64 ||
+      !(is_float || (is_signedbv_type(item) && item->get_width() == 64)))
+      throw std::runtime_error(
+        "Unsupported: " + function_id_.get_function() +
+        "() over tuples holding an item that is not an int or a float");
+    float_items |= uint64_t(is_float) << k;
+  }
+
+  const symbolt *sort_func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_sort_tuples");
+  if (!sort_func)
+    throw std::runtime_error(
+      "__ESBMC_list_sort_tuples function not found in symbol table");
+
+  code_function_callt sort_call;
+  sort_call.function() = build_symbol(*sort_func);
+  sort_call.arguments().push_back(list);
+  sort_call.arguments().push_back(from_integer(items.size(), size_type()));
+  sort_call.arguments().push_back(
+    from_integer(BigInt(float_items), unsignedbv_typet(64)));
+  sort_call.arguments().push_back(reverse);
+  sort_call.type() = empty_typet();
+  sort_call.location() = converter_.get_location_from_decl(call_);
+  return sort_call;
+}
+
+std::optional<exprt> function_call_expr::reorder_by_copy(
+  const exprt &list_arg,
+  const typet &elem_type,
+  bool ordering_refused) const
+{
+  // The reversed() and sorted() models read an int, float or str element; a
+  // list of other elements, such as tuples, is copied as it is and reordered.
+  const std::string &func_name = function_id_.get_function();
+  if (
+    (func_name != "reversed" && func_name != "sorted") || elem_type.is_nil() ||
+    type_utils::is_number_type(scalar_probe_type(elem_type)) ||
+    type_utils::is_string_type(elem_type))
+    return std::nullopt;
+
+  if (func_name == "reversed")
+    return python_list(converter_, call_)
+      .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+
+  const typet tuple_type = converter_.ns.follow(elem_type);
+  if (ordering_refused || !tuple_handler::is_tuple_type(tuple_type))
+    return std::nullopt;
+
+  exprt reverse = false_exprt();
+  for (const auto &kw : call_.value("keywords", nlohmann::json::array()))
+    if (kw.value("arg", "") == "reverse")
+    {
+      reverse = converter_.get_expr(kw["value"]);
+      if (!is_bool_type(scalar_probe_type(reverse.type())))
+        reverse = typecast_exprt(reverse, bool_typet());
+    }
+
+  const exprt copy =
+    python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
+  converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
+  return copy;
 }
 
 exprt function_call_expr::handle_list_sort() const
@@ -3415,7 +3520,10 @@ exprt function_call_expr::handle_list_sort() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   const std::string &list_id = list_symbol->id.as_string();
-  refuse_skipped_ordering(list_id);
+  // After a refusal of the elements' ordering, the call is lowered as before.
+  if (!refuse_skipped_ordering(list_id))
+    if (const std::optional<typet> tuple_type = sorted_tuple_type(list_id))
+      return tuple_sort_call(*tuple_type, build_symbol(*list_symbol), reverse);
 
   // ── Determine type_flag and float_type_id ─────────────────────────────────
   //
@@ -4433,6 +4541,75 @@ exprt function_call_expr::handle_typed_list_method() const
   throw std::runtime_error("Unsupported typed list method: " + method_name);
 }
 
+// Whether @p node holds the call at @p call's position.
+static bool holds_call(const nlohmann::json &node, const nlohmann::json &call)
+{
+  if (node.is_array())
+    return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+      return holds_call(n, call);
+    });
+  if (!node.is_object())
+    return false;
+  if (
+    node.value("_type", "") == "Call" &&
+    node.value("lineno", -1) == call.value("lineno", -2) &&
+    node.value("col_offset", -1) == call.value("col_offset", -2))
+    return true;
+  return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+    return holds_call(n, call);
+  });
+}
+
+// Whether @p test is `isinstance(name, list)`.
+static bool is_list_check(const nlohmann::json &test, const std::string &name)
+{
+  return test.value("_type", "") == "Call" &&
+         test["func"].value("id", "") == "isinstance" &&
+         test["args"].size() == 2 && test["args"][0].value("id", "") == name &&
+         test["args"][1].value("id", "") == "list";
+}
+
+// Whether @p call runs only where `isinstance(name, list)` is false: in the
+// else of `if isinstance(name, list)` or the body of `if not isinstance(...)`.
+static bool runs_where_not_list(
+  const nlohmann::json &node,
+  const nlohmann::json &call,
+  const std::string &name)
+{
+  if (node.is_object() && node.value("_type", "") == "If")
+  {
+    const nlohmann::json &test = node["test"];
+    if (is_list_check(test, name) && holds_call(node["orelse"], call))
+      return true;
+    if (
+      test.value("_type", "") == "UnaryOp" &&
+      test["op"].value("_type", "") == "Not" &&
+      is_list_check(test["operand"], name) && holds_call(node["body"], call))
+      return true;
+  }
+  if (!node.is_object() && !node.is_array())
+    return false;
+  return std::any_of(node.begin(), node.end(), [&](const nlohmann::json &n) {
+    return runs_where_not_list(n, call, name);
+  });
+}
+
+// A list-typed name appended where isinstance() says it is not a list holds
+// a tuple, which the list type would misread, so its type is left unknown.
+void function_call_expr::record_appended_type(
+  const symbolt &list,
+  const nlohmann::json &arg,
+  const exprt &value) const
+{
+  if (
+    arg.value("_type", "") == "Name" &&
+    value.type() == type_handler_.get_list_type() &&
+    runs_where_not_list(converter_.ast(), call_, arg["id"]))
+    return;
+  converter_.get_element_type_registry().record(
+    list.id.as_string(), value.identifier().as_string(), value.type());
+}
+
 exprt function_call_expr::handle_list_append() const
 {
   const auto &args = call_["args"];
@@ -4548,10 +4725,7 @@ exprt function_call_expr::handle_list_append() const
   python_list list(converter_, nlohmann::json());
   value_to_append = list.as_object_reference(call_, value_to_append);
 
-  converter_.get_element_type_registry().record(
-    list_symbol->id.as_string(),
-    value_to_append.identifier().as_string(),
-    value_to_append.type());
+  record_appended_type(*list_symbol, args[0], value_to_append);
 
   return list.build_push_list_call(*list_symbol, call_, value_to_append);
 }
@@ -6300,7 +6474,7 @@ exprt function_call_expr::handle_general_function_call()
 
   if (
     std::optional<exprt> early =
-      build_positional_arguments(call, param_offset, location, func_symbol))
+      positional_arguments_or_raise(call, param_offset, location, func_symbol))
     return *early;
 
   return finalize_call(call, param_offset, location, func_symbol, obj_symbol);
@@ -7573,18 +7747,85 @@ bool constant_reverse_keyword(const nlohmann::json &call)
   return reverse;
 }
 
-// The elements of a literal of int and float constants, in order.
-std::vector<std::pair<numeric_constant, nlohmann::json>>
-mixed_numeric_literal(const nlohmann::json &arg, const std::string &func_name)
+// Whether @p node passes the list @p name holds, alone, to sorted(), min(),
+// max() or len(), none of which changes it.
+bool passes_list_to_reader(const nlohmann::json &node, const std::string &name)
+{
+  static const std::set<std::string> readers = {"sorted", "min", "max", "len"};
+  return json_utils::is_named_call(node) &&
+         readers.count(node["func"]["id"].get<std::string>()) &&
+         node["args"].size() == 1 && json_utils::is_name(node["args"][0], name);
+}
+
+// The name the statement @p node binds to @p name, as `alias = name` or
+// `alias: T = name`, or "".
+std::string alias_of(const nlohmann::json &node, const std::string &name)
+{
+  const std::string kind = node.value("_type", "");
+  if (!json_utils::is_name(node.value("value", nlohmann::json()), name))
+    return "";
+  if (kind == "AnnAssign")
+    return node["target"].value("id", "");
+  return kind == "Assign" && node["targets"].size() == 1
+           ? node["targets"][0].value("id", "")
+           : "";
+}
+
+// Whether every use of @p name under @p node, other than a binding, reads the
+// list it holds without changing it: an element read, a reader call, or an
+// alias used only that way, as a lowered for loop over it binds. @p body is
+// the module's.
+bool only_reads_list(
+  const nlohmann::json &body,
+  const nlohmann::json &node,
+  const std::string &name)
+{
+  if (json_utils::is_name(node, name))
+    return node["ctx"].value("_type", "") != "Load";
+  if (passes_list_to_reader(node, name))
+    return only_reads_list(body, node["keywords"], name);
+  if (node.is_object())
+  {
+    if (
+      node.value("_type", "") == "Subscript" &&
+      json_utils::is_name(node["value"], name))
+      return node["ctx"].value("_type", "") == "Load" &&
+             only_reads_list(body, node["slice"], name);
+    const std::string alias = alias_of(node, name);
+    if (!alias.empty())
+      return dynamic_type_detail::count_bindings(body, alias) == 1 &&
+             only_reads_list(body, body, alias);
+  }
+  for (const auto &child : node)
+    if (child.is_structured() && !only_reads_list(body, child, name))
+      return false;
+  return true;
+}
+
+// The elements of a literal of int and float constants, in order: @p arg
+// itself, or the literal a name bound once to it holds when no use of the
+// name can change the list (#10465).
+std::vector<std::pair<numeric_constant, nlohmann::json>> mixed_numeric_literal(
+  const nlohmann::json &arg,
+  const std::string &func_name,
+  const nlohmann::json &module)
 {
   const std::string unsupported = "Unsupported: " + func_name +
                                   "() over a mixed int/float list that is not "
                                   "a literal of numeric constants";
-  if (arg.value("_type", "") != "List")
+  const nlohmann::json *literal = &arg;
+  if (json_utils::is_name(arg))
+  {
+    const std::string name = arg["id"].get<std::string>();
+    literal = dynamic_type_detail::single_assigned_value(module["body"], name);
+    if (literal && !only_reads_list(module["body"], module["body"], name))
+      literal = nullptr;
+  }
+  if (!literal || literal->value("_type", "") != "List")
     throw std::runtime_error(unsupported);
 
   std::vector<std::pair<numeric_constant, nlohmann::json>> elements;
-  for (const auto &elt : arg["elts"])
+  for (const auto &elt : (*literal)["elts"])
   {
     const std::optional<numeric_constant> value = numeric_constant_of(elt);
     if (!value)
@@ -7621,8 +7862,8 @@ bool function_call_expr::sorts_mixed_numeric(const std::string &list_id) const
 
 exprt function_call_expr::select_mixed_numeric_literal(bool is_max)
 {
-  const auto elements =
-    mixed_numeric_literal(call_["args"][0], function_id_.get_function());
+  const auto elements = mixed_numeric_literal(
+    call_["args"][0], function_id_.get_function(), converter_.ast());
   // The first of equal extremes wins, as in Python.
   auto best = elements.begin();
   for (auto it = std::next(best); it != elements.end(); ++it)
@@ -7637,7 +7878,7 @@ exprt function_call_expr::sort_mixed_numeric_literal()
 {
   const bool reverse = constant_reverse_keyword(call_);
   const nlohmann::json &arg = call_["args"][0];
-  auto elements = mixed_numeric_literal(arg, "sorted");
+  auto elements = mixed_numeric_literal(arg, "sorted", converter_.ast());
 
   // Python's sort is stable for reverse=True too, so equal elements keep
   // their order either way.
@@ -7725,7 +7966,7 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
       return python_list(converter_, call_).build_reversed_str_call(list_arg);
     typet elem_type;
     const std::string list_id = list_arg_id(list_arg);
-    refuse_skipped_ordering(list_id);
+    const bool ordering_refused = refuse_skipped_ordering(list_id);
     if (!list_id.empty())
     {
       // Check that all elements have the same type and get the common type
@@ -7739,14 +7980,10 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     }
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
-    // The reversed() models read an int, float or str element; any other
-    // element, such as a tuple, is copied as it is.
     if (
-      func_name == "reversed" && !elem_type.is_nil() &&
-      !type_utils::is_number_type(scalar_probe_type(elem_type)) &&
-      !type_utils::is_string_type(elem_type))
-      return python_list(converter_, call_)
-        .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+      std::optional<exprt> reordered =
+        reorder_by_copy(list_arg, elem_type, ordering_refused))
+      return reordered;
 
     // Dispatch to typed builtin based on element type
     if (has_default_kwarg)
@@ -8087,6 +8324,9 @@ static typet forward_return_type(
   const nlohmann::json &ast,
   const type_handler &types)
 {
+  // A def the preprocessor marked returns a tagged value (#13314).
+  if (func_node.contains("esbmc_tagged_return"))
+    return types.get_tagged_object_type();
   if (ret_cls == "str")
     return gen_pointer_type(char_type());
   const typet type = types.get_typet(ret_cls);
@@ -8811,6 +9051,48 @@ exprt function_call_expr::coerce_tagged_argument(
   throw std::runtime_error(
     "passing a value of this type to a dynamically-typed parameter is not "
     "yet supported");
+}
+
+// range(x) for a local x bound once, to a float literal, raises the TypeError
+// CPython raises. Any other float name may hold an int at run time: a
+// parameter whose annotation CPython does not enforce, or a name rebound.
+std::optional<exprt>
+function_call_expr::float_range_bound(const symbolt &callee) const
+{
+  if (callee.name != "ESBMC_range_has_next_")
+    return std::nullopt;
+  for (const nlohmann::json &arg_node : call_["args"])
+  {
+    const symbolt *sym =
+      arg_node.value("_type", "") == "Name"
+        ? converter_.find_symbol(
+            converter_.get_expr(arg_node).identifier().as_string())
+        : nullptr;
+    if (
+      !sym || sym->is_parameter || !sym->get_value().is_constant() ||
+      !is_floatbv_type(scalar_probe_type(sym->get_value().type())) ||
+      json_utils::has_multiple_assignments_in_scope(
+        arg_node["id"],
+        converter_.get_current_func_name(),
+        converter_.get_ast_json()))
+      continue;
+    exprt raise = converter_.get_exception_handler().gen_exception_raise(
+      "TypeError", "'float' object cannot be interpreted as an integer");
+    raise.location() = converter_.get_location_from_decl(call_);
+    return raise;
+  }
+  return std::nullopt;
+}
+
+std::optional<exprt> function_call_expr::positional_arguments_or_raise(
+  code_function_callt &call,
+  size_t param_offset,
+  const locationt &location,
+  const symbolt *func_symbol)
+{
+  if (std::optional<exprt> raise = float_range_bound(*func_symbol))
+    return raise;
+  return build_positional_arguments(call, param_offset, location, func_symbol);
 }
 
 // CPython does not enforce the annotation and the callee sees the float, so
@@ -10311,8 +10593,10 @@ bool function_call_expr::argument_matches_parameter(
   const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());
   assert(param_symbol != nullptr);
 
-  for (const typet &alternative : param_symbol->python_annotation_types)
-    if (matches(alternative))
+  // Compared as typets: migrate_type crashes on an argument whose type is an
+  // array without a size.
+  for (const type2tc &alternative : param_symbol->python_annotation_types)
+    if (matches(migrate_type_back(alternative)))
       return true;
 
   return false;

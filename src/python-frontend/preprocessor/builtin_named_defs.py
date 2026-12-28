@@ -3,7 +3,7 @@ or a module it imports holds.
 
 The preprocessor and the converter take a call by such a name for a call of the
 builtin (#10159), also when the def is imported (#12900) or read through its
-module (#13060).
+module (#13060), or when a function is imported under such a name (#13083).
 """
 
 import ast
@@ -23,36 +23,74 @@ _BUILTIN_FUNCTIONS = {
 }
 
 
+def _defined_name(stmt):
+    """The name that a def, or an assignment of a lambda, binds."""
+    if isinstance(stmt, ast.FunctionDef):
+        return stmt.name
+    if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Lambda)):
+        return stmt.targets[0].id
+    return None
+
+
 def _read_before_def(module, i):
     """Whether `module.body[i]`'s name occurs in an earlier top-level
     statement or in the def's own header, which runs before it binds."""
     stmt = module.body[i]
-    header = [stmt.args, *stmt.decorator_list] + ([stmt.returns] if stmt.returns else [])
+    if isinstance(stmt, ast.Assign):
+        header = [stmt.value.args]
+    else:
+        header = [stmt.args, *stmt.decorator_list] + ([stmt.returns] if stmt.returns else [])
     return any(
-        isinstance(n, ast.Name) and n.id == stmt.name for part in module.body[:i] + header
+        isinstance(n, ast.Name) and n.id == _defined_name(stmt) for part in module.body[:i] + header
         for n in ast.walk(part))
 
 
-def rename_builtin_defs(module, suffix="__esbmc_user"):
-    """Rename a module-level `def len(...)` and every read of `len`, so that
-    the converter calls it instead of the builtin (#10159). Only when the def
-    binds the name nowhere else in the module and nothing reads the name before the def
-    runs: every read then means the def. Return the new name of each."""
+def _unused(name, taken):
+    while name in taken:
+        name += "_"
+    taken.add(name)
+    return name
+
+
+def _taken_names(tree):
+    return set(binding_sites(tree)) | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+
+
+def _refuse_nested_defs(module, filename):
+    """Refuse a def, or an assignment of a lambda, that a statement such as an
+    `if` holds and that binds a name like a builtin's which the module reads:
+    the converter would run the builtin."""
+    for stmt in _own_scope_nodes(module):
+        name = _defined_name(stmt)
+        if (name in _BUILTIN_FUNCTIONS and stmt not in module.body
+                and any(isinstance(n.ctx, ast.Load) for n in _reads_in(module.body, name))):
+            exc = NotImplementedError(
+                f"defining '{name}' here, over the builtin of that name, is not supported")
+            attach_location(exc, stmt, filename)
+            raise exc
+
+
+def rename_builtin_defs(module, filename, suffix="__esbmc_user"):
+    """Rename a module-level `def len(...)`, or `len = lambda ...`, and every
+    read of `len`, so that the converter calls it instead of the builtin
+    (#10159). Only when the def binds the name nowhere else in the module and
+    nothing reads the name before the def runs: every read then means the def.
+    Return the new name of each."""
+    _refuse_nested_defs(module, filename)
     renames = {}
     if has_star_import(module):
         return renames  # a star import binds names that binding_sites cannot see
     sites = _module_bindings(module)
-    taken = set(binding_sites(module)) | {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    taken = _taken_names(module)
     for i, stmt in enumerate(module.body):
-        if (not isinstance(stmt, ast.FunctionDef) or stmt.name not in _BUILTIN_FUNCTIONS
-                or sites[stmt.name] != 1 or _read_before_def(module, i)):
+        name = _defined_name(stmt)
+        if name not in _BUILTIN_FUNCTIONS or sites[name] != 1 or _read_before_def(module, i):
             continue
-        name = stmt.name
-        renamed = name + suffix
-        while renamed in taken:
-            renamed += "_"
-        taken.add(renamed)
-        renames[name] = stmt.name = renamed
+        renames[name] = renamed = _unused(name + suffix, taken)
+        if isinstance(stmt, ast.FunctionDef):
+            stmt.name = renamed
+        # This renames the target of an assignment too.
         for read in _reads_in(module.body, name):
             read.id = renamed
     return renames
@@ -73,12 +111,13 @@ def _star_binds(stmt, name):
 
 
 def _binds_alone(scope, stmt, name):
-    """Whether imports of `name` from the module of `stmt`, and star imports,
-    alone bind it in `scope`."""
+    """Whether imports from the module of `stmt` of what it binds `name` to,
+    and star imports, alone bind `name` in `scope`."""
+    source = next((a.name for a in stmt.names if (a.asname or a.name) == name), name)
     same = [
         a for n in _own_scope_nodes(scope)
         if isinstance(n, ast.ImportFrom) and n.module == stmt.module for a in n.names
-        if a.name == name and a.asname in (None, name)
+        if a.name == source and (a.asname or a.name) == name
     ]
     return _bindings(scope)[name] == len(same)
 
@@ -185,3 +224,28 @@ def follow_renamed_def(tree, filename, module_name, name, renamed):
             if alias.name == name:
                 alias.name = renamed
     return ast.dump(tree) != before
+
+
+def bind_builtin_imports(tree, filename, modules, suffix):
+    """Import under a name of its own each function that `tree` imports from
+    one of `modules` under the name of a builtin, such as `abs` in `from lib
+    import abs_ as abs`, and have what reads it read that name: the converter
+    would run the builtin (#13083). Return the scope, the name and the new name
+    of each."""
+    renames = []
+    taken = _taken_names(tree)
+    for scope in [n for n in ast.walk(tree) if isinstance(n, (ast.Module, *_FUNCTIONS))]:
+        for stmt in list(_own_scope_nodes(scope)):
+            if not isinstance(stmt, ast.ImportFrom) or stmt.module not in modules:
+                continue
+            for alias in stmt.names:
+                name = alias.asname or alias.name
+                # A class or a value keeps its meaning under the name of a builtin.
+                if (name not in _BUILTIN_FUNCTIONS
+                        or not isinstance(_imported_object(stmt, name), types.FunctionType)):
+                    continue
+                renamed = _unused(name + suffix, taken)
+                _read_through_import(filename, scope, stmt, name, renamed)
+                alias.asname = renamed
+                renames.append((scope, name, renamed))
+    return renames

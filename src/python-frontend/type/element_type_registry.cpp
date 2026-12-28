@@ -30,6 +30,11 @@ bool is_float_type(const typet &t)
   return is_floatbv_type(python_expr::scalar_probe_type(t));
 }
 
+bool is_int_or_float(const typet &t)
+{
+  return is_integer_type(t) || is_float_type(t);
+}
+
 // The type python_list::get_list_element_info stores an element as, so the type
 // it is read back as: a char from indexing a str becomes a one-character str,
 // and an int takes its storage type.
@@ -60,6 +65,37 @@ void element_type_registry::assign(
   if (slot == type_slot::elements)
     placeholders_.erase(id);
   map_for(slot)[id] = {entry(std::string(), elem_type)};
+}
+
+bool element_type_registry::assign_join(
+  const std::string &a,
+  const std::string &b,
+  const std::string &to,
+  type_slot slot)
+{
+  const entries *ea = find(a, slot), *eb = find(b, slot);
+  if (!ea || !eb)
+    return false;
+  entries joined;
+  for (size_t i = 0; i < std::max(ea->size(), eb->size()); ++i)
+  {
+    if (i >= ea->size() || i >= eb->size())
+    {
+      joined.push_back(i < ea->size() ? (*ea)[i] : (*eb)[i]);
+      continue;
+    }
+    const entry &l = (*ea)[i], &r = (*eb)[i];
+    if (l == r)
+      joined.push_back(l);
+    else if (is_int_or_float(l.second) && is_int_or_float(r.second))
+      joined.emplace_back("", double_type());
+    else
+      return false;
+  }
+  if (slot == type_slot::elements)
+    placeholders_.erase(to);
+  map_for(slot)[to] = std::move(joined);
+  return true;
 }
 
 void element_type_registry::assign_placeholder(

@@ -855,6 +855,12 @@ void execution_statet::restore_last_paths()
 
 bool execution_statet::is_cur_state_guard_false(const expr2tc &guard)
 {
+  // A constant-false guard needs no solver query. The callers in
+  // symex_step, symex_return_instruction and preserve_last_paths reach
+  // here only with such a guard (#13482).
+  if (is_false(guard))
+    return true;
+
   // So, can the assumption actually be true? If enabled, ask the solver.
   if (smt_thread_guard)
   {
@@ -880,7 +886,7 @@ bool execution_statet::is_cur_state_guard_false(const expr2tc &guard)
     }
   }
 
-  return is_false(guard);
+  return false;
 }
 
 void execution_statet::execute_guard()

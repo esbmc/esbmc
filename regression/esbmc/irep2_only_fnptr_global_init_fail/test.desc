@@ -1,0 +1,6 @@
+CORE
+main.c
+--clang-c-irep2-adjust-only --multi-property
+^  FAILED .* assertion p\(1\) == 2$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

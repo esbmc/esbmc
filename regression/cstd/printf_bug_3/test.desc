@@ -1,5 +1,5 @@
-KNOWNBUG
+CORE
 main.c
 --k-induction
 ^VERIFICATION FAILED$
-^dereference failure: NULL pointer$
+^  dereference failure: NULL pointer$

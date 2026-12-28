@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "\(\\n    \(\),\\n    \.\.\\n\)\(\\n    \(\)\\n\)"
+^VERIFICATION FAILED$

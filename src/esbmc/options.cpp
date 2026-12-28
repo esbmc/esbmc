@@ -705,6 +705,11 @@ const struct group_opt_templ all_cmd_options[] = {
     {"unlimited-k-steps",
      NULL,
      "Remove the upper bound on the number of k-induction steps"},
+    {"abstract-nonlinear-step",
+     NULL,
+     "Try each inductive step first with products, quotients and remainders of "
+     "two non-constant integers as uninterpreted functions, and exactly only "
+     "if that proves nothing"},
     {"max-inductive-step",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Set max k value for the inductive step"},
@@ -994,6 +999,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "Affects --memory-leak-check; if both are enabled, the check for memory "
      "leaks is only performed for normal termination, that is, not for "
      "abort()"},
+    {"exit-memory-leak",
+     NULL,
+     "Affects --memory-leak-check; if both are enabled, the check for memory "
+     "leaks is also performed at exit() without an atexit() handler and at "
+     "_exit()"},
     {"no-reachable-memory-leak",
      NULL,
      "Exclude still reachable objects from --memory-leak-check"},

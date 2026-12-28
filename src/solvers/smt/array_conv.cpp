@@ -62,6 +62,15 @@ void array_convt::set_initial_reader(smt_astt array, initial_readert reader)
   initial_readers[array_downcast(array)->base_array_id] = std::move(reader);
 }
 
+std::vector<expr2tc> array_convt::joined_indexes(const array_ast *array)
+{
+  join_array_indexes();
+  std::vector<expr2tc> indexes;
+  for (const idx_record &r : array_indexes[array->base_array_id])
+    indexes.push_back(r.idx);
+  return indexes;
+}
+
 unsigned int array_convt::new_array_id()
 {
   unsigned int new_base_array_id = array_indexes.size();
