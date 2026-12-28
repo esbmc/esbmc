@@ -223,6 +223,50 @@ replace_subexpr(const expr2tc &e, const expr2tc &from, const expr2tc &to)
   return copy;
 }
 
+bool rw_sett::may_change_unreported(const expr2tc &expr) const
+{
+  if (is_nil_expr(expr))
+    return false;
+
+  expr2tc selector;
+  if (is_index2t(expr))
+    selector = to_index2t(expr).index;
+  else if (is_dereference2t(expr))
+    selector = to_dereference2t(expr).value;
+  if (!is_nil_expr(selector))
+  {
+    rw_sett probe(ns, target, shared_locals);
+    probe.read_rec(selector);
+    if (!probe.entries.empty())
+      return true;
+  }
+
+  if (accesses_atomic_object(expr, ns))
+    return true;
+
+  bool result = false;
+  expr->foreach_operand(
+    [&](const expr2tc &op) { result = result || may_change_unreported(op); });
+  return result;
+}
+
+rw_sett::entryt &rw_sett::find_or_add_entry(
+  const irep_idt &object,
+  const expr2tc &access,
+  const guard2tc &guard)
+{
+  const auto range = entries.equal_range(object);
+  for (auto it = range.first; it != range.second; ++it)
+    if (it->second.original_expr == access && it->second.guard == guard)
+      return it->second;
+
+  entryt entry;
+  entry.object = object;
+  entry.original_expr = access;
+  entry.guard = guard;
+  return entries.emplace(object, entry)->second;
+}
+
 void rw_sett::read_write_rec(
   const expr2tc &expr,
   bool r,
@@ -287,14 +331,11 @@ void rw_sett::read_write_rec(
 
     irep_idt object = id2string(symbol_expr.thename) + suffix;
 
-    entryt &entry = entries[object];
-    entry.object = object;
+    entryt &entry = find_or_add_entry(object, access, guard);
     entry.r = entry.r || r;
     entry.w = entry.w || w;
     entry.deref = dereferenced;
     entry.atomic = atomic;
-    entry.guard = guard;
-    entry.original_expr = access;
   }
   else if (is_member2t(expr))
   {
@@ -370,6 +411,18 @@ void rw_sett::read_write_rec(
       false_guard,
       replace_subexpr(original_expr, expr, if_expr.false_value),
       dereferenced);
+  }
+  else if (is_and2t(expr) || is_or2t(expr))
+  {
+    // The right operand is evaluated only when the left one does not decide
+    // the result (C11 6.5.13p4, 6.5.14p4).
+    const expr2tc &lhs = *expr->get_sub_expr(0);
+    const expr2tc &rhs = *expr->get_sub_expr(1);
+    read_write_rec(lhs, r, w, suffix, guard, original_expr, dereferenced);
+
+    guard2tc rhs_guard(guard);
+    rhs_guard.add(is_and2t(expr) ? lhs : not2tc(lhs));
+    read_write_rec(rhs, r, w, suffix, rhs_guard, original_expr, dereferenced);
   }
   else if (is_typecast2t(expr) || is_nearbyint2t(expr))
   {
