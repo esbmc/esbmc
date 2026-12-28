@@ -278,7 +278,7 @@ limitations.
 | a raw pointer or `NonNull` to a `dyn`, and any pointer to a struct with a `dyn` tail (also in `Rc` and `Arc`), whose vtable is that of another trait | the same assertion, for a raw pointer only `vtable == tag` for one of the tags; behind a struct, the tag is compared together with the alignment of its concrete type in the bits above, or alone if the tail starts at the same place without that alignment (`ManuallyDrop<dyn T>`), as such a pointer may be read from one to the `dyn` | supported (this PR) | `dyn_vtable_{raw,non_null,tail,rc,arc,transparent}_*`, `dyn_vtable_upcast_invalid_fail` | a raw pointer may still be null or dangle (`dyn_vtable_raw_dangling_pass`). False alarms (`KNOWNBUG`, on master too): a pointer to a `dyn` read from one to such a wrapper (`dyn_vtable_unwrapped_pass`), and one to a struct whose tail moves with its alignment read from one to the `dyn` (`dyn_vtable_tail_from_dyn_pass`). Not reported: a vtable made from an integer that equals the tag of a type, as the tags are small numbers; a struct with a `dyn` tail that is misaligned or dangles. False alarm, on master too: a reference or `Rc` to such a struct read through a pointer cast that changes the auto traits of its `dyn` (`incompatible base type`) |
 | `String::from_utf16`, and with `str_from_utf16_endian` `from_utf16le`, `from_utf16be` and their `_lossy` forms | alloc's bodies, for which rustc exports no MIR, from `runtime.rs`; `FromUtf16Error(())` is a `constant_struct2t` the driver builds. `align_to`, `decode_utf16` and `push` are rustc's MIR | supported (PR vrs/string-from-utf16) | `string_from_utf16_*`, `string_from_utf16be_*`, `string_from_utf16le_*` | core's checks of `align_to` (alignment, `from_raw_parts`) stay. The little-endian forms need `--incremental-bmc` for an even length, as the alignment of the slice is symbolic; `from_utf16le_lossy` lowers but no crate tried got a verdict within 60 s. `from_utf16_lossy` already worked (`string_from_utf16_lossy_*`) |
 | `{:?}` and `{:#?}` in `format!`, and `write!` to a `String` or a `Formatter`, of a derived `Debug` impl; `Formatter`'s `debug_struct` and `debug_tuple` with `field`, `finish` and `finish_non_exhaustive`; core's and alloc's impls for `Option`, `Result`, tuples, `()`, `Box`, `Rc` and `Arc` (esbmc#13627) | core's builders are those of the same name in `runtime.rs`: `struct_type2t` with a pointer to the `Formatter`, the `fmt::Result` and whether there was a field. Each `&dyn Debug` argument is a temporary cast in the same body, so the driver undoes the cast and calls `field::<T>` (`expand_debug`); the arrays of the derived impls with more than 5 fields become one local for each element. Core's `PadAdapter` is a depth in the `Formatter`: it indents after a newline and, by the length of the output when it was made, before its first text | supported (this PR) | `github_13627_derived_*`, `format_derived_*`, `format_debug_*`, `format_builder_*`, `to_string_debug_field_*`, `unsupported_debug_builder_dyn`, `unsupported_format_debug_{list,text}`, `unsupported_format_derived_{text,float}` | rejected: fields of text, `char`, floats, arrays, slices and collections, `debug_list`, `debug_set` and `debug_map`, a `&dyn Debug` in a variable, and code of core that reads a field of a builder. `print!` still rejects these types |
-| `esbmc::loop_invariant(\|\| condition)` right before a loop of the crate, checked with `--loop-invariant-check` | `rust_opt::loop_invariant`: a call of the closure on a copy of its environment (`code_function_call2t`) and `__ESBMC_loop_invariant` of the result; the shared pass repeats the call at each check. Nothing is emitted unless an invariant option is on. No irep2 extension | supported (PR vrs/loop-invariant) | `loop_invariant_*`, `unsupported_loop_invariant_fn` | one call per loop, an earlier one is dropped with a warning; a loop that may free memory, or writes through a pointer the havoc cannot follow, is unwound, with a warning; a slice reference or an enum that the loop reassigns gives a false alarm |
+| `esbmc::loop_invariant(\|\| condition)` right before a loop of the crate, checked with `--loop-invariant-check` | `rust_opt::loop_invariant`: a call of the closure on a copy of its environment (`code_function_call2t`) and `__ESBMC_loop_invariant` of the result; the shared pass repeats the call at each check. Nothing is emitted unless an invariant option is on. No irep2 extension | supported (PR vrs/loop-invariant) | `loop_invariant_*`, `unsupported_loop_invariant_fn` | one call per loop, an earlier one is dropped with a warning; a closure that may write memory is rejected; a loop that may free memory, or writes through a pointer the havoc cannot follow, is unwound, with a warning; a slice reference or an enum that the loop reassigns gives a false alarm |
 
 ## Kani suite
 
@@ -7152,3 +7152,31 @@ no FFI change.
 - Coverage: unmeasured; no C++ line is added.
 - Limitations: `dedup` of a `Vec` of raw pointers needs `--incremental-bmc`: plain BMC gives no verdict in 60 s, while it does
   for integers.
+
+## `esbmc::loop_invariant` increment
+
+The driver emits `Op::LoopInvariant` with the closure and a reference to a copy of its environment, since MIR ends the
+original's lifetime before the loop. The lowering calls the closure and passes the result to `__ESBMC_loop_invariant`. With an
+invariant option on, a loop's blocks are contiguous and its back edges share one jump; without one, nothing changes. No irep2
+extension.
+
+Shared code (`goto_loop_invariant.cpp`): a loop that may free memory, or under `--memory-leak-check` allocate it (esbmc#13817),
+register an `atexit` handler or move the uninitialised byte the frontend follows, keeps only its base case. The havoc names the
+whole object instead of `&a[k]`.
+
+- Fixtures (new): 21 `loop_invariant_*`, `unsupported_loop_invariant_{fn,write}`; in `regression/loop-invariants`,
+  `github_13817*` (5), `index_havoc{,_fail}`, `loop_atexit_fail`, `loop_local_array`.
+- GOTO (`loop_invariant_count_pass`): `FUNCTION_CALL: invariant$29=rust::main::{closure#0}(const#28)` precedes the base case's
+  `ASSERT invariant$29`, the `ASSUME` after the havoc and the inductive step's `ASSERT`.
+- Native oracle: agrees on all with a verdict but `loop_invariant_{free,uninit}_fail`, undefined behaviour with no panic; Miri
+  reports both. An invariant that is not inductive shows only in Kani.
+- Kani 0.69.0 (`-Zloop-contracts`): agrees on `loop_invariant_{count,nested,element,continue,helper}_{pass,fail}`, `raw_pass`,
+  `unread_pass`, `base_fail` and `step_fail`. It does not verify `dedup_pass`, as its inferred write set
+  rejects the writes, and runs out of memory (15 GB, beside other jobs) on `binary_search_pass`, which it verifies without the
+  invariant (`unwind(6)`, at most 16 elements). It has no check for `uninit_fail`.
+- Mutation (both solvers): master's shared pass fails `loop_invariant_{element_pass,element_unknown,raw_pass,free_fail,uninit_fail}`
+  and all the new C tests but `index_havoc_fail`; MIR's block order fails `loop_invariant_nested_*`; separate back edges fail
+  `loop_invariant_continue_pass`; accepting writes fails `unsupported_loop_invariant_write`.
+- Rust fixtures, `scripts/ci/rust_regressions.sh`: Bitwuzla 0.9.0 2874/2874, Z3 4.8.12 2862/2862 (12 are pinned to Bitwuzla).
+  Unit tests: 995/995. Built with LLVM 18.1.3.
+- Coverage: unmeasured.

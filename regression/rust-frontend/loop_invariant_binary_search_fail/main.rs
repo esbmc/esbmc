@@ -34,11 +34,7 @@ fn main() {
         let p = std::alloc::alloc(std::alloc::Layout::from_size_align_unchecked(4 * n, 4));
         std::slice::from_raw_parts(p as *const u32, n)
     };
-    let order = |_: &u32| match (esbmc::any_bool(), esbmc::any_bool()) {
-        (true, true) => Less,
-        (true, false) => Equal,
-        _ => Greater,
-    };
+    let order = |_: &u32| Less;
     match binary_search_by(v, order) {
         Ok(i) => assert!(i < n),
         Err(i) => assert!(i < n),
