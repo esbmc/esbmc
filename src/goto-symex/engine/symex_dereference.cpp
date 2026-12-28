@@ -420,7 +420,9 @@ void goto_symext::dereference(
   if (is_free(mode))
   {
     expr2tc tmp = expr;
-    while (is_typecast2t(tmp))
+    // Look through casts between pointers only: a cast from an integer is
+    // what makes the pointer, as in free((void *)16).
+    while (is_typecast2t(tmp) && is_pointer_type(to_typecast2t(tmp).from))
       tmp = to_typecast2t(tmp).from;
 
     assert(is_pointer_type(tmp));
