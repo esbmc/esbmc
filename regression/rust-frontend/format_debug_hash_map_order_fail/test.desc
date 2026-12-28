@@ -1,6 +1,6 @@
 CORE
 main.rs
-
+--bitwuzla
 ^Violated property:$
-  assertion failed: s == first
+  assertion failed: order == 21 && first == 2
 ^VERIFICATION FAILED$
