@@ -52,7 +52,7 @@ verification (`read of an invalid value`); so does reading
 a dangling reference or `Box` of a sized value, slice or `dyn` (`dereference failure`), any pointer to a `dyn` or to a struct that ends in one with the
 vtable of another trait (`read of an invalid value`), one of an
 uninhabited type (`read of an invalid value`) and memory
-that was never written (`read of uninitialised memory`). `COVERAGE.md`
+that was never written or is padding (`read of uninitialised memory`). `COVERAGE.md`
 records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:

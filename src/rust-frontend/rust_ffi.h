@@ -342,9 +342,11 @@ struct rust_validityt
 // tag and the index of that type, of any entry, as two words of discriminants.
 // A `RawVec<T>`, a struct, has the index of T as its only discriminant if T is
 // not laid out as rustc does. align and size are rustc's, in bytes, or 0 for an
-// unsized type. validity, if not empty, restricts each field of a struct, the
-// address in a reference (a raw pointer, which has the same kind, has none) or
-// the niche that holds the tag of an enum.
+// unsized type. is_bucket says that the enum is the runtime's `Slot`, a bucket
+// of a hash table, in which the bytes of a removed entry stay. validity, if not
+// empty, restricts each field of a struct, the address in a reference (a raw
+// pointer, which has the same kind, has none) or the niche that holds the tag
+// of an enum.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -363,6 +365,7 @@ struct rust_type_infot
   rust_slicet<size_t> niche_path;
   rust_slicet<rust_validityt> validity;
   uint64_t size;
+  uint32_t is_bucket;
 };
 
 enum class rust_projection_kindt : uint32_t
