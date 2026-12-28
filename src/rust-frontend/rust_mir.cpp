@@ -3815,11 +3815,73 @@ void convertert::call(const rust_terminatort &object)
     location(object.line)));
 }
 
+// Whether running `function` may change memory other than its own locals or its
+// callees'. A write through a pointer counts, wherever it points.
+bool may_write_memory(const rust_mirt &mir, size_t function)
+{
+  const auto effect = [](rust_opt op) {
+    switch (op)
+    {
+    case rust_opt::call_indirect:
+    case rust_opt::box_new:
+    case rust_opt::free_:
+    case rust_opt::alloc:
+    case rust_opt::realloc:
+    case rust_opt::alloc_zeroed:
+    case rust_opt::write_bytes:
+    case rust_opt::copy_nonoverlapping:
+    case rust_opt::copy_checked:
+    case rust_opt::copy_overlapping:
+    case rust_opt::write_unaligned:
+    case rust_opt::swap_nonoverlapping:
+    case rust_opt::swap_overlapping:
+      return true;
+    default:
+      return false;
+    }
+  };
+  std::set<size_t> visited;
+  std::vector<size_t> work{function};
+  while (!work.empty())
+  {
+    const size_t which = work.back();
+    work.pop_back();
+    if (which >= mir.functions.size || !visited.insert(which).second)
+      continue;
+    const auto &body = mir.functions.data[which];
+    const auto writes = [&](const auto &object) {
+      const auto &dst = object.dst;
+      const std::span path(dst.projection.data, dst.projection.size);
+      return effect(object.op) ||
+             (dst.is_local && dst.value < body.locals.size &&
+              body.locals.data[dst.value].is_static == 2) ||
+             std::ranges::any_of(path, [](const rust_projectiont &step) {
+               return step.kind == rust_projection_kindt::deref;
+             });
+    };
+    for (const auto &block : std::span(body.blocks.data, body.blocks.size))
+    {
+      if (
+        writes(block.terminator) ||
+        std::ranges::any_of(
+          std::span(block.statements.data, block.statements.size), writes))
+        return true;
+      if (block.terminator.op == rust_opt::call)
+        work.push_back(block.terminator.callee);
+    }
+  }
+  return false;
+}
+
 // GOTO conversion turns the call into a LOOP_INVARIANT instruction. The pass
 // that reads it moves the closure's call along with each check of the result,
 // so it must directly precede this one.
 void convertert::loop_invariant(const rust_terminatort &object)
 {
+  if (may_write_memory(mir, index(object.callee, mir.functions.size)))
+    throw std::runtime_error(
+      "unsupported Rust loop invariant that may write memory at line " +
+      std::to_string(object.line));
   if (!config.options.loop_invariants_used())
     return;
   call(object);

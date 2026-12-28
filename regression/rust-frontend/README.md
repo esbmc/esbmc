@@ -39,7 +39,9 @@ crate-local traits, those core traits and `Fn`/`FnMut`/`FnOnce` (dynamic calls, 
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
-`esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, `fn`
+`esbmc::assume` restricts it; `esbmc::loop_invariant(|| condition)` right before a loop of
+the crate states what holds whenever control reaches its head, which `--loop-invariant-check`
+proves and then uses in place of unwinding (one call per loop: join conditions with `&&`). Cargo projects, std and alloc calls other than those, `fn`
 pointers to a library `unsafe fn`, core
 functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls,

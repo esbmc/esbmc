@@ -10,8 +10,9 @@ gets an invariant. A copy is not the standard library.
 
 `binary_search` takes a slice of any length up to isize::MAX bytes and a comparator that
 returns anything: the length is not bounded. The slice is not initialised and the
-comparator does not read it. `dedup` and `revswap` write to arrays of 4 and 8 elements,
-so they are bounded. A directory name ending in `_fail` states a wrong property or
+comparator does not read it. `dedup` and `revswap` use arrays of 4 and 8 elements, and
+ESBMC only checks their invariants on entry and unwinds the loops, as it cannot tell what
+they write through a callee: they are bounded. A directory name ending in `_fail` states a wrong property or
 breaks an index and must read FAILED.
 
 usage: loop_invariant_harnesses.py <output directory>
