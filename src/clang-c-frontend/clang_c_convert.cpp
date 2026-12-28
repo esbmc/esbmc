@@ -893,6 +893,9 @@ bool clang_c_convertert::get_function(
   code_typet type;
   if (get_function_signature(fd, type))
     return true;
+  // The entry point does not call it (#13724), so --static-race-check asks.
+  if (fd.hasAttr<clang::ConstructorAttr>())
+    type.set("#runs_before_main", true);
 
   locationt location_begin;
   get_location_from_decl(fd, location_begin);
