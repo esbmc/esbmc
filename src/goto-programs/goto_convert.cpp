@@ -5,6 +5,7 @@
 #include <goto-programs/exception_globals.h>
 #include <goto-programs/rw_set.h>
 #include <goto-programs/goto_convert_class.h>
+#include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/arith/arith_tools.h>
 #include <util/config/config.h>
@@ -689,6 +690,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // this saves the size of the destructor stack
   destructor_stackt old_stack = targets.destructor_stack;
+  const size_t before = dest.instructions.size();
 
   // Convert each expression
   for (auto const &it : code.operands())
@@ -716,6 +718,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // remove those destructors
   targets.destructor_stack = old_stack;
+  mark_longjmp_block(context, dest, before, ++block_count);
 }
 
 void goto_convertt::convert_controlled(const codet &code, goto_programt &dest)

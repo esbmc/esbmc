@@ -2,6 +2,7 @@
 #include <goto-programs/destructor.h>
 #include <goto-programs/goto_convert_functions.h>
 #include <goto-programs/goto_inline.h>
+#include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/irep/migrate.h>
 #include <util/arith/arith_tools.h>
@@ -588,6 +589,7 @@ bool goto_convert_functionst::convert_native_rec(
     // both no-ops and this stays byte-identical to the pre-decl handler for the
     // block/skip/ assign/expression subset.
     destructor_stackt old_stack = targets.destructor_stack;
+    const size_t before = dest.instructions.size();
     const locationt &here = effective_location(block.location, inherited);
 
     for (const expr2tc &stmt : block.operands)
@@ -615,6 +617,7 @@ bool goto_convert_functionst::convert_native_rec(
     else
       unwind_destructor_stack(block.end_location, old_stack.size(), dest);
     targets.destructor_stack = old_stack;
+    mark_longjmp_block(context, dest, before, ++block_count);
 
     // Mirror the tail of convert(): a statement that emitted no instruction
     // leaves an empty program, which must carry a SKIP at the block location.
