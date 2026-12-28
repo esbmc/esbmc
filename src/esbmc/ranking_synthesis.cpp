@@ -3570,13 +3570,9 @@ tvt try_prove_termination_by_ranking(
   if (rec.kind == recursiont::unsupported)
     return tvt(tvt::TV_UNKNOWN);
   for (const irep_idt &fname : rec.self_recursive)
-  {
-    auto f_it = goto_functions.function_map.find(fname);
-    if (
-      f_it == goto_functions.function_map.end() ||
-      !prove_self_recursion_terminates(fname, f_it->second, options, ns))
+    if (!prove_self_recursion_terminates(
+          fname, goto_functions.function_map.at(fname), options, ns))
       return tvt(tvt::TV_UNKNOWN);
-  }
 
   // Every loop in every function with a body must be proven terminating
   // for the program to be declared terminating. A single loop we cannot
