@@ -1,2 +1,3 @@
 regression/python/staticmethod_int_and_float_args
 regression/python/staticmethod_int_and_float_args_fail
+regression/python/staticmethod_int_and_float_isinstance
