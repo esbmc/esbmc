@@ -862,7 +862,11 @@ code_blockt python_exception_handler::save_caught_exception(
   if (!var || name.empty() || !reads_class_of(element["body"], name))
     return code_blockt();
   caught_exceptiont caught{
-    converter_.current_function_name(), var->id, cls, derived_classes(cls)};
+    converter_.current_function_name(),
+    var->id,
+    cls,
+    derived_classes(cls),
+    nil_exprt()};
   if (caught.derived.empty())
     return code_blockt();
 
@@ -1230,7 +1234,7 @@ void python_exception_handler::emit_catch_block(
     const bool linalg_error = type_node.value("attr", "") == "LinAlgError" &&
                               type_node["value"].value("attr", "") == "linalg";
     class_name = type_node.contains("id") ? type_node["id"].get<std::string>()
-                 : linalg_error           ? "LinAlgError"
+                 : linalg_error ? "LinAlgError"
                                 : module_class_name(type_node, element);
     if (class_name.empty())
       throw std::runtime_error(
