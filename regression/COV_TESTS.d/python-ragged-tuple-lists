@@ -25,3 +25,4 @@ regression/python/ragged_tuple_literal_truth_fail
 regression/python/ragged_tuple_literal_search
 regression/python/ragged_tuple_literal_search_fail
 regression/python/ragged_tuple_literal_sorted
+regression/python/ragged_tuple_literal_sorted_fail
