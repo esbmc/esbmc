@@ -715,6 +715,11 @@ public:
    * @return Expression for the resulting dict symbol, or nil_exprt.
    */
   exprt handle_dict_constructor(const nlohmann::json &call_node);
+  exprt build_dict_from_keywords(const nlohmann::json &call_node);
+  exprt build_dict_with_keywords(const nlohmann::json &call_node);
+  void apply_keyword_arguments(
+    const exprt &dict_expr,
+    const nlohmann::json &call_node);
 
   /**
    * @brief Compares two dictionaries for equality or inequality
