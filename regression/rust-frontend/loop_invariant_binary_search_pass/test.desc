@@ -1,0 +1,4 @@
+CORE
+main.rs
+--bitwuzla --loop-invariant-check
+^VERIFICATION SUCCESSFUL$

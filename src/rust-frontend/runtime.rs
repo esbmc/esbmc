@@ -54,6 +54,13 @@ pub fn assume(condition: bool) {
     assert!(condition);
 }
 
+/// States, right before a loop, what holds whenever control reaches its head.
+/// `--loop-invariant-check` proves it and then uses it in place of unwinding.
+/// Without such an option it has no effect.
+pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
+    assert!(invariant());
+}
+
 /// What `format!`, and `write!` to a `String`, append for each argument. The driver
 /// replaces their calls into alloc with calls of these, since rustc exports no MIR for
 /// core's formatting code. An argument without an impl of `Append` is rejected.

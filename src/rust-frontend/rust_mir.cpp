@@ -664,6 +664,10 @@ private:
   std::map<std::string, std::vector<size_t>> field_order;
   std::vector<localt> locals;
   size_t block_count = 0;
+  // The block being lowered and, for each loop head with several back edges,
+  // the blocks that jump back to it: see find_latches.
+  size_t block = 0;
+  std::map<size_t, std::set<size_t>> latches;
   // Some statement compares pointers for identity.
   bool identity = false;
   // Some statement casts a fn pointer to a raw pointer or an address.
@@ -765,10 +769,14 @@ private:
   void lower_statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
+  void loop_invariant(const rust_terminatort &object);
   void slice_equality(const rust_terminatort &object);
   void slice_index_failure(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
+  void end_loops(
+    const rust_functiont &input,
+    std::map<size_t, std::set<size_t>> &pending);
   void add_function_symbol(
     const std::string &id,
     const type2tc &type,
@@ -776,6 +784,7 @@ private:
   std::vector<expr2tc> add_symex_globals();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
+  expr2tc library_function(const std::string &name, const type2tc &type);
   expr2tc memset_function();
   expr2tc copy_function(bool overlapping);
   expr2tc
@@ -2778,7 +2787,10 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
 {
   index(destination, block_count);
   const auto loc = location(line);
-  expr2tc jump = code_goto2tc("bb" + std::to_string(destination), loc);
+  const auto latch = latches.find(destination);
+  const bool shared = latch != latches.end() && latch->second.count(block);
+  expr2tc jump =
+    code_goto2tc((shared ? "latch" : "bb") + std::to_string(destination), loc);
   body.push_back(
     is_true(guard) ? jump : code_ifthenelse2tc(guard, jump, expr2tc(), loc));
 }
@@ -3273,6 +3285,9 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::call:
   case rust_opt::call_indirect:
     call(object);
+    break;
+  case rust_opt::loop_invariant:
+    loop_invariant(object);
     break;
   case rust_opt::slice_eq:
     slice_equality(object);
@@ -3944,7 +3959,7 @@ void convertert::call(const rust_terminatort &object)
   std::vector<size_t> parameters;
   size_t result;
   expr2tc function;
-  if (object.op == rust_opt::call)
+  if (object.op != rust_opt::call_indirect)
   {
     const size_t callee = index(object.callee, mir.functions.size);
     const auto &input = mir.functions.data[callee];
@@ -3982,6 +3997,91 @@ void convertert::call(const rust_terminatort &object)
     kind(dst_type) == rust_typet::unit ? expr2tc() : dst,
     function,
     args,
+    location(object.line)));
+}
+
+// Whether running `function` may change memory other than its own locals or its
+// callees'. A write through a pointer counts, wherever it points.
+bool may_write_memory(const rust_mirt &mir, size_t function)
+{
+  const auto effect = [](rust_opt op) {
+    switch (op)
+    {
+    case rust_opt::call_indirect:
+    case rust_opt::box_new:
+    case rust_opt::free_:
+    case rust_opt::alloc:
+    case rust_opt::realloc:
+    case rust_opt::alloc_zeroed:
+    case rust_opt::write_bytes:
+    case rust_opt::copy_nonoverlapping:
+    case rust_opt::copy_checked:
+    case rust_opt::copy_overlapping:
+    case rust_opt::write_unaligned:
+    case rust_opt::swap_nonoverlapping:
+    case rust_opt::swap_overlapping:
+      return true;
+    default:
+      return false;
+    }
+  };
+  std::set<size_t> visited;
+  std::vector<size_t> work{function};
+  while (!work.empty())
+  {
+    const size_t which = work.back();
+    work.pop_back();
+    if (which >= mir.functions.size || !visited.insert(which).second)
+      continue;
+    const auto &body = mir.functions.data[which];
+    const auto writes = [&](const auto &object) {
+      const auto &dst = object.dst;
+      const std::span path(dst.projection.data, dst.projection.size);
+      return effect(object.op) ||
+             (dst.is_local && dst.value < body.locals.size &&
+              body.locals.data[dst.value].is_static == 2) ||
+             std::ranges::any_of(path, [](const rust_projectiont &step) {
+               return step.kind == rust_projection_kindt::deref;
+             });
+    };
+    for (const auto &block : std::span(body.blocks.data, body.blocks.size))
+    {
+      if (
+        writes(block.terminator) ||
+        std::ranges::any_of(
+          std::span(block.statements.data, block.statements.size), writes))
+        return true;
+      if (block.terminator.op == rust_opt::call)
+        work.push_back(block.terminator.callee);
+    }
+  }
+  return false;
+}
+
+// GOTO conversion turns the call into a LOOP_INVARIANT instruction. The pass
+// that reads it moves the closure's call along with each check of the result,
+// so it must directly precede this one.
+void convertert::loop_invariant(const rust_terminatort &object)
+{
+  if (may_write_memory(mir, index(object.callee, mir.functions.size)))
+    throw std::runtime_error(
+      "unsupported Rust loop invariant that may write memory at line " +
+      std::to_string(object.line));
+  if (!config.options.loop_invariants_used())
+    return;
+  call(object);
+  const auto [holds, type] = place(object.dst);
+  if (kind(type) != rust_typet::boolean)
+    invalid("condition must be bool");
+  const type2tc signature = code_type2tc(
+    std::vector<type2tc>{get_bool_type()},
+    get_empty_type(),
+    std::vector<irep_idt>{"invariant"},
+    false);
+  body.push_back(code_function_call2tc(
+    expr2tc(),
+    library_function("__ESBMC_loop_invariant", signature),
+    std::vector<expr2tc>{truth(holds)},
     location(object.line)));
 }
 
@@ -6507,14 +6607,7 @@ expr2tc convertert::memset_function()
   const type2tc type = code_type2tc(parameters, get_empty_type(), names, false);
   if (context.find_symbol(id))
     return symbol2tc(type, id);
-
-  symbolt intrinsic;
-  intrinsic.id = id;
-  intrinsic.name = "__ESBMC_memset";
-  intrinsic.mode = "C";
-  intrinsic.module = "rust";
-  intrinsic.set_type(type);
-  context.move(intrinsic);
+  library_function("__ESBMC_memset", type);
 
   const expr2tc pointer =
     declare_local(names[0].as_string(), parameters[0], true);
@@ -6570,14 +6663,7 @@ expr2tc convertert::copy_function(bool overlapping)
   const type2tc type = code_type2tc(parameters, get_empty_type(), names, false);
   if (context.find_symbol(id))
     return symbol2tc(type, id);
-
-  symbolt intrinsic;
-  intrinsic.id = id;
-  intrinsic.name = "__ESBMC_" + name;
-  intrinsic.mode = "C";
-  intrinsic.module = "rust";
-  intrinsic.set_type(type);
-  context.move(intrinsic);
+  library_function("__ESBMC_" + name, type);
 
   const expr2tc dst = declare_local(names[0].as_string(), parameters[0], true);
   const expr2tc src = declare_local(names[1].as_string(), parameters[1], true);
@@ -6612,6 +6698,12 @@ expr2tc convertert::allocation_function(const std::string &name)
   }
   const type2tc type =
     code_type2tc(parameters, pointer_type2tc(get_empty_type()), names, false);
+  return library_function(name, type);
+}
+
+expr2tc
+convertert::library_function(const std::string &name, const type2tc &type)
+{
   const std::string id = "c:@F@" + name;
   if (!context.find_symbol(id))
   {
@@ -6701,6 +6793,53 @@ void convertert::declare(const rust_functiont &input)
     false));
 }
 
+std::vector<size_t> successors(const rust_functiont &input, size_t block)
+{
+  const auto &terminator = input.blocks.data[block].terminator;
+  std::vector<size_t> next;
+  switch (terminator.op)
+  {
+  case rust_opt::switch_:
+    for (size_t i = 0; i < terminator.targets.size; ++i)
+      next.push_back(terminator.targets.data[i].target);
+    next.push_back(terminator.otherwise);
+    break;
+  case rust_opt::return_:
+  case rust_opt::unreachable:
+  case rust_opt::panic:
+  case rust_opt::slice_index_fail:
+    break;
+  default:
+    if (terminator.target != SIZE_MAX)
+      next.push_back(terminator.target);
+  }
+  return next;
+}
+
+// Whether a path leads from `from` to `head` without another block of `avoid`,
+// such as the head of an enclosing loop.
+bool returns_to(
+  const rust_functiont &input,
+  std::vector<bool> avoid,
+  size_t from,
+  size_t head)
+{
+  std::vector<size_t> work{from};
+  while (!work.empty())
+  {
+    const size_t block = work.back();
+    work.pop_back();
+    if (block == head)
+      return true;
+    if (block >= avoid.size() || avoid[block])
+      continue;
+    avoid[block] = true;
+    const auto next = successors(input, block);
+    work.insert(work.end(), next.begin(), next.end());
+  }
+  return false;
+}
+
 // Every block ends in an explicit jump, so the emission order is free. In a
 // function with a loop, symbolic execution treats a backward jump to a join
 // block that precedes its arms as one more loop, and a state left pending at
@@ -6708,7 +6847,9 @@ void convertert::declare(const rust_functiont &input)
 // each join after its predecessors, so that only loop edges go backward. A
 // function without a loop keeps MIR order: its paths run to the end one by
 // one, and merging them at joins makes the formulas of core's allocation code
-// several times slower under Z3.
+// several times slower under Z3. The loop-invariant pass takes the blocks from
+// a loop's head to its back edge for the loop, so when it runs, the successors
+// of a head that leave the loop come after it.
 std::vector<size_t> block_order(const rust_functiont &input)
 {
   const size_t count = input.blocks.size;
@@ -6723,30 +6864,15 @@ std::vector<size_t> block_order(const rust_functiont &input)
   std::vector<size_t> post;
   bool has_loop = false;
   std::vector<std::pair<size_t, std::vector<size_t>>> stack;
-  const auto successors = [&](size_t block) {
-    const auto &terminator = input.blocks.data[block].terminator;
-    std::vector<size_t> next;
-    switch (terminator.op)
-    {
-    case rust_opt::switch_:
-      for (size_t i = 0; i < terminator.targets.size; ++i)
-        next.push_back(terminator.targets.data[i].target);
-      next.push_back(terminator.otherwise);
-      break;
-    case rust_opt::return_:
-    case rust_opt::unreachable:
-    case rust_opt::panic:
-    case rust_opt::slice_index_fail:
-      break;
-    default:
-      if (terminator.target != SIZE_MAX)
-        next.push_back(terminator.target);
-    }
-    return next;
-  };
+  const bool contiguous_loops = config.options.loop_invariants_used();
   const auto visit = [&](size_t block) {
     seen[block] = open[block] = true;
-    stack.emplace_back(block, successors(block));
+    auto next = successors(input, block);
+    if (contiguous_loops)
+      std::ranges::stable_partition(next, [&](size_t target) {
+        return returns_to(input, open, target, block);
+      });
+    stack.emplace_back(block, std::move(next));
   };
   visit(0);
   while (!stack.empty())
@@ -6776,6 +6902,29 @@ std::vector<size_t> block_order(const rust_functiont &input)
     if (!seen[i])
       order.push_back(i);
   return order;
+}
+
+// The loop-invariant pass takes each back edge for a loop of its own, so a
+// `continue` would get the invariant of its loop checked twice. When the pass
+// runs, the blocks that jump back to one head share a jump, after the last of
+// them. Returns those blocks for each head that has several.
+std::map<size_t, std::set<size_t>>
+find_latches(const rust_functiont &input, const std::vector<size_t> &order)
+{
+  std::map<size_t, std::set<size_t>> sources;
+  if (!config.options.loop_invariants_used())
+    return sources;
+  std::set<size_t> emitted;
+  for (const size_t block : order)
+  {
+    emitted.insert(block);
+    for (const size_t target : successors(input, block))
+      if (emitted.count(target))
+        sources[target].insert(block);
+  }
+  std::erase_if(
+    sources, [](const auto &entry) { return entry.second.size() < 2; });
+  return sources;
 }
 
 // Symex reports a write through a pointer to an object whose type is marked.
@@ -6848,18 +6997,40 @@ void convertert::function(size_t which)
   receive_parameters(input);
   freeze(input);
   block_count = input.blocks.size;
-  for (const size_t i : block_order(input))
+  const auto order = block_order(input);
+  latches = find_latches(input, order);
+  auto pending = latches;
+  for (const size_t i : order)
   {
-    const auto &block = input.blocks.data[i];
-    validate_slice(block.statements);
-    const auto loc = location(block.terminator.line);
-    body.push_back(code_label2tc(
-      "bb" + std::to_string(i), code_block2tc(std::vector<expr2tc>{}), loc));
-    for (size_t j = 0; j < block.statements.size; ++j)
-      statement(block.statements.data[j]);
-    terminator(block.terminator);
+    block = i;
+    const auto &lowered = input.blocks.data[i];
+    validate_slice(lowered.statements);
+    const auto loc = location(lowered.terminator.line);
+    const expr2tc empty = code_block2tc(std::vector<expr2tc>{});
+    body.push_back(code_label2tc("bb" + std::to_string(i), empty, loc));
+    for (size_t j = 0; j < lowered.statements.size; ++j)
+      statement(lowered.statements.data[j]);
+    terminator(lowered.terminator);
+    end_loops(input, pending);
   }
   add_function_symbol(function_id, signatures[which], code_block2tc(body));
+}
+
+// Emits the shared jump back to each loop head whose last source in `pending`
+// is the block just lowered.
+void convertert::end_loops(
+  const rust_functiont &input,
+  std::map<size_t, std::set<size_t>> &pending)
+{
+  for (auto &[head, sources] : pending)
+    if (sources.erase(block) && sources.empty())
+    {
+      const std::string name = std::to_string(head);
+      const auto loc = location(input.blocks.data[head].terminator.line);
+      body.push_back(code_label2tc(
+        "latch" + name, code_block2tc(std::vector<expr2tc>{}), loc));
+      body.push_back(code_goto2tc("bb" + name, loc));
+    }
 }
 
 void convertert::convert()
