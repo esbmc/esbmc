@@ -626,7 +626,7 @@ name (`from typing import get_origin, get_args`): the qualified spelling
 
 ## Datetime Module (`datetime`)
 
-- **`datetime.datetime(year, month, day[, hour[, minute[, second[, microsecond]]]])`**: Constructs a naive datetime object with fields `year`, `month`, `day`, `hour`, `minute`, `second` and `microsecond`; the time fields default to 0
+- **`datetime.datetime(year, month, day[, hour[, minute[, second[, microsecond]]]])`**: Constructs a naive datetime object with fields `year`, `month`, `day`, `hour`, `minute`, `second` and `microsecond`; the time fields default to 0. A field out of its range raises `ValueError`
 - **`replace(...)`**: returns a copy with the given fields replaced, positionally or by keyword. Only naive datetimes are modelled, so `tzinfo` may only be `None` ([#10842](https://github.com/esbmc/esbmc/pull/10842))
 
 ## Decimal Module (`decimal`)
