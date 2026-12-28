@@ -288,6 +288,7 @@ void smt_solver_baset::push_ctx()
 {
   // Asserted here, they are shared by every solve in a nested context.
   assert_lazy_ties();
+  define_flattened_lambdas();
 
   // Any context change can change the model; drop memoised l_get values.
   l_get_cache.clear();
@@ -409,6 +410,12 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(ptr_flatten_history, [this](const ptr_flatten_entry &e) {
     return e.level >= ctx_level;
   });
+  std::erase_if(flattened_lambdas, [this](const flattened_lambda &l) {
+    return l.level >= ctx_level;
+  });
+  for (flattened_lambda &l : flattened_lambdas)
+    std::erase_if(
+      l.defined, [this](const auto &kv) { return kv.second >= ctx_level; });
   std::erase_if(
     fp_bits, [this](const auto &kv) { return kv.second.second >= ctx_level; });
   ir_ieee_api->pop_nan_payloads(ctx_level);
@@ -2058,6 +2065,13 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     // (k-induction re-encodes them every step), as slow as unwinding.
     const expr2tc array = symbol2tc(
       expr->type, fmt::format("__ESBMC_array_lambda_{}", quantifier_counter));
+    a = convert_ast(array);
+    if (a->constrained_at_recorded_indexes())
+    {
+      ++quantifier_counter;
+      flattened_lambdas.push_back({expr, a, ctx_level, {}});
+      break;
+    }
     const expr2tc bound = symbol2tc(
       lambda.binder->type,
       fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
@@ -2068,7 +2082,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     expr2tc definition = equality2tc(element, body);
     // The solver narrows the index to the bits the size needs, so indices
     // past the end alias real elements: define only those inside it.
-    if (!arr_type.size_is_infinite && !is_nil_expr(arr_type.array_size))
+    if (!is_nil_expr(arr_type.array_size))
     {
       const expr2tc zero = gen_zero(bound->type);
       const expr2tc size = typecast2tc(bound->type, arr_type.array_size);
@@ -2078,7 +2092,6 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     }
     assert_ast(
       mk_quantifier(true, {convert_ast(bound)}, convert_ast(definition)));
-    a = convert_ast(array);
     break;
   }
   case expr2t::uninterpreted_func_id:
@@ -3568,6 +3581,61 @@ static expr2tc materialize_flattened_row(const expr2tc &row)
   return constant_array2tc(row->type, elements);
 }
 
+void smt_solver_baset::define_flattened_lambda_at(size_t i, const expr2tc &idx)
+{
+  const smt_astt array = flattened_lambdas[i].array;
+  const expr2tc lambda_expr = flattened_lambdas[i].lambda;
+  const array_lambda2t &lambda = to_array_lambda2t(lambda_expr);
+
+  // Split a flattened index into one subscript per dimension.
+  std::vector<expr2tc> subscripts;
+  expr2tc rest = idx;
+  for (type2tc row = to_array_type(lambda_expr->type).subtype;
+       is_array_type(row);
+       row = to_array_type(row).subtype)
+  {
+    const expr2tc stride = typecast2tc(idx->type, row_stride(row));
+    subscripts.push_back(div2tc(idx->type, rest, stride));
+    rest = modulus2tc(idx->type, rest, stride);
+  }
+  subscripts.push_back(rest);
+
+  expr2tc value = lambda.body->clone();
+  replace_name_in_body(
+    lambda.binder, typecast2tc(lambda.binder->type, subscripts[0]), value);
+  for (size_t d = 1; d < subscripts.size(); ++d)
+    value = index2tc(to_array_type(value->type).subtype, value, subscripts[d]);
+  simplify(value);
+  assert_ast(array->select(this, idx)->eq(this, convert_ast(value)));
+}
+
+void smt_solver_baset::define_flattened_lambdas_from(size_t first)
+{
+  for (size_t i = flattened_lambdas.size(); i-- > first;)
+  {
+    // Converting a value may register the lambdas nested in it.
+    const size_t registered = flattened_lambdas.size();
+    const array_ast *array = array_downcast(flattened_lambdas[i].array);
+    for (const expr2tc &idx : array->array_ctx->joined_indexes(array))
+      if (flattened_lambdas[i].defined.emplace(idx, ctx_level).second)
+        define_flattened_lambda_at(i, idx);
+    define_flattened_lambdas_from(registered);
+  }
+}
+
+void smt_solver_baset::define_flattened_lambdas()
+{
+  // A lambda reads only older arrays, so newest first, one pass defines every
+  // element that is read. Running to a fixpoint need not end: an overlapping
+  // copy reads each index shifted, and a phi shares that index with the lambda.
+  // --partial-order may convert a read before the older array's definition,
+  // which then needs a pass per lambda in the worst case.
+  size_t passes =
+    options.get_bool_option("partial-order") ? flattened_lambdas.size() : 1;
+  while (passes-- > 0)
+    define_flattened_lambdas_from(0);
+}
+
 smt_astt smt_solver_baset::convert_array_index(const expr2tc &expr)
 {
   const index2t &index = to_index2t(expr);
@@ -3808,6 +3876,7 @@ void smt_solver_baset::pre_solve()
   get_ast_cache.clear();
 
   close_int_to_ptr();
+  define_flattened_lambdas();
 
   // NB: always perform tuple constraint adding first, as it covers tuple
   // arrays too, and might end up generating more ASTs to be encoded in

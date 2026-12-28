@@ -1,0 +1,5 @@
+CORE
+main.c
+--overflow-check --show-stacktrace
+^VERIFICATION FAILED$
+function increment\n  arithmetic overflow on add\n  CWE: CWE-190, CWE-191\n  !overflow\("\+", x, 1\)\nStack trace:\n  increment at file .*main\.c line 11 column 10 function main$

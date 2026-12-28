@@ -577,7 +577,10 @@ bool __ESBMC_list_push_shallow(
   size_t list_type_id,
   size_t elem_size)
 {
-  return __ESBMC_list_push_shallow_sz(l, o, list_type_id, elem_size, 0);
+  // A float copy gets its own __ESBMC_float_buf entry: sharing the source's
+  // let a store to one list's element change the other's.
+  return __ESBMC_list_push_shallow_sz(
+    l, o, list_type_id, elem_size, __ESBMC_float_type_id);
 }
 
 // Store a dict pointer directly in the list without byte-copying.

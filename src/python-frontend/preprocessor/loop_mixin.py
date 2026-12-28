@@ -3948,15 +3948,22 @@ class LoopMixin:
                 return "float" if "float" in operands else "int"
         return None
 
-    def _once_bound_literal_type(self, name):
-        """Type of the number or str that the module binds `name` to, else None."""
+    def _once_bound_value(self, name):
+        """The value of the one binding of `name`, when it is a top-level
+        assignment, else None."""
+        if name not in self.once_bound_names:
+            return None
         for stmt in self.module_statements.values():
             target = (stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
                       else stmt.target if isinstance(stmt, ast.AnnAssign) else None)
-            if isinstance(target, ast.Name) and target.id == name and isinstance(
-                    stmt.value, ast.Constant):
-                return self._fixed_literal_type(stmt.value)
+            if isinstance(target, ast.Name) and target.id == name:
+                return stmt.value
         return None
+
+    def _once_bound_literal_type(self, name):
+        """Type of the number or str that the module binds `name` to, else None."""
+        value = self._once_bound_value(name)
+        return self._fixed_literal_type(value) if isinstance(value, ast.Constant) else None
 
     def _infer_dict_key_type(self, key_node):
         """Infer key type from dict literal's first key"""

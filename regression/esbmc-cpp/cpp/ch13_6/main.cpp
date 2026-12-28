@@ -1,5 +1,8 @@
 // Fig. 13.6: fig13_06.cpp
 // Demonstrating set_new_handler.
+// No assertion: if an allocation fails, customNewHandler calls abort(),
+// which ends the path without a property violation, so the expected
+// verdict is SUCCESSFUL whether or not new can fail.
 #include <iostream>
 
 using std::cout;
