@@ -687,7 +687,7 @@ private:
   exprt lapack_vector(const std::vector<double> &exact, double radius);
   exprt
   lapack_matrix(const std::vector<std::vector<double>> &exact, double radius);
-  void report_integer_overflow();
+  void report_integer_overflow(bool underflow, bool check);
   typet scalar_dtype_result();
   std::optional<exprt> fold_scalar_binary(
     const std::string &function,

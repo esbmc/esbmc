@@ -151,25 +151,35 @@ static void throw_negative_integer_power_error()
     "ValueError: Integers to negative integer powers are not allowed");
 }
 
+/// Whether an out-of-range numpy integer result is checked at all: the two
+/// overflow flags have always checked both ends of the dtype here.
 static bool overflow_checks_enabled()
 {
   return config.options.get_bool_option("overflow-check") ||
          config.options.get_bool_option("unsigned-overflow-check");
 }
 
+/// Whether a result below the minimum is checked for @p is_unsigned: included
+/// in the overflow flags, or asked for by the flag of its own signedness.
+static bool underflow_checks_enabled(bool is_unsigned)
+{
+  return overflow_checks_enabled() ||
+         config.options.get_bool_option(
+           is_unsigned ? "unsigned-underflow-check" : "signed-underflow-check");
+}
+
 static void emit_numpy_overflow_assertion(
   python_converter &converter,
   const nlohmann::json &call,
-  const symbol_id &function_id)
+  const symbol_id &function_id,
+  bool underflow)
 {
-  if (!overflow_checks_enabled())
-    return;
-
   // V.3: build the always-fail overflow assert condition in IREP2.
   code_assertt overflow_assert(migrate_expr_back(gen_false_expr()));
   overflow_assert.location() = converter.get_location_from_decl(call);
   overflow_assert.location().comment(
-    "Integer overflow detected in " + function_id.get_function() + "() call");
+    "Integer " + std::string(underflow ? "underflow" : "overflow") +
+    " detected in " + function_id.get_function() + "() call");
   converter.add_instruction(overflow_assert);
 }
 
@@ -15548,15 +15558,18 @@ static BigInt wrap_integer(BigInt value, std::size_t bits, bool is_unsigned)
   return value;
 }
 
-void numpy_call_expr::report_integer_overflow()
+void numpy_call_expr::report_integer_overflow(bool underflow, bool check)
 {
+  const std::string kind = underflow ? "underflow" : "overflow";
   log_warning(
-    "{}:{}: Integer overflow detected in {}() call. Consider using a larger "
+    "{}:{}: Integer {} detected in {}() call. Consider using a larger "
     "integer type.",
     converter_.current_python_file,
     call_["end_lineno"].get<int>(),
+    kind,
     function_id_.get_function());
-  emit_numpy_overflow_assertion(converter_, call_, function_id_);
+  if (check)
+    emit_numpy_overflow_assertion(converter_, call_, function_id_, underflow);
 }
 
 // The type a scalar call with `dtype=` produces, recorded on the assigned
@@ -15592,7 +15605,15 @@ std::optional<exprt> numpy_call_expr::fold_scalar_binary(
       return std::nullopt;
     const BigInt wrapped = wrap_integer(*exact, bits, is_unsigned);
     if (wrapped != *exact)
-      report_integer_overflow();
+    {
+      const BigInt low = is_unsigned ? BigInt(0) : -BigInt::power2(bits - 1);
+      const BigInt high =
+        is_unsigned ? BigInt::power2(bits) - 1 : BigInt::power2(bits - 1) - 1;
+      if (*exact > high)
+        report_integer_overflow(false, overflow_checks_enabled());
+      else if (*exact < low)
+        report_integer_overflow(true, underflow_checks_enabled(is_unsigned));
+    }
     exprt folded = from_integer(wrapped, t);
     folded.cformat(integer2string(wrapped));
     return folded;
@@ -15638,23 +15659,28 @@ exprt numpy_call_expr::unfolded_scalar_binary(
     wide.type() = t;
     return wide;
   }
-  if (
-    overflow_checks_enabled() &&
-    !is_floatbv_type(python_expr::scalar_probe_type(wide.type())))
+  if (!is_floatbv_type(python_expr::scalar_probe_type(wide.type())))
   {
     const std::size_t bits = get_dtype_size();
     const bool is_unsigned = is_unsignedbv_type(kind);
-    const BigInt low = is_unsigned ? BigInt(0) : -BigInt::power2(bits - 1);
-    const BigInt high =
-      is_unsigned ? BigInt::power2(bits) - 1 : BigInt::power2(bits - 1) - 1;
-    code_assertt fits(and_exprt(
-      binary_relation_exprt(wide, ">=", from_integer(low, wide.type())),
-      binary_relation_exprt(wide, "<=", from_integer(high, wide.type()))));
-    fits.location() = converter_.get_location_from_decl(call_);
-    fits.location().comment(
-      "Integer overflow detected in " + function_id_.get_function() +
-      "() call");
-    converter_.add_instruction(fits);
+    auto add_bound_check =
+      [&](const BigInt &bound, const char *relation, const char *kind_name) {
+        code_assertt fits(binary_relation_exprt(
+          wide, relation, from_integer(bound, wide.type())));
+        fits.location() = converter_.get_location_from_decl(call_);
+        fits.location().comment(
+          "Integer " + std::string(kind_name) + " detected in " +
+          function_id_.get_function() + "() call");
+        converter_.add_instruction(fits);
+      };
+    if (overflow_checks_enabled())
+      add_bound_check(
+        is_unsigned ? BigInt::power2(bits) - 1 : BigInt::power2(bits - 1) - 1,
+        "<=",
+        "overflow");
+    if (underflow_checks_enabled(is_unsigned))
+      add_bound_check(
+        is_unsigned ? BigInt(0) : -BigInt::power2(bits - 1), ">=", "underflow");
   }
   return typecast_exprt(wide, t);
 }
@@ -17517,7 +17543,9 @@ exprt numpy_call_expr::get()
             converter_.current_python_file,
             call_["end_lineno"].get<int>(),
             function_id_.get_function());
-          emit_numpy_overflow_assertion(converter_, call_, function_id_);
+          if (overflow_checks_enabled())
+            emit_numpy_overflow_assertion(
+              converter_, call_, function_id_, false);
         }
 
         if (!expr.value().empty())
