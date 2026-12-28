@@ -298,12 +298,23 @@ __ESBMC_HIDE:;
   return nondet_int();
 }
 
+/* What a failed system call returns, setting errno. */
+static int __ESBMC_io_error(void)
+{
+__ESBMC_HIDE:;
+  __esbmc_errno = nondet_int();
+  __ESBMC_assume(__esbmc_errno > 0);
+  return -1;
+}
+
 ssize_t read(int fildes, void *buf, size_t nbyte)
 {
 __ESBMC_HIDE:;
   // A valid read returns 0 at end-of-file or up to nbyte bytes (POSIX read())
   if (fildes >= 0 && buf != NULL && nbyte > 0)
   {
+    if (nondet_bool())
+      return __ESBMC_io_error();
     ssize_t nread = nondet_long();
     __ESBMC_assume(nread >= 0 && (size_t)nread <= nbyte);
 
@@ -520,19 +531,25 @@ __ESBMC_HIDE:;
 int open(const char *pathname, int flags, ...)
 {
 __ESBMC_HIDE:;
+  // open returns non-negative fd on success
+  if (nondet_bool())
+    return __ESBMC_io_error();
   int fd = nondet_int();
-  __ESBMC_assume(fd >= 0); // open returns non-negative fd on success
+  __ESBMC_assume(fd >= 0);
   return fd;
 }
 
 ssize_t write(int fd, const void *buf, size_t count)
 {
 __ESBMC_HIDE:;
-  // For valid file descriptors, always succeed
-  if (fd >= 0 && buf != NULL)
-    return count; // success case - write all requested bytes
-  else
-    return -1; // error case for invalid parameters
+  if (fd < 0 || buf == NULL)
+    return __ESBMC_io_error();
+  // Even a valid write may fail, or write fewer bytes than requested
+  if (nondet_bool())
+    return __ESBMC_io_error();
+  ssize_t written = nondet_long();
+  __ESBMC_assume(written >= 0 && (size_t)written <= count);
+  return written;
 }
 
 int close(int fd)
