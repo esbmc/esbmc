@@ -5,6 +5,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -1495,12 +1496,16 @@ expr2tc div2t::do_simplify() const
   return simplify_arith_2ops<Divtor, div2t>(type, side_1, side_2);
 }
 
+static expr2tc fold_remainder_of_address(const modulus2t &mod);
+
 expr2tc modulus2t::do_simplify() const
 {
   // NOTE: deliberately no `x % x = 0` rule. For x == 0, the original is
   // modulo-by-zero (UB), and folding to 0 here would suppress the
   // div-by-zero check that runs as a separate VCC. Mirror of the
   // intentionally-absent `x / x = 1` rule in div2t::do_simplify.
+  if (expr2tc folded = fold_remainder_of_address(*this))
+    return folded;
   return simplify_arith_2ops<Modtor, modulus2t>(type, side_1, side_2);
 }
 
@@ -3228,6 +3233,11 @@ static expr2tc do_bit_munge_operation(
   return expr2tc();
 }
 
+static expr2tc fold_mask_of_address(
+  const type2tc &type,
+  const expr2tc &a,
+  const expr2tc &mask);
+
 expr2tc bitand2t::do_simplify() const
 {
   if (side_1 == side_2)
@@ -3245,23 +3255,16 @@ expr2tc bitand2t::do_simplify() const
   // distribute_vector_operation path below.
   if (!is_vector_type(type))
   {
-    // 0 & x = 0, all1 & x = x
-    if (is_constant_int2t(side_1))
+    for (const auto &[x, mask] :
+         {std::tie(side_1, side_2), std::tie(side_2, side_1)})
     {
-      if (to_constant_int2t(side_1).value.is_zero())
-        return side_1; // 0 & x = 0
+      if (is_constant_int2t(mask) && to_constant_int2t(mask).value.is_zero())
+        return mask; // x & 0 = 0
+      if (is_all_ones_constant(mask))
+        return x; // x & all1 = x
+      if (expr2tc folded = fold_mask_of_address(type, x, mask))
+        return folded;
     }
-    if (is_all_ones_constant(side_1))
-      return side_2; // all1 & x = x
-
-    // x & 0 = 0, x & all1 = x
-    if (is_constant_int2t(side_2))
-    {
-      if (to_constant_int2t(side_2).value.is_zero())
-        return side_2; // x & 0 = 0
-    }
-    if (is_all_ones_constant(side_2))
-      return side_1; // x & all1 = x
   }
 
   // (x & y) & y = x & y, (x & y) & x = x & y, and the symmetric forms with
@@ -5099,24 +5102,6 @@ static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
   return fold_typecast_into_if(type, to_if2t(choice));
 }
 
-/// The A of the mask `a & -A`, with the other operand in \p sum and the mask
-/// in \p m; 0 unless A is a power of two above 1.
-static BigInt
-split_alignment_mask(const bitand2t &band, expr2tc &sum, BigInt &m)
-{
-  const bool on_right = is_constant_int2t(band.side_2);
-  if (!on_right && !is_constant_int2t(band.side_1))
-    return 0;
-  const BigInt modulus = power(2, config.ansi_c.pointer_width());
-  sum = on_right ? band.side_1 : band.side_2;
-  m = to_constant_int2t(on_right ? band.side_2 : band.side_1).value % modulus;
-  if (m.is_negative())
-    m += modulus;
-  const BigInt align = modulus - m;
-  return !m.is_zero() && align > 1 && is_power_of_two(align) ? align
-                                                             : BigInt(0);
-}
-
 /// Whether the address-space model puts the base of \p root on a multiple of
 /// \p align (smt_solver_baset::init_pointer_obj).
 static bool base_is_aligned(const expr2tc &root, const BigInt &align)
@@ -5129,52 +5114,74 @@ static bool base_is_aligned(const expr2tc &root, const BigInt &align)
                   *migrate_namespace_lookup) >= align;
 }
 
-/// (T *)((uintptr_t)&x + k & -A) for a constant or bounded k, as the byte
-/// position of the sum rounded down to A inside x. The base of x is a multiple
-/// of its alignment, so when A divides it the mask acts on the position alone
-/// (plan section 16, Q6).
-static expr2tc
-fold_cast_of_aligned_mask(const type2tc &type, const bitand2t &band)
+/// \p sum as the address of the object \p root plus \p pos bytes, modulo the
+/// address space.
+static bool
+split_object_address(const expr2tc &sum, expr2tc &root, expr2tc &pos)
 {
-  expr2tc sum, addr, plus, minus, root;
-  BigInt m, offset;
+  expr2tc addr, plus, minus;
+  BigInt offset;
   if (
     config.ansi_c.cheri || config.options.get_bool_option("int-encoding") ||
-    band.type->get_width() != config.ansi_c.pointer_width())
-    return expr2tc();
-  const BigInt align = split_alignment_mask(band, sum, m);
-  if (align.is_zero() || !split_address_sum(sum, addr, plus, minus))
-    return expr2tc();
+    sum->type->get_width() != config.ansi_c.pointer_width() ||
+    !split_address_sum(sum, addr, plus, minus))
+    return false;
 
   try
   {
     if (
       !address_root_and_offset(to_typecast2t(addr).from, root, offset) ||
-      !is_symbol2t(root) || is_code_type(root) || !base_is_aligned(root, align))
-      return expr2tc();
-    const expr2tc pos = position_in_object(
-      offset,
-      plus,
-      minus,
-      type_byte_size(root->type, migrate_namespace_lookup));
-    if (is_nil_expr(pos))
-      return expr2tc();
-    const expr2tc rounded =
-      is_constant_int2t(pos)
-        ? constant_int2tc(
-            ptraddr_type2(),
-            to_constant_int2t(pos).value - to_constant_int2t(pos).value % align)
-        : bitand2tc(ptraddr_type2(), pos, constant_int2tc(ptraddr_type2(), m));
-    const type2tc bytes = pointer_type2tc(get_uint8_type());
-    return typecast2tc(
-      type,
-      add2tc(
-        bytes, typecast2tc(bytes, address_of2tc(root->type, root)), rounded));
+      !is_symbol2t(root) || is_code_type(root))
+      return false;
   }
   catch (const array_type2t::array_size_excp &)
   {
-    return expr2tc();
+    return false;
   }
+
+  const type2tc &type = sum->type;
+  pos = sub2tc(type, add2tc(type, constant_int2tc(type, offset), plus), minus);
+  simplify(pos);
+  return true;
+}
+
+/// `a & m` for the integer a of an address k bytes into an object whose base is
+/// a multiple of A: k & m when m is below A, and the base plus k & m when m is
+/// -A. C code and Rust's align_offset align a pointer with these, and a loop up
+/// to the aligned address has no constant bound without them.
+static expr2tc
+fold_mask_of_address(const type2tc &type, const expr2tc &a, const expr2tc &mask)
+{
+  expr2tc root, pos;
+  if (!is_constant_int2t(mask) || !split_object_address(a, root, pos))
+    return expr2tc();
+  const BigInt modulus = BigInt::power2(type->get_width());
+  BigInt m = to_constant_int2t(mask).value;
+  if (m.is_negative())
+    m += modulus;
+
+  const expr2tc masked = bitand2tc(type, pos, mask);
+  if (is_power_of_two(modulus - m))
+    return base_is_aligned(root, modulus - m)
+             ? add2tc(
+                 type,
+                 typecast2tc(type, address_of2tc(root->type, root)),
+                 masked)
+             : expr2tc();
+  return base_is_aligned(root, m + 1) ? masked : expr2tc();
+}
+
+/// `a % A` for the unsigned integer a of an address, as `a & (A - 1)`.
+static expr2tc fold_remainder_of_address(const modulus2t &mod)
+{
+  if (
+    !is_unsignedbv_type(mod.type) || !is_constant_int2t(mod.side_2) ||
+    !is_power_of_two(to_constant_int2t(mod.side_2).value))
+    return expr2tc();
+  return fold_mask_of_address(
+    mod.type,
+    mod.side_1,
+    constant_int2tc(mod.type, to_constant_int2t(mod.side_2).value - 1));
 }
 
 static expr2tc
@@ -5186,8 +5193,6 @@ fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
     return fold_typecast_into_if(type, to_if2t(simp));
   if (is_pointer_type(type) && (is_add2t(simp) || is_sub2t(simp)))
     return fold_cast_of_offset(type, simp);
-  if (is_pointer_type(type) && is_bitand2t(simp))
-    return fold_cast_of_aligned_mask(type, to_bitand2t(simp));
   return expr2tc();
 }
 
