@@ -26,7 +26,8 @@ public:
     guard2tc guard;
     expr2tc original_expr;
 
-    entryt() : r(false), w(false), deref(false), atomic(false)
+    explicit entryt(const irep_idt &_object = irep_idt())
+      : object(_object), r(false), w(false), deref(false), atomic(false)
     {
     }
 
@@ -49,7 +50,9 @@ public:
     }
   };
 
-  typedef std::unordered_map<irep_idt, entryt, irep_id_hash> entriest;
+  // Keyed by the accessed object, not its base symbol: `d[2] = d[0]` reads and
+  // writes two elements of `d`, and each needs its own check.
+  typedef std::unordered_map<expr2tc, entryt, irep2_hash> entriest;
   entriest entries;
 
   // Set of non-static local symbols whose address is taken somewhere in the

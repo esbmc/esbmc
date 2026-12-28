@@ -287,8 +287,9 @@ void rw_sett::read_write_rec(
 
     irep_idt object = id2string(symbol_expr.thename) + suffix;
 
-    entryt &entry = entries[object];
-    entry.object = object;
+    // An access through several symbols, e.g. `p[i]`, keeps the name of the
+    // first, `p`.
+    entryt &entry = entries.try_emplace(access, object).first->second;
     entry.r = entry.r || r;
     entry.w = entry.w || w;
     entry.deref = dereferenced;
