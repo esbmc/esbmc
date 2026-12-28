@@ -108,9 +108,9 @@ bool smt_convt::has_model() const
   return solver_impl->has_model();
 }
 
-bool smt_convt::abstracted_nonlinear() const
+bool smt_convt::abstracted_division() const
 {
-  return solver_impl->abstracted_nonlinear;
+  return solver_impl->abstracted_division;
 }
 
 void smt_convt::assert_expr(const expr2tc &e)

@@ -709,7 +709,7 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Try each inductive step first with products, quotients and remainders of "
      "two non-constant integers as uninterpreted functions, and exactly only "
-     "if that proves nothing"},
+     "if that proves nothing and a quotient or remainder was replaced"},
     {"max-inductive-step",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Set max k value for the inductive step"},

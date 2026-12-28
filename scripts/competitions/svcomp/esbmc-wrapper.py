@@ -1245,6 +1245,9 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   if witness_path:
     esbmc_command_line += "--validate-" + validate_mode + "-witness "
     esbmc_command_line += "--witness " + witness_path + " "
+  elif prop == Property.reach:
+    # Exact products can hold the inductive step until the timeout (#13763).
+    esbmc_command_line += "--abstract-nonlinear-step "
 
   started = time.monotonic()
   result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,
