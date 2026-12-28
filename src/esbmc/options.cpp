@@ -1026,8 +1026,9 @@ const struct group_opt_templ all_cmd_options[] = {
      "--unsigned-underflow-check)"},
     {"signed-underflow-check",
      NULL,
-     "Enable arithmetic underflow check for signed integers, without the "
-     "overflow half of --overflow-check"},
+     "Enable arithmetic underflow check for signed integers (a sum, difference "
+     "or product below the type's minimum), without the overflow half of "
+     "--overflow-check; left shifts are --ub-shift-check's"},
     {"fp-overflow-check",
      NULL,
      "Enable floating-point overflow to infinity check, without the integer "

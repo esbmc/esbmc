@@ -999,6 +999,15 @@ finite operands do not produce an infinity
 checked. The SV-COMP wrapper passes both `--no-fp-conversion-check` and
 `--no-fp-overflow-check` for the no-overflow property, which covers
 signed-integer arithmetic only; `--sv-comp` on its own disables neither check.
+`--fp-overflow-check` turns on just that floating-point check, without the
+integer ones.
+
+The integer check splits into halves: `--signed-underflow-check` reports only a
+signed result below the type's minimum (`arithmetic underflow on sub`), and
+`--unsigned-underflow-check` only unsigned subtraction or negation past zero.
+Neither checks the other half, so `--signed-underflow-check` accepts a signed
+sum that wraps above the maximum. Left shifts are not underflow-checked; their
+overflow is `--ub-shift-check`'s.
 
 ## Taking the address of an array element
 
@@ -1614,6 +1623,9 @@ Each of these options adds claims that a default run does not make:
 | ------ | ---------- | -------------- |
 | `--unchecked-return-value-check` | the result of a call that can fail is used before it is tested (CWE-252) | `unchecked return value of <function>: <variable>` |
 | `--ub-shift-check` | a shift count is negative or at least the operand's width, or a left shift overflows; `--overflow-check` checks these too | `undefined behavior on shift operation` or `arithmetic overflow on shl` |
+| `--signed-underflow-check` | a signed sum, difference or product wraps below the type's minimum (CWE-191); `--overflow-check` checks this too | `arithmetic underflow on <expr>` |
+| `--unsigned-underflow-check` | an unsigned subtraction or negation wraps below zero (CWE-191); `--unsigned-overflow-check` checks this too | `arithmetic underflow on <expr>` |
+| `--fp-overflow-check` | a floating-point `+`, `-`, `*` or `/` on finite operands produces an infinity; `--overflow-check` checks this too | `arithmetic overflow on floating-point <expr>` |
 | `--clz-zero-check` | `__builtin_clz` or `__builtin_ctz` is given zero | `__builtin_clz/ctz of zero is undefined` |
 | `--struct-fields-check` | a read that starts at a struct field is wider than the field | `dereference failure: Over-sized read of struct field` |
 | `--is-instance-check` | a Python variable holds a value that is not of its annotated type | `Expected '<variable>' to be of type '<type>'` or `Type annotation check for '<variable>'` |
