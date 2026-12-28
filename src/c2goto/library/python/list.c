@@ -2709,6 +2709,72 @@ void __ESBMC_list_sort(PyListObject *l, int type_flag, uint64_t float_type_id)
   }
 }
 
+// Python's a < b on two tuples of one type, n_items items each, every item an
+// int64 or a double (bit k of float_items set for a double): the first pair of
+// items that differ decides. Members compare as CPython's `is or ==`, as in
+// __ESBMC_list_lt.
+static bool __ESBMC_tuple_lt(
+  const PyObject *a,
+  const PyObject *b,
+  size_t n_items,
+  uint64_t float_items)
+{
+  size_t k = 0;
+  while (k < n_items)
+  {
+    if ((float_items >> k) & 1)
+    {
+      double x = ((const double *)a->value)[k];
+      double y = ((const double *)b->value)[k];
+      if (!__ESBMC_float_is_or_eq(x, y))
+        return x < y;
+    }
+    else
+    {
+      int64_t x = ((const int64_t *)a->value)[k];
+      int64_t y = ((const int64_t *)b->value)[k];
+      if (x != y)
+        return x < y;
+    }
+    k++;
+  }
+  return false;
+}
+
+// list.sort() over tuples of one type, as described for __ESBMC_tuple_lt. An
+// insertion sort that moves an element only past a strictly greater one (a
+// strictly smaller one under reverse) is stable both ways, as CPython's is.
+void __ESBMC_list_sort_tuples(
+  PyListObject *l,
+  size_t n_items,
+  uint64_t float_items,
+  bool reverse)
+{
+  if (!l || l->size <= 1)
+    return;
+
+  size_t n = l->size;
+  size_t i = 1;
+  while (i < n)
+  {
+    PyObject tmp = l->items[i];
+    size_t j = i;
+    while (j > 0)
+    {
+      const PyObject *prev = &l->items[j - 1];
+      bool before = reverse
+                      ? __ESBMC_tuple_lt(prev, &tmp, n_items, float_items)
+                      : __ESBMC_tuple_lt(&tmp, prev, n_items, float_items);
+      if (!before)
+        break;
+      l->items[j] = l->items[j - 1];
+      j--;
+    }
+    l->items[j] = tmp;
+    i++;
+  }
+}
+
 // Lexicographic less-than for Python lists.
 // type_flag:  0=int  1=float  2=str  3=mixed-int+float  (same encoding as
 //             __ESBMC_list_sort)
