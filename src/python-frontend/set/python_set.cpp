@@ -849,7 +849,7 @@ void python_set::emit_filtered_extend(
     bool_type(),
     {build_symbol(sink),
      build_symbol(elem_sym),
-     from_integer(BigInt(0), size_type()),
+     float_type_id(converter),
      from_integer(BigInt(0), int_type())});
   push_call.location() = loc;
 
