@@ -504,7 +504,7 @@ static void add_region_marker(
 }
 
 /// Whether an iteration of \p loop runs code, its own or a callee's, that
-/// \p does. A call through a function pointer is not followed.
+/// \p does, or calls through a function pointer, which may do anything.
 static bool iteration_may(
   const goto_functionst &functions,
   const goto_programt &body,
@@ -514,11 +514,13 @@ static bool iteration_may(
   std::unordered_set<irep_idt, irep_id_hash> visited;
   std::vector<irep_idt> work;
   const auto runs = [&](const goto_programt::instructiont &instr) {
-    if (
-      instr.is_function_call() &&
-      is_symbol2t(to_code_function_call2t(instr.code).function))
-      work.push_back(
-        to_symbol2t(to_code_function_call2t(instr.code).function).thename);
+    if (instr.is_function_call())
+    {
+      const expr2tc &callee = to_code_function_call2t(instr.code).function;
+      if (!is_symbol2t(callee))
+        return true;
+      work.push_back(to_symbol2t(callee).thename);
+    }
     return does(instr.code);
   };
   for (const auto *instr : loop_members(
@@ -539,15 +541,32 @@ static bool iteration_may(
   return false;
 }
 
-/// What earlier iterations of \p loop may do to the heap that the havoc cannot
-/// model, or null: which objects are live is not in a variable.
-static const char *untracked_heap_change(
+/// Whether \p code changes state of ESBMC's own that outlives an iteration and
+/// that no havoc covers, as check_var_name rejects its name: the functions
+/// passed to atexit, or which uninitialised byte the Rust frontend follows.
+static bool changes_hidden_state(const expr2tc &code)
+{
+  if (is_nil_expr(code) || !is_code_assign2t(code))
+    return false;
+  const expr2tc &target = to_code_assign2t(code).target;
+  if (!is_symbol2t(target))
+    return false;
+  const std::string name = to_symbol2t(target).thename.as_string();
+  return name.ends_with("@__ESBMC_atexit_count") ||
+         name.ends_with("@__ESBMC_rust_tracked_object");
+}
+
+/// What earlier iterations of \p loop may do that is not in a variable the
+/// havoc covers, or null.
+static const char *untracked_change(
   const goto_functionst &functions,
   const goto_programt &body,
   const loopst &loop)
 {
   if (iteration_may(functions, body, loop, frees))
     return "the loop may free memory";
+  if (iteration_may(functions, body, loop, changes_hidden_state))
+    return "the loop may register an exit handler or copy uninitialised memory";
   if (
     config.options.get_bool_option("memory-leak-check") &&
     iteration_may(functions, body, loop, [](const expr2tc &code) {
@@ -601,7 +620,7 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   goto_programt::targett after_head = std::next(loop_head);
   const bool past_head_entry = entered_past_head(goto_function.body, loop);
   const char *uncovered =
-    untracked_heap_change(goto_functions, goto_function.body, loop);
+    untracked_change(goto_functions, goto_function.body, loop);
 
   // 1. Insert ASSERT invariant before loop (base case)
   insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
@@ -1138,7 +1157,12 @@ public:
       return false;
     if (is_typecast2t(value))
       return add_cast(to_typecast2t(value));
-    if (is_constant_int2t(value))
+    // A nondeterministic pointer, as a declaration starts with, reaches
+    // nothing.
+    if (
+      is_constant_int2t(value) ||
+      (is_sideeffect2t(value) &&
+       to_sideeffect2t(value).kind == sideeffect2t::allockind::nondet))
       return true;
     if (!is_pointer_type(value->type))
       return false;
@@ -1156,12 +1180,13 @@ public:
       const expr2tc object = whole_object(to_address_of2t(value).ptr_obj);
       if (is_dereference2t(object))
         return add(to_dereference2t(object).value);
+      if (!is_symbol2t(object))
+        return record(value);
       // The havoc covers the whole object, and an index in the address may
       // have no value at the head yet, which a bounds check would report.
-      return record(
-        is_symbol2t(object)
-          ? typecast2tc(value->type, address_of2tc(object->type, object))
-          : value);
+      return declared_in_loop(to_symbol2t(object).thename) ||
+             record(
+               typecast2tc(value->type, address_of2tc(object->type, object)));
     }
     if (is_symbol2t(value))
       return add_variable(value);
@@ -1184,6 +1209,14 @@ private:
   std::unordered_set<irep_idt, irep_id_hash> unaliased;
   std::unordered_set<irep_idt, irep_id_hash> visited;
   std::vector<expr2tc> found;
+
+  /// Whether each iteration has its own \p name, which is not live at the head.
+  bool declared_in_loop(const irep_idt &name) const
+  {
+    return std::any_of(members.begin(), members.end(), [&](const auto *instr) {
+      return instr->is_decl() && to_code_decl2t(instr->code).value == name;
+    });
+  }
 
   bool record(const expr2tc &pointer)
   {
