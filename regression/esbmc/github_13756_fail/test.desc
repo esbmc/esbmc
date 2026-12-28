@@ -1,0 +1,5 @@
+CORE
+main.c
+--restrict-check
+^  restrict pointer aliasing$
+^VERIFICATION FAILED$

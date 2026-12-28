@@ -9,14 +9,14 @@
 #include <util/expr/type_byte_size.h>
 
 // A restrict-qualified pointer parameter, reduced to the data the entry
-// assertion needs: the pointer value (as a level-0 symbol) and the byte size of
-// one pointed-to element.
+// assertion needs: the pointer value (as a level-0 symbol) and the number of
+// bytes it accesses, at least those of one pointed-to element.
 namespace
 {
 struct restrict_paramt
 {
   expr2tc pointer;
-  BigInt element_size;
+  expr2tc footprint;
 };
 } // namespace
 
@@ -42,6 +42,35 @@ static BigInt element_size(const type2tc &pointer_type, const namespacet &ns)
   }
 }
 
+// The type of a pointer's offset and footprint. Entry-point parameters have
+// unconstrained offsets, so forming offset+footprint at the address width lets
+// a solver pick an offset near the signed maximum and wrap the sum negative.
+// That makes the ranges look disjoint, which is harmless when this is asserted
+// (a violating model still exists and is found) but satisfies it vacuously when
+// it is assumed. Widen so no offset can wrap.
+static type2tc wide_offset_type()
+{
+  return get_int_type(config.ansi_c.address_width * 2);
+}
+
+// memcpy(dst, src, n) accesses n bytes through both of its restrict pointers
+// (C11 7.24.2.1), but its model declares neither the qualifier nor the length.
+static std::vector<restrict_paramt> memcpy_params(const code_typet &code_type)
+{
+  const code_typet::argumentst &args = code_type.arguments();
+  if (args.size() != 3 || args[2].get_identifier().empty())
+    return {};
+
+  const type2tc size = migrate_type(args[2].type());
+  const expr2tc n =
+    typecast2tc(wide_offset_type(), symbol2tc(size, args[2].get_identifier()));
+  std::vector<restrict_paramt> params;
+  for (std::size_t i = 0; i < 2; i++)
+    params.push_back(
+      {symbol2tc(migrate_type(args[i].type()), args[i].get_identifier()), n});
+  return params;
+}
+
 // Collect the restrict-qualified pointer parameters of a function. The
 // `#restricted` qualifier is only preserved on the legacy code_typet, so the
 // parameters are read from the function symbol's type.
@@ -50,6 +79,8 @@ collect_restrict_params(const symbolt &func_symbol, const namespacet &ns)
 {
   std::vector<restrict_paramt> params;
   const code_typet &code_type = to_code_type(func_symbol.get_type());
+  if (func_symbol.id == "c:@F@memcpy")
+    return memcpy_params(code_type);
 
   for (const code_typet::argumentt &arg : code_type.arguments())
   {
@@ -64,7 +95,8 @@ collect_restrict_params(const symbolt &func_symbol, const namespacet &ns)
 
     const type2tc pointer_type = migrate_type(arg_type);
     params.push_back(
-      {symbol2tc(pointer_type, ident), element_size(pointer_type, ns)});
+      {symbol2tc(pointer_type, ident),
+       constant_int2tc(wide_offset_type(), element_size(pointer_type, ns))});
   }
 
   return params;
@@ -72,7 +104,7 @@ collect_restrict_params(const symbolt &func_symbol, const namespacet &ns)
 
 // Build the disjointness assertion for a pair of restrict pointers. The
 // pointers alias illegally when both designate an object (are non-null), point
-// into the same object, and their element footprints overlap:
+// into the same object, and their footprints overlap:
 //   !(a != NULL && b != NULL && same_object(a,b) &&
 //     [oa, oa+sa) overlaps [ob, ob+sb))
 // The non-null guard avoids a false alarm on unused/null parameters, which
@@ -81,20 +113,13 @@ static expr2tc
 disjoint_assertion(const restrict_paramt &a, const restrict_paramt &b)
 {
   const type2tc offset_type = get_int_type(config.ansi_c.address_width);
-  // Entry-point parameters have unconstrained offsets, so forming oa+sa at the
-  // address width lets a solver pick an offset near the signed maximum and wrap
-  // the sum negative. That makes the ranges look disjoint, which is harmless
-  // when this is asserted (a violating model still exists and is found) but
-  // satisfies it vacuously when it is assumed. Widen so no offset can wrap.
-  const type2tc wide_type = get_int_type(config.ansi_c.address_width * 2);
+  const type2tc wide_type = wide_offset_type();
   expr2tc off_a =
     typecast2tc(wide_type, pointer_offset2tc(offset_type, a.pointer));
   expr2tc off_b =
     typecast2tc(wide_type, pointer_offset2tc(offset_type, b.pointer));
-  expr2tc end_a =
-    add2tc(wide_type, off_a, constant_int2tc(wide_type, a.element_size));
-  expr2tc end_b =
-    add2tc(wide_type, off_b, constant_int2tc(wide_type, b.element_size));
+  expr2tc end_a = add2tc(wide_type, off_a, a.footprint);
+  expr2tc end_b = add2tc(wide_type, off_b, b.footprint);
 
   expr2tc both_non_null = and2tc(
     notequal2tc(a.pointer, gen_zero(a.pointer->type)),

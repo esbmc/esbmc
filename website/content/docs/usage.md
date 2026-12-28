@@ -1591,6 +1591,9 @@ past the first element is missed: if `f` writes `a[1]` and `b[0]`,
 `f(&x[0], &x[1])` also verifies successfully, although both writes reach
 `x[1]`. Null parameters designate no object and are exempt.
 
+`memcpy(dst, src, n)` is checked with a footprint of `n` bytes for both
+pointers, so `memcpy(buf + 2, buf, 6)` is reported.
+
 The check is **off by default**; without `--restrict-check` the program above
 verifies successfully. Its scope and known limitations:
 
