@@ -358,7 +358,9 @@ __ESBMC_HIDE:;
 long ftell(FILE *stream)
 {
 __ESBMC_HIDE:;
-  return nondet_int();
+  long position = nondet_long();
+  __ESBMC_assume(position >= -1);
+  return position;
 }
 
 void rewind(FILE *stream)
@@ -508,6 +510,13 @@ __ESBMC_HIDE:;
     }
     else
     {
+      // The position it is relative to is unknown, so it may fall before the
+      // start of the file
+      if (offset < 0 && nondet_bool())
+      {
+        __esbmc_errno = 22; // EINVAL
+        return -1;
+      }
       off_t new_offset = nondet_long();
       __ESBMC_assume(new_offset >= 0);
       return new_offset;
@@ -560,8 +569,8 @@ __ESBMC_HIDE:;
 int pipe(int pipefd[2])
 {
 __ESBMC_HIDE:;
-  // Always succeed for valid input
-  if (pipefd != NULL)
+  // May fail even for valid input, as when no descriptor is free
+  if (pipefd != NULL && nondet_bool())
   {
     // Success - assign positive file descriptors for pipes
     pipefd[0] = nondet_int();
@@ -576,6 +585,7 @@ __ESBMC_HIDE:;
   else
   {
     __esbmc_errno = nondet_int();
+    __ESBMC_assume(__esbmc_errno > 0);
     return -1;
   }
 }

@@ -439,8 +439,10 @@ __ESBMC_HIDE:;
     return -1;
   }
 
-  /* Constrain to valid range */
-  __ESBMC_assume(result <= nfds);
+  /* A descriptor counts once for each set it is ready in */
+  int sets =
+    (readfds != (void *)0) + (writefds != (void *)0) + (exceptfds != (void *)0);
+  __ESBMC_assume(result <= (long long)nfds * sets);
 
   __esbmc_fd_set_havoc(readfds);
   __esbmc_fd_set_havoc(writefds);

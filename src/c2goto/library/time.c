@@ -6,6 +6,7 @@
 #  define _INC_TIME_INL
 #  define time crt_time
 #endif
+#include <errno.h>
 #include <limits.h>
 #include <time.h>
 #undef time
@@ -567,17 +568,18 @@ __ESBMC_HIDE:;
     return -1;
 
   /* Nondeterministically: complete successfully or be interrupted */
-  _Bool interrupted = nondet_bool();
-  if (interrupted && rem != (struct timespec *)0)
+  if (!nondet_bool())
+    return 0;
+  if (rem != (struct timespec *)0)
   {
     /* Set remaining time to some value less than requested */
     rem->tv_sec = nondet_long();
     rem->tv_nsec = nondet_long();
     __ESBMC_assume(rem->tv_sec >= 0);
     __ESBMC_assume(rem->tv_nsec >= 0 && rem->tv_nsec <= 999999999L);
-    return -1;
   }
-  return 0;
+  errno = EINTR;
+  return -1;
 }
 
 /* ── POSIX timezone variables ── */
