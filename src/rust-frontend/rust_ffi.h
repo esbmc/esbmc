@@ -277,7 +277,10 @@ enum class rust_opt : uint32_t
   vec_raw = 116,
   // Whether the raw pointers lhs and rhs, for which offset_from with variant 2
   // or 3 holds, are equal or, with variant 1, not equal.
-  same_address = 117
+  same_address = 117,
+  // A call, like `call`, of a closure that states an invariant of the loop that
+  // follows: dst, a bool local that nothing else uses, holds its result.
+  loop_invariant = 118
 };
 
 template <typename T>

@@ -190,6 +190,7 @@ enum Op {
     FloatMax = 115,
     VecRaw = 116,
     SameAddress = 117,
+    LoopInvariant = 118,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -8899,6 +8900,33 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                         t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // The closure's captures borrow what the loop writes; its
+                    // environment is copied as MIR ends the original's lifetime
+                    // before the loop.
+                    ("esbmc", "esbmc::loop_invariant", [invariant], Some(target)) => {
+                        let span = term.source_info.span;
+                        let &ty::Closure(def, args) = receiver.kind() else {
+                            return ctx.fail(span, "loop invariant that is not a closure");
+                        };
+                        let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, receiver);
+                        let environment = ctx.operand(&invariant.node)?;
+                        let environment = ctx
+                            .build(receiver, 0, Op::Use, environment)
+                            .and_then(|copy| ctx.build(reference, 0, Op::Ref, copy));
+                        let (Some(environment), Some(holds)) =
+                            (environment, ctx.temp(tcx.types.bool, 0))
+                        else {
+                            return ctx.fail(span, "loop invariant");
+                        };
+                        // The shared pass evaluates again what assigns such names.
+                        ctx.temps.borrow_mut()[holds - ctx.first_temp].name =
+                            format!("invariant${holds}");
+                        call_args.push(environment);
+                        t.op = Op::LoopInvariant;
+                        t.dst = ctx.slot(holds, vec![]);
+                        t.callee = ctx.function_index(ty::Instance::new_raw(def, args), span)?;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {
