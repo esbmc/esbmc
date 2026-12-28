@@ -24,6 +24,7 @@ from preprocessor.counter_lowering import lower_counter_iterables
 from preprocessor.match_lowering import lower_match_statements
 from preprocessor.namedtuple_lowering import lower_namedtuples
 from preprocessor.none_list_fill import fill_none_lists_by_comprehension
+from preprocessor.ragged_tuple_lists import build_ragged_tuple_lists
 from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.private_names import mangle_private_names
@@ -612,6 +613,7 @@ class ModuleRewriteMixin:
             apply_imported_tags(node, self.module_name)
         inline_literal_eval(node)
         fill_none_lists_by_comprehension(node)
+        build_ragged_tuple_lists(node)
         lower_counter_iterables(node)
         _drop_none_slice_bounds(node)
         lower_coroutines(node, self.module_name)
