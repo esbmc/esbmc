@@ -4974,12 +4974,11 @@ bool clang_c_convertert::get_cast_expr(
   case clang::CK_FloatingCast:
 
   case clang::CK_ToVoid:
-
-  case clang::CK_PointerToBoolean:
-  case clang::CK_PointerToIntegral:
     gen_typecast(ns, expr, type);
     break;
 
+  case clang::CK_PointerToBoolean:
+  case clang::CK_PointerToIntegral:
   case clang::CK_BitCast:
   case clang::CK_LValueBitCast:
     // A decayed function designator still has code type until the adjust pass
@@ -4987,8 +4986,12 @@ bool clang_c_convertert::get_cast_expr(
     // (#10820).
     if (expr.type().is_code())
       expr = typecast_exprt(expr, type);
-    else
+    else if (
+      cast.getCastKind() == clang::CK_BitCast ||
+      cast.getCastKind() == clang::CK_LValueBitCast)
       convert_bit_cast(ns, expr, type);
+    else
+      gen_typecast(ns, expr, type);
     break;
 
   // Member-pointer casts. ESBMC stores data-member pointers as plain pointers
