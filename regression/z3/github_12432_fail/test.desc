@@ -1,0 +1,5 @@
+CORE
+main.c
+--smt-during-symex --smt-symex-guard --z3 --z3-opt timeout=1000
+^VERIFICATION FAILED$
+^  file .*main\.c line 14 column 3 function main$

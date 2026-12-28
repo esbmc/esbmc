@@ -1017,12 +1017,15 @@ namespace
 /// say about it; nullopt when both are unsatisfiable.
 std::optional<tvt> question_verdict(smt_resultt asserted, smt_resultt negated)
 {
+  // A question only prunes, so a solve that gave no answer -- an error, or a
+  // time or resource limit given with --z3-opt or --bitwuzla-opt -- leaves
+  // both outcomes open instead of stopping the run (#12432).
   if (
     asserted == P_ERROR || asserted == P_SMTLIB || negated == P_ERROR ||
     negated == P_SMTLIB)
   {
-    log_error("Solver returned error while asking question");
-    abort();
+    log_debug("symex", "solver gave no answer to a symex question");
+    return tvt(tvt::TV_UNKNOWN);
   }
   if (asserted == P_SATISFIABLE && negated == P_SATISFIABLE)
     return tvt(tvt::TV_UNKNOWN);
