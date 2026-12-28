@@ -481,12 +481,13 @@ void element_type_registry::memoize_pop_type(
   pop_memo_[site] = elem_type;
 }
 
-void element_type_registry::type_flags(
-  const std::string &id,
+// The type_flag and float_type_id of the elements of every list in @p lists;
+// a null entry, a list with nothing recorded, adds none.
+static void flags_of(
+  const std::vector<const element_type_registry::entries *> &lists,
   const type_handler &th,
   int &type_flag,
-  size_t &float_type_id,
-  type_slot slot) const
+  size_t &float_type_id)
 {
   type_flag = 0;
   float_type_id = 0;
@@ -495,23 +496,24 @@ void element_type_registry::type_flags(
   bool has_int = false;
   bool is_string = false;
 
-  const entries *e = find(id, slot);
-  for (size_t k = 0; e && k < e->size(); ++k)
-  {
-    const typet &elem_type = (*e)[k].second;
-    if (is_float_type(elem_type))
+  for (const element_type_registry::entries *e : lists)
+    for (size_t k = 0; e && k < e->size(); ++k)
     {
-      if (!has_float)
+      const typet &elem_type = (*e)[k].second;
+      if (is_float_type(elem_type))
       {
-        float_type_id = std::hash<std::string>{}(th.type_to_string(elem_type));
-        has_float = true;
+        if (!has_float)
+        {
+          float_type_id =
+            std::hash<std::string>{}(th.type_to_string(elem_type));
+          has_float = true;
+        }
       }
+      else if (is_string_type(elem_type))
+        is_string = true;
+      else
+        has_int = true;
     }
-    else if (is_string_type(elem_type))
-      is_string = true;
-    else
-      has_int = true;
-  }
 
   if (is_string)
     type_flag = 2;
@@ -521,4 +523,34 @@ void element_type_registry::type_flags(
     type_flag = 1;
   else
     type_flag = 0;
+}
+
+void element_type_registry::type_flags(
+  const std::string &id,
+  const type_handler &th,
+  int &type_flag,
+  size_t &float_type_id,
+  type_slot slot) const
+{
+  flags_of({find(id, slot)}, th, type_flag, float_type_id);
+}
+
+bool element_type_registry::nested_type_flags(
+  const std::string &id,
+  const type_handler &th,
+  int &type_flag,
+  size_t &float_type_id) const
+{
+  const entries *e = find(id);
+  if (!e)
+    return false;
+  std::vector<const entries *> inner;
+  for (const entry &elem : *e)
+  {
+    if (elem.first.empty() || !type_handler::is_list_type(elem.second))
+      return false;
+    inner.push_back(find(elem.first));
+  }
+  flags_of(inner, th, type_flag, float_type_id);
+  return true;
 }
